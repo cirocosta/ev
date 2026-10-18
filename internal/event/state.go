@@ -1,6 +1,7 @@
 package event
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -39,6 +40,7 @@ var appliers = map[string]func(*State, Event) error{
 	TypeTurnEnd:   (*State).applyTurnEnd,
 	TypeCompact:   (*State).applyCompact,
 	TypeClose:     (*State).applyClose,
+	TypeSettings:  (*State).applySettings,
 }
 
 // Apply folds the next persisted event into the state. Events must arrive
@@ -103,6 +105,20 @@ func (s *State) OpenCalls() []llm.ToolCall {
 		default:
 			return nil
 		}
+	}
+	return nil
+}
+
+func (s *State) applySettings(e Event) error {
+	c := e.Settings
+	if c == nil || c.Model == "" && c.Effort == "" {
+		return errors.New("missing settings")
+	}
+	if c.Model != "" {
+		s.Session.Settings.Model = c.Model
+	}
+	if c.Effort != "" {
+		s.Session.Settings.Effort = c.Effort
 	}
 	return nil
 }

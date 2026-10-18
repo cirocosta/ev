@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/cirocosta/ev/internal/event"
@@ -124,6 +125,27 @@ func readJSON(path string, v any) {
 	if data, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(data, v)
 	}
+}
+
+// models lists the models clients may pick: the default, the models of
+// ~/.ev/models.json, and the routines' model.
+func (p paths) models(defaults event.Settings, routine string) []string {
+	var file []struct {
+		ID string `json:"id"`
+	}
+	readJSON(filepath.Join(p.ConfigDir, "models.json"), &file)
+	models := []string{defaults.Model}
+	for _, m := range file {
+		models = append(models, m.ID)
+	}
+	models = append(models, defaultModel, routine)
+	var unique []string
+	for _, m := range models {
+		if m != "" && !slices.Contains(unique, m) {
+			unique = append(unique, m)
+		}
+	}
+	return unique
 }
 
 // window returns the context size of model from ~/.ev/models.json.

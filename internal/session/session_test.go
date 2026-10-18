@@ -699,3 +699,28 @@ func TestSubagentCallCarriesTheSession(t *testing.T) {
 		t.Fatalf("second request = %+v", second)
 	}
 }
+
+func TestConfigureSwitchesTheModelForTheNextTurn(t *testing.T) {
+	h := newHarness(t)
+	s := h.create(event.FullAccess)
+	change := event.Change{Model: "gpt-6-luna", Effort: "high"}
+	if err := s.Configure("a", change); err != nil {
+		t.Fatal(err)
+	}
+	// the same settings again record nothing.
+	if err := s.Configure("a", change); err != nil {
+		t.Fatal(err)
+	}
+	if n := countType(s, event.TypeSettings); n != 1 {
+		t.Fatalf("%d settings events, want 1", n)
+	}
+	s.mu.Lock()
+	got := s.state.Session.Settings
+	s.mu.Unlock()
+	if got.Model != "gpt-6-luna" || got.Effort != "high" || got.Permissions != event.FullAccess {
+		t.Fatalf("settings = %+v", got)
+	}
+	if err := s.Configure("b", event.Change{Model: "x"}); !errors.Is(err, ErrNotController) {
+		t.Fatalf("another client: %v", err)
+	}
+}

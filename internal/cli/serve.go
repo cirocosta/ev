@@ -62,6 +62,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		Config: server.Config{
 			Sessions: manager, Defaults: defaults, Dir: dir, Build: a.build,
 			Results: results,
+			Models:  a.paths.models(defaults, a.paths.routines(a.io.Getenv).Model),
 		},
 		Routines: a.scheduler(results, providers),
 		Lock:     a.paths.lock(),

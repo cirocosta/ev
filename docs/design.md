@@ -41,6 +41,7 @@ Each event has a sequence number, a time, a type, and one payload.
 | `message` | one conversation message: user, assistant, or tool result |
 | `approval`, `decision` | a tool call waits for a decision, and the decision |
 | `compact` | older messages are summarized for the model; the log keeps them |
+| `settings` | the model or the reasoning effort changes from the next turn on |
 | `close` | the session ended |
 
 A tool result message may carry `facts`: what the call did, for clients
@@ -145,6 +146,12 @@ its client in the `X-Ev-Client` header. A retry of input that was already
 accepted succeeds whoever controls the session. Control is kept in memory
 only.
 
+
+A controller may switch the model or the effort with `POST
+/v1/sessions/{id}/settings` (`{"model","effort"}`, either may be empty);
+it appends a `settings` event, and the next turn uses it. `GET /v1/models`
+lists the models a client may offer, from `~/.ev/models.json` and the
+defaults, and the efforts.
 ## Processes
 
 Commands run as background process groups (`setsid`) that their session

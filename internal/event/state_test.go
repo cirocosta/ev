@@ -156,3 +156,29 @@ func TestDerivedIDsAreStableAndValid(t *testing.T) {
 		t.Fatalf("task input id %q", task)
 	}
 }
+
+func TestSettingsChangeTheSession(t *testing.T) {
+	var s State
+	events := []Event{
+		{
+			Seq:  1,
+			Type: TypeSession,
+			Session: &Session{
+				ID:       "s",
+				Settings: Settings{Model: "a", Effort: "low", Permissions: FullAccess},
+			},
+		},
+		{Seq: 2, Type: TypeSettings, Settings: &Change{Effort: "high"}},
+	}
+	for _, e := range events {
+		if err := s.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.Session.Settings.Model != "a" || s.Session.Settings.Effort != "high" {
+		t.Fatalf("settings = %+v", s.Session.Settings)
+	}
+	if err := s.Apply(Event{Seq: 3, Type: TypeSettings, Settings: &Change{}}); err == nil {
+		t.Fatal("an empty change applied")
+	}
+}

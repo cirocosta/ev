@@ -180,6 +180,29 @@ func (s *Session) Submit(client string, input event.Input) error {
 	return nil
 }
 
+// Configure switches the model or effort from the next turn on. A change
+// to the current settings records nothing.
+func (s *Session) Configure(client string, change event.Change) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.actionLocked(client); err != nil {
+		return err
+	}
+	current := s.state.Session.Settings
+	if change.Model == current.Model {
+		change.Model = ""
+	}
+	if change.Effort == current.Effort {
+		change.Effort = ""
+	}
+	if change == (event.Change{}) {
+		return nil
+	}
+	return s.appendLocked(event.Event{
+		Time: time.Now(), Type: event.TypeSettings, Settings: &change,
+	})
+}
+
 // Interrupt cancels turn if it is still running.
 func (s *Session) Interrupt(client, turn string) error {
 	s.mu.Lock()

@@ -22,6 +22,7 @@ const (
 	TypeTurnEnd   = "turn.end"
 	TypeCompact   = "compact"
 	TypeClose     = "close"
+	TypeSettings  = "settings"
 )
 
 // Live-only frame types. They have no sequence number and are never
@@ -76,11 +77,19 @@ type Event struct {
 	Decision  *Decision  `json:"decision,omitzero"`
 	TurnEnd   *TurnEnd   `json:"turn_end,omitzero"`
 	Compact   *Compact   `json:"compact,omitzero"`
+	Settings  *Change    `json:"settings,omitzero"`
 
 	ChildActivity *ChildActivity `json:"child_activity,omitzero"`
 	Status        *Status        `json:"status,omitzero"`
 	Live          *Live          `json:"live,omitzero"`
 	Control       *Control       `json:"control,omitzero"`
+}
+
+// Change switches the model or the reasoning effort of a session from its
+// next turn on; an empty field keeps its value.
+type Change struct {
+	Model  string `json:"model,omitzero"`
+	Effort string `json:"effort,omitzero"`
 }
 
 // Session starts a log.

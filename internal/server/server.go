@@ -56,6 +56,9 @@ type Config struct {
 	// Results holds what routines wrote, such as session labels; nil
 	// when routines are off.
 	Results *routine.Store
+	// Models are the models a client may pick for a session, the default
+	// first.
+	Models []string
 }
 
 // Info describes a server.
@@ -87,6 +90,15 @@ type ActivityReply struct {
 
 // activityWindow is how far back an activity request without since looks.
 const activityWindow = time.Hour
+
+// Models answers GET /v1/models.
+type Models struct {
+	Models  []string `json:"models"`
+	Efforts []string `json:"efforts"`
+}
+
+// Efforts are the reasoning efforts a session may use.
+var Efforts = []string{"minimal", "low", "medium", "high"}
 
 // InterruptRequest interrupts a turn.
 type InterruptRequest struct {
@@ -143,6 +155,8 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/interrupt", h.interrupt)
 	mux.HandleFunc("POST /v1/sessions/{id}/decide", h.decide)
 	mux.HandleFunc("POST /v1/sessions/{id}/claim", h.claim)
+	mux.HandleFunc("POST /v1/sessions/{id}/settings", h.configure)
+	mux.HandleFunc("GET /v1/models", h.models)
 	mux.HandleFunc("POST /v1/sessions/{id}/close", h.close)
 	mux.HandleFunc("POST /v1/shutdown", h.shutdown)
 	mux.HandleFunc("GET /v1/machines", h.machines)
@@ -296,6 +310,18 @@ func (h *handler) interrupt(w http.ResponseWriter, r *http.Request) {
 	if s, client, ok := h.target(w, r, &request); ok {
 		done(w, s.Interrupt(client, request.Turn))
 	}
+}
+
+func (h *handler) configure(w http.ResponseWriter, r *http.Request) {
+	var change event.Change
+	if s, client, ok := h.target(w, r, &change); ok {
+		done(w, s.Configure(client, change))
+	}
+}
+
+// models lists the models a client may pick, and the reasoning efforts.
+func (h *handler) models(w http.ResponseWriter, _ *http.Request) {
+	reply(w, Models{Models: h.config.Models, Efforts: Efforts})
 }
 
 func (h *handler) decide(w http.ResponseWriter, r *http.Request) {
