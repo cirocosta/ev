@@ -207,6 +207,80 @@ pub struct Machine {
     pub host: Option<Host>,
 }
 
+/// `GET /v1/machine`: what runs under ev on a server's machine.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct MachineReport {
+    #[serde(default)]
+    pub sessions: Option<Vec<SessionShells>>,
+    #[serde(default)]
+    pub projects: Option<Vec<Project>>,
+}
+
+/// A loaded session and the shell processes it keeps.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionShells {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub shells: Option<Vec<Shell>>,
+}
+
+/// One background command. `processes`, `cpu_ms`, and `rss` add up the
+/// live processes of its group, which can outlive the command.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Shell {
+    pub id: String,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub started: Option<Time>,
+    #[serde(default)]
+    pub processes: u32,
+    #[serde(default)]
+    pub cpu_ms: u64,
+    #[serde(default)]
+    pub rss: u64,
+}
+
+/// A directory that sessions work in, and its git state.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Project {
+    pub dir: String,
+    #[serde(default)]
+    pub sessions: u32,
+    #[serde(default)]
+    pub running: u32,
+    #[serde(default)]
+    pub git: Option<Git>,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Git {
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub upstream: String,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+    #[serde(default)]
+    pub dirty: u32,
+}
+
 #[derive(Deserialize)]
 struct ErrorBody {
     error: String,
@@ -316,6 +390,16 @@ impl Client {
     pub fn activity(&self, since: &str) -> Result<Option<Activity>, Error> {
         match self.get_json(&format!("/v1/activity?since={since}")) {
             Ok(activity) => Ok(Some(activity)),
+            Err(Error::Refused { status: 404, .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// What runs on the server's machine, or `None` from a server that
+    /// predates the report.
+    pub fn machine(&self) -> Result<Option<MachineReport>, Error> {
+        match self.get_json("/v1/machine") {
+            Ok(report) => Ok(Some(report)),
             Err(Error::Refused { status: 404, .. }) => Ok(None),
             Err(err) => Err(err),
         }
@@ -442,6 +526,19 @@ mod tests {
         );
         assert!(s.spans[0].end.is_some());
         assert_eq!((s.spans[1].end, s.spans[1].name.as_str()), (None, "shell"));
+    }
+
+    #[test]
+    fn decodes_machine_reports() {
+        let raw = r#"{"time":"2026-10-18T10:00:00Z","sessions":[{"id":"a","cwd":"/w","status":"idle","shells":[{"id":"sh1","command":"sleep 600","pid":42,"running":true,"started":"2026-10-18T09:59:00Z","processes":1,"cpu_ms":12,"rss":1048576}]}],"projects":[{"dir":"/w","sessions":2,"git":{"branch":"main","dirty":3}},{"dir":"/gone","sessions":1,"error":"not a git repository"}]}"#;
+        let report: MachineReport = serde_json::from_str(raw).unwrap();
+        let shells = report.sessions.unwrap()[0].shells.clone().unwrap();
+        assert_eq!((shells[0].pid, shells[0].rss), (42, 1 << 20));
+        let projects = report.projects.unwrap();
+        assert_eq!(projects[0].git.as_ref().map(|g| g.dirty), Some(3));
+        assert!(projects[1].git.is_none());
+        let empty: MachineReport = serde_json::from_str(r#"{"sessions":null}"#).unwrap();
+        assert!(empty.sessions.is_none());
     }
 
     #[test]
