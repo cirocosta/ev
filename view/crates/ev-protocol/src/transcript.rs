@@ -4,9 +4,9 @@ use sha2::{Digest, Sha256};
 
 use crate::event::{
     Answer, Approval, Decision, Event, Facts, Mark, ModelCall, Plan, Question, ROLE_ASSISTANT,
-    ROLE_TOOL, ROLE_USER, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION,
-    TYPE_DISCARD, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, Time, ToolCall,
-    TurnEnd,
+    ROLE_TOOL, ROLE_USER, Review, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT,
+    TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END,
+    TYPE_TURN_START, Time, ToolCall, TurnEnd,
 };
 use crate::state::{FoldError, State};
 
@@ -17,6 +17,8 @@ use crate::state::{FoldError, State};
 pub struct Transcript {
     pub state: State,
     pub entries: Vec<Entry>,
+    /// The reviews that inputs carried, by input id, in order.
+    pub reviews: Vec<(String, Review)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -198,6 +200,12 @@ impl Transcript {
             return;
         }
         match e.kind.as_str() {
+            TYPE_INPUT => {
+                if let Some(input) = e.input.as_ref().filter(|i| i.review.is_some()) {
+                    let review = input.review.clone().unwrap_or_default();
+                    self.reviews.push((input.id.clone(), review));
+                }
+            }
             TYPE_TURN_START => self.start_turn(e),
             TYPE_MESSAGE => self.message(e),
             TYPE_APPROVAL => self.approval(e),

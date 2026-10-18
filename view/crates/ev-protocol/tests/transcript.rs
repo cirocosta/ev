@@ -584,3 +584,20 @@ fn answers_keep_their_marks() {
     assert!(marks[0].iter().all(ev_protocol::Mark::is_ev));
     assert_eq!(marks[1].len(), 0);
 }
+
+#[test]
+fn inputs_keep_their_reviews() {
+    let events: Vec<ev_protocol::Event> = [
+        r#"{"seq":1,"time":"2026-10-19T00:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"m","permissions":"full-access"}}}"#,
+        r#"{"seq":2,"time":"2026-10-19T00:00:01Z","type":"input","input":{"id":"a","text":"Review: 1 comment","mode":"queue","review":{"summary":"s","comments":[{"kind":"diff","anchor":"diff:c1:2-3","comment":"why","extra":1}]}}}"#,
+        r#"{"seq":3,"time":"2026-10-19T00:00:02Z","type":"input","input":{"id":"b","text":"plain","mode":"queue","review":{"comments":7}}}"#,
+    ]
+    .iter()
+    .map(|line| serde_json::from_str(line).unwrap())
+    .collect();
+    let t = Transcript::from_events(&events);
+    assert_eq!(t.reviews.len(), 1, "a malformed review is dropped");
+    let (input, review) = &t.reviews[0];
+    assert_eq!((input.as_str(), review.summary.as_str()), ("a", "s"));
+    assert_eq!(review.comments[0].anchor, "diff:c1:2-3");
+}

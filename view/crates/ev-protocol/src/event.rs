@@ -138,6 +138,50 @@ pub struct Input {
     pub id: String,
     pub text: String,
     pub mode: String,
+    /// Comments on parts of the session, whose text the server writes;
+    /// dropped when malformed.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub review: Option<Review>,
+}
+
+/// A reader's comments on parts of a session, sent as one input.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Review {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    pub comments: Vec<Comment>,
+}
+
+// comment kinds: what a comment is about.
+pub const COMMENT_DIFF: &str = "diff";
+pub const COMMENT_TEXT: &str = "text";
+pub const COMMENT_PROMPT: &str = "prompt";
+pub const COMMENT_TOOL: &str = "tool";
+pub const COMMENT_TEST: &str = "test";
+pub const COMMENT_PLAN: &str = "plan";
+pub const COMMENT_QUESTION: &str = "question";
+
+/// One comment of a review: what it is about (`kind`), where a client
+/// shows it (`anchor`), where and what it is for the model (`location`,
+/// `quote`), and the text that should replace quoted diff lines.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Comment {
+    pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub anchor: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub location: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub quote: String,
+    pub comment: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub suggestion: String,
 }
 
 /// Queued input that will not run.
