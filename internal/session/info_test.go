@@ -21,7 +21,8 @@ func TestInfoCarriesWhatWaits(t *testing.T) {
 	info := s.Info()
 	if info.Status != StatusApproval || info.Approval == nil ||
 		info.Approval.ID != approval.ID || info.Approval.Tool != "shell" ||
-		info.Approval.Hint != "make test make lint" || info.Started.IsZero() {
+		info.Approval.Hint != "make test make lint" || info.Started.IsZero() ||
+		info.Turn == "" {
 		t.Fatalf("info = %+v, approval %+v", info, info.Approval)
 	}
 	if err := s.Decide("a", event.Decision{Approval: approval.ID}); err != nil {
@@ -39,7 +40,8 @@ func TestInfoCarriesWhatWaits(t *testing.T) {
 	}
 	await(t, sub, event.TypeTurnEnd)
 	info = s.Info()
-	if info.Question != nil || info.Ended == nil || info.Ended.Status != event.Done ||
+	if info.Question != nil || info.Turn != "" || info.Ended == nil ||
+		info.Ended.Status != event.Done ||
 		info.Model != "fake" {
 		t.Fatalf("info = %+v", info)
 	}
