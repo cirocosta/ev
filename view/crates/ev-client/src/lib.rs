@@ -89,8 +89,31 @@ pub struct Host {
     pub cpus: u32,
     #[serde(default)]
     pub load1: f64,
+    /// Bytes; zero when the machine does not report it.
+    #[serde(default)]
+    pub mem_total: u64,
+    #[serde(default)]
+    pub mem_available: u64,
+    /// Seconds since the machine booted; zero when unknown.
+    #[serde(default)]
+    pub uptime: u64,
+    #[serde(default)]
+    pub sessions: Counts,
+    #[serde(default)]
+    pub shells: u32,
     #[serde(default)]
     pub dir: String,
+}
+
+/// The loaded sessions of a server by status.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct Counts {
+    #[serde(default)]
+    pub running: u32,
+    #[serde(default)]
+    pub approval: u32,
+    #[serde(default)]
+    pub idle: u32,
 }
 
 /// One entry of `GET /v1/sessions`.
@@ -353,6 +376,19 @@ mod tests {
         let machines: Vec<Machine> = serde_json::from_str(raw).unwrap();
         assert!(machines[0].this);
         assert_eq!(machines[1].host.as_ref().map(|h| h.cpus), Some(16));
+    }
+
+    #[test]
+    fn decodes_host_health() {
+        let raw = r#"{"os":"linux","cpus":2,"load1":0.5,"mem_total":2048,"mem_available":512,"uptime":90,"sessions":{"running":1,"approval":0,"idle":3},"shells":2}"#;
+        let host: Host = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            (host.mem_total, host.mem_available, host.uptime),
+            (2048, 512, 90)
+        );
+        assert_eq!(host.sessions.running + host.sessions.idle, 4);
+        let old: Host = serde_json::from_str(r#"{"os":"darwin","cpus":8}"#).unwrap();
+        assert_eq!((old.mem_available, old.uptime), (0, 0));
     }
 }
 
