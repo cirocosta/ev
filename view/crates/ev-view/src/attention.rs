@@ -3,13 +3,18 @@
 //! last showed the session. The viewer keeps what it showed in a small
 //! file beside the local server's state, so unread survives a restart.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ev_client::SessionInfo;
 use ev_protocol::Time;
-use gpui::{Div, Rgba, Styled, div, prelude::*, px};
+use gpui::{
+    Bounds, Context, Div, IntoElement, Pixels, Render, Rgba, Styled, Window, canvas, div,
+    prelude::*, px,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::theme;
@@ -85,10 +90,23 @@ pub fn breath(start: Instant, now: Instant) -> f32 {
 /// one.
 pub const SLOT: f32 = 14.;
 const DOT: f32 = 7.;
-const HALO: f32 = 13.;
+const HALO: f32 = 14.;
 
-/// A dot for `mark`, centered in its slot; `phase` is the breath.
-pub fn dot(mark: Mark, phase: f32) -> Div {
+/// Where a moving dot was last drawn, and the area that clipped it.
+#[derive(Debug, Clone, Copy)]
+pub struct Spot {
+    pub bounds: Bounds<Pixels>,
+    pub clip: Bounds<Pixels>,
+    pub mark: Mark,
+}
+
+/// The moving dots of the last frame that drew the sidebar.
+pub type Spots = Rc<RefCell<Vec<Spot>>>;
+
+/// A still dot for `mark`, centered in its slot. A moving dot records
+/// where it is in `spots`, so that `Halos` can animate it without
+/// drawing the sidebar again.
+pub fn dot(mark: Mark, spots: Option<&Spots>) -> Div {
     let slot = div()
         .relative()
         .w(px(SLOT))
@@ -98,18 +116,87 @@ pub fn dot(mark: Mark, phase: f32) -> Div {
         .items_center()
         .justify_center();
     let solid = |color: Rgba| div().size(px(DOT)).rounded_full().bg(color);
-    match mark {
-        Mark::Quiet => slot,
-        Mark::Unread => slot.child(solid(theme::attention())),
+    let slot = match mark {
+        Mark::Quiet => return slot,
+        Mark::Unread | Mark::Approval | Mark::Question => slot.child(solid(theme::attention())),
         Mark::Failed => slot.child(solid(theme::danger())),
-        Mark::Running => slot.child(solid(theme::muted()).opacity(0.35 + 0.5 * phase)),
-        Mark::Approval | Mark::Question => {
-            let size = DOT + (HALO - DOT) * phase;
-            let mut halo = theme::attention();
-            halo.a = 0.35 * (1. - phase) + 0.08;
-            slot.child(div().absolute().size(px(size)).rounded_full().bg(halo))
-                .child(solid(theme::attention()))
+        Mark::Running => slot.child(solid(theme::muted()).opacity(0.6)),
+    };
+    match spots.filter(|_| mark.moves()) {
+        Some(spots) => {
+            let spots = spots.clone();
+            slot.child(
+                canvas(
+                    move |bounds, window, _| {
+                        let clip = window.content_mask().bounds;
+                        spots.borrow_mut().push(Spot { bounds, clip, mark });
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
         }
+        None => slot,
+    }
+}
+
+/// Draws the moving part of each dot over the window: a breathing halo
+/// for what waits, a soft pulse for what runs. Only this view redraws on
+/// each frame of the breath.
+pub struct Halos {
+    pub spots: Spots,
+    start: Instant,
+    /// How many times it drew, for tests and traces.
+    pub frames: usize,
+}
+
+impl Halos {
+    pub fn new(spots: Spots) -> Self {
+        Self {
+            spots,
+            start: Instant::now(),
+            frames: 0,
+        }
+    }
+}
+
+impl Render for Halos {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let _trace = crate::perf::span("halos");
+        self.frames += 1;
+        let phase = breath(self.start, Instant::now());
+        let spots = self.spots.borrow();
+        div().absolute().inset_0().children(
+            spots
+                .iter()
+                .filter(|s| s.clip.contains(&s.bounds.center()))
+                .map(|spot| {
+                    let center = spot.bounds.center();
+                    let (color, size, alpha, dot) = match spot.mark {
+                        Mark::Running => (theme::muted(), DOT + 3. * phase, 0.25 * phase, None),
+                        _ => (
+                            theme::attention(),
+                            DOT + (HALO - DOT) * phase,
+                            0.32 * (1. - phase) + 0.1,
+                            Some(theme::attention()),
+                        ),
+                    };
+                    let mut halo = color;
+                    halo.a = alpha;
+                    let around = |size: f32| {
+                        div()
+                            .absolute()
+                            .left(center.x - px(size / 2.))
+                            .top(center.y - px(size / 2.))
+                            .size(px(size))
+                            .rounded_full()
+                    };
+                    div()
+                        .child(around(size).bg(halo))
+                        .children(dot.map(|c| around(DOT).bg(c)))
+                }),
+        )
     }
 }
 

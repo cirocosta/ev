@@ -5,19 +5,19 @@ use ev_client::{Client, SessionInfo};
 use gpui::{
     AnyElement, AnyView, Context, Div, Entity, FocusHandle, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, StyleRefinement, Styled,
-    Subscription, Task, Window, actions, div, prelude::*, px,
+    Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
 };
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod card;
 #[cfg(test)]
 mod perf;
 
-use crate::attention::{self, Mark, Seen};
+use crate::attention::{self, Halos, Mark, Seen, Spots};
 
 use crate::cards::{chevron, clickable, drag_region};
 use crate::crumbs::{Crumb, Reveal, Trail};
@@ -93,13 +93,36 @@ pub struct Root {
     /// timer that redraws them; none when no drawn dot moves.
     frames: Cell<Option<Duration>>,
     breath: Option<(Duration, Task<()>)>,
-    breath_start: Instant,
+    /// Where the moving dots are, and the view that animates them.
+    spots: Spots,
+    halos: Entity<Halos>,
+    sidebar_view: Entity<Sidebar>,
+    /// A view that stands in for a session in tests.
+    #[cfg(test)]
+    probe: Option<AnyView>,
     _machines: Task<()>,
 }
 
 impl Root {
     pub fn new(open: Option<String>, cx: &mut Context<Self>) -> Self {
-        let rx = feed::machines();
+        Self::with_feed(open, feed::machines(), Seen::load(), cx)
+    }
+
+    /// A window fed listings by `rx`, with `seen` as what it showed.
+    fn with_feed(
+        open: Option<String>,
+        rx: async_channel::Receiver<Result<Vec<MachineSessions>, String>>,
+        seen: Seen,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let me = cx.entity();
+        let sidebar_view = cx.new(|cx| Sidebar {
+            root: me.downgrade(),
+            renders: 0,
+            _root: cx.observe(&me, |_, _, cx| cx.notify()),
+        });
+        let spots = Spots::default();
+        let halos = cx.new(|_| Halos::new(spots.clone()));
         let task = cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
                 let applied = this.update(cx, |root, cx| {
@@ -142,7 +165,7 @@ impl Root {
             frozen: None,
             sidebar_scroll: ScrollHandle::new(),
             scroll_to: None,
-            seen: Seen::load(),
+            seen,
             hover: None,
             card: None,
             card_hovered: false,
@@ -151,7 +174,11 @@ impl Root {
             sending: HashSet::new(),
             frames: Cell::new(None),
             breath: None,
-            breath_start: Instant::now(),
+            spots,
+            halos,
+            sidebar_view,
+            #[cfg(test)]
+            probe: None,
             _machines: task,
         }
     }
@@ -296,11 +323,12 @@ impl Root {
         if self.breath.as_ref().map(|(every, _)| *every) == want {
             return;
         }
+        let halos = self.halos.downgrade();
         self.breath = want.map(|every| {
-            let task = cx.spawn(async move |this, cx| {
+            let task = cx.spawn(async move |_, cx| {
                 loop {
                     cx.background_executor().timer(every).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    if halos.update(cx, |_, cx| cx.notify()).is_err() {
                         return;
                     }
                 }
@@ -574,7 +602,7 @@ impl Root {
             }
         }
         div()
-            .w(px(272.))
+            .w(px(SIDEBAR))
             .h_full()
             .flex_none()
             .flex()
@@ -1157,7 +1185,7 @@ impl Root {
                     root.select(machine.clone(), id.clone(), client, cx);
                 }
             }))
-            .child(attention::dot(mark, self.phase()))
+            .child(attention::dot(mark, Some(&self.spots)))
             .child(
                 div()
                     .flex_1()
@@ -1217,9 +1245,16 @@ impl Root {
         .child(icons::icon(Icon::Archive, 12., theme::muted()))
     }
 
-    /// Where the halo's breath is this frame.
-    fn phase(&self) -> f32 {
-        attention::breath(self.breath_start, Instant::now())
+    /// Draws the sidebar for its own view: the moving dots it draws
+    /// decide how often the halos redraw.
+    fn draw_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let _trace = crate::perf::span("sidebar");
+        let scroll_to = self.scroll_to.take();
+        self.spots.borrow_mut().clear();
+        self.frames.set(None);
+        let sidebar = self.sidebar(scroll_to.as_ref(), cx);
+        self.sync_breath(cx);
+        sidebar
     }
 }
 
@@ -1520,7 +1555,6 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _trace = crate::perf::span("root");
         theme::set_appearance(window.appearance());
-        let scroll_to = self.scroll_to.take();
         // the main view redraws only when it changes, not on each frame of
         // the sidebar's dots.
         let cached = |view: AnyView| {
@@ -1529,20 +1563,21 @@ impl Render for Root {
             style.size.height = Some(gpui::relative(1.).into());
             view.cached(style)
         };
-        let main = match (&self.machine_page, &self.session) {
-            (Some(page), _) => div()
+        let view: Option<AnyView> = match (&self.machine_page, &self.session) {
+            (Some(page), _) => Some(page.clone().into()),
+            (None, Some(session)) => Some(session.clone().into()),
+            (None, None) => None,
+        };
+        #[cfg(test)]
+        let view = view.or_else(|| self.probe.clone());
+        let main = match view {
+            Some(view) => div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(cached(page.clone().into()))
+                .child(cached(view))
                 .into_any_element(),
-            (None, Some(session)) => div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(cached(session.clone().into()))
-                .into_any_element(),
-            (None, None) => div()
+            None => div()
                 .flex_1()
                 .h_full()
                 .flex()
@@ -1553,9 +1588,11 @@ impl Render for Root {
                 .child("Select a session")
                 .into_any_element(),
         };
-        self.frames.set(None);
-        let sidebar = self.sidebar(scroll_to.as_ref(), cx);
-        self.sync_breath(cx);
+        let mut style = StyleRefinement::default();
+        style.size.width = Some(px(SIDEBAR).into());
+        style.size.height = Some(gpui::relative(1.).into());
+        style.flex_shrink = Some(0.);
+        let sidebar = AnyView::from(self.sidebar_view.clone()).cached(style);
         let menu = self.menu(cx);
         div()
             .track_focus(&self.focus)
@@ -1570,7 +1607,30 @@ impl Render for Root {
             .text_base()
             .child(sidebar)
             .child(main)
+            .child(self.halos.clone())
             .children(menu)
+    }
+}
+
+/// The sidebar's width.
+const SIDEBAR: f32 = 272.;
+
+/// The sidebar as a view of its own, drawn by the root: a frame of the
+/// halos or of the session reuses it, and it draws again only when the
+/// root changes.
+struct Sidebar {
+    root: WeakEntity<Root>,
+    /// How many times it drew, for tests.
+    renders: usize,
+    _root: Subscription,
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        self.root
+            .update(cx, Root::draw_sidebar)
+            .unwrap_or_else(|_| div().into_any_element())
     }
 }
 
