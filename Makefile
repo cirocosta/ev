@@ -1,4 +1,4 @@
-.PHONY: build install test test-short check fmt view view-run view-check view-test
+.PHONY: build install test test-short check fmt view view-run view-install view-check view-test
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
@@ -29,6 +29,12 @@ view:
 
 view-run:
 	cd view && cargo run --release
+
+# install ev-view beside ev, where `ev view` looks for it.
+view-install: view
+	@bin="$$(go env GOBIN)"; bin="$${bin:-$$(go env GOPATH)/bin}"; \
+	install -d "$$bin" && install -m 0755 view/target/release/ev-view "$$bin/ev-view" && \
+	echo "installed $$bin/ev-view"
 
 view-check:
 	cd view && cargo fmt --check && cargo clippy --all-targets -- -D warnings

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 
 	"github.com/cirocosta/ev/internal/event"
 )
@@ -21,6 +22,7 @@ Usage:
   ev resume [flags] [ID|last]   attach to a session
   ev sessions [--remote NAME]   list sessions, on every machine
   ev machines                   list the machines of your tailnet
+  ev view [open ID | canvas]    open ev-view, the native session viewer
   ev close [--remote NAME] ID   end a session
   ev serve [--listen ADDR]      run the server in the foreground
   ev stop                       stop the local server
@@ -95,9 +97,13 @@ func Run(ctx context.Context, args []string, streams IO, version string) int {
 		}
 		err = a.dispatch(ctx, args)
 	}
+	var exit *exec.ExitError
 	switch {
 	case err == nil:
 		return 0
+	case errors.As(err, &exit):
+		// a command ev ran, such as ev-view, already said what failed.
+		return exit.ExitCode()
 	case errors.Is(err, flag.ErrHelp):
 		return 0
 	case errors.Is(err, errUsage):
@@ -125,6 +131,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		"serve":    a.serve,
 		"stop":     a.stop,
 		"remote":   a.remote,
+		"view":     a.view,
 		"version": func(context.Context, []string) error {
 			_, err := fmt.Fprintln(a.io.Out, "ev", a.version)
 			return err

@@ -144,17 +144,17 @@ Rust with [rustup](https://rustup.rs) and put `~/.cargo/bin` on your
 on first use. Full Xcode is not needed.
 
 ```sh
-make view-run                 # build and open the window
-cd view
-cargo run --release -- open 3f2a          # start on a session (id prefix)
-cargo run --release -- canvas             # start on the canvas
-cargo run --release -- sessions           # list sessions of every machine
-cargo run --release -- dump --live 3f2a   # print a session as text
+make view-install          # build ev-view and install it beside ev
+ev view                    # open the window
+ev view open 3f2a          # start on a session (id prefix)
+ev view canvas             # start on the canvas
+ev view sessions           # list sessions of every machine
+ev view dump --live 3f2a   # print a session as text
 ```
 
-ev-view connects to the local server and never starts one, so run `ev` or
-`ev serve` first. The local server lists the machines of your tailnet, and
-each machine's server answers for its own sessions.
+`ev view` starts the local server when none runs, then opens ev-view
+detached from the terminal. The local server lists the machines of your
+tailnet, and each machine's server answers for its own sessions.
 
 | Key | Action |
 |---|---|
@@ -174,6 +174,7 @@ make check       # go vet and golangci-lint
 make view-test   # ev-view tests
 make view-check  # rustfmt and clippy, with warnings as errors
 make view        # build view/target/release/ev-view
+make view-run    # build and open ev-view from the checkout
 ```
 
 ev-view lives in `view/`, a Cargo workspace beside the Go module:
