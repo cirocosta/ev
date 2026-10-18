@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // ReadPrivate reads an owner-only regular file of at most limit bytes
@@ -87,29 +88,20 @@ func TryLock(path string) (*os.File, error) {
 	return nil, err
 }
 
-// Lock waits for an exclusive advisory lock on path, creating the file
-// with mode 0600. closing the returned file releases the lock; the file
-// remains on disk. if ctx ends first, Lock returns its error and a
-// background goroutine releases the lock once the pending flock returns.
+// Lock waits for an exclusive advisory lock on path, retrying TryLock
+// until ctx ends. closing the returned file releases the lock.
 func Lock(ctx context.Context, path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	fd := int(file.Fd())
-	locked := make(chan error, 1)
-	go func() { locked <- syscall.Flock(fd, syscall.LOCK_EX) }()
-	select {
-	case err := <-locked:
-		if err != nil {
-			return nil, errors.Join(err, file.Close())
+	for {
+		file, err := TryLock(path)
+		if !errors.Is(err, ErrLocked) {
+			return file, err
 		}
-		return file, nil
-	case <-ctx.Done():
-		go func() {
-			<-locked
-			_ = file.Close() // releases a lock nobody is waiting for.
-		}()
-		return nil, ctx.Err()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(lockRetry):
+		}
 	}
 }
+
+const lockRetry = 20 * time.Millisecond
