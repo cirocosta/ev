@@ -77,9 +77,8 @@ type Event struct {
 
 // Session starts a log.
 type Session struct {
-	ID      string    `json:"id"`
-	Cwd     string    `json:"cwd"`
-	Created time.Time `json:"created"`
+	ID  string `json:"id"`
+	Cwd string `json:"cwd"`
 	// Instructions are the project instructions read when the session
 	// started, so that a resumed session sees the same ones.
 	Instructions string   `json:"instructions,omitzero"`

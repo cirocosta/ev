@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
@@ -92,7 +91,6 @@ func (m *Manager) Create(
 	err = s.appendLocked(event.Event{Type: event.TypeSession, Session: &event.Session{
 		ID:           id,
 		Cwd:          cwd,
-		Created:      time.Now(),
 		Instructions: projectInstructions(cwd, m.deps.UserHome, m.deps.ConfigDir),
 		Settings:     settings,
 		Parent:       parent,

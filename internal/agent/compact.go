@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 const (
@@ -104,21 +106,23 @@ func keepFrom(messages []llm.Message, tokens int) int {
 func transcript(messages []llm.Message) string {
 	var out strings.Builder
 	for _, m := range messages {
-		fmt.Fprintf(&out, "[%s] %s\n", m.Role, quote(m.Text))
+		fmt.Fprintf(&out, "[%s] %s\n", m.Role, tool.CapAt(m.Text, maxQuoted))
 		for _, call := range m.ToolCalls {
-			fmt.Fprintf(&out, "[call %s] %s\n", call.Name, quote(string(call.Arguments)))
+			fmt.Fprintf(
+				&out,
+				"[call %s] %s\n",
+				call.Name,
+				tool.CapAt(string(call.Arguments), maxQuoted),
+			)
 		}
 	}
 	text := out.String()
 	if len(text) > maxTranscript {
-		text = "[earlier transcript omitted]\n" + text[len(text)-maxTranscript:]
+		start := len(text) - maxTranscript
+		for start < len(text) && !utf8.RuneStart(text[start]) {
+			start++
+		}
+		text = "[earlier transcript omitted]\n" + text[start:]
 	}
 	return text
-}
-
-func quote(text string) string {
-	if len(text) <= maxQuoted {
-		return text
-	}
-	return text[:maxQuoted/2] + "\n[...]\n" + text[len(text)-maxQuoted/2:]
 }

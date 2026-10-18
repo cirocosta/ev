@@ -20,7 +20,8 @@ import (
 const maxSubagents = 4
 
 // tooManySubagents is the result of a subagent call past maxSubagents.
-const tooManySubagents = "at most 4 subagents run at once; wait for these first"
+var tooManySubagents = fmt.Sprintf(
+	"at most %d subagents run at once; wait for these first", maxSubagents)
 
 // maxEmpty is how many responses with neither text nor tool calls are
 // accepted in a row before the turn fails.
