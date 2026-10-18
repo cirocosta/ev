@@ -139,6 +139,7 @@ impl Composer<'_> {
                         div()
                             .id("composer-text")
                             .ml_2()
+                            .text_size(px(theme::TEXT))
                             .flex_1()
                             .min_w_0()
                             .max_h(px(220.))

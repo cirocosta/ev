@@ -2362,7 +2362,7 @@ impl SessionView {
             rows_view.read(cx).render_row(ix, &rows_view)
         })
         .flex_1()
-        .text_size(px(14.))
+        .text_size(px(theme::TEXT))
         .pb(Pixels::from(24.));
         let (model, effort) = self.picked();
         let empty = self.editor.read(cx).text().trim().is_empty();

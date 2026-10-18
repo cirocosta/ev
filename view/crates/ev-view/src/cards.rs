@@ -117,7 +117,7 @@ pub fn turn_header(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_sm()
+                .text_size(px(theme::SMALL))
                 .text_color(theme::muted())
                 .child(prompt.lines().next().unwrap_or_default().to_string()),
         ),
@@ -191,9 +191,10 @@ pub fn user(
     };
     let mut bubble = div()
         .max_w(relative(0.9))
-        .px_3()
-        .py_1p5()
-        .rounded(px(10.))
+        .px(px(10.))
+        .py(px(5.))
+        .rounded(px(8.))
+        .text_size(px(theme::SMALL))
         .bg(theme::bubble())
         .child(shown);
     if long {
@@ -204,7 +205,7 @@ pub fn user(
                     .px_1()
                     .mx(px(-4.))
                     .rounded_sm()
-                    .text_sm()
+                    .text_xs()
                     .text_color(theme::link())
                     .hover(|b| b.bg(theme::hover()))
                     .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_full(key, cx)))
@@ -355,7 +356,7 @@ fn call_line(id: ElementId) -> Stateful<Div> {
         .px_1()
         .mx(px(-4.))
         .rounded_md()
-        .text_sm()
+        .text_size(px(theme::SMALL))
         .hover(|line| line.bg(theme::hover()))
 }
 
@@ -704,7 +705,7 @@ pub fn plan_step(step: &Step) -> Div {
         .flex()
         .items_start()
         .py(px(3.))
-        .text_sm()
+        .text_size(px(theme::SMALL))
         .child(
             div()
                 .h(px(18.))
@@ -834,7 +835,7 @@ pub fn child_status(text: String) -> AnyElement {
         .h(px(24.))
         .flex()
         .items_center()
-        .text_sm()
+        .text_size(px(theme::SMALL))
         .text_color(theme::faint())
         .child(text)
         .into_any_element()
@@ -988,7 +989,7 @@ pub fn approval(
         .items_center()
         .h(px(24.))
         .px_2()
-        .text_sm()
+        .text_size(px(theme::SMALL))
         .child(div().w(px(14.)).flex_none())
         .child(div().flex_none().text_color(color).child(state))
         .child(
