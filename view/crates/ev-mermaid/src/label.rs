@@ -1,0 +1,190 @@
+//! Labels: Mermaid text broken into measured lines.
+//!
+//! Follows Pele's `src/text/label.ts` (MIT, see NOTICE): `<br>` and `\n`
+//! break lines, entities decode, markup tags and Markdown emphasis drop
+//! out, and long lines wrap at word boundaries.
+
+use crate::scene::{Font, Measure};
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Label {
+    pub lines: Vec<String>,
+    pub width: f64,
+    pub height: f64,
+    pub font: Option<Font>,
+}
+
+impl Label {
+    fn line_height(&self) -> f64 {
+        self.font.map_or(0., |f| f64::from(f.line_height()))
+    }
+
+    /// The middle of each line, for a label centered at `y`.
+    pub fn line_centers(&self, y: f64) -> impl Iterator<Item = (f64, &str)> {
+        let lh = self.line_height();
+        let top = y - self.height / 2.;
+        self.lines.iter().enumerate().map(move |(i, line)| {
+            #[allow(clippy::cast_precision_loss)] // labels have few lines
+            let i = i as f64;
+            (top + lh * (i + 0.5), line.as_str())
+        })
+    }
+}
+
+/// Lays out `text` in `font`, wrapping lines wider than `wrap`.
+pub fn layout(text: &str, font: Font, measure: &dyn Measure, wrap: f64) -> Label {
+    let text = clean(text);
+    if text.trim().is_empty() {
+        return Label::default();
+    }
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        wrap_line(line.trim(), font, measure, wrap, &mut lines);
+    }
+    let width = lines
+        .iter()
+        .map(|l| f64::from(measure.width(l, font)))
+        .fold(0., f64::max);
+    #[allow(clippy::cast_precision_loss)] // labels have few lines
+    let height = lines.len() as f64 * f64::from(font.line_height());
+    Label {
+        lines,
+        width,
+        height,
+        font: Some(font),
+    }
+}
+
+fn wrap_line(line: &str, font: Font, measure: &dyn Measure, wrap: f64, out: &mut Vec<String>) {
+    let fits = |s: &str| f64::from(measure.width(s, font)) <= wrap;
+    if fits(line) {
+        out.push(line.to_string());
+        return;
+    }
+    let mut current = String::new();
+    for word in line.split_whitespace() {
+        let candidate = if current.is_empty() {
+            word.to_string()
+        } else {
+            format!("{current} {word}")
+        };
+        if current.is_empty() || fits(&candidate) {
+            current = candidate;
+        } else {
+            out.push(std::mem::replace(&mut current, word.to_string()));
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+}
+
+/// Turns Mermaid label text into plain lines joined by `\n`.
+pub fn clean(text: &str) -> String {
+    let text = text.trim();
+    // a "`markdown string`" keeps its words and drops the backticks.
+    let text = text
+        .strip_prefix('`')
+        .and_then(|t| t.strip_suffix('`'))
+        .unwrap_or(text);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '<' {
+            if let Some(end) = rest.find('>') {
+                let tag = rest[1..end].trim().trim_end_matches('/').trim();
+                let name = tag
+                    .trim_start_matches('/')
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("");
+                if name.eq_ignore_ascii_case("br") {
+                    out.push('\n');
+                    rest = &rest[end + 1..];
+                    continue;
+                }
+                if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                    rest = &rest[end + 1..];
+                    continue;
+                }
+            }
+        } else if rest.starts_with("\\n") {
+            out.push('\n');
+            rest = &rest[2..];
+            continue;
+        } else if c == '&' || c == '#' {
+            if let Some((decoded, used)) = entity(rest) {
+                out.push(decoded);
+                rest = &rest[used..];
+                continue;
+            }
+        } else if rest.starts_with("**") || rest.starts_with("__") {
+            rest = &rest[2..];
+            continue;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// Decodes an HTML entity (`&amp;`) or Mermaid's form (`#quot;`, `#35;`)
+/// at the start of `s`.
+fn entity(s: &str) -> Option<(char, usize)> {
+    let end = s.find(';')?;
+    if !(2..=10).contains(&end) {
+        return None;
+    }
+    let body = &s[1..end];
+    let decoded = if let Some(num) = body.strip_prefix('#') {
+        let code = match num.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => num.parse().ok()?,
+        };
+        char::from_u32(code)?
+    } else if body.chars().all(|c| c.is_ascii_digit()) && s.starts_with('#') {
+        char::from_u32(body.parse().ok()?)?
+    } else {
+        match body {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            "nbsp" => ' ',
+            "copy" => '\u{a9}',
+            "rarr" => '\u{2192}',
+            "larr" => '\u{2190}',
+            "hellip" => '\u{2026}',
+            "mdash" => '\u{2014}',
+            "ndash" => '\u{2013}',
+            _ => return None,
+        }
+    };
+    Some((decoded, end + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::{FixedWidth, Weight};
+
+    const FONT: Font = Font::sans(10., Weight::Regular);
+
+    #[test]
+    fn breaks_lines_and_drops_markup() {
+        assert_eq!(clean("a<br/>b<br>c\\nd"), "a\nb\nc\nd");
+        assert_eq!(clean("<b>bold</b> and **strong**"), "bold and strong");
+        assert_eq!(clean("#quot;x#quot; &amp; #35;"), "\"x\" & #");
+        assert_eq!(clean("`a **b**`"), "a b");
+        assert_eq!(clean("1 < 2"), "1 < 2");
+    }
+
+    #[test]
+    fn wraps_long_lines_at_words() {
+        let label = layout("one two three four", FONT, &FixedWidth(1.), 100.);
+        assert_eq!(label.lines, ["one two", "three four"]);
+        assert!((label.width - 100.).abs() < 0.01);
+        assert!((label.height - 30.).abs() < 0.01);
+    }
+}
