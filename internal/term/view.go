@@ -132,7 +132,7 @@ func (v *View) assistant(m *event.Message) error {
 	for _, call := range m.ToolCalls {
 		v.calls[call.ID] = call
 	}
-	text := strings.TrimSpace(m.Text)
+	text := strings.TrimSpace(Unmark(m.Text, m.Marks))
 	if text == "" {
 		return v.showCalls(m.ToolCalls)
 	}

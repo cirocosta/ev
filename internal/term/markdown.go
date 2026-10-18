@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"charm.land/glamour/v2"
+
+	"github.com/cirocosta/ev/internal/event"
 )
 
 // padding matches the spaces glamour pads each line with to the wrap
@@ -37,4 +39,27 @@ func Markdown(width func() int) func(string) string {
 		}
 		return padding.ReplaceAllString(strings.Trim(rendered, "\n"), "\x1b[m")
 	}
+}
+
+// Unmark replaces each ev: link of text with its words, which the
+// terminal shows plainly; file links stay links. Marks out of order or
+// out of range leave text as it is.
+func Unmark(text string, marks []event.Mark) string {
+	var b strings.Builder
+	at := 0
+	for _, m := range marks {
+		if m.Kind == event.MarkFile {
+			continue
+		}
+		start, end := m.Src[0], m.Src[1]
+		if start < at || m.Text[0] < start || m.Text[1] < m.Text[0] || end < m.Text[1] ||
+			end > len(text) {
+			return text
+		}
+		b.WriteString(text[at:start])
+		b.WriteString(text[m.Text[0]:m.Text[1]])
+		at = end
+	}
+	b.WriteString(text[at:])
+	return b.String()
 }
