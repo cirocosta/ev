@@ -182,3 +182,31 @@ func TestShellPollArgumentsRemainVisible(t *testing.T) {
 		t.Fatal(s.expanded)
 	}
 }
+
+func TestStreamedTextShowsInTheLiveRegion(t *testing.T) {
+	var out bytes.Buffer
+	e := NewEditor(&out, 20, 0)
+	v := NewView(e, ViewOptions{})
+	apply := func(e event.Event) {
+		t.Helper()
+		if err := v.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(event.Event{Type: event.TypeLive, Live: &event.Live{Text: "an answer "}})
+	apply(event.Event{Type: event.TypeText, Text: &event.Text{
+		Offset: 10, Delta: "that wraps on a narrow terminal",
+	}})
+	if !strings.Contains(e.latest, "an answer that") || !strings.Contains(e.latest, "\n") {
+		t.Fatalf("latest = %q", e.latest)
+	}
+	if strings.Contains(out.String(), "\r\nan answer") {
+		t.Fatal("streamed text reached the scrollback")
+	}
+	apply(event.Event{Type: event.TypeMessage, Message: &event.Message{
+		Message: llm.Message{Role: llm.Assistant, Text: "the final answer"},
+	}})
+	if e.latest != "" || !strings.Contains(out.String(), "the final answer") {
+		t.Fatalf("latest = %q after the message", e.latest)
+	}
+}

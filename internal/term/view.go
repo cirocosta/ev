@@ -9,6 +9,9 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
@@ -42,6 +45,10 @@ type View struct {
 	steps string
 	// asked is the question that waits for an answer, nil when none does.
 	asked *event.Question
+	// streamed is the text the model streams; streaming is set while the
+	// live region shows it.
+	streamed  event.Streamed
+	streaming bool
 }
 
 // ViewOptions configure a view.
@@ -63,6 +70,11 @@ func NewView(out io.Writer, o ViewOptions) *View {
 
 // Apply renders one event.
 func (v *View) Apply(e event.Event) error {
+	if v.streamed.Apply(e) {
+		if err := v.stream(); err != nil {
+			return err
+		}
+	}
 	var err error
 	switch e.Type {
 	case event.TypeChildActivity:
@@ -365,6 +377,55 @@ func resultText(call llm.ToolCall, text string) string {
 		text = pretty.String()
 	}
 	return Sanitize(text)
+}
+
+// streamTail is how much of the streamed text the live region keeps; it
+// shows only the last rows that fit.
+const streamTail = 8 << 10
+
+// stream shows the end of the streamed text in the live region, wrapped
+// to the terminal, or clears it when the text cleared. The assistant
+// message then prints the final text to the scrollback.
+func (v *View) stream() error {
+	live, ok := v.out.(interface {
+		SetLatest(string)
+		Width() int
+	})
+	if !ok {
+		return nil
+	}
+	text := v.streamed.Text
+	if text == "" {
+		if v.streaming {
+			v.streaming = false
+			live.SetLatest("")
+		}
+		return nil
+	}
+	if !v.streaming {
+		if err := v.flush(); err != nil {
+			return err
+		}
+		v.streaming = true
+	}
+	live.SetLatest(ansi.Wrap(Sanitize(tail(text)), max(live.Width()-1, 1), ""))
+	return nil
+}
+
+// tail returns the end of text from the first line that starts in its
+// last streamTail bytes, or from a rune boundary when no line does.
+func tail(text string) string {
+	if len(text) <= streamTail {
+		return text
+	}
+	text = text[len(text)-streamTail:]
+	if i := strings.IndexByte(text, '\n'); i >= 0 {
+		return text[i+1:]
+	}
+	for text != "" && !utf8.RuneStart(text[0]) {
+		text = text[1:]
+	}
+	return text
 }
 
 // Close commits the final summary when detaching or switching sessions.

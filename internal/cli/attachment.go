@@ -100,7 +100,11 @@ func (s *attachment) onEvent(e event.Event) error {
 	if err := s.onLiveEvent(e); err != nil {
 		return err
 	}
-	s.refresh()
+	// the view redraws streamed text itself; a refresh per frame would
+	// also spin the status dots.
+	if e.Type != event.TypeText {
+		s.refresh()
+	}
 	return nil
 }
 
@@ -132,6 +136,7 @@ func (s *attachment) goLive(live *event.Live) {
 	for _, e := range s.replay[start:] {
 		_ = s.view.Apply(e)
 	}
+	_ = s.view.Apply(event.Event{Type: event.TypeLive, Live: live})
 	s.replay = nil
 	if s.state.Closed {
 		s.ui.closed, s.done = true, true
