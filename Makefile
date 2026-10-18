@@ -1,4 +1,4 @@
-.PHONY: build install test test-short check fmt
+.PHONY: build install test test-short check fmt view view-run view-check view-test
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
@@ -22,3 +22,16 @@ check:
 
 fmt:
 	golangci-lint fmt ./...
+
+# ev-view, the native session viewer in view/ (rust).
+view:
+	cd view && cargo build --release
+
+view-run:
+	cd view && cargo run --release
+
+view-check:
+	cd view && cargo fmt --check && cargo clippy --all-targets -- -D warnings
+
+view-test:
+	cd view && cargo test

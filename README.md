@@ -110,6 +110,13 @@ log per session in `sessions/`. It reads `~/.ev/settings.json`,
 `~/.ev/models.json`, `~/.ev/AGENTS.md`, and the `AGENTS.md` files of your
 projects, and never changes them. `$EV_HOME` moves `~/.ev`.
 
+## Viewer
+
+`view/` holds ev-view, a native macOS app that shows the sessions of every
+machine, follows one live, and draws subagent sessions across machines.
+It only reads. See [view/README.md](view/README.md); `make view-run`
+builds and opens it.
+
 ## Development
 
 ```sh
