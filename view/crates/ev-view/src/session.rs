@@ -8,7 +8,7 @@ use ev_client::{Client, Signal};
 use ev_protocol::{Entry, Item, TYPE_CONTROL, TYPE_LIVE, TYPE_STATUS, Transcript, Turn};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, IntoElement, ListAlignment, ListOffset, ListState,
-    ParentElement, Pixels, Render, Styled, Task, Window, div, list, px,
+    ParentElement, Pixels, Render, Styled, Task, Window, div, list, prelude::*, px,
 };
 
 use crate::cards;
@@ -17,6 +17,7 @@ use crate::inspector;
 use crate::markdown::{self, Block};
 use crate::summary;
 use crate::theme;
+use crate::timeline;
 
 /// Asks the window to open another session, such as a subagent's.
 #[derive(Debug, Clone)]
@@ -59,6 +60,9 @@ pub struct SessionView {
     expanded: HashSet<(usize, usize)>,
     /// Assistant messages parsed once; a message never changes.
     markdown: MarkdownCache,
+    /// The turn the timeline shows, by entry; `None` follows the latest.
+    timeline_turn: Option<usize>,
+    timeline_open: bool,
     _follow: Task<()>,
 }
 
@@ -96,6 +100,8 @@ impl SessionView {
             connection: Connection::Connecting,
             expanded: HashSet::new(),
             markdown: RefCell::new(HashMap::new()),
+            timeline_turn: None,
+            timeline_open: true,
             _follow: task,
         }
     }
@@ -112,6 +118,7 @@ impl SessionView {
                     self.transcript = Transcript::default();
                     self.expanded.clear();
                     self.markdown.borrow_mut().clear();
+                    self.timeline_turn = None;
                     reset = true;
                 }
                 Followed::Signal(Signal::Event(e)) => match e.kind.as_str() {
@@ -159,6 +166,65 @@ impl SessionView {
             self.list.splice(ix..ix + 1, 1);
         }
         cx.notify();
+    }
+
+    /// Shows the turn `delta` turns away in the timeline.
+    pub fn step_turn(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let turns = self.turn_entries();
+        let Some(current) = self.timeline_entry(&turns) else {
+            return;
+        };
+        let at = turns.iter().position(|e| *e == current).unwrap_or(0);
+        let Some(next) = at.checked_add_signed(delta).and_then(|i| turns.get(i)) else {
+            return;
+        };
+        self.timeline_turn = (Some(next) != turns.last()).then_some(*next);
+        cx.notify();
+    }
+
+    /// Scrolls the transcript to an item, such as a clicked timeline bar.
+    pub fn reveal(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
+        if let Some(ix) = self
+            .rows
+            .iter()
+            .position(|row| *row == Row::Item(key.0, key.1))
+        {
+            self.at_tail.set(false);
+            self.list.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        }
+    }
+
+    fn toggle_timeline(&mut self, cx: &mut Context<Self>) {
+        self.timeline_open = !self.timeline_open;
+        cx.notify();
+    }
+
+    fn turn_entries(&self) -> Vec<usize> {
+        let entries = self.transcript.entries.iter().enumerate();
+        entries
+            .filter(|(_, e)| matches!(e, Entry::Turn(_)))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn timeline_entry(&self, turns: &[usize]) -> Option<usize> {
+        self.timeline_turn
+            .filter(|e| turns.contains(e))
+            .or(turns.last().copied())
+    }
+
+    fn timeline(&self, view: &Entity<Self>) -> Option<AnyElement> {
+        let turns = self.turn_entries();
+        let entry = self.timeline_entry(&turns)?;
+        let Some(Entry::Turn(turn)) = self.transcript.entries.get(entry) else {
+            return None;
+        };
+        let number = turns.iter().position(|e| *e == entry)? + 1;
+        Some(timeline::render(turn, number, turns.len(), entry, view))
     }
 
     fn blocks(&self, key: (usize, usize), text: &str) -> Rc<Vec<Block>> {
@@ -326,6 +392,26 @@ impl Render for SessionView {
                         self.status_line()
                     )),
             );
+        let toggle = cx.listener(|view, _, _, cx| view.toggle_timeline(cx));
+        let header = header.child(
+            div()
+                .id("timeline-toggle")
+                .text_xs()
+                .text_color(theme::muted())
+                .cursor_pointer()
+                .hover(|t| t.text_color(theme::text()))
+                .on_click(toggle)
+                .child(if self.timeline_open {
+                    "▾ timeline"
+                } else {
+                    "▸ timeline"
+                }),
+        );
+        let strip = if self.timeline_open {
+            self.timeline(&view)
+        } else {
+            None
+        };
         let transcript = list(self.list.clone(), move |ix, _window, cx| {
             view.read(cx).render_row(ix, &view)
         })
@@ -342,6 +428,7 @@ impl Render for SessionView {
                     .min_w_0()
                     .h_full()
                     .child(header)
+                    .children(strip)
                     .child(transcript),
             )
             .child(inspector)

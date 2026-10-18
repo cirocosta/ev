@@ -10,6 +10,7 @@ mod root;
 mod session;
 mod summary;
 mod theme;
+mod timeline;
 mod tools;
 
 use gpui::{
