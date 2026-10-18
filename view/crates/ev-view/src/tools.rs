@@ -1,7 +1,7 @@
 //! How each ev tool call reads in the transcript: a one-line hint of its
 //! arguments, a status, and the body shown when the card is expanded.
 
-use ev_protocol::{Facts, ToolCall, ToolCallItem, ToolResult};
+use ev_protocol::{Facts, TEST_FAIL, TEST_SKIP, TestFacts, ToolCall, ToolCallItem, ToolResult};
 use serde::Deserialize;
 
 /// A command that ran this long shows how long it took.
@@ -180,6 +180,127 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
 
 fn facts(result: &ToolResult) -> Option<&Facts> {
     result.facts.as_deref()
+}
+
+/// The tests a shell run reported, as its rows show them; built once
+/// per result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tests {
+    pub total: u64,
+    pub failed: u64,
+    pub files: Vec<TestFile>,
+}
+
+/// One file, package, or test binary of a run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestFile {
+    pub name: String,
+    pub failed: bool,
+    /// Its count, such as `2 tests, 1 failed`.
+    pub summary: String,
+    pub cases: Vec<TestCase>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaseStatus {
+    Pass,
+    Fail,
+    Skip,
+}
+
+/// One test, with why it failed or was skipped when the runner said.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestCase {
+    pub name: String,
+    pub status: CaseStatus,
+    /// How long it took, when that is worth saying.
+    pub duration: Option<String>,
+    pub message: String,
+    pub location: String,
+}
+
+impl TestCase {
+    /// Whether the case opens to a message or a location.
+    pub fn opens(&self) -> bool {
+        !self.message.is_empty() || !self.location.is_empty()
+    }
+}
+
+/// A case that ran this long shows how long it took.
+const SLOW_CASE_MS: i64 = 100;
+
+/// The tests a finished shell run reported, from its facts.
+pub fn tests(call: &ToolCall, result: Option<&ToolResult>) -> Option<Tests> {
+    let result = result.filter(|r| !r.failed && !r.interrupted)?;
+    let facts = facts(result)?.tests.as_ref()?;
+    (call.name == "shell" && facts.totals.tests > 0).then(|| test_view(facts))
+}
+
+fn test_view(facts: &TestFacts) -> Tests {
+    let files = facts
+        .files
+        .iter()
+        .map(|file| {
+            let failed = file.failed() as u64;
+            TestFile {
+                name: file.file.clone(),
+                failed: failed > 0,
+                summary: count_tests(file.tests.max(file.cases.len() as u64), failed),
+                cases: file
+                    .cases
+                    .iter()
+                    .map(|c| TestCase {
+                        name: c.name.clone(),
+                        status: match c.status.as_str() {
+                            TEST_FAIL => CaseStatus::Fail,
+                            TEST_SKIP => CaseStatus::Skip,
+                            _ => CaseStatus::Pass,
+                        },
+                        duration: (c.duration_ms >= SLOW_CASE_MS)
+                            .then(|| crate::theme::duration(c.duration_ms)),
+                        message: message(c),
+                        location: c.location.clone(),
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    Tests {
+        total: facts.totals.tests,
+        failed: facts.totals.failed,
+        files,
+    }
+}
+
+/// Why a case failed, without the location it starts with when the
+/// location shows on its own.
+fn message(case: &ev_protocol::TestCase) -> String {
+    let text = case.message.trim_end();
+    let text = match text.strip_prefix(case.location.as_str()) {
+        Some(rest) if !case.location.is_empty() => rest.strip_prefix(':').unwrap_or(rest),
+        _ => text,
+    };
+    text.trim_start().to_string()
+}
+
+/// A count of tests, such as `5 tests` or `5 tests, 1 failed`.
+pub fn count_tests(tests: u64, failed: u64) -> String {
+    let count = plural(tests, "test", "tests");
+    if failed == 0 {
+        count
+    } else {
+        format!("{count}, {failed} failed")
+    }
+}
+
+/// The tests a run of calls ran and how many failed, when it ran any.
+pub fn run_tests(calls: &[&ToolCallItem]) -> Option<(u64, u64)> {
+    let totals = calls
+        .iter()
+        .filter(|c| c.call.name == "shell")
+        .filter_map(|c| c.result.as_ref().and_then(facts)?.tests.as_ref())
+        .map(|t| (t.totals.tests, t.totals.failed));
+    totals.reduce(|(t, f), (tests, failed)| (t + tests, f + failed))
 }
 
 /// How a quiet fact after a call reads.
@@ -571,6 +692,46 @@ mod tests {
             status(&shell, Some(&away)),
             Status::Background("sh3".into())
         );
+    }
+
+    #[test]
+    fn tests_read_from_their_facts() {
+        let shell = call("shell", json!({"command":"go test -v ./..."}));
+        let ran = with_facts(
+            "",
+            json!({"shell":{"id":"sh1","exit_code":1},"tests":{"runner":"go","files":[
+                {"file":"example.com/m","tests":3,"cases":[
+                    {"name":"TestAdd","status":"pass","duration_ms":120},
+                    {"name":"TestSub","status":"fail","message":"m_test.go:9: want 1\n","location":"m_test.go:9"},
+                    {"name":"TestMul","status":"skip"}]}],
+                "totals":{"tests":3,"passed":1,"failed":1,"skipped":1}}}),
+        );
+        let run = tests(&shell, Some(&ran)).unwrap();
+        assert_eq!((run.total, run.failed), (3, 1));
+        let file = &run.files[0];
+        assert!(file.failed);
+        assert_eq!(file.summary, "3 tests, 1 failed");
+        let statuses: Vec<_> = file.cases.iter().map(|c| c.status).collect();
+        assert_eq!(
+            statuses,
+            [CaseStatus::Pass, CaseStatus::Fail, CaseStatus::Skip]
+        );
+        assert_eq!(file.cases[0].duration.as_deref(), Some("0.1s"));
+        assert_eq!(file.cases[1].message, "want 1");
+        assert!(file.cases[1].opens() && !file.cases[2].opens());
+        assert_eq!(count_tests(1, 0), "1 test");
+
+        let time = ran.time;
+        let item = |result| ToolCallItem {
+            time,
+            call: shell.clone(),
+            result,
+            child: None,
+        };
+        let (a, b, c) = (item(Some(ran.clone())), item(Some(ran)), item(None));
+        assert_eq!(run_tests(&[&a, &b, &c]), Some((6, 2)));
+        assert_eq!(run_tests(&[&c]), None);
+        assert!(tests(&shell, Some(&result("ok", false))).is_none());
     }
 
     #[test]

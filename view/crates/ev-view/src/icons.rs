@@ -27,9 +27,13 @@ pub enum Icon {
     Square,
     Server,
     MessageQuestion,
+    FlaskConical,
+    FileCode,
+    Check,
+    X,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 19] = [
+const ICONS: [(Icon, &str, &[u8]); 23] = [
     (
         Icon::Terminal,
         "terminal",
@@ -125,6 +129,22 @@ const ICONS: [(Icon, &str, &[u8]); 19] = [
         "message-circle-question",
         include_bytes!("../assets/icons/message-circle-question.svg"),
     ),
+    (
+        Icon::FlaskConical,
+        "flask-conical",
+        include_bytes!("../assets/icons/flask-conical.svg"),
+    ),
+    (
+        Icon::FileCode,
+        "file-code",
+        include_bytes!("../assets/icons/file-code.svg"),
+    ),
+    (
+        Icon::Check,
+        "check",
+        include_bytes!("../assets/icons/check.svg"),
+    ),
+    (Icon::X, "x", include_bytes!("../assets/icons/x.svg")),
 ];
 
 impl Icon {

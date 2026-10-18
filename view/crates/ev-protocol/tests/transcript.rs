@@ -34,6 +34,7 @@ fn real_logs_fold_without_errors() {
         "subagent",
         "shell",
         "facts",
+        "tests",
         "plan",
         "question",
         "timed",

@@ -103,6 +103,26 @@ enum Row {
     Note(usize),
     /// A step of the child of a subagent call, under that call.
     Child((usize, usize), Step),
+    /// A file of the tests a shell call ran, or one of its cases, under
+    /// that call.
+    Test(TestRow),
+}
+
+/// A file of a test run, or a case of it when `case` is set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TestRow {
+    entry: usize,
+    item: usize,
+    file: usize,
+    case: Option<usize>,
+    /// The call shows inside an open run.
+    nested: bool,
+}
+
+impl TestRow {
+    fn key(self) -> Key {
+        Key::top(self.entry, self.item)
+    }
 }
 
 /// What a reader opened or folded.
@@ -120,11 +140,24 @@ struct Folds {
     /// Plans the reader opened or folded, by their first call: a plan is
     /// open while its turn runs, and folds once the turn ends.
     plans: HashSet<Key>,
+    /// Files and cases of test runs the reader opened or folded, by call,
+    /// file, and case: those that failed open, the others fold.
+    tests: HashSet<(Key, usize, Option<usize>)>,
 }
 
 impl Folds {
     fn plan_open(&self, turn: &Turn, key: Key) -> bool {
         turn.end.is_none() != self.plans.contains(&key)
+    }
+
+    /// Whether a call's tests show their files: those of a run that
+    /// failed do until the reader folds them, the others once opened.
+    fn tests_open(&self, key: Key, failed: bool) -> bool {
+        failed != self.calls.contains(&key)
+    }
+
+    fn test_open(&self, row: TestRow, failed: bool) -> bool {
+        failed != self.tests.contains(&(row.key(), row.file, row.case))
     }
 }
 
@@ -227,7 +260,14 @@ impl EventEmitter<OpenSession> for SessionView {}
 impl EventEmitter<Reveal> for SessionView {}
 
 type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
-type ToolCache = RefCell<HashMap<(Key, bool), Rc<(tools::Status, tools::Body)>>>;
+type ToolCache = RefCell<HashMap<(Key, bool), Rc<ToolView>>>;
+
+/// What a tool card shows, built once per result.
+struct ToolView {
+    status: tools::Status,
+    body: tools::Body,
+    tests: Option<tools::Tests>,
+}
 
 impl SessionView {
     pub fn new(
@@ -992,6 +1032,14 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Opens a file of a test run into its cases, or a case into its
+    /// message, or folds it.
+    fn toggle_test(&mut self, row: TestRow, cx: &mut Context<Self>) {
+        Self::fold(&mut self.folds.tests, (row.key(), row.file, row.case));
+        self.relayout(false);
+        cx.notify();
+    }
+
     /// Opens a run of tool calls into one line per call, or closes it.
     pub fn toggle_run(&mut self, key: Key, cx: &mut Context<Self>) {
         Self::fold(&mut self.folds.runs, key);
@@ -1130,20 +1178,17 @@ impl SessionView {
         Some(timeline::render(&self.panel, &model, view))
     }
 
-    fn tool_view(
-        &self,
-        key: Key,
-        tool: &ev_protocol::ToolCallItem,
-    ) -> Rc<(tools::Status, tools::Body)> {
+    fn tool_view(&self, key: Key, tool: &ev_protocol::ToolCallItem) -> Rc<ToolView> {
         let result = tool.result.as_ref();
         self.tool_views
             .borrow_mut()
             .entry((key, result.is_some()))
             .or_insert_with(|| {
-                Rc::new((
-                    tools::status(&tool.call, result),
-                    tools::body(&tool.call, result),
-                ))
+                Rc::new(ToolView {
+                    status: tools::status(&tool.call, result),
+                    body: tools::body(&tool.call, result),
+                    tests: tools::tests(&tool.call, result),
+                })
             })
             .clone()
     }
@@ -1224,6 +1269,7 @@ impl SessionView {
             }
             Row::TurnEnd(_) => return pad(cards::turn_end(turn), 10.),
             Row::Child(call, step) => return self.render_step(ix, call, step, previous, view),
+            Row::Test(test) => return self.test_row(ix, turn, test, view),
             Row::Run(entry, start) => self.run_card(ix, turn, Key::top(entry, start), view),
             Row::Plan(entry, item) => self.plan_card(ix, turn, Key::top(entry, item), view),
             Row::Item(entry, item) | Row::Nested(entry, item) => {
@@ -1236,6 +1282,37 @@ impl SessionView {
             return pad(nest(body), top);
         }
         pad(body, top)
+    }
+
+    /// A file or a case of a test run, hung from a rule under its call's
+    /// mark.
+    fn test_row(&self, ix: usize, turn: &Turn, row: TestRow, view: &Entity<Self>) -> AnyElement {
+        let Some(Item::Tool(tool)) = turn.items.get(row.item) else {
+            return div().into_any_element();
+        };
+        let shown = self.tool_view(row.key(), tool);
+        let Some(file) = shown.tests.as_ref().and_then(|t| t.files.get(row.file)) else {
+            return div().into_any_element();
+        };
+        let toggle = {
+            let view = view.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                view.update(cx, |v, cx| v.toggle_test(row, cx));
+            }
+        };
+        let body = match row.case.and_then(|c| file.cases.get(c)) {
+            None => {
+                let open = self.folds.test_open(row, file.failed);
+                cards::test_file(ix, file, open, toggle)
+            }
+            Some(case) => {
+                let failed = case.status == tools::CaseStatus::Fail;
+                let open = case.opens() && self.folds.test_open(row, failed);
+                cards::test_case(ix, case, open, toggle)
+            }
+        };
+        let body = cards::hang(body);
+        pad(if row.nested { nest(body) } else { body }, 0.)
     }
 
     /// A run of calls that starts at `key`, as one line.
@@ -1328,7 +1405,13 @@ impl SessionView {
         view: &Entity<Self>,
     ) -> AnyElement {
         let shown = self.tool_view(key, tool);
-        let (status, body) = &*shown;
+        let (status, body) = (&shown.status, &shown.body);
+        if let Some(tests) = &shown.tests {
+            // only this session's runs list their files, in the rows under
+            // the call.
+            let open = key.call.is_none() && self.folds.tests_open(key, tests.failed > 0);
+            return cards::tests(ix, key, tool, tests, open, view);
+        }
         let expanded = self.folds.calls.contains(&key);
         // only this session's calls show their children in place.
         let child = match key.call {
@@ -1405,7 +1488,7 @@ impl SessionView {
     fn spacing(&self, row: Row, previous: Option<Row>) -> f32 {
         let entries = &self.transcript.entries;
         let quiet = |r: Option<Row>| match r {
-            Some(Row::Run(..) | Row::Nested(..) | Row::Child(..)) => true,
+            Some(Row::Run(..) | Row::Nested(..) | Row::Child(..) | Row::Test(_)) => true,
             Some(Row::Item(e, i)) => matches!(
                 entries.get(e),
                 Some(Entry::Turn(t)) if matches!(t.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
@@ -1414,8 +1497,9 @@ impl SessionView {
         };
         match row {
             Row::Nested(..) => 0.,
-            // a child's steps end with a little air under their rule.
-            _ if matches!(previous, Some(Row::Child(..))) => 6.,
+            // a child's steps and a test run's files end with a little
+            // air under their rule.
+            _ if matches!(previous, Some(Row::Child(..) | Row::Test(_))) => 6.,
             _ if quiet(Some(row)) && quiet(previous) => 0.,
             _ if quiet(Some(row)) => 6.,
             _ => 10.,
@@ -1505,10 +1589,11 @@ fn nest(body: AnyElement) -> AnyElement {
 }
 
 /// Whether an item joins runs: a subagent call with a child stands on
-/// its own line, so that it can open in place, and an ask call shows as
-/// its questions.
+/// its own line, so that it can open in place, an ask call shows as its
+/// questions, and a test run that failed shows its failures.
 fn joins_runs(item: &Item) -> bool {
     matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK)
+        && test_facts(Some(item)).is_none_or(|t| t.totals.failed == 0)
 }
 
 /// The tool that asks the reader questions.
@@ -1636,10 +1721,14 @@ fn rows(t: &Transcript, folds: &Folds, children: &HashMap<(usize, usize), Child>
         for step in steps(turn, entry, open) {
             match step {
                 Step::Run(e, i) => rows.push(Row::Run(e, i)),
-                Step::Nested(e, i) => rows.push(Row::Nested(e, i)),
+                Step::Nested(e, i) => {
+                    rows.push(Row::Nested(e, i));
+                    test_rows(turn, folds, (e, i), true, &mut rows);
+                }
                 Step::Plan(e, i) => rows.push(Row::Plan(e, i)),
                 Step::Item(e, i) => {
                     rows.push(Row::Item(e, i));
+                    test_rows(turn, folds, (e, i), false, &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
                         let steps = child_steps(&child.transcript, folds, (e, i));
@@ -1654,6 +1743,54 @@ fn rows(t: &Transcript, folds: &Folds, children: &HashMap<(usize, usize), Child>
         }
     }
     rows
+}
+
+/// The tests a finished shell call reported, when the call has them.
+fn test_facts(item: Option<&Item>) -> Option<&ev_protocol::TestFacts> {
+    let Some(Item::Tool(tool)) = item else {
+        return None;
+    };
+    let result = tool
+        .result
+        .as_ref()
+        .filter(|r| !r.failed && !r.interrupted)?;
+    let tests = result.facts.as_ref()?.tests.as_ref()?;
+    (tool.call.name == "shell" && tests.totals.tests > 0).then_some(tests)
+}
+
+/// The files of the tests a call ran, while they show, and the cases of
+/// the files that are open.
+fn test_rows(
+    turn: &Turn,
+    folds: &Folds,
+    (entry, item): (usize, usize),
+    nested: bool,
+    rows: &mut Vec<Row>,
+) {
+    let Some(tests) = test_facts(turn.items.get(item)) else {
+        return;
+    };
+    if !folds.tests_open(Key::top(entry, item), tests.totals.failed > 0) {
+        return;
+    }
+    for (file, f) in tests.files.iter().enumerate() {
+        let row = TestRow {
+            entry,
+            item,
+            file,
+            case: None,
+            nested,
+        };
+        rows.push(Row::Test(row));
+        if folds.test_open(row, f.failed() > 0) {
+            rows.extend((0..f.cases.len()).map(|case| {
+                Row::Test(TestRow {
+                    case: Some(case),
+                    ..row
+                })
+            }));
+        }
+    }
 }
 
 /// The subagent calls whose children to follow: those the reader opened
@@ -1720,6 +1857,18 @@ fn shape(
         Row::Child(call, step) => children
             .get(&call)
             .map_or(0, |child| step_shape(&child.transcript, folds, call, step)),
+        Row::Test(row) => test_facts(turn.items.get(row.item))
+            .and_then(|t| t.files.get(row.file))
+            .map_or(0, |file| {
+                let failed = match row.case {
+                    None => file.failed() > 0,
+                    Some(case) => file
+                        .cases
+                        .get(case)
+                        .is_some_and(ev_protocol::TestCase::failed),
+                };
+                u64::from(folds.test_open(row, failed))
+            }),
         Row::TurnEnd(_) | Row::Note(_) => 0,
     }
 }
@@ -1787,7 +1936,8 @@ fn row_entry(row: Row) -> usize {
         | Row::Plan(e, _)
         | Row::TurnEnd(e)
         | Row::Note(e)
-        | Row::Child((e, _), _) => e,
+        | Row::Child((e, _), _)
+        | Row::Test(TestRow { entry: e, .. }) => e,
     }
 }
 
@@ -2114,6 +2264,49 @@ mod tests {
 
     fn no_children() -> HashMap<(usize, usize), Child> {
         HashMap::new()
+    }
+
+    #[test]
+    fn failed_test_runs_open_to_their_failures() {
+        let t = transcript("tests");
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let kids = no_children();
+        let shown = rows(&t, &folds, &kids);
+        let tests: Vec<TestRow> = shown
+            .iter()
+            .filter_map(|r| match r {
+                Row::Test(row) => Some(*row),
+                _ => None,
+            })
+            .collect();
+        // the failed run stands apart from the call before it, its file
+        // opens to its three cases, and the failed case to its message.
+        let (entry, item) = (tests[0].entry, tests[0].item);
+        assert!(shown.contains(&Row::Item(entry, item)));
+        assert!(!shown.iter().any(|r| matches!(r, Row::Run(..))));
+        let cases: Vec<_> = tests.iter().map(|r| (r.file, r.case)).collect();
+        assert_eq!(cases, [(0, None), (0, Some(0)), (0, Some(1)), (0, Some(2))]);
+        let failed = tests[3];
+        let shape = |folds: &Folds, row| shape(&t, folds, &kids, Row::Test(row));
+        assert_eq!(shape(&folds, failed), 1);
+        assert_eq!(shape(&folds, tests[1]), 0);
+
+        // folding the file hides its cases; folding the call, its files.
+        folds.tests.insert((failed.key(), 0, None));
+        assert_eq!(
+            rows(&t, &folds, &kids)
+                .iter()
+                .filter(|r| matches!(r, Row::Test(_)))
+                .count(),
+            1
+        );
+        folds.calls.insert(failed.key());
+        assert!(
+            !rows(&t, &folds, &kids)
+                .iter()
+                .any(|r| matches!(r, Row::Test(_)))
+        );
     }
 
     #[test]
