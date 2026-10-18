@@ -51,6 +51,10 @@ pub const CASES: &[Case] = &[
     }),
     // a frame of diagrams laid out only tessellates their paths.
     Case::new("diagram.scroll", 1_000, diagram_scroll),
+    // refs: an answer with more refs than a server keeps streams like any
+    // other, and finding what they name runs once per message.
+    Case::new("refs.stream", 1_000, refs_stream),
+    Case::new("refs.tips", 4_000, refs_tips),
 ];
 
 /// Copies of the recorded turns: 38001 events in 3000 turns, longer than
@@ -701,4 +705,69 @@ fn suffix_ids(v: &mut Value, copy: usize) {
         Value::Array(items) => items.iter_mut().for_each(|item| suffix_ids(item, copy)),
         _ => {}
     }
+}
+
+/// Refs an answer may make, more than the server keeps (5), so that
+/// the view stays fast whatever a server sends.
+const REFS: usize = 20;
+
+/// A long answer with a ref in every other paragraph, each naming a
+/// shell id that the long session does not have, so that each search
+/// reads the whole transcript.
+fn answer_with_refs() -> (String, Vec<ev_protocol::Mark>) {
+    let mut answer = long_answer(24);
+    let mut marks = Vec::new();
+    let mut at = 0;
+    for i in 0..REFS {
+        let Some(found) = answer[at..].find("A closing paragraph") else {
+            break;
+        };
+        let start = at + found;
+        let link = format!("[the run {i} failed](ev:ref/sh{})", 900 + i);
+        answer.insert_str(start, &format!("{link} and "));
+        marks.push(ev_protocol::Mark {
+            kind: ev_protocol::MARK_REF.into(),
+            src: [start, start + link.len()],
+            text: [start + 1, start + link.find(']').unwrap_or(1)],
+            reference: format!("sh{}", 900 + i),
+            calls: vec![format!("missing-{i}")],
+            ..ev_protocol::Mark::default()
+        });
+        at = start + link.len();
+    }
+    (answer, marks)
+}
+
+/// An answer with 20 refs streamed frame by frame.
+fn refs_stream(_: &mut App) -> Vec<Duration> {
+    let (answer, marks) = answer_with_refs();
+    assert!(marks.len() >= REFS, "only {} refs", marks.len());
+    let mut growing = crate::markdown::Growing::default();
+    let mut times = Vec::new();
+    let mut end = 0;
+    while end < answer.len() {
+        end = (end + FRAME_BYTES).min(answer.len());
+        while !answer.is_char_boundary(end) {
+            end += 1;
+        }
+        let start = Instant::now();
+        growing.update(&answer[..end]);
+        black_box(growing.parts());
+        times.push(start.elapsed());
+    }
+    times
+}
+
+/// Finding what the 20 refs of an answer name in the longest session.
+fn refs_tips(_: &mut App) -> Vec<Duration> {
+    let (answer, marks) = answer_with_refs();
+    let events = long();
+    let t = Transcript::from_events(events.iter());
+    (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            black_box(crate::refs::tips(&t, &answer, &marks));
+            start.elapsed()
+        })
+        .collect()
 }
