@@ -293,7 +293,12 @@ func TestRetriedInputIsAcceptedOnce(t *testing.T) {
 func TestOneControllerAtATime(t *testing.T) {
 	h := newHarness(t, say("a"), say("b"))
 	s := h.create(event.FullAccess)
+	first := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "first")
+	// the first client to act takes control, and attached clients hear it.
+	if control := await(t, first, event.TypeControl).Control; control.Client != "a" {
+		t.Fatalf("implicit claim: control = %+v", control)
+	}
 	err := s.Submit("b", event.Input{ID: event.NewID(), Mode: event.Queue, Text: "x"})
 	if !errors.Is(err, ErrNotController) {
 		t.Fatalf("second client: %v", err)

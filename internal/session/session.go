@@ -210,7 +210,8 @@ func (s *Session) Decide(client string, decision event.Decision) error {
 }
 
 // actionLocked checks that client may act on the session. A session that
-// nobody controls is claimed by the first client that acts.
+// nobody controls is claimed by the first client that acts, and attached
+// clients hear of it as of any claim.
 func (s *Session) actionLocked(client string) error {
 	switch {
 	case s.broken != nil:
@@ -218,7 +219,7 @@ func (s *Session) actionLocked(client string) error {
 	case s.closing || s.state.Closed:
 		return ErrClosed
 	case s.controller == "":
-		s.controller = client
+		s.claimLocked(client)
 	case s.controller != client:
 		return ErrNotController
 	}
