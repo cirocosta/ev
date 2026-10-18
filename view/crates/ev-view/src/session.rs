@@ -1932,6 +1932,16 @@ impl SessionView {
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _trace = crate::perf::span("session");
+        self.render_traced(window, cx)
+    }
+}
+
+impl SessionView {
+    fn render_traced(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let view: Entity<Self> = cx.entity();
         self.asking.focus_now(window);
         let width = f32::from(window.viewport_size().width);

@@ -45,12 +45,11 @@ impl Drop for Span {
         let took = start.elapsed();
         TRACE.with(|t| {
             let mut t = t.borrow_mut();
-            let index = match t.parts.iter().position(|(p, _)| *p == self.part) {
-                Some(i) => i,
-                None => {
-                    t.parts.push((self.part, Tally::default()));
-                    t.parts.len() - 1
-                }
+            let index = if let Some(i) = t.parts.iter().position(|(p, _)| *p == self.part) {
+                i
+            } else {
+                t.parts.push((self.part, Tally::default()));
+                t.parts.len() - 1
             };
             let tally = &mut t.parts[index].1;
             tally.count += 1;
