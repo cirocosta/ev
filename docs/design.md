@@ -149,6 +149,20 @@ Every tool resolves paths against its session directory. A local session
 gets the environment of the terminal that created it; a remote one gets the
 server's. A panic in a turn ends that turn as an error.
 
+### Machine report
+
+`GET /v1/machine` shows what runs under ev on a server's machine: the
+shells of each loaded session (command, pid, state, start time, and the
+CPU time and resident memory of the live processes in its group), and the
+git branch, upstream, ahead and behind counts, and dirty path count of
+each session directory. It is separate from `/v1/info`, which discovery
+polls on every machine and which must stay free of commands: the report
+runs `ps` on macOS (Linux reads `/proc`) and one
+`git status --porcelain=v2 --branch` per directory, for the 16 most
+recently updated directories. Each command has a 2-second deadline, git
+runs with `GIT_OPTIONAL_LOCKS=0` so that it never writes the index, and a
+report is reused for 2 seconds. The report only reads; it stops nothing.
+
 ## Local server
 
 `ev` dials `$EV_STATE/ev.sock`. When nothing listens, it starts

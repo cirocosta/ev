@@ -16,6 +16,7 @@ import (
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/shell"
 	"github.com/cirocosta/ev/internal/tool"
 )
 
@@ -242,6 +243,21 @@ func (m *Manager) Loaded() []Info {
 		infos = append(infos, s.Info())
 	}
 	return infos
+}
+
+// LoadedShells returns the shell processes of each loaded session, by
+// session id. It never opens a log.
+func (m *Manager) LoadedShells() map[string][]shell.Info {
+	m.mu.Lock()
+	sessions := maps.Clone(m.sessions)
+	m.mu.Unlock()
+	shells := make(map[string][]shell.Info, len(sessions))
+	for id, s := range sessions {
+		if list := s.shells.List(); len(list) > 0 {
+			shells[id] = list
+		}
+	}
+	return shells
 }
 
 // peek reads the session event and the first input of a log that is not

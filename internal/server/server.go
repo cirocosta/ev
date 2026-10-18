@@ -123,13 +123,19 @@ func Handler(config Config, trusted bool, token string) http.Handler {
 // routes serves the API without authentication; trusted routes may stop
 // the server and pass the client's environment to its sessions.
 func routes(config Config, trusted bool) http.Handler {
-	h := &handler{config: config, trusted: trusted, repos: newRepos()}
+	h := &handler{
+		config:  config,
+		trusted: trusted,
+		repos:   newRepos(),
+		reports: &machineCache{},
+	}
 	// only trusted clients list machines.
 	if config.Tailnet != nil && trusted {
 		h.discovery = newDiscovery(config.Tailnet)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", h.info)
+	mux.HandleFunc("GET /v1/machine", h.report)
 	mux.HandleFunc("POST /v1/sessions", h.create)
 	mux.HandleFunc("GET /v1/sessions", h.list)
 	mux.HandleFunc("GET /v1/sessions/{id}/events", h.events)
@@ -180,6 +186,8 @@ type handler struct {
 	discovery *discovery
 	// repos remembers the origin remote of session directories.
 	repos *repos
+	// reports reuses the last report of /v1/machine for a moment.
+	reports *machineCache
 }
 
 func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
@@ -199,6 +207,17 @@ func (h *handler) host() *Host {
 		infos = h.config.Sessions.Loaded()
 	}
 	return newHost(h.config.Dir, readMachine(), infos)
+}
+
+// report describes the shells and projects of this server; it runs ps
+// and git, so unlike info it is asked for only when a client shows it.
+func (h *handler) report(w http.ResponseWriter, r *http.Request) {
+	report, err := h.reports.get(r.Context(), h.config.Sessions)
+	if err != nil {
+		failWith(w, err)
+		return
+	}
+	reply(w, report)
 }
 
 func (h *handler) create(w http.ResponseWriter, r *http.Request) {

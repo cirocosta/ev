@@ -43,6 +43,11 @@ type Info struct {
 	Command string `json:"command"`
 	Dir     string `json:"dir"`
 	Running bool   `json:"running"`
+	// Pid, Started, and ExitCode are for the server's machine report; the
+	// model's listing leaves them out. Pid also names the process group.
+	Pid      int       `json:"-"`
+	Started  time.Time `json:"-"`
+	ExitCode *int      `json:"-"`
 }
 
 // Manager owns started processes. Its methods are safe for concurrent use.
@@ -119,6 +124,10 @@ func (m *Manager) List() []Info {
 		p := m.procs[id]
 		info := p.info
 		info.Running = p.running()
+		if !info.Running {
+			code := p.exitCode
+			info.ExitCode = &code
+		}
 		infos = append(infos, info)
 	}
 	return infos
@@ -208,7 +217,13 @@ func spawn(id, command, dir string, env []string) (*process, error) {
 		return nil, err
 	}
 	p := &process{
-		info:    Info{ID: id, Command: command, Dir: dir},
+		info: Info{
+			ID:      id,
+			Command: command,
+			Dir:     dir,
+			Pid:     cmd.Process.Pid,
+			Started: time.Now(),
+		},
 		pgid:    cmd.Process.Pid,
 		done:    make(chan struct{}),
 		drained: make(chan struct{}),

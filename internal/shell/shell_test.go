@@ -99,3 +99,26 @@ func TestUnknownProcess(t *testing.T) {
 		t.Fatal("polled an unknown process")
 	}
 }
+
+func TestListReportsPidAndExit(t *testing.T) {
+	m := New(os.Environ())
+	t.Cleanup(m.Close)
+	before := time.Now()
+	if _, err := m.Run(t.Context(), "exit 4", "", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Run(t.Context(), "sleep 60", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	list := m.List()
+	done, live := list[0], list[1]
+	if done.Running || done.ExitCode == nil || *done.ExitCode != 4 {
+		t.Fatalf("done = %+v", done)
+	}
+	if !live.Running || live.ExitCode != nil || live.Pid <= 0 || live.Started.Before(before) {
+		t.Fatalf("live = %+v", live)
+	}
+	if pgid, err := syscall.Getpgid(live.Pid); err != nil || pgid != live.Pid {
+		t.Fatalf("pgid = %d, %v", pgid, err)
+	}
+}
