@@ -49,9 +49,13 @@ const DASH: Option<(f32, f32)> = Some((4., 4.));
 /// The handle length of a quarter circle of radius 6.
 const K: f64 = 0.552_284_75 * 6.;
 
-pub fn render(lines: &[Line], measure: &dyn Measure) -> Result<Scene, Error> {
-    let diagram = parse::parse(lines)?;
-    Ok(Layout::new(&diagram, measure).draw())
+pub fn parse(lines: &[Line]) -> Result<Diagram, Error> {
+    parse::parse(lines)
+}
+
+/// Lays out and draws a parsed sequence diagram.
+pub fn draw(diagram: &Diagram, measure: &dyn Measure) -> Scene {
+    Layout::new(diagram, measure).draw()
 }
 
 struct Column {
@@ -1179,7 +1183,10 @@ mod tests {
     use crate::source::prepare;
 
     fn scene(source: &str) -> Scene {
-        render(&prepare(source).expect("prepares"), &FixedWidth(0.6)).expect("renders")
+        draw(
+            &parse(&prepare(source).expect("prepares")).expect("parses"),
+            &FixedWidth(0.6),
+        )
     }
 
     #[test]

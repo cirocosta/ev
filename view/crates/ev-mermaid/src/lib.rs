@@ -61,17 +61,40 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Parses and lays out `source`, measuring text with `measure`.
-pub fn render(source: &str, measure: &dyn Measure) -> Result<Scene, Error> {
+/// A parsed diagram, ready to lay out.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Diagram {
+    Flowchart(flowchart::Graph),
+    Sequence(sequence::Diagram),
+}
+
+/// Parses `source`. This is cheap next to laying it out, so a caller can
+/// learn whether a diagram draws before it has the fonts to lay it out.
+pub fn parse(source: &str) -> Result<Diagram, Error> {
     let lines = source::prepare(source)?;
     let keyword = lines[0].text.split_whitespace().next().unwrap_or("");
     match keyword {
-        "flowchart" | "graph" => flowchart::render(&lines, measure),
-        "sequenceDiagram" => sequence::render(&lines, measure),
+        "flowchart" | "graph" => flowchart::parse(&lines).map(Diagram::Flowchart),
+        "sequenceDiagram" => sequence::parse(&lines).map(Diagram::Sequence),
         _ => Err(Error::Unsupported(
             keyword.trim_end_matches(':').to_string(),
         )),
     }
+}
+
+impl Diagram {
+    /// Lays the diagram out, measuring text with `measure`.
+    pub fn layout(&self, measure: &dyn Measure) -> Scene {
+        match self {
+            Diagram::Flowchart(graph) => flowchart::draw(graph, measure),
+            Diagram::Sequence(diagram) => sequence::draw(diagram, measure),
+        }
+    }
+}
+
+/// Parses and lays out `source`, measuring text with `measure`.
+pub fn render(source: &str, measure: &dyn Measure) -> Result<Scene, Error> {
+    Ok(parse(source)?.layout(measure))
 }
 
 /// Layout works in f64, as Pele does; the scene is in f32.
