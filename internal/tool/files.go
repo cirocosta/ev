@@ -1,0 +1,194 @@
+package tool
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	maxFileBytes     = 16 << 20
+	defaultLineCount = 200
+	maxLineCount     = 2000
+)
+
+type files struct {
+	dir string
+}
+
+func (f files) read() Tool {
+	return Tool{
+		Spec: spec("read_file",
+			"Read a UTF-8 text file. Lines are numbered from 1. Use start_line and "+
+				"line_count (default 200, max 2000) to page through long files.",
+			`{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},`+
+				`"line_count":{"type":"integer","minimum":1,"maximum":2000}}`,
+			"path"),
+		Run: func(_ context.Context, args json.RawMessage) (string, error) {
+			var a struct {
+				Path      string `json:"path"`
+				StartLine int    `json:"start_line"`
+				LineCount int    `json:"line_count"`
+			}
+			if err := decode(args, &a); err != nil {
+				return "", err
+			}
+			text, err := readText(resolve(f.dir, a.Path))
+			if err != nil {
+				return "", err
+			}
+			return numberLines(text, max(a.StartLine, 1), a.LineCount), nil
+		},
+	}
+}
+
+func (f files) write() Tool {
+	return Tool{
+		Spec: spec("write_file",
+			"Create or replace a file with content. Parent directories are created.",
+			`{"path":{"type":"string"},"content":{"type":"string"}}`,
+			"path", "content"),
+		Effect: func(args json.RawMessage) string {
+			var a struct {
+				Path string `json:"path"`
+			}
+			_ = json.Unmarshal(args, &a)
+			return "write " + resolve(f.dir, a.Path)
+		},
+		Run: func(_ context.Context, args json.RawMessage) (string, error) {
+			var a struct {
+				Path    string `json:"path"`
+				Content string `json:"content"`
+			}
+			if err := decode(args, &a); err != nil {
+				return "", err
+			}
+			path := resolve(f.dir, a.Path)
+			if err := writeFile(path, a.Content); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("wrote %d bytes to %s", len(a.Content), path), nil
+		},
+	}
+}
+
+func (f files) edit() Tool {
+	return Tool{
+		Spec: spec("edit_file",
+			"Replace exactly one occurrence of old_string with new_string in a file. "+
+				"Read the file first; include enough context to make old_string unique.",
+			`{"path":{"type":"string"},"old_string":{"type":"string"},`+
+				`"new_string":{"type":"string"}}`,
+			"path", "old_string", "new_string"),
+		Effect: func(args json.RawMessage) string {
+			var a struct {
+				Path string `json:"path"`
+			}
+			_ = json.Unmarshal(args, &a)
+			return "edit " + resolve(f.dir, a.Path)
+		},
+		Run: func(_ context.Context, args json.RawMessage) (string, error) {
+			var a struct {
+				Path      string `json:"path"`
+				OldString string `json:"old_string"`
+				NewString string `json:"new_string"`
+			}
+			if err := decode(args, &a); err != nil {
+				return "", err
+			}
+			return editFile(resolve(f.dir, a.Path), a.OldString, a.NewString)
+		},
+	}
+}
+
+func readText(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxFileBytes {
+		return "", fmt.Errorf("%s is not a regular file of at most 16 MiB", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return "", fmt.Errorf("%s is not UTF-8 text", path)
+	}
+	return string(data), nil
+}
+
+func numberLines(text string, start, count int) string {
+	if count <= 0 {
+		count = defaultLineCount
+	}
+	count = min(count, maxLineCount)
+	lines := strings.SplitAfter(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if start > len(lines) {
+		return fmt.Sprintf("[the file has %d lines]", len(lines))
+	}
+	end := min(start-1+count, len(lines))
+	var out strings.Builder
+	for i := start - 1; i < end; i++ {
+		fmt.Fprintf(&out, "%d: %s", i+1, strings.TrimSuffix(lines[i], "\n"))
+		out.WriteByte('\n')
+	}
+	if end < len(lines) {
+		fmt.Fprintf(&out, "[more lines available; next start_line=%d]\n", end+1)
+	}
+	return out.String()
+}
+
+func editFile(path, old, replacement string) (string, error) {
+	if old == "" {
+		return "", errors.New("old_string must not be empty")
+	}
+	text, err := readText(path)
+	if err != nil {
+		return "", err
+	}
+	switch n := strings.Count(text, old); n {
+	case 0:
+		return "", errors.New("old_string was not found")
+	case 1:
+	default:
+		return "", fmt.Errorf("old_string occurs %d times; include more context", n)
+	}
+	if err := writeFile(path, strings.Replace(text, old, replacement, 1)); err != nil {
+		return "", err
+	}
+	return "edited " + path, nil
+}
+
+// writeFile replaces path atomically, keeping the mode of an existing file.
+func writeFile(path, content string) error {
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(dir, ".gx-write-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(temp.Name()) }()
+	_, err = temp.WriteString(content)
+	err = errors.Join(err, temp.Chmod(mode), temp.Close())
+	if err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), path)
+}

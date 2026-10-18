@@ -1,0 +1,96 @@
+package tool
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/cirocosta/gx/internal/shell"
+)
+
+const (
+	defaultYield = 10 * time.Second
+	maxYield     = 30 * time.Second
+)
+
+type shellArgs struct {
+	Action  string `json:"action"`
+	Command string `json:"command"`
+	Cwd     string `json:"cwd"`
+	ID      string `json:"id"`
+	YieldMS int    `json:"yield_ms"`
+	Force   bool   `json:"force"`
+}
+
+func shellTool(dir string, shells *shell.Manager) Tool {
+	return Tool{
+		Spec: spec("shell",
+			"Run a bash command as a background process. action=run starts command "+
+				"and waits up to yield_ms (default 10000, max 30000) for it to finish; "+
+				"a command still running keeps going and returns its id. action=poll "+
+				"waits again for id and returns only new output. action=stop ends id "+
+				"and its process group. action=list shows processes. Prefer short "+
+				"commands; poll long ones at growing intervals.",
+			`{"action":{"type":"string","enum":["run","poll","stop","list"]},`+
+				`"command":{"type":"string"},"cwd":{"type":"string"},"id":{"type":"string"},`+
+				`"yield_ms":{"type":"integer","minimum":0,"maximum":30000},`+
+				`"force":{"type":"boolean"}}`,
+			"action"),
+		Effect: func(args json.RawMessage) string {
+			var a shellArgs
+			_ = json.Unmarshal(args, &a)
+			switch a.Action {
+			case "run":
+				return "run " + a.Command + " in " + resolve(dir, a.Cwd)
+			case "stop":
+				return "stop " + a.ID
+			default:
+				return ""
+			}
+		},
+		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+			var a shellArgs
+			if err := decode(args, &a); err != nil {
+				return "", err
+			}
+			return runShell(ctx, shells, resolve(dir, a.Cwd), a)
+		},
+	}
+}
+
+func runShell(ctx context.Context, shells *shell.Manager, dir string, a shellArgs) (string, error) {
+	yield := defaultYield
+	if a.YieldMS > 0 {
+		yield = min(time.Duration(a.YieldMS)*time.Millisecond, maxYield)
+	}
+	var (
+		observation shell.Observation
+		err         error
+	)
+	switch a.Action {
+	case "run":
+		if a.Command == "" {
+			return "", errors.New("run needs a command")
+		}
+		observation, err = shells.Run(ctx, a.Command, dir, yield)
+	case "poll":
+		observation, err = shells.Poll(ctx, a.ID, yield)
+	case "stop":
+		observation, err = shells.Stop(ctx, a.ID, a.Force)
+	case "list":
+		return marshal(shells.List())
+	default:
+		return "", fmt.Errorf("unknown action %q", a.Action)
+	}
+	if err != nil {
+		return "", err
+	}
+	return marshal(observation)
+}
+
+func marshal(v any) (string, error) {
+	data, err := json.Marshal(v)
+	return string(data), err
+}

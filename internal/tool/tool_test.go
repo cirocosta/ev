@@ -1,0 +1,156 @@
+package tool
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cirocosta/gx/internal/llm"
+	"github.com/cirocosta/gx/internal/shell"
+)
+
+func newSet(t *testing.T) (*Set, string) {
+	t.Helper()
+	dir := t.TempDir()
+	shells := shell.New(os.Environ())
+	t.Cleanup(shells.Close)
+	return New(dir, shells), dir
+}
+
+func run(t *testing.T, s *Set, name, args string) (string, bool) {
+	t.Helper()
+	return s.Run(t.Context(), llm.ToolCall{ID: "c", Name: name, Arguments: json.RawMessage(args)})
+}
+
+func TestWriteReadEdit(t *testing.T) {
+	s, dir := newSet(t)
+	if out, failed := run(
+		t,
+		s,
+		"write_file",
+		`{"path":"a/b.txt","content":"one\ntwo\nthree\n"}`,
+	); failed {
+		t.Fatal(out)
+	}
+	out, failed := run(t, s, "read_file", `{"path":"a/b.txt","start_line":2,"line_count":1}`)
+	if failed || out != "2: two\n[more lines available; next start_line=3]\n" {
+		t.Fatalf("read = %q", out)
+	}
+	if out, failed := run(
+		t,
+		s,
+		"edit_file",
+		`{"path":"a/b.txt","old_string":"two","new_string":"2"}`,
+	); failed {
+		t.Fatal(out)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "a/b.txt"))
+	if err != nil || string(data) != "one\n2\nthree\n" {
+		t.Fatalf("file = %q, %v", data, err)
+	}
+	if out, failed := run(
+		t,
+		s,
+		"edit_file",
+		`{"path":"a/b.txt","old_string":"e","new_string":"E"}`,
+	); !failed ||
+		!strings.Contains(out, "occurs 3 times") {
+		t.Fatalf("ambiguous edit = %q", out)
+	}
+}
+
+func TestStrictArguments(t *testing.T) {
+	s, _ := newSet(t)
+	if out, failed := run(
+		t,
+		s,
+		"read_file",
+		`{"file":"x"}`,
+	); !failed ||
+		!strings.Contains(out, "invalid arguments") {
+		t.Fatalf("unknown field = %q", out)
+	}
+	if out, failed := run(t, s, "nope", `{}`); !failed {
+		t.Fatalf("unknown tool = %q", out)
+	}
+}
+
+func TestGlobAndGrep(t *testing.T) {
+	s, dir := newSet(t)
+	for path, content := range map[string]string{
+		"main.go":            "package main\nfunc main() {}\n",
+		"pkg/x/util.go":      "package x\n// TODO: tidy\n",
+		"pkg/x/util_test.go": "package x\n",
+		".git/HEAD":          "TODO\n",
+		"README.md":          "TODO later\n",
+	} {
+		path = filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, _ := run(t, s, "glob_files", `{"pattern":"**/*_test.go"}`)
+	if out != "pkg/x/util_test.go" {
+		t.Fatalf("glob = %q", out)
+	}
+	out, _ = run(t, s, "glob_files", `{"pattern":"*.go"}`)
+	if strings.Count(out, "\n") != 2 {
+		t.Fatalf("base-name glob = %q", out)
+	}
+	out, _ = run(t, s, "grep_files", `{"query":"TODO","include":"*.go"}`)
+	if out != "pkg/x/util.go:2: // TODO: tidy" {
+		t.Fatalf("grep = %q", out)
+	}
+	out, _ = run(t, s, "grep_files", `{"query":"TODO","limit":1}`)
+	if !strings.Contains(out, "limit reached") {
+		t.Fatalf("limited grep = %q", out)
+	}
+}
+
+func TestShellRunsInTheSessionDir(t *testing.T) {
+	s, dir := newSet(t)
+	out, failed := run(t, s, "shell", `{"action":"run","command":"pwd"}`)
+	if failed {
+		t.Fatal(out)
+	}
+	var observation shell.Observation
+	if err := json.Unmarshal([]byte(out), &observation); err != nil {
+		t.Fatal(err)
+	}
+	resolved, _ := filepath.EvalSymlinks(dir)
+	if got := strings.TrimSpace(observation.Output); got != dir && got != resolved {
+		t.Fatalf("pwd = %q, want %q", got, dir)
+	}
+}
+
+func TestEffectsDescribeChanges(t *testing.T) {
+	s, dir := newSet(t)
+	for name, want := range map[string]string{
+		`{"action":"run","command":"make"}`: "run make in " + dir,
+		`{"action":"poll","id":"sh1"}`:      "",
+	} {
+		if got := s.Effect(
+			llm.ToolCall{Name: "shell", Arguments: json.RawMessage(name)},
+		); got != want {
+			t.Fatalf("effect = %q, want %q", got, want)
+		}
+	}
+	if got := s.Effect(
+		llm.ToolCall{Name: "read_file", Arguments: json.RawMessage(`{}`)},
+	); got != "" {
+		t.Fatalf("read effect = %q", got)
+	}
+}
+
+func TestCapKeepsHeadAndTail(t *testing.T) {
+	text := strings.Repeat("a", maxOutput) + strings.Repeat("b", 10)
+	got := Cap(text)
+	if len(got) > maxOutput+64 || !strings.HasPrefix(got, "aaa") || !strings.HasSuffix(got, "bbb") {
+		t.Fatalf("cap kept %d bytes", len(got))
+	}
+}

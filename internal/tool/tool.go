@@ -1,0 +1,136 @@
+// Package tool implements the tools a session offers the model. Every tool
+// resolves paths against the session directory and never changes process
+// state such as the working directory.
+package tool
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/cirocosta/gx/internal/llm"
+	"github.com/cirocosta/gx/internal/shell"
+)
+
+// maxOutput bounds a tool result; longer results keep their head and tail.
+const maxOutput = 64 << 10
+
+// Tool is one model-callable tool.
+type Tool struct {
+	Spec llm.ToolSpec
+	// Effect describes what a call changes, for an approval prompt. It is
+	// nil for tools that only read.
+	Effect func(args json.RawMessage) string
+	Run    func(ctx context.Context, args json.RawMessage) (string, error)
+}
+
+// Set is the tools of one session.
+type Set struct {
+	tools []Tool
+}
+
+// New returns the tools for a session in dir whose commands run through
+// shells.
+func New(dir string, shells *shell.Manager) *Set {
+	f := files{dir: dir}
+	return &Set{tools: []Tool{
+		shellTool(dir, shells),
+		f.read(),
+		f.write(),
+		f.edit(),
+		f.glob(),
+		f.grep(),
+	}}
+}
+
+// Specs describes the tools to the model.
+func (s *Set) Specs() []llm.ToolSpec {
+	specs := make([]llm.ToolSpec, 0, len(s.tools))
+	for _, t := range s.tools {
+		specs = append(specs, t.Spec)
+	}
+	return specs
+}
+
+// Effect returns what call would change, or "" when it only reads.
+func (s *Set) Effect(call llm.ToolCall) string {
+	t, ok := s.find(call.Name)
+	if !ok || t.Effect == nil {
+		return ""
+	}
+	return t.Effect(call.Arguments)
+}
+
+// Run runs call and returns its result text. failed reports an error
+// result, which the model still sees.
+func (s *Set) Run(ctx context.Context, call llm.ToolCall) (result string, failed bool) {
+	t, ok := s.find(call.Name)
+	if !ok {
+		return fmt.Sprintf("error: unknown tool %q", call.Name), true
+	}
+	text, err := t.Run(ctx, call.Arguments)
+	if err != nil {
+		return Cap("error: " + err.Error()), true
+	}
+	return Cap(text), false
+}
+
+func (s *Set) find(name string) (Tool, bool) {
+	for _, t := range s.tools {
+		if t.Spec.Name == name {
+			return t, true
+		}
+	}
+	return Tool{}, false
+}
+
+// Cap keeps the head and tail of text longer than the output limit.
+func Cap(text string) string {
+	if len(text) <= maxOutput {
+		return text
+	}
+	half := maxOutput / 2
+	omitted := len(text) - 2*half
+	return fmt.Sprintf("%s\n[%d bytes omitted]\n%s", text[:half], omitted, text[len(text)-half:])
+}
+
+// decode strictly decodes tool arguments into v.
+func decode(args json.RawMessage, v any) error {
+	decoder := json.NewDecoder(bytes.NewReader(args))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	return nil
+}
+
+// spec builds a tool spec from a JSON schema of the arguments object.
+func spec(name, description, properties string, required ...string) llm.ToolSpec {
+	schema := fmt.Sprintf(
+		`{"type":"object","properties":%s,"required":[%s],"additionalProperties":false}`,
+		properties, quoteAll(required),
+	)
+	return llm.ToolSpec{Name: name, Description: description, Parameters: json.RawMessage(schema)}
+}
+
+func quoteAll(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = `"` + name + `"`
+	}
+	return strings.Join(quoted, ",")
+}
+
+// resolve returns path made absolute against dir.
+func resolve(dir, path string) string {
+	if path == "" {
+		return dir
+	}
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	return filepath.Join(dir, path)
+}
