@@ -100,8 +100,7 @@ func newWorld(t *testing.T) *world {
 			w.streams.Add(1)
 		}
 		if strings.HasSuffix(r.URL.Path, "/decide") && w.decideFails.Add(-1) >= 0 {
-			rw.WriteHeader(http.StatusBadGateway)
-			return
+			panic(http.ErrAbortHandler) // the decision is lost in transit.
 		}
 		if r.URL.Query().Get("after") > "0" && w.cursor.CompareAndSwap(true, false) {
 			rw.WriteHeader(http.StatusConflict)
@@ -441,6 +440,8 @@ func TestInterruptLeavesAUserControlledChild(t *testing.T) {
 func TestApprovalRelay(t *testing.T) {
 	for _, approve := range []bool{true, false} {
 		w := newWorld(t)
+		// lost decisions are sent again; the user is asked once.
+		w.decideFails.Store(2)
 		call := newCall(t, "c")
 		call.Permissions = event.Ask
 		var effects []string
@@ -448,9 +449,9 @@ func TestApprovalRelay(t *testing.T) {
 			effects = append(effects, effect)
 			return approve, nil
 		}
-		result, failed := w.run(t, call, tool.SubagentRequest{Task: "shell"})
+		result, failed := w.run(t, call, tool.SubagentRequest{Task: "shell", Machine: "xps"})
 		child := event.ChildID(call.Session, call.ID)
-		prefix := "subagent on mac " + event.Short(child) + ": run echo hi in "
+		prefix := "subagent on xps " + event.Short(child) + ": run echo hi in "
 		if len(effects) != 1 || !strings.HasPrefix(effects[0], prefix) {
 			t.Fatalf("effects = %q", effects)
 		}
@@ -564,8 +565,10 @@ func TestWaitAgainOnARunningChild(t *testing.T) {
 		)
 		done <- text
 	}()
-	// the second wait sees the first call interrupt the turn.
-	time.Sleep(200 * time.Millisecond)
+	// the second wait follows the child before the first call interrupts.
+	for w.streams.Load() < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
 	cancel()
 	result := <-done
 	stop()
@@ -598,37 +601,6 @@ func TestRefusedCursorFollowsAgainFromTheStart(t *testing.T) {
 	want := "subagent " + child[:12] + " on xps: interrupted (ev resume " + child[:12] + ")"
 	if got := <-done; got != want {
 		t.Fatalf("result = %q, want %q", got, want)
-	}
-}
-
-// a decision that fails to reach the child is sent again; the user is not
-// asked twice.
-func TestApprovalRelayRetriesTheDecision(t *testing.T) {
-	w := newWorld(t)
-	w.decideFails.Store(2)
-	call := newCall(t, "c")
-	call.Permissions = event.Ask
-	var asked atomic.Int32
-	call.Approve = func(context.Context, string) (bool, error) {
-		asked.Add(1)
-		return true, nil
-	}
-	done := make(chan string, 1)
-	go func() {
-		result, _ := w.runner.Run(
-			t.Context(),
-			call,
-			tool.SubagentRequest{Task: "shell", Machine: "xps"},
-		)
-		done <- result
-	}()
-	select {
-	case result := <-done:
-		if !strings.Contains(result, `"output":"hi`) || asked.Load() != 1 {
-			t.Fatalf("result = %q, asked %d times", result, asked.Load())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the child never got the decision")
 	}
 }
 

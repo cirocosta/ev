@@ -3,11 +3,8 @@ package subagent
 import (
 	"context"
 	"fmt"
-	"time"
 
-	"github.com/cirocosta/ev/internal/client"
 	"github.com/cirocosta/ev/internal/event"
-	"github.com/cirocosta/ev/internal/server"
 )
 
 // relay asks the parent session to answer one approval of the child.
@@ -53,30 +50,12 @@ func (w *waiter) startRelay(approval event.Approval) *relay {
 		if !decision.Approved {
 			decision.Reason = "denied in the parent session"
 		}
-		w.decide(ctx, decision)
+		// Decide retries until the answer arrives or ctx ends; a refusal,
+		// such as a user who took control of the child, is final.
+		_ = w.target.client.Decide(ctx, w.child, decision)
 	}()
 	return r
 }
-
-// decide sends the user's answer until it arrives, or until the approval
-// no longer waits, which cancels ctx. A user who took control of the
-// child answers instead.
-func (w *waiter) decide(ctx context.Context, decision event.Decision) {
-	for {
-		err := w.target.client.Decide(ctx, w.child, decision)
-		if err == nil || client.IsCode(err, server.CodeNotController) {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(decideRetry):
-		}
-	}
-}
-
-// decideRetry is the pause before a decision is sent again.
-const decideRetry = time.Second
 
 // stopRelay withdraws the relayed approval, if any, and waits until the
 // parent session no longer asks.

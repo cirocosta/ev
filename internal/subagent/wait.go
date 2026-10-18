@@ -22,9 +22,6 @@ type waiter struct {
 	// task is the id of the child's task input, and text its text when
 	// this call gave it (empty when waiting again).
 	task, text string
-	// again waits on an existing child: its last turn is the answer when
-	// the task's turn already ended.
-	again bool
 
 	// ctx bounds the current follow and the approvals it relays.
 	ctx context.Context
@@ -206,7 +203,7 @@ func (w *waiter) turnEnd(e event.Event) error {
 	}
 	v.ended = true
 	// waiting again, a replay may hold later turns; the last one answers.
-	if w.again && !v.live {
+	if w.text == "" && !v.live {
 		return nil
 	}
 	return errDone
