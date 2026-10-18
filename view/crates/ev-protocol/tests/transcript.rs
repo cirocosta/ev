@@ -536,3 +536,43 @@ fn multiturn_session_delivers_steer_and_queue_where_they_ran() {
     assert_eq!((s.usage.input_tokens, s.usage.output_tokens), (33152, 1078));
     assert!(s.closed);
 }
+
+fn event(line: &str) -> Event {
+    serde_json::from_str(line).expect("decode event")
+}
+
+#[test]
+fn answers_keep_their_marks() {
+    let events = [
+        event(
+            r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s1","cwd":"/tmp","created":"2026-10-19T10:00:00Z","settings":{"model":"m","effort":"low","permissions":"ask"}}}"#,
+        ),
+        event(
+            r#"{"seq":2,"time":"2026-10-19T10:00:00Z","type":"turn.start","turn_start":{"id":"t1"}}"#,
+        ),
+        event(
+            r#"{"seq":3,"time":"2026-10-19T10:00:01Z","type":"message","message":{"role":"assistant","text":"It [failed](ev:ref/sh1).","marks":[{"kind":"ref","src":[3,23],"text":[4,10],"ref":"sh1","calls":["c1"]},{"kind":"unsure","src":[0,1],"text":[0,1],"invalid":"unsupported kind"}]}}"#,
+        ),
+        event(
+            r#"{"seq":4,"time":"2026-10-19T10:00:02Z","type":"message","message":{"role":"assistant","text":"x","marks":"oops"}}"#,
+        ),
+    ];
+    let t = Transcript::from_events(&events);
+    let marks: Vec<_> = only_turn(&t)
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Assistant { marks, .. } => Some(marks),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        marks.len(),
+        2,
+        "both answers land, the malformed one without marks"
+    );
+    assert_eq!(marks[0][0].call(), Some("c1"));
+    assert_eq!(marks[0][1].call(), None);
+    assert!(marks[0].iter().all(|m| m.is_ev()));
+    assert!(marks[1].is_empty());
+}
