@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
@@ -208,6 +209,40 @@ func TestInstructionsDependOnSubagentsAndPlacement(t *testing.T) {
 			if strings.Contains(text, s) {
 				t.Errorf("%s: instructions have %q", name, s)
 			}
+		}
+	}
+}
+
+// an approval canceled while another one waits returns at once and records
+// nothing.
+func TestCanceledApprovalDoesNotWaitForTheOtherOne(t *testing.T) {
+	s, sub, host := openTurn(t)
+	go func() { _, _ = host.Approve(t.Context(), llm.ToolCall{ID: "c1", Name: "shell"}, "A") }()
+	first := await(t, sub, event.TypeApproval).Approval
+	ctx, cancel := context.WithCancel(t.Context())
+	returned := make(chan error, 1)
+	go func() {
+		_, err := host.Approve(ctx, llm.ToolCall{ID: "c2", Name: "shell"}, "B")
+		returned <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-returned:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the canceled approval waits for the other one")
+	}
+	if err := s.Decide("a", event.Decision{Approval: first.ID, Approved: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.events {
+		if e.Type == event.TypeApproval && e.Approval.Effect == "B" {
+			t.Fatal("the canceled approval was recorded")
 		}
 	}
 }

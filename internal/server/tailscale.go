@@ -50,6 +50,9 @@ func listenTailnet(ctx context.Context, o Options) (endpoint, error) {
 		return endpoint{}, err
 	}
 	o.Name = self.Name
+	if o.learned != nil {
+		o.learned.Store(&self.Name)
+	}
 	owners := &owners{tailnet: o.Tailnet, owner: self.User, seen: make(map[string]time.Time)}
 	return endpoint{listener, owners.admit(routes(o.Config, false), o.Token)}, nil
 }

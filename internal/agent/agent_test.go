@@ -334,3 +334,31 @@ func TestInterruptedBatchRecordsArrivedResults(t *testing.T) {
 		t.Fatalf("results = %q, want %q", got, want)
 	}
 }
+
+// a panic in a parallel call fails that call; it does not take the server
+// down, since only the loop goroutine recovers panics.
+func TestPanicInAParallelCallFailsTheCall(t *testing.T) {
+	provider := &scripted{answers: []func(llm.Request) (llm.Response, error){
+		calls(tool.SubagentTool, tool.SubagentTool), text("done"),
+	}}
+	l := withFakes(
+		provider,
+		fakeSubagents{run: func(context.Context, tool.Call) string { panic("boom") }},
+	)
+	h := &host{}
+	if _, err := l.Run(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	results := 0
+	for _, m := range h.messages {
+		if m.Role == llm.Tool {
+			results++
+			if !strings.Contains(m.Text, "boom") {
+				t.Fatalf("result = %q", m.Text)
+			}
+		}
+	}
+	if results != 2 {
+		t.Fatalf("results = %d", results)
+	}
+}

@@ -76,7 +76,9 @@ type world struct {
 	// cursor refuses the next resumed event stream of the other machine.
 	cursor  atomic.Bool
 	streams atomic.Int32
-	runner  *Runner
+	// decideFails fails this many of the other machine's next decisions.
+	decideFails atomic.Int32
+	runner      *Runner
 }
 
 func newWorld(t *testing.T) *world {
@@ -90,6 +92,10 @@ func newWorld(t *testing.T) *world {
 		}
 		if strings.HasSuffix(r.URL.Path, "/events") {
 			w.streams.Add(1)
+		}
+		if strings.HasSuffix(r.URL.Path, "/decide") && w.decideFails.Add(-1) >= 0 {
+			rw.WriteHeader(http.StatusBadGateway)
+			return
 		}
 		if r.URL.Query().Get("after") > "0" && w.cursor.CompareAndSwap(true, false) {
 			rw.WriteHeader(http.StatusConflict)
@@ -619,5 +625,36 @@ func TestRefusedCursorFollowsAgainFromTheStart(t *testing.T) {
 	want := "subagent " + child[:12] + " on xps: interrupted (ev resume " + child[:12] + ")"
 	if got := <-done; got != want {
 		t.Fatalf("result = %q, want %q", got, want)
+	}
+}
+
+// a decision that fails to reach the child is sent again; the user is not
+// asked twice.
+func TestApprovalRelayRetriesTheDecision(t *testing.T) {
+	w := newWorld(t)
+	w.decideFails.Store(2)
+	call := newCall(t, "c")
+	call.Permissions = event.Ask
+	var asked atomic.Int32
+	call.Approve = func(context.Context, string) (bool, error) {
+		asked.Add(1)
+		return true, nil
+	}
+	done := make(chan string, 1)
+	go func() {
+		result, _ := w.runner.Run(
+			t.Context(),
+			call,
+			tool.SubagentRequest{Task: "shell", Machine: "xps"},
+		)
+		done <- result
+	}()
+	select {
+	case result := <-done:
+		if !strings.Contains(result, `"output":"hi`) || asked.Load() != 1 {
+			t.Fatalf("result = %q, asked %d times", result, asked.Load())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the child never got the decision")
 	}
 }

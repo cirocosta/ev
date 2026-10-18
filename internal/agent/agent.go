@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/cirocosta/ev/internal/event"
@@ -179,7 +180,18 @@ func (l *Loop) batch(ctx context.Context, h Host, calls []llm.ToolCall) []outcom
 			outcomes[i] = outcome{text: tooManySubagents, failed: true}
 			continue
 		}
-		wg.Go(func() { outcomes[i] = l.run(ctx, h, call) })
+		wg.Go(func() {
+			// only the loop goroutine recovers panics: fail this call alone.
+			defer func() {
+				if v := recover(); v != nil {
+					outcomes[i] = outcome{
+						text:   fmt.Sprintf("the call failed: panic: %v", v),
+						failed: true,
+					}
+				}
+			}()
+			outcomes[i] = l.run(ctx, h, call)
+		})
 	}
 	wg.Wait()
 	return outcomes
