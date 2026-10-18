@@ -111,12 +111,7 @@ func validCreate(id, cwd string, parent *event.Parent) error {
 	if info, err := os.Stat(cwd); err != nil || !info.IsDir() || !filepath.IsAbs(cwd) {
 		return fmt.Errorf("%s is not an absolute path of a directory", cwd)
 	}
-	if parent != nil && (!event.ValidID(parent.Session) || parent.Call == "") {
-		return errors.New(
-			"a parent needs a session id of 32 lowercase hex characters and a call id",
-		)
-	}
-	return nil
+	return parent.Check()
 }
 
 // checkParentLocked rejects a parent that is a child itself. Only parents

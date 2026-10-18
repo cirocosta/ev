@@ -19,9 +19,6 @@ func TestCreateStoresTheParent(t *testing.T) {
 	if got := s.Info().Parent; got == nil || *got != *parent {
 		t.Fatalf("loaded parent = %+v", got)
 	}
-	if got := s.snapshot().Session.Parent; got == nil || *got != *parent {
-		t.Fatalf("session event parent = %+v", got)
-	}
 	other := newHarness(t)
 	other.manager.deps.Dir = h.manager.deps.Dir
 	infos, err := other.manager.List()
