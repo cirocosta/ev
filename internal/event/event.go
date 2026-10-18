@@ -151,6 +151,25 @@ type Message struct {
 	Interrupted bool   `json:"interrupted,omitzero"`
 }
 
+// Label describes a session in a few words, written by a routine that
+// reads its log: a title, what happened so far, and what is left.
+type Label struct {
+	Title   string `json:"title"`
+	Summary string `json:"summary"`
+	// State is one of LabelWorking, LabelWaiting, LabelDone, LabelBlocked.
+	State string `json:"state"`
+	// Next says what is left to do, empty when nothing is.
+	Next string `json:"next,omitzero"`
+}
+
+// Label states.
+const (
+	LabelWorking = "working"
+	LabelWaiting = "waiting"
+	LabelDone    = "done"
+	LabelBlocked = "blocked"
+)
+
 // Approval asks for a decision on one tool call.
 type Approval struct {
 	ID     string `json:"id"`

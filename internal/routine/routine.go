@@ -1,0 +1,231 @@
+// Package routine runs work on its own, in the background of a server:
+// labelling sessions now, and later reports such as disk cleanups or
+// code reviews. A routine names its targets with a marker that changes
+// when the target does; the scheduler runs a target again only after its
+// marker changed, no more often than a wait allows, and within a budget
+// of runs per hour.
+package routine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/cirocosta/ev/internal/fsutil"
+)
+
+// Routine is work the scheduler runs on targets, such as sessions.
+type Routine interface {
+	// Name identifies the routine and its results, such as "label".
+	Name() string
+	// Targets lists what the routine works on now.
+	Targets(ctx context.Context) ([]Target, error)
+	// Run works on target, given the previous result, if any, and returns
+	// the new data.
+	Run(ctx context.Context, target Target, previous *Result) (json.RawMessage, error)
+}
+
+// Target is one thing a routine works on.
+type Target struct {
+	// ID names the target, such as a session id.
+	ID string
+	// Marker changes when the target changes, such as the size of a log.
+	Marker string
+}
+
+// Result is what one run of a routine produced for a target.
+type Result struct {
+	Routine string          `json:"routine"`
+	Target  string          `json:"target"`
+	Marker  string          `json:"marker"`
+	Time    time.Time       `json:"time"`
+	Data    json.RawMessage `json:"data,omitzero"`
+	// Error tells why the run failed; Data keeps the last good data.
+	Error string `json:"error,omitzero"`
+}
+
+// Store keeps the last result of each routine and target as a file:
+// dir/<routine>/<target>.json.
+type Store struct {
+	dir string
+}
+
+// NewStore returns a store of results under dir.
+func NewStore(dir string) *Store {
+	return &Store{dir: dir}
+}
+
+func (s *Store) path(routine, target string) string {
+	return filepath.Join(s.dir, routine, target+".json")
+}
+
+// Get returns the last result of routine for target, or nil.
+func (s *Store) Get(routine, target string) (*Result, error) {
+	data, err := os.ReadFile(s.path(routine, target))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var result Result
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("%s: %w", s.path(routine, target), err)
+	}
+	return &result, nil
+}
+
+// Put replaces the result of its routine and target.
+func (s *Store) Put(ctx context.Context, result Result) error {
+	path := s.path(result.Routine, result.Target)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	return fsutil.Replace(ctx, path, data)
+}
+
+// Scheduler runs routines on their targets, one run at a time.
+type Scheduler struct {
+	Routines []Routine
+	Store    *Store
+	// Every is how often the scheduler looks for work.
+	Every time.Duration
+	// Wait is the least time between two runs on one target, so a busy
+	// session is not labelled on every event.
+	Wait time.Duration
+	// Retry is the least time before a failed run is tried again on a
+	// target that did not change.
+	Retry time.Duration
+	// Budget limits the runs of all routines in any hour.
+	Budget int
+	// Now returns the time; nil means time.Now.
+	Now func() time.Time
+	// Report receives errors that no result records, such as a target
+	// listing that failed; nil drops them.
+	Report func(error)
+
+	mu   sync.Mutex
+	runs []time.Time
+}
+
+// Run looks for work every s.Every until ctx ends.
+func (s *Scheduler) Run(ctx context.Context) {
+	ticker := time.NewTicker(s.Every)
+	defer ticker.Stop()
+	for {
+		s.Tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// Tick runs every routine on the targets that are due, in order, until
+// the budget runs out or ctx ends.
+func (s *Scheduler) Tick(ctx context.Context) {
+	for _, r := range s.Routines {
+		targets, err := r.Targets(ctx)
+		if err != nil {
+			s.report(fmt.Errorf("routine %s: %w", r.Name(), err))
+			continue
+		}
+		for _, target := range targets {
+			if ctx.Err() != nil {
+				return
+			}
+			previous, err := s.Store.Get(r.Name(), target.ID)
+			if err != nil {
+				s.report(err)
+				continue
+			}
+			if !s.due(target, previous) {
+				continue
+			}
+			if !s.spend() {
+				return
+			}
+			s.run(ctx, r, target, previous)
+		}
+	}
+}
+
+func (s *Scheduler) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Scheduler) report(err error) {
+	if s.Report != nil {
+		s.Report(err)
+	}
+}
+
+// due reports whether target should run, given its previous result.
+func (s *Scheduler) due(target Target, previous *Result) bool {
+	if previous == nil {
+		return true
+	}
+	since := s.now().Sub(previous.Time)
+	if previous.Marker == target.Marker {
+		return previous.Error != "" && since >= s.Retry
+	}
+	return since >= s.Wait
+}
+
+// spend takes one run from the budget, if any is left in the last hour.
+func (s *Scheduler) spend() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	kept := s.runs[:0]
+	for _, t := range s.runs {
+		if now.Sub(t) < time.Hour {
+			kept = append(kept, t)
+		}
+	}
+	s.runs = kept
+	if len(s.runs) >= s.Budget {
+		return false
+	}
+	s.runs = append(s.runs, now)
+	return true
+}
+
+func (s *Scheduler) run(ctx context.Context, r Routine, target Target, previous *Result) {
+	result := Result{
+		Routine: r.Name(),
+		Target:  target.ID,
+		Marker:  target.Marker,
+		Time:    s.now(),
+	}
+	data, err := r.Run(ctx, target, previous)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		// the server stops; the target runs again next time.
+		return
+	case err != nil:
+		result.Error = err.Error()
+		if previous != nil {
+			result.Data = previous.Data
+		}
+	default:
+		result.Data = data
+	}
+	if err := s.Store.Put(ctx, result); err != nil {
+		s.report(err)
+	}
+}
