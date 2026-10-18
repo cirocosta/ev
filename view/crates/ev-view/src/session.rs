@@ -1114,6 +1114,7 @@ impl SessionView {
                 .map(|(call, child)| (*call, &child.transcript))
                 .collect();
             let now = chrono::Utc::now().fixed_offset();
+            let _trace = crate::perf::span("flame build");
             *cache = Some(Rc::new(flame::build(&self.transcript, &children, now)));
         }
         cache.clone()
@@ -1188,6 +1189,7 @@ impl SessionView {
     }
 
     fn render_row(&self, ix: usize, view: &Entity<Self>) -> AnyElement {
+        let _trace = crate::perf::span("row");
         let empty = || div().into_any_element();
         let Some((row, _)) = self.rows.get(ix).copied() else {
             return empty();
@@ -1929,6 +1931,7 @@ impl SessionView {
 
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _trace = crate::perf::span("session");
         let view: Entity<Self> = cx.entity();
         self.asking.focus_now(window);
         let width = f32::from(window.viewport_size().width);

@@ -255,6 +255,57 @@ pub fn tilde(path: &str) -> String {
     }
 }
 
+/// The most segments the activity bar draws; a long session has
+/// thousands of stretches, far more than the bar has pixels.
+const SEGMENTS: usize = 120;
+
+/// Stretches of time folded into at most `n` equal slices of the whole,
+/// each the kind that took most of it, with neighbors of one kind joined:
+/// shares of the bar that add up to one.
+fn segments(stretches: &[(Activity, i64)], n: usize) -> Vec<(Activity, f32)> {
+    let total: i64 = stretches.iter().map(|(_, ms)| *ms).sum();
+    if total <= 0 || n == 0 {
+        return Vec::new();
+    }
+    #[allow(clippy::cast_precision_loss)] // shares of a bar need no precision
+    let slice = total as f64 / n as f64;
+    let mut out: Vec<(Activity, f32)> = Vec::new();
+    let (mut stretch, mut used) = (0, 0.0_f64);
+    for _ in 0..n {
+        // time of each kind within this slice.
+        let (mut model, mut tools, mut left) = (0.0_f64, 0.0_f64, slice);
+        while left > 1e-9 && stretch < stretches.len() {
+            let (kind, ms) = stretches[stretch];
+            #[allow(clippy::cast_precision_loss)]
+            let rest = ms as f64 - used;
+            let take = rest.min(left);
+            match kind {
+                Activity::Model => model += take,
+                Activity::Tools => tools += take,
+            }
+            left -= take;
+            used += take;
+            #[allow(clippy::cast_precision_loss)]
+            if used >= ms as f64 - 1e-9 {
+                stretch += 1;
+                used = 0.0;
+            }
+        }
+        let kind = if tools > model {
+            Activity::Tools
+        } else {
+            Activity::Model
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let share = 1.0 / n as f32;
+        match out.last_mut() {
+            Some((last, part)) if *last == kind => *part += share,
+            _ => out.push((kind, share)),
+        }
+    }
+    out
+}
+
 fn activity(summary: &Summary) -> AnyElement {
     let total: i64 = summary.activity.iter().map(|(_, ms)| ms).sum();
     let share = |kind: Activity| -> f32 {
@@ -274,9 +325,7 @@ fn activity(summary: &Summary) -> AnyElement {
         .rounded_full()
         .overflow_hidden()
         .bg(theme::hover());
-    for (kind, ms) in &summary.activity {
-        #[allow(clippy::cast_precision_loss)] // a share of a bar needs no precision
-        let part = *ms as f32 / total.max(1) as f32;
+    for (kind, part) in segments(&summary.activity, SEGMENTS) {
         let color = match kind {
             Activity::Model => theme::model(),
             Activity::Tools => theme::tool(),
@@ -529,5 +578,36 @@ fn relative_path(path: &str, cwd: &str) -> String {
     match path.strip_prefix(cwd) {
         Some(rest) if !cwd.is_empty() => rest.trim_start_matches('/').to_string(),
         _ => tilde(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thousands_of_stretches_draw_as_a_few_segments() {
+        let stretches: Vec<_> = (0..8000)
+            .map(|i| {
+                if i % 2 == 0 {
+                    (Activity::Model, 900)
+                } else {
+                    (Activity::Tools, 100)
+                }
+            })
+            .collect();
+        let bar = segments(&stretches, 120);
+        assert!(bar.len() <= 120);
+        let sum: f32 = bar.iter().map(|(_, p)| p).sum();
+        assert!((sum - 1.0).abs() < 1e-3, "shares add up to {sum}");
+        // one long tool stretch in the middle keeps its place and size.
+        let mixed = [
+            (Activity::Model, 500),
+            (Activity::Tools, 1000),
+            (Activity::Model, 500),
+        ];
+        let bar = segments(&mixed, 100);
+        assert_eq!(bar.len(), 3);
+        assert!((bar[1].1 - 0.5).abs() < 0.02);
     }
 }

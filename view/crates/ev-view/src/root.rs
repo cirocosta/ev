@@ -1100,6 +1100,7 @@ fn checkout_name(cwd: &str) -> String {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _trace = crate::perf::span("root");
         theme::set_appearance(window.appearance());
         let scroll_to = self.scroll_to.take();
         let main = match (&self.machine_page, &self.session) {

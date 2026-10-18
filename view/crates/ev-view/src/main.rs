@@ -13,6 +13,7 @@ mod icons;
 mod inspector;
 mod machine;
 mod markdown;
+mod perf;
 mod processes;
 mod projects;
 mod question;
