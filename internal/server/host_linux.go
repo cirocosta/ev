@@ -18,7 +18,23 @@ func readMachine() machine {
 	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
 		m.memTotal, m.memAvailable = parseMeminfo(b)
 	}
+	if b, err := os.ReadFile("/proc/uptime"); err == nil {
+		m.uptime, _ = parseUptime(b)
+	}
 	return m
+}
+
+// parseUptime returns the whole seconds of /proc/uptime.
+func parseUptime(b []byte) (int64, error) {
+	fields := strings.Fields(string(b))
+	if len(fields) == 0 {
+		return 0, errors.New("empty uptime")
+	}
+	seconds, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil {
+		return 0, err
+	}
+	return int64(seconds), nil
 }
 
 // parseLoadavg returns the 1-minute load of /proc/loadavg.

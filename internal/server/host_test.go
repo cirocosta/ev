@@ -23,15 +23,33 @@ func TestHostCountsLoadedSessions(t *testing.T) {
 		{Status: session.StatusApproval},
 		{Status: session.StatusClosed, Shells: 5},
 	}
-	m := machine{load1: 0.42, memTotal: 1 << 30, memAvailable: 1 << 29}
+	m := machine{load1: 0.42, memTotal: 1 << 30, memAvailable: 1 << 29, uptime: 3600}
 	host := newHost("/work", m, infos)
 	want := Counts{Running: 1, Approval: 1, Idle: 2}
 	if host.Sessions != want || host.Shells != 3 {
 		t.Fatalf("sessions = %+v, shells = %d", host.Sessions, host.Shells)
 	}
 	if host.Load1 != 0.42 || host.MemTotal != 1<<30 || host.MemAvailable != 1<<29 ||
+		host.Uptime != 3600 ||
 		host.Dir != "/work" || host.CPUs < 1 || host.OS == "" || host.Arch == "" {
 		t.Fatalf("host = %+v", host)
+	}
+}
+
+// TestHostOmitsWhatTheMachineDidNotReport keeps the JSON of older
+// servers: a fact the machine did not report has no field.
+func TestHostOmitsWhatTheMachineDidNotReport(t *testing.T) {
+	b, err := json.Marshal(newHost("/work", machine{}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"mem_total", "mem_available", "uptime"} {
+		if strings.Contains(string(b), `"`+field+`"`) {
+			t.Fatalf("%s present in %s", field, b)
+		}
+	}
+	if !strings.Contains(string(b), `"load1":0`) {
+		t.Fatalf("load1 missing in %s", b)
 	}
 }
 

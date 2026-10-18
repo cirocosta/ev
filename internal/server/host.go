@@ -14,11 +14,14 @@ type Host struct {
 	CPUs     int     `json:"cpus"`
 	Load1    float64 `json:"load1"`
 	MemTotal uint64  `json:"mem_total,omitzero"`
-	// MemAvailable is omitted on macOS, which has no cheap equivalent.
+	// MemAvailable is the memory that can be used without swapping: on
+	// macOS an estimate from the kernel's memory pressure level.
 	MemAvailable uint64 `json:"mem_available,omitzero"`
-	Sessions     Counts `json:"sessions"`
-	Shells       int    `json:"shells"`
-	Dir          string `json:"dir"`
+	// Uptime is the seconds since the machine booted.
+	Uptime   int64  `json:"uptime,omitzero"`
+	Sessions Counts `json:"sessions"`
+	Shells   int    `json:"shells"`
+	Dir      string `json:"dir"`
 }
 
 // Counts counts the loaded sessions of a server by status.
@@ -34,6 +37,7 @@ type machine struct {
 	load1        float64
 	memTotal     uint64
 	memAvailable uint64
+	uptime       int64
 }
 
 // newHost builds the host facts from the operating system's report and
@@ -46,6 +50,7 @@ func newHost(dir string, m machine, infos []session.Info) *Host {
 		Load1:        m.load1,
 		MemTotal:     m.memTotal,
 		MemAvailable: m.memAvailable,
+		Uptime:       m.uptime,
 		Dir:          dir,
 	}
 	for _, info := range infos {
