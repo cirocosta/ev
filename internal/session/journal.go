@@ -2,7 +2,6 @@ package session
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -90,7 +89,7 @@ func encode(e event.Event) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(bytes.TrimSpace(data), '\n'), nil
+	return append(data, '\n'), nil
 }
 
 // fits reports whether n more bytes keep the log within limit.

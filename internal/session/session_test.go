@@ -138,13 +138,13 @@ func submit(t *testing.T, s *Session, client, mode, text string) string {
 // await returns the next event of kind from sub, failing after a timeout.
 func await(t *testing.T, sub *Subscription, kind string) event.Event {
 	t.Helper()
-	for _, e := range sub.Replay {
+	replay := sub.Replay
+	sub.Replay = nil
+	for _, e := range replay {
 		if e.Type == kind {
-			sub.Replay = nil
 			return e
 		}
 	}
-	sub.Replay = nil
 	timeout := time.After(10 * time.Second)
 	for {
 		select {
@@ -170,9 +170,9 @@ func TestTurnRunsToolsAndEnds(t *testing.T) {
 	if end.TurnEnd.Status != event.Done {
 		t.Fatalf("turn end = %+v", end.TurnEnd)
 	}
-	messages := s.Info()
-	if messages.Status != StatusIdle || messages.Title != "say hello" {
-		t.Fatalf("info = %+v", messages)
+	info := s.Info()
+	if info.Status != StatusIdle || info.Title != "say hello" {
+		t.Fatalf("info = %+v", info)
 	}
 	second := h.model.request(1).Messages
 	if len(second) != 3 || !strings.Contains(second[2].Text, `"output":"hello\n"`) {
@@ -462,7 +462,7 @@ func subscribe(t *testing.T, s *Session) *Subscription {
 }
 
 // writeLog writes events as a session log with consecutive sequence
-// numbers, padded with a large input when pad is set.
+// numbers.
 func writeLog(t *testing.T, path string, events ...event.Event) {
 	t.Helper()
 	j, err := createJournal(path)

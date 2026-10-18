@@ -207,10 +207,12 @@ func (t *turn) Approve(ctx context.Context, call llm.ToolCall, effect string) (b
 	}
 	id := event.NewID()
 	decision := make(chan bool, 1)
-	t.s.decision = decision
 	err := t.s.appendLocked(event.Event{Type: event.TypeApproval, Approval: &event.Approval{
 		ID: id, CallID: call.ID, Tool: call.Name, Effect: effect,
 	}})
+	if err == nil {
+		t.s.decision = decision
+	}
 	t.s.mu.Unlock()
 	if err != nil {
 		return false, err
