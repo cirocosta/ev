@@ -115,6 +115,8 @@ pub struct Editor {
     /// Text an input method is composing.
     marked: Option<Range<usize>>,
     shaped: Option<Shaped>,
+    /// Counts changes to the text, so a layout of older text is not used.
+    revision: u64,
     selecting: bool,
     /// Where a run of up and down moves aims, so it keeps its column.
     goal: Option<Pixels>,
@@ -138,6 +140,7 @@ impl Editor {
             reversed: false,
             marked: None,
             shaped: None,
+            revision: 0,
             selecting: false,
             goal: None,
         }
@@ -154,10 +157,28 @@ impl Editor {
     /// Replaces the text, such as with a draft that failed to send.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.text = text.to_string();
+        self.revision += 1;
         self.selected = self.text.len()..self.text.len();
         self.reversed = false;
         self.marked = None;
         cx.notify();
+    }
+
+    /// The layout of the text as it is now; none while the placeholder
+    /// shows or before the text is drawn again after a change.
+    fn shaped(&self) -> Option<&Shaped> {
+        self.shaped
+            .as_ref()
+            .filter(|s| s.revision == self.revision && !self.text.is_empty())
+    }
+
+    /// An offset made safe to slice at: within the text, on a character.
+    fn clamp(&self, offset: usize) -> usize {
+        let mut offset = offset.min(self.text.len());
+        while !self.text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
     }
 
     fn cursor(&self) -> usize {
@@ -223,23 +244,27 @@ impl Editor {
     /// The offset one row above or below the cursor, in the column the
     /// moves started in.
     fn vertical(&mut self, down: bool) -> usize {
-        let Some(shaped) = &self.shaped else {
+        let cursor = self.cursor();
+        let Some((at, line_height, height)) = self
+            .shaped()
+            .map(|s| (s.position(cursor), s.line_height, s.height()))
+        else {
             return if down { self.text.len() } else { 0 };
         };
-        let at = shaped.position(self.cursor());
         let x = *self.goal.get_or_insert(at.x);
         let y = if down {
-            at.y + shaped.line_height * 1.5
+            at.y + line_height * 1.5
         } else {
-            at.y - shaped.line_height * 0.5
+            at.y - line_height * 0.5
         };
         if y < px(0.) {
             return 0;
         }
-        if y >= shaped.height() {
+        if y >= height {
             return self.text.len();
         }
-        shaped.index(point(x, y))
+        let offset = self.shaped().map_or(cursor, |s| s.index(point(x, y)));
+        self.clamp(offset)
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -441,7 +466,10 @@ impl Editor {
 
     /// The offset nearest a point in the window.
     fn offset_at(&self, at: Point<Pixels>) -> Option<usize> {
-        let shaped = self.shaped.as_ref()?;
+        if self.text.is_empty() {
+            return Some(0);
+        }
+        let shaped = self.shaped()?;
         let local = at - shaped.bounds.origin;
         if local.y < px(0.) {
             return Some(0);
@@ -449,7 +477,7 @@ impl Editor {
         if local.y >= shaped.height() {
             return Some(self.text.len());
         }
-        Some(shaped.index(local).min(self.text.len()))
+        Some(self.clamp(shaped.index(local)))
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -525,6 +553,7 @@ impl EntityInputHandler for Editor {
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         self.text.replace_range(range.clone(), text);
+        self.revision += 1;
         let end = range.start + text.len();
         self.selected = end..end;
         self.reversed = false;
@@ -547,13 +576,12 @@ impl EntityInputHandler for Editor {
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         self.text.replace_range(range.clone(), text);
+        self.revision += 1;
         self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
-        self.selected = selected
-            .as_ref()
-            .map(|s| self.range_from_utf16(s))
-            .map_or(range.start + text.len()..range.start + text.len(), |s| {
-                range.start + s.start..range.start + s.end
-            });
+        // the input method places the selection within the marked text.
+        self.selected = selected.map_or(range.start + text.len()..range.start + text.len(), |s| {
+            range.start + utf16_to_byte(text, s.start)..range.start + utf16_to_byte(text, s.end)
+        });
         self.reversed = false;
         cx.notify();
     }
@@ -565,13 +593,19 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let shaped = self.shaped.as_ref()?;
+        let shaped = self.shaped()?;
         let range = self.range_from_utf16(&range);
         let start = shaped.position(range.start);
         let end = shaped.position(range.end);
+        // the input method needs only the first row of the range.
+        let right = if end.y > start.y {
+            shaped.bounds.size.width
+        } else {
+            end.x
+        };
         Some(Bounds::from_corners(
             bounds.origin + start,
-            bounds.origin + point(end.x, end.y + shaped.line_height),
+            bounds.origin + point(right, start.y + shaped.line_height),
         ))
     }
 
@@ -584,6 +618,18 @@ impl EntityInputHandler for Editor {
         let offset = self.offset_at(at)?;
         Some(self.offset_to_utf16(offset))
     }
+}
+
+/// The byte offset of a UTF-16 offset into `text`.
+fn utf16_to_byte(text: &str, offset: usize) -> usize {
+    let mut utf16 = 0;
+    for (i, c) in text.char_indices() {
+        if utf16 >= offset {
+            return i;
+        }
+        utf16 += c.len_utf16();
+    }
+    text.len()
 }
 
 /// The start of the word before `offset`, skipping spaces.
@@ -613,6 +659,7 @@ fn line_end(text: &str, offset: usize) -> usize {
 
 /// The text as last drawn: each line with its first byte and its top.
 struct Shaped {
+    revision: u64,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
     lines: Vec<(usize, Pixels, WrappedLine)>,
@@ -634,16 +681,21 @@ impl Shaped {
             .find(|(start, _, _)| *start <= offset)
     }
 
-    /// Where an offset sits, from the top left of the text.
+    /// Where an offset sits, from the top left of the text. An offset at
+    /// a wrap starts the next row.
     fn position(&self, offset: usize) -> Point<Pixels> {
         let Some((start, top, line)) = self.line_of(offset) else {
             return point(px(0.), px(0.));
         };
         let local = (offset - start).min(line.len());
-        let at = line
-            .position_for_index(local, self.line_height)
-            .unwrap_or_default();
-        point(at.x, *top + at.y)
+        let rows = row_starts(line);
+        let row = rows.iter().filter(|r| **r <= local).count();
+        let row_start = if row == 0 { 0 } else { rows[row - 1] };
+        let layout = &line.unwrapped_layout;
+        let x = layout.x_for_index(local) - layout.x_for_index(row_start);
+        #[allow(clippy::cast_precision_loss)] // a row count
+        let y = *top + self.line_height * row as f32;
+        point(x, y)
     }
 
     /// The offset nearest a point, from the top left of the text.
@@ -657,11 +709,26 @@ impl Shaped {
         else {
             return 0;
         };
-        let local = point(at.x, at.y - *top);
-        let index = match line.closest_index_for_position(local, self.line_height) {
-            Ok(i) | Err(i) => i,
+        let rows = row_starts(line);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a row count
+        let row = (((at.y - *top) / self.line_height).max(0.) as usize).min(rows.len());
+        let row_start = if row == 0 { 0 } else { rows[row - 1] };
+        let row_end = rows.get(row).copied().unwrap_or(line.len());
+        let layout = &line.unwrapped_layout;
+        let index = layout
+            .closest_index_for_x(at.x + layout.x_for_index(row_start))
+            .clamp(row_start, row_end);
+        // the end of a wrapped row is the start of the next; stay on this
+        // row, before its last character.
+        let index = if index == row_end && row < rows.len() {
+            line.text[..row_end]
+                .char_indices()
+                .next_back()
+                .map_or(row_start, |(i, _)| i.max(row_start))
+        } else {
+            index
         };
-        start + index.min(line.len())
+        start + index
     }
 
     /// The rectangles that cover a range, one per row it spans.
@@ -685,6 +752,15 @@ impl Shaped {
         ));
         rects
     }
+}
+
+/// Where each wrapped row after the first starts, in bytes of the line.
+fn row_starts(line: &WrappedLine) -> Vec<usize> {
+    let runs = &line.unwrapped_layout.runs;
+    line.wrap_boundaries()
+        .iter()
+        .filter_map(|b| Some(runs.get(b.run_ix)?.glyphs.get(b.glyph_ix)?.index))
+        .collect()
 }
 
 fn shape(
@@ -840,12 +916,13 @@ impl Element for EditorElement {
             start += len + 1;
             top += height;
         }
+        let editor = self.editor.read(cx);
         let shaped = Shaped {
+            revision: editor.revision,
             bounds,
             line_height,
             lines,
         };
-        let editor = self.editor.read(cx);
         let (cursor, selection) = if editor.selected.is_empty() {
             let at = if editor.text.is_empty() {
                 point(px(0.), px(0.))
@@ -976,5 +1053,14 @@ mod tests {
         assert_eq!(line_start(text, 17), 15);
         assert_eq!(line_end(text, 2), 14);
         assert_eq!(line_end(text, 17), text.len());
+    }
+
+    #[test]
+    fn input_methods_count_in_utf16() {
+        // a composed selection is relative to the marked text, not the box.
+        assert_eq!(utf16_to_byte("にほん", 3), 9);
+        assert_eq!(utf16_to_byte("にほん", 1), 3);
+        assert_eq!(utf16_to_byte("a😀b", 3), 5, "an emoji is two utf-16 units");
+        assert_eq!(utf16_to_byte("ab", 9), 2);
     }
 }
