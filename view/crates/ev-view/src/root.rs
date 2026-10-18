@@ -22,16 +22,6 @@ use crate::theme;
 /// A session and the name of the machine that lists it.
 type Entry<'a> = (&'a str, &'a SessionInfo);
 
-/// What a session row says besides its title, when its project mixes
-/// machines or checkouts.
-#[derive(Debug, Clone, Copy, Default)]
-struct Hints {
-    machine: bool,
-    checkout: bool,
-    /// The row shows under its parent, which already marks it a subagent.
-    nested: bool,
-}
-
 pub struct Root {
     pub focus: FocusHandle,
     machines: Result<Vec<MachineSessions>, String>,
@@ -461,10 +451,9 @@ impl Root {
             if !open {
                 continue;
             }
-            let hints = hints(&members);
             let rows = members
                 .iter()
-                .flat_map(|&entry| self.session_tree(entry, &children, hints, now, cx));
+                .flat_map(|&entry| self.session_tree(entry, &children, now, cx));
             out.push(nested(INDENT).children(rows).into_any_element());
         }
         (out, found)
@@ -514,13 +503,9 @@ impl Root {
                 move |root| toggle(&mut root.opened, key.clone())
             }));
             if open {
-                let hints = Hints {
-                    machine: false,
-                    ..hints(&members)
-                };
                 let rows = members
                     .iter()
-                    .flat_map(|&entry| self.session_tree(entry, &children, hints, now, cx));
+                    .flat_map(|&entry| self.session_tree(entry, &children, now, cx));
                 body = body.child(nested(INDENT).children(rows));
             }
         }
@@ -657,7 +642,6 @@ impl Root {
         &self,
         entry: Entry,
         children: &[Entry],
-        hints: Hints,
         now: ev_protocol::Time,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -669,95 +653,60 @@ impl Root {
         let unfolded = self
             .unfolded
             .contains(&(entry.0.to_string(), entry.1.id.clone()));
-        let mut rows = vec![self.session_row(entry, (mine.len(), unfolded), hints, now, cx)];
+        let mut rows = vec![self.session_row(entry, (mine.len(), unfolded), now, cx)];
         if unfolded {
-            let kids = mine.into_iter().map(|child| {
-                let hints = child_hints(entry, child, hints);
-                self.session_row(child, (0, false), hints, now, cx)
-            });
+            let kids = mine
+                .into_iter()
+                .map(|child| self.session_row(child, (0, false), now, cx));
             // subagents line up with the parent's title, past its status dot.
             rows.push(nested(ROW_INSET + 14.).children(kids).into_any_element());
         }
         rows
     }
 
-    /// A session's second line: its machine, checkout, state and id, and a
-    /// toggle for its subagents.
-    /// A session's second line, only when it has something to say: where
-    /// it runs when that varies, what it is, its plan's progress, and its
-    /// subagents. The dot says how it is.
-    fn subtitle(
+    /// A toggle for a session's subagents, after its title; the
+    /// inspector says where the session runs.
+    fn subagents(
         (machine, s): Entry,
         (children, unfolded): (usize, bool),
-        hints: Hints,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let mut detail = Vec::new();
-        if hints.machine {
-            detail.push(machine.to_string());
-        }
-        if hints.checkout {
-            detail.push(checkout_name(&s.cwd));
-        }
-        if s.parent.is_some() && !hints.nested {
-            detail.push("subagent".to_string());
-        }
-        if let Some(plan) = s.plan.as_ref().filter(|p| p.done < p.total) {
-            detail.push(format!("{}/{}", plan.done, plan.total));
-        }
-        if detail.is_empty() && children == 0 {
+    ) -> Option<AnyElement> {
+        if children == 0 {
             return None;
         }
-        let mut subtitle = div()
-            .flex()
-            .items_center()
-            .text_xs()
-            .text_color(theme::faint())
-            .when(!detail.is_empty(), |line| {
-                line.child(div().min_w_0().truncate().mr_2().child(detail.join(" · ")))
-            });
-        if children > 0 {
-            let key = (machine.to_string(), s.id.clone());
-            let icon = if unfolded {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            };
-            subtitle = subtitle.child(
-                clickable(gpui::ElementId::Name(
-                    format!("kids/{machine}/{}", s.id).into(),
-                ))
-                .flex()
-                .items_center()
-                .px_1()
-                .mx(px(-4.))
-                .flex_none()
-                .rounded_sm()
-                .hover(|b| b.bg(theme::hover()).text_color(theme::muted()))
-                .on_click(cx.listener(move |root, _, _, cx| {
-                    cx.stop_propagation();
-                    toggle(&mut root.unfolded, key.clone());
-                    cx.notify();
-                }))
-                .child(icons::icon(icon, 11., theme::faint()))
-                .child(div().ml_1().child(format!(
-                    "{children} {}",
-                    if children == 1 {
-                        "subagent"
-                    } else {
-                        "subagents"
-                    }
-                ))),
-            );
-        }
-        Some(subtitle)
+        let key = (machine.to_string(), s.id.clone());
+        let icon = if unfolded {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        let kids = clickable(gpui::ElementId::Name(
+            format!("kids/{machine}/{}", s.id).into(),
+        ))
+        .ml_2()
+        .flex()
+        .flex_none()
+        .items_center()
+        .px_1()
+        .rounded_sm()
+        .text_xs()
+        .text_color(theme::faint())
+        .hover(|b| b.bg(theme::hover()).text_color(theme::muted()))
+        .on_click(cx.listener(move |root, _, _, cx| {
+            cx.stop_propagation();
+            toggle(&mut root.unfolded, key.clone());
+            cx.notify();
+        }))
+        .child(icons::icon(icon, 11., theme::faint()))
+        .child(div().ml_0p5().child(children.to_string()))
+        .into_any_element();
+        Some(kids)
     }
 
     fn session_row(
         &self,
         entry: Entry,
         fold: (usize, bool),
-        hints: Hints,
         now: ev_protocol::Time,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -775,7 +724,7 @@ impl Root {
             None if s.title.is_empty() => "No input yet".to_string(),
             None => s.title.lines().next().unwrap_or_default().to_string(),
         };
-        let subtitle = Self::subtitle(entry, fold, hints, cx);
+        let kids = Self::subagents(entry, fold, cx);
         let mark = status_dot(s);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .flex()
@@ -803,32 +752,28 @@ impl Root {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .text_size(px(13.))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .text_size(px(13.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .when(s.title.is_empty() && labelled.is_none(), |t| {
-                                        t.text_color(theme::faint())
-                                    })
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .ml_2()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(theme::faint())
-                                    .child(theme::ago(s.updated, now)),
-                            ),
+                            .flex_shrink()
+                            .min_w_0()
+                            .truncate()
+                            .when(s.title.is_empty() && labelled.is_none(), |t| {
+                                t.text_color(theme::faint())
+                            })
+                            .child(title),
                     )
-                    .children(subtitle),
+                    .child(div().flex_1())
+                    .children(kids)
+                    .child(
+                        div()
+                            .ml_2()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme::faint())
+                            .child(theme::ago(s.updated, now)),
+                    ),
             )
             .into_any_element()
     }
@@ -901,29 +846,6 @@ fn nest<'a>(entries: &[Entry<'a>]) -> (Vec<Entry<'a>>, Vec<Entry<'a>>) {
         .iter()
         .copied()
         .partition(|&e| !entries.iter().any(|&p| is_child(e, p)))
-}
-
-/// What the rows of a project need to tell its sessions apart: their
-/// machines when there are several, and their checkouts when one
-/// repository is checked out in several directories.
-fn hints(members: &[Entry]) -> Hints {
-    let machines: HashSet<&str> = members.iter().map(|(m, _)| *m).collect();
-    let checkouts: HashSet<String> = members.iter().map(|(_, s)| path_key(&s.cwd)).collect();
-    Hints {
-        machine: machines.len() > 1,
-        checkout: checkouts.len() > 1,
-        nested: false,
-    }
-}
-
-/// A subagent's hints under `parent`: also its machine or checkout when
-/// they differ from the parent's.
-fn child_hints(parent: Entry, child: Entry, hints: Hints) -> Hints {
-    Hints {
-        machine: hints.machine || child.0 != parent.0,
-        checkout: hints.checkout || path_key(&child.1.cwd) != path_key(&parent.1.cwd),
-        nested: true,
-    }
 }
 
 /// What a machine is doing in a few characters, such as
@@ -1111,13 +1033,6 @@ pub fn project_name(key: &str) -> String {
     }
 }
 
-/// The directory a session runs in by its last part, such as the name
-/// of a workspace that holds another checkout of the project.
-fn checkout_name(cwd: &str) -> String {
-    let key = path_key(cwd);
-    key.rsplit('/').next().unwrap_or(&key).to_string()
-}
-
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _trace = crate::perf::span("root");
@@ -1251,12 +1166,6 @@ mod tests {
         let ids = |e: &[Entry]| e.iter().map(|(_, s)| s.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&top), ["p", "s"]);
         assert_eq!(ids(&children), ["h", "a"]);
-        let base = hints(&top[..1]);
-        assert!(!base.machine);
-        let here = child_hints(top[0], children[0], base);
-        assert!(!here.machine && !here.checkout && here.nested);
-        let away = child_hints(top[0], children[1], base);
-        assert!(away.machine && !away.checkout);
     }
 
     #[test]
