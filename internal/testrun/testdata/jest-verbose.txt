@@ -1,0 +1,33 @@
+FAIL ./payment.test.cjs
+  payment
+    ✓ charges the card (1 ms)
+    ✕ refunds (1 ms)
+
+  ● payment › refunds
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      3 |   it('charges the card', () => { expect(2).toBe(2) })
+      4 |   it('refunds', () => {
+    > 5 |     expect(1).toBe(2)
+        |               ^
+      6 |   })
+      7 | })
+      8 |
+
+      at Object.<anonymous> (payment.test.cjs:5:15)
+
+PASS ./cart.test.cjs
+  cart
+    ✓ adds items
+    ✓ removes items
+    ○ skipped applies coupons
+
+Test Suites: 1 failed, 1 passed, 2 total
+Tests:       1 failed, 1 skipped, 3 passed, 5 total
+Snapshots:   0 total
+Time:        0.154 s, estimated 1 s
+Ran all test suites.

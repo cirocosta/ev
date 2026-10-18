@@ -204,10 +204,11 @@ type Run struct {
 }
 
 // Facts describe what a tool call did, for clients to show; the model
-// never sees them. A call sets at most one field, and older logs have
-// none.
+// never sees them. A call sets at most one field, except that a shell
+// run may add Tests; older logs have none.
 type Facts struct {
 	Shell    *ShellFacts    `json:"shell,omitzero"`
+	Tests    *TestFacts     `json:"tests,omitzero"`
 	Edit     *EditFacts     `json:"edit,omitzero"`
 	Read     *ReadFacts     `json:"read,omitzero"`
 	Search   *SearchFacts   `json:"search,omitzero"`
@@ -229,6 +230,48 @@ type ShellFacts struct {
 	OutputLines int  `json:"output_lines"`
 	// Truncated is set when output was dropped before the model saw it.
 	Truncated bool `json:"truncated,omitzero"`
+}
+
+// TestFacts describe a test run that a shell command reported: the cases
+// of each file (or package) and the totals.
+type TestFacts struct {
+	// Runner is go, cargo, pytest, jest, or vitest.
+	Runner string     `json:"runner"`
+	Files  []TestFile `json:"files"`
+	Totals TestTotals `json:"totals"`
+}
+
+// TestFile is one file, package, or test binary of a run. Tests counts
+// its cases; the runner may report the count without listing them.
+type TestFile struct {
+	File  string     `json:"file"`
+	Tests int        `json:"tests"`
+	Cases []TestCase `json:"cases,omitzero"`
+}
+
+// TestCase is one test; Status is TestPass, TestFail, or TestSkip.
+// Message and Location say why a case failed or was skipped.
+type TestCase struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	DurationMS int64  `json:"duration_ms,omitzero"`
+	Message    string `json:"message,omitzero"`
+	Location   string `json:"location,omitzero"`
+}
+
+// Test case statuses.
+const (
+	TestPass = "pass"
+	TestFail = "fail"
+	TestSkip = "skip"
+)
+
+// TestTotals count the cases of a run.
+type TestTotals struct {
+	Tests   int `json:"tests"`
+	Passed  int `json:"passed"`
+	Failed  int `json:"failed"`
+	Skipped int `json:"skipped"`
 }
 
 // EditFacts describe a file that edit_file or write_file changed.
