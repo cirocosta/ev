@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// CodexURL is the ChatGPT subscription Responses endpoint.
-const CodexURL = "https://chatgpt.com/backend-api/codex/responses"
+// codexURL is the ChatGPT subscription Responses endpoint.
+const codexURL = "https://chatgpt.com/backend-api/codex/responses"
 
 // CodexConfig configures a Codex provider.
 type CodexConfig struct {
@@ -96,8 +96,7 @@ func (c *Codex) Complete(ctx context.Context, request Request, stream Stream) (R
 	}
 	var refresh, refreshed bool
 	for attempt := 1; ; attempt++ {
-		var observed bool
-		response, err := c.attempt(ctx, request.Session, body, refresh, stream, &observed)
+		response, observed, err := c.attempt(ctx, request.Session, body, refresh, stream)
 		refresh = !refreshed && unauthorized(err)
 		refreshed = refreshed || refresh
 		delay, retry := retryDelay(attempt, err, refresh)
@@ -128,20 +127,19 @@ func (c *Codex) attempt(
 	body []byte,
 	refresh bool,
 	stream Stream,
-	observed *bool,
-) (Response, error) {
+) (Response, bool, error) {
 	creds, err := c.auth.credentials(ctx, refresh)
 	if err != nil {
-		return Response{}, err
+		return Response{}, false, err
 	}
 	request, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
-		CodexURL,
+		codexURL,
 		bytes.NewReader(body),
 	)
 	if err != nil {
-		return Response{}, err
+		return Response{}, false, err
 	}
 	request.Header.Set("Authorization", "Bearer "+creds.token)
 	request.Header.Set("Accept", "text/event-stream")
@@ -153,25 +151,27 @@ func (c *Codex) attempt(
 	request.Header.Set("session-id", session)
 	response, err := c.client.Do(request)
 	if err != nil {
-		return Response{}, fmt.Errorf("request codex completion: %w", err)
+		return Response{}, false, fmt.Errorf("request codex completion: %w", err)
 	}
 	defer func() { _ = response.Body.Close() }() // read-only cleanup cannot affect the result.
 	if response.StatusCode != http.StatusOK {
-		return Response{}, responseError(response)
+		return Response{}, false, responseError(response)
 	}
 	contentType := response.Header.Get("Content-Type")
 	if contentType != "" && !strings.HasPrefix(contentType, "text/event-stream") {
-		return Response{}, fmt.Errorf("codex did not return an event stream (%q)", contentType)
+		return Response{}, false, fmt.Errorf(
+			"codex did not return an event stream (%q)",
+			contentType,
+		)
 	}
 	state := codexStream{
-		model:    c.model,
-		stream:   stream,
-		items:    make(map[int]responseItem),
-		replay:   make(map[int]json.RawMessage),
-		observed: observed,
+		model:  c.model,
+		stream: stream,
+		items:  make(map[int]responseItem),
+		replay: make(map[int]json.RawMessage),
 	}
 	err = readSSE(response.Body, state.consume)
-	return state.response(), err
+	return state.response(), state.observed, err
 }
 
 // apiError is a structured provider failure; status is zero for stream errors.

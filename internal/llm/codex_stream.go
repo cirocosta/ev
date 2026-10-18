@@ -43,7 +43,8 @@ type codexStream struct {
 	replay   map[int]json.RawMessage
 	usage    Usage
 	thinking bool
-	observed *bool
+	// observed is set by output that makes a retry unsafe.
+	observed bool
 }
 
 func (s *codexStream) consume(data []byte) (bool, error) {
@@ -57,7 +58,7 @@ func (s *codexStream) consume(data []byte) (bool, error) {
 	case "response.created", "response.queued", "response.in_progress",
 		"response.failed", "error":
 	default:
-		*s.observed = true
+		s.observed = true
 	}
 	switch event.Type {
 	case "response.output_text.delta", "response.refusal.delta":

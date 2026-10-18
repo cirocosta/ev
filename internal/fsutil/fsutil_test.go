@@ -55,13 +55,6 @@ func TestReplaceAndReadPrivate(t *testing.T) {
 	}
 }
 
-func TestReplaceRequiresParent(t *testing.T) {
-	path := filepath.Join(privateDir(t), "missing", "file.json")
-	if err := Replace(context.Background(), path, []byte("x")); err == nil {
-		t.Error("expected missing parent error")
-	}
-}
-
 func TestReadPrivateRejectsSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")

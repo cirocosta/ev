@@ -19,6 +19,16 @@ import (
 	"time"
 )
 
+// privateDir returns an owner-only temporary directory, as ev state requires.
+func privateDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func jwt(t *testing.T, expires time.Time, account string) string {
 	t.Helper()
 	claims, err := json.Marshal(map[string]any{
@@ -40,16 +50,6 @@ func writeOwned(t *testing.T, home string, token codexToken) {
 	if err := os.WriteFile(filepath.Join(home, "codex-auth.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// privateDir returns an owner-only temporary directory, as ev state requires.
-func privateDir(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return dir
 }
 
 func ownedHome(t *testing.T, access string) string {
@@ -88,7 +88,7 @@ type fakeOpenAI struct {
 }
 
 func (f fakeOpenAI) RoundTrip(r *http.Request) (*http.Response, error) {
-	handlers := map[string]http.HandlerFunc{CodexURL: f.responses, codexTokenURL: f.token}
+	handlers := map[string]http.HandlerFunc{codexURL: f.responses, codexTokenURL: f.token}
 	handler, found := handlers[r.URL.String()]
 	if !found {
 		return nil, fmt.Errorf("unexpected request to %s", r.URL)
@@ -117,10 +117,6 @@ func newCodex(t *testing.T, home, codexHome string, transport http.RoundTripper)
 	return codex
 }
 
-func serve(handler http.HandlerFunc) fakeOpenAI {
-	return fakeOpenAI{responses: handler}
-}
-
 type recorder struct {
 	text     strings.Builder
 	thinking int
@@ -136,13 +132,13 @@ func TestCodexRequestShape(t *testing.T) {
 		t,
 		ownedHome(t, "tok-1"),
 		"",
-		serve(func(w http.ResponseWriter, r *http.Request) {
+		fakeOpenAI{responses: func(w http.ResponseWriter, r *http.Request) {
 			headers = r.Header.Clone()
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
 			}
 			writeSSE(w, sse(completed))
-		}),
+		}},
 	)
 	_, err := codex.Complete(context.Background(), Request{
 		Session:      "sess-1",
@@ -241,9 +237,9 @@ func TestCodexStreaming(t *testing.T) {
 			`"usage":{"input_tokens":10,"output_tokens":5}}}`,
 	)
 	var stream recorder
-	response, err := newCodex(t, ownedHome(t, "tok"), "", serve(
-		func(w http.ResponseWriter, _ *http.Request) { writeSSE(w, events) },
-	)).
+	response, err := newCodex(t, ownedHome(t, "tok"), "", fakeOpenAI{
+		responses: func(w http.ResponseWriter, _ *http.Request) { writeSSE(w, events) },
+	}).
 		Complete(context.Background(), Request{}, &stream)
 	if err != nil {
 		t.Fatal(err)
@@ -339,7 +335,7 @@ func TestCodexFallbackAuthIsReadOnly(t *testing.T) {
 		t,
 		t.TempDir(),
 		codexHome,
-		serve(func(w http.ResponseWriter, r *http.Request) {
+		fakeOpenAI{responses: func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Chatgpt-Account-Id") != "acct-claim" {
 				t.Errorf("account = %q", r.Header.Get("Chatgpt-Account-Id"))
 			}
@@ -348,7 +344,7 @@ func TestCodexFallbackAuthIsReadOnly(t *testing.T) {
 				return
 			}
 			writeSSE(w, sse(completed))
-		}),
+		}},
 	)
 	if _, err := codex.Complete(context.Background(), Request{}, nil); err != nil {
 		t.Fatal(err)
@@ -433,11 +429,11 @@ func TestCodexErrors(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			fake := serve(func(w http.ResponseWriter, _ *http.Request) {
+			fake := fakeOpenAI{responses: func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.WriteHeader(test.status)
 				_, _ = io.WriteString(w, test.body)
-			})
+			}}
 			_, err := newCodex(t, ownedHome(t, "tok"), "", fake).
 				Complete(context.Background(), Request{}, nil)
 			if err == nil || err.Error() != test.message {
@@ -451,8 +447,8 @@ func TestCodexErrors(t *testing.T) {
 }
 
 func TestCodexRetries(t *testing.T) {
+	defer func(old time.Duration) { retryBackoff = old }(retryBackoff)
 	retryBackoff = time.Millisecond
-	t.Cleanup(func() { retryBackoff = time.Second })
 	reply := func(status int, body string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -495,7 +491,7 @@ func TestCodexRetries(t *testing.T) {
 					t.Fatalf("unexpected attempt %d", calls+1)
 				}
 				calls++
-				return serve(test.steps[calls-1]).RoundTrip(r)
+				return fakeOpenAI{responses: test.steps[calls-1]}.RoundTrip(r)
 			})
 			response, err := newCodex(t, ownedHome(t, "tok"), "", transport).
 				Complete(context.Background(), Request{}, nil)
