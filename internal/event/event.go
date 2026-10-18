@@ -27,10 +27,11 @@ const (
 // Live-only frame types. They have no sequence number and are never
 // persisted; a client may miss them.
 const (
-	TypeStatus  = "status"
-	TypeLive    = "live"
-	TypeControl = "control"
-	TypePing    = "ping"
+	TypeChildActivity = "child.activity"
+	TypeStatus        = "status"
+	TypeLive          = "live"
+	TypeControl       = "control"
+	TypePing          = "ping"
 )
 
 // Input delivery modes.
@@ -76,9 +77,10 @@ type Event struct {
 	TurnEnd   *TurnEnd   `json:"turn_end,omitzero"`
 	Compact   *Compact   `json:"compact,omitzero"`
 
-	Status  *Status  `json:"status,omitzero"`
-	Live    *Live    `json:"live,omitzero"`
-	Control *Control `json:"control,omitzero"`
+	ChildActivity *ChildActivity `json:"child_activity,omitzero"`
+	Status        *Status        `json:"status,omitzero"`
+	Live          *Live          `json:"live,omitzero"`
+	Control       *Control       `json:"control,omitzero"`
 }
 
 // Session starts a log.
@@ -194,4 +196,14 @@ type Live struct {
 // Control names the client that controls the session.
 type Control struct {
 	Client string `json:"client"`
+}
+
+// ChildActivity is a bounded, live-only completion summary, never tool output.
+type ChildActivity struct {
+	Child   string `json:"child"`
+	Machine string `json:"machine"`
+	Call    string `json:"call"`
+	Tool    string `json:"tool"`
+	Hint    string `json:"hint,omitzero"`
+	Failed  bool   `json:"failed,omitzero"`
 }

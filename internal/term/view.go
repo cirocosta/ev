@@ -13,6 +13,7 @@ import (
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/shell"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 // SGR styles.
@@ -60,6 +61,8 @@ func NewView(out io.Writer, o ViewOptions) *View {
 func (v *View) Apply(e event.Event) error {
 	var err error
 	switch e.Type {
+	case event.TypeChildActivity:
+		err = v.childActivity(e.ChildActivity)
 	case event.TypeMessage:
 		err = v.message(e.Message, e.Time)
 	case event.TypeApproval:
@@ -230,26 +233,7 @@ func toolStatus(call llm.ToolCall, m *event.Message) (string, string) {
 	return "exit 0", green
 }
 
-// callHint summarizes the arguments of a call in one line.
-func callHint(call llm.ToolCall) string {
-	var args map[string]any
-	if json.Unmarshal(call.Arguments, &args) != nil {
-		return ""
-	}
-	// a subagent's task, after the machine that runs it.
-	if task, _ := args["task"].(string); task != "" {
-		if machine, _ := args["machine"].(string); machine != "" {
-			task = machine + ": " + task
-		}
-		return clip(oneLine(task), 100)
-	}
-	for _, key := range []string{"command", "path", "pattern", "query", "id", "session"} {
-		if value, ok := args[key].(string); ok && value != "" {
-			return clip(oneLine(value), 100)
-		}
-	}
-	return ""
-}
+func callHint(call llm.ToolCall) string { return tool.CallHint(call) }
 
 func roundDuration(d time.Duration) string {
 	switch {
@@ -331,3 +315,27 @@ func resultText(call llm.ToolCall, text string) string {
 
 // Close commits the final summary when detaching or switching sessions.
 func (v *View) Close() error { return v.flush() }
+
+// childActivity deliberately does not touch the parent's calls or clock.
+func (v *View) childActivity(a *event.ChildActivity) error {
+	if a == nil {
+		return nil
+	}
+	status, color := "done", green
+	if a.Failed {
+		status, color = "failed", red
+	}
+	label := "subagent " + oneLine(event.Short(a.Child)) +
+		" on " + oneLine(a.Machine) + ": " + oneLine(a.Tool)
+	text := v.style(bold, label) + " " + v.style(color, "("+status+")")
+	if a.Hint != "" {
+		text += " " + v.style(grey, oneLine(a.Hint))
+	}
+	if v.color {
+		text = strings.ReplaceAll(text, "\x1b[1m", "\x1b[2m")
+		text = strings.ReplaceAll(text, "\x1b[0m", "\x1b[0;2m")
+		text = "\x1b[2m" + text + "\x1b[0m"
+	}
+	_, err := fmt.Fprintln(v.out, text)
+	return err
+}
