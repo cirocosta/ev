@@ -328,22 +328,29 @@ func lastEvent(file *os.File) (event.Event, error) {
 		if _, err := file.ReadAt(buffer, start); err != nil {
 			return event.Event{}, err
 		}
-		lines := bytes.Split(bytes.TrimRight(buffer, "\n"), []byte("\n"))
-		// the first line of a chunk that starts mid-file may be cut.
-		whole := lines
-		if start > 0 {
-			whole = lines[1:]
-		}
-		for i := len(whole) - 1; i >= 0; i-- {
-			var e event.Event
-			if json.Unmarshal(whole[i], &e) == nil && !e.Time.IsZero() {
-				return e, nil
-			}
+		if e, ok := lastIn(buffer, start > 0); ok {
+			return e, nil
 		}
 		if start == 0 {
 			return event.Event{}, errors.New("the log holds no event")
 		}
 	}
+}
+
+// lastIn finds the last event in a chunk of a log; the first line of a
+// chunk that starts mid-file may be cut, so it is never read.
+func lastIn(chunk []byte, cut bool) (event.Event, bool) {
+	lines := bytes.Split(bytes.TrimRight(chunk, "\n"), []byte("\n"))
+	if cut {
+		lines = lines[1:]
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		var e event.Event
+		if json.Unmarshal(lines[i], &e) == nil && !e.Time.IsZero() {
+			return e, true
+		}
+	}
+	return event.Event{}, false
 }
 
 // Shutdown stops every loaded session.
