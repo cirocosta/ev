@@ -77,6 +77,20 @@ fn render_turn(out: &mut String, number: usize, turn: &Turn) {
                 };
                 let _ = writeln!(out, "  approval {}: {answer}", approval.tool);
             }
+            Item::Question {
+                question, answer, ..
+            } => {
+                for (i, query) in question.questions.iter().enumerate() {
+                    let reply = match answer {
+                        Some(a) => a
+                            .answers
+                            .get(i)
+                            .map_or_else(|| a.reason.clone(), |r| query.describe(r)),
+                        None => "waiting".to_string(),
+                    };
+                    let _ = writeln!(out, "  asked {}: {reply}", one_line(&query.question));
+                }
+            }
             Item::Note(note) => {
                 let _ = writeln!(out, "  {}", note_line(note));
             }

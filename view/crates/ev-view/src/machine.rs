@@ -514,7 +514,7 @@ fn tally(sessions: &[SessionInfo]) -> Counts {
     for s in sessions {
         match s.status.as_str() {
             "running" => c.running += 1,
-            "approval" => c.approval += 1,
+            "approval" | "question" => c.approval += 1,
             "idle" => c.idle += 1,
             _ => {}
         }
@@ -527,7 +527,7 @@ fn counts(c: Counts, shells: u32) -> String {
     let name = if shells == 1 { "shell" } else { "shells" };
     let parts: Vec<String> = [
         (c.running, "running"),
-        (c.approval, "waiting for approval"),
+        (c.approval, "waiting"),
         (c.idle, "idle"),
         (shells, name),
     ]

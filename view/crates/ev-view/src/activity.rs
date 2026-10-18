@@ -215,7 +215,7 @@ fn lane_row(
     } else {
         s.title.lines().next().unwrap_or_default().to_string()
     };
-    let live = s.status == "running" || s.status == "approval";
+    let live = matches!(s.status.as_str(), "running" | "approval" | "question");
     let label = div()
         .w(px(LABELS))
         .flex_none()

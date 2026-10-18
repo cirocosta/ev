@@ -26,9 +26,10 @@ pub enum Icon {
     ShieldCheck,
     Square,
     Server,
+    MessageQuestion,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 18] = [
+const ICONS: [(Icon, &str, &[u8]); 19] = [
     (
         Icon::Terminal,
         "terminal",
@@ -118,6 +119,11 @@ const ICONS: [(Icon, &str, &[u8]); 18] = [
         Icon::Server,
         "server",
         include_bytes!("../assets/icons/server.svg"),
+    ),
+    (
+        Icon::MessageQuestion,
+        "message-circle-question",
+        include_bytes!("../assets/icons/message-circle-question.svg"),
     ),
 ];
 

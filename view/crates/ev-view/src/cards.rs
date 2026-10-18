@@ -289,7 +289,7 @@ fn mark(status: &Status, icon: Icon) -> Div {
 }
 
 /// A disclosure mark after a line's text, as macOS lists show it.
-fn disclosure(open: bool) -> Div {
+pub fn disclosure(open: bool) -> Div {
     let icon = if open {
         Icon::ChevronDown
     } else {

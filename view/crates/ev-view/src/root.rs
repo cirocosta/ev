@@ -679,6 +679,8 @@ impl Root {
         // a live status says more while it lasts; then the label's state.
         let state = match (&s.label, s.status.as_str()) {
             (Some(label), "idle" | "closed") if !label.state.is_empty() => label.state.clone(),
+            // a question waits for the reader, quietly.
+            (_, "question") => "waiting".to_string(),
             _ => s.status.clone(),
         };
         detail.push(if s.parent.is_some() && !hints.nested {
@@ -902,7 +904,7 @@ fn activity(sessions: &[SessionInfo]) -> String {
         .sum();
     [
         (count("running"), "running"),
-        (count("approval"), "waiting"),
+        (count("approval") + count("question"), "waiting"),
         (shells, if shells == 1 { "shell" } else { "shells" }),
     ]
     .into_iter()

@@ -10,9 +10,9 @@ use ev_protocol::{
     Transcript, Turn,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, IntoElement, ListAlignment, ListOffset,
-    ListState, ParentElement, Pixels, Render, Stateful, Styled, Subscription, Task, Window, div,
-    list, prelude::*, px,
+    AnyElement, Context, Div, Entity, EventEmitter, IntoElement, KeyDownEvent, ListAlignment,
+    ListOffset, ListState, ParentElement, Pixels, Render, Stateful, Styled, Subscription, Task,
+    Window, div, list, prelude::*, px,
 };
 
 use crate::cards;
@@ -22,6 +22,7 @@ use crate::editor::{Editor, EditorEvent};
 use crate::feed::{self, Followed};
 use crate::inspector;
 use crate::markdown::{self, Block};
+use crate::question::{self, Asking, Draft};
 use crate::subagent::{Child, Clients};
 use crate::summary;
 use crate::theme;
@@ -174,6 +175,8 @@ pub struct SessionView {
     stopping: Option<String>,
     /// The approval this viewer answered, until the decision arrives.
     deciding: Option<String>,
+    /// The answer to the question that waits, as the reader writes it.
+    asking: Asking,
     /// What the server's label routine last wrote of the session.
     label: Option<ev_client::Label>,
     /// Titles of the sessions the servers list, by id, for links.
@@ -199,6 +202,7 @@ pub struct SessionView {
     _follow: Task<()>,
     _worker: Task<()>,
     _editor: [Subscription; 2],
+    _question: [Subscription; 2],
 }
 
 type Call = Box<dyn FnOnce(&Client, &str) -> Outcome + Send>;
@@ -247,6 +251,8 @@ impl SessionView {
         let tail = at_tail.clone();
         list.set_scroll_handler(move |e, _, _| tail.set(e.visible_range.end >= e.count));
         let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx));
+        let asking = Asking::new(cx);
+        let question_events = Self::question_events(&asking.editor, cx);
         let (jobs, rx) = async_channel::unbounded();
         let worker = Self::worker(rx, client.clone(), id.clone(), cx);
         let lister = client.clone();
@@ -305,6 +311,7 @@ impl SessionView {
             confirm: false,
             stopping: None,
             deciding: None,
+            asking,
             replayed: false,
             label: None,
             titles: HashMap::new(),
@@ -317,6 +324,7 @@ impl SessionView {
             _follow: task,
             _worker: worker,
             _editor: events,
+            _question: question_events,
         }
     }
 
@@ -381,6 +389,9 @@ impl SessionView {
                     self.sending.clear();
                     self.stopping = None;
                     self.deciding = None;
+                    if let Some(draft) = self.asking.draft.as_mut() {
+                        draft.sending = false;
+                    }
                 }
             }
         }
@@ -393,6 +404,7 @@ impl SessionView {
         {
             self.deciding = None;
         }
+        self.sync_question(cx);
         self.sync_children(cx);
         self.relayout(reset);
         self.summary = summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset());
@@ -662,6 +674,140 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Enter in the answer field goes on, and Esc leaves it for the
+    /// options; what it holds belongs to the question on screen.
+    fn question_events(editor: &Entity<Editor>, cx: &mut Context<Self>) -> [Subscription; 2] {
+        [
+            cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
+                EditorEvent::Send | EditorEvent::Queue => view.question_step(1, cx),
+                // Esc leaves the field for the options.
+                EditorEvent::Interrupt => {
+                    view.asking.take_focus = true;
+                    cx.notify();
+                }
+            }),
+            cx.observe(editor, |view, editor, cx| {
+                let text = editor.read(cx).text().to_string();
+                if let Some(draft) = view.asking.draft.as_mut()
+                    && let Some(slot) = draft.texts.get_mut(draft.step)
+                    && *slot != text
+                {
+                    *slot = text;
+                    view.relayout(false);
+                }
+            }),
+        ]
+    }
+
+    /// Starts a draft when a question comes to wait, and drops it once
+    /// none waits.
+    fn sync_question(&mut self, cx: &mut Context<Self>) {
+        let waiting = self.transcript.state.question.as_ref();
+        let draft = match (waiting, &self.asking.draft) {
+            (Some(q), Some(d)) if d.id == q.id => return,
+            (Some(q), _) => Some(Draft::new(q)),
+            (None, None) => return,
+            (None, Some(_)) => None,
+        };
+        self.asking.take_focus = draft.is_some();
+        self.asking.draft = draft;
+        self.asking
+            .editor
+            .update(cx, |editor, cx| editor.set_text("", cx));
+    }
+
+    /// Picks an option of the question on screen.
+    pub fn pick_option(&mut self, option: usize, cx: &mut Context<Self>) {
+        let Some(question) = &self.transcript.state.question else {
+            return;
+        };
+        let Some(draft) = self.asking.draft.as_mut().filter(|d| !d.sending) else {
+            return;
+        };
+        if let Some(query) = question.questions.get(draft.step) {
+            draft.pick(query, option);
+        }
+        self.asking.take_focus = true;
+        cx.notify();
+    }
+
+    /// Letters pick options, Enter goes to the next question or sends,
+    /// and the left arrow goes back.
+    pub fn question_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = &e.keystroke;
+        if key.modifiers.modified() {
+            return;
+        }
+        match key.key.as_str() {
+            "enter" => self.question_step(1, cx),
+            "left" => self.question_step(-1, cx),
+            other => {
+                // the typed character, so that letters follow the layout.
+                let typed = key.key_char.as_deref().unwrap_or(other);
+                if let Some(option) = question::letter_option(typed) {
+                    self.pick_option(option, cx);
+                }
+            }
+        }
+    }
+
+    /// Moves `delta` questions on; past the last one, sends the answer.
+    pub fn question_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(question) = &self.transcript.state.question else {
+            return;
+        };
+        let count = question.questions.len();
+        let Some(draft) = self.asking.draft.as_mut().filter(|d| !d.sending) else {
+            return;
+        };
+        let Some(next) = draft.step.checked_add_signed(delta) else {
+            return;
+        };
+        if next >= count {
+            self.send_answer(cx);
+            return;
+        }
+        draft.step = next;
+        let text = draft.texts[next].clone();
+        self.asking
+            .editor
+            .update(cx, |editor, cx| editor.set_text(&text, cx));
+        self.asking.take_focus = true;
+        self.relayout(false);
+        cx.notify();
+    }
+
+    /// Sends the draft, taking control first when another client has it;
+    /// the form says so.
+    fn send_answer(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.asking.draft.as_mut() else {
+            return;
+        };
+        draft.sending = true;
+        let answer = ev_protocol::Answer {
+            question: draft.id.clone(),
+            answers: draft.replies(),
+            reason: String::new(),
+        };
+        self.notice = None;
+        let claim = matches!(self.control(), Control::Other(_));
+        self.run(
+            claim,
+            move |client, session| client.answer(session, &answer),
+            |view, result, _| {
+                if let Err(err) = result {
+                    if let Some(draft) = view.asking.draft.as_mut() {
+                        draft.sending = false;
+                    }
+                    view.failed("send the answer", &err);
+                    view.relayout(false);
+                }
+            },
+        );
+        self.relayout(false);
+        cx.notify();
+    }
+
     fn failed(&mut self, what: &str, err: &ev_client::Error) {
         self.notice = Some(if err.code() == Some("not_controller") {
             self.controller = UNKNOWN.into();
@@ -755,7 +901,8 @@ impl SessionView {
         let rows: Vec<(Row, u64)> = rows(&self.transcript, &self.folds, &self.children)
             .into_iter()
             .map(|row| {
-                let shape = shape(&self.transcript, &self.folds, &self.children, row);
+                let shape = shape(&self.transcript, &self.folds, &self.children, row)
+                    ^ self.draft_shape(row);
                 (row, shape)
             })
             .collect();
@@ -779,6 +926,25 @@ impl SessionView {
             }
         }
         self.rows = rows;
+    }
+
+    /// What the reader did in the form of a waiting question that changes
+    /// its height; zero for other rows.
+    fn draft_shape(&self, row: Row) -> u64 {
+        let (Row::Item(entry, item), Some(draft)) = (row, &self.asking.draft) else {
+            return 0;
+        };
+        match self.transcript.entries.get(entry) {
+            Some(Entry::Turn(turn)) => match turn.items.get(item) {
+                Some(Item::Question {
+                    question,
+                    answer: None,
+                    ..
+                }) if question.id == draft.id => draft.shape() << 2,
+                _ => 0,
+            },
+            _ => 0,
+        }
     }
 
     fn fold<T: std::hash::Hash + Eq>(set: &mut HashSet<T>, key: T) {
@@ -1122,6 +1288,19 @@ impl SessionView {
                 };
                 cards::approval(approval, decision.as_ref(), answer, view)
             }
+            Some(Item::Question {
+                question, answer, ..
+            }) => match answer {
+                Some(answer) => question::answered(
+                    ix,
+                    key,
+                    question,
+                    answer,
+                    self.folds.calls.contains(&key),
+                    view,
+                ),
+                None => question::waiting(question, self.question_form(key, question), view),
+            },
             Some(Item::Note(note)) => cards::note(note),
             None => div().into_any_element(),
         }
@@ -1241,6 +1420,29 @@ impl SessionView {
         }
     }
 
+    /// The form of a question this viewer can answer: one of this session
+    /// that waits, in a session that is open.
+    fn question_form(
+        &self,
+        key: Key,
+        question: &ev_protocol::Question,
+    ) -> Option<question::Form<'_>> {
+        let state = &self.transcript.state;
+        let draft = self.asking.draft.as_ref().filter(|d| d.id == question.id)?;
+        if key.call.is_some() || state.closed || state.question.as_ref() != Some(question) {
+            return None;
+        }
+        Some(question::Form {
+            draft,
+            editor: &self.asking.editor,
+            focus: &self.asking.focus,
+            takes: match self.control() {
+                Control::Other(client) => Some(composer::who(&client)),
+                _ => None,
+            },
+        })
+    }
+
     fn turn_number(&self, entry: usize) -> usize {
         self.transcript.entries[..=entry]
             .iter()
@@ -1289,9 +1491,22 @@ fn nest(body: AnyElement) -> AnyElement {
 }
 
 /// Whether an item joins runs: a subagent call with a child stands on
-/// its own line, so that it can open in place.
+/// its own line, so that it can open in place, and an ask call shows as
+/// its questions.
 fn joins_runs(item: &Item) -> bool {
-    matches!(item, Item::Tool(tool) if tool.child.is_none())
+    matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK)
+}
+
+/// The tool that asks the reader questions.
+const ASK: &str = "ask";
+
+/// Whether an item is an ask call whose questions the turn shows.
+fn shown_as_question(turn: &Turn, item: &Item) -> bool {
+    let Item::Tool(tool) = item else { return false };
+    tool.call.name == ASK
+        && turn.items.iter().any(
+            |i| matches!(i, Item::Question { question, .. } if question.call_id == tool.call.id),
+        )
 }
 
 fn is_plan(item: &Item) -> bool {
@@ -1364,7 +1579,7 @@ fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool) -> Vec<Step> {
         }
         if Some(item) == plan {
             steps.push(Step::Plan(entry, item));
-        } else if !is_plan(&turn.items[item]) {
+        } else if !is_plan(&turn.items[item]) && !shown_as_question(turn, &turn.items[item]) {
             steps.push(Step::Item(entry, item));
         }
         item += 1;
@@ -1535,6 +1750,9 @@ fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
                 | u64::from(folds.full.contains(&key)) << 2
         }
         Some(Item::Approval { decision, .. }) => u64::from(decision.is_some()),
+        Some(Item::Question { answer, .. }) => {
+            u64::from(answer.is_some()) | u64::from(folds.calls.contains(&key)) << 1
+        }
         Some(Item::User { .. }) => u64::from(folds.full.contains(&key)),
         _ => 0,
     }
@@ -1699,6 +1917,7 @@ impl SessionView {
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view: Entity<Self> = cx.entity();
+        self.asking.focus_now(window);
         let width = f32::from(window.viewport_size().width);
         let title = match &self.label {
             Some(label) if !label.title.is_empty() => label.title.clone(),
@@ -1860,6 +2079,36 @@ mod tests {
 
     fn no_children() -> HashMap<(usize, usize), Child> {
         HashMap::new()
+    }
+
+    #[test]
+    fn an_ask_call_shows_as_its_questions() {
+        let t = transcript("question");
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let shown: Vec<&Item> = rows(&t, &folds, &no_children())
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Item(e, i) => match &t.entries[e] {
+                    Entry::Turn(turn) => turn.items.get(i),
+                    Entry::Note(_) => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !shown
+                .iter()
+                .any(|i| matches!(i, Item::Tool(tool) if tool.call.name == ASK)),
+            "an ask call with questions is hidden"
+        );
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|i| matches!(i, Item::Question { .. }))
+                .count(),
+            2
+        );
     }
 
     #[test]
