@@ -69,10 +69,12 @@ type process struct {
 	// keeps the pipe open can delay it past the exit.
 	drained chan struct{}
 
+	// exitCode is set before done is closed.
+	exitCode int
+
 	mu        sync.Mutex
 	output    []byte
 	truncated bool
-	exitCode  *int
 }
 
 // Run starts command in dir with bash and observes it for up to yield.
@@ -88,8 +90,7 @@ func (m *Manager) Run(
 	return p.observe(ctx, yield), nil
 }
 
-// Poll observes a process for up to yield, returning early when it exits
-// or prints output.
+// Poll observes a process for up to yield, returning early when it exits.
 func (m *Manager) Poll(ctx context.Context, id string, yield time.Duration) (Observation, error) {
 	p, err := m.get(id)
 	if err != nil {
@@ -244,10 +245,7 @@ func (p *process) append(data []byte) {
 
 func (p *process) wait(cmd *exec.Cmd) {
 	_ = cmd.Wait()
-	code := cmd.ProcessState.ExitCode()
-	p.mu.Lock()
-	p.exitCode = &code
-	p.mu.Unlock()
+	p.exitCode = cmd.ProcessState.ExitCode()
 	close(p.done)
 }
 
@@ -271,18 +269,14 @@ func (p *process) observe(ctx context.Context, yield time.Duration) Observation 
 	case <-timer.C:
 	case <-ctx.Done():
 	}
-	if !p.running() {
+	observation := Observation{ID: p.info.ID, Running: p.running()}
+	if !observation.Running {
 		p.drain()
+		observation.ExitCode = &p.exitCode
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	observation := Observation{
-		ID:        p.info.ID,
-		Running:   p.exitCode == nil,
-		ExitCode:  p.exitCode,
-		Output:    string(p.output),
-		Truncated: p.truncated,
-	}
+	observation.Output, observation.Truncated = string(p.output), p.truncated
 	p.output, p.truncated = nil, false
 	return observation
 }
