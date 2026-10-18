@@ -1200,18 +1200,16 @@ impl SessionView {
             .borrow_mut()
             .entry(key)
             .or_insert_with(|| {
-                let tips = refs::tips(&self.transcript, text, marks)?;
-                let calls: Vec<Option<String>> = marks
-                    .iter()
-                    .filter(|m| m.is_ev())
-                    // the latest call shows how the run ended.
-                    .map(|m| m.call().and(m.calls.last()).cloned())
-                    .collect();
+                let tips = refs::tips(&self.transcript, text, marks);
+                if tips.is_empty() {
+                    return None;
+                }
+                let calls = refs::targets(text, marks);
                 let view = view.clone();
                 Some(Rc::new(markdown::Refs {
                     tips,
-                    open: Rc::new(move |ordinal, _, cx| {
-                        let Some(Some(call)) = calls.get(ordinal) else {
+                    open: Rc::new(move |at, _, cx| {
+                        let Some(call) = calls.get(&at) else {
                             return;
                         };
                         view.update(cx, |v, cx| {
