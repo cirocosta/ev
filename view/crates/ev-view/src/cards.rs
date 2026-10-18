@@ -787,12 +787,20 @@ fn tests_tally(calls: &[&ToolCallItem]) -> Option<Div> {
     )
 }
 
+/// Fails a run when a call errs or stops, or when its last shell call
+/// exits non-zero: earlier exits, such as tests run before a fix, are
+/// part of the work.
 fn run_status(calls: &[&ToolCallItem], running: bool) -> Status {
-    let failed = calls
+    let erred = calls
         .iter()
-        .any(|c| matches!(tools::status(&c.call, c.result.as_ref()), Status::Failed(_)));
+        .any(|c| c.result.as_ref().is_some_and(|r| r.failed || r.interrupted));
+    let ended_failing = calls
+        .iter()
+        .rev()
+        .find(|c| c.call.name == "shell")
+        .is_some_and(|c| matches!(tools::status(&c.call, c.result.as_ref()), Status::Failed(_)));
     let last = calls.last().filter(|_| running);
-    match (last, failed) {
+    match (last, erred || ended_failing) {
         (Some(_), _) => Status::Running,
         (None, true) => Status::Failed(String::new()),
         (None, false) => Status::Done,
@@ -967,7 +975,8 @@ fn cap(text: &str) -> String {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}\n... {} more characters", &text[..end], text.len() - end)
+    let rest = text[end..].chars().count();
+    format!("{}\n... {rest} more characters", &text[..end])
 }
 
 /// Whether the reader can answer an approval from its row.
@@ -1106,33 +1115,50 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn collapsed_run_marks_nonzero_shell_exit_as_failed() {
-        let time = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap();
-        let call = ToolCallItem {
-            time,
-            call: ToolCall {
-                id: "c".into(),
-                name: "shell".into(),
-                arguments: json!({"command": "exit 1"}),
-            },
-            result: Some(ToolResult {
+    fn a_run_fails_when_its_last_shell_call_fails() {
+        let shell = |code: i32| {
+            let time = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap();
+            ToolCallItem {
                 time,
-                text: json!({"id": "sh1", "exit_code": 1}).to_string(),
-                failed: false,
-                interrupted: false,
-                facts: None,
-                run: None,
-            }),
-            child: None,
+                call: ToolCall {
+                    id: format!("c{code}"),
+                    name: "shell".into(),
+                    arguments: json!({"command": format!("exit {code}")}),
+                },
+                result: Some(ToolResult {
+                    time,
+                    text: json!({"id": "sh1", "exit_code": code}).to_string(),
+                    failed: false,
+                    interrupted: false,
+                    facts: None,
+                    run: None,
+                }),
+                child: None,
+            }
         };
-        assert!(matches!(run_status(&[&call], false), Status::Failed(_)));
-        assert_eq!(run_status(&[&call], true), Status::Running);
+        let (fail, pass) = (shell(1), shell(0));
+        assert!(matches!(run_status(&[&fail], false), Status::Failed(_)));
+        assert!(matches!(
+            run_status(&[&pass, &fail], false),
+            Status::Failed(_)
+        ));
+        // a test run that fails before a fix, or a grep without a match,
+        // does not fail a run that ends well.
+        assert_eq!(run_status(&[&fail, &pass], false), Status::Done);
+        assert_eq!(run_status(&[&fail], true), Status::Running);
     }
 
     #[test]
     fn expanded_command_caps_large_unicode_text() {
+        // 界 takes 3 bytes: the cap keeps 6666 of them and counts the rest.
         let command = "界".repeat(EXPANDED_CHARS);
-        assert_eq!(command_text(&command), format!("$ {}", cap(&command)));
+        let text = command_text(&command);
+        let (kept, rest) = text.split_once('\n').expect("a capped command");
+        assert_eq!(kept, format!("$ {}", "界".repeat(6666)));
+        assert_eq!(
+            rest,
+            format!("... {} more characters", EXPANDED_CHARS - 6666)
+        );
         assert_eq!(command_text("  echo ok\n"), "$ echo ok");
     }
 }
