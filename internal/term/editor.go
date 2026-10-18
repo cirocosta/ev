@@ -407,8 +407,9 @@ func layout(prompt string, draft []rune, cursor, width int) ([]string, int, int)
 	newRow := func() {
 		rows = append(rows, line.String())
 		line.Reset()
-		line.WriteString(strings.Repeat(" ", min(2, width-1)))
-		col = min(2, width-1)
+		// leave room for a wide rune and the cursor on tiny terminals.
+		col = min(2, max(width-3, 0))
+		line.WriteString(strings.Repeat(" ", col))
 	}
 	for i, r := range draft {
 		if i == cursor {
@@ -419,6 +420,9 @@ func layout(prompt string, draft []rune, cursor, width int) ([]string, int, int)
 			continue
 		}
 		w := uniseg.StringWidth(string(r))
+		if w > width-1 {
+			r, w = '…', 1
+		}
 		if col+w > width-1 {
 			newRow()
 		}
