@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 
 use crate::event::{
-    Approval, Decision, Event, Facts, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, TYPE_APPROVAL,
+    Approval, Decision, Event, Facts, Plan, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, TYPE_APPROVAL,
     TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_MESSAGE, TYPE_TURN_END,
     TYPE_TURN_START, Time, ToolCall, TurnEnd,
 };
@@ -35,6 +35,19 @@ pub struct Turn {
 }
 
 impl Turn {
+    /// The plan as this turn last recorded it, `None` when the turn made
+    /// no successful `plan` call.
+    pub fn plan(&self) -> Option<&Plan> {
+        self.items.iter().rev().find_map(|item| match item {
+            Item::Tool(tool) if tool.is_plan() => tool
+                .result
+                .as_ref()
+                .filter(|r| !r.failed)
+                .and_then(|r| r.facts.as_ref()?.plan.as_ref()),
+            _ => None,
+        })
+    }
+
     /// The time from the start to the end, or to `now` while it runs.
     pub fn duration(&self, now: Time) -> chrono::Duration {
         self.end.as_ref().map_or(now, |(time, _)| *time) - self.start
@@ -71,6 +84,17 @@ pub struct ToolCallItem {
     /// The session a `subagent` call runs in.
     pub child: Option<Child>,
 }
+
+impl ToolCallItem {
+    /// Whether this call records the session's plan, which the viewer
+    /// shows as the turn's plan rather than as a call.
+    pub fn is_plan(&self) -> bool {
+        self.call.name == PLAN_TOOL
+    }
+}
+
+/// The tool that records a session's plan.
+pub const PLAN_TOOL: &str = "plan";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolResult {

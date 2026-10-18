@@ -180,6 +180,8 @@ pub struct Facts {
     pub search: Option<SearchFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagent: Option<SubagentFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
 }
 
 /// One observation of a shell process; `exit_code` is `None` while it runs.
@@ -231,6 +233,43 @@ pub struct SubagentFacts {
     pub child: String,
     pub machine: String,
     pub status: String,
+}
+
+// plan step statuses.
+pub const STEP_PENDING: &str = "pending";
+pub const STEP_IN_PROGRESS: &str = "in_progress";
+pub const STEP_DONE: &str = "done";
+
+/// The work a session set out to do, as a `plan` call wrote it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plan {
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub goal: String,
+    pub steps: Vec<Step>,
+}
+
+/// One step of a plan: `pending`, `in_progress`, or `done`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Step {
+    pub text: String,
+    pub status: String,
+}
+
+impl Plan {
+    /// How many steps are done.
+    pub fn done(&self) -> usize {
+        self.steps.iter().filter(|s| s.status == STEP_DONE).count()
+    }
+
+    /// The step in progress, or else the first pending one, as
+    /// `Plan.Progress` names it in Go.
+    pub fn current(&self) -> Option<&Step> {
+        let open = |status| self.steps.iter().find(|s| s.status == status);
+        open(STEP_IN_PROGRESS).or_else(|| open(STEP_PENDING))
+    }
 }
 
 /// A model request to run a tool. `arguments` is a JSON object.

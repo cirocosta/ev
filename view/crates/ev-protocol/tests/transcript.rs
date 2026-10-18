@@ -26,7 +26,14 @@ fn tools(turn: &Turn) -> Vec<&ev_protocol::ToolCallItem> {
 
 #[test]
 fn real_logs_fold_without_errors() {
-    for name in ["approval", "interrupted", "subagent", "shell", "facts"] {
+    for name in [
+        "approval",
+        "interrupted",
+        "subagent",
+        "shell",
+        "facts",
+        "plan",
+    ] {
         let mut state = State::default();
         for e in load(name) {
             state
@@ -267,4 +274,40 @@ fn tool_results_keep_their_facts() {
     )
     .unwrap();
     assert_eq!(newer.facts.and_then(|f| f.edit).map(|e| e.added), Some(1));
+}
+
+#[test]
+fn plans_fold_to_the_latest_successful_call() {
+    let t = Transcript::from_events(&load("plan"));
+    let turn = only_turn(&t);
+    assert!(!turn.items.iter().any(|i| matches!(i, Item::Note(_))));
+    let plan = turn.plan().expect("the turn has a plan");
+    assert_eq!(plan, t.state.plan.as_ref().expect("the session has a plan"));
+    assert_eq!(
+        (plan.title.as_str(), plan.goal.as_str()),
+        ("Go module", "go test passes")
+    );
+    assert_eq!((plan.done(), plan.steps.len()), (3, 3));
+    assert!(plan.current().is_none());
+    let names: Vec<_> = tools(turn)
+        .iter()
+        .filter(|c| c.is_plan())
+        .map(|c| c.call.id.as_str())
+        .collect();
+    assert_eq!(names, ["p1", "p2", "p3", "p4"]);
+}
+
+#[test]
+fn a_plan_names_its_current_step() {
+    let mut plan = ev_protocol::Plan::default();
+    for (text, status) in [("a", "done"), ("b", "pending"), ("c", "in_progress")] {
+        plan.steps.push(ev_protocol::Step {
+            text: text.into(),
+            status: status.into(),
+        });
+    }
+    assert_eq!(plan.current().map(|s| s.text.as_str()), Some("c"));
+    plan.steps[2].status = "pending".into();
+    assert_eq!(plan.current().map(|s| s.text.as_str()), Some("b"));
+    assert_eq!(plan.done(), 1);
 }

@@ -1139,6 +1139,7 @@ mod tests {
             }),
             repo: repo.into(),
             label: None,
+            plan: None,
         }
     }
 

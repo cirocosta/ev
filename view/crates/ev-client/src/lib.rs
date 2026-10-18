@@ -138,6 +138,21 @@ pub struct SessionInfo {
     /// What the server's label routine last wrote of the session.
     #[serde(default)]
     pub label: Option<Label>,
+    /// The progress of the session's latest plan, from servers that list
+    /// it.
+    #[serde(default)]
+    pub plan: Option<PlanProgress>,
+}
+
+/// How far a session's plan has come: the done and total steps, and the
+/// step in progress, or else the next one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PlanProgress {
+    pub title: String,
+    pub done: u32,
+    pub total: u32,
+    pub current: String,
 }
 
 /// `GET /v1/models`: what a session may switch to.

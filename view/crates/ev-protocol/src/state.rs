@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::event::{
-    Approval, Compact, Event, Input, Message, QUEUE, STEER, Session, TYPE_APPROVAL, TYPE_CLOSE,
-    TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_SESSION,
-    TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START, Usage,
+    Approval, Compact, Event, Input, Message, Plan, QUEUE, ROLE_TOOL, STEER, Session,
+    TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE,
+    TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START, Usage,
 };
 
 const TITLE_CHARS: usize = 80;
@@ -24,6 +24,8 @@ pub struct State {
     pub approval: Option<Approval>,
     pub closed: bool,
     pub usage: Usage,
+    /// What the last successful `plan` call wrote.
+    pub plan: Option<Plan>,
     /// Changed only by `apply` and `skip`.
     pub last_seq: u64,
 
@@ -180,6 +182,12 @@ impl State {
                 "message delivers input {} that is not queued",
                 message.input
             ));
+        }
+        if message.role == ROLE_TOOL
+            && !message.failed
+            && let Some(plan) = message.facts.as_ref().and_then(|f| f.plan.as_ref())
+        {
+            self.plan = Some(plan.clone());
         }
         self.messages.push(message.clone());
         Ok(())
