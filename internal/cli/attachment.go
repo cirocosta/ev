@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/cirocosta/ev/internal/event"
@@ -141,10 +142,23 @@ func (s *attachment) goLive(live *event.Live) {
 }
 
 func (s *attachment) header() {
-	settings := s.state.Session.Settings
-	s.ui.print("\x1b[90mev session %s on %s | %s | %s %s | %s\x1b[0m\n",
-		s.id[:12], cmp.Or(s.ui.target.name, "local"), s.state.Session.Cwd,
-		settings.Model, settings.Effort, settings.Permissions)
+	s.ui.print("\x1b[90m%s\x1b[0m\n", header(s.id, s.ui.target.name, s.state.Session))
+}
+
+// header describes a session: where it runs, the parent that started it,
+// its directory, and its settings.
+func header(id, machine string, info event.Session) string {
+	text := fmt.Sprintf("ev session %s on %s | ", short(id), cmp.Or(machine, "local"))
+	if p := info.Parent; p != nil {
+		text += "subagent of " + short(p.Session)
+		if p.Machine != "" {
+			text += " on " + p.Machine
+		}
+		text += " | "
+	}
+	settings := info.Settings
+	return text + fmt.Sprintf("%s | %s %s | %s",
+		info.Cwd, settings.Model, settings.Effort, settings.Permissions)
 }
 
 // recentTurns returns the index of the n-th last turn start in events.

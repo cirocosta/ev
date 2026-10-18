@@ -57,7 +57,8 @@ func (a *app) cwd(t target, o *options) (string, error) {
 }
 
 // find returns the session that ref names: an id, a unique id prefix, or
-// "last" for the latest open session in the session directory.
+// "last" for the latest open session in the session directory that is not a
+// subagent's.
 func (a *app) find(ctx context.Context, t target, o *options, ref string) (session.Info, error) {
 	infos, err := t.client.List(ctx)
 	if err != nil {
@@ -116,7 +117,7 @@ func (a *app) findLast(t target, o *options, infos []session.Info) (session.Info
 		return session.Info{}, err
 	}
 	for _, info := range infos {
-		if info.Status != session.StatusClosed && (cwd == "" || info.Cwd == cwd) {
+		if resumable(info) && (cwd == "" || info.Cwd == cwd) {
 			return info, nil
 		}
 	}
@@ -125,6 +126,12 @@ func (a *app) findLast(t target, o *options, infos []session.Info) (session.Info
 		cmp.Or(cwd, "its directory"),
 		t.label(),
 	)
+}
+
+// resumable reports whether "last" may pick info: an open session that no
+// parent started. Children are resumed by id.
+func resumable(info session.Info) bool {
+	return info.Status != session.StatusClosed && info.Parent == nil
 }
 
 func (a *app) sessions(ctx context.Context, args []string) error {
@@ -179,12 +186,21 @@ func tag(machine string, infos []session.Info) []row {
 
 func writeSessions(out io.Writer, rows []row) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ID\tMACHINE\tSTATUS\tUPDATED\tDIRECTORY\tTITLE")
+	_, _ = fmt.Fprintln(w, "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE")
 	for _, r := range rows {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			r.ID[:12], r.machine, r.Status, ago(r.Updated), r.Cwd, r.Title)
+		parent := "-"
+		if r.Parent != nil {
+			parent = short(r.Parent.Session)
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			r.ID[:12], r.machine, parent, r.Status, ago(r.Updated), r.Cwd, r.Title)
 	}
 	return w.Flush()
+}
+
+// short returns the first 12 characters of a session id.
+func short(id string) string {
+	return id[:min(len(id), 12)]
 }
 
 func ago(t time.Time) string {
