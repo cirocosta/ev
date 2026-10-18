@@ -150,6 +150,18 @@ func (c *Client) Decide(ctx context.Context, id string, decision event.Decision)
 	})
 }
 
+// Configure switches the model or the effort from the next turn on.
+func (c *Client) Configure(ctx context.Context, id string, change event.Change) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/settings", change, nil)
+}
+
+// Models lists the models and efforts a session may switch to.
+func (c *Client) Models(ctx context.Context) (server.Models, error) {
+	var models server.Models
+	err := c.call(ctx, http.MethodGet, "/v1/models", nil, &models)
+	return models, err
+}
+
 // Claim takes control of a session.
 func (c *Client) Claim(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/claim", nil, nil)

@@ -2,8 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
 )
 
@@ -15,6 +21,8 @@ Commands:
   /new            start a new session in the same directory
   /resume [ID]    list sessions, or switch to one
   /close          end this session and leave
+  /model NAME     switch the model from the next turn on
+  /effort LEVEL   switch the reasoning effort from the next turn on
   /quit           detach; the session keeps running
   /help           show this help
 `
@@ -38,6 +46,8 @@ func (s *attachment) command(line string) {
 		s.newSession()
 	case "/resume":
 		s.resumeSession(fields[1:])
+	case "/model", "/effort":
+		s.configure(fields[0], fields[1:])
 	default:
 		s.ui.print("ev: unknown command %s; /help lists them\n", fields[0])
 	}
@@ -88,4 +98,47 @@ func (s *attachment) listSessions(infos []session.Info) {
 	var out bytes.Buffer
 	_ = writeSessions(&out, tag(s.ui.target.host(), infos))
 	s.ui.print("%sswitch with: /resume ID\n", out.String())
+}
+
+// configure switches the model or the effort, after checking the choice
+// against what the server offers.
+func (s *attachment) configure(command string, args []string) {
+	client := s.ui.target.client
+	var change event.Change
+	s.async(func() error {
+		models, err := client.Models(s.ctx)
+		if err != nil {
+			return err
+		}
+		if change, err = settingsChange(command, args, models); err != nil {
+			return err
+		}
+		return client.Configure(s.ctx, s.id, change)
+	}, func(err error) {
+		s.report(err)
+		if err == nil {
+			s.ui.print("ev: %s set to %s from the next turn\n",
+				strings.TrimPrefix(command, "/"), cmp.Or(change.Model, change.Effort))
+		}
+	})
+}
+
+// settingsChange reads /model NAME or /effort LEVEL. An empty list from
+// the server accepts any name.
+func settingsChange(command string, args []string, models server.Models) (event.Change, error) {
+	what, choices := "model", models.Models
+	if command == "/effort" {
+		what, choices = "effort", models.Efforts
+	}
+	if len(args) != 1 || len(choices) > 0 && !slices.Contains(choices, args[0]) {
+		usage := fmt.Sprintf("usage: %s %s", command, strings.ToUpper(what))
+		if len(choices) > 0 {
+			usage += "; one of " + strings.Join(choices, ", ")
+		}
+		return event.Change{}, errors.New(usage)
+	}
+	if what == "model" {
+		return event.Change{Model: args[0]}, nil
+	}
+	return event.Change{Effort: args[0]}, nil
 }

@@ -132,6 +132,30 @@ func TestAskFlowOverHTTP(t *testing.T) {
 	}
 }
 
+func TestConfigureOverHTTP(t *testing.T) {
+	s := start(t)
+	id := s.create(t)
+	models, err := s.client.Models(t.Context())
+	if err != nil || len(models.Efforts) == 0 {
+		t.Fatalf("models = %+v, %v", models, err)
+	}
+	configured := false
+	events := collect(t, s.client, FollowOptions{Session: id, Claim: true},
+		func(e event.Event) bool {
+			if e.Type == event.TypeLive && !configured {
+				configured = true
+				change := event.Change{Effort: "high"}
+				if err := s.client.Configure(t.Context(), id, change); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return e.Type == event.TypeSettings
+		})
+	if last := events[len(events)-1]; last.Settings.Effort != "high" {
+		t.Fatalf("settings = %+v", last.Settings)
+	}
+}
+
 func TestFollowResumesAfterTheLastEvent(t *testing.T) {
 	s := start(t)
 	id := s.create(t)
