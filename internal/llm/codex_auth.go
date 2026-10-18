@@ -55,7 +55,13 @@ func (t codexToken) credentials() credentials {
 }
 
 func (t codexToken) fresh() bool {
-	return time.Now().Add(time.Minute).Before(t.ExpiresAt)
+	return fresh(t.ExpiresAt)
+}
+
+// fresh reports whether a token that expires then stays valid for at least
+// a minute, enough for one request.
+func fresh(expires time.Time) bool {
+	return time.Now().Add(time.Minute).Before(expires)
 }
 
 func (a *codexAuth) path() string {
@@ -121,7 +127,7 @@ func (a *codexAuth) external(force bool) (credentials, error) {
 		return credentials{}, errors.New("invalid Codex CLI credentials; run codex login")
 	}
 	expires, account, err := tokenClaims(file.Tokens.AccessToken)
-	if err != nil || force || !time.Now().Add(time.Minute).Before(expires) {
+	if err != nil || force || !fresh(expires) {
 		return credentials{}, errors.New("expired or rejected Codex CLI login; run codex login")
 	}
 	if file.Tokens.AccountID != "" {

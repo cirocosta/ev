@@ -32,7 +32,6 @@ type responseReasoning struct {
 // responseItem is an input or output item of the Responses API.
 type responseItem struct {
 	Type      string         `json:"type"`
-	ID        string         `json:"id,omitzero"`
 	Role      string         `json:"role,omitzero"`
 	CallID    string         `json:"call_id,omitzero"`
 	Name      string         `json:"name,omitzero"`
