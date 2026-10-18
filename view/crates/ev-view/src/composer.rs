@@ -79,22 +79,35 @@ impl Composer<'_> {
         }
         let waiting = self.waiting.iter().map(waiting_row);
         let footer = footer(&self.control, self.empty, send);
+        // an open line between two rules, with a prompt mark, as a
+        // terminal agent's input reads.
         let field = div()
             .flex()
             .flex_col()
-            .px_4()
-            .pt_3()
-            .pb_2()
-            .rounded(px(20.))
-            .bg(theme::bubble())
+            .border_t_1()
+            .border_b_1()
+            .border_color(theme::border())
             .child(
                 div()
-                    .id("composer-text")
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .child(self.editor.clone()),
-            )
-            .child(footer);
+                    .flex()
+                    .items_start()
+                    .py_2()
+                    .child(div().h(px(22.)).flex().items_center().child(icons::icon(
+                        Icon::ChevronRight,
+                        14.,
+                        theme::faint(),
+                    )))
+                    .child(
+                        div()
+                            .id("composer-text")
+                            .ml_2()
+                            .flex_1()
+                            .min_w_0()
+                            .max_h(px(220.))
+                            .overflow_y_scroll()
+                            .child(self.editor.clone()),
+                    ),
+            );
         let mut column = column.children(waiting);
         if let Some(notice) = self.notice {
             column = column.child(
@@ -106,7 +119,7 @@ impl Composer<'_> {
                     .child(notice),
             );
         }
-        center(column.child(field))
+        center(column.child(field).child(footer))
     }
 }
 
@@ -158,14 +171,14 @@ fn footer(control: &Control, empty: bool, send: OnClick) -> gpui::Div {
     let arrow = if empty {
         theme::faint()
     } else {
-        theme::raised()
+        theme::accent()
     };
     let button = clickable("composer-send")
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .rounded_md()
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         // a plain send is a round arrow; taking control says so in words.
@@ -174,16 +187,19 @@ fn footer(control: &Control, empty: bool, send: OnClick) -> gpui::Div {
             b.size(px(28.))
                 .child(icons::icon(Icon::ArrowUp, 15., arrow))
         })
-        .when(empty, |b| b.bg(theme::hover()).text_color(theme::faint()))
-        .when(!empty, |b| {
+        .when(taking && empty, |b| {
+            b.bg(theme::hover()).text_color(theme::faint())
+        })
+        .when(taking && !empty, |b| {
             b.bg(theme::accent())
                 .text_color(theme::raised())
                 .hover(|b| b.opacity(0.9))
-                .on_click(send)
-        });
+        })
+        .when(!taking && !empty, |b| b.hover(|b| b.bg(theme::hover())))
+        .when(!empty, |b| b.on_click(send));
     div()
         .w_full()
-        .mt_2()
+        .mt_1p5()
         .flex()
         .items_center()
         .text_xs()
