@@ -209,19 +209,12 @@ func (m *Manager) load(id string) (*Session, error) {
 // List describes all sessions, most recently updated first. Sessions that
 // are not loaded are described from the start of their log.
 func (m *Manager) List() ([]Info, error) {
-	entries, err := os.ReadDir(m.deps.Dir)
+	ids, loaded, err := m.scan()
 	if err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	loaded := maps.Clone(m.sessions)
-	m.mu.Unlock()
 	var infos []Info
-	for _, entry := range entries {
-		id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
-		if !ok || !event.ValidID(id) {
-			continue
-		}
+	for _, id := range ids {
 		if s, ok := loaded[id]; ok {
 			infos = append(infos, s.Info())
 		} else if info, err := m.peek(id); err == nil {
@@ -230,6 +223,25 @@ func (m *Manager) List() ([]Info, error) {
 	}
 	slices.SortFunc(infos, func(a, b Info) int { return b.Updated.Compare(a.Updated) })
 	return infos, nil
+}
+
+// scan returns log ids and the loaded sessions.
+func (m *Manager) scan() ([]string, map[string]*Session, error) {
+	entries, err := os.ReadDir(m.deps.Dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	m.mu.Lock()
+	loaded := maps.Clone(m.sessions)
+	m.mu.Unlock()
+	var ids []string
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
+		if ok && event.ValidID(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, loaded, nil
 }
 
 // Loaded describes the loaded sessions, in no order. It never opens a

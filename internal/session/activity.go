@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -186,19 +185,12 @@ type cachedLog struct {
 // from memory, the others from their logs, which are only read.
 // Sessions without spans in that time are left out.
 func (m *Manager) Activity(since time.Time) ([]Activity, error) {
-	entries, err := os.ReadDir(m.deps.Dir)
+	ids, loaded, err := m.scan()
 	if err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	loaded := maps.Clone(m.sessions)
-	m.mu.Unlock()
 	var all []Activity
-	for _, entry := range entries {
-		id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
-		if !ok || !event.ValidID(id) {
-			continue
-		}
+	for _, id := range ids {
 		var a Activity
 		if s, ok := loaded[id]; ok {
 			a = s.spans(since, m.started)
