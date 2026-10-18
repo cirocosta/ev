@@ -130,11 +130,10 @@ pub fn tool(
     row: usize,
     key: (usize, usize),
     tool: &ToolCallItem,
-    expanded: bool,
+    (status, body, expanded): (&Status, &Body, bool),
     machine: &str,
     view: &Entity<SessionView>,
 ) -> AnyElement {
-    let status = tools::status(&tool.call, tool.result.as_ref());
     let status_color = match status {
         Status::Running => theme::accent(),
         Status::Done => theme::muted(),
@@ -194,11 +193,10 @@ pub fn tool(
                 .child(duration),
         );
 
-    let body = tools::body(&tool.call, tool.result.as_ref());
     let content = if expanded {
-        expanded_body(&body)
+        expanded_body(body)
     } else {
-        collapsed_body(&body)
+        collapsed_body(body)
     };
     let mut card = div()
         .border_1()

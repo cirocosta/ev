@@ -33,14 +33,22 @@ pub fn machines() -> Receiver<Result<Vec<MachineSessions>, String>> {
             let stale = servers
                 .as_ref()
                 .is_none_or(|(at, _)| at.elapsed() > DISCOVER_EVERY);
+            let mut failure = None;
             if stale {
-                servers = ev_client::discover(&local)
-                    .ok()
-                    .map(|s| (Instant::now(), s));
+                match ev_client::discover(&local) {
+                    Ok(found) => servers = Some((Instant::now(), found)),
+                    Err(err) => {
+                        servers = None;
+                        failure = Some(err.to_string());
+                    }
+                }
             }
-            let update = match &servers {
-                Some((_, list)) => Ok(list_all(list)),
-                None => Err(no_server(&local)),
+            let update = match (&servers, failure) {
+                (Some((_, list)), _) => Ok(list_all(list)),
+                (None, Some(why)) => Err(format!(
+                    "local ev server: {why}; run ev or ev serve to start one"
+                )),
+                (None, None) => Err("no local ev server; run ev or ev serve to start one".into()),
             };
             if tx.send_blocking(update).is_err() {
                 return;
@@ -51,18 +59,8 @@ pub fn machines() -> Receiver<Result<Vec<MachineSessions>, String>> {
     rx
 }
 
-fn no_server(local: &Client) -> String {
-    match local.info() {
-        Ok(info) => format!(
-            "the local ev server speaks API {}, which ev-view does not",
-            info.api
-        ),
-        Err(err) => format!("no local ev server ({err}); run ev or ev serve to start one"),
-    }
-}
-
-/// Lists every server at once, so that a slow machine delays none of the
-/// others.
+/// Lists every server at once, so a slow machine costs the time of the
+/// slowest request, not the sum of all of them.
 fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
     thread::scope(|scope| {
         let handles: Vec<_> = servers

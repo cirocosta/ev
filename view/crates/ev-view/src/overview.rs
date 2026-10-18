@@ -346,7 +346,14 @@ fn render_links(layout: &Layout, viewport: &Viewport) -> impl IntoElement {
         .collect();
     let bounds = viewport.bounds.clone();
     canvas(
-        move |b, _, _| bounds.set(b),
+        move |b, window, _| {
+            // the first bounds let the viewport fit the layout; draw again
+            // now instead of on the next update.
+            if bounds.get().size.width <= px(0.) {
+                window.refresh();
+            }
+            bounds.set(b);
+        },
         move |b, (), window, _| {
             for points in paths {
                 let mut path = PathBuilder::stroke(px(1.5));

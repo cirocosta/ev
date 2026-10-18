@@ -18,6 +18,7 @@ use crate::markdown::{self, Block};
 use crate::summary;
 use crate::theme;
 use crate::timeline;
+use crate::tools;
 
 /// Asks the window to open another session, such as a subagent's.
 #[derive(Debug, Clone)]
@@ -60,6 +61,10 @@ pub struct SessionView {
     expanded: HashSet<(usize, usize)>,
     /// Assistant messages parsed once; a message never changes.
     markdown: MarkdownCache,
+    summary: summary::Summary,
+    /// Tool card contents by entry, item, and whether the result arrived,
+    /// so that a frame does not parse results again.
+    tool_views: ToolCache,
     /// The turn the timeline shows, by entry; `None` follows the latest.
     timeline_turn: Option<usize>,
     timeline_open: bool,
@@ -69,6 +74,7 @@ pub struct SessionView {
 impl EventEmitter<OpenSession> for SessionView {}
 
 type MarkdownCache = RefCell<HashMap<(usize, usize), Rc<Vec<Block>>>>;
+type ToolCache = RefCell<HashMap<(usize, usize, bool), Rc<(tools::Status, tools::Body)>>>;
 
 impl SessionView {
     pub fn new(machine: String, id: String, client: Client, cx: &mut Context<Self>) -> Self {
@@ -100,6 +106,8 @@ impl SessionView {
             connection: Connection::Connecting,
             expanded: HashSet::new(),
             markdown: RefCell::new(HashMap::new()),
+            summary: summary::Summary::default(),
+            tool_views: RefCell::new(HashMap::new()),
             timeline_turn: None,
             timeline_open: true,
             _follow: task,
@@ -109,6 +117,10 @@ impl SessionView {
     fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
         // only the last entry can change; everything before it stays.
         let stable = first_row_of_last_entry(&self.rows);
+        let before: Vec<(Row, u8)> = self.rows[stable..]
+            .iter()
+            .map(|r| (*r, shape(&self.transcript, *r)))
+            .collect();
         let mut reset = false;
         for message in batch {
             match message {
@@ -118,8 +130,12 @@ impl SessionView {
                     self.transcript = Transcript::default();
                     self.expanded.clear();
                     self.markdown.borrow_mut().clear();
+                    self.tool_views.borrow_mut().clear();
                     self.timeline_turn = None;
                     reset = true;
+                }
+                Followed::Signal(Signal::Unreadable(seq, why)) => {
+                    self.transcript.unreadable(seq, why);
                 }
                 Followed::Signal(Signal::Event(e)) => match e.kind.as_str() {
                     TYPE_STATUS => {
@@ -139,8 +155,21 @@ impl SessionView {
         if reset {
             self.list.reset(self.rows.len());
         } else {
-            self.list.splice(stable..old, self.rows.len() - stable);
+            // re-measure only from the first row that changed: a splice
+            // moves a reader scrolled inside it to its start.
+            let changed = before.iter().enumerate().find_map(|(i, (row, was))| {
+                let now = self
+                    .rows
+                    .get(stable + i)
+                    .map(|r| (*r, shape(&self.transcript, *r)));
+                (now != Some((*row, *was))).then_some(stable + i)
+            });
+            let first = changed.unwrap_or(old);
+            if first < old || self.rows.len() != old {
+                self.list.splice(first..old, self.rows.len() - first);
+            }
         }
+        self.summary = summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset());
         if self.at_tail.get() {
             // past the end: the list clamps it to show the last rows, even
             // before it has measured them.
@@ -227,6 +256,24 @@ impl SessionView {
         Some(timeline::render(turn, number, turns.len(), entry, view))
     }
 
+    fn tool_view(
+        &self,
+        key: (usize, usize),
+        tool: &ev_protocol::ToolCallItem,
+    ) -> Rc<(tools::Status, tools::Body)> {
+        let result = tool.result.as_ref();
+        self.tool_views
+            .borrow_mut()
+            .entry((key.0, key.1, result.is_some()))
+            .or_insert_with(|| {
+                Rc::new((
+                    tools::status(&tool.call, result),
+                    tools::body(&tool.call, result),
+                ))
+            })
+            .clone()
+    }
+
     fn blocks(&self, key: (usize, usize), text: &str) -> Rc<Vec<Block>> {
         self.markdown
             .borrow_mut()
@@ -292,14 +339,10 @@ impl SessionView {
                 }) => cards::assistant(ix, text, &self.blocks((entry, item), text), *interrupted),
                 Some(Item::Tool(tool)) => {
                     let key = (entry, item);
-                    cards::tool(
-                        ix,
-                        key,
-                        tool,
-                        self.expanded.contains(&key),
-                        &self.machine,
-                        view,
-                    )
+                    let shown = self.tool_view(key, tool);
+                    let (status, body) = &*shown;
+                    let expanded = self.expanded.contains(&key);
+                    cards::tool(ix, key, tool, (status, body, expanded), &self.machine, view)
                 }
                 Some(Item::Approval {
                     approval, decision, ..
@@ -341,6 +384,20 @@ fn rows(t: &Transcript) -> Vec<Row> {
     rows
 }
 
+/// What can change in a row once it is shown: a turn ends, a tool call
+/// gets its result, an approval its decision.
+fn shape(t: &Transcript, row: Row) -> u8 {
+    match (row, t.entries.get(row_entry(row))) {
+        (Row::Turn(_), Some(Entry::Turn(turn))) => u8::from(turn.end.is_some()),
+        (Row::Item(_, item), Some(Entry::Turn(turn))) => match turn.items.get(item) {
+            Some(Item::Tool(tool)) => u8::from(tool.result.is_some()),
+            Some(Item::Approval { decision, .. }) => u8::from(decision.is_some()),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
 fn row_entry(row: Row) -> usize {
     match row {
         Row::Turn(e) | Row::Item(e, _) | Row::TurnError(e) | Row::Note(e) => e,
@@ -364,10 +421,9 @@ impl Render for SessionView {
         } else {
             self.transcript.state.title.clone()
         };
-        let summary = summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset());
         let inspector = inspector::render(
             &self.transcript,
-            &summary,
+            &self.summary,
             &self.machine,
             &self.status(),
             &view,
@@ -435,6 +491,7 @@ impl Render for SessionView {
     }
 }
 
+/// The first 12 characters of an id, as ev shows them.
 pub fn short(id: &str) -> &str {
-    &id[..id.len().min(12)]
+    id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
 }

@@ -29,12 +29,12 @@ pub fn sessions() -> Result<(), String> {
                 for s in infos {
                     let parent = s
                         .parent
-                        .map(|p| format!("  child of {}", &p.session[..12.min(p.session.len())]));
+                        .map(|p| format!("  child of {}", crate::session::short(&p.session)));
                     let _ = writeln!(
                         out,
                         "{:<18} {}  {:<8} {}  {}  {}{}",
                         server.machine,
-                        &s.id[..12.min(s.id.len())],
+                        crate::session::short(&s.id),
                         s.status,
                         crate::theme::local(s.updated, "%m-%d %H:%M"),
                         s.cwd,
@@ -94,6 +94,7 @@ fn fetch(prefix: &str) -> Result<Transcript, String> {
         }
     };
     let mut transcript = Transcript::default();
+    let mut lost = None;
     server
         .client
         .follow(&id, 0, |signal| match signal {
@@ -102,13 +103,24 @@ fn fetch(prefix: &str) -> Result<Transcript, String> {
                 transcript.push(&e);
                 ControlFlow::Continue(())
             }
+            Signal::Unreadable(seq, why) => {
+                transcript.unreadable(seq, why);
+                ControlFlow::Continue(())
+            }
             Signal::Reset => {
                 transcript = Transcript::default();
                 ControlFlow::Continue(())
             }
-            Signal::Lost(_) => ControlFlow::Break(()),
+            Signal::Lost(why) => {
+                lost = Some(why);
+                ControlFlow::Break(())
+            }
             Signal::Connected => ControlFlow::Continue(()),
         })
         .map_err(|err| format!("{}: {err}", server.machine))?;
-    Ok(transcript)
+    // a partial replay is not the session as the server has it.
+    match lost {
+        Some(why) => Err(format!("{}: connection lost: {why}", server.machine)),
+        None => Ok(transcript),
+    }
 }

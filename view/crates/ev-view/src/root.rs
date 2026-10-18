@@ -118,6 +118,9 @@ impl Root {
             return;
         }
         self.selected = Some((machine.clone(), id.clone()));
+        // a newer choice replaces a request still waiting for its session.
+        self.open = None;
+        self.notice = None;
         let session = cx.new(|cx| SessionView::new(machine, id, client, cx));
         self.session_events = Some(
             cx.subscribe(&session, |root, _, request: &OpenSession, cx| {

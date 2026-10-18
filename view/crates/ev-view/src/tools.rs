@@ -157,10 +157,20 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
 }
 
 /// The first `lines` lines of `text`, and how many lines follow them.
+/// Each preview line keeps at most this many characters.
+const PREVIEW_LINE_CHARS: usize = 240;
+
 pub fn preview(text: &str, lines: usize) -> (String, usize) {
-    let all: Vec<&str> = text.trim_end().lines().collect();
-    let shown = all.len().min(lines);
-    (all[..shown].join("\n"), all.len() - shown)
+    let mut all = text.trim_end().lines();
+    let shown: Vec<String> = all
+        .by_ref()
+        .take(lines)
+        .map(|line| match line.char_indices().nth(PREVIEW_LINE_CHARS) {
+            Some((at, _)) => format!("{}...", &line[..at]),
+            None => line.to_string(),
+        })
+        .collect();
+    (shown.join("\n"), all.count())
 }
 
 #[cfg(test)]
@@ -276,5 +286,11 @@ mod tests {
     fn previews_count_the_hidden_lines() {
         assert_eq!(preview("a\nb\nc\nd\n", 2), ("a\nb".into(), 2));
         assert_eq!(preview("a", 3), ("a".into(), 0));
+        let (long, _) = preview(&"é".repeat(1000), 1);
+        assert_eq!(
+            long.chars().count(),
+            PREVIEW_LINE_CHARS + 3,
+            "a long line is cut"
+        );
     }
 }
