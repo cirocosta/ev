@@ -2,6 +2,8 @@
 
 mod activity;
 mod attention;
+#[cfg(feature = "perf")]
+mod bench;
 mod cards;
 mod cli;
 mod commands;
@@ -50,6 +52,16 @@ fn main() {
         ["sessions"] => exit_on_error(cli::sessions()),
         ["dump", "--live", session] => exit_on_error(cli::dump(session, true)),
         ["dump", path] => exit_on_error(cli::dump(path, false)),
+        #[cfg(feature = "perf")]
+        ["perf", rest @ ..] => {
+            let rest: Vec<String> = rest.iter().map(|s| (*s).to_string()).collect();
+            Application::new()
+                .with_assets(icons::Assets)
+                .run(move |cx: &mut App| {
+                    setup(cx);
+                    bench::main(&rest, cx);
+                });
+        }
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);
@@ -64,18 +76,23 @@ fn exit_on_error(result: Result<(), String>) {
     }
 }
 
+/// Loads what every window draws with.
+fn setup(cx: &mut App) {
+    let fonts = theme::FONTS
+        .iter()
+        .map(|font| std::borrow::Cow::Borrowed(*font))
+        .collect();
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        eprintln!("ev-view: fonts: {err}");
+    }
+    markdown::use_text_system(cx.text_system().clone());
+}
+
 fn open_window(open: Option<String>) {
     Application::new()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
-            let fonts = theme::FONTS
-                .iter()
-                .map(|font| std::borrow::Cow::Borrowed(*font))
-                .collect();
-            if let Err(err) = cx.text_system().add_fonts(fonts) {
-                eprintln!("ev-view: fonts: {err}");
-            }
-            markdown::use_text_system(cx.text_system().clone());
+            setup(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),

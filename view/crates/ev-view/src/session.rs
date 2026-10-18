@@ -2601,8 +2601,8 @@ pub fn short(id: &str) -> &str {
     id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
 }
 
-#[cfg(test)]
-mod perf;
+#[cfg(feature = "perf")]
+pub mod perf;
 
 #[cfg(test)]
 mod tests {

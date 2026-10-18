@@ -1,110 +1,277 @@
-//! Timing of what a session view does for each event, on a long session
-//! built from a recorded one. Run it with `make view-perf` on a quiet
-//! machine: it fails when an update would take a noticeable part of a
-//! frame.
+//! Cases for `ev-view perf` on a long session built from a recorded one:
+//! the work each event costs the model, Markdown parsed as an answer
+//! streams, Mermaid diagrams laid out and scrolled past, and frames of
+//! the real session view drawn in a hidden window: the transcript, a
+//! streaming answer, and the timeline.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hint::black_box;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use ev_client::Signal;
 use ev_protocol::{Entry, Event, TYPE_TURN_START, Transcript};
-use serde_json::Value;
+use gpui::{App, AppContext as _, Entity, WindowHandle, px};
+use serde_json::{Value, json};
 
-use super::{Child, Folds, Row, rows, shape, wanted_children};
+use super::{Child, Folds, Row, SessionView, rows, shape, wanted_children};
+use crate::bench::{self, Case};
+use crate::feed::Followed;
 use crate::{flame, summary};
+
+pub const CASES: &[Case] = &[
+    // opening a long session should feel instant.
+    Case::new("model.load", 150_000, load),
+    // half a frame at 120 Hz, leaving the rest to layout and paint.
+    Case::new("model.update.live", 4_000, |_| updates(Mode::Live)),
+    Case::new("model.update.open", 4_000, |_| updates(Mode::Open)),
+    Case::new("model.update.timeline", 4_000, |_| updates(Mode::Timeline)),
+    Case::new("markdown.stream", 1_000, |_| stream_markdown(60)),
+    // a long table takes about 0.3 ms to parse and lay out.
+    Case::new("table.layout", 2_000, table_layout),
+    Case::new("table.stream", 1_000, table_stream),
+    // frames: a frame at 120 Hz is 8.3 ms, all of it for the slowest.
+    Case::new("transcript.first_frame", 50_000, transcript_first_frame),
+    Case::new("transcript.scroll", 8_333, transcript_scroll),
+    // the last frames of a long answer take about 7 ms.
+    Case::new("session.stream", 12_000, session_stream),
+    Case::new("timeline.first_frame", 80_000, timeline_first_frame),
+    // too slow: about 20 ms an event on this session, which lays out the
+    // whole chart again; the budget keeps it from getting worse.
+    Case::new("timeline.live", 32_000, timeline_live),
+    // diagrams: the examples take 5 to 70 us to lay out; one near the
+    // input limits may take a frame or two, once.
+    Case::new("diagram.layout", 1_000, diagram_layouts),
+    Case::new("diagram.large_flowchart", 60_000, |_| {
+        large_layouts(&large_flowchart())
+    }),
+    Case::new("diagram.large_sequence", 60_000, |_| {
+        large_layouts(&large_sequence())
+    }),
+    // a frame of diagrams laid out only tessellates their paths.
+    Case::new("diagram.scroll", 1_000, diagram_scroll),
+];
 
 /// Copies of the recorded turns: 38001 events in 3000 turns, longer than
 /// any real session, so that work growing faster than the log fails.
 const REPEATS: usize = 1000;
 /// The events timed one by one at the end of the session.
 const TIMED: usize = 400;
-/// Half a frame at 120 Hz, leaving the rest to layout and paint. On an
-/// Apple M2 laptop an update takes about 0.6 ms as a reader follows along,
-/// 1.2 ms with every turn open, and 2.2 ms with the timeline open; each
-/// grows with the length of the log.
-const UPDATE_BUDGET: Duration = Duration::from_millis(4);
-/// Opening a long session should feel instant; it takes about 25 ms.
-const LOAD_BUDGET: Duration = Duration::from_millis(150);
+/// Windows opened for a first-frame case, one sample each.
+const FIRST_FRAMES: usize = 5;
+/// Frames of a scrolling case, and how far each one scrolls.
+const SCROLL_FRAMES: usize = 200;
+const SCROLL_STEP: f32 = 90.;
 
-#[test]
-#[ignore = "timing; run in release with make view-perf"]
-fn long_session_updates_fit_in_a_frame() {
-    let events = long_session(REPEATS);
-    let turns = Transcript::from_events(&events).turns().count();
+thread_local! {
+    static LONG: Rc<Vec<Event>> = Rc::new(long_session(REPEATS));
+}
 
-    let load = (0..5)
+fn long() -> Rc<Vec<Event>> {
+    LONG.with(Rc::clone)
+}
+
+fn load(_: &mut App) -> Vec<Duration> {
+    let events = long();
+    (0..5)
         .map(|_| {
             let start = Instant::now();
-            black_box(Transcript::from_events(&events));
+            black_box(Transcript::from_events(events.iter()));
             start.elapsed()
         })
-        .min()
-        .unwrap();
-    println!(
-        "perf events={} turns={turns} load_ms={:.2}",
-        events.len(),
-        load.as_secs_f64() * 1e3
-    );
-    assert!(load < LOAD_BUDGET, "loading took {load:?}");
-    for case in [Case::Live, Case::Open, Case::Timeline] {
-        // the best of three runs, so that another process does not fail it.
-        let t = (0..3)
-            .map(|_| updates(&events, case))
-            .min_by_key(|t| t.p95)
-            .unwrap();
-        println!(
-            "perf {case:?} p50_us={} p95_us={} max_us={}",
-            t.p50.as_micros(),
-            t.p95.as_micros(),
-            t.max.as_micros()
+        .collect()
+}
+
+/// A session view fed `events`, with every turn open, as a reader who
+/// unfolds what they read.
+fn session_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
+    let batch = std::iter::once(Followed::Signal(Signal::Connected))
+        .chain(
+            events
+                .iter()
+                .map(|e| Followed::Signal(Signal::Event(Box::new(e.clone())))),
+        )
+        .collect();
+    let (tx, rx) = async_channel::unbounded();
+    // the feed stays open while the view lives, as a follow does.
+    std::mem::forget(tx);
+    cx.new(|cx| {
+        let mut view = SessionView::with_feed(
+            "perf".into(),
+            "perf".into(),
+            bench::offline_client(),
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
         );
-        assert!(t.p95 < UPDATE_BUDGET, "an update in case {case:?}: {t:?}");
-    }
+        view.apply(batch, cx);
+        let turns = view.turn_entries();
+        view.folds.open.extend(turns);
+        view.relayout(true);
+        view
+    })
 }
 
-/// The bytes a text frame adds: a model writes about 100 tokens a second,
-/// and the server sends a frame every 40 ms.
-const FRAME_BYTES: usize = 16;
-/// Parsing the streaming row's Markdown must leave room for the rest of
-/// the frame on the longest answer.
-const STREAM_BUDGET: Duration = Duration::from_millis(1);
+fn open(cx: &mut App, events: &[Event]) -> WindowHandle<SessionView> {
+    let view = session_view(cx, events);
+    bench::window(cx, |_, _| view)
+}
 
-#[test]
-#[ignore = "timing; run in release with make view-perf"]
-fn streaming_markdown_fits_in_a_frame() {
-    for sections in [6, 60] {
-        let answer = long_answer(sections);
-        let full = stream(&answer, |text, _| {
-            black_box(crate::markdown::parse(text));
-        });
-        let grown = stream(&answer, |text, growing| {
-            growing.update(text);
-            black_box(growing.parts());
-        });
-        for (name, t) in [("reparse", &full), ("growing", &grown)] {
-            println!(
-                "perf stream bytes={} frames={} {name} p50_us={} p95_us={} max_us={}",
-                answer.len(),
-                answer.len().div_ceil(FRAME_BYTES),
-                t.p50.as_micros(),
-                t.p95.as_micros(),
-                t.max.as_micros()
-            );
+fn transcript_first_frame(cx: &mut App) -> Vec<Duration> {
+    let events = long();
+    bench::first_frames(cx, FIRST_FRAMES, |cx| session_view(cx, &events))
+}
+
+/// Frames as the reader scrolls up from the end of the long session.
+fn transcript_scroll(cx: &mut App) -> Vec<Duration> {
+    let window = open(cx, &long());
+    bench::draw(cx, window);
+    let frames = (0..SCROLL_FRAMES)
+        .map(|_| {
+            window
+                .update(cx, |view, _, _| view.list.scroll_by(px(-SCROLL_STEP)))
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// The bytes a frame of streamed text adds; the server coalesces frames
+/// every 40 ms, so a fast model sends a few dozen bytes each.
+const STREAM_BYTES: usize = 48;
+
+/// Frames of an answer that streams into a running turn at the end of a
+/// session: each applies a text frame, then draws.
+fn session_stream(cx: &mut App) -> Vec<Duration> {
+    let mut events = long_session(20);
+    let turn = "perf-stream";
+    let last = events.last().map(|e| e.time).unwrap();
+    for (kind, body) in [
+        (
+            "input",
+            json!({"input": {"id": "perf-input", "text": "Explain it", "mode": "queue"}}),
+        ),
+        ("turn.start", json!({"turn_start": {"id": turn}})),
+        (
+            "message",
+            json!({"message": {"role": "user", "text": "Explain it", "input": "perf-input"}}),
+        ),
+    ] {
+        let mut v = body;
+        v["seq"] = (events.len() as u64 + 1).into();
+        v["time"] = last.to_rfc3339().into();
+        v["type"] = kind.into();
+        events.push(serde_json::from_value(v).unwrap());
+    }
+    let window = open(cx, &events);
+    bench::draw(cx, window);
+    let answer = long_answer(30);
+    let mut offset = 0;
+    let mut frames = Vec::new();
+    while offset < answer.len() {
+        let mut end = (offset + STREAM_BYTES).min(answer.len());
+        while !answer.is_char_boundary(end) {
+            end += 1;
         }
-        assert!(grown.p95 < STREAM_BUDGET, "a streamed frame: {grown:?}");
+        let frame: Event = serde_json::from_value(json!({
+            "time": last.to_rfc3339(),
+            "type": "text",
+            "text": {"turn": turn, "offset": offset, "delta": &answer[offset..end]},
+        }))
+        .unwrap();
+        offset = end;
+        let start = Instant::now();
+        window
+            .update(cx, |view, _, cx| {
+                view.apply(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
+            })
+            .unwrap();
+        bench::draw(cx, window);
+        frames.push(start.elapsed());
     }
+    bench::close(cx, window);
+    frames
 }
 
-/// Parsing and laying out a long table, which a message does once, must
-/// fit in a frame with room to spare; it takes about 0.1 ms.
-const TABLE_BUDGET: Duration = Duration::from_millis(2);
+fn open_timeline(cx: &mut App, events: &[Event]) -> WindowHandle<SessionView> {
+    let window = open(cx, events);
+    window
+        .update(cx, |view, _, cx| view.toggle_timeline(cx))
+        .unwrap();
+    window
+}
 
-#[test]
-#[ignore = "timing; run in release with make view-perf"]
-fn tables_fit_in_a_frame() {
+/// The frame that opens the timeline on the long session, which lays
+/// out every turn: the window shows the transcript first.
+fn timeline_first_frame(cx: &mut App) -> Vec<Duration> {
+    let events = long();
+    (0..FIRST_FRAMES)
+        .flat_map(|_| {
+            let window = open(cx, &events);
+            bench::frames_after(cx, window, 1, |view, _, cx| view.toggle_timeline(cx))
+        })
+        .collect()
+}
+
+/// Frames of the long session's last events arriving one by one with
+/// the timeline open, which lays out the chart again after each.
+fn timeline_live(cx: &mut App) -> Vec<Duration> {
+    let events = long();
+    let split = events.len() - TIMED / 4;
+    let window = open_timeline(cx, &events[..split]);
+    bench::draw(cx, window);
+    let frames = events[split..]
+        .iter()
+        .map(|e| {
+            let start = Instant::now();
+            window
+                .update(cx, |view, _, cx| {
+                    view.apply(
+                        vec![Followed::Signal(Signal::Event(Box::new(e.clone())))],
+                        cx,
+                    );
+                })
+                .unwrap();
+            bench::draw(cx, window);
+            start.elapsed()
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// The bytes a text frame adds to the parsed Markdown: a model writes
+/// about 100 tokens a second, and the server sends a frame every 40 ms.
+const FRAME_BYTES: usize = 16;
+
+/// Times the growing parse of each prefix of a long answer that a text
+/// frame ends.
+fn stream_markdown(sections: usize) -> Vec<Duration> {
+    let answer = long_answer(sections);
+    let mut growing = crate::markdown::Growing::default();
+    let mut times = Vec::new();
+    let mut end = 0;
+    while end < answer.len() {
+        end = (end + FRAME_BYTES).min(answer.len());
+        while !answer.is_char_boundary(end) {
+            end += 1;
+        }
+        let start = Instant::now();
+        growing.update(&answer[..end]);
+        black_box(growing.parts());
+        times.push(start.elapsed());
+    }
+    times
+}
+
+/// Parsing and laying out a long table, which a message does once: one
+/// sample per 20 parses of a 6x40 table.
+fn table_layout(_: &mut App) -> Vec<Duration> {
     let answer = table_answer(40);
-    let once = (0..5)
+    (0..5)
         .map(|_| {
             let start = Instant::now();
             for _ in 0..20 {
@@ -113,33 +280,29 @@ fn tables_fit_in_a_frame() {
             }
             start.elapsed() / 20
         })
-        .min()
-        .unwrap();
-    println!(
-        "perf table columns=6 rows=40 parse_layout_us={}",
-        once.as_micros()
-    );
-    assert!(once < TABLE_BUDGET, "a table took {once:?}");
-    let t = (0..3)
-        .map(|_| {
-            stream(&answer, |text, growing| {
-                growing.update(text);
-                for part in growing.parts() {
-                    black_box(table_columns(part));
-                }
-            })
-        })
-        .min_by_key(|t| t.p95)
-        .unwrap();
-    println!(
-        "perf stream table bytes={} frames={} p50_us={} p95_us={} max_us={}",
-        answer.len(),
-        answer.len().div_ceil(FRAME_BYTES),
-        t.p50.as_micros(),
-        t.p95.as_micros(),
-        t.max.as_micros()
-    );
-    assert!(t.p95 < STREAM_BUDGET, "a streamed table frame: {t:?}");
+        .collect()
+}
+
+/// A table streamed frame by frame: finished rows are not measured
+/// again.
+fn table_stream(_: &mut App) -> Vec<Duration> {
+    let answer = table_answer(40);
+    let mut growing = crate::markdown::Growing::default();
+    let mut times = Vec::new();
+    let mut end = 0;
+    while end < answer.len() {
+        end = (end + FRAME_BYTES).min(answer.len());
+        while !answer.is_char_boundary(end) {
+            end += 1;
+        }
+        let start = Instant::now();
+        growing.update(&answer[..end]);
+        for part in growing.parts() {
+            black_box(table_columns(part));
+        }
+        times.push(start.elapsed());
+    }
+    times
 }
 
 /// The column widths of each table in `blocks`, as a frame draws them.
@@ -178,28 +341,6 @@ fn table_answer(rows: usize) -> String {
     answer
 }
 
-/// Times `parse` on each prefix of `answer` that a text frame ends.
-fn stream(answer: &str, mut parse: impl FnMut(&str, &mut crate::markdown::Growing)) -> Timings {
-    let mut growing = crate::markdown::Growing::default();
-    let mut times = Vec::new();
-    let mut end = 0;
-    while end < answer.len() {
-        end = (end + FRAME_BYTES).min(answer.len());
-        while !answer.is_char_boundary(end) {
-            end += 1;
-        }
-        let start = Instant::now();
-        parse(&answer[..end], &mut growing);
-        times.push(start.elapsed());
-    }
-    times.sort();
-    Timings {
-        p50: times[times.len() / 2],
-        p95: times[times.len() * 95 / 100],
-        max: times[times.len() - 1],
-    }
-}
-
 /// An answer of `sections` parts with headings, lists, code, and prose,
 /// about 650 bytes each.
 fn long_answer(sections: usize) -> String {
@@ -225,7 +366,7 @@ fn long_answer(sections: usize) -> String {
 
 /// What the reader has open while events arrive.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Case {
+enum Mode {
     /// Following along: each turn opens as it starts and stays open, as
     /// in `apply` once live.
     Live,
@@ -236,22 +377,16 @@ enum Case {
     Timeline,
 }
 
-#[derive(Debug)]
-struct Timings {
-    p50: Duration,
-    p95: Duration,
-    max: Duration,
-}
-
 /// Replays the session and times the work of `SessionView::apply` for
 /// each of its last events: the fold, the children it follows, rows and
 /// their shapes, the splice of the rows that changed, and the summary.
 /// With the timeline open, it adds the flame layout.
-fn updates(events: &[Event], case: Case) -> Timings {
+fn updates(mode: Mode) -> Vec<Duration> {
+    let events = long();
     let split = events.len() - TIMED;
     let mut t = Transcript::from_events(&events[..split]);
     let mut folds = Folds::default();
-    if case == Case::Open {
+    if mode == Mode::Open {
         folds.open.extend(
             t.entries
                 .iter()
@@ -263,6 +398,12 @@ fn updates(events: &[Event], case: Case) -> Timings {
     let children = HashMap::new();
     let mut shown = layout(&t, &folds, &children);
     let mut memo = flame::Memo::default();
+    if mode == Mode::Timeline {
+        // the timeline opened before these events: its first build lays
+        // out every finished turn, which timeline.first_frame times.
+        let now = chrono::Utc::now().fixed_offset();
+        flame::build_with(&t, &flame::Children::new(), now, &mut memo, false);
+    }
     let mut times = Vec::with_capacity(TIMED);
     for e in &events[split..] {
         let start = Instant::now();
@@ -272,7 +413,7 @@ fn updates(events: &[Event], case: Case) -> Timings {
             folds.open.insert(t.entries.len() - 1);
         }
         let start = Instant::now();
-        let timeline = case == Case::Timeline;
+        let timeline = mode == Mode::Timeline;
         black_box(wanted_children(&t, &folds, true, timeline));
         let rows = layout(&t, &folds, &children);
         black_box(changed(&shown, &rows));
@@ -290,12 +431,179 @@ fn updates(events: &[Event], case: Case) -> Timings {
         }
         times.push(pushed + start.elapsed());
     }
-    times.sort();
-    Timings {
-        p50: times[times.len() / 2],
-        p95: times[times.len() * 95 / 100],
-        max: times[times.len() - 1],
+    times
+}
+
+/// Laying out a diagram happens once per source, on the frame that first
+/// draws it, so it must fit in that frame: one sample per example, the
+/// best of 20 layouts. Text is measured at a fixed advance here.
+fn diagram_layouts(_: &mut App) -> Vec<Duration> {
+    let measure = ev_mermaid::FixedWidth(0.56);
+    example_diagrams()
+        .iter()
+        .map(|(_, source)| {
+            let diagram = ev_mermaid::parse(source).unwrap();
+            best_of(20, || {
+                black_box(diagram.layout(&measure));
+            })
+        })
+        .collect()
+}
+
+/// Laying out a diagram near the input limits, three times.
+fn large_layouts(source: &str) -> Vec<Duration> {
+    let measure = ev_mermaid::FixedWidth(0.56);
+    let diagram = ev_mermaid::parse(source).unwrap();
+    (0..3)
+        .map(|_| {
+            best_of(1, || {
+                black_box(diagram.layout(&measure));
+            })
+        })
+        .collect()
+}
+
+/// Scrolls through an answer with every example diagram: each frame
+/// draws the two or three on screen. The first frame that shows one lays
+/// it out; after that no frame lays anything out, and a frame costs only
+/// the tessellation of the paths it paints.
+fn diagram_scroll(_: &mut App) -> Vec<Duration> {
+    let measure = ev_mermaid::FixedWidth(0.56);
+    let answer = example_diagrams()
+        .iter()
+        .fold(String::new(), |mut answer, (name, source)| {
+            let _ = write!(answer, "The {name} diagram:\n\n```mermaid\n{source}```\n\n");
+            answer
+        });
+    let blocks = crate::markdown::parse(&answer);
+    let sources: Vec<&str> = blocks
+        .iter()
+        .filter_map(|b| match b {
+            crate::markdown::Block::Diagram {
+                source,
+                problem: None,
+                ..
+            } => Some(source.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sources.len(),
+        example_diagrams().len(),
+        "every example draws"
+    );
+    let before = crate::diagram::layouts();
+    let mut times = Vec::new();
+    // down and back up, three diagrams in view, a frame per step.
+    for pass in 0..6 {
+        for step in 0..sources.len() * 4 {
+            let first = (step / 4).min(sources.len() - 1);
+            let start = Instant::now();
+            for source in sources.iter().skip(first).take(3) {
+                let scene = crate::diagram::scene_of(source, &measure).unwrap();
+                black_box(crate::diagram::tessellate(&scene, 1.));
+            }
+            if pass > 0 {
+                times.push(start.elapsed());
+            }
+        }
     }
+    let laid_out = crate::diagram::layouts() - before;
+    // a run after the first finds every diagram laid out already.
+    assert!(laid_out <= sources.len(), "each diagram is laid out once");
+    times
+}
+
+fn best_of(runs: usize, mut f: impl FnMut()) -> Duration {
+    (0..runs)
+        .map(|_| {
+            let start = Instant::now();
+            f();
+            start.elapsed()
+        })
+        .min()
+        .unwrap()
+}
+
+/// The diagrams of edson's examples, and the two that Pele's site uses
+/// to show off groups.
+fn example_diagrams() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for kind in ["flowchart", "sequence"] {
+        let dir = format!(
+            "{}/../ev-mermaid/tests/edson/{kind}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut paths: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "mmd"))
+            .collect();
+        paths.sort();
+        for path in paths {
+            let name = format!("{kind}/{}", path.file_stem().unwrap().to_string_lossy());
+            out.push((name, std::fs::read_to_string(path).unwrap()));
+        }
+    }
+    out.push((
+        "pele/subgraphs".into(),
+        "flowchart LR\n  outside --> subgraph1\n  outside --> top2\n  subgraph subgraph1\n    top1[top] --> bottom1[bottom]\n  end\n  subgraph subgraph2\n    top2[top] --> bottom2[bottom]\n  end\n".into(),
+    ));
+    out.push((
+        "pele/services".into(),
+        "flowchart LR\n  subgraph Client\n    web[Web app] --> cache[(Local cache)]\n  end\n  subgraph Services\n    api[API gateway] --> orders[Order service]\n    api --> auth[Auth service]\n  end\n  subgraph Storage\n    db[(Orders DB)]\n  end\n  web --> api\n  orders --> db\n  auth -. token .-> web\n".into(),
+    ));
+    out
+}
+
+/// A flowchart near the limits: 500 nodes in 20 subgraphs and 1000
+/// edges, a tenth of them labeled.
+fn large_flowchart() -> String {
+    let mut state = 7u64;
+    let mut next = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % n
+    };
+    let mut s = String::from("flowchart TD\n");
+    for g in 0..20 {
+        let _ = writeln!(s, "  subgraph g{g} [Group {g}]");
+        for n in 0..20 {
+            let _ = writeln!(s, "    n{}[Node {}]", g * 20 + n, g * 20 + n);
+        }
+        s.push_str("  end\n");
+    }
+    for n in 400..500 {
+        let _ = writeln!(s, "  n{n}([Step {n}])");
+    }
+    for e in 0..1000 {
+        let a = next(500);
+        let b = (a + 1 + next(30)) % 500;
+        if e % 10 == 0 {
+            let _ = writeln!(s, "  n{a} -->|edge {e}| n{b}");
+        } else {
+            let _ = writeln!(s, "  n{a} --> n{b}");
+        }
+    }
+    s
+}
+
+/// A sequence diagram near the limits: 30 participants and 1000
+/// messages, in fragments.
+fn large_sequence() -> String {
+    let mut s = String::from("sequenceDiagram\n  autonumber\n");
+    for m in 0..1000 {
+        if m % 50 == 0 {
+            s.push_str("  loop Batch\n");
+        }
+        let (a, b) = (m % 30, (m * 7 + 3) % 30);
+        let _ = writeln!(s, "  P{a}->>P{b}: message {m}");
+        if m % 50 == 49 {
+            s.push_str("  end\n");
+        }
+    }
+    s
 }
 
 fn layout(
@@ -393,207 +701,4 @@ fn suffix_ids(v: &mut Value, copy: usize) {
         Value::Array(items) => items.iter_mut().for_each(|item| suffix_ids(item, copy)),
         _ => {}
     }
-}
-
-/// Laying out a diagram happens once per source, on the frame that first
-/// draws it, so it must fit in that frame. Text is measured at a fixed
-/// advance here, as the window's fonts are not at hand; shaping adds
-/// about as much again in the window. On an Apple M2 laptop the examples
-/// take 5 to 70 us.
-const DIAGRAM_BUDGET: Duration = Duration::from_millis(1);
-/// A diagram near the input limits may take a frame or two, once; the
-/// flowchart takes about 13 ms and the sequence diagram about 1 ms.
-const LARGE_DIAGRAM_BUDGET: Duration = Duration::from_millis(60);
-/// A frame that draws diagrams already laid out only tessellates their
-/// paths, about 0.15 ms for three; text shaping is cached from frame to
-/// frame.
-const DIAGRAM_FRAME_BUDGET: Duration = Duration::from_millis(1);
-
-/// The diagrams of edson's examples, and the two that Pele's site uses
-/// to show off groups.
-fn example_diagrams() -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for kind in ["flowchart", "sequence"] {
-        let dir = format!(
-            "{}/../ev-mermaid/tests/edson/{kind}",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let mut paths: Vec<_> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|e| e == "mmd"))
-            .collect();
-        paths.sort();
-        for path in paths {
-            let name = format!("{kind}/{}", path.file_stem().unwrap().to_string_lossy());
-            out.push((name, std::fs::read_to_string(path).unwrap()));
-        }
-    }
-    out.push((
-        "pele/subgraphs".into(),
-        "flowchart LR\n  outside --> subgraph1\n  outside --> top2\n  subgraph subgraph1\n    top1[top] --> bottom1[bottom]\n  end\n  subgraph subgraph2\n    top2[top] --> bottom2[bottom]\n  end\n".into(),
-    ));
-    out.push((
-        "pele/services".into(),
-        "flowchart LR\n  subgraph Client\n    web[Web app] --> cache[(Local cache)]\n  end\n  subgraph Services\n    api[API gateway] --> orders[Order service]\n    api --> auth[Auth service]\n  end\n  subgraph Storage\n    db[(Orders DB)]\n  end\n  web --> api\n  orders --> db\n  auth -. token .-> web\n".into(),
-    ));
-    out
-}
-
-/// A flowchart near the limits: 500 nodes in 20 subgraphs and 1000
-/// edges, a tenth of them labeled.
-fn large_flowchart() -> String {
-    let mut state = 7u64;
-    let mut next = |n: u64| {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1);
-        (state >> 33) % n
-    };
-    let mut s = String::from("flowchart TD\n");
-    for g in 0..20 {
-        let _ = writeln!(s, "  subgraph g{g} [Group {g}]");
-        for n in 0..20 {
-            let _ = writeln!(s, "    n{}[Node {}]", g * 20 + n, g * 20 + n);
-        }
-        s.push_str("  end\n");
-    }
-    for n in 400..500 {
-        let _ = writeln!(s, "  n{n}([Step {n}])");
-    }
-    for e in 0..1000 {
-        let a = next(500);
-        let b = (a + 1 + next(30)) % 500;
-        if e % 10 == 0 {
-            let _ = writeln!(s, "  n{a} -->|edge {e}| n{b}");
-        } else {
-            let _ = writeln!(s, "  n{a} --> n{b}");
-        }
-    }
-    s
-}
-
-/// A sequence diagram near the limits: 30 participants and 1000
-/// messages, in fragments.
-fn large_sequence() -> String {
-    let mut s = String::from("sequenceDiagram\n  autonumber\n");
-    for m in 0..1000 {
-        if m % 50 == 0 {
-            s.push_str("  loop Batch\n");
-        }
-        let (a, b) = (m % 30, (m * 7 + 3) % 30);
-        let _ = writeln!(s, "  P{a}->>P{b}: message {m}");
-        if m % 50 == 49 {
-            s.push_str("  end\n");
-        }
-    }
-    s
-}
-
-fn best_of(runs: usize, mut f: impl FnMut()) -> Duration {
-    (0..runs)
-        .map(|_| {
-            let start = Instant::now();
-            f();
-            start.elapsed()
-        })
-        .min()
-        .unwrap()
-}
-
-#[test]
-#[ignore = "timing; run in release with make view-perf"]
-fn diagram_layouts_fit_in_a_frame() {
-    let measure = ev_mermaid::FixedWidth(0.56);
-    for (name, source) in example_diagrams() {
-        let diagram = ev_mermaid::parse(&source).unwrap();
-        let took = best_of(20, || {
-            black_box(diagram.layout(&measure));
-        });
-        println!("perf diagram {name} layout_us={}", took.as_micros());
-        assert!(took < DIAGRAM_BUDGET, "laying out {name} took {took:?}");
-    }
-    for (name, source) in [
-        ("large/flowchart", large_flowchart()),
-        ("large/sequence", large_sequence()),
-    ] {
-        let diagram = ev_mermaid::parse(&source).unwrap();
-        let took = best_of(3, || {
-            black_box(diagram.layout(&measure));
-        });
-        println!(
-            "perf diagram {name} bytes={} layout_ms={:.1}",
-            source.len(),
-            took.as_secs_f64() * 1e3
-        );
-        assert!(
-            took < LARGE_DIAGRAM_BUDGET,
-            "laying out {name} took {took:?}"
-        );
-    }
-}
-
-/// Scrolls through an answer with every example diagram: each frame
-/// draws the two or three on screen. The first frame that shows one lays
-/// it out; after that no frame lays anything out, and a frame costs only
-/// the tessellation of the paths it paints.
-#[test]
-#[ignore = "timing; run in release with make view-perf"]
-fn scrolling_past_diagrams_lays_none_out_again() {
-    let measure = ev_mermaid::FixedWidth(0.56);
-    let answer = example_diagrams()
-        .iter()
-        .fold(String::new(), |mut answer, (name, source)| {
-            let _ = write!(answer, "The {name} diagram:\n\n```mermaid\n{source}```\n\n");
-            answer
-        });
-    let blocks = crate::markdown::parse(&answer);
-    let sources: Vec<&str> = blocks
-        .iter()
-        .filter_map(|b| match b {
-            crate::markdown::Block::Diagram {
-                source,
-                problem: None,
-                ..
-            } => Some(source.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        sources.len(),
-        example_diagrams().len(),
-        "every example draws"
-    );
-    let before = crate::diagram::layouts();
-    let mut times = Vec::new();
-    // down and back up, three diagrams in view, a frame per step.
-    for pass in 0..6 {
-        for step in 0..sources.len() * 4 {
-            let first = (step / 4).min(sources.len() - 1);
-            let start = Instant::now();
-            for source in sources.iter().skip(first).take(3) {
-                let scene = crate::diagram::scene_of(source, &measure).unwrap();
-                black_box(crate::diagram::tessellate(&scene, 1.));
-            }
-            if pass > 0 {
-                times.push(start.elapsed());
-            }
-        }
-    }
-    let laid_out = crate::diagram::layouts() - before;
-    times.sort();
-    let t = Timings {
-        p50: times[times.len() / 2],
-        p95: times[times.len() * 95 / 100],
-        max: times[times.len() - 1],
-    };
-    println!(
-        "perf diagram scroll diagrams={} layouts={laid_out} p50_us={} p95_us={} max_us={}",
-        sources.len(),
-        t.p50.as_micros(),
-        t.p95.as_micros(),
-        t.max.as_micros()
-    );
-    assert_eq!(laid_out, sources.len(), "each diagram is laid out once");
-    assert!(t.p95 < DIAGRAM_FRAME_BUDGET, "a frame of diagrams: {t:?}");
 }

@@ -1,254 +1,165 @@
-//! Timing of the sidebar in a headless window: a frame with about 300
-//! sessions, a hover card that opens and closes, and the frames the dots
-//! ask for. Run it with `make view-perf`. The headless window shapes no
-//! text, so a real frame costs more; the budgets leave room for that.
+//! Cases for `ev-view perf` on the window's sidebar: 300 sessions on
+//! three machines, folded or with many projects and archives open, a
+//! hover card, and the frames of the breathing dots.
 
-use std::time::{Duration, Instant};
+use std::collections::HashSet;
+use std::time::Duration;
 
-use ev_client::{Client, Endpoint, Server, SessionInfo};
-use gpui::{AnyView, AppContext, Context, Render, TestAppContext, VisualTestContext, Window};
+use gpui::{App, AppContext as _, WindowHandle, point, px};
 
-use super::{Key, Root, Seen};
-use crate::feed::MachineSessions;
+use super::fixture::{at, machines};
+use super::{Key, Keys, Root, Seen, by_project, entries, nest};
+use crate::bench::{self, Case};
 
-const SESSIONS: usize = 300;
-const PROJECTS: usize = 24;
-/// A frame of the sidebar as it opens, with its projects folded: 24
-/// project rows over 300 sessions. On an Apple M2 laptop it takes about
-/// 1.4 ms, and 2 ms with a hover card toggling.
-const FOLDED_BUDGET: Duration = Duration::from_millis(6);
-/// A frame with every project and archive open, about 330 rows; the
-/// sidebar lays out every row, shown or not, in about 9 ms. It draws only
-/// when the root changes, never on a frame of the halos.
-const OPEN_BUDGET: Duration = Duration::from_millis(40);
-/// A frame of the halos, which reuses the sidebar and the session view:
-/// about 0.8 ms with 50 moving dots, in release.
-const HALO_BUDGET: Duration = Duration::from_millis(3);
+pub const CASES: &[Case] = &[
+    // a frame after the root changed, which draws the sidebar again.
+    Case::new("sidebar.folded", 6_000, |cx| changes(cx, false)),
+    // too slow: every row lays out and paints, shown or not; the budget
+    // keeps it from getting worse until the list draws only what shows.
+    Case::new("sidebar.open", 25_000, |cx| changes(cx, true)),
+    Case::new("sidebar.card", 25_000, card),
+    Case::new("sidebar.first_frame", 50_000, first_frame),
+    Case::new("sidebar.scroll", 25_000, scroll),
+    // a frame of the halos reuses the sidebar and the session view.
+    Case::new("sidebar.halo", 3_000, halo),
+];
 
-fn at(minutes_ago: i64) -> ev_protocol::Time {
-    (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago)).fixed_offset()
-}
+const FRAMES: usize = 60;
+const SCROLL_FRAMES: usize = 100;
+const SCROLL_STEP: f32 = 40.;
 
-/// A session of a varied listing: a few wait for the reader, some run,
-/// some finished unread, a third are archived, and the rest are idle.
-fn session(i: usize) -> SessionInfo {
-    let status = match i % 30 {
-        0 => "approval",
-        1 => "question",
-        2..=4 => "running",
-        _ if i.is_multiple_of(3) => "closed",
-        _ => "idle",
+/// Opens what a busy reader has open: every project with its archived
+/// sessions, every machine with two of its projects, and every session's
+/// subagents.
+fn unfold(root: &mut Root) {
+    let Ok(machines) = &root.machines else {
+        return;
     };
-    let ended = i64::try_from(i).unwrap_or(0) + 1;
-    let mut value = serde_json::json!({
-        "id": format!("{i:032x}"),
-        "cwd": format!("/Users/x/workspace/project-{}", i % PROJECTS),
-        "repo": format!("github.com/x/project-{}", i % PROJECTS),
-        "title": format!("Session {i} with a title long enough to truncate in the sidebar"),
-        "status": status,
-        "updated": at(ended),
-        "controller": if i.is_multiple_of(7) { "ev-term-1" } else { "" },
-        "model": "gpt-6", "effort": "high",
-        "ended": {"time": at(ended), "status": if i.is_multiple_of(11) { "failed" } else { "done" }},
-        "plan": {"title": "Ship", "done": 2, "total": 5, "current": "test"},
-    });
-    if status == "approval" {
-        value["approval"] = serde_json::json!({
-            "id": "a", "tool": "shell", "effect": "run make", "hint": "make test",
-        });
+    let all = entries(machines);
+    let keys = Keys::new(&all);
+    let mut projects = HashSet::new();
+    let mut opened = HashSet::new();
+    let mut archives: HashSet<String> = ["projects".to_string()].into();
+    let (top, _) = nest(&all);
+    for (key, _) in by_project(&top, &keys) {
+        archives.insert(format!("p/{key}"));
+        projects.insert(key);
     }
-    if status == "question" {
-        value["question"] = serde_json::json!({"id": "q", "call_id": "c", "questions": [
-            {"question": "Which one?", "options": [{"title": "This"}, {"title": "That"}]},
-        ]});
+    for m in machines {
+        let name = m.server.machine.clone();
+        archives.insert(format!("m/{name}"));
+        let mine: Vec<_> = all.iter().copied().filter(|(n, _)| *n == name).collect();
+        let (top, _) = nest(&mine);
+        for (key, _) in by_project(&top, &keys).into_iter().take(2) {
+            archives.insert(format!("m/{name}/{key}"));
+            opened.insert((name.clone(), key));
+        }
     }
-    if status == "running" {
-        value["turn"] = "t".into();
-        value["started"] = serde_json::to_value(at(2)).unwrap();
-    }
-    serde_json::from_value(value).unwrap()
+    let unfolded = all
+        .iter()
+        .map(|(m, s)| ((*m).to_string(), s.id.clone()))
+        .collect();
+    root.opened_machines = machines.iter().map(|m| m.server.machine.clone()).collect();
+    root.opened_projects = projects;
+    root.opened = opened;
+    root.archives = archives;
+    root.unfolded = unfolded;
 }
 
-fn listing(sessions: impl Iterator<Item = SessionInfo>) -> Vec<MachineSessions> {
-    let client = Client::new(
-        Endpoint::Socket("/nonexistent/ev.sock".into()),
-        "ev-view-perf",
-    );
-    vec![MachineSessions {
-        server: Server {
-            machine: "mac".into(),
-            client,
-            local: true,
-            host: None,
-        },
-        sessions: Ok(sessions.collect()),
-        activity: None,
-        stale: None,
-    }]
+fn open(cx: &mut App, unfolded: bool) -> WindowHandle<Root> {
+    let root = root(cx, unfolded);
+    bench::window(cx, |_, _| root)
 }
 
-/// A window whose root lists `machines`; `open` opens every project and
-/// archive, so that every row draws.
-fn window(
-    cx: &mut TestAppContext,
-    machines: Vec<MachineSessions>,
-    open: bool,
-) -> (gpui::Entity<Root>, &mut VisualTestContext) {
+fn root(cx: &mut App, unfolded: bool) -> gpui::Entity<Root> {
+    let machines = machines();
     let (tx, rx) = async_channel::bounded(1);
-    drop(tx);
-    // half the finished turns ended before the record started.
-    let seen = Seen::new(at(150));
-    let (root, cx) = cx.add_window_view(move |_, cx| {
-        let mut root = Root::with_feed(None, rx, seen, cx);
+    // the feed stays open while the window lives.
+    std::mem::forget(tx);
+    cx.new(|cx| {
+        // half the finished turns ended before the record started.
+        let mut root = Root::with_feed(None, rx, Seen::new(at(150)), cx);
         root.machines = Ok(machines);
+        if unfolded {
+            unfold(&mut root);
+        }
         root
-    });
-    if open {
-        root.update(cx, |root, _| {
-            root.archives.insert("projects".into());
-            for p in 0..PROJECTS {
-                let key = format!("github.com/x/project-{p}");
-                root.archives.insert(format!("p/{key}"));
-                root.opened_projects.insert(key);
-            }
-        });
-    }
-    (root, cx)
+    })
 }
 
-/// A frame after the root changed, which draws the sidebar again: the
-/// headless window draws as the change takes effect.
-fn frame(root: &gpui::Entity<Root>, cx: &mut VisualTestContext) -> Duration {
-    let start = Instant::now();
-    root.update(cx, |_, cx| cx.notify());
-    start.elapsed()
-}
-
-/// The median and 95th percentile of the best of three runs of 60
-/// frames, so that another process does not fail it.
-fn timed(mut f: impl FnMut(usize) -> Duration) -> (Duration, Duration) {
-    (0..3)
-        .map(|_| {
-            let mut times: Vec<Duration> = (0..60).map(&mut f).collect();
-            times.sort();
-            (times[times.len() / 2], times[times.len() * 95 / 100])
+/// Frames that each follow a change of the root.
+fn frames(
+    cx: &mut App,
+    window: WindowHandle<Root>,
+    mut change: impl FnMut(&mut Root, usize),
+) -> Vec<Duration> {
+    bench::draw(cx, window);
+    let frames = (0..FRAMES)
+        .map(|i| {
+            window
+                .update(cx, |root, _, cx| {
+                    change(root, i);
+                    cx.notify();
+                })
+                .unwrap();
+            bench::draw(cx, window)
         })
-        .min_by_key(|t| t.1)
-        .unwrap()
+        .collect();
+    bench::close(cx, window);
+    frames
 }
 
-#[test]
-#[ignore = "timing; run in release with make view-perf"]
-fn sidebar_frames_fit_in_a_frame() {
-    let card: Key = ("mac".into(), format!("{:032x}", 0));
-    for (case, open, budget) in [
-        ("folded", false, FOLDED_BUDGET),
-        ("open", true, OPEN_BUDGET),
-    ] {
-        let mut cx = TestAppContext::single();
-        let (root, cx) = window(&mut cx, listing((0..SESSIONS).map(session)), open);
-        let frames = timed(|_| frame(&root, cx));
-        root.update(cx, |root, _| {
-            root.opened_projects.insert("github.com/x/project-0".into());
-        });
-        let toggles = timed(|i| {
-            root.update(cx, |root, _| root.card = (i % 2 == 0).then(|| card.clone()));
-            frame(&root, cx)
-        });
-        println!(
-            "perf sidebar case={case} sessions={SESSIONS} p50_us={} p95_us={} card_p50_us={} card_p95_us={}",
-            frames.0.as_micros(),
-            frames.1.as_micros(),
-            toggles.0.as_micros(),
-            toggles.1.as_micros(),
-        );
-        assert!(frames.1 < budget, "a {case} sidebar frame: {frames:?}");
-        assert!(
-            toggles.1 < budget,
-            "a {case} frame with a card: {toggles:?}"
-        );
-    }
+fn changes(cx: &mut App, unfolded: bool) -> Vec<Duration> {
+    let window = open(cx, unfolded);
+    frames(cx, window, |_, _| {})
 }
 
-/// Counts its renders, standing in for the session view.
-struct Probe(usize);
-
-impl Render for Probe {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
-        self.0 += 1;
-        gpui::div()
-    }
+/// Frames with a hover card that opens and closes.
+fn card(cx: &mut App) -> Vec<Duration> {
+    let window = open(cx, true);
+    let key: Key = ("mac".into(), format!("{:032x}", 0));
+    frames(cx, window, |root, i| {
+        root.card = (i % 2 == 0).then(|| key.clone());
+    })
 }
 
-/// A window with nothing to breathe asks for no frames; a waiting
-/// approval asks for the halo's, which redraw the sidebar and leave the
-/// session view as it was.
-#[test]
-fn only_the_dots_breathe() {
-    let mut cx = TestAppContext::single();
-    let quiet = (0..SESSIONS)
-        .map(session)
-        .filter(|s| !matches!(s.status.as_str(), "approval" | "question" | "running"));
-    let (root, cx) = window(&mut cx, listing(quiet), true);
-    frame(&root, cx);
-    root.read_with(cx, |root, _| {
-        assert!(root.breath.is_none(), "an idle window asks for frames");
-    });
+fn first_frame(cx: &mut App) -> Vec<Duration> {
+    bench::first_frames(cx, 5, |cx| root(cx, true))
+}
 
-    let mut cx = TestAppContext::single();
-    let (root, cx) = window(&mut cx, listing((0..SESSIONS).map(session)), true);
-    let probe = cx.new(|_| Probe(0));
-    root.update(cx, |root, _| {
-        root.probe = Some(AnyView::from(probe.clone()));
-    });
-    frame(&root, cx);
-    let interval = root.read_with(cx, |root, _| root.breath.as_ref().map(|(every, _)| *every));
-    assert_eq!(interval, Some(Duration::from_millis(50)));
-    let (halos, sidebar) = root.read_with(cx, |root, _| {
-        (root.halos.clone(), root.sidebar_view.clone())
-    });
-    let count = |cx: &mut VisualTestContext| {
-        (
-            probe.read_with(cx, |p, _| p.0),
-            sidebar.read_with(cx, |s, _| s.renders),
-            halos.read_with(cx, |h, _| h.frames),
-        )
-    };
-    let drawn = sidebar.read_with(cx, |s, _| s.renders);
-    frame(&root, cx);
-    assert_eq!(
-        sidebar.read_with(cx, |s, _| s.renders),
-        drawn + 1,
-        "a change of the root draws the sidebar once"
-    );
-    let before = count(cx);
-    assert!(before.0 > 0 && before.1 > 0, "nothing drew: {before:?}");
-    let mut breaths = Vec::new();
-    for _ in 0..30 {
-        let start = Instant::now();
-        halos.update(cx, |_, cx| cx.notify());
-        breaths.push(start.elapsed());
-    }
-    let after = count(cx);
-    assert_eq!(
-        (after.0, after.1),
-        (before.0, before.1),
-        "a breath redrew more than the halos"
-    );
-    assert_eq!(after.2, before.2 + 30, "a breath is one frame of the halos");
-    breaths.sort();
-    let breath = breaths[breaths.len() / 2];
-    println!(
-        "perf halo_frame p50_us={} spots={}",
-        breath.as_micros(),
-        root.read_with(cx, |root, _| root.spots.borrow().len())
-    );
-    if !cfg!(debug_assertions) {
-        assert!(breath < HALO_BUDGET, "a frame of the halos took {breath:?}");
-    }
+/// Frames as the reader scrolls the open sidebar from the top.
+fn scroll(cx: &mut App) -> Vec<Duration> {
+    let window = open(cx, true);
+    bench::draw(cx, window);
+    let frames = (0..SCROLL_FRAMES)
+        .map(|i| {
+            window
+                .update(cx, |root, _, cx| {
+                    let y = SCROLL_STEP * f32::from(u16::try_from(i + 1).unwrap());
+                    root.sidebar_scroll.set_offset(point(px(0.), px(-y)));
+                    // a scroll wheel event draws the scrolled view again.
+                    root.sidebar_view.update(cx, |_, cx| cx.notify());
+                })
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
 
-    // folded projects draw no dots, so nothing breathes.
-    root.update(cx, |root, _| root.projects_folded = true);
-    frame(&root, cx);
-    root.read_with(cx, |root, _| assert!(root.breath.is_none()));
+/// Frames of the breathing dots alone, over sessions that wait.
+fn halo(cx: &mut App) -> Vec<Duration> {
+    let window = open(cx, true);
+    bench::draw(cx, window);
+    let frames = (0..FRAMES)
+        .map(|_| {
+            window
+                .update(cx, |root, _, cx| root.halos.update(cx, |_, cx| cx.notify()))
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
 }

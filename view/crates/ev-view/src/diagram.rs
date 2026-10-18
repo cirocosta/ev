@@ -326,14 +326,14 @@ fn build_path(segs: &[Seg], mut builder: PathBuilder, at: Place) -> Option<gpui:
 
 /// How many diagrams have been laid out, so that a test can tell that
 /// drawing them again lays none out.
-#[cfg(test)]
+#[cfg(feature = "perf")]
 pub fn layouts() -> usize {
     LAYOUTS.with(Cell::get)
 }
 
 /// The scene of `source` as a frame finds it: checked, then laid out on
 /// first use.
-#[cfg(test)]
+#[cfg(feature = "perf")]
 pub fn scene_of(source: &str, measure: &dyn Measure) -> Option<Rc<Scene>> {
     let hash = hash(source);
     check(source, hash).ok()?;
@@ -342,7 +342,7 @@ pub fn scene_of(source: &str, measure: &dyn Measure) -> Option<Rc<Scene>> {
 
 /// Tessellates every path of a scene at `scale`, as painting does, and
 /// returns how many it built.
-#[cfg(test)]
+#[cfg(feature = "perf")]
 pub fn tessellate(scene: &Scene, scale: f32) -> usize {
     let at = Place {
         x: 0.,
