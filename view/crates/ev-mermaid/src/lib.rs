@@ -17,6 +17,7 @@ mod label;
 pub mod layout;
 pub mod route;
 mod scene;
+pub mod sequence;
 pub mod shapes;
 pub mod source;
 
@@ -66,6 +67,7 @@ pub fn render(source: &str, measure: &dyn Measure) -> Result<Scene, Error> {
     let keyword = lines[0].text.split_whitespace().next().unwrap_or("");
     match keyword {
         "flowchart" | "graph" => flowchart::render(&lines, measure),
+        "sequenceDiagram" => sequence::render(&lines, measure),
         _ => Err(Error::Unsupported(
             keyword.trim_end_matches(':').to_string(),
         )),
