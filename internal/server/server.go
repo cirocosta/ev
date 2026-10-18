@@ -103,7 +103,7 @@ func Handler(config Config, trusted bool, token string) http.Handler {
 	if trusted {
 		return routes(config, true)
 	}
-	return authenticate(routes(config, false), token)
+	return authenticate(routes(config, false), token, nil)
 }
 
 // routes serves the API without authentication; trusted routes may stop
@@ -130,28 +130,26 @@ func routes(config Config, trusted bool) http.Handler {
 }
 
 // authenticate requires the bearer token and rejects browsers, which
-// could otherwise be used to reach the server from a web page.
-func authenticate(next http.Handler, token string) http.Handler {
+// could otherwise be used to reach the server from a web page. Without
+// the token, admit, when set, may still let a request in.
+func authenticate(next http.Handler, token string, admit func(*http.Request) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if refuseBrowser(w, r) {
+		if r.Header.Get("Origin") != "" {
+			fail(w, http.StatusForbidden, CodeForbidden, errors.New("browser requests are refused"))
 			return
 		}
 		if !hasToken(r, token) {
-			fail(w, http.StatusUnauthorized, CodeUnauthorized, errors.New("missing or wrong token"))
-			return
+			err := errors.New("missing or wrong token")
+			if admit != nil {
+				err = admit(r)
+			}
+			if err != nil {
+				fail(w, http.StatusUnauthorized, CodeUnauthorized, err)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// refuseBrowser answers a request that a web page sent, and reports
-// whether it did.
-func refuseBrowser(w http.ResponseWriter, r *http.Request) bool {
-	if r.Header.Get("Origin") == "" {
-		return false
-	}
-	fail(w, http.StatusForbidden, CodeForbidden, errors.New("browser requests are refused"))
-	return true
 }
 
 // hasToken reports whether r carries token, which must not be empty.

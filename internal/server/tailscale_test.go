@@ -55,7 +55,7 @@ func TestOnlyTheOwnersDevicesGetIn(t *testing.T) {
 	ok := http.HandlerFunc(
 		func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) },
 	)
-	h := o.admit(ok, "secret")
+	h := authenticate(ok, "secret", o.check)
 	if code := request(t, h, "100.0.0.1:1234", nil); code != http.StatusOK {
 		t.Fatalf("owner's device = %d", code)
 	}

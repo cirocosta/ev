@@ -53,7 +53,7 @@ func listenTailnet(ctx context.Context, o Options) (endpoint, error) {
 		o.learned.Store(&self.Name)
 	}
 	owners := &owners{tailnet: o.Tailnet, owner: self.User, seen: make(map[string]time.Time)}
-	return endpoint{listener, owners.admit(routes(o.Config, false), o.Token)}, nil
+	return endpoint{listener, authenticate(routes(o.Config, false), o.Token, owners.check)}, nil
 }
 
 // owners admits the devices of one Tailscale user, remembering each
@@ -64,22 +64,6 @@ type owners struct {
 
 	mu   sync.Mutex
 	seen map[string]time.Time
-}
-
-func (o *owners) admit(next http.Handler, token string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if refuseBrowser(w, r) {
-			return
-		}
-		// the token admits any device; others must belong to the owner.
-		if !hasToken(r, token) {
-			if err := o.check(r); err != nil {
-				fail(w, http.StatusUnauthorized, CodeUnauthorized, err)
-				return
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 // check admits a request from a device of the owner.
