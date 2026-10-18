@@ -1,7 +1,9 @@
 //! The rows of a transcript: turn headers and footers, messages, tool
 //! calls and runs of them, approvals, and notes.
 
-use ev_protocol::{Approval, Decision, Note, ToolCallItem, Turn};
+use ev_protocol::{
+    Approval, Decision, Note, Plan, STEP_DONE, STEP_IN_PROGRESS, Step, ToolCallItem, Turn,
+};
 use gpui::{
     AnyElement, ClipboardItem, Div, ElementId, Entity, FontWeight, IntoElement, MouseButton,
     ParentElement, SharedString, Stateful, Styled, div, prelude::*, px, relative,
@@ -432,6 +434,93 @@ pub fn tool(
         card = card.child(expanded_body(body, row, shown.full, show_all));
     }
     card.into_any_element()
+}
+
+/// The plan of a turn: a line with its title and progress and, when
+/// open, its goal and its steps under a thin rule.
+pub fn plan(
+    row: usize,
+    key: Key,
+    plan: &Plan,
+    open: bool,
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    let view = view.clone();
+    let line = call_line(ElementId::NamedInteger("plan".into(), row as u64))
+        .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_plan(key, cx)))
+        .child(mark(&Status::Done, Icon::ListChecks))
+        .child(div().flex_none().text_color(theme::muted()).child("Plan:"))
+        .child(
+            div()
+                .ml_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme::text())
+                .child(plan.title.clone()),
+        )
+        .child(
+            div()
+                .ml_2()
+                .flex_none()
+                .text_xs()
+                .text_color(theme::faint())
+                .child(format!("{} of {} done", plan.done(), plan.steps.len())),
+        )
+        .child(disclosure(open));
+    let card = div().flex().flex_col().child(line);
+    if !open {
+        return card.into_any_element();
+    }
+    let goal = (!plan.goal.is_empty()).then(|| {
+        div()
+            .pl(px(MARK_WIDTH))
+            .pb_1()
+            .text_xs()
+            .text_color(theme::faint())
+            .child(plan.goal.clone())
+    });
+    card.children(goal)
+        .child(
+            div()
+                .ml(px(MARK_CENTER))
+                .pl(px(MARK_WIDTH - MARK_CENTER - 1.))
+                .border_l_1()
+                .border_color(theme::border())
+                .flex()
+                .flex_col()
+                .children(plan.steps.iter().map(plan_step)),
+        )
+        .into_any_element()
+}
+
+/// One step of a plan: a check when done, faint; a spinner in the accent
+/// while in progress; an empty circle while pending.
+pub fn plan_step(step: &Step) -> Div {
+    let (icon, icon_color, text_color) = match step.status.as_str() {
+        STEP_DONE => (Icon::CircleCheck, theme::faint(), theme::faint()),
+        STEP_IN_PROGRESS => (Icon::Loader, theme::accent(), theme::text()),
+        _ => (Icon::Circle, theme::faint(), theme::muted()),
+    };
+    div()
+        .flex()
+        .items_start()
+        .py(px(3.))
+        .text_sm()
+        .child(
+            div()
+                .h(px(18.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(icons::icon(icon, 13., icon_color)),
+        )
+        .child(
+            div()
+                .ml_2()
+                .min_w_0()
+                .text_color(text_color)
+                .child(step.text.clone()),
+        )
 }
 
 /// A run of calls between two messages, shown as one line until opened.

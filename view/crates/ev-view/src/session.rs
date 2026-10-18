@@ -79,6 +79,8 @@ enum Step {
     Item(usize, usize),
     Run(usize, usize),
     Nested(usize, usize),
+    /// The turn's plan, where its first plan call is.
+    Plan(usize, usize),
     /// What a child does while it has no steps to show.
     Empty,
 }
@@ -92,6 +94,8 @@ enum Row {
     Run(usize, usize),
     /// A tool call inside an open run.
     Nested(usize, usize),
+    /// The turn's plan, at its first plan call.
+    Plan(usize, usize),
     /// How a finished turn went.
     TurnEnd(usize),
     Note(usize),
@@ -111,6 +115,15 @@ struct Folds {
     /// Prompts and open calls that show all of their text, not only its
     /// start.
     full: HashSet<Key>,
+    /// Plans the reader opened or folded, by their first call: a plan is
+    /// open while its turn runs, and folds once the turn ends.
+    plans: HashSet<Key>,
+}
+
+impl Folds {
+    fn plan_open(&self, turn: &Turn, key: Key) -> bool {
+        turn.end.is_none() != self.plans.contains(&key)
+    }
 }
 
 pub struct SessionView {
@@ -789,6 +802,13 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Opens a plan into its steps, or folds it to its line.
+    pub fn toggle_plan(&mut self, key: Key, cx: &mut Context<Self>) {
+        Self::fold(&mut self.folds.plans, key);
+        self.relayout(false);
+        cx.notify();
+    }
+
     /// Opens a run of tool calls into one line per call, or closes it.
     pub fn toggle_run(&mut self, key: Key, cx: &mut Context<Self>) {
         Self::fold(&mut self.folds.runs, key);
@@ -1025,6 +1045,7 @@ impl SessionView {
             Row::TurnEnd(_) => return pad(cards::turn_end(turn), 10.),
             Row::Child(call, step) => return self.render_step(ix, call, step, previous, view),
             Row::Run(entry, start) => self.run_card(ix, turn, Key::top(entry, start), view),
+            Row::Plan(entry, item) => self.plan_card(ix, turn, Key::top(entry, item), view),
             Row::Item(entry, item) | Row::Nested(entry, item) => {
                 self.item_card(ix, Key::top(entry, item), turn.items.get(item), view)
             }
@@ -1043,13 +1064,21 @@ impl SessionView {
         let calls: Vec<_> = turn.items[key.item..end]
             .iter()
             .filter_map(|item| match item {
-                Item::Tool(tool) => Some(tool),
+                Item::Tool(tool) if !tool.is_plan() => Some(tool),
                 _ => None,
             })
             .collect();
         let running = turn.end.is_none() && end == turn.items.len();
         let open = self.folds.runs.contains(&key);
         cards::run(ix, key, &calls, open, running, view)
+    }
+
+    /// The plan of a turn, at its first plan call `key`.
+    fn plan_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
+        match turn.plan() {
+            Some(plan) => cards::plan(ix, key, plan, self.folds.plan_open(turn, key), view),
+            None => div().into_any_element(),
+        }
     }
 
     /// One item, of this session or of a child; a child's messages are
@@ -1153,6 +1182,9 @@ impl SessionView {
             }),
             Step::Nested(entry, item) => turn(entry).map_or_else(empty, |t| {
                 nest(self.item_card(ix, Key::child(call, entry, item), t.items.get(item), view))
+            }),
+            Step::Plan(entry, item) => turn(entry).map_or_else(empty, |t| {
+                self.plan_card(ix, t, Key::child(call, entry, item), view)
             }),
         };
         let quiet = |r: Option<Row>| match r {
@@ -1262,24 +1294,43 @@ fn joins_runs(item: &Item) -> bool {
     matches!(item, Item::Tool(tool) if tool.child.is_none())
 }
 
-/// Runs of two or more tool calls in a row, as item ranges.
+fn is_plan(item: &Item) -> bool {
+    matches!(item, Item::Tool(tool) if tool.is_plan())
+}
+
+/// The turn's first plan call, where its plan shows; later plan calls
+/// update that plan in place.
+fn first_plan(turn: &Turn) -> Option<usize> {
+    turn.items.iter().position(is_plan)
+}
+
+/// Runs of two or more tool calls in a row, as item ranges. The first
+/// plan call stands apart, and later ones neither join nor end a run.
 fn runs(turn: &Turn) -> Vec<(usize, usize)> {
+    let plan = first_plan(turn);
     let mut runs = Vec::new();
-    let mut start = None;
+    // the first item of the open run and how many calls it has.
+    let mut open: Option<(usize, usize)> = None;
     for (index, item) in turn.items.iter().enumerate() {
-        match (joins_runs(item), start) {
-            (true, None) => start = Some(index),
-            (true, Some(_)) | (false, None) => {}
-            (false, Some(first)) => {
-                if index - first > 1 {
+        if is_plan(item) && Some(index) != plan {
+            continue;
+        }
+        match open {
+            _ if joins_runs(item) && !is_plan(item) => {
+                let (first, calls) = open.unwrap_or((index, 0));
+                open = Some((first, calls + 1));
+            }
+            Some((first, calls)) => {
+                if calls > 1 {
                     runs.push((first, index));
                 }
-                start = None;
+                open = None;
             }
+            None => {}
         }
     }
-    if let Some(first) = start
-        && turn.items.len() - first > 1
+    if let Some((first, calls)) = open
+        && calls > 1
     {
         runs.push((first, turn.items.len()));
     }
@@ -1298,19 +1349,25 @@ fn run_end(turn: &Turn, start: usize) -> usize {
 /// when `open` says a run is open, its calls under it.
 fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool) -> Vec<Step> {
     let runs = runs(turn);
+    let plan = first_plan(turn).filter(|_| turn.plan().is_some());
     let mut steps = Vec::new();
     let mut item = 0;
     while item < turn.items.len() {
         if let Some(&(start, end)) = runs.iter().find(|r| r.0 == item) {
             steps.push(Step::Run(entry, start));
             if open(start) {
-                steps.extend((start..end).map(|i| Step::Nested(entry, i)));
+                let calls = (start..end).filter(|i| !is_plan(&turn.items[*i]));
+                steps.extend(calls.map(|i| Step::Nested(entry, i)));
             }
             item = end;
-        } else {
-            steps.push(Step::Item(entry, item));
-            item += 1;
+            continue;
         }
+        if Some(item) == plan {
+            steps.push(Step::Plan(entry, item));
+        } else if !is_plan(&turn.items[item]) {
+            steps.push(Step::Item(entry, item));
+        }
+        item += 1;
     }
     steps
 }
@@ -1351,6 +1408,7 @@ fn rows(t: &Transcript, folds: &Folds, children: &HashMap<(usize, usize), Child>
             match step {
                 Step::Run(e, i) => rows.push(Row::Run(e, i)),
                 Step::Nested(e, i) => rows.push(Row::Nested(e, i)),
+                Step::Plan(e, i) => rows.push(Row::Plan(e, i)),
                 Step::Item(e, i) => {
                     rows.push(Row::Item(e, i));
                     let child = children.get(&(e, i));
@@ -1399,6 +1457,7 @@ fn step_quiet(t: &Transcript, step: Step) -> bool {
             Some(Entry::Turn(turn)) if matches!(turn.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
         ),
         Step::Run(..) | Step::Nested(..) | Step::Empty => true,
+        Step::Plan(..) => false,
     }
 }
 
@@ -1419,6 +1478,7 @@ fn shape(
             u64::from(turn.end.is_some()) | u64::from(folds.open.contains(&entry)) << 1
         }
         Row::Run(entry, start) => run_shape(turn, folds, Key::top(entry, start)),
+        Row::Plan(entry, item) => plan_shape(turn, folds, Key::top(entry, item)),
         Row::Item(entry, item) | Row::Nested(entry, item) => {
             item_shape(turn, folds, Key::top(entry, item))
         }
@@ -1430,7 +1490,10 @@ fn shape(
 }
 
 fn step_shape(t: &Transcript, folds: &Folds, call: (usize, usize), step: Step) -> u64 {
-    let (Step::Run(entry, item) | Step::Item(entry, item) | Step::Nested(entry, item)) = step
+    let (Step::Run(entry, item)
+    | Step::Item(entry, item)
+    | Step::Nested(entry, item)
+    | Step::Plan(entry, item)) = step
     else {
         return 0;
     };
@@ -1440,8 +1503,18 @@ fn step_shape(t: &Transcript, folds: &Folds, call: (usize, usize), step: Step) -
     let key = Key::child(call, entry, item);
     match step {
         Step::Run(..) => run_shape(turn, folds, key),
+        Step::Plan(..) => plan_shape(turn, folds, key),
         _ => item_shape(turn, folds, key),
     }
+}
+
+/// A plan changes with every plan call, and when it opens or folds.
+fn plan_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    turn.plan().hash(&mut hasher);
+    folds.plan_open(turn, key).hash(&mut hasher);
+    hasher.finish()
 }
 
 fn run_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
@@ -1473,6 +1546,7 @@ fn row_entry(row: Row) -> usize {
         | Row::Item(e, _)
         | Row::Run(e, _)
         | Row::Nested(e, _)
+        | Row::Plan(e, _)
         | Row::TurnEnd(e)
         | Row::Note(e)
         | Row::Child((e, _), _) => e,
@@ -1530,7 +1604,15 @@ impl SessionView {
                     } else {
                         theme::border()
                     }))
-                    .child(div().ml_1p5().max_w(px(220.)).truncate().child(status)),
+                    .child(div().ml_1p5().max_w(px(220.)).truncate().child(status))
+                    .children(self.current_step().map(|step| {
+                        div()
+                            .ml_2()
+                            .max_w(px(220.))
+                            .truncate()
+                            .text_color(theme::faint())
+                            .child(step)
+                    })),
             )
             .children(running.then(|| self.stop_button(cx)))
             .child(
@@ -1568,6 +1650,15 @@ impl SessionView {
         crumbs::render(trail, title, &folded, view)
     }
 
+    /// The plan step in progress while a turn runs, for the bar.
+    fn current_step(&self) -> Option<String> {
+        let state = &self.transcript.state;
+        let plan = state.plan.as_ref().filter(|_| state.turn.is_some())?;
+        let step = plan.current()?;
+        let number = plan.steps.iter().position(|s| std::ptr::eq(s, step))? + 1;
+        Some(format!("{number}/{} {}", plan.steps.len(), step.text))
+    }
+
     /// About how much of the bar its status and buttons take.
     fn controls_width(&self) -> f32 {
         let stop = if self.transcript.state.turn.is_some() {
@@ -1578,7 +1669,11 @@ impl SessionView {
         // the status truncates at 220 pixels.
         #[allow(clippy::cast_precision_loss)]
         let status = (self.status().chars().count() as f32 * 6.5).min(220.);
-        status + 200. + stop
+        #[allow(clippy::cast_precision_loss)]
+        let plan = self
+            .current_step()
+            .map_or(0., |s| (s.chars().count() as f32 * 6.5).min(220.) + 8.);
+        status + plan + 200. + stop
     }
 
     /// Stops the running turn; it names the take-over when another client
@@ -1960,5 +2055,55 @@ mod tests {
         let wanted = wanted_children(&done, &folds, false);
         assert_eq!(wanted.len(), 1);
         assert_eq!(wanted[0].1.machine, "xps");
+    }
+
+    #[test]
+    fn a_turn_shows_its_plan_once_where_it_began() {
+        let t = transcript("plan");
+        let kids = no_children();
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let e = t
+            .entries
+            .iter()
+            .position(|e| matches!(e, Entry::Turn(_)))
+            .unwrap();
+        // items: prompt, plan, write, failed plan, plan, shell, plan, answer.
+        assert_eq!(
+            rows(&t, &folds, &kids),
+            [
+                Row::Turn(e),
+                Row::Item(e, 0),
+                Row::Plan(e, 1),
+                Row::Run(e, 2),
+                Row::Item(e, 7),
+                Row::TurnEnd(e)
+            ],
+            "later plan calls neither show nor end the run"
+        );
+        folds.runs.insert(Key::top(e, 2));
+        let nested: Vec<_> = rows(&t, &folds, &kids)
+            .into_iter()
+            .filter(|r| matches!(r, Row::Nested(..)))
+            .collect();
+        assert_eq!(nested, [Row::Nested(e, 2), Row::Nested(e, 5)]);
+    }
+
+    #[test]
+    fn a_plan_is_open_while_its_turn_runs() {
+        let mut events = events("plan");
+        let ended = transcript("plan");
+        events.pop();
+        let running = Transcript::from_events(&events);
+        let turn = |t: &Transcript| t.turns().next().unwrap().clone();
+        let key = Key::top(0, 1);
+        let mut folds = Folds::default();
+        assert!(folds.plan_open(&turn(&running), key));
+        assert!(!folds.plan_open(&turn(&ended), key));
+        folds.plans.insert(key);
+        assert!(folds.plan_open(&turn(&ended), key), "the reader opened it");
+        let before = plan_shape(&turn(&ended), &folds, key);
+        folds.plans.clear();
+        assert_ne!(before, plan_shape(&turn(&ended), &folds, key));
     }
 }

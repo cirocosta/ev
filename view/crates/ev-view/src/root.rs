@@ -686,6 +686,10 @@ impl Root {
         } else {
             state
         });
+        // a plan's progress, quietly, while it has steps left.
+        if let Some(plan) = s.plan.as_ref().filter(|p| p.done < p.total) {
+            detail.push(format!("{}/{}", plan.done, plan.total));
+        }
         let mut subtitle = div()
             .flex()
             .items_center()

@@ -8,7 +8,7 @@ use gpui::{
     Styled, div, prelude::*, px, relative,
 };
 
-use crate::cards::{clickable, drag_region};
+use crate::cards::{self, clickable, drag_region};
 use crate::icons::{self, Icon};
 use crate::session::{OpenSession, SessionView, short};
 use crate::summary::{Activity, Summary};
@@ -123,6 +123,13 @@ pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
         .flex()
         .flex_col()
         .gap_4()
+        .children(
+            d.transcript
+                .state
+                .plan
+                .as_ref()
+                .map(|p| section.make("Plan", None, plan(p))),
+        )
         .children(d.label.map(|l| section.make("Summary", None, about(l))))
         .child(section.make("Session", None, session(d.transcript, d.machine)));
     if summary.activity.iter().any(|(_, ms)| *ms > 0) {
@@ -156,6 +163,41 @@ pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
         .child(drag_region("inspector-bar").h(px(theme::BAR)).flex_none())
         .child(body)
         .into_any_element()
+}
+
+/// The session's latest plan: its title and progress, its goal, and its
+/// steps.
+fn plan(plan: &ev_protocol::Plan) -> Vec<AnyElement> {
+    let mut rows = vec![
+        div()
+            .flex()
+            .items_baseline()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme::text())
+                    .child(plan.title.clone()),
+            )
+            .child(
+                div()
+                    .ml_2()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(format!("{}/{}", plan.done(), plan.steps.len())),
+            )
+            .into_any_element(),
+    ];
+    if !plan.goal.is_empty() {
+        rows.push(note(plan.goal.clone()));
+    }
+    let steps = plan
+        .steps
+        .iter()
+        .map(|s| cards::plan_step(s).text_size(px(13.)));
+    rows.push(div().flex().flex_col().children(steps).into_any_element());
+    rows
 }
 
 /// What the label routine wrote: the summary, then what is left.

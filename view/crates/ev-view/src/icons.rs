@@ -14,6 +14,7 @@ pub enum Icon {
     Search,
     Folder,
     Users,
+    Circle,
     CircleCheck,
     CircleAlert,
     Loader,
@@ -27,7 +28,7 @@ pub enum Icon {
     Server,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 17] = [
+const ICONS: [(Icon, &str, &[u8]); 18] = [
     (
         Icon::Terminal,
         "terminal",
@@ -57,6 +58,11 @@ const ICONS: [(Icon, &str, &[u8]); 17] = [
         Icon::Users,
         "users",
         include_bytes!("../assets/icons/users.svg"),
+    ),
+    (
+        Icon::Circle,
+        "circle",
+        include_bytes!("../assets/icons/circle.svg"),
     ),
     (
         Icon::CircleCheck,
