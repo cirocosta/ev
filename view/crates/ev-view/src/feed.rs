@@ -25,6 +25,9 @@ pub struct MachineSessions {
     /// What its sessions did in the last hour; `None` from a server
     /// that does not say, or that failed to.
     pub activity: Option<Activity>,
+    /// Why the machine missed the last listing, while `sessions` holds
+    /// what it listed before, so its rows neither vanish nor move.
+    pub stale: Option<String>,
 }
 
 /// Lists the sessions of every server every few seconds, finding the
@@ -37,6 +40,7 @@ pub fn machines() -> Receiver<Result<Vec<MachineSessions>, String>> {
             ev_client::new_client_id(),
         );
         let mut servers: Option<(Instant, Vec<Server>)> = None;
+        let mut known: Vec<MachineSessions> = Vec::new();
         loop {
             let stale = servers
                 .as_ref()
@@ -45,14 +49,14 @@ pub fn machines() -> Receiver<Result<Vec<MachineSessions>, String>> {
             if stale {
                 match ev_client::discover(&local) {
                     Ok(found) => servers = Some((Instant::now(), found)),
-                    Err(err) => {
-                        servers = None;
-                        failure = Some(err.to_string());
-                    }
+                    // the servers found before keep their place; discovery
+                    // tries again on the next listing.
+                    Err(_) if servers.is_some() => {}
+                    Err(err) => failure = Some(err.to_string()),
                 }
             }
             let update = match (&servers, failure) {
-                (Some((_, list)), _) => Ok(list_all(list)),
+                (Some((_, list)), _) => Ok(remember(&mut known, list_all(list))),
                 (None, Some(why)) => Err(format!(
                     "local ev server: {why}; run ev or ev serve to start one"
                 )),
@@ -83,6 +87,7 @@ fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
                     server: server.clone(),
                     sessions: Err("listing panicked".into()),
                     activity: None,
+                    stale: None,
                 })
             })
             .collect()
@@ -100,7 +105,47 @@ fn list_one(server: &Server) -> MachineSessions {
         server: server.clone(),
         sessions,
         activity,
+        stale: None,
     }
+}
+
+/// Keeps what each machine listed last: a machine that fails a listing,
+/// or that discovery no longer finds, shows its last sessions marked
+/// stale instead of dropping them, so the sidebar never reshuffles
+/// around a gap.
+fn remember(
+    known: &mut Vec<MachineSessions>,
+    listed: Vec<MachineSessions>,
+) -> Vec<MachineSessions> {
+    let mut out = Vec::with_capacity(listed.len());
+    for mut m in listed {
+        let last = known
+            .iter()
+            .position(|k| k.server.machine == m.server.machine);
+        match (&m.sessions, last) {
+            (Ok(_), Some(i)) => known[i] = m.clone(),
+            (Ok(_), None) => known.push(m.clone()),
+            (Err(why), Some(i)) => {
+                let why = why.clone();
+                m = MachineSessions {
+                    server: m.server,
+                    stale: Some(why),
+                    ..known[i].clone()
+                };
+            }
+            (Err(_), None) => {}
+        }
+        out.push(m);
+    }
+    for k in known.iter() {
+        if !out.iter().any(|m| m.server.machine == k.server.machine) {
+            out.push(MachineSessions {
+                stale: Some("not found on the tailnet".into()),
+                ..k.clone()
+            });
+        }
+    }
+    out
 }
 
 /// One poll of a machine: its host facts, and what runs on it.
@@ -163,5 +208,76 @@ fn send(tx: &Sender<Followed>, message: Followed) -> ControlFlow<()> {
     match tx.send_blocking(message) {
         Ok(()) => ControlFlow::Continue(()),
         Err(_) => ControlFlow::Break(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn machine(name: &str, sessions: Result<&[&str], &str>) -> MachineSessions {
+        let info = |id: &&str| -> SessionInfo {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "cwd": "/w", "title": "", "status": "idle",
+                "updated": "2026-10-18T10:00:00Z",
+            }))
+            .unwrap()
+        };
+        MachineSessions {
+            server: Server {
+                machine: name.into(),
+                client: Client::new(Endpoint::Socket("/nonexistent".into()), "t"),
+                local: false,
+                host: None,
+            },
+            sessions: sessions
+                .map(|ids| ids.iter().map(info).collect())
+                .map_err(String::from),
+            activity: None,
+            stale: None,
+        }
+    }
+
+    fn ids(m: &MachineSessions) -> Vec<String> {
+        m.sessions
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_failed_listing_keeps_the_last_sessions() {
+        let mut known = Vec::new();
+        let first = remember(&mut known, vec![machine("xps", Ok(&["a", "b"]))]);
+        assert!(first[0].stale.is_none());
+        let failed = remember(&mut known, vec![machine("xps", Err("timeout"))]);
+        assert_eq!(ids(&failed[0]), ["a", "b"]);
+        assert_eq!(failed[0].stale.as_deref(), Some("timeout"));
+        let back = remember(&mut known, vec![machine("xps", Ok(&["c"]))]);
+        assert_eq!(ids(&back[0]), ["c"]);
+        assert!(back[0].stale.is_none());
+    }
+
+    #[test]
+    fn a_machine_discovery_lost_stays_with_its_sessions() {
+        let mut known = Vec::new();
+        remember(
+            &mut known,
+            vec![machine("mac", Ok(&["a"])), machine("xps", Ok(&["b"]))],
+        );
+        let lost = remember(&mut known, vec![machine("mac", Ok(&["a"]))]);
+        assert_eq!(lost.len(), 2);
+        assert_eq!(ids(&lost[1]), ["b"]);
+        assert!(lost[1].stale.is_some());
+    }
+
+    #[test]
+    fn a_machine_never_listed_shows_its_error() {
+        let mut known = Vec::new();
+        let out = remember(&mut known, vec![machine("xps", Err("refused"))]);
+        assert_eq!(out[0].sessions.as_ref().unwrap_err(), "refused");
+        assert!(known.is_empty());
     }
 }
