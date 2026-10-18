@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use ev_client::{Activity, Counts, Host, Server, SessionInfo};
+use ev_client::{Activity, Counts, Host, MachineReport, Project, Server, SessionInfo};
 use gpui::{
     AnyElement, Context, Div, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Styled,
     Task, Window, div, prelude::*, px, relative,
@@ -12,8 +12,10 @@ use gpui::{
 
 use crate::activity;
 use crate::cards::{clickable, drag_region};
-use crate::feed;
-use crate::root::machine_projects;
+use crate::feed::{self, Health};
+use crate::processes;
+use crate::projects;
+use crate::root::{machine_projects, project_name};
 use crate::session::OpenSession;
 use crate::theme;
 
@@ -70,6 +72,9 @@ pub struct MachineView {
     sessions: Result<Vec<SessionInfo>, String>,
     /// What the sessions did lately; `None` hides the section.
     activity: Option<Activity>,
+    /// What runs on the machine; `Ok(None)` from a server without the
+    /// report, `None` before the first answer.
+    report: Option<Result<Option<MachineReport>, String>>,
     _poll: Task<()>,
 }
 
@@ -97,12 +102,14 @@ impl MachineView {
             history: History::default(),
             sessions,
             activity,
+            report: None,
             _poll: task,
         }
     }
 
-    fn apply(&mut self, update: Result<Host, String>, cx: &mut Context<Self>) {
-        match update {
+    fn apply(&mut self, update: Health, cx: &mut Context<Self>) {
+        self.report = Some(update.report);
+        match update.host {
             Ok(host) => {
                 self.history.push(Sample {
                     at: Instant::now(),
@@ -321,6 +328,43 @@ impl MachineView {
     }
 }
 
+impl MachineView {
+    /// Each project's name as the sidebar shows it: by the repository of a
+    /// session there, else by its directory.
+    fn names(&self, projects: &[Project]) -> Vec<String> {
+        let sessions = self.sessions.as_deref().unwrap_or_default();
+        projects
+            .iter()
+            .map(|p| {
+                let repo = sessions
+                    .iter()
+                    .find(|s| s.cwd == p.dir && !s.repo.is_empty())
+                    .map(|s| s.repo.as_str());
+                project_name(repo.unwrap_or(&p.dir))
+            })
+            .collect()
+    }
+
+    /// The projects and processes sections; nothing from a server without
+    /// the report.
+    fn introspection(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let report = match &self.report {
+            None | Some(Ok(None)) => return Vec::new(),
+            Some(Err(why)) => {
+                return vec![projects::note(why.clone()).text_color(theme::danger())];
+            }
+            Some(Ok(Some(report))) => report,
+        };
+        let now = chrono::Utc::now().fixed_offset();
+        let found = report.projects.as_deref().unwrap_or_default();
+        let shells = report.sessions.as_deref().unwrap_or_default();
+        vec![
+            projects::section(found, &self.names(found)),
+            processes::section(&self.machine, shells, now, cx),
+        ]
+    }
+}
+
 impl Render for MachineView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = div()
@@ -341,6 +385,7 @@ impl Render for MachineView {
         if let Some(a) = &self.activity {
             body = body.child(activity::section(&self.machine, a, cx));
         }
+        body = body.children(self.introspection(cx));
         body = body.child(self.sessions(cx));
         div()
             .size_full()

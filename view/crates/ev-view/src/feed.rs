@@ -7,7 +7,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
-use ev_client::{Activity, Client, Endpoint, Error, Host, Server, SessionInfo, Signal};
+use ev_client::{
+    Activity, Client, Endpoint, Error, Host, MachineReport, Server, SessionInfo, Signal,
+};
 
 const LIST_EVERY: Duration = Duration::from_secs(5);
 const HEALTH_EVERY: Duration = Duration::from_secs(3);
@@ -101,19 +103,35 @@ fn list_one(server: &Server) -> MachineSessions {
     }
 }
 
-/// Asks one server for its host facts every few seconds, until the
-/// window stops listening.
-pub fn health(client: Client) -> Receiver<Result<Host, String>> {
+/// One poll of a machine: its host facts, and what runs on it.
+#[derive(Debug)]
+pub struct Health {
+    pub host: Result<Host, String>,
+    /// `Ok(None)` from a server without the machine report.
+    pub report: Result<Option<MachineReport>, String>,
+}
+
+/// Asks one server about its machine every few seconds, until the window
+/// stops listening. A server without the machine report is not asked for
+/// it again.
+pub fn health(client: Client) -> Receiver<Health> {
     let (tx, rx) = async_channel::bounded(1);
     thread::spawn(move || {
+        let mut reports = true;
         loop {
-            let update = match client.info() {
+            let host = match client.info() {
                 Ok(info) => info
                     .host
                     .ok_or_else(|| "this server does not report its machine".to_string()),
                 Err(err) => Err(err.to_string()),
             };
-            if tx.send_blocking(update).is_err() {
+            let report = if reports {
+                client.machine().map_err(|err| err.to_string())
+            } else {
+                Ok(None)
+            };
+            reports = !matches!(report, Ok(None));
+            if tx.send_blocking(Health { host, report }).is_err() {
                 return;
             }
             thread::sleep(HEALTH_EVERY);

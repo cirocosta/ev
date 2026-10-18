@@ -795,19 +795,26 @@ fn child_hints(parent: Entry, child: Entry, hints: Hints) -> Hints {
     }
 }
 
-/// What a machine is doing in a few characters, such as `2 running`;
-/// empty when nothing runs or waits.
+/// What a machine is doing in a few characters, such as
+/// `2 running, 1 shell`; empty when nothing runs, waits, or keeps a
+/// shell.
 fn activity(sessions: &[SessionInfo]) -> String {
     let count = |status: &str| sessions.iter().filter(|s| s.status == status).count();
+    let shells: usize = sessions
+        .iter()
+        .filter(|s| s.status != "closed")
+        .map(|s| s.shells as usize)
+        .sum();
     [
         (count("running"), "running"),
         (count("approval"), "waiting"),
+        (shells, if shells == 1 { "shell" } else { "shells" }),
     ]
     .into_iter()
     .filter(|(n, _)| *n > 0)
     .map(|(n, name)| format!("{n} {name}"))
     .collect::<Vec<_>>()
-    .join(" · ")
+    .join(", ")
 }
 
 /// One machine's sessions by project, named as the sidebar names them.
@@ -901,7 +908,7 @@ fn path_key(cwd: &str) -> String {
 }
 
 /// A project by the last two parts of its key, such as `cirocosta/ev`.
-fn project_name(key: &str) -> String {
+pub fn project_name(key: &str) -> String {
     let parts: Vec<&str> = key.trim_end_matches('/').rsplit('/').take(2).collect();
     match parts.as_slice() {
         [name, parent] if !parent.is_empty() => format!("{parent}/{name}"),
@@ -978,6 +985,20 @@ mod tests {
             repo: repo.into(),
             label: None,
         }
+    }
+
+    #[test]
+    fn activity_counts_shells() {
+        let mut running = session("a", "/w", "", None);
+        running.status = "running".into();
+        running.shells = 1;
+        let mut idle = session("b", "/w", "", None);
+        idle.shells = 1;
+        let mut closed = session("c", "/w", "", None);
+        closed.status = "closed".into();
+        closed.shells = 3;
+        assert_eq!(activity(&[running, idle, closed]), "1 running, 2 shells");
+        assert_eq!(activity(&[session("d", "/w", "", None)]), "");
     }
 
     #[test]

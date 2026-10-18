@@ -232,6 +232,18 @@ pub fn duration(ms: i64) -> String {
     }
 }
 
+/// A size in bytes in the fewest characters: `840 B`, `12 KB`, `3.4 MB`,
+/// `1.2 GB`.
+#[allow(clippy::cast_precision_loss)] // sizes are shown with one decimal
+pub fn bytes(count: u64) -> String {
+    match count {
+        ..1024 => format!("{count} B"),
+        1024..1_048_576 => format!("{} KB", count / 1024),
+        1_048_576..1_073_741_824 => format!("{:.1} MB", count as f64 / 1_048_576.),
+        _ => format!("{:.1} GB", count as f64 / 1_073_741_824.),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +256,8 @@ mod tests {
         assert_eq!(duration(430), "0.4s");
         assert_eq!(duration(12_700), "12s");
         assert_eq!(duration(528_800), "8m 48s");
+        assert_eq!(bytes(840), "840 B");
+        assert_eq!(bytes(12 * 1024 + 5), "12 KB");
+        assert_eq!(bytes(3_565_158), "3.4 MB");
     }
 }

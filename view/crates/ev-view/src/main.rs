@@ -10,6 +10,8 @@ mod feed;
 mod inspector;
 mod machine;
 mod markdown;
+mod processes;
+mod projects;
 mod root;
 mod session;
 mod summary;
