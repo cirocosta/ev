@@ -404,6 +404,34 @@ func TestListDescribesLoadedAndStoredSessions(t *testing.T) {
 	}
 }
 
+func TestListReportsTheLastEventTimeLoadedOrNot(t *testing.T) {
+	h := newHarness(t, say("hi"))
+	s := h.create(event.FullAccess)
+	sub := subscribe(t, s)
+	submit(t, s, "a", event.Queue, "when")
+	await(t, sub, event.TypeTurnEnd)
+	loaded := s.Info().Updated
+	path := h.manager.path(s.Info().ID)
+	// a write that is no event, and a torn line from a crash, move the
+	// file's time but not the session's.
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = file.WriteString(`{"seq":99,"time":"2030-01-0`)
+	_ = file.Close()
+	other := newHarness(t)
+	other.manager.deps.Dir = h.manager.deps.Dir
+	infos, err := other.manager.List()
+	if err != nil || len(infos) != 1 || !infos[0].Updated.Equal(loaded) {
+		t.Fatalf("stored updated = %+v, %v; loaded %v", infos, err, loaded)
+	}
+}
+
 func TestCloseStopsTheTurnAndRejectsInput(t *testing.T) {
 	started := make(chan struct{})
 	h := newHarness(t, hold("x", started, nil))
