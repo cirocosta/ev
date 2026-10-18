@@ -1,7 +1,7 @@
 //! The Markdown that models write, parsed into blocks the window draws:
 //! paragraphs, headings, lists, quotes, code blocks, Mermaid diagrams,
-//! and rules, with bold, italic, code, links, and strikethrough inside
-//! text.
+//! rules, and tables, with bold, italic, code, links, and strikethrough
+//! inside text.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -15,6 +15,11 @@ use gpui::{
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::{diagram, theme};
+
+mod table;
+
+use table::TableBuild;
+pub use table::{Align, Widths, use_text_system};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
@@ -39,6 +44,13 @@ pub enum Block {
         hash: u64,
         problem: Option<String>,
     },
+    /// A table of inline cells; every row has a cell per column.
+    Table {
+        aligns: Vec<Align>,
+        head: Vec<Inline>,
+        rows: Vec<Vec<Inline>>,
+        widths: Widths,
+    },
 }
 
 /// Text with styled ranges.
@@ -57,10 +69,11 @@ pub enum Span {
     Strike,
 }
 
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES);
+
 pub fn parse(source: &str) -> Vec<Block> {
     let mut builder = Builder::default();
-    for (event, range) in Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH).into_offset_iter()
-    {
+    for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
         builder.feed(event, &source[range]);
     }
     builder.finish()
@@ -115,6 +128,7 @@ impl Growing {
             return;
         }
         let (mut blocks, cut) = parse_tail(&source[self.kept_len..]);
+        adopt_widths(&mut blocks, &self.tail);
         if let Some((offset, count)) = cut {
             self.tail = blocks.split_off(count);
             self.kept.append(&mut blocks);
@@ -131,6 +145,23 @@ impl Growing {
     }
 }
 
+/// Hands the measured widths of the tables last parsed to the same
+/// tables parsed again, so that a streaming table measures only the rows
+/// that grew. Tables match in order by their heads.
+fn adopt_widths(blocks: &mut [Block], old: &[Block]) {
+    let mut old = old.iter().filter_map(|block| match block {
+        Block::Table { head, widths, .. } => Some((head, widths)),
+        _ => None,
+    });
+    for block in blocks {
+        if let Block::Table { head, widths, .. } = block
+            && let Some((_, measured)) = old.find(|(h, _)| *h == head)
+        {
+            *widths = measured.clone();
+        }
+    }
+}
+
 /// Parses `source` and finds the latest place to cut it at no later than
 /// the start of the top-level block before the last: the byte offset and
 /// the number of blocks before it, where the parse had nothing open.
@@ -138,8 +169,7 @@ fn parse_tail(source: &str) -> (Vec<Block>, Option<(usize, usize)>) {
     let mut builder = Builder::default();
     let mut starts: Vec<(usize, Option<usize>)> = Vec::new();
     let mut depth = 0usize;
-    for (event, range) in Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH).into_offset_iter()
-    {
+    for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
         if depth == 0 && matches!(event, Event::Start(_) | Event::Rule) {
             starts.push((range.start, builder.settled()));
         }
@@ -189,6 +219,7 @@ struct Builder {
     code: Option<(String, String)>,
     /// Whether the code block that ends next closed its fence.
     fence_closed: bool,
+    table: Option<TableBuild>,
 }
 
 impl Builder {
@@ -252,6 +283,16 @@ impl Builder {
                 blocks: Vec::new(),
                 kind: FrameKind::Quote,
             }),
+            Tag::Table(aligns) => {
+                self.table = Some(TableBuild {
+                    aligns,
+                    ..TableBuild::default()
+                });
+            }
+            Tag::TableCell => {
+                self.inline = None;
+                self.open.clear();
+            }
             Tag::Strong => self.open_span(Span::Strong),
             Tag::Emphasis => self.open_span(Span::Emphasis),
             Tag::Strikethrough => self.open_span(Span::Strike),
@@ -311,6 +352,25 @@ impl Builder {
                 let blocks = self.frames.pop().map(|f| f.blocks).unwrap_or_default();
                 self.push(Block::Quote(blocks));
             }
+            TagEnd::TableCell => {
+                let cell = self.inline.take().unwrap_or_default();
+                self.open.clear();
+                if let Some(table) = &mut self.table {
+                    table.row.push(cell);
+                }
+            }
+            TagEnd::TableHead => {
+                if let Some(table) = &mut self.table {
+                    table.head = std::mem::take(&mut table.row);
+                }
+            }
+            TagEnd::TableRow => {
+                if let Some(table) = &mut self.table {
+                    let row = std::mem::take(&mut table.row);
+                    table.rows.push(row);
+                }
+            }
+            TagEnd::Table => self.flush_table(),
             TagEnd::Strong => self.close_span(Span::Strong),
             TagEnd::Emphasis => self.close_span(Span::Emphasis),
             TagEnd::Strikethrough => self.close_span(Span::Strike),
@@ -348,6 +408,12 @@ impl Builder {
         }
     }
 
+    fn flush_table(&mut self) {
+        if let Some(table) = self.table.take() {
+            self.push(table.finish());
+        }
+    }
+
     fn push(&mut self, block: Block) {
         if let Some(frame) = self.frames.last_mut() {
             frame.blocks.push(block);
@@ -356,7 +422,10 @@ impl Builder {
 
     /// The number of finished top-level blocks, when nothing is open.
     fn settled(&self) -> Option<usize> {
-        let open = self.inline.is_some() || self.code.is_some() || self.frames.len() > 1;
+        let open = self.inline.is_some()
+            || self.code.is_some()
+            || self.table.is_some()
+            || self.frames.len() > 1;
         match self.frames.first() {
             None => Some(0),
             Some(frame) if !open => Some(frame.blocks.len()),
@@ -365,6 +434,12 @@ impl Builder {
     }
 
     fn finish(mut self) -> Vec<Block> {
+        if let Some(table) = &mut self.table
+            && let Some(cell) = self.inline.take()
+        {
+            table.row.push(cell);
+        }
+        self.flush_table();
         self.flush_inline();
         // close anything a truncated message left open.
         while self.frames.len() > 1 {
@@ -462,6 +537,12 @@ fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             hash,
             problem: None,
         } => diagram_panel(source, *hash, diagrams),
+        Block::Table {
+            aligns,
+            head,
+            rows,
+            widths,
+        } => table::render(aligns, head, rows, widths),
     }
 }
 
@@ -561,7 +642,7 @@ fn quote(blocks: &[Block], diagrams: &Diagrams) -> AnyElement {
         .into_any_element()
 }
 
-fn render_inline(inline: &Inline) -> AnyElement {
+pub(crate) fn render_inline(inline: &Inline) -> AnyElement {
     let highlights = inline.spans.iter().map(|(range, span)| {
         let style = match span {
             Span::Strong => HighlightStyle {
@@ -669,7 +750,7 @@ mod tests {
     /// as the whole prefix does.
     #[test]
     fn growing_markdown_parses_as_the_whole() {
-        let doc = "# Title\n\nFirst *para*\ncontinues.\n\nSetext\n---\n\n1. one\n2. two\n\n   more of two\n3. three\n\n- a\n  - nested\n- b\n\n```rust\nfn main() {}\n\n// blank above\n```\n\n> quoted\n> more\n\n***\n\n<div>html</div>\n\nLast **bold** line with `code` and [a link](http://x).\n";
+        let doc = "# Title\n\nFirst *para*\ncontinues.\n\nSetext\n---\n\n1. one\n2. two\n\n   more of two\n3. three\n\n- a\n  - nested\n- b\n\n```rust\nfn main() {}\n\n// blank above\n```\n\n> quoted\n> more\n\n***\n\n<div>html</div>\n\n| Tool | Runs | Note |\n|---|---:|---|\n| `shell` | 12 | **often** |\n| read | 3 |\n\nLast **bold** line with `code` and [a link](http://x).\n";
         for step in [1, 3, 7, 16] {
             let mut growing = Growing::default();
             let mut end = 0;
