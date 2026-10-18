@@ -31,9 +31,10 @@ pub enum Icon {
     FileCode,
     Check,
     X,
+    Archive,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 23] = [
+const ICONS: [(Icon, &str, &[u8]); 24] = [
     (
         Icon::Terminal,
         "terminal",
@@ -145,6 +146,11 @@ const ICONS: [(Icon, &str, &[u8]); 23] = [
         include_bytes!("../assets/icons/check.svg"),
     ),
     (Icon::X, "x", include_bytes!("../assets/icons/x.svg")),
+    (
+        Icon::Archive,
+        "archive",
+        include_bytes!("../assets/icons/archive.svg"),
+    ),
 ];
 
 impl Icon {
