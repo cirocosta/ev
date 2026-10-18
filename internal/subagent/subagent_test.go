@@ -73,6 +73,9 @@ type world struct {
 	started chan string
 	remote  *httptest.Server
 	frozen  atomic.Bool
+	// thaw releases frozen requests at cleanup: a request whose body was
+	// not read never sees its context end.
+	thaw chan struct{}
 	// cursor refuses the next resumed event stream of the other machine.
 	cursor  atomic.Bool
 	streams atomic.Int32
@@ -83,11 +86,14 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{started: make(chan string, 16)}
+	w := &world{started: make(chan string, 16), thaw: make(chan struct{})}
 	remote := w.handler(t, "xps")
 	w.remote = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if w.frozen.Load() {
-			<-r.Context().Done()
+			select {
+			case <-r.Context().Done():
+			case <-w.thaw:
+			}
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/events") {
@@ -106,6 +112,7 @@ func newWorld(t *testing.T) *world {
 	}))
 	t.Cleanup(func() {
 		w.frozen.Store(false)
+		close(w.thaw)
 		w.remote.CloseClientConnections()
 		w.remote.Close()
 	})
@@ -506,6 +513,10 @@ func TestUnreachable(t *testing.T) {
 		done <- text
 	}()
 	w.waitStarted(t, "block")
+	// freeze once the runner follows the child, after its task was given.
+	for w.streams.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
 	w.frozen.Store(true)
 	w.remote.CloseClientConnections()
 	child := event.ChildID(call.Session, call.ID)
@@ -656,5 +667,96 @@ func TestApprovalRelayRetriesTheDecision(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the child never got the decision")
+	}
+}
+
+// a user who takes control of the child answers its approvals: the parent
+// stops asking at once, before any decision.
+func TestTakingControlWithdrawsTheRelay(t *testing.T) {
+	w := newWorld(t)
+	call := newCall(t, "c")
+	call.Permissions = event.Ask
+	asked, withdrawn := make(chan struct{}), make(chan struct{})
+	call.Approve = func(ctx context.Context, _ string) (bool, error) {
+		close(asked)
+		<-ctx.Done()
+		close(withdrawn)
+		return false, ctx.Err()
+	}
+	done := make(chan string, 1)
+	go func() {
+		text, _ := w.run(t, call, tool.SubagentRequest{Task: "shell"})
+		done <- text
+	}()
+	<-asked
+	child := event.ChildID(call.Session, call.ID)
+	user := w.local("user")
+	if err := user.Claim(t.Context(), child); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-withdrawn:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the parent still asks after the user took control")
+	}
+	var approval string
+	for _, e := range events(t, user, child) {
+		if e.Type == event.TypeApproval {
+			approval = e.Approval.ID
+		}
+	}
+	err := user.Decide(t.Context(), child, event.Decision{Approval: approval, Approved: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := <-done; !strings.Contains(result, `"output":"hi`) {
+		t.Fatalf("result = %q", result)
+	}
+}
+
+// a call id that a provider reuses for another task does not return the
+// first task's answer as this one's.
+func TestReusedCallIDWithAnotherTask(t *testing.T) {
+	w := newWorld(t)
+	call := newCall(t, "c")
+	if _, failed := w.run(t, call, tool.SubagentRequest{Task: "hello"}); failed {
+		t.Fatal("first call failed")
+	}
+	result, failed := w.run(t, call, tool.SubagentRequest{Task: "something else"})
+	if !failed || !strings.Contains(result, "already ran another task for call c") {
+		t.Fatalf("result = %q, failed %v", result, failed)
+	}
+}
+
+// the status row counts the calls of a session that wait at once.
+func TestStatusCountsWaitingCalls(t *testing.T) {
+	defer func(old time.Duration) { statusEvery = old }(statusEvery)
+	statusEvery = 20 * time.Millisecond
+	w := newWorld(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rows := make(chan string, 256)
+	session := event.NewID()
+	for _, id := range []string{"a", "b"} {
+		call := newCall(t, id)
+		call.Session = session
+		call.Activity = func(text string) {
+			select {
+			case rows <- text:
+			default:
+			}
+		}
+		go w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block"})
+	}
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case row := <-rows:
+			if row == "subagents (2)" {
+				return
+			}
+		case <-deadline:
+			t.Fatal("no row counts two waiting calls")
+		}
 	}
 }

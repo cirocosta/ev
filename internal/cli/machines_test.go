@@ -30,7 +30,7 @@ func TestMachinesPrintsHostFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `MACHINE  OS     CPUS  LOAD  FREE   RUNNING  EV
-mac      macOS  8     2.3   16.0G  0        yes
+mac      macOS  8     2.3   -      0        yes
 phone    iOS    -     -     -      -        -
 tokyo    linux  -     -     -      -        offline
 xps      linux  16    0.4   13.5G  2        yes

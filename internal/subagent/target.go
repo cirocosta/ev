@@ -35,7 +35,7 @@ func (r *Runner) target(
 	call tool.Call,
 	request tool.SubagentRequest,
 ) (*target, error) {
-	id := "subagent-" + call.Session
+	id := clientID(call)
 	local := client.Socket(r.socket, id)
 	info, err := local.Check(ctx)
 	if err != nil {
@@ -111,11 +111,13 @@ func (t *target) start(ctx context.Context, call tool.Call, task, child string) 
 	}
 	input := event.Input{ID: event.TaskInputID(child), Text: task, Mode: event.Queue}
 	if err := t.client.Submit(ctx, child, input); err != nil {
+		// the task may have arrived before the connection failed.
 		return fmt.Errorf(
-			"cannot give subagent %s on %s its task: %w",
+			"cannot give subagent %s on %s its task: %w; it may have it already. %s",
 			event.Short(child),
 			t.machine,
 			err,
+			t.hint(child),
 		)
 	}
 	return nil
@@ -153,4 +155,10 @@ func (t *target) resolve(ctx context.Context, parent, ref string) (string, error
 		return "", fmt.Errorf("no subagent %s of this session on %s", ref, t.machine)
 	}
 	return "", fmt.Errorf("%s matches %d subagents; give more of the id", ref, len(found))
+}
+
+// clientID names the runner to the child's server: one client per parent
+// session, so that its children accept its actions after a restart.
+func clientID(call tool.Call) string {
+	return "subagent-" + call.Session
 }

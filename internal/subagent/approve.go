@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/server"
 )
 
 // relay asks the parent session to answer one approval of the child.
@@ -16,12 +17,14 @@ type relay struct {
 }
 
 // syncRelay relays the approval that waits in the awaited turn, once the
-// replay ended, and withdraws a relayed one that was decided elsewhere or
-// ended with its turn.
+// replay ended, and withdraws a relayed one that was decided elsewhere,
+// ended with its turn, or now belongs to a user who took control of the
+// child: only the controller can decide.
 func (w *waiter) syncRelay() {
 	v := &w.view
 	var waiting *event.Approval
-	if v.live && !w.quiet && v.turn != "" && v.state.Turn == v.turn {
+	controls := v.controller == "" || v.controller == clientID(w.call)
+	if v.live && !w.quiet && controls && v.turn != "" && v.state.Turn == v.turn {
 		waiting = v.state.Approval
 	}
 	if w.relay != nil && (waiting == nil || waiting.ID != w.relay.id) {
@@ -49,17 +52,26 @@ func (w *waiter) startRelay(approval event.Approval) *relay {
 		if !decision.Approved {
 			decision.Reason = "denied in the parent session"
 		}
-		// the user answered once: send that answer until it arrives, or
-		// until the approval no longer waits, which cancels ctx.
-		for w.target.client.Decide(ctx, w.child, decision) != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(decideRetry):
-			}
-		}
+		w.decide(ctx, decision)
 	}()
 	return r
+}
+
+// decide sends the user's answer until it arrives, or until the approval
+// no longer waits, which cancels ctx. A user who took control of the
+// child answers instead.
+func (w *waiter) decide(ctx context.Context, decision event.Decision) {
+	for {
+		err := w.target.client.Decide(ctx, w.child, decision)
+		if err == nil || refused(err, server.CodeNotController) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(decideRetry):
+		}
+	}
 }
 
 // decideRetry is the pause before a decision is sent again.

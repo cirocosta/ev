@@ -331,7 +331,7 @@ and `Machines(ctx) (string, error)`; `tool.CallFrom(ctx) tool.Call`.
 - The parent's tool line reads `subagent (done | 2m14s) xps: run the test
   suite...`.
 - In ask mode, a child's approval appears in the parent's terminal as
-  `approve subagent on xps 9c0d11aa: run make test in /home/...? [y/N]`.
+  `approve subagent on xps 9c0d11aa2b3c: run make test in /home/...? [y/N]`.
 - README "Other machines" explains subagents and placement; `docs/design.md`
   gains a "Subagents" section.
 
@@ -594,7 +594,7 @@ in my parent terminal so that children do not wait unseen.
 **Dependencies:** US-008
 
 **Acceptance Criteria:**
-- [ ] A child approval shows in the parent as `approve subagent on xps 9c0d11aa: <effect>? [y/N]`.
+- [ ] A child approval shows in the parent as `approve subagent on xps 9c0d11aa2b3c: <effect>? [y/N]`.
 - [ ] Answering `y` approves the child's action; `n` or Esc denies it.
 - [ ] Two children asking at once are asked one after the other.
 - [ ] If the child approval is answered in the child's own terminal, the parent prompt is withdrawn.

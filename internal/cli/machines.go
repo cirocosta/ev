@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -92,9 +91,10 @@ func hostColumns(h *server.Host) string {
 	if h == nil {
 		return "-\t-\t-\t-"
 	}
+	// macOS reports no available memory; its total is not free memory.
 	free := "-"
-	if bytes := cmp.Or(h.MemAvailable, h.MemTotal); bytes > 0 {
-		free = fmt.Sprintf("%.1fG", float64(bytes)/(1<<30))
+	if h.MemAvailable > 0 {
+		free = fmt.Sprintf("%.1fG", float64(h.MemAvailable)/(1<<30))
 	}
 	return fmt.Sprintf("%d\t%.1f\t%s\t%d", h.CPUs, h.Load1, free, h.Sessions.Running)
 }

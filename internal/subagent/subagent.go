@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cirocosta/ev/internal/client"
@@ -36,13 +37,18 @@ const maxAnswer = 16384
 // Runner runs subagents for the sessions of one server.
 type Runner struct {
 	socket string
+
+	mu sync.Mutex
+	// waiting counts the calls that wait, per parent session, for the
+	// status row.
+	waiting map[string]int
 }
 
 var _ tool.Subagents = (*Runner)(nil)
 
 // New returns a runner that reaches the local server on socket.
 func New(socket string) *Runner {
-	return &Runner{socket: socket}
+	return &Runner{socket: socket, waiting: make(map[string]int)}
 }
 
 // Run starts the task of request in a child session, or waits again on the
@@ -57,7 +63,13 @@ func (r *Runner) Run(
 	if err != nil {
 		return err.Error(), true
 	}
-	w := &waiter{target: t, call: call, child: request.Session, again: request.Session != ""}
+	w := &waiter{
+		runner: r,
+		target: t,
+		call:   call,
+		child:  request.Session,
+		again:  request.Session != "",
+	}
 	if w.again {
 		if w.child, err = t.resolve(ctx, call.Session, request.Session); err != nil {
 			return err.Error(), true
@@ -72,6 +84,9 @@ func (r *Runner) Run(
 		}
 	}
 	w.task = event.TaskInputID(w.child)
+	if !w.again {
+		w.text = request.Task
+	}
 	return w.run(ctx)
 }
 
