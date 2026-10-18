@@ -7,6 +7,7 @@ mod composer;
 mod dump;
 mod editor;
 mod feed;
+mod icons;
 mod inspector;
 mod machine;
 mod markdown;
@@ -56,46 +57,48 @@ fn exit_on_error(result: Result<(), String>) {
 }
 
 fn open_window(open: Option<String>) {
-    Application::new().run(move |cx: &mut App| {
-        let fonts = theme::FONTS
-            .iter()
-            .map(|font| std::borrow::Cow::Borrowed(*font))
-            .collect();
-        if let Err(err) = cx.text_system().add_fonts(fonts) {
-            eprintln!("ev-view: fonts: {err}");
-        }
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.bind_keys(editor::bindings());
-        cx.set_menus(vec![Menu {
-            name: "ev-view".into(),
-            items: vec![MenuItem::action("Quit ev-view", Quit)],
-        }]);
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("ev-view".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(16.), px(16.))),
-                }),
-                ..Default::default()
-            },
-            |window, cx| {
-                theme::set_appearance(window.appearance());
-                window
-                    .observe_window_appearance(|window, _| {
-                        theme::set_appearance(window.appearance());
-                        window.refresh();
-                    })
-                    .detach();
-                let root = cx.new(|cx| root::Root::new(open, cx));
-                window.focus(&root.read(cx).focus);
-                root
-            },
-        )
-        .expect("open the window");
-        cx.activate(true);
-    });
+    Application::new()
+        .with_assets(icons::Assets)
+        .run(move |cx: &mut App| {
+            let fonts = theme::FONTS
+                .iter()
+                .map(|font| std::borrow::Cow::Borrowed(*font))
+                .collect();
+            if let Err(err) = cx.text_system().add_fonts(fonts) {
+                eprintln!("ev-view: fonts: {err}");
+            }
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.bind_keys(editor::bindings());
+            cx.set_menus(vec![Menu {
+                name: "ev-view".into(),
+                items: vec![MenuItem::action("Quit ev-view", Quit)],
+            }]);
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("ev-view".into()),
+                        appears_transparent: true,
+                        traffic_light_position: Some(point(px(16.), px(16.))),
+                    }),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    theme::set_appearance(window.appearance());
+                    window
+                        .observe_window_appearance(|window, _| {
+                            theme::set_appearance(window.appearance());
+                            window.refresh();
+                        })
+                        .detach();
+                    let root = cx.new(|cx| root::Root::new(open, cx));
+                    window.focus(&root.read(cx).focus);
+                    root
+                },
+            )
+            .expect("open the window");
+            cx.activate(true);
+        });
 }

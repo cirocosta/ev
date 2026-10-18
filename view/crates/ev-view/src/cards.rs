@@ -7,6 +7,7 @@ use gpui::{
     ParentElement, SharedString, Stateful, Styled, div, prelude::*, px, relative,
 };
 
+use crate::icons::{self, Icon};
 use crate::markdown::{self, Block};
 use crate::session::{SessionView, short};
 use crate::theme;
@@ -20,12 +21,17 @@ const EXPANDED_LINES: usize = 40;
 
 /// A disclosure mark: open or closed.
 pub fn chevron(open: bool) -> Div {
+    let icon = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
     div()
         .w(px(14.))
         .flex_none()
-        .text_xs()
-        .text_color(theme::faint())
-        .child(if open { "▾" } else { "▸" })
+        .flex()
+        .items_center()
+        .child(icons::icon(icon, 12., theme::faint()))
 }
 
 /// A small text button that copies `text`; it shows while the pointer is
@@ -34,15 +40,14 @@ fn copy_button(id: ElementId, text: &str) -> impl IntoElement {
     let text = text.to_string();
     div()
         .id(id)
-        .px_2()
+        .p_1()
         .rounded_md()
-        .text_xs()
-        .text_color(gpui::transparent_black())
-        .group_hover("message", |b| b.text_color(theme::faint()))
         .cursor_pointer()
-        .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+        .invisible()
+        .group_hover("message", gpui::StyleRefinement::visible)
+        .hover(|b| b.bg(theme::hover()))
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
-        .child("Copy")
+        .child(icons::icon(Icon::Copy, 13., theme::faint()))
 }
 
 /// A row that clicks: it takes the press, so that a click never starts a
@@ -250,32 +255,50 @@ pub fn assistant(row: usize, text: &str, blocks: &[Block], interrupted: bool) ->
 const MARK_WIDTH: f32 = 20.;
 const MARK_CENTER: f32 = 6.;
 
-/// A small mark before a call: a ring once it ran, a dot while it runs or
-/// when it failed.
-fn mark(status: &Status) -> Div {
-    let dot = div().size(px(7.)).rounded_full();
-    let dot = match status {
-        Status::Done | Status::Background(_) => dot.border_1().border_color(theme::faint()),
-        Status::Running => dot.bg(theme::accent()),
-        Status::Failed(_) => dot.bg(theme::danger()),
+/// The icon of a tool: a terminal for commands, a file for reads and
+/// edits, and so on.
+fn tool_icon(name: &str) -> Icon {
+    match name {
+        "shell" => Icon::Terminal,
+        "read_file" => Icon::FileText,
+        "write_file" | "edit_file" => Icon::FilePen,
+        "glob_files" => Icon::Folder,
+        "grep_files" => Icon::Search,
+        "subagent" => Icon::Users,
+        "machines" => Icon::Server,
+        _ => Icon::CircleCheck,
+    }
+}
+
+/// A call's icon before its text: faint once it ran, a spinner while it
+/// runs, red when it failed.
+fn mark(status: &Status, icon: Icon) -> Div {
+    let (icon, color) = match status {
+        Status::Done | Status::Background(_) => (icon, theme::faint()),
+        Status::Running => (Icon::Loader, theme::accent()),
+        Status::Failed(_) => (icon, theme::danger()),
     };
     div()
         .w(px(MARK_WIDTH))
         .flex_none()
         .flex()
         .items_center()
-        .pl(px(MARK_CENTER - 3.5))
-        .child(dot)
+        .child(icons::icon(icon, 14., color))
 }
 
 /// A disclosure mark after a line's text, as macOS lists show it.
 fn disclosure(open: bool) -> Div {
+    let icon = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
     div()
         .ml_1p5()
         .flex_none()
-        .text_xs()
-        .text_color(theme::faint())
-        .child(if open { "⌄" } else { "›" })
+        .flex()
+        .items_center()
+        .child(icons::icon(icon, 12., theme::faint()))
 }
 
 /// What a call did in words: the verb, then its argument, a command in
@@ -333,7 +356,7 @@ pub fn tool(
     };
     let mut line = call_line(ElementId::NamedInteger("tool".into(), row as u64))
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
-        .child(mark(status))
+        .child(mark(status, tool_icon(&tool.call.name)))
         .child(call_text(&tool.call.name, tools::hint(&tool.call), color))
         .child(disclosure(expanded))
         .child(div().flex_1());
@@ -387,7 +410,7 @@ pub fn run(
         (key.0 as u64) << 32 | key.1 as u64,
     ))
     .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_run(key, cx)))
-    .child(mark(&status))
+    .child(mark(&status, Icon::ListChecks))
     .child(
         div()
             .flex_none()

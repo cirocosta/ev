@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::cards::clickable;
 use crate::editor::Editor;
+use crate::icons::{self, Icon};
 use crate::theme;
 
 /// Who may send input to the session.
@@ -84,10 +85,8 @@ impl Composer<'_> {
             .px_4()
             .pt_3()
             .pb_2()
-            .rounded_xl()
-            .bg(theme::raised())
-            .border_1()
-            .border_color(theme::border())
+            .rounded(px(20.))
+            .bg(theme::bubble())
             .child(
                 div()
                     .id("composer-text")
@@ -155,21 +154,33 @@ fn footer(control: &Control, empty: bool, send: OnClick) -> gpui::Div {
     } else {
         "Send"
     };
+    let taking = matches!(*control, Control::Other(_));
+    let arrow = if empty {
+        theme::faint()
+    } else {
+        theme::raised()
+    };
     let button = clickable("composer-send")
         .flex_none()
-        .px_3()
-        .py_1()
-        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
+        // a plain send is a round arrow; taking control says so in words.
+        .when(taking, |b| b.h(px(28.)).px_3().child(label))
+        .when(!taking, |b| {
+            b.size(px(28.))
+                .child(icons::icon(Icon::ArrowUp, 15., arrow))
+        })
         .when(empty, |b| b.bg(theme::hover()).text_color(theme::faint()))
         .when(!empty, |b| {
             b.bg(theme::accent())
                 .text_color(theme::raised())
                 .hover(|b| b.opacity(0.9))
                 .on_click(send)
-        })
-        .child(label);
+        });
     div()
         .w_full()
         .mt_2()

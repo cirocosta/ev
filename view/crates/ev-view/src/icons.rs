@@ -1,0 +1,172 @@
+//! Icons from Lucide, bundled into the binary and drawn in the color of
+//! the text around them.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Rgba, SharedString, Styled, Svg, px, svg};
+
+/// An icon the views use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Terminal,
+    FileText,
+    FilePen,
+    Search,
+    Folder,
+    Users,
+    CircleCheck,
+    CircleAlert,
+    Loader,
+    ChevronRight,
+    ChevronDown,
+    ArrowUp,
+    Copy,
+    ListChecks,
+    ShieldCheck,
+    Square,
+    Server,
+}
+
+const ICONS: [(Icon, &str, &[u8]); 17] = [
+    (
+        Icon::Terminal,
+        "terminal",
+        include_bytes!("../assets/icons/terminal.svg"),
+    ),
+    (
+        Icon::FileText,
+        "file-text",
+        include_bytes!("../assets/icons/file-text.svg"),
+    ),
+    (
+        Icon::FilePen,
+        "file-pen",
+        include_bytes!("../assets/icons/file-pen.svg"),
+    ),
+    (
+        Icon::Search,
+        "search",
+        include_bytes!("../assets/icons/search.svg"),
+    ),
+    (
+        Icon::Folder,
+        "folder",
+        include_bytes!("../assets/icons/folder.svg"),
+    ),
+    (
+        Icon::Users,
+        "users",
+        include_bytes!("../assets/icons/users.svg"),
+    ),
+    (
+        Icon::CircleCheck,
+        "circle-check",
+        include_bytes!("../assets/icons/circle-check.svg"),
+    ),
+    (
+        Icon::CircleAlert,
+        "circle-alert",
+        include_bytes!("../assets/icons/circle-alert.svg"),
+    ),
+    (
+        Icon::Loader,
+        "loader",
+        include_bytes!("../assets/icons/loader.svg"),
+    ),
+    (
+        Icon::ChevronRight,
+        "chevron-right",
+        include_bytes!("../assets/icons/chevron-right.svg"),
+    ),
+    (
+        Icon::ChevronDown,
+        "chevron-down",
+        include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
+    (
+        Icon::ArrowUp,
+        "arrow-up",
+        include_bytes!("../assets/icons/arrow-up.svg"),
+    ),
+    (
+        Icon::Copy,
+        "copy",
+        include_bytes!("../assets/icons/copy.svg"),
+    ),
+    (
+        Icon::ListChecks,
+        "list-checks",
+        include_bytes!("../assets/icons/list-checks.svg"),
+    ),
+    (
+        Icon::ShieldCheck,
+        "shield-check",
+        include_bytes!("../assets/icons/shield-check.svg"),
+    ),
+    (
+        Icon::Square,
+        "square",
+        include_bytes!("../assets/icons/square.svg"),
+    ),
+    (
+        Icon::Server,
+        "server",
+        include_bytes!("../assets/icons/server.svg"),
+    ),
+];
+
+impl Icon {
+    fn path(self) -> SharedString {
+        let name = ICONS
+            .iter()
+            .find(|(icon, _, _)| *icon == self)
+            .map_or("square", |(_, name, _)| name);
+        format!("icons/{name}.svg").into()
+    }
+}
+
+/// An icon `size` pixels square, in `color`.
+pub fn icon(icon: Icon, size: f32, color: Rgba) -> Svg {
+    svg()
+        .path(icon.path())
+        .size(px(size))
+        .flex_none()
+        .text_color(color)
+}
+
+/// Serves the bundled icons to GPUI.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        let name = path
+            .strip_prefix("icons/")
+            .and_then(|p| p.strip_suffix(".svg"));
+        Ok(ICONS
+            .iter()
+            .find(|(_, n, _)| Some(*n) == name)
+            .map(|(_, _, bytes)| Cow::Borrowed(*bytes)))
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(ICONS
+            .iter()
+            .map(|(_, name, _)| SharedString::from(format!("icons/{name}.svg")))
+            .filter(|p| p.starts_with(path))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_loads() {
+        for (icon, _, _) in ICONS {
+            let bytes = Assets.load(&icon.path()).unwrap().unwrap();
+            assert!(bytes.starts_with(b"<svg"), "{icon:?}");
+        }
+        assert!(Assets.load("icons/missing.svg").unwrap().is_none());
+    }
+}
