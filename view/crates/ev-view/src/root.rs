@@ -548,8 +548,9 @@ impl Root {
                 },
             ));
             if open {
+                let new = Self::new_row(&format!("new/{key}"), newest(&members), cx);
                 let rows = self.session_rows(&members, &children, &format!("p/{key}"), now, cx);
-                out.push(nested(INDENT).children(rows).into_any_element());
+                out.push(nested(INDENT).child(new).children(rows).into_any_element());
             }
         }
         (out, found)
@@ -615,8 +616,9 @@ impl Root {
                 move |root| toggle(&mut root.opened, key.clone()),
             ));
             if open {
+                let new = Self::new_row(&format!("new/{rows_key}"), newest(&members), cx);
                 let rows = self.session_rows(&members, &children, &rows_key, now, cx);
-                body = body.child(nested(INDENT).children(rows));
+                body = body.child(nested(INDENT).child(new).children(rows));
             }
         }
         group.child(body).into_any_element()
@@ -789,6 +791,69 @@ impl Root {
             );
         }
         rows
+    }
+
+    /// A delicate row atop a project that starts a session where its
+    /// newest one runs, outlined in dashes only under the pointer.
+    fn new_row(key: &str, (machine, s): Entry, cx: &mut Context<Self>) -> AnyElement {
+        let (machine, cwd) = (machine.to_string(), s.cwd.clone());
+        clickable(gpui::ElementId::Name(key.to_string().into()))
+            .flex()
+            .items_center()
+            .h(px(24.))
+            .my(px(2.))
+            .px_2()
+            .rounded_md()
+            .border_1()
+            .border_dashed()
+            .border_color(gpui::transparent_black())
+            .text_xs()
+            .text_color(theme::faint())
+            .hover(|h| h.border_color(theme::border()).text_color(theme::muted()))
+            .on_click(cx.listener(move |root, _, _, cx| {
+                root.new_session(machine.clone(), cwd.clone(), cx);
+            }))
+            .child(
+                div()
+                    .w(px(14.))
+                    .flex_none()
+                    .child(icons::icon(Icon::Plus, 11., theme::faint())),
+            )
+            .child("New session")
+            .into_any_element()
+    }
+
+    /// Starts a session on a machine in a directory with the server's
+    /// default settings, and opens it.
+    fn new_session(&mut self, machine: String, cwd: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client(&machine) else {
+            return;
+        };
+        let request = ev_client::Create {
+            id: ev_client::new_input_id(),
+            cwd,
+            ..ev_client::Create::default()
+        };
+        cx.spawn(async move |this, cx| {
+            let created = cx
+                .background_executor()
+                .spawn(async move { client.create(&request) })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                match created {
+                    Ok(info) => root.open_new(
+                        &OpenSession {
+                            machine,
+                            session: info.id,
+                        },
+                        cx,
+                    ),
+                    Err(err) => root.notice = Some(format!("Could not start a session: {err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A faint row that shows or hides what was archived under it.
@@ -1124,6 +1189,16 @@ fn slots(groups: Vec<(String, Vec<Entry<'_>>)>, shown: bool) -> Vec<Slot<'_>> {
         out.extend(gone.into_iter().map(|(k, m)| Slot::Project(k, m)));
     }
     out
+}
+
+/// Where a project's new sessions start: where its newest live session
+/// runs, or its newest one once all closed. Members come newest first.
+fn newest<'a>(members: &[Entry<'a>]) -> Entry<'a> {
+    members
+        .iter()
+        .copied()
+        .find(|e| !archived(e.1))
+        .unwrap_or(members[0])
 }
 
 /// What a project's header counts: its live sessions, or all of them
