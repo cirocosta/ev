@@ -207,7 +207,7 @@ func (v *View) style(code, text string) string {
 	if !v.color || text == "" {
 		return text
 	}
-	return "\x1b[" + code + "m" + text + "\x1b[0m"
+	return sgr(code, text)
 }
 
 func toolStatus(call llm.ToolCall, m *event.Message) (string, string) {
@@ -241,11 +241,11 @@ func callHint(call llm.ToolCall) string {
 		if machine, _ := args["machine"].(string); machine != "" {
 			task = machine + ": " + task
 		}
-		return clip(strings.Join(strings.Fields(task), " "), 100)
+		return clip(oneLine(task), 100)
 	}
 	for _, key := range []string{"command", "path", "pattern", "query", "id", "session"} {
 		if value, ok := args[key].(string); ok && value != "" {
-			return clip(strings.Join(strings.Fields(value), " "), 100)
+			return clip(oneLine(value), 100)
 		}
 	}
 	return ""
