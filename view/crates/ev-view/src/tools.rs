@@ -234,6 +234,7 @@ mod tests {
             text: text.into(),
             failed,
             interrupted: false,
+            facts: None,
         }
     }
 

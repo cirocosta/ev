@@ -26,7 +26,7 @@ fn tools(turn: &Turn) -> Vec<&ev_protocol::ToolCallItem> {
 
 #[test]
 fn real_logs_fold_without_errors() {
-    for name in ["approval", "interrupted", "subagent", "shell"] {
+    for name in ["approval", "interrupted", "subagent", "shell", "facts"] {
         let mut state = State::default();
         for e in load(name) {
             state
@@ -232,4 +232,39 @@ fn an_undecodable_event_is_noted_and_stepped_over() {
     assert_eq!(t.state.last_seq, 4);
     let turn = only_turn(&t);
     assert!(matches!(&turn.items[0], Item::Note(Note::Error(err)) if err.seq == 4));
+}
+
+#[test]
+fn tool_results_keep_their_facts() {
+    let t = Transcript::from_events(&load("facts"));
+    let turn = only_turn(&t);
+    let facts: Vec<_> = tools(turn)
+        .iter()
+        .map(|c| c.result.as_ref().and_then(|r| r.facts.as_deref().cloned()))
+        .collect();
+    assert!(facts.iter().all(Option::is_some), "{facts:?}");
+    let edit = facts[0].as_ref().and_then(|f| f.edit.clone()).unwrap();
+    assert_eq!(
+        (edit.path.as_str(), edit.added, edit.removed, edit.created),
+        ("/tmp/ev-tf-work/hello.txt", 2, 0, true)
+    );
+    let read = facts[1].as_ref().and_then(|f| f.read.clone()).unwrap();
+    assert_eq!((read.start, read.end, read.total), (1, 2, 2));
+    let search = facts[4].as_ref().and_then(|f| f.search.clone()).unwrap();
+    assert_eq!((search.matches, search.files), (1, 1));
+    let shell = facts[5].as_ref().and_then(|f| f.shell.clone()).unwrap();
+    assert_eq!((shell.id.as_str(), shell.exit_code), ("sh1", Some(0)));
+
+    // older logs have none, and unknown kinds and fields are ignored.
+    let old = Transcript::from_events(&load("shell"));
+    assert!(
+        old.turns()
+            .flat_map(tools)
+            .all(|c| c.result.as_ref().is_none_or(|r| r.facts.is_none()))
+    );
+    let newer: ev_protocol::Message = serde_json::from_str(
+        r#"{"role":"tool","facts":{"edit":{"path":"a","added":1,"mode":"x"},"diff":{}}}"#,
+    )
+    .unwrap();
+    assert_eq!(newer.facts.and_then(|f| f.edit).map(|e| e.added), Some(1));
 }

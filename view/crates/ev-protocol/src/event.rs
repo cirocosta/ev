@@ -147,6 +147,77 @@ pub struct Message {
     pub failed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// What a tool call did, from servers that record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<Facts>,
+}
+
+/// What a tool call did, for the viewer to show without parsing the
+/// result text. A call sets at most one field; unknown kinds are ignored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Facts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ShellFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit: Option<EditFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read: Option<ReadFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<SearchFacts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<SubagentFacts>,
+}
+
+/// One observation of a shell process; `exit_code` is `None` while it runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShellFacts {
+    pub id: String,
+    pub exit_code: Option<i64>,
+    pub duration_ms: i64,
+    pub background: bool,
+    pub output_bytes: u64,
+    pub output_lines: u64,
+    pub truncated: bool,
+}
+
+/// A file that `edit_file` or `write_file` changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditFacts {
+    pub path: String,
+    pub added: u64,
+    pub removed: u64,
+    pub created: bool,
+}
+
+/// The lines `read_file` returned, from 1; `end` is zero past the end.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadFacts {
+    pub path: String,
+    pub start: u64,
+    pub end: u64,
+    pub total: u64,
+}
+
+/// The results of `glob_files` or `grep_files`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchFacts {
+    pub matches: u64,
+    pub files: u64,
+    pub limited: bool,
+}
+
+/// The child session of a `subagent` call and how its turn ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubagentFacts {
+    pub child: String,
+    pub machine: String,
+    pub status: String,
 }
 
 /// A model request to run a tool. `arguments` is a JSON object.

@@ -3,9 +3,9 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 
 use crate::event::{
-    Approval, Decision, Event, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, TYPE_APPROVAL, TYPE_CLOSE,
-    TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_MESSAGE, TYPE_TURN_END, TYPE_TURN_START, Time,
-    ToolCall, TurnEnd,
+    Approval, Decision, Event, Facts, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, TYPE_APPROVAL,
+    TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_MESSAGE, TYPE_TURN_END,
+    TYPE_TURN_START, Time, ToolCall, TurnEnd,
 };
 use crate::state::{FoldError, State};
 
@@ -78,6 +78,9 @@ pub struct ToolResult {
     pub text: String,
     pub failed: bool,
     pub interrupted: bool,
+    /// What the call did, `None` in logs from older servers; boxed to
+    /// keep items small.
+    pub facts: Option<Box<Facts>>,
 }
 
 /// A subagent session. `session` is a full id, or the id prefix a call
@@ -284,6 +287,7 @@ fn attach_result(turn: &mut Turn, time: Time, m: &crate::event::Message) {
         text: m.text.clone(),
         failed: m.failed,
         interrupted: m.interrupted,
+        facts: m.facts.clone().map(Box::new),
     };
     for item in turn.items.iter_mut().rev() {
         if let Item::Tool(tool) = item
