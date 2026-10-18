@@ -163,7 +163,13 @@ impl Root {
         };
         let name = format!("{}/{}/{}", key.0, key.1, act.name());
         let claim = act.needs_control() && takes(&s, &client).is_some();
-        if claim && self.armed.as_ref() != Some(&name) {
+        // archiving stops what runs in the session and its subagents, so
+        // it asks first, as taking control does.
+        let stops = act == Act::Archive
+            && self.archive_tree(&key).iter().any(|(k, s)| {
+                s.status == "running" || self.client(&k.0).is_some_and(|c| takes(s, &c).is_some())
+            });
+        if (claim || stops) && self.armed.as_ref() != Some(&name) {
             self.armed = Some(name);
             cx.notify();
             return;
@@ -188,8 +194,42 @@ impl Root {
                 self.save_seen(cx);
                 cx.notify();
             }
+            Act::Archive => {
+                // the subagents go with their parent.
+                for (k, s) in self.archive_tree(&key) {
+                    let Some(client) = self.client(&k.0) else {
+                        continue;
+                    };
+                    let claim = takes(&s, &client).is_some();
+                    let name = format!("{}/{}/archive", k.0, k.1);
+                    self.send(k, Act::Archive, name, claim, client, cx);
+                }
+            }
             act => self.send(key, act, name, claim, client, cx),
         }
+    }
+
+    /// A session and its subagent sessions that are still open, on any
+    /// machine, which archiving it closes together.
+    fn archive_tree(&self, key: &Key) -> Vec<(Key, SessionInfo)> {
+        let Ok(machines) = &self.machines else {
+            return Vec::new();
+        };
+        let all = super::entries(machines);
+        let Some(&root) = all.iter().find(|(m, s)| *m == key.0 && s.id == key.1) else {
+            return Vec::new();
+        };
+        let mut tree = vec![root];
+        let mut i = 0;
+        while i < tree.len() {
+            let parent = tree[i];
+            tree.extend(all.iter().copied().filter(|&c| super::is_child(c, parent)));
+            i += 1;
+        }
+        tree.into_iter()
+            .filter(|(_, s)| !super::archived(s))
+            .map(|(m, s)| ((m.to_string(), s.id.clone()), s.clone()))
+            .collect()
     }
 
     /// Sends an action to the session's server, taking control first when

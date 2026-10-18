@@ -456,29 +456,6 @@ impl Root {
         Some(m.server.client.clone())
     }
 
-    /// Archives a session by closing it, and marks it closed at once so
-    /// the sidebar need not wait for the next listing.
-    fn archive(&mut self, machine: String, id: String, cx: &mut Context<Self>) {
-        let Some(client) = self.client(&machine) else {
-            return;
-        };
-        let session = id.clone();
-        cx.spawn(async move |this, cx| {
-            let closed = cx
-                .background_executor()
-                .spawn(async move { client.close(&session) })
-                .await;
-            let _ = this.update(cx, |root, cx| {
-                match closed {
-                    Ok(()) => root.mark_closed(&machine, &id),
-                    Err(err) => root.notice = Some(format!("Could not archive the session: {err}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn mark_closed(&mut self, machine: &str, id: &str) {
         let Ok(machines) = &mut self.machines else {
             return;
@@ -1077,11 +1054,12 @@ impl Root {
         let unfolded = self
             .unfolded
             .contains(&(entry.0.to_string(), entry.1.id.clone()));
-        let mut rows = vec![self.session_row(entry, (mine.len(), unfolded), now, cx)];
+        let mut rows = vec![self.session_row(entry, (mine.len(), unfolded), false, now, cx)];
         if unfolded {
+            let gone = archived(entry.1);
             let kids = mine
                 .into_iter()
-                .map(|child| self.session_row(child, (0, false), now, cx));
+                .map(|child| self.session_row(child, (0, false), gone, now, cx));
             // subagents line up with the parent's title, past its status dot.
             rows.push(nested(ROW_INSET + 14.).children(kids).into_any_element());
         }
@@ -1131,10 +1109,13 @@ impl Root {
         &self,
         entry: Entry,
         fold: (usize, bool),
+        parent_gone: bool,
         now: ev_protocol::Time,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (machine, s) = entry;
+        // a subagent of an archived session is archived with it.
+        let gone = archived(s) || parent_gone;
         let selected = self
             .selected
             .as_ref()
@@ -1157,7 +1138,8 @@ impl Root {
             .flatten();
         let unread = mark == Mark::Unread;
         let (hover_key, menu_key) = (key.clone(), key);
-        let archive = (!archived(s)).then(|| Self::archive_button(&machine, &s.id, cx));
+        let armed = self.armed.as_deref() == Some(&format!("{machine}/{}/archive", s.id));
+        let archive = (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx));
         let stale = self.stale(&machine);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .group("session-row")
@@ -1198,7 +1180,7 @@ impl Root {
                             .flex_shrink()
                             .min_w_0()
                             .truncate()
-                            .when(s.title.is_empty() && labelled.is_none(), |t| {
+                            .when(gone || (s.title.is_empty() && labelled.is_none()), |t| {
                                 t.text_color(theme::faint())
                             })
                             .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
@@ -1222,8 +1204,14 @@ impl Root {
     }
 
     /// The row's archive button, which shows while the pointer is on it.
-    fn archive_button(machine: &str, id: &str, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let (machine, id) = (machine.to_string(), id.to_string());
+    /// While `armed`, it asks before it stops what runs or takes control.
+    fn archive_button(
+        machine: &str,
+        id: &str,
+        armed: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let key: Key = (machine.to_string(), id.to_string());
         clickable(gpui::ElementId::Name(
             format!("archive/{machine}/{id}").into(),
         ))
@@ -1236,13 +1224,22 @@ impl Root {
         .items_center()
         .rounded_sm()
         .bg(theme::hover())
-        .invisible()
-        .group_hover("session-row", gpui::StyleRefinement::visible)
+        .when(!armed, |b| {
+            b.invisible()
+                .group_hover("session-row", gpui::StyleRefinement::visible)
+        })
         .on_click(cx.listener(move |root, _, _, cx| {
             cx.stop_propagation();
-            root.archive(machine.clone(), id.clone(), cx);
+            root.act(key.clone(), card::Act::Archive, cx);
         }))
-        .child(icons::icon(Icon::Archive, 12., theme::muted()))
+        .when(armed, |b| {
+            b.text_xs()
+                .text_color(theme::danger())
+                .child("Stop and archive?")
+        })
+        .when(!armed, |b| {
+            b.child(icons::icon(Icon::Archive, 12., theme::muted()))
+        })
     }
 
     /// Draws the sidebar for its own view: the moving dots it draws
