@@ -113,8 +113,10 @@ the session directory.
 
 1. GFM footnote with a kind prefix: `42.6 kg[^?1]` and later
    `[^?1]: 41.8 kg -- stale fixture`.
-2. Inline HTML-like tag: `<ev-unsure alt="41.8 kg" why="stale">42.6 kg</ev-unsure>`.
-3. Link with an `ev:` target and a title: `[42.6 kg](ev:unsure "41.8 kg -- stale fixture")`.
+2. Inline HTML-like tag:
+   `<ev-unsure alt="41.8 kg" why="stale">42.6 kg</ev-unsure>`.
+3. Link with an `ev:` target and a title:
+   `[42.6 kg](ev:unsure "41.8 kg -- stale fixture")`.
 4. Custom brackets: `{?42.6 kg|41.8 kg|stale fixture?}`.
 
 ### Comparison
@@ -479,8 +481,9 @@ Findings:
 - Call ids are invisible to the model; shell ids are visible.
 
 Pass bar before rollout step 4: on the same set, at least 4 of 7
-scored known-uncertain cases marked (p07 on sol rerun), at most 1 false mark in total, 0 broken
-marks, 0 marks in code, and at most 3 non-`ref` marks in any answer.
+scored known-uncertain cases marked (and p07 on sol rerun), at most 1
+false mark in total, 0 broken marks, 0 marks in code, and at most 3
+non-`ref` marks in any answer.
 
 ## 8. Rollout
 
