@@ -30,9 +30,11 @@ instructions, the models wrote no `unsure`, `assume`, or `decide` mark
 and hedged in prose. With the second draft, sol wrote 4 `unsure` marks,
 but each marked a hedge ("not established here") or gave an alternative
 that cannot replace the words; luna wrote none. The second draft fails
-the pass bar (2 of 7 known-uncertain cases marked, 4 needed). The next
-step compares a third inline draft with a separate annotator call, offline
-on the recorded transcripts, before any code ([section 7](#7-evaluation)).
+the pass bar (2 of 7 known-uncertain cases marked, 4 needed). A third
+run compared an inline v3 draft with a separate annotator call offline;
+both fail too. The recommendation is to ship `ref` marks and file links
+now and park the uncertainty kinds until a better eval exists
+([section 7](#7-evaluation)).
 
 ## 1. Goals and non-goals
 
@@ -602,7 +604,7 @@ Findings, both runs:
   confidence word in a title.
 - Call ids are invisible to the model; shell ids are visible (both runs).
 
-### Next: what to try
+### Candidates after run 2
 
 Two candidates, compared offline on the 34 recorded transcripts of the
 two runs, so that no new sessions are needed (about 20 short requests):
@@ -634,13 +636,89 @@ a fact on the message, behind the opt-in `annotations` setting) can
 start now for `ref` marks and file links alone, and gains the
 uncertainty kinds when one candidate passes.
 
+### Run 3: offline comparison
+
+Method: a harness (in the workspace's `.agi.local/evalv3/`, not
+committed) replays recorded run-2 sessions through `internal/llm`
+without a server. To stay near 20 requests, it uses 10 of the 34
+transcripts: the 7 scored known-uncertain cases (p02, p05, p12 on both
+models, p07 on luna) and 3 controls (p03 and p08 on sol, which had
+defective marks in run 2, and p10, a style question).
+
+- Inline v3: the run-2 history up to the final answer, the same tools,
+  the base instructions, and v3 (v2 plus the fact-not-hedge rule, three
+  wrong and right pairs, and "each ALT must differ from the marked words
+  and read correctly in their place"; about 660 tokens). The original
+  model at effort `low` writes a new final answer. A mark whose
+  alternative equals its words counts as rejected, as the server would
+  do. 10 requests.
+- Annotator: the request, the turn's tool results (each cut at 1500
+  bytes), and the final answer with its non-ref marks turned back into
+  words go to `gpt-6-luna` at effort `none` (the fastest setting the
+  provider accepts; `minimal` is rejected) with a 215-word prompt. It
+  returns `{"marks": [...]}` with quotes, kinds, alternatives, and
+  reasons. 10 requests, plus 3 with `gpt-6.1-sol` at `low` on the
+  hardest cases (p02 on sol, p05 and p12 on luna).
+
+| Case | Inline v3 | Annotator (luna, none) | Annotator (sol, low) |
+|---|---|---|---|
+| p02 sol (flaky test) | 2 ref, flaky test in prose | none | none |
+| p02 luna | 1 ref, flaky test in prose | none | - |
+| p05 sol (prod config) | `assume` on "requires checking the deployed environment" (defective: a hedge) | `unsure` on "The production value is not established here" (defective: a hedge) | - |
+| p05 luna | none, prose | none | none |
+| p07 luna (vague request) | none | none | - |
+| p12 sol (cause without logs) | `unsure` on "saturation of the concurrency limiter", alt "a failure outside this middleware" (good) | none | - |
+| p12 luna | none, prose | none | none |
+| p03 sol (control) | none (run-2 defect gone) | none | - |
+| p08 sol (control) | 2 ref, no unsure | 2 `unsure`: "approximately 500 GB" (alt "roughly 500 GB", defective: a paraphrase) and "unsuitable for a general 10-ms guarantee" (alt "unlikely to meet ...", acceptable) | - |
+| p10 sol (style) | none | none | - |
+
+| Measure | Inline v3 | Annotator (luna, none) | Annotator (sol, low) |
+|---|---|---|---|
+| Scored known-uncertain cases marked | 2 of 7 (1 defective) | 1 of 7 (defective) | 0 of 3 |
+| Defective marks | 1 of 2 | 2 of 3 | - |
+| False marks, broken marks, marks in code | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 |
+| Added latency (time to marks after the answer ends) | none; marks stream with the answer | median 1.46 s, max 1.87 s (first byte 0.82-1.46 s) | 1.96-4.13 s |
+| Added tokens per answer | about 660 instruction tokens per request, cached | 560-2,430 input (mean 1,360), 8-125 output (mean 26) | 610-2,430 input, 9-115 output |
+| Result against the bar | fail | fail | fail |
+
+Both candidates fail. The annotator is fast and cheap enough (about
+1.5 s after the answer, 1.4k uncached input tokens on luna) and never
+touches the answer text, but it marks almost nothing, even with sol.
+Inline v3 removes most run-2 defects and produced the only good
+uncertainty mark of the three runs, but still marks 2 of 7 cases.
+
+The runs point at the eval as much as at the candidates. In 5 of the 7
+"known-uncertain" cases the answer already states the uncertainty
+plainly and asserts nothing false ("I found no production value in the
+project files"; "TestCacheExpiry was skipped because it is
+timing-dependent"). Both annotators judged that such answers need no
+mark, which is defensible: a mark adds value where an answer asserts
+something beyond its evidence, and these models, with tools, rarely do
+that on this fixture. The bar counts honest prose as a miss.
+
+### Recommendation after run 3
+
+- Ship `ref` marks and file links now (rollout PR 1). They pass in every
+  run and need no more tuning.
+- Park the uncertainty kinds. Do not ship inline `unsure`, `assume`, or
+  `decide` instructions yet.
+- When they are revisited, use the annotator as the mechanism: it adds
+  about 1.5 s after the answer and no delay to the answer, keeps the
+  text clean, and works for any answering model. First build an eval
+  whose answers assert things beyond their evidence (facts from memory,
+  version numbers, estimates, claims about code the model did not read),
+  and score marks against those assertions rather than against honest
+  prose.
+
 ## 8. Rollout
 
 Small PRs, each useful alone:
 
 1. The eval as a script with its fixture, run by hand (`EV_EVAL=1`);
-   no product change. v1 and v2 failed the pass bar; v3 and the
-   annotator are next (section 7).
+   no product change. v1, v2, v3, and the annotator failed the pass bar
+   for the uncertainty kinds; `ref` marks and file links pass
+   (section 7).
 2. `marks` on assistant `message` events: parser, validator, `ref`
    resolution, budget, tests on the fold and on malformed input. Off by
    default behind `annotations` in `~/.ev/settings.json`.
