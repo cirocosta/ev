@@ -48,6 +48,7 @@ type Editor struct {
 	cursor int
 	prompt string
 
+	latest  string
 	status  string
 	queued  []string
 	notice  string
@@ -72,7 +73,7 @@ type Editor struct {
 
 // NewEditor returns an editor that draws on out.
 func NewEditor(out io.Writer, width int) *Editor {
-	return &Editor{out: out, width: max(width, 20), prompt: "> ", lines: screenLines(out)}
+	return &Editor{out: out, width: max(width, 2), prompt: "> ", lines: screenLines(out)}
 }
 
 // screenLines returns the height of the terminal out writes to, or 0.
@@ -104,7 +105,7 @@ func (e *Editor) Write(p []byte) (int, error) {
 // SetWidth changes the width after a resize.
 func (e *Editor) SetWidth(width int) {
 	e.clear()
-	e.width = max(width, 20)
+	e.width = max(width, 2)
 	e.lines = screenLines(e.out)
 	e.Draw()
 }
@@ -114,6 +115,9 @@ func (e *Editor) Width() int { return e.width }
 
 // The setters below change what the live region shows from the next
 // Draw on, so that a caller changing several of them draws once.
+
+// SetLatest replaces the expanded tool item above the status and composer.
+func (e *Editor) SetLatest(text string) { e.latest = text; e.Draw() }
 
 // SetStatus shows text on the status row; empty hides it.
 func (e *Editor) SetStatus(text string) { e.status = text }
@@ -319,9 +323,22 @@ func (e *Editor) clear() {
 func (e *Editor) Draw() {
 	e.clear()
 	rows := e.fixedRows()
-	composer, cursorRow, cursorCol := layout(e.prompt, e.draft, e.cursor, e.width)
-	start := max(0, min(cursorRow-maxComposerRows+1, len(composer)-maxComposerRows))
-	end := min(len(composer), start+maxComposerRows)
+	composer, cursorRow, cursorCol := layout(
+		fit(e.prompt, e.width),
+		e.draft,
+		e.cursor,
+		e.width,
+	)
+	budget := 23
+	if e.lines > 0 {
+		budget = max(e.lines-1, 1)
+	}
+	composerLimit := min(maxComposerRows, budget)
+	start := max(0, min(cursorRow-composerLimit+1, len(composer)-composerLimit))
+	end := min(len(composer), start+composerLimit)
+	rows = rows[:min(len(rows), budget-(end-start))]
+	latest := e.latestRows(budget - len(rows) - (end - start))
+	rows = append(latest, rows...)
 	rows = append(rows, composer[start:end]...)
 	rows = append(make([]string, e.padding(len(rows))), rows...)
 	_, _ = io.WriteString(e.out, strings.Join(rows, "\r\n"))
@@ -440,3 +457,30 @@ func oneLine(text string) string {
 
 func dim(text string) string  { return "\x1b[90m" + text + "\x1b[0m" }
 func warn(text string) string { return "\x1b[33m" + text + "\x1b[0m" }
+
+// latestRows never wraps, reserving a row to make overflow explicit.
+func (e *Editor) latestRows(budget int) []string {
+	if e.latest == "" || budget <= 0 {
+		return nil
+	}
+	lines := strings.Split(strings.TrimRight(e.latest, "\n"), "\n")
+	rows := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.ReplaceAll(line, "\t", "    ")
+		if ansi.StringWidth(line) >= e.width {
+			line = ansi.Truncate(line, e.width-1, "…")
+		}
+		rows = append(rows, line)
+	}
+	if len(rows) > budget {
+		prefix := []string{}
+		if budget >= 3 {
+			prefix = append(prefix, rows[0])
+		}
+		hidden := len(rows) - budget + 1
+		start := hidden + len(prefix)
+		prefix = append(prefix, fit(fmt.Sprintf("[%d lines omitted]", hidden), e.width))
+		rows = append(prefix, rows[start:]...)
+	}
+	return rows
+}

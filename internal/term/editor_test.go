@@ -154,7 +154,7 @@ func TestEditorDoesNotPadPastTheScreen(t *testing.T) {
 		e.Draw()
 	}
 	// the region fills at most all rows but one, so redraws do not scroll.
-	if s.line(0) != "mark" || s.line(6) != ">" {
+	if s.line(1) != "mark" || s.line(7) != ">" {
 		t.Fatalf("rows 0, 6 = %q, %q; redraws scrolled the output away", s.line(0), s.line(6))
 	}
 }
