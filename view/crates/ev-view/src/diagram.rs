@@ -10,9 +10,10 @@ use std::rc::Rc;
 
 use ev_mermaid::{Anchor, Diagram, Font, Item, Measure, Paint, Role, Scene, Seg, Stroke, Weight};
 use gpui::{
-    App, AvailableSpace, BorderStyle, Bounds, Element, ElementId, FontWeight, GlobalElementId,
-    Hsla, InspectorElementId, IntoElement, LayoutId, PathBuilder, Pixels, Point, SharedString,
-    Style, TextRun, Window, WindowTextSystem, point, px, quad, relative, size,
+    App, AvailableSpace, BorderStyle, Bounds, DispatchPhase, Element, ElementId, FontWeight,
+    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, PathBuilder, Pixels, Point,
+    ScrollWheelEvent, SharedString, Style, TextRun, Window, WindowTextSystem, point, px, quad,
+    relative, size,
 };
 
 use crate::theme;
@@ -115,14 +116,37 @@ fn paint_color(p: Paint) -> Hsla {
     c
 }
 
-/// A diagram, as wide as its column and as tall as its scene scaled to
-/// fit it.
-pub struct Canvas {
-    hash: u64,
+/// The least a diagram is scaled to fit its column; past that it keeps
+/// its size and scrolls sideways, so its labels stay readable.
+const MIN_SCALE: f32 = 0.75;
+
+/// The scale for diagrams of `widths` in a column `room` wide: all at
+/// one scale, so their text matches, at most 1, and at least
+/// `MIN_SCALE`.
+pub fn shared_scale(room: f32, widths: &[f32]) -> f32 {
+    widths
+        .iter()
+        .filter(|&&w| w > 0.)
+        .map(|&w| (room / w).min(1.))
+        .fold(1., f32::min)
+        .max(MIN_SCALE)
 }
 
-pub fn canvas(hash: u64) -> Canvas {
-    Canvas { hash }
+thread_local! {
+    /// How far each diagram that overflows its column is scrolled.
+    static SCROLLED: RefCell<HashMap<u64, f32>> = RefCell::new(HashMap::new());
+}
+
+/// A diagram, as wide as its column and as tall as its scene at the scale
+/// it shares with the other diagrams of its message.
+pub struct Canvas {
+    hash: u64,
+    /// The diagrams of the same message, by hash, this one among them.
+    group: Rc<[u64]>,
+}
+
+pub fn canvas(hash: u64, group: Rc<[u64]>) -> Canvas {
+    Canvas { hash, group }
 }
 
 impl IntoElement for Canvas {
@@ -133,8 +157,14 @@ impl IntoElement for Canvas {
     }
 }
 
+/// What layout learns for paint: the scene and its scale.
+pub struct Laid {
+    scene: Option<Rc<Scene>>,
+    scale: Rc<Cell<f32>>,
+}
+
 impl Element for Canvas {
-    type RequestLayoutState = Option<Rc<Scene>>;
+    type RequestLayoutState = Laid;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -152,8 +182,16 @@ impl Element for Canvas {
         window: &mut Window,
         _cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let scene = scene(self.hash, &Shaper(window.text_system()));
+        let measure = Shaper(window.text_system());
+        let widths: Vec<f32> = self
+            .group
+            .iter()
+            .filter_map(|&h| scene(h, &measure).map(|s| s.width))
+            .collect();
+        let scene = scene(self.hash, &measure);
         let (w, h) = scene.as_ref().map_or((0., 0.), |s| (s.width, s.height));
+        let scale = Rc::new(Cell::new(1.));
+        let shared = scale.clone();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let id = window.request_measured_layout(style, move |known, available, _, _| {
@@ -162,10 +200,17 @@ impl Element for Canvas {
                 _ => None,
             });
             let room = room.unwrap_or(w);
-            let scale = if w > 0. { (room / w).min(1.) } else { 1. };
-            size(px(room), px(h * scale))
+            let scale = shared_scale(room, &widths);
+            shared.set(scale);
+            // a scrolling diagram leaves room under it for its scrollbar.
+            let bar = if w * scale > room + 0.5 {
+                SCROLLBAR
+            } else {
+                0.
+            };
+            size(px(room), px(h * scale + bar))
         });
-        (id, scene)
+        (id, Laid { scene, scale })
     }
 
     fn prepaint(
@@ -173,7 +218,7 @@ impl Element for Canvas {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
-        _scene: &mut Self::RequestLayoutState,
+        _laid: &mut Self::RequestLayoutState,
         _window: &mut Window,
         _cx: &mut App,
     ) {
@@ -184,28 +229,84 @@ impl Element for Canvas {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        scene: &mut Self::RequestLayoutState,
+        laid: &mut Self::RequestLayoutState,
         _prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Some(scene) = scene.as_ref() else { return };
-        let _trace = crate::perf::span("diagram paint");
-        let width = f32::from(bounds.size.width);
-        let scale = if scene.width > 0. {
-            (width / scene.width).min(1.)
-        } else {
-            1.
+        let Some(scene) = laid.scene.as_ref() else {
+            return;
         };
+        let _trace = crate::perf::span("diagram paint");
+        let room = f32::from(bounds.size.width);
+        let scale = laid.scale.get();
+        let drawn = scene.width * scale;
+        let overflow = (drawn - room).max(0.);
+        let hash = self.hash;
+        let offset = SCROLLED.with(|s| s.borrow().get(&hash).copied().unwrap_or(0.).min(overflow));
         let at = Place {
-            x: f32::from(bounds.origin.x) + (width - scene.width * scale) / 2.,
+            x: f32::from(bounds.origin.x) + ((room - drawn) / 2.).max(0.) - offset,
             y: f32::from(bounds.origin.y),
             scale,
         };
-        for item in &scene.items {
-            paint_item(item, at, window, cx);
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            for item in &scene.items {
+                paint_item(item, at, window, cx);
+            }
+        });
+        if overflow > 0. {
+            scrollbar(bounds, room, drawn, offset, window);
+            window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, _| {
+                if phase != DispatchPhase::Bubble || !bounds.contains(&e.position) {
+                    return;
+                }
+                let delta = e.delta.pixel_delta(px(16.));
+                let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+                // only a sideways scroll moves the diagram; the transcript keeps
+                // the rest.
+                if dx.abs() <= dy.abs() {
+                    return;
+                }
+                SCROLLED.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let at = s.entry(hash).or_insert(0.);
+                    *at = (*at - dx).clamp(0., overflow);
+                });
+                window.refresh();
+            });
         }
     }
+}
+
+/// The height of the scrollbar under a diagram wider than its column.
+const SCROLLBAR: f32 = 10.;
+
+/// A thin track and thumb along the bottom of a scrolling diagram.
+fn scrollbar(bounds: Bounds<Pixels>, room: f32, drawn: f32, offset: f32, window: &mut Window) {
+    let left = f32::from(bounds.origin.x);
+    let top = f32::from(bounds.origin.y) + f32::from(bounds.size.height) - 4.;
+    let thumb = (room * room / drawn).max(24.);
+    let x = left + (room - thumb) * offset / (drawn - room);
+    let track = Bounds {
+        origin: point(px(left), px(top)),
+        size: size(px(room), px(3.)),
+    };
+    let mut faint: Hsla = theme::faint().into();
+    faint.a *= 0.25;
+    window.paint_quad(quad(
+        track,
+        px(1.5),
+        faint,
+        px(0.),
+        faint,
+        BorderStyle::Solid,
+    ));
+    faint.a *= 2.5;
+    let bar = Bounds {
+        origin: point(px(x), px(top)),
+        size: size(px(thumb), px(3.)),
+    };
+    window.paint_quad(quad(bar, px(1.5), faint, px(0.), faint, BorderStyle::Solid));
 }
 
 /// Where a scene is painted: its origin in the window and its scale.
@@ -366,4 +467,19 @@ pub fn tessellate(scene: &Scene, scale: f32) -> usize {
         }
     }
     built
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagrams_of_a_message_share_one_scale() {
+        // both fit: drawn at their size, never larger.
+        assert!((shared_scale(800., &[300., 600.]) - 1.).abs() < 1e-6);
+        // one is too wide: both shrink with it.
+        assert!((shared_scale(800., &[300., 1000.]) - 0.8).abs() < 1e-6);
+        // far too wide: they stop at the floor, and the wide one scrolls.
+        assert!((shared_scale(800., &[300., 4000.]) - MIN_SCALE).abs() < 1e-6);
+    }
 }

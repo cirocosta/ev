@@ -531,6 +531,36 @@ pub struct Diagrams {
     /// The message's refs, which the reader can see and open; `None`
     /// while it streams.
     pub refs: Option<Rc<Refs>>,
+    /// The diagrams of the message, which share one scale; found when the
+    /// message's blocks are drawn.
+    group: Rc<[u64]>,
+}
+
+impl Diagrams {
+    pub fn new(sources: Rc<HashSet<u64>>, toggle: Option<Toggle>) -> Self {
+        Self {
+            sources,
+            toggle,
+            refs: None,
+            group: Rc::new([]),
+        }
+    }
+}
+
+/// The hashes of the diagrams that draw among `blocks`, nested ones too.
+fn diagram_hashes(blocks: &[Block], out: &mut Vec<u64>) {
+    for block in blocks {
+        match block {
+            Block::Diagram {
+                hash,
+                problem: None,
+                ..
+            } => out.push(*hash),
+            Block::List { items, .. } => items.iter().for_each(|item| diagram_hashes(item, out)),
+            Block::Quote(inner) => diagram_hashes(inner, out),
+            _ => {}
+        }
+    }
 }
 
 /// What the refs of a message name, by where each link starts in the
@@ -600,6 +630,15 @@ pub fn render(blocks: &[Block], diagrams: &Diagrams) -> AnyElement {
 /// Draws the blocks of several parts as one column, as `render` draws
 /// them joined.
 pub fn render_parts(parts: &[&[Block]], diagrams: &Diagrams) -> AnyElement {
+    let mut diagrams = diagrams.clone();
+    if diagrams.group.is_empty() {
+        let mut hashes = Vec::new();
+        for part in parts {
+            diagram_hashes(part, &mut hashes);
+        }
+        diagrams.group = hashes.into();
+    }
+    let diagrams = &diagrams;
     div()
         .flex()
         .flex_col()
@@ -696,7 +735,7 @@ fn diagram_panel(source: &str, hash: u64, diagrams: &Diagrams) -> AnyElement {
             .child(source.trim_end().to_string())
             .into_any_element()
     } else {
-        diagram::canvas(hash).into_any_element()
+        diagram::canvas(hash, diagrams.group.clone()).into_any_element()
     };
     div()
         .w_full()

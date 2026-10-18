@@ -1281,13 +1281,12 @@ impl SessionView {
             .map(|&(_, hash)| hash)
             .collect();
         let view = view.clone();
-        markdown::Diagrams {
-            sources: Rc::new(sources),
-            toggle: Some(Rc::new(move |hash, _, cx| {
+        markdown::Diagrams::new(
+            Rc::new(sources),
+            Some(Rc::new(move |hash, _, cx| {
                 view.update(cx, |v, cx| v.toggle_source(key, hash, cx));
             })),
-            refs: None,
-        }
+        )
     }
 
     /// The refs of this session's answer at `key`: what each names, and
