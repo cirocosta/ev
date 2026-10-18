@@ -1,0 +1,327 @@
+//! A blocking client of an ev server: the local socket, or a tailnet
+//! machine over TCP. It only reads; it never claims control of a session.
+//!
+//! Calls block, so the viewer runs them on threads of their own.
+
+mod follow;
+mod http;
+
+use std::fmt;
+use std::io::Read;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use ev_protocol::{Parent, Time};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+pub use follow::Signal;
+pub use http::Endpoint;
+
+/// The API versions whose read endpoints this client understands.
+pub const APIS: [u32; 2] = [3, 4];
+
+const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_RESPONSE: u64 = 16 << 20;
+
+/// A request that failed.
+#[derive(Debug)]
+pub enum Error {
+    Io(std::io::Error),
+    /// The server refused the request with `{"error","code"}`.
+    Refused {
+        status: u16,
+        code: String,
+        text: String,
+    },
+    Decode(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Io(err) => write!(f, "{err}"),
+            Error::Refused { status, text, .. } => write!(f, "{text} ({status})"),
+            Error::Decode(text) => write!(f, "unexpected response: {text}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<std::io::Error> for Error {
+    fn from(err: std::io::Error) -> Self {
+        Error::Io(err)
+    }
+}
+
+impl Error {
+    /// The machine-readable code of a refusal, such as `not_found`.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Error::Refused { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+}
+
+/// `GET /v1/info`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Info {
+    pub api: u32,
+    #[serde(default)]
+    pub build: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub host: Option<Host>,
+}
+
+/// Facts about a server's machine (API 4).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Host {
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub arch: String,
+    #[serde(default)]
+    pub cpus: u32,
+    #[serde(default)]
+    pub load1: f64,
+    #[serde(default)]
+    pub dir: String,
+}
+
+/// One entry of `GET /v1/sessions`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionInfo {
+    pub id: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub title: String,
+    pub status: String,
+    pub updated: Time,
+    #[serde(default)]
+    pub controller: String,
+    #[serde(default)]
+    pub shells: u32,
+    #[serde(default)]
+    pub parent: Option<Parent>,
+}
+
+/// One entry of `GET /v1/machines`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Machine {
+    pub name: String,
+    #[serde(default)]
+    pub dns: String,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub online: bool,
+    /// The machine of the server that answered.
+    #[serde(default, rename = "self")]
+    pub this: bool,
+    /// The probed address of its ev server, empty when it runs none.
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub host: Option<Host>,
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    error: String,
+    code: String,
+}
+
+/// A connection to one server on behalf of one client id.
+#[derive(Debug, Clone)]
+pub struct Client {
+    endpoint: Endpoint,
+    id: String,
+}
+
+impl Client {
+    pub fn new(endpoint: Endpoint, id: impl Into<String>) -> Self {
+        Self {
+            endpoint,
+            id: id.into(),
+        }
+    }
+
+    /// A client of the server at a URL such as `http://100.70.24.49:7448`.
+    /// Only plain HTTP is supported: the tailnet already encrypts.
+    pub fn from_url(url: &str, id: impl Into<String>) -> Result<Self, Error> {
+        let addr = url
+            .strip_prefix("http://")
+            .map(|rest| rest.trim_end_matches('/'))
+            .filter(|addr| !addr.is_empty() && !addr.contains('/'))
+            .ok_or_else(|| Error::Decode(format!("unsupported server URL {url:?}")))?;
+        Ok(Self::new(Endpoint::Tcp(addr.to_string()), id))
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    pub fn info(&self) -> Result<Info, Error> {
+        self.get_json("/v1/info")
+    }
+
+    pub fn list(&self) -> Result<Vec<SessionInfo>, Error> {
+        self.get_json("/v1/sessions")
+    }
+
+    /// The machines of the tailnet, from the local server. A server
+    /// without a tailnet refuses with `not_found`.
+    pub fn machines(&self) -> Result<Vec<Machine>, Error> {
+        self.get_json("/v1/machines")
+    }
+
+    fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
+        let response = http::get(&self.endpoint, path, &self.id, HEAD_TIMEOUT, HEAD_TIMEOUT)?;
+        let mut body = Vec::new();
+        response
+            .body
+            .take(MAX_RESPONSE + 1)
+            .read_to_end(&mut body)?;
+        if body.len() as u64 > MAX_RESPONSE {
+            return Err(Error::Decode(format!("{path}: response too large")));
+        }
+        if response.status != 200 {
+            return Err(refusal(response.status, &body));
+        }
+        serde_json::from_slice(&body).map_err(|err| Error::Decode(format!("{path}: {err}")))
+    }
+}
+
+fn refusal(status: u16, body: &[u8]) -> Error {
+    match serde_json::from_slice::<ErrorBody>(body) {
+        Ok(e) => Error::Refused {
+            status,
+            code: e.code,
+            text: e.error,
+        },
+        Err(_) => Error::Refused {
+            status,
+            code: String::new(),
+            text: String::from_utf8_lossy(body).trim().to_string(),
+        },
+    }
+}
+
+/// The local socket: `$EV_STATE/ev.sock`, by default
+/// `~/.local/state/ev/ev.sock`.
+pub fn default_socket() -> PathBuf {
+    if let Some(state) = std::env::var_os("EV_STATE").filter(|s| !s.is_empty()) {
+        return PathBuf::from(state).join("ev.sock");
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    home.join(".local/state/ev/ev.sock")
+}
+
+/// A client id for this process, so the server can tell viewers apart.
+pub fn new_client_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("ev-view-{:x}-{nanos:x}", std::process::id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_tailnet_urls() {
+        let c = Client::from_url("http://100.70.24.49:7448/", "x").unwrap();
+        assert_eq!(c.endpoint(), &Endpoint::Tcp("100.70.24.49:7448".into()));
+        assert!(Client::from_url("https://host:1", "x").is_err());
+        assert!(Client::from_url("http://host:1/v1", "x").is_err());
+    }
+
+    #[test]
+    fn decodes_refusals() {
+        let err = refusal(409, br#"{"error":"attach again","code":"cursor"}"#);
+        assert_eq!(err.code(), Some("cursor"));
+        assert_eq!(
+            refusal(502, b"bad gateway\n").to_string(),
+            "bad gateway (502)"
+        );
+    }
+
+    #[test]
+    fn decodes_machines_with_self() {
+        let raw = r#"[{"name":"air","online":true,"self":true},{"name":"xps","url":"http://1.2.3.4:7448","host":{"cpus":16}}]"#;
+        let machines: Vec<Machine> = serde_json::from_str(raw).unwrap();
+        assert!(machines[0].this);
+        assert_eq!(machines[1].host.as_ref().map(|h| h.cpus), Some(16));
+    }
+}
+
+/// An ev server on a machine of the tailnet, or the local one.
+#[derive(Debug, Clone)]
+pub struct Server {
+    pub machine: String,
+    pub client: Client,
+    /// Whether this is the local server, reached through the socket.
+    pub local: bool,
+    pub host: Option<Host>,
+}
+
+/// The local server and every tailnet machine that runs one. The local
+/// server answers for the tailnet; without one, it is the only server.
+/// The viewer never starts a server.
+pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
+    let info = local.info()?;
+    if !APIS.contains(&info.api) {
+        return Err(Error::Decode(format!(
+            "the local ev server speaks API {}, and ev-view understands {APIS:?}; update one of them",
+            info.api
+        )));
+    }
+    let only_local = || Server {
+        machine: if info.name.is_empty() {
+            "local".into()
+        } else {
+            info.name.clone()
+        },
+        client: local.clone(),
+        local: true,
+        host: info.host.clone(),
+    };
+    let machines = match local.machines() {
+        Ok(machines) => machines,
+        Err(err) if err.code() == Some("not_found") => return Ok(vec![only_local()]),
+        Err(err) => return Err(err),
+    };
+    let mut servers = Vec::new();
+    for m in machines {
+        if m.this {
+            servers.insert(
+                0,
+                Server {
+                    machine: m.name,
+                    client: local.clone(),
+                    local: true,
+                    host: m.host,
+                },
+            );
+        } else if !m.url.is_empty() {
+            let client = Client::from_url(&m.url, local.id.clone())?;
+            servers.push(Server {
+                machine: m.name,
+                client,
+                local: false,
+                host: m.host,
+            });
+        }
+    }
+    if !servers.iter().any(|s| s.local) {
+        servers.insert(0, only_local());
+    }
+    Ok(servers)
+}

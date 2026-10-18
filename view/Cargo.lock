@@ -1570,6 +1570,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ev-client"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "ev-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ev-protocol"
 version = "0.1.0"
 dependencies = [
@@ -1584,6 +1594,7 @@ name = "ev-view"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "ev-client",
  "ev-protocol",
  "gpui",
  "serde_json",
