@@ -1,4 +1,4 @@
-//! The window: machines and sessions on the left, the selected session's
+//! The window: projects and machines on the left, the selected session's
 //! transcript in the middle, and its details on the right.
 
 use ev_client::{Client, SessionInfo};
@@ -7,12 +7,26 @@ use gpui::{
     Subscription, Task, Window, div, prelude::*, px,
 };
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 use crate::cards::{chevron, clickable, drag_region};
 use crate::feed::{self, MachineSessions};
 use crate::session::{OpenSession, SessionView, short};
 use crate::theme;
+
+/// A session and the name of the machine that lists it.
+type Entry<'a> = (&'a str, &'a SessionInfo);
+
+/// What a session row says besides its title, when its project mixes
+/// machines or checkouts.
+#[derive(Debug, Clone, Copy, Default)]
+struct Hints {
+    machine: bool,
+    checkout: bool,
+    /// The row shows under its parent, which already marks it a subagent.
+    nested: bool,
+}
 
 pub struct Root {
     pub focus: FocusHandle,
@@ -25,10 +39,16 @@ pub struct Root {
     /// Why the last request to open a session failed.
     notice: Option<String>,
     session_events: Option<Subscription>,
-    /// Machines the reader folded, by name.
-    folded_machines: HashSet<String>,
-    /// Project groups the reader opened, by machine and directory; they
-    /// start folded.
+    /// Whether the reader folded the projects or the cluster section.
+    projects_folded: bool,
+    cluster_folded: bool,
+    /// Projects the reader opened, by key; they start folded.
+    opened_projects: HashSet<String>,
+    /// Machines the reader opened in the cluster, by name; they start
+    /// folded.
+    opened_machines: HashSet<String>,
+    /// A machine's project groups the reader opened, by machine and
+    /// project key; they start folded.
     opened: HashSet<(String, String)>,
     /// Sessions whose subagents show under them, by machine and id.
     unfolded: HashSet<(String, String)>,
@@ -58,7 +78,10 @@ impl Root {
             open: open.map(|prefix| (String::new(), prefix)),
             notice: None,
             session_events: None,
-            folded_machines: HashSet::new(),
+            projects_folded: false,
+            cluster_folded: false,
+            opened_projects: HashSet::new(),
+            opened_machines: HashSet::new(),
             opened: HashSet::new(),
             unfolded: HashSet::new(),
             _machines: task,
@@ -123,14 +146,39 @@ impl Root {
         cx.notify();
     }
 
+    /// The client of the machine named `machine`.
+    fn client(&self, machine: &str) -> Option<Client> {
+        let machines = self.machines.as_ref().ok()?;
+        let m = machines.iter().find(|m| m.server.machine == machine)?;
+        Some(m.server.client.clone())
+    }
+
+    /// Opens the project and parent that hold a session, in both sections,
+    /// so the sidebar shows it.
+    fn reveal(&mut self, machine: &str, id: &str) {
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        let all = entries(machines);
+        let Some(&entry) = all.iter().find(|(m, s)| *m == machine && s.id == id) else {
+            return;
+        };
+        let keys = Keys::new(&all);
+        // a nested subagent shows under its parent, in the parent's project.
+        let parent = all.iter().copied().find(|&p| is_child(entry, p));
+        let project = keys.of(parent.unwrap_or(entry).1);
+        // a machine's own list nests only under a parent on that machine.
+        let local = parent.filter(|(m, _)| *m == machine).unwrap_or(entry);
+        let local = (machine.to_string(), keys.of(local.1));
+        let parent = parent.map(|(m, s)| (m.to_string(), s.id.clone()));
+        self.unfolded.extend(parent);
+        self.projects_folded = false;
+        self.opened_projects.insert(project);
+        self.opened.insert(local);
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let bar = drag_region("sidebar-bar")
-            .h(px(theme::BAR))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_end()
-            .px_3();
+        let bar = drag_region("sidebar-bar").h(px(theme::BAR)).flex_none();
         let mut list = div()
             .id("sidebar")
             .flex_1()
@@ -167,12 +215,7 @@ impl Root {
                         .child("Looking for ev servers"),
                 );
             }
-            Ok(machines) => {
-                let now = chrono::Utc::now().fixed_offset();
-                for m in machines {
-                    list = list.child(self.machine(m, now, cx));
-                }
-            }
+            Ok(machines) => list = list.children(self.sections(machines, cx)),
         }
         div()
             .w(px(272.))
@@ -188,85 +231,125 @@ impl Root {
             .into_any_element()
     }
 
-    /// Opens the machine, project, and parent that hold a session, so the
-    /// sidebar shows it.
-    fn reveal(&mut self, machine: &str, id: &str) {
-        let Ok(machines) = &self.machines else {
-            return;
-        };
-        let Some(sessions) = machines
-            .iter()
-            .find(|m| m.server.machine == machine)
-            .and_then(|m| m.sessions.as_ref().ok())
-        else {
-            return;
-        };
-        let Some(mut s) = sessions.iter().find(|s| s.id == id) else {
-            return;
-        };
-        // a nested subagent shows under its parent, in the parent's project.
-        if let Some(parent) = s
-            .parent
-            .as_ref()
-            .and_then(|p| sessions.iter().find(|o| o.id == p.session))
-        {
-            self.unfolded
-                .insert((machine.to_string(), parent.id.clone()));
-            s = parent;
+    /// The projects across machines, then the cluster of machines, each
+    /// under a header that folds it.
+    fn sections(&self, machines: &[MachineSessions], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let now = chrono::Utc::now().fixed_offset();
+        let all = entries(machines);
+        let keys = Keys::new(&all);
+        let mut out = vec![Self::section_header(
+            "Projects",
+            !self.projects_folded,
+            cx,
+            |root| root.projects_folded = !root.projects_folded,
+        )];
+        if !self.projects_folded {
+            out.extend(self.projects(&all, &keys, now, cx));
         }
-        self.folded_machines.remove(machine);
-        self.opened
-            .insert((machine.to_string(), project_key(&s.cwd)));
+        out.push(Self::section_header(
+            "Cluster",
+            !self.cluster_folded,
+            cx,
+            |root| root.cluster_folded = !root.cluster_folded,
+        ));
+        if !self.cluster_folded {
+            out.extend(machines.iter().map(|m| self.machine(m, &keys, now, cx)));
+        }
+        out
     }
 
+    /// Every project across machines, most recently updated first.
+    fn projects(
+        &self,
+        all: &[Entry],
+        keys: &Keys,
+        now: ev_protocol::Time,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let (top, children) = nest(all);
+        for (key, members) in by_project(&top, keys) {
+            let open = self.opened_projects.contains(&key);
+            let id = format!("project/{key}");
+            let toggled = key.clone();
+            out.push(Self::project_header(
+                id,
+                &key,
+                members.len(),
+                open,
+                cx,
+                move |root| {
+                    toggle(&mut root.opened_projects, toggled.clone());
+                },
+            ));
+            if !open {
+                continue;
+            }
+            let hints = hints(&members);
+            let rows = members
+                .iter()
+                .flat_map(|&entry| self.session_tree(entry, &children, hints, now, cx));
+            out.push(nested(ROW_INSET).children(rows).into_any_element());
+        }
+        out
+    }
+
+    /// A machine's row, which unfolds its sessions grouped by project.
     fn machine(
         &self,
         m: &MachineSessions,
+        keys: &Keys,
         now: ev_protocol::Time,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let cpus = m
-            .server
-            .host
-            .as_ref()
-            .map(|h| format!("{} CPU", h.cpus))
-            .unwrap_or_default();
         let name = m.server.machine.clone();
-        let open = !self.folded_machines.contains(&name);
-        let mut group = div().flex().flex_col().pt_2().child(
+        let open = self.opened_machines.contains(&name);
+        let (dot, state) = match &m.sessions {
+            Ok(sessions) => {
+                let running = sessions.iter().filter(|s| s.status == "running").count();
+                let state = if running > 0 {
+                    format!("{running} running")
+                } else {
+                    String::new()
+                };
+                (theme::added(), state)
+            }
+            Err(_) => (theme::danger(), "unreachable".to_string()),
+        };
+        let mut group = div().flex().flex_col().child(
             clickable(gpui::ElementId::Name(format!("machine/{name}").into()))
                 .h(px(28.))
                 .px_2()
                 .flex()
                 .items_center()
                 .rounded_md()
-                .text_xs()
+                .text_sm()
                 .hover(|h| h.bg(theme::hover()))
                 .on_click(cx.listener(move |root, _, _, cx| {
-                    if !root.folded_machines.remove(&name) {
-                        root.folded_machines.insert(name.clone());
-                    }
+                    toggle(&mut root.opened_machines, name.clone());
                     cx.notify();
                 }))
-                .child(chevron(open))
+                .child(div().min_w_0().truncate().child(m.server.machine.clone()))
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme::muted())
-                        .child(m.server.machine.clone()),
-                )
-                .child(
-                    div()
-                        .ml_2()
-                        .size(px(6.))
+                        .ml_1p5()
+                        .flex_none()
+                        .size(px(5.))
                         .rounded_full()
-                        .bg(if m.sessions.is_ok() {
-                            theme::added()
-                        } else {
-                            theme::faint()
-                        }),
+                        .bg(dot),
                 )
-                .child(div().ml_auto().text_color(theme::faint()).child(cpus)),
+                .child(
+                    div()
+                        .ml_auto()
+                        .pl_2()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child(state)
+                        .child(chevron(open)),
+                ),
         );
         if !open {
             return group.into_any_element();
@@ -276,7 +359,7 @@ impl Root {
             Err(why) => {
                 return group
                     .child(
-                        div()
+                        nested(ROW_INSET)
                             .px_2()
                             .text_xs()
                             .text_color(theme::danger())
@@ -285,98 +368,142 @@ impl Root {
                     .into_any_element();
             }
         };
-        let machine = m.server.machine.clone();
-        let (top, children) = nest(sessions);
-        for (cwd, members) in by_project(&top) {
-            let key = (machine.clone(), cwd.clone());
+        let machine = m.server.machine.as_str();
+        let mine: Vec<Entry> = sessions.iter().map(|s| (machine, s)).collect();
+        let (top, children) = nest(&mine);
+        let mut body = nested(ROW_INSET);
+        for (key, members) in by_project(&top, keys) {
+            let key = (machine.to_string(), key);
             let open = self.opened.contains(&key);
-            group = group.child(self.project_header(key, members.len(), cx));
-            if !open {
-                continue;
-            }
-            for s in members {
-                let mine: Vec<_> = children
+            let id = format!("project/{machine}/{}", key.1);
+            let name = key.1.clone();
+            body = body.child(Self::project_header(id, &name, members.len(), open, cx, {
+                move |root| toggle(&mut root.opened, key.clone())
+            }));
+            if open {
+                let hints = Hints {
+                    machine: false,
+                    ..hints(&members)
+                };
+                let rows = members
                     .iter()
-                    .filter(|c| c.parent.as_ref().is_some_and(|p| p.session == s.id))
-                    .collect();
-                let key = (machine.clone(), s.id.clone());
-                let unfolded = self.unfolded.contains(&key);
-                group = group.child(self.session_row(m, s, mine.len(), unfolded, now, cx));
-                if unfolded {
-                    for child in mine {
-                        group = group.child(
-                            div()
-                                .ml(px(15.))
-                                .pl_1()
-                                .border_l_1()
-                                .border_color(theme::border())
-                                .child(self.session_row(m, child, 0, false, now, cx)),
-                        );
-                    }
-                }
+                    .flat_map(|&entry| self.session_tree(entry, &children, hints, now, cx));
+                body = body.child(nested(ROW_INSET).children(rows));
             }
         }
+        group = group.child(body);
         group.into_any_element()
+    }
+
+    /// A section's header, such as Projects, which folds the section.
+    fn section_header(
+        label: &'static str,
+        open: bool,
+        cx: &mut Context<Self>,
+        on_toggle: impl Fn(&mut Self) + 'static,
+    ) -> AnyElement {
+        clickable(gpui::ElementId::Name(format!("section/{label}").into()))
+            .mt_3()
+            .flex()
+            .items_center()
+            .h(px(24.))
+            .px_2()
+            .rounded_md()
+            .text_xs()
+            .text_color(theme::faint())
+            .hover(|h| h.bg(theme::hover()))
+            .on_click(cx.listener(move |root, _, _, cx| {
+                on_toggle(root);
+                cx.notify();
+            }))
+            .child(label)
+            .child(div().ml_auto().child(chevron(open)))
+            .into_any_element()
     }
 
     /// A project's header, which folds its sessions.
     fn project_header(
-        &self,
-        key: (String, String),
+        id: String,
+        key: &str,
         count: usize,
+        open: bool,
         cx: &mut Context<Self>,
+        on_toggle: impl Fn(&mut Self) + 'static,
     ) -> AnyElement {
-        let open = self.opened.contains(&key);
-        let (machine, cwd) = key.clone();
-        clickable(gpui::ElementId::Name(
-            format!("project/{machine}/{cwd}").into(),
-        ))
-        .mt_2()
-        .flex()
-        .items_center()
-        .h(px(26.))
-        .px_2()
-        .rounded_md()
-        .text_xs()
-        .hover(|h| h.bg(theme::hover()))
-        .on_click(cx.listener(move |root, _, _, cx| {
-            if !root.opened.remove(&key) {
-                root.opened.insert(key.clone());
-            }
-            cx.notify();
-        }))
-        .child(chevron(open))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(theme::muted())
-                .child(project_name(&cwd)),
-        )
-        .child(
-            div()
-                .ml_1p5()
-                .flex_none()
-                .text_color(theme::faint())
-                .child(count.to_string()),
-        )
-        .into_any_element()
+        clickable(gpui::ElementId::Name(id.into()))
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .px_2()
+            .rounded_md()
+            .text_sm()
+            .hover(|h| h.bg(theme::hover()))
+            .on_click(cx.listener(move |root, _, _, cx| {
+                on_toggle(root);
+                cx.notify();
+            }))
+            .child(div().min_w_0().truncate().child(project_name(key)))
+            .child(
+                div()
+                    .ml_1p5()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(count.to_string()),
+            )
+            .child(div().ml_auto().pl_2().child(chevron(open)))
+            .into_any_element()
     }
 
-    /// A session's second line: its state and id, and a toggle for its
-    /// subagents.
+    /// A session's row, followed by its subagents' rows when unfolded.
+    fn session_tree(
+        &self,
+        entry: Entry,
+        children: &[Entry],
+        hints: Hints,
+        now: ev_protocol::Time,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mine: Vec<Entry> = children
+            .iter()
+            .copied()
+            .filter(|&c| is_child(c, entry))
+            .collect();
+        let unfolded = self
+            .unfolded
+            .contains(&(entry.0.to_string(), entry.1.id.clone()));
+        let mut rows = vec![self.session_row(entry, (mine.len(), unfolded), hints, now, cx)];
+        if unfolded {
+            let kids = mine.into_iter().map(|child| {
+                let hints = child_hints(entry, child, hints);
+                self.session_row(child, (0, false), hints, now, cx)
+            });
+            // the rule lines up with the parent's title, past its status dot.
+            rows.push(nested(ROW_INSET + 14.).children(kids).into_any_element());
+        }
+        rows
+    }
+
+    /// A session's second line: its machine, checkout, state and id, and a
+    /// toggle for its subagents.
     fn subtitle(
-        machine: &str,
-        s: &SessionInfo,
-        children: usize,
-        unfolded: bool,
+        (machine, s): Entry,
+        (children, unfolded): (usize, bool),
+        hints: Hints,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut detail = vec![if s.parent.is_some() {
+        let mut detail = Vec::new();
+        if hints.machine {
+            detail.push(machine.to_string());
+        }
+        if hints.checkout {
+            detail.push(checkout_name(&s.cwd));
+        }
+        detail.push(if s.parent.is_some() && !hints.nested {
             format!("subagent · {}", s.status)
         } else {
             s.status.clone()
-        }];
+        });
         detail.push(short(&s.id).to_string());
         let mut subtitle = div()
             .flex()
@@ -397,9 +524,7 @@ impl Root {
                 .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
                 .on_click(cx.listener(move |root, _, _, cx| {
                     cx.stop_propagation();
-                    if !root.unfolded.remove(&key) {
-                        root.unfolded.insert(key.clone());
-                    }
+                    toggle(&mut root.unfolded, key.clone());
                     cx.notify();
                 }))
                 .child(format!(
@@ -418,16 +543,19 @@ impl Root {
 
     fn session_row(
         &self,
-        m: &MachineSessions,
-        s: &SessionInfo,
-        children: usize,
-        unfolded: bool,
+        entry: Entry,
+        fold: (usize, bool),
+        hints: Hints,
         now: ev_protocol::Time,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let machine = m.server.machine.clone();
-        let selected = self.selected.as_ref() == Some(&(machine.clone(), s.id.clone()));
-        let client = m.server.client.clone();
+        let (machine, s) = entry;
+        let selected = self
+            .selected
+            .as_ref()
+            .is_some_and(|(m, id)| m == machine && *id == s.id);
+        let client = self.client(machine);
+        let machine = machine.to_string();
         let id = s.id.clone();
         let title = if s.title.is_empty() {
             "No input yet".to_string()
@@ -442,7 +570,7 @@ impl Root {
         } else {
             theme::faint()
         };
-        let subtitle = Self::subtitle(&machine, s, children, unfolded, cx);
+        let subtitle = Self::subtitle(entry, fold, hints, cx);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .flex()
             .px_2()
@@ -451,7 +579,9 @@ impl Root {
             .when(selected, |row| row.bg(theme::selected()))
             .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
             .on_click(cx.listener(move |root, _, _, cx| {
-                root.select(machine.clone(), id.clone(), client.clone(), cx);
+                if let Some(client) = client.clone() {
+                    root.select(machine.clone(), id.clone(), client, cx);
+                }
             }))
             .child(
                 div()
@@ -496,52 +626,169 @@ impl Root {
     }
 }
 
-/// Splits sessions into those shown at the top, and subagent sessions
-/// whose parent is listed on the same machine, which show under it.
-fn nest(sessions: &[SessionInfo]) -> (Vec<&SessionInfo>, Vec<&SessionInfo>) {
-    sessions.iter().partition(|s| {
-        let parent = s.parent.as_ref().map(|p| p.session.as_str());
-        !parent.is_some_and(|parent| sessions.iter().any(|other| other.id == parent))
-    })
+/// Where a row's text starts, past its padding.
+const ROW_INSET: f32 = 8.;
+
+/// A column of child rows, indented under a thin rule that lines up with
+/// the parent's text at `inset`.
+fn nested(inset: f32) -> Div {
+    div()
+        .ml(px(inset))
+        .pl(px(5.))
+        .flex()
+        .flex_col()
+        .border_l_1()
+        .border_color(theme::border())
 }
 
-/// Sessions grouped by directory, in the order the server lists them
-/// (most recently updated first).
-fn by_project<'a>(sessions: &[&'a SessionInfo]) -> Vec<(String, Vec<&'a SessionInfo>)> {
-    let mut groups: Vec<(String, Vec<&SessionInfo>)> = Vec::new();
-    for &s in sessions {
-        let key = project_key(&s.cwd);
-        match groups.iter_mut().find(|(cwd, _)| *cwd == key) {
-            Some((_, members)) => members.push(s),
-            None => groups.push((key, vec![s])),
+fn toggle<T: Eq + Hash>(set: &mut HashSet<T>, key: T) {
+    if !set.remove(&key) {
+        set.insert(key);
+    }
+}
+
+/// The sessions of every machine that could be listed, most recently
+/// updated first.
+fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
+    let mut all: Vec<Entry> = machines
+        .iter()
+        .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_ref().ok()?)))
+        .flat_map(|(machine, sessions)| sessions.iter().map(move |s| (machine, s)))
+        .collect();
+    all.sort_by_key(|(_, s)| std::cmp::Reverse(s.updated));
+    all
+}
+
+/// Whether `child` is a subagent session that `parent` started. Session
+/// ids are random, so the id alone finds the parent: the link's machine
+/// is empty from older servers, and names this machine differently
+/// without Tailscale.
+fn is_child((_, child): Entry, (_, parent): Entry) -> bool {
+    child
+        .parent
+        .as_ref()
+        .is_some_and(|link| link.session == parent.id)
+}
+
+/// Splits sessions into those shown at the top, and subagent sessions
+/// whose parent is listed, which show under it.
+fn nest<'a>(entries: &[Entry<'a>]) -> (Vec<Entry<'a>>, Vec<Entry<'a>>) {
+    entries
+        .iter()
+        .copied()
+        .partition(|&e| !entries.iter().any(|&p| is_child(e, p)))
+}
+
+/// What the rows of a project need to tell its sessions apart: their
+/// machines when there are several, and their checkouts when one
+/// repository is checked out in several directories.
+fn hints(members: &[Entry]) -> Hints {
+    let machines: HashSet<&str> = members.iter().map(|(m, _)| *m).collect();
+    let checkouts: HashSet<String> = members.iter().map(|(_, s)| path_key(&s.cwd)).collect();
+    Hints {
+        machine: machines.len() > 1,
+        checkout: checkouts.len() > 1,
+        nested: false,
+    }
+}
+
+/// A subagent's hints under `parent`: also its machine or checkout when
+/// they differ from the parent's.
+fn child_hints(parent: Entry, child: Entry, hints: Hints) -> Hints {
+    Hints {
+        machine: hints.machine || child.0 != parent.0,
+        checkout: hints.checkout || path_key(&child.1.cwd) != path_key(&parent.1.cwd),
+        nested: true,
+    }
+}
+
+/// Sessions grouped by project, in the order given.
+fn by_project<'a>(sessions: &[Entry<'a>], keys: &Keys) -> Vec<(String, Vec<Entry<'a>>)> {
+    let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
+    for &entry in sessions {
+        let key = keys.of(entry.1);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, members)) => members.push(entry),
+            None => groups.push((key, vec![entry])),
         }
     }
     groups
 }
 
-/// A directory as the sidebar groups it: on macOS `/tmp` and `/var` are
-/// links into `/private`, so both spellings name one project.
-fn project_key(cwd: &str) -> String {
-    match cwd.strip_prefix("/private") {
+/// The project a session belongs to: its repository's origin remote, or,
+/// from servers that do not report one, the repository another session
+/// in the same directory reports, or that directory.
+struct Keys(HashMap<String, String>);
+
+impl Keys {
+    fn new(entries: &[Entry]) -> Self {
+        Self(
+            entries
+                .iter()
+                .filter(|(_, s)| !s.repo.is_empty())
+                .map(|(_, s)| (path_key(&s.cwd), s.repo.clone()))
+                .collect(),
+        )
+    }
+
+    fn of(&self, s: &SessionInfo) -> String {
+        if !s.repo.is_empty() {
+            return s.repo.clone();
+        }
+        let path = path_key(&s.cwd);
+        self.0.get(&path).cloned().unwrap_or(path)
+    }
+}
+
+/// A directory as the sidebar groups it, the same on every machine: the
+/// home directory is `~` on macOS and Linux, and on macOS `/tmp` and
+/// `/var` are links into `/private`, so both spellings name one project.
+fn path_key(cwd: &str) -> String {
+    let cwd = match cwd.trim_end_matches('/') {
+        "" => cwd,
+        trimmed => trimmed,
+    };
+    let cwd = match cwd.strip_prefix("/private") {
         Some(rest)
             if ["/tmp", "/var"]
                 .iter()
                 .any(|d| rest == *d || rest.starts_with(&format!("{d}/"))) =>
         {
-            rest.to_string()
+            rest
         }
-        _ => cwd.to_string(),
+        _ => cwd,
+    };
+    if let Some(rest) = cwd.strip_prefix("/root")
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        return format!("~{rest}");
     }
+    for home in ["/Users/", "/home/"] {
+        if let Some(rest) = cwd.strip_prefix(home) {
+            let (user, rest) = rest.split_once('/').unwrap_or((rest, ""));
+            if !user.is_empty() {
+                return format!("~/{rest}").trim_end_matches('/').to_string();
+            }
+        }
+    }
+    cwd.to_string()
 }
 
-/// A directory by its last two parts, such as `cirocosta/ev`.
-fn project_name(cwd: &str) -> String {
-    let parts: Vec<&str> = cwd.trim_end_matches('/').rsplit('/').take(2).collect();
+/// A project by the last two parts of its key, such as `cirocosta/ev`.
+fn project_name(key: &str) -> String {
+    let parts: Vec<&str> = key.trim_end_matches('/').rsplit('/').take(2).collect();
     match parts.as_slice() {
         [name, parent] if !parent.is_empty() => format!("{parent}/{name}"),
         [name, ..] if !name.is_empty() => (*name).to_string(),
-        _ => cwd.to_string(),
+        _ => key.to_string(),
     }
+}
+
+/// The directory a session runs in by its last part, such as the name
+/// of a workspace that holds another checkout of the project.
+fn checkout_name(cwd: &str) -> String {
+    let key = path_key(cwd);
+    key.rsplit('/').next().unwrap_or(&key).to_string()
 }
 
 impl Render for Root {
@@ -582,11 +829,82 @@ impl Render for Root {
 mod tests {
     use super::*;
 
+    fn session(id: &str, cwd: &str, repo: &str, parent: Option<(&str, &str)>) -> SessionInfo {
+        SessionInfo {
+            id: id.into(),
+            cwd: cwd.into(),
+            title: String::new(),
+            status: "idle".into(),
+            updated: chrono::Utc::now().fixed_offset(),
+            controller: String::new(),
+            shells: 0,
+            parent: parent.map(|(machine, session)| ev_protocol::Parent {
+                session: session.into(),
+                machine: machine.into(),
+                call: String::new(),
+            }),
+            repo: repo.into(),
+        }
+    }
+
     #[test]
-    fn private_tmp_is_tmp() {
-        assert_eq!(project_key("/private/tmp/ev-live"), "/tmp/ev-live");
-        assert_eq!(project_key("/private/var"), "/var");
-        assert_eq!(project_key("/private/tmpfoo"), "/private/tmpfoo");
-        assert_eq!(project_key("/Users/x/ev"), "/Users/x/ev");
+    fn path_keys_match_across_machines() {
+        assert_eq!(path_key("/Users/x/workspace/ev"), "~/workspace/ev");
+        assert_eq!(path_key("/home/x/workspace/ev"), "~/workspace/ev");
+        assert_eq!(path_key("/root/workspace/ev/"), "~/workspace/ev");
+        assert_eq!(path_key("/home/x"), "~");
+        assert_eq!(path_key("/root"), "~");
+        assert_eq!(path_key("/rootfs/ev"), "/rootfs/ev");
+        assert_eq!(path_key("/Users/"), "/Users");
+        assert_eq!(path_key("/private/tmp/ev-live"), "/tmp/ev-live");
+        assert_eq!(path_key("/private/var"), "/var");
+        assert_eq!(path_key("/private/tmpfoo"), "/private/tmpfoo");
+        assert_eq!(
+            project_name(&path_key("/home/x/workspace/ev")),
+            "workspace/ev"
+        );
+        assert_eq!(project_name("github.com/cirocosta/ev"), "cirocosta/ev");
+    }
+
+    #[test]
+    fn repos_name_projects() {
+        let mac = session("a", "/Users/x/w/ev", "github.com/c/ev", None);
+        let workspace = session("b", "/Users/x/.agi/ws/one", "github.com/c/ev", None);
+        let old = session("c", "/home/x/w/ev", "", None);
+        let other = session("d", "/home/x/w/dev", "", None);
+        let all = [
+            ("mac", &mac),
+            ("mac", &workspace),
+            ("xps", &old),
+            ("xps", &other),
+        ];
+        let keys = Keys::new(&all);
+        let groups = by_project(&all, &keys);
+        let names: Vec<(&str, usize)> = groups.iter().map(|(k, m)| (k.as_str(), m.len())).collect();
+        assert_eq!(names, [("github.com/c/ev", 3), ("~/w/dev", 1)]);
+    }
+
+    #[test]
+    fn subagents_nest_across_machines() {
+        let parent = session("p", "/Users/x/ev", "", None);
+        let here = session("h", "/Users/x/ev", "", Some(("mac", "p")));
+        let away = session("a", "/home/x/ev", "", Some(("", "p")));
+        let stray = session("s", "/home/x/ev", "", Some(("gcp", "q")));
+        let all = [
+            ("mac", &parent),
+            ("mac", &here),
+            ("xps", &away),
+            ("xps", &stray),
+        ];
+        let (top, children) = nest(&all);
+        let ids = |e: &[Entry]| e.iter().map(|(_, s)| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&top), ["p", "s"]);
+        assert_eq!(ids(&children), ["h", "a"]);
+        let base = hints(&top[..1]);
+        assert!(!base.machine);
+        let here = child_hints(top[0], children[0], base);
+        assert!(!here.machine && !here.checkout && here.nested);
+        let away = child_hints(top[0], children[1], base);
+        assert!(away.machine && !away.checkout);
     }
 }
