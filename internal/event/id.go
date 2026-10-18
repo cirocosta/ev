@@ -2,6 +2,7 @@ package event
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 )
 
@@ -24,4 +25,22 @@ func ValidID(id string) bool {
 		}
 	}
 	return true
+}
+
+// ChildID returns the id of the session that the parent's tool call starts,
+// so that a retried call finds the same child.
+func ChildID(parent, call string) string {
+	return derive(parent + "/" + call)
+}
+
+// TaskInputID returns the id of the task input submitted to a child, so
+// that a retried submission is accepted once.
+func TaskInputID(child string) string {
+	return derive(child + "/task")
+}
+
+// derive returns the first 32 hex characters of the sha256 of s.
+func derive(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:16])
 }

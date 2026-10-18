@@ -1,0 +1,144 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
+)
+
+func TestCreateStoresTheParent(t *testing.T) {
+	h := newHarness(t)
+	parent := &event.Parent{Session: event.NewID(), Machine: "xps", Call: "call_1"}
+	s := h.createChild(event.FullAccess, parent)
+	if got := s.Info().Parent; got == nil || *got != *parent {
+		t.Fatalf("loaded parent = %+v", got)
+	}
+	if got := s.snapshot().Session.Parent; got == nil || *got != *parent {
+		t.Fatalf("session event parent = %+v", got)
+	}
+	other := newHarness(t)
+	other.manager.deps.Dir = h.manager.deps.Dir
+	infos, err := other.manager.List()
+	if err != nil || len(infos) != 1 || infos[0].Parent == nil || *infos[0].Parent != *parent {
+		t.Fatalf("list = %+v, %v", infos, err)
+	}
+}
+
+func TestCreateRejectsAMalformedParent(t *testing.T) {
+	h := newHarness(t)
+	_, err := h.manager.Create(event.NewID(), h.dir, nil, event.Settings{},
+		&event.Parent{Session: "nope", Call: "c1"})
+	if err == nil {
+		t.Fatal("created a session with a malformed parent")
+	}
+}
+
+func TestSubagentsCannotStartSubagents(t *testing.T) {
+	h := newHarness(t)
+	top := h.create(event.FullAccess)
+	middle := h.createChild(event.FullAccess, &event.Parent{Session: top.Info().ID, Call: "c1"})
+	nested := &event.Parent{Session: middle.Info().ID, Call: "c2"}
+	if _, err := h.manager.Create(
+		event.NewID(), h.dir, nil, event.Settings{}, nested,
+	); !errors.Is(err, ErrNested) {
+		t.Fatalf("child of a loaded child: %v", err)
+	}
+	other := newHarness(t)
+	other.manager.deps.Dir = h.manager.deps.Dir
+	if _, err := other.manager.Create(
+		event.NewID(), h.dir, nil, event.Settings{}, nested,
+	); !errors.Is(err, ErrNested) {
+		t.Fatalf("child of a stored child: %v", err)
+	}
+	if loaded := other.manager.Loaded(); len(loaded) != 0 {
+		t.Fatalf("the nesting check loaded %+v", loaded)
+	}
+	// a second child of a top-level session is fine.
+	h.createChild(event.FullAccess, &event.Parent{Session: top.Info().ID, Call: "c3"})
+}
+
+func TestLoadedExcludesStoredSessions(t *testing.T) {
+	h := newHarness(t)
+	stored := h.create(event.FullAccess).Info().ID
+	other := newHarness(t)
+	other.manager.deps.Dir = h.manager.deps.Dir
+	loaded := other.create(event.FullAccess).Info().ID
+	infos := other.manager.Loaded()
+	if len(infos) != 1 || infos[0].ID != loaded {
+		t.Fatalf("loaded = %+v, stored %s", infos, stored)
+	}
+}
+
+// openTurn starts a turn in ask mode that holds in the model call until the
+// test ends, and returns its agent host.
+func openTurn(t *testing.T) (*Session, *Subscription, *turn) {
+	t.Helper()
+	started, release := make(chan struct{}), make(chan struct{})
+	h := newHarness(t, hold("x", started, release))
+	s := h.create(event.Ask)
+	sub := subscribe(t, s)
+	submit(t, s, "a", event.Queue, "go")
+	<-started
+	t.Cleanup(func() { close(release) })
+	return s, sub, &turn{s: s}
+}
+
+func TestConcurrentApprovalsWaitInTurn(t *testing.T) {
+	s, sub, host := openTurn(t)
+	var wg sync.WaitGroup
+	for _, id := range []string{"c1", "c2"} {
+		wg.Go(func() {
+			approved, err := host.Approve(t.Context(), llm.ToolCall{ID: id, Name: "shell"}, id)
+			if err != nil || !approved {
+				t.Errorf("approve %s: %v, %v", id, approved, err)
+			}
+		})
+	}
+	for range 2 {
+		approval := await(t, sub, event.TypeApproval).Approval
+		if err := s.Decide("a", event.Decision{Approval: approval.ID, Approved: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wg.Wait()
+	if n := countType(s, event.TypeDecision); n != 2 {
+		t.Fatalf("%d decisions, want 2", n)
+	}
+}
+
+func TestACanceledApprovalIsWithdrawn(t *testing.T) {
+	s, sub, host := openTurn(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() {
+		_, err := host.Approve(ctx, llm.ToolCall{ID: "c1", Name: "shell"}, "first")
+		result <- err
+	}()
+	await(t, sub, event.TypeApproval)
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled approval: %v", err)
+	}
+	decision := await(t, sub, event.TypeDecision).Decision
+	if decision.Approved || decision.Reason != "withdrawn" || s.snapshot().Approval != nil {
+		t.Fatalf("decision = %+v", decision)
+	}
+	go func() {
+		approved, err := host.Approve(t.Context(), llm.ToolCall{ID: "c2", Name: "shell"}, "second")
+		if err == nil && !approved {
+			err = errors.New("denied")
+		}
+		result <- err
+	}()
+	approval := await(t, sub, event.TypeApproval).Approval
+	if err := s.Decide("a", event.Decision{Approval: approval.ID, Approved: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}

@@ -104,9 +104,14 @@ func newHarness(t *testing.T, steps ...step) *harness {
 
 func (h *harness) create(permissions string) *Session {
 	h.t.Helper()
+	return h.createChild(permissions, nil)
+}
+
+func (h *harness) createChild(permissions string, parent *event.Parent) *Session {
+	h.t.Helper()
 	s, err := h.manager.Create(event.NewID(), h.dir, os.Environ(), event.Settings{
 		Model: "fake", Permissions: permissions,
-	})
+	}, parent)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -520,6 +525,7 @@ func TestAnEmptyLogIsNotASession(t *testing.T) {
 		h.dir,
 		nil,
 		event.Settings{Permissions: event.FullAccess},
+		nil,
 	); err != nil {
 		t.Fatal(err)
 	}

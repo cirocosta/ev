@@ -50,26 +50,35 @@ func NewManager(deps Deps) (*Manager, error) {
 	return &Manager{deps: &deps, sessions: make(map[string]*Session)}, nil
 }
 
+// ErrNested rejects a child of a session that is itself a child.
+var ErrNested = errors.New("subagents cannot start subagents")
+
 // Create starts a session with a client-chosen id in cwd. Creating an
 // existing id returns that session, so a retried request has no effect.
-// Commands of the session run with env.
-func (m *Manager) Create(id, cwd string, env []string, settings event.Settings) (*Session, error) {
-	if !event.ValidID(id) {
-		return nil, errors.New("session ids are 32 lowercase hex characters")
-	}
-	if info, err := os.Stat(cwd); err != nil || !info.IsDir() || !filepath.IsAbs(cwd) {
-		return nil, fmt.Errorf("%s is not an absolute path of a directory", cwd)
+// Commands of the session run with env. A non-nil parent makes the session
+// a subagent of that session.
+func (m *Manager) Create(
+	id, cwd string,
+	env []string,
+	settings event.Settings,
+	parent *event.Parent,
+) (*Session, error) {
+	if err := validCreate(id, cwd, parent); err != nil {
+		return nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if s, err := m.getLocked(id); !errors.Is(err, ErrNotFound) {
 		return s, err
 	}
+	if err := m.checkParentLocked(parent); err != nil {
+		return nil, err
+	}
 	j, err := createJournal(m.path(id))
 	if err != nil {
 		return nil, err
 	}
-	s := newSession(m.deps, j, cwd, env)
+	s := newSession(m.deps, j, cwd, env, parent)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err = s.appendLocked(event.Event{Type: event.TypeSession, Session: &event.Session{
@@ -78,6 +87,7 @@ func (m *Manager) Create(id, cwd string, env []string, settings event.Settings) 
 		Created:      time.Now(),
 		Instructions: projectInstructions(cwd, m.deps.UserHome, m.deps.ConfigDir),
 		Settings:     settings,
+		Parent:       parent,
 	}})
 	if err != nil {
 		_ = j.close()
@@ -86,6 +96,62 @@ func (m *Manager) Create(id, cwd string, env []string, settings event.Settings) 
 	}
 	m.sessions[id] = s
 	return s, nil
+}
+
+func validCreate(id, cwd string, parent *event.Parent) error {
+	if !event.ValidID(id) {
+		return errors.New("session ids are 32 lowercase hex characters")
+	}
+	if info, err := os.Stat(cwd); err != nil || !info.IsDir() || !filepath.IsAbs(cwd) {
+		return fmt.Errorf("%s is not an absolute path of a directory", cwd)
+	}
+	if parent != nil && (!event.ValidID(parent.Session) || parent.Call == "") {
+		return errors.New(
+			"a parent needs a session id of 32 lowercase hex characters and a call id",
+		)
+	}
+	return nil
+}
+
+// checkParentLocked rejects a parent that is a child itself. Only parents
+// of this manager are checked; a parent on another machine cannot be. The
+// parent's log is read, not loaded, so that the check has no side effects.
+func (m *Manager) checkParentLocked(parent *event.Parent) error {
+	if parent == nil {
+		return nil
+	}
+	var grandparent *event.Parent
+	if s, ok := m.sessions[parent.Session]; ok {
+		grandparent = s.Info().Parent
+	} else if start, err := readStart(m.path(parent.Session)); err == nil {
+		grandparent = start.Parent
+	}
+	if grandparent != nil {
+		return ErrNested
+	}
+	return nil
+}
+
+// readStart returns the session event of a log without loading it.
+func readStart(path string) (*event.Session, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(nil, maxLogBytes)
+	if !scanner.Scan() {
+		return nil, errors.Join(scanner.Err(), errors.New("the log is empty"))
+	}
+	var e event.Event
+	if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
+		return nil, err
+	}
+	if e.Session == nil {
+		return nil, errors.New("the log does not start with a session event")
+	}
+	return e.Session, nil
 }
 
 // Get returns a session, loading it from disk when needed.
@@ -137,7 +203,7 @@ func (m *Manager) load(id string) (*Session, error) {
 			return nil, fmt.Errorf("session %s: %w", id, err)
 		}
 	}
-	s := newSession(m.deps, j, state.Session.Cwd, os.Environ())
+	s := newSession(m.deps, j, state.Session.Cwd, os.Environ(), state.Session.Parent)
 	s.state, s.events = state, events
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -181,6 +247,23 @@ func (m *Manager) List() ([]Info, error) {
 	return infos, nil
 }
 
+// Loaded describes the loaded sessions, most recently updated first. It
+// never opens a log.
+func (m *Manager) Loaded() []Info {
+	m.mu.Lock()
+	sessions := make([]*Session, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, s)
+	}
+	m.mu.Unlock()
+	infos := make([]Info, 0, len(sessions))
+	for _, s := range sessions {
+		infos = append(infos, s.Info())
+	}
+	slices.SortFunc(infos, func(a, b Info) int { return b.Updated.Compare(a.Updated) })
+	return infos
+}
+
 // peek reads the session event and the first input of a log that is not
 // loaded.
 func (m *Manager) peek(id string, entry fs.DirEntry) (Info, error) {
@@ -203,6 +286,7 @@ func (m *Manager) peek(id string, entry fs.DirEntry) (Info, error) {
 		switch {
 		case e.Session != nil:
 			info.Cwd = e.Session.Cwd
+			info.Parent = e.Session.Parent
 		case e.Input != nil:
 			info.Title = event.Title(e.Input.Text)
 		}

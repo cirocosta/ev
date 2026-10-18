@@ -20,7 +20,7 @@ import (
 
 // API is the version of this HTTP API. Clients refuse a server with
 // another one.
-const API = 3
+const API = 4
 
 // HeaderClient names the client that makes a request.
 const HeaderClient = "X-Ev-Client"
@@ -55,6 +55,7 @@ type Info struct {
 	API   int    `json:"api"`
 	Build string `json:"build"`
 	Name  string `json:"name,omitzero"`
+	Host  *Host  `json:"host,omitzero"`
 }
 
 // CreateRequest starts a session.
@@ -65,6 +66,8 @@ type CreateRequest struct {
 	Model       string   `json:"model,omitzero"`
 	Effort      string   `json:"effort,omitzero"`
 	Permissions string   `json:"permissions,omitzero"`
+	// Parent links a subagent's session to the session that started it.
+	Parent *event.Parent `json:"parent,omitzero"`
 }
 
 // InterruptRequest interrupts a turn.
@@ -142,7 +145,16 @@ type handler struct {
 }
 
 func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
-	reply(w, Info{API: API, Build: h.config.Build, Name: h.config.Name})
+	reply(w, Info{API: API, Build: h.config.Build, Name: h.config.Name, Host: h.host()})
+}
+
+// host reports the machine and its loaded sessions; it never opens logs.
+func (h *handler) host() *Host {
+	var infos []session.Info
+	if h.config.Sessions != nil {
+		infos = h.config.Sessions.Loaded()
+	}
+	return newHost(h.config.Dir, readMachine(), infos)
 }
 
 func (h *handler) create(w http.ResponseWriter, r *http.Request) {
@@ -167,7 +179,13 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	if h.trusted && len(request.Env) > 0 {
 		env = request.Env
 	}
-	s, err := h.config.Sessions.Create(request.ID, cmp.Or(request.Cwd, h.config.Dir), env, settings)
+	s, err := h.config.Sessions.Create(
+		request.ID,
+		cmp.Or(request.Cwd, h.config.Dir),
+		env,
+		settings,
+		request.Parent,
+	)
 	if err != nil {
 		failWith(w, err)
 		return

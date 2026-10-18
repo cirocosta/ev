@@ -204,16 +204,21 @@ func (t *turn) Steer() (bool, error) {
 	return delivered, nil
 }
 
+// Approve asks for a decision on call in ask mode. Concurrent calls wait
+// one after the other, since only one approval waits at a time.
 func (t *turn) Approve(ctx context.Context, call llm.ToolCall, effect string) (bool, error) {
+	t.s.approving.Lock()
+	defer t.s.approving.Unlock()
 	t.s.mu.Lock()
 	if t.s.state.Session.Settings.Permissions != event.Ask {
 		t.s.mu.Unlock()
 		return true, nil
 	}
+	id := event.NewID()
 	decision := make(chan bool, 1)
 	t.s.decision = decision
 	err := t.s.appendLocked(event.Event{Type: event.TypeApproval, Approval: &event.Approval{
-		ID: event.NewID(), CallID: call.ID, Tool: call.Name, Effect: effect,
+		ID: id, CallID: call.ID, Tool: call.Name, Effect: effect,
 	}})
 	t.s.mu.Unlock()
 	if err != nil {
@@ -223,8 +228,25 @@ func (t *turn) Approve(ctx context.Context, call llm.ToolCall, effect string) (b
 	case approved := <-decision:
 		return approved, nil
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return false, errors.Join(ctx.Err(), t.withdraw(id, decision))
 	}
+}
+
+// withdraw records that approval id no longer waits. A decision, or the
+// end of the turn, that came first already recorded it, and the fold
+// accepts one decision per approval.
+func (t *turn) withdraw(id string, decision chan bool) error {
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	if t.s.decision == decision {
+		t.s.decision = nil
+	}
+	if t.s.state.Approval == nil || t.s.state.Approval.ID != id {
+		return nil
+	}
+	return t.s.endLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
+		Approval: id, Reason: "withdrawn",
+	}})
 }
 
 func (t *turn) Compacted(summary string, keep int) error {

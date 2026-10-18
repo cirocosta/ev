@@ -111,3 +111,48 @@ func TestFoldRequiresConsecutiveSequence(t *testing.T) {
 		t.Fatal("applied an event out of sequence")
 	}
 }
+
+func child(parent *Parent) Event {
+	e := start()
+	e.Session.Parent = parent
+	return e
+}
+
+func TestFoldKeepsAValidParent(t *testing.T) {
+	parent := &Parent{Session: NewID(), Machine: "xps", Call: "call_1"}
+	s := fold(t, child(parent))
+	if s.Session.Parent == nil || *s.Session.Parent != *parent {
+		t.Fatalf("parent = %+v", s.Session.Parent)
+	}
+}
+
+func TestFoldRejectsAMalformedParent(t *testing.T) {
+	for name, parent := range map[string]*Parent{
+		"short session": {Session: "abc", Call: "c1"},
+		"upper case":    {Session: strings.ToUpper(NewID()), Call: "c1"},
+		"no call":       {Session: NewID()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := child(parent)
+			e.Seq = 1
+			if err := (&State{}).Apply(e); err == nil {
+				t.Fatal("applied a malformed parent")
+			}
+		})
+	}
+}
+
+func TestDerivedIDsAreStableAndValid(t *testing.T) {
+	parent := NewID()
+	id := ChildID(parent, "call_1")
+	if !ValidID(id) || id != ChildID(parent, "call_1") || id == ChildID(parent, "call_2") {
+		t.Fatalf("child id %q", id)
+	}
+	// sha256("a/b") starts with these 32 hex characters.
+	if got := ChildID("a", "b"); got != "c14cddc033f64b9dea80ea675cf280a0" {
+		t.Fatalf("ChildID(a, b) = %s", got)
+	}
+	if task := TaskInputID(id); !ValidID(task) || task == id || task != TaskInputID(id) {
+		t.Fatalf("task input id %q", task)
+	}
+}

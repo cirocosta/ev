@@ -112,6 +112,11 @@ func (s *State) applySession(e Event) error {
 	if e.Session == nil || e.Session.ID == "" {
 		return fmt.Errorf("missing session")
 	}
+	if p := e.Session.Parent; p != nil && (!ValidID(p.Session) || p.Call == "") {
+		return fmt.Errorf(
+			"a parent needs a session id of 32 lowercase hex characters and a call id",
+		)
+	}
 	s.Session = *e.Session
 	s.seen = make(map[string]bool)
 	return nil
