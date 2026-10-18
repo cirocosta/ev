@@ -8,7 +8,6 @@ mod crumbs;
 mod dump;
 mod editor;
 mod feed;
-#[allow(dead_code)] // drawn by the next commit
 mod flame;
 mod icons;
 mod inspector;

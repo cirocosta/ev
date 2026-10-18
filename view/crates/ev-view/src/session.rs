@@ -20,6 +20,7 @@ use crate::composer::{self, Choice, Composer, Control, Picker, Waiting};
 use crate::crumbs::{self, Reveal, Trail};
 use crate::editor::{Editor, EditorEvent};
 use crate::feed::{self, Followed};
+use crate::flame;
 use crate::inspector;
 use crate::markdown::{self, Block};
 use crate::question::{self, Asking, Draft};
@@ -147,9 +148,12 @@ pub struct SessionView {
     /// Tool card contents by entry, item, and whether the result arrived,
     /// so that a frame does not parse results again.
     tool_views: ToolCache,
-    /// The turn the timeline shows, by entry; `None` follows the latest.
-    timeline_turn: Option<usize>,
     timeline_open: bool,
+    /// Where the reader is in the timeline panel.
+    pub panel: timeline::Panel,
+    /// What the timeline panel draws, built when it shows and dropped
+    /// when the transcript or a child changes.
+    flame: RefCell<Option<Rc<flame::Model>>>,
     client: Client,
     /// The clients of every listed machine, for children elsewhere.
     clients: Clients,
@@ -296,8 +300,9 @@ impl SessionView {
             markdown: RefCell::new(HashMap::new()),
             summary: summary::Summary::default(),
             tool_views: RefCell::new(HashMap::new()),
-            timeline_turn: None,
             timeline_open: false,
+            panel: timeline::Panel::default(),
+            flame: RefCell::new(None),
             client,
             clients,
             children: HashMap::new(),
@@ -341,7 +346,7 @@ impl SessionView {
                     self.markdown.borrow_mut().clear();
                     self.tool_views.borrow_mut().clear();
                     self.children.clear();
-                    self.timeline_turn = None;
+                    self.panel = timeline::Panel::default();
                     reset = true;
                 }
                 Followed::Signal(Signal::Unreadable(seq, why)) => {
@@ -407,6 +412,7 @@ impl SessionView {
         self.sync_question(cx);
         self.sync_children(cx);
         self.relayout(reset);
+        self.flame.replace(None);
         self.summary = summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset());
         let placeholder = if self.transcript.state.turn.is_some() {
             "Steer the running turn"
@@ -434,7 +440,12 @@ impl SessionView {
     /// Follows the children the transcript shows, folded while they run
     /// or open, and stops following the others.
     fn sync_children(&mut self, cx: &mut Context<Self>) {
-        let wanted = wanted_children(&self.transcript, &self.folds, self.replayed);
+        let wanted = wanted_children(
+            &self.transcript,
+            &self.folds,
+            self.replayed,
+            self.timeline_open,
+        );
         self.children
             .retain(|call, _| wanted.iter().any(|(c, _)| c == call));
         let shown = |key: &Key| key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c));
@@ -473,6 +484,7 @@ impl SessionView {
         let Some(child) = self.children.get_mut(&call) else {
             return;
         };
+        self.flame.replace(None);
         if child.apply(batch) {
             let theirs = |key: &Key| key.call == Some(call);
             self.markdown.borrow_mut().retain(|key, _| !theirs(key));
@@ -1007,20 +1019,6 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Shows the turn `delta` turns away in the timeline.
-    pub fn step_turn(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let turns = self.turn_entries();
-        let Some(current) = self.timeline_entry(&turns) else {
-            return;
-        };
-        let at = turns.iter().position(|e| *e == current).unwrap_or(0);
-        let Some(next) = at.checked_add_signed(delta).and_then(|i| turns.get(i)) else {
-            return;
-        };
-        self.timeline_turn = (Some(next) != turns.last()).then_some(*next);
-        cx.notify();
-    }
-
     /// Scrolls the transcript to an item, such as a clicked timeline bar.
     pub fn reveal(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
         self.folds.open.insert(key.0);
@@ -1090,6 +1088,8 @@ impl SessionView {
 
     fn toggle_timeline(&mut self, cx: &mut Context<Self>) {
         self.timeline_open = !self.timeline_open;
+        self.flame.replace(None);
+        self.sync_children(cx);
         cx.notify();
     }
 
@@ -1101,20 +1101,27 @@ impl SessionView {
             .collect()
     }
 
-    fn timeline_entry(&self, turns: &[usize]) -> Option<usize> {
-        self.timeline_turn
-            .filter(|e| turns.contains(e))
-            .or(turns.last().copied())
+    /// What the timeline panel draws, while it shows.
+    pub fn flame_model(&self) -> Option<Rc<flame::Model>> {
+        if !self.timeline_open {
+            return None;
+        }
+        let mut cache = self.flame.borrow_mut();
+        if cache.is_none() {
+            let children: flame::Children = self
+                .children
+                .iter()
+                .map(|(call, child)| (*call, &child.transcript))
+                .collect();
+            let now = chrono::Utc::now().fixed_offset();
+            *cache = Some(Rc::new(flame::build(&self.transcript, &children, now)));
+        }
+        cache.clone()
     }
 
     fn timeline(&self, view: &Entity<Self>) -> Option<AnyElement> {
-        let turns = self.turn_entries();
-        let entry = self.timeline_entry(&turns)?;
-        let Some(Entry::Turn(turn)) = self.transcript.entries.get(entry) else {
-            return None;
-        };
-        let number = turns.iter().position(|e| *e == entry)? + 1;
-        Some(timeline::render(turn, number, turns.len(), entry, view))
+        let model = self.flame_model()?;
+        Some(timeline::render(&self.panel, &model, view))
     }
 
     fn tool_view(
@@ -1648,8 +1655,10 @@ fn wanted_children(
     t: &Transcript,
     folds: &Folds,
     live: bool,
+    timeline: bool,
 ) -> Vec<((usize, usize), ev_protocol::Child)> {
     let mut wanted = Vec::new();
+    let mut extra = 0;
     for (entry, e) in t.entries.iter().enumerate() {
         let Entry::Turn(turn) = e else { continue };
         for (item, i) in turn.items.iter().enumerate() {
@@ -1657,6 +1666,10 @@ fn wanted_children(
             let Some(child) = &tool.child else { continue };
             let running = live && turn.end.is_none() && tool.result.is_none();
             if running || folds.calls.contains(&Key::top(entry, item)) {
+                wanted.push(((entry, item), child.clone()));
+            } else if timeline && extra < TIMELINE_CHILDREN {
+                // the timeline shows what every child did.
+                extra += 1;
                 wanted.push(((entry, item), child.clone()));
             }
         }
@@ -2021,6 +2034,10 @@ impl Render for SessionView {
 
 const PLACEHOLDER: &str = "Send a message";
 
+/// The most children the open timeline follows beyond those shown in
+/// place, so a session with many subagents stays cheap.
+const TIMELINE_CHILDREN: usize = 32;
+
 /// What the window takes beside the bar's crumbs: the sidebar, the
 /// inspector, and the bar's padding.
 const CHROME: f32 = 272. + 300. + 48.;
@@ -2288,20 +2305,25 @@ mod tests {
         let running = Transcript::from_events(&all[..result]);
         let folds = Folds::default();
         assert!(
-            wanted_children(&running, &folds, false).is_empty(),
+            wanted_children(&running, &folds, false, false).is_empty(),
             "a replay does not load every child it passes"
         );
-        assert_eq!(wanted_children(&running, &folds, true).len(), 1);
+        assert_eq!(wanted_children(&running, &folds, true, false).len(), 1);
 
         let done = transcript("subagent");
         assert!(
-            wanted_children(&done, &folds, true).is_empty(),
+            wanted_children(&done, &folds, true, false).is_empty(),
             "a finished child shows only when opened"
+        );
+        assert_eq!(
+            wanted_children(&done, &folds, false, true).len(),
+            1,
+            "the open timeline follows every child"
         );
         let mut folds = Folds::default();
         let call = subagent_call(&done);
         folds.calls.insert(Key::top(call.0, call.1));
-        let wanted = wanted_children(&done, &folds, false);
+        let wanted = wanted_children(&done, &folds, false, false);
         assert_eq!(wanted.len(), 1);
         assert_eq!(wanted[0].1.machine, "xps");
     }

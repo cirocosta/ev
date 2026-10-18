@@ -1,140 +1,298 @@
-//! The timeline strip: one turn laid out in time, with a lane for the
-//! model, one for this machine's tools, and one per machine that ran a
-//! subagent.
+//! The timeline panel: where the session's time went, as a flame chart
+//! laid out in time or a flame graph that adds it up by what ran. Both
+//! hang top-down from the session, are painted on a canvas so thousands
+//! of steps stay cheap, and zoom into a span on click.
 
-use ev_protocol::{Item, Time, Turn};
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, Div, ElementId, Entity, IntoElement, ParentElement, Styled, div, prelude::*, px,
-    relative,
+    AnyElement, App, Bounds, Div, Entity, Hsla, IntoElement, MouseButton, ParentElement, Pixels,
+    Point, Rgba, ScrollWheelEvent, SharedString, Styled, TextRun, Window, canvas, div, fill,
+    outline, point, prelude::*, px, size,
 };
 
 use crate::cards::clickable;
+use crate::flame::{Chart, Frame, Kind, Model};
 use crate::session::SessionView;
-use crate::summary::{Activity, stretches};
 use crate::theme;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Lane {
-    pub name: String,
-    pub bars: Vec<Bar>,
+/// The height of a row, its 1px gap included.
+const ROW: f32 = 17.;
+/// The most rows that show before the panel scrolls.
+const MAX_ROWS: usize = 10;
+const LABEL_SIZE: f32 = 11.;
+/// About how wide a character of a label is, to cut a label before
+/// shaping it.
+const CHAR_WIDTH: f32 = 6.;
+/// The most characters of a zoom level's label.
+const CRUMB_CHARS: usize = 36;
+/// The narrowest zoom, in milliseconds of the axis.
+const MIN_WINDOW: f64 = 50.;
+
+/// What the panel shows and where the reader is in it.
+#[derive(Debug, Default)]
+pub struct Panel {
+    /// Shows the flame graph rather than the flame chart.
+    pub graph: bool,
+    /// The chart's zoom levels: the shown part of the axis and the span
+    /// zoomed into; panning moves the last.
+    pub zoom: Vec<(f64, f64, String)>,
+    /// The graph's zoomed frame, by child index from the root.
+    pub path: Vec<usize>,
+    pub hover: Option<Hover>,
+    /// Where the canvas was last painted, for the pointer to find spans.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
-/// A stretch of a lane, in milliseconds from the start of the turn.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Bar {
-    pub start: i64,
-    pub end: i64,
-    pub label: String,
-    /// The turn item the bar stands for, to scroll to on click.
-    pub item: Option<usize>,
+/// What the pointer is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hover {
+    Span(usize),
+    Break(usize),
+    Cell(usize),
 }
 
-/// The lanes of a turn and its length in milliseconds.
-pub fn lanes(turn: &Turn, now: Time) -> (Vec<Lane>, i64) {
-    let end = turn.end.as_ref().map_or(now, |(time, _)| *time);
-    let at = |time: Time| (time - turn.start).num_milliseconds().max(0);
-    let mut tools = Lane {
-        name: "tools".into(),
-        bars: Vec::new(),
-    };
-    let mut machines: Vec<Lane> = Vec::new();
-    let mut busy = Vec::new();
-    for (index, item) in turn.items.iter().enumerate() {
-        let Item::Tool(tool) = item else { continue };
-        let finished = tool.result.as_ref().map_or(end, |r| r.time).min(end);
-        busy.push((tool.time, finished));
-        let bar = Bar {
-            start: at(tool.time),
-            end: at(finished),
-            label: format!("{} {}", tool.call.name, crate::tools::hint(&tool.call)),
-            item: Some(index),
+impl Panel {
+    /// The part of the axis the chart shows.
+    fn window(&self, chart: &Chart) -> (f64, f64) {
+        self.zoom
+            .last()
+            .map_or((0., chart.length), |(start, end, _)| (*start, *end))
+    }
+
+    /// Zooms the chart into a span, with a little room on each side.
+    pub fn zoom_into(&mut self, chart: &Chart, index: usize) {
+        let Some(span) = chart.spans.get(index) else {
+            return;
         };
-        match &tool.child {
-            Some(child) => {
-                let name = if child.machine.is_empty() {
-                    "subagent".to_string()
-                } else {
-                    child.machine.clone()
-                };
-                match machines.iter_mut().find(|lane| lane.name == name) {
-                    Some(lane) => lane.bars.push(bar),
-                    None => machines.push(Lane {
-                        name,
-                        bars: vec![bar],
-                    }),
+        let room = (span.end - span.start).max(MIN_WINDOW) * 0.02;
+        let start = (span.start - room).max(0.);
+        let end = (span.end + room).min(chart.length).max(start + MIN_WINDOW);
+        if self.window(chart) != (start, end) {
+            self.zoom.push((start, end, span.label.clone()));
+        }
+    }
+
+    /// Moves the zoomed chart by `pixels` of a canvas `width` wide.
+    pub fn pan(&mut self, chart: &Chart, pixels: f32, width: f32) -> bool {
+        let Some((start, end, _)) = self.zoom.last_mut() else {
+            return false;
+        };
+        let shown = *end - *start;
+        let by = f64::from(pixels / width.max(1.)) * shown;
+        let moved = (*start + by).clamp(0., (chart.length - shown).max(0.));
+        if (moved - *start).abs() < f64::EPSILON {
+            return false;
+        }
+        *start = moved;
+        *end = moved + shown;
+        true
+    }
+
+    /// Finds what is under a point of the window.
+    fn hit(&self, model: &Model, at: Point<Pixels>) -> Option<Hover> {
+        let bounds = self.bounds.get();
+        if !bounds.contains(&at) {
+            return None;
+        }
+        let x = f32::from(at.x - bounds.origin.x);
+        let width = f32::from(bounds.size.width).max(1.);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let row = (f32::from(at.y - bounds.origin.y) / ROW) as usize;
+        if self.graph {
+            let cells = cells(&model.graph, &self.path);
+            let fraction = f64::from(x / width);
+            return cells
+                .iter()
+                .position(|c| c.row == row && c.start <= fraction && fraction <= c.end)
+                .map(Hover::Cell);
+        }
+        let chart = &model.chart;
+        let (start, end) = self.window(chart);
+        let per_pixel = (end - start) / f64::from(width);
+        let v = start + f64::from(x) * per_pixel;
+        if let Some(spans) = chart.rows.get(row) {
+            // the last span that starts at or before the point, give or
+            // take a pixel, so that slivers can be found.
+            let after = spans.partition_point(|&i| chart.spans[i].start <= v + per_pixel);
+            if let Some(&i) = after.checked_sub(1).and_then(|a| spans.get(a))
+                && chart.spans[i].end >= v - per_pixel
+            {
+                return Some(Hover::Span(i));
+            }
+        }
+        chart
+            .breaks
+            .iter()
+            .position(|b| b.start <= v && v <= b.end)
+            .map(Hover::Break)
+    }
+
+    /// What the line under the panel says.
+    fn detail(&self, model: &Model) -> Option<String> {
+        match self.hover? {
+            Hover::Span(i) => model.chart.spans.get(i).map(|s| s.detail.clone()),
+            Hover::Break(i) => model
+                .chart
+                .breaks
+                .get(i)
+                .map(|b| format!("{} between turns, folded", b.label)),
+            Hover::Cell(i) => cells(&model.graph, &self.path)
+                .get(i)
+                .map(|c| c.detail.clone()),
+        }
+    }
+}
+
+/// Handles the pointer and wheel for the panel's canvas.
+impl SessionView {
+    fn panel_hover(&mut self, at: Point<Pixels>, cx: &mut gpui::Context<Self>) {
+        let Some(model) = self.flame_model() else {
+            return;
+        };
+        let hover = self.panel.hit(&model, at);
+        if self.panel.hover != hover {
+            self.panel.hover = hover;
+            cx.notify();
+        }
+    }
+
+    fn panel_click(&mut self, at: Point<Pixels>, cx: &mut gpui::Context<Self>) {
+        let Some(model) = self.flame_model() else {
+            return;
+        };
+        match self.panel.hit(&model, at) {
+            Some(Hover::Span(i)) => {
+                self.panel.zoom_into(&model.chart, i);
+                if let Some(target) = model.chart.spans[i].target {
+                    self.jump(target, cx);
                 }
             }
-            None => tools.bars.push(bar),
+            Some(Hover::Cell(i)) => {
+                if let Some(cell) = cells(&model.graph, &self.panel.path).get(i) {
+                    self.panel.path.clone_from(&cell.path);
+                }
+            }
+            _ => return,
+        }
+        self.panel.hover = None;
+        cx.notify();
+    }
+
+    fn panel_wheel(&mut self, e: &ScrollWheelEvent, cx: &mut gpui::Context<Self>) {
+        let Some(model) = self.flame_model() else {
+            return;
+        };
+        let delta = e.delta.pixel_delta(px(ROW));
+        let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+        if self.panel.graph || dx.abs() <= dy.abs() {
+            return;
+        }
+        let width = f32::from(self.panel.bounds.get().size.width);
+        if self.panel.pan(&model.chart, -dx, width) {
+            cx.stop_propagation();
+            cx.notify();
         }
     }
-    let mut model = Lane {
-        name: "model".into(),
-        bars: Vec::new(),
-    };
-    let mut parts = Vec::new();
-    stretches(&mut parts, turn.start, end, busy);
-    let mut cursor = 0;
-    for (activity, ms) in parts {
-        if activity == Activity::Model {
-            model.bars.push(Bar {
-                start: cursor,
-                end: cursor + ms,
-                label: "model".into(),
-                item: None,
-            });
+
+    /// Zooms out to `level` zoom levels deep.
+    pub fn panel_zoom_out(&mut self, level: usize, cx: &mut gpui::Context<Self>) {
+        if self.panel.graph {
+            self.panel.path.truncate(level);
+        } else {
+            self.panel.zoom.truncate(level);
         }
-        cursor += ms;
+        self.panel.hover = None;
+        cx.notify();
     }
-    let mut lanes = vec![model];
-    if !tools.bars.is_empty() {
-        lanes.push(tools);
+
+    pub fn panel_mode(&mut self, graph: bool, cx: &mut gpui::Context<Self>) {
+        self.panel.graph = graph;
+        self.panel.hover = None;
+        cx.notify();
     }
-    lanes.extend(machines);
-    (lanes, at(end).max(1))
 }
 
-pub fn render(
-    turn: &Turn,
-    number: usize,
-    turns: usize,
-    entry: usize,
-    view: &Entity<SessionView>,
-) -> AnyElement {
-    let (lanes, total) = lanes(turn, chrono::Utc::now().fixed_offset());
-    let step = |id: &'static str, label: &'static str, delta: isize, enabled: bool| {
-        let view = view.clone();
-        clickable(id)
-            .w(px(20.))
-            .flex()
-            .justify_center()
-            .rounded_md()
-            .text_color(if enabled {
-                theme::muted()
-            } else {
-                theme::border()
-            })
-            .when(enabled, |button| {
-                button
-                    .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
-                    .on_click(move |_, _, cx| view.update(cx, |v, cx| v.step_turn(delta, cx)))
-            })
-            .child(label)
+pub fn render(panel: &Panel, model: &Rc<Model>, view: &Entity<SessionView>) -> AnyElement {
+    let rows = if panel.graph {
+        cells(&model.graph, &panel.path)
+            .iter()
+            .map(|c| c.row + 1)
+            .max()
+            .unwrap_or(1)
+    } else {
+        model.chart.rows.len().max(1)
     };
-    let header = div()
-        .flex()
-        .items_center()
+    #[allow(clippy::cast_precision_loss)] // a few rows
+    let height = rows as f32 * ROW;
+    #[allow(clippy::cast_precision_loss)]
+    let cap = MAX_ROWS as f32 * ROW;
+    let surface = {
+        let (model, bounds) = (model.clone(), panel.bounds.clone());
+        let state = (panel.graph, panel.window(&model.chart), panel.path.clone());
+        let hover = panel.hover;
+        let (move_view, click_view, wheel_view, leave_view) =
+            (view.clone(), view.clone(), view.clone(), view.clone());
+        div()
+            .id("flame-surface")
+            .w_full()
+            .h(px(height))
+            .cursor_pointer()
+            .on_mouse_move(move |e, _, cx| {
+                move_view.update(cx, |v, cx| v.panel_hover(e.position, cx));
+            })
+            .on_hover(move |inside, _, cx| {
+                if !inside {
+                    leave_view.update(cx, |v, cx| {
+                        if v.panel.hover.take().is_some() {
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                cx.stop_propagation();
+                click_view.update(cx, |v, cx| v.panel_click(e.position, cx));
+            })
+            .on_scroll_wheel(move |e, _, cx| {
+                wheel_view.update(cx, |v, cx| v.panel_wheel(e, cx));
+            })
+            .child(
+                canvas(
+                    move |b, _, _| bounds.set(b),
+                    move |b, (), window, cx| {
+                        let (graph, shown, path) = state;
+                        if graph {
+                            paint_graph(b, &model.graph, &path, hover, window, cx);
+                        } else {
+                            paint_chart(b, &model.chart, shown, hover, window, cx);
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    };
+    let body = div()
+        .id("flame-scroll")
+        .w_full()
+        .max_h(px(cap))
+        .overflow_y_scroll()
+        .child(surface);
+    let hint = if panel.graph {
+        "Click a frame to zoom into it"
+    } else if panel.zoom.is_empty() {
+        "Click a span to zoom into it"
+    } else {
+        "Click a span to zoom further; scroll sideways to pan"
+    };
+    let line = div()
+        .h(px(16.))
         .text_xs()
-        .text_color(theme::muted())
-        .child(step("turn-back", "◂", -1, number > 1))
-        .child(div().mx_1().child(format!("Turn {number} of {turns}")))
-        .child(step("turn-next", "▸", 1, number < turns))
-        .child(
-            div()
-                .ml_auto()
-                .text_color(theme::faint())
-                .child(theme::duration(total)),
-        );
-    let strip = div()
+        .text_color(theme::faint())
+        .truncate()
+        .child(panel.detail(model).unwrap_or_else(|| hint.into()));
+    let frame = div()
         .w_full()
         .max_w(px(theme::MEASURE))
         .flex()
@@ -144,135 +302,455 @@ pub fn render(
         .py_2p5()
         .rounded_lg()
         .bg(theme::panel())
-        .child(header)
-        .children(
-            lanes
-                .iter()
-                .enumerate()
-                .map(|(index, lane)| render_lane(lane, total, entry, index, view)),
-        );
+        .child(header(panel, model, view))
+        .children(crumbs(panel, model, view))
+        .child(body)
+        .child(line);
     div()
         .flex()
         .px_6()
         .pt_2()
         .pb_1()
-        .child(strip)
+        .child(frame)
         .into_any_element()
 }
 
-#[allow(clippy::cast_precision_loss)] // a position on a strip needs no precision
-fn share(part: i64, total: i64) -> f32 {
-    part as f32 / total as f32
-}
-
-fn render_lane(
-    lane: &Lane,
-    total: i64,
-    entry: usize,
-    lane_index: usize,
-    view: &Entity<SessionView>,
-) -> Div {
-    let model = lane.name == "model";
-    let color = if model { theme::model() } else { theme::tool() };
-    let track = div()
-        .relative()
-        .flex_1()
-        .h(px(16.))
-        .rounded_md()
-        .bg(theme::hover())
-        .children(lane.bars.iter().enumerate().map(|(index, bar)| {
-            let width = share((bar.end - bar.start).max(total / 300), total);
-            let mut element = div()
-                .id(ElementId::NamedInteger(
-                    format!("bar-{lane_index}").into(),
-                    index as u64,
-                ))
-                .absolute()
-                .top_0()
-                .h_full()
-                .left(relative(share(bar.start, total)))
-                .w(relative(width))
-                .rounded_md()
-                .bg(color)
-                .overflow_hidden()
-                .px_1p5()
-                .text_xs()
-                .line_height(px(16.))
-                .text_color(theme::text())
-                .whitespace_nowrap();
-            // a label only where it fits; narrow bars say nothing.
-            if !model && width > 0.16 {
-                element = element.child(bar.label.clone());
-            }
-            if let Some(item) = bar.item {
-                let view = view.clone();
-                element = element
-                    .cursor_pointer()
-                    .hover(|b| b.opacity(0.8))
-                    .on_click(move |_, _, cx| view.update(cx, |v, cx| v.reveal((entry, item), cx)));
-            }
-            element
-        }));
+/// The summary and the switch between the two views.
+fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
+    let option = |id: &'static str, label: &'static str, graph: bool| {
+        let active = panel.graph == graph;
+        let view = view.clone();
+        clickable(id)
+            .px_2()
+            .rounded_md()
+            .text_color(if active {
+                theme::text()
+            } else {
+                theme::muted()
+            })
+            .when(active, |b| b.bg(theme::raised()))
+            .when(!active, |b| b.hover(|b| b.text_color(theme::text())))
+            .on_click(move |_, _, cx| view.update(cx, |v, cx| v.panel_mode(graph, cx)))
+            .child(label)
+    };
     div()
         .flex()
         .items_center()
+        .gap_3()
+        .text_xs()
         .child(
             div()
-                .w(px(76.))
-                .flex_none()
+                .flex_1()
+                .min_w_0()
                 .truncate()
-                .text_xs()
-                .text_color(theme::faint())
-                .child(lane.name.clone()),
+                .text_color(theme::muted())
+                .child(model.summary.clone()),
         )
-        .child(track)
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .p(px(2.))
+                .rounded_md()
+                .bg(theme::hover())
+                .child(option("flame-chart", "Flame chart", false))
+                .child(option("flame-graph", "Flame graph", true)),
+        )
+}
+
+/// The zoom levels, each a link back to it, when zoomed.
+fn crumbs(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Option<Div> {
+    let labels: Vec<String> = if panel.graph {
+        let mut frame = &model.graph;
+        let mut labels = Vec::new();
+        for &i in &panel.path {
+            frame = frame.children.get(i)?;
+            labels.push(frame.label.clone());
+        }
+        labels
+    } else {
+        panel
+            .zoom
+            .iter()
+            .map(|(_, _, label)| label.clone())
+            .collect()
+    };
+    let labels: Vec<String> = labels.iter().map(|l| short(l, CRUMB_CHARS)).collect();
+    if labels.is_empty() {
+        return None;
+    }
+    let link = |id: usize, label: String, level: usize, current: bool| {
+        let view = view.clone();
+        clickable(("flame-crumb", id))
+            .text_color(if current {
+                theme::text()
+            } else {
+                theme::muted()
+            })
+            .when(!current, |b| {
+                b.hover(|b| b.text_color(theme::text()))
+                    .on_click(move |_, _, cx| view.update(cx, |v, cx| v.panel_zoom_out(level, cx)))
+            })
+            .child(label)
+    };
+    let last = labels.len();
+    let mut row =
+        div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_xs()
+            .child(link(0, "All".into(), 0, false));
+    for (i, label) in labels.into_iter().enumerate() {
+        row = row
+            .child(div().text_color(theme::faint()).child("/"))
+            .child(link(i + 1, label, i + 1, i + 1 == last));
+    }
+    let shown = if panel.graph {
+        String::new()
+    } else {
+        let (start, end) = panel.window(&model.chart);
+        #[allow(clippy::cast_possible_truncation)] // milliseconds of a session
+        let ms = (end - start) as i64;
+        format!("{} shown", theme::duration(ms))
+    };
+    let reset = {
+        let view = view.clone();
+        clickable("flame-reset")
+            .text_color(theme::link())
+            .on_click(move |_, _, cx| view.update(cx, |v, cx| v.panel_zoom_out(0, cx)))
+            .child("Reset")
+    };
+    Some(
+        row.child(div().flex_1())
+            .child(div().text_color(theme::faint()).child(shown))
+            .child(reset),
+    )
+}
+
+/// The fill of a span of `kind`: calm, and quieter for what waits.
+fn color(kind: Kind) -> Rgba {
+    let with = |c: Rgba, a: f32| Rgba { a, ..c };
+    match kind {
+        Kind::Session | Kind::Turn => theme::selected(),
+        Kind::Model => theme::model(),
+        Kind::Tool => with(theme::tool(), 0.85),
+        Kind::Subagent => with(theme::tool(), 0.45),
+        Kind::Approval => with(theme::accent(), 0.45),
+        Kind::Queued => with(theme::accent(), 0.2),
+        Kind::Compact => with(theme::model(), 0.55),
+    }
+}
+
+/// Paints one span from `x0` to `x1` on `row`, with its label where it
+/// fits; the 1px gaps fall at its right and bottom.
+#[allow(clippy::too_many_arguments)] // one span's geometry and look
+fn paint_span(
+    b: Bounds<Pixels>,
+    row: usize,
+    (x0, x1): (f32, f32),
+    kind: Kind,
+    label: &str,
+    hovered: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    #[allow(clippy::cast_precision_loss)]
+    let y = row as f32 * ROW;
+    let width = (x1 - x0 - 1.).max(1.);
+    let rect = Bounds::new(
+        b.origin + point(px(x0), px(y)),
+        size(px(width), px(ROW - 1.)),
+    );
+    let mut quad = fill(rect, color(kind));
+    if width > 4. {
+        quad.corner_radii = px(3.).into();
+    }
+    window.paint_quad(quad);
+    if hovered {
+        let mut edge = outline(rect, Hsla::from(theme::muted()), gpui::BorderStyle::Solid);
+        edge.corner_radii = px(3.).into();
+        window.paint_quad(edge);
+    }
+    let text = if matches!(kind, Kind::Turn | Kind::Session) {
+        theme::muted()
+    } else {
+        theme::text()
+    };
+    paint_label(rect, label, text, window, cx);
+}
+
+/// `text` cut to at most `chars` characters, marked where it was cut.
+fn short(text: &str, chars: usize) -> String {
+    if text.chars().count() <= chars {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(chars.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// Paints `label` inside `rect` when at least a few characters fit.
+fn paint_label(rect: Bounds<Pixels>, label: &str, color: Rgba, window: &mut Window, cx: &mut App) {
+    let room = f32::from(rect.size.width) - 10.;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let chars = (room / CHAR_WIDTH) as usize;
+    if chars < label.chars().count().min(4) || label.is_empty() {
+        return;
+    }
+    let text = short(label, chars);
+    let run = TextRun {
+        len: text.len(),
+        font: gpui::font(theme::SANS),
+        color: color.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line =
+        window
+            .text_system()
+            .shape_line(SharedString::from(text), px(LABEL_SIZE), &[run], None);
+    if f32::from(line.width) > room + 4. {
+        return;
+    }
+    let _ = line.paint(
+        rect.origin + point(px(5.), px(0.)),
+        rect.size.height,
+        window,
+        cx,
+    );
+}
+
+fn paint_chart(
+    b: Bounds<Pixels>,
+    chart: &Chart,
+    (start, end): (f64, f64),
+    hover: Option<Hover>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let width = f32::from(b.size.width);
+    let scale = f64::from(width) / (end - start).max(1.);
+    #[allow(clippy::cast_possible_truncation)] // pixels on a canvas
+    let x = |v: f64| ((v - start) * scale) as f32;
+    for brk in &chart.breaks {
+        if brk.end < start || brk.start > end {
+            continue;
+        }
+        paint_break(b, (x(brk.start), x(brk.end)), &brk.label, window, cx);
+    }
+    for (row, spans) in chart.rows.iter().enumerate() {
+        let first = spans.partition_point(|&i| chart.spans[i].end < start);
+        let mut last_px = f32::MIN;
+        for &i in &spans[first..] {
+            let span = &chart.spans[i];
+            if span.start > end {
+                break;
+            }
+            let (x0, x1) = (x(span.start).max(-2.), x(span.end).min(width + 2.));
+            // slivers that fall on a pixel already painted add nothing.
+            if x1 - x0 < 1. && x0.floor() <= last_px {
+                continue;
+            }
+            last_px = x1.ceil();
+            let hovered = hover == Some(Hover::Span(i));
+            paint_span(
+                b,
+                row,
+                (x0, x1),
+                span.kind,
+                &span.label,
+                hovered,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+/// Marks folded idle time: two hairlines and how long it was.
+fn paint_break(
+    b: Bounds<Pixels>,
+    (x0, x1): (f32, f32),
+    label: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let height = b.size.height;
+    for at in [x0 + 2., x1 - 3.] {
+        window.paint_quad(fill(
+            Bounds::new(b.origin + point(px(at), px(0.)), size(px(1.), height)),
+            theme::border(),
+        ));
+    }
+    let rect = Bounds::new(
+        b.origin + point(px(x0 + 2.), px(0.)),
+        size(px((x1 - x0 - 4.).max(0.)), px(ROW - 1.)),
+    );
+    // "6m idle" where it fits, else "6m".
+    #[allow(clippy::cast_precision_loss)]
+    let fits = label.chars().count() as f32 * CHAR_WIDTH + 10. <= f32::from(rect.size.width);
+    let label = if fits {
+        label
+    } else {
+        label.split(' ').next().unwrap_or(label)
+    };
+    paint_label(rect, label, theme::faint(), window, cx);
+}
+
+/// A frame of the flame graph laid out: its row and its share of the
+/// width, from 0 to 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tile {
+    pub row: usize,
+    pub start: f64,
+    pub end: f64,
+    pub kind: Kind,
+    pub label: String,
+    pub detail: String,
+    /// The frame, by child index from the root.
+    pub path: Vec<usize>,
+}
+
+/// Lays the graph out from the frame at `path`: the frames above it full
+/// width, then everything under it by its share of its time.
+pub fn cells(root: &Frame, path: &[usize]) -> Vec<Tile> {
+    let mut out = Vec::new();
+    let mut frame = root;
+    let total = root.ms.max(1);
+    for depth in 0..=path.len() {
+        out.push(cell(frame, depth, (0., 1.), total, &path[..depth]));
+        if let Some(next) = path.get(depth).and_then(|&i| frame.children.get(i)) {
+            frame = next;
+        } else {
+            break;
+        }
+    }
+    let depth = out.len() - 1;
+    let mut trail = path[..depth].to_vec();
+    lay(frame, depth, (0., 1.), total, &mut trail, &mut out);
+    out
+}
+
+fn cell(frame: &Frame, row: usize, (start, end): (f64, f64), total: i64, path: &[usize]) -> Tile {
+    #[allow(clippy::cast_precision_loss)]
+    let share = frame.ms as f64 * 100. / total as f64;
+    Tile {
+        row,
+        start,
+        end,
+        kind: frame.kind,
+        label: frame.label.clone(),
+        detail: format!(
+            "{} · {} · {share:.0}% of the session",
+            frame.label,
+            theme::duration(frame.ms)
+        ),
+        path: path.to_vec(),
+    }
+}
+
+fn lay(
+    frame: &Frame,
+    row: usize,
+    (start, end): (f64, f64),
+    total: i64,
+    path: &mut Vec<usize>,
+    out: &mut Vec<Tile>,
+) {
+    let mut at = start;
+    #[allow(clippy::cast_precision_loss)]
+    let per_ms = (end - start) / frame.ms.max(1) as f64;
+    for (i, child) in frame.children.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let to = at + child.ms as f64 * per_ms;
+        path.push(i);
+        out.push(cell(child, row + 1, (at, to), total, path));
+        if to - at > 1e-4 {
+            lay(child, row + 1, (at, to), total, path, out);
+        }
+        path.pop();
+        at = to;
+    }
+}
+
+fn paint_graph(
+    b: Bounds<Pixels>,
+    root: &Frame,
+    path: &[usize],
+    hover: Option<Hover>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let width = f64::from(f32::from(b.size.width));
+    for (index, c) in cells(root, path).iter().enumerate() {
+        #[allow(clippy::cast_possible_truncation)]
+        let (x0, x1) = ((c.start * width) as f32, (c.end * width) as f32);
+        if x1 - x0 < 0.5 {
+            continue;
+        }
+        let hovered = hover == Some(Hover::Cell(index));
+        paint_span(b, c.row, (x0, x1), c.kind, &c.label, hovered, window, cx);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ev_protocol::{Event, Transcript};
 
-    fn turn(name: &str) -> Turn {
-        let path = format!(
-            "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let events: Vec<Event> = std::fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        Transcript::from_events(&events)
-            .turns()
-            .next()
-            .unwrap()
-            .clone()
+    fn frame(label: &str, ms: i64, children: Vec<Frame>) -> Frame {
+        Frame {
+            label: label.into(),
+            kind: Kind::Tool,
+            ms,
+            children,
+        }
     }
 
     #[test]
-    fn subagents_get_a_lane_per_machine() {
-        let t = turn("subagent");
-        let (lanes, total) = lanes(&t, t.start);
-        let names: Vec<_> = lanes.iter().map(|l| l.name.as_str()).collect();
-        assert_eq!(names, ["model", "tools", "xps"]);
-        assert_eq!(
-            lanes[1].bars[0].item,
-            Some(1),
-            "the machines call is item 1"
+    fn a_zoomed_frame_fills_the_width_under_its_parents() {
+        let root = frame(
+            "session",
+            10,
+            vec![
+                frame("a", 6, vec![frame("x", 3, vec![]), frame("y", 3, vec![])]),
+                frame("b", 4, vec![]),
+            ],
         );
-        assert!(lanes[2].bars[0].label.starts_with("subagent xps"));
-        assert!((12_000..13_000).contains(&total));
-        let model: i64 = lanes[0].bars.iter().map(|b| b.end - b.start).sum();
-        let tools: i64 = lanes[1..]
+        let all = cells(&root, &[]);
+        let b = all.iter().find(|c| c.label == "b").unwrap();
+        assert_eq!((b.row, b.path.as_slice()), (1, &[1][..]));
+        assert!((b.start - 0.6).abs() < 1e-9 && (b.end - 1.).abs() < 1e-9);
+
+        let zoomed = cells(&root, &[0]);
+        let labels: Vec<_> = zoomed
             .iter()
-            .flat_map(|l| &l.bars)
-            .map(|b| b.end - b.start)
-            .sum();
+            .map(|c| (c.label.as_str(), c.row, c.start, c.end))
+            .collect();
         assert_eq!(
-            model + tools,
-            total,
-            "sequential calls split the turn exactly"
+            labels,
+            [
+                ("session", 0, 0., 1.),
+                ("a", 1, 0., 1.),
+                ("x", 2, 0., 0.5),
+                ("y", 2, 0.5, 1.)
+            ]
         );
+        assert!(zoomed[1].detail.contains("60% of the session"));
+    }
+
+    #[test]
+    fn panning_stays_on_the_axis() {
+        let chart = Chart {
+            length: 1000.,
+            ..Chart::default()
+        };
+        let mut panel = Panel::default();
+        assert!(!panel.pan(&chart, 10., 100.), "nothing pans unzoomed");
+        panel.zoom.push((100., 200., "x".into()));
+        assert!(panel.pan(&chart, 50., 100.));
+        assert_eq!(panel.window(&chart), (150., 250.));
+        panel.pan(&chart, -10_000., 100.);
+        assert_eq!(panel.window(&chart), (0., 100.));
     }
 }
