@@ -2,28 +2,16 @@
 
 mod cli;
 mod dump;
+mod feed;
+mod root;
+mod session;
+mod theme;
 
 use gpui::{
-    App, Application, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px,
-    rgb, size,
+    App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 
-const USAGE: &str = "usage: ev-view [sessions | dump FILE | dump --live SESSION]";
-
-struct Hello;
-
-impl Render for Hello {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgb(0x0012_1418))
-            .text_color(rgb(0x00e3_e6ec))
-            .child("ev-view")
-    }
-}
+const USAGE: &str = "usage: ev-view [open SESSION | sessions | dump FILE | dump --live SESSION]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,7 +21,8 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => open_window(),
+        [] => open_window(None),
+        ["open", session] => open_window(Some((*session).to_string())),
         ["sessions"] => exit_on_error(cli::sessions()),
         ["dump", "--live", session] => exit_on_error(cli::dump(session, true)),
         ["dump", path] => exit_on_error(cli::dump(path, false)),
@@ -51,17 +40,21 @@ fn exit_on_error(result: Result<(), String>) {
     }
 }
 
-fn open_window() {
+fn open_window(open: Option<String>) {
     Application::new().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
+        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("ev-view".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Hello),
+            |_, cx| cx.new(|cx| root::Root::new(open, cx)),
         )
-        .unwrap();
+        .expect("open the window");
         cx.activate(true);
     });
 }

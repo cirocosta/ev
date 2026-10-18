@@ -3,10 +3,12 @@
 //! connection.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Where a server listens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +52,7 @@ pub fn get(
     let mut conn: Box<dyn Conn> = match endpoint {
         Endpoint::Socket(path) => Box::new(UnixStream::connect(path)?),
         Endpoint::Tcp(addr) => {
-            let stream = TcpStream::connect(addr)?;
+            let stream = connect(addr)?;
             stream.set_nodelay(true)?;
             Box::new(stream)
         }
@@ -80,6 +82,18 @@ pub fn get(
         Framing::Close => Box::new(reader),
     };
     Ok(Response { status, body })
+}
+
+/// Connects without waiting long for a machine that went away.
+fn connect(addr: &str) -> io::Result<TcpStream> {
+    let mut last = None;
+    for resolved in addr.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&resolved, CONNECT_TIMEOUT) {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.unwrap_or_else(|| invalid(&format!("no address for {addr}"))))
 }
 
 /// Moves the connection from the head timeout to the idle timeout once
