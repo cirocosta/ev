@@ -282,6 +282,38 @@ fn tool_results_keep_their_facts() {
 }
 
 #[test]
+fn tests_facts_decode_tolerantly() {
+    let m: ev_protocol::Message = serde_json::from_str(
+        r#"{"role":"tool","facts":{"shell":{"id":"sh1","exit_code":1},"tests":{"runner":"go",
+        "files":[{"file":"example.com/m","tests":2,"cases":[{"name":"TestA","status":"pass",
+        "duration_ms":3},{"name":"TestB","status":"fail","message":"want 2","location":"m_test.go:9",
+        "extra":true}]}],"totals":{"tests":2,"passed":1,"failed":1}}}}"#,
+    )
+    .unwrap();
+    let facts = m.facts.unwrap();
+    let tests = facts.tests.unwrap();
+    assert_eq!(tests.runner, "go");
+    assert_eq!((tests.totals.tests, tests.totals.failed), (2, 1));
+    let file = &tests.files[0];
+    assert_eq!(
+        (file.file.as_str(), file.tests, file.failed()),
+        ("example.com/m", 2, 1)
+    );
+    assert_eq!(file.cases[0].duration_ms, 3);
+    assert_eq!(file.cases[1].location, "m_test.go:9");
+    assert_eq!(facts.shell.unwrap().exit_code, Some(1));
+
+    // a malformed tests fact is dropped and the rest of the facts kept.
+    let m: ev_protocol::Message = serde_json::from_str(
+        r#"{"role":"tool","facts":{"shell":{"id":"sh1"},"tests":{"files":"x"}}}"#,
+    )
+    .unwrap();
+    let facts = m.facts.unwrap();
+    assert!(facts.tests.is_none());
+    assert!(facts.shell.is_some());
+}
+
+#[test]
 fn plans_fold_to_the_latest_successful_call() {
     let t = Transcript::from_events(&load("plan"));
     let turn = only_turn(&t);

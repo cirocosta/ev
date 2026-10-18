@@ -216,12 +216,16 @@ impl Run {
 }
 
 /// What a tool call did, for the viewer to show without parsing the
-/// result text. A call sets at most one field; unknown kinds are ignored.
+/// result text. A call sets at most one field, except that a shell run
+/// may add `tests`; unknown kinds are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Facts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shell: Option<ShellFacts>,
+    /// A test run the shell command reported; dropped when malformed.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub tests: Option<TestFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edit: Option<EditFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,6 +249,77 @@ pub struct ShellFacts {
     pub output_bytes: u64,
     pub output_lines: u64,
     pub truncated: bool,
+}
+
+/// Decodes a value or nothing, so a malformed optional fact never fails
+/// its message.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+// test case statuses.
+pub const TEST_PASS: &str = "pass";
+pub const TEST_FAIL: &str = "fail";
+pub const TEST_SKIP: &str = "skip";
+
+/// A test run a shell command reported: the cases of each file (or
+/// package) and the totals.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TestFacts {
+    /// go, cargo, pytest, jest, or vitest.
+    pub runner: String,
+    pub files: Vec<TestFile>,
+    pub totals: TestTotals,
+}
+
+/// One file, package, or test binary; `tests` may count more cases than
+/// `cases` lists when the runner does not list passing ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TestFile {
+    pub file: String,
+    pub tests: u64,
+    pub cases: Vec<TestCase>,
+}
+
+impl TestFile {
+    pub fn failed(&self) -> usize {
+        self.cases.iter().filter(|c| c.failed()).count()
+    }
+}
+
+/// One test: `pass`, `fail`, or `skip`, with why it failed or was
+/// skipped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TestCase {
+    pub name: String,
+    pub status: String,
+    pub duration_ms: i64,
+    pub message: String,
+    pub location: String,
+}
+
+impl TestCase {
+    pub fn failed(&self) -> bool {
+        self.status == TEST_FAIL
+    }
+}
+
+/// The case counts of a run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TestTotals {
+    pub tests: u64,
+    pub passed: u64,
+    pub failed: u64,
+    pub skipped: u64,
 }
 
 /// A file that `edit_file` or `write_file` changed.
