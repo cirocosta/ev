@@ -1,6 +1,7 @@
 //! Timing of what a session view does for each event, on a long session
-//! built from a recorded one. Run it with `make view-perf`: it fails when
-//! an update would take a noticeable part of a frame.
+//! built from a recorded one. Run it with `make view-perf` on a quiet
+//! machine: it fails when an update would take a noticeable part of a
+//! frame.
 
 use std::collections::HashMap;
 use std::hint::black_box;
@@ -10,7 +11,7 @@ use ev_protocol::{Entry, Event, TYPE_TURN_START, Transcript};
 use serde_json::Value;
 
 use super::{Child, Folds, Row, rows, shape, wanted_children};
-use crate::summary;
+use crate::{flame, summary};
 
 /// Copies of the recorded turns: 38001 events in 3000 turns, longer than
 /// any real session, so that work growing faster than the log fails.
@@ -18,8 +19,9 @@ const REPEATS: usize = 1000;
 /// The events timed one by one at the end of the session.
 const TIMED: usize = 400;
 /// Half a frame at 120 Hz, leaving the rest to layout and paint. On an
-/// Apple M2 laptop an update takes about 0.6 ms with the running turn open and
-/// 1.2 ms with every turn open; each grows with the length of the log.
+/// Apple M2 laptop an update takes about 0.6 ms as a reader follows along,
+/// 1.2 ms with every turn open, and 2.2 ms with the timeline open; each
+/// grows with the length of the log.
 const UPDATE_BUDGET: Duration = Duration::from_millis(4);
 /// Opening a long session should feel instant; it takes about 25 ms.
 const LOAD_BUDGET: Duration = Duration::from_millis(150);
@@ -38,29 +40,39 @@ fn long_session_updates_fit_in_a_frame() {
         })
         .min()
         .unwrap();
-    let live = updates(&events, false);
-    let open = updates(&events, true);
-
     println!(
-        "perf events={} turns={turns} load_ms={:.2} live_p50_us={} live_p95_us={} \
-         open_p50_us={} open_p95_us={} open_max_us={}",
+        "perf events={} turns={turns} load_ms={:.2}",
         events.len(),
-        load.as_secs_f64() * 1e3,
-        live.p50.as_micros(),
-        live.p95.as_micros(),
-        open.p50.as_micros(),
-        open.p95.as_micros(),
-        open.max.as_micros(),
+        load.as_secs_f64() * 1e3
     );
     assert!(load < LOAD_BUDGET, "loading took {load:?}");
-    assert!(
-        live.p95 < UPDATE_BUDGET,
-        "an update with one open turn: {live:?}"
-    );
-    assert!(
-        open.p95 < UPDATE_BUDGET,
-        "an update with every turn open: {open:?}"
-    );
+    for case in [Case::Live, Case::Open, Case::Timeline] {
+        // the best of three runs, so that another process does not fail it.
+        let t = (0..3)
+            .map(|_| updates(&events, case))
+            .min_by_key(|t| t.p95)
+            .unwrap();
+        println!(
+            "perf {case:?} p50_us={} p95_us={} max_us={}",
+            t.p50.as_micros(),
+            t.p95.as_micros(),
+            t.max.as_micros()
+        );
+        assert!(t.p95 < UPDATE_BUDGET, "an update in case {case:?}: {t:?}");
+    }
+}
+
+/// What the reader has open while events arrive.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Case {
+    /// Following along: each turn opens as it starts and stays open, as
+    /// in `apply` once live.
+    Live,
+    /// Every turn open.
+    Open,
+    /// Following along with the timeline open, whose flame layout the
+    /// next frame builds again after each event.
+    Timeline,
 }
 
 #[derive(Debug)]
@@ -73,13 +85,12 @@ struct Timings {
 /// Replays the session and times the work of `SessionView::apply` for
 /// each of its last events: the fold, the children it follows, rows and
 /// their shapes, the splice of the rows that changed, and the summary.
-/// As in `apply` once live, each turn opens as it starts and stays open;
-/// with `all_open`, the earlier turns are open too.
-fn updates(events: &[Event], all_open: bool) -> Timings {
+/// With the timeline open, it adds the flame layout.
+fn updates(events: &[Event], case: Case) -> Timings {
     let split = events.len() - TIMED;
     let mut t = Transcript::from_events(&events[..split]);
     let mut folds = Folds::default();
-    if all_open {
+    if case == Case::Open {
         folds.open.extend(
             t.entries
                 .iter()
@@ -90,6 +101,7 @@ fn updates(events: &[Event], all_open: bool) -> Timings {
     }
     let children = HashMap::new();
     let mut shown = layout(&t, &folds, &children);
+    let mut memo = flame::Memo::default();
     let mut times = Vec::with_capacity(TIMED);
     for e in &events[split..] {
         let start = Instant::now();
@@ -99,11 +111,22 @@ fn updates(events: &[Event], all_open: bool) -> Timings {
             folds.open.insert(t.entries.len() - 1);
         }
         let start = Instant::now();
-        black_box(wanted_children(&t, &folds, true, false));
+        let timeline = case == Case::Timeline;
+        black_box(wanted_children(&t, &folds, true, timeline));
         let rows = layout(&t, &folds, &children);
         black_box(changed(&shown, &rows));
         shown = rows;
-        black_box(summary::summarize(&t, chrono::Utc::now().fixed_offset()));
+        let now = chrono::Utc::now().fixed_offset();
+        black_box(summary::summarize(&t, now));
+        if timeline {
+            black_box(flame::build_with(
+                &t,
+                &flame::Children::new(),
+                now,
+                &mut memo,
+                false,
+            ));
+        }
         times.push(pushed + start.elapsed());
     }
     times.sort();
@@ -140,8 +163,9 @@ fn changed(old: &[(Row, u64)], new: &[(Row, u64)]) -> (usize, usize) {
     (prefix, suffix)
 }
 
-/// Repeats the turns of the recorded multi-turn session, with
-/// ids made unique, so that it folds like one long session.
+/// Repeats the turns of the recorded multi-turn session, with ids made
+/// unique and each copy later than the one before, after an idle gap, so
+/// that it folds and lays out in time like one long session.
 fn long_session(repeats: usize) -> Vec<Event> {
     let path = format!(
         "{}/../ev-protocol/tests/fixtures/multiturn.jsonl",
@@ -155,11 +179,29 @@ fn long_session(repeats: usize) -> Vec<Event> {
     // keep the session event; leave out the close, so turns can follow.
     let (head, body) = recorded.split_first().unwrap();
     let body = &body[..body.len() - 1];
+    let time =
+        |v: &Value| chrono::DateTime::parse_from_rfc3339(v["time"].as_str().unwrap()).unwrap();
+    // longer than flame::IDLE_MS, so the gaps fold into breaks.
+    let gap = chrono::Duration::seconds(90);
+    let step = time(&body[body.len() - 1]) - time(head) + gap;
     let mut values = vec![head.clone()];
     for copy in 0..repeats {
+        let shift = step * i32::try_from(copy).unwrap();
         for e in body {
             let mut e = e.clone();
             suffix_ids(&mut e, copy);
+            e["time"] = (time(&e) + shift).to_rfc3339().into();
+            // turns of a real session have prompts of their own.
+            let prompt = if e["type"] == "input" {
+                Some(&mut e["input"]["text"])
+            } else if e["message"]["role"] == "user" {
+                Some(&mut e["message"]["text"])
+            } else {
+                None
+            };
+            if let Some(Value::String(text)) = prompt {
+                text.insert_str(0, &format!("({copy}) "));
+            }
             values.push(e);
         }
     }
