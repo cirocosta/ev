@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use ev_client::{Client, Signal};
 use ev_protocol::{
-    Entry, Input, Item, TYPE_CONTROL, TYPE_INPUT, TYPE_LIVE, TYPE_STATUS, TYPE_TURN_START,
-    Transcript, Turn,
+    Entry, Input, Item, Streamed, TYPE_CONTROL, TYPE_INPUT, TYPE_LIVE, TYPE_STATUS, TYPE_TEXT,
+    TYPE_TURN_START, Transcript, Turn,
 };
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, IntoElement, KeyDownEvent, ListAlignment,
@@ -23,7 +23,7 @@ use crate::editor::{Editor, EditorEvent};
 use crate::feed::{self, Followed};
 use crate::flame;
 use crate::inspector;
-use crate::markdown::{self, Block};
+use crate::markdown::{self, Block, Growing};
 use crate::question::{self, Asking, Draft};
 use crate::subagent::{Child, Clients};
 use crate::summary;
@@ -112,6 +112,9 @@ enum Row {
     /// A file of the tests a shell call ran, or one of its cases, under
     /// that call.
     Test(TestRow),
+    /// The text the model streams, at the end of the running turn, until
+    /// its message replaces it.
+    Stream(usize),
 }
 
 /// A file of a test run, or a case of it when `case` is set.
@@ -183,6 +186,9 @@ pub struct SessionView {
     pub closed_sections: HashSet<&'static str>,
     /// Assistant messages parsed once; a message never changes.
     markdown: MarkdownCache,
+    /// The text the model streams, and its Markdown, parsed as it grows.
+    streamed: Streamed,
+    stream_markdown: RefCell<Growing>,
     summary: summary::Summary,
     /// Tool card contents by entry, item, and whether the result arrived,
     /// so that a frame does not parse results again.
@@ -358,6 +364,8 @@ impl SessionView {
             folds: Folds::default(),
             closed_sections: inspector::FOLDED.into_iter().collect(),
             markdown: RefCell::new(HashMap::new()),
+            streamed: Streamed::default(),
+            stream_markdown: RefCell::default(),
             summary: summary::Summary::default(),
             tool_views: RefCell::new(HashMap::new()),
             timeline_open: false,
@@ -401,12 +409,23 @@ impl SessionView {
     fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
         let _trace = crate::perf::span("apply");
         let mut reset = false;
+        // a batch of text frames changes only the streaming row.
+        let mut only_text = true;
+        let mut streamed = false;
         for message in batch {
+            if let Followed::Signal(Signal::Event(e)) = &message {
+                streamed |= self.streamed.apply(e);
+                if e.kind == TYPE_TEXT {
+                    continue;
+                }
+            }
+            only_text = false;
             match message {
                 Followed::Signal(Signal::Connected) => self.connection = Connection::Live,
                 Followed::Signal(Signal::Lost(why)) => self.connection = Connection::Lost(why),
                 Followed::Signal(Signal::Reset) => {
                     self.transcript = Transcript::default();
+                    streamed |= self.streamed.clear();
                     self.flame_memo.take();
                     self.folds = Folds::default();
                     self.replayed = false;
@@ -419,42 +438,7 @@ impl SessionView {
                 Followed::Signal(Signal::Unreadable(seq, why)) => {
                     self.transcript.unreadable(seq, why);
                 }
-                Followed::Signal(Signal::Event(e)) => match e.kind.as_str() {
-                    TYPE_STATUS => {
-                        self.activity = e.status.map(|s| s.activity).unwrap_or_default();
-                    }
-                    TYPE_LIVE => {
-                        let live = e.live.unwrap_or_default();
-                        self.activity = live.status.activity;
-                        self.controller = live.controller;
-                        self.control_frames += 1;
-                        if !self.replayed {
-                            self.replayed = true;
-                            // a turn that runs when the reader arrives opens.
-                            if self.transcript.state.turn.is_some()
-                                && let Some(last) = self.turn_entries().last()
-                            {
-                                self.folds.open.insert(*last);
-                            }
-                        }
-                    }
-                    TYPE_CONTROL => {
-                        self.controller = e.control.map(|c| c.client).unwrap_or_default();
-                        self.control_frames += 1;
-                    }
-                    _ => {
-                        if e.kind == TYPE_INPUT
-                            && let Some(input) = &e.input
-                        {
-                            self.sending.retain(|s| s.id != input.id);
-                        }
-                        self.transcript.push(&e);
-                        if e.kind == TYPE_TURN_START && self.replayed {
-                            let last = self.transcript.entries.len().saturating_sub(1);
-                            self.folds.open.insert(last);
-                        }
-                    }
-                },
+                Followed::Signal(Signal::Event(e)) => self.event(*e),
                 Followed::Ended(why) => {
                     // nothing more will arrive to settle what waits.
                     self.connection = Connection::Ended(why);
@@ -466,6 +450,17 @@ impl SessionView {
                     }
                 }
             }
+        }
+        if self.streamed.text.is_empty() {
+            self.stream_markdown.take();
+        }
+        if only_text {
+            if streamed {
+                self.restream();
+                self.keep_tail();
+                cx.notify();
+            }
+            return;
         }
         let state = &self.transcript.state;
         if self.stopping.is_some() && self.stopping != state.turn {
@@ -493,6 +488,46 @@ impl SessionView {
             .update(cx, |editor, _| editor.set_placeholder(placeholder));
         self.keep_tail();
         cx.notify();
+    }
+
+    /// Applies one event or live frame of the stream.
+    fn event(&mut self, e: ev_protocol::Event) {
+        match e.kind.as_str() {
+            TYPE_STATUS => {
+                self.activity = e.status.map(|s| s.activity).unwrap_or_default();
+            }
+            TYPE_LIVE => {
+                let live = e.live.unwrap_or_default();
+                self.activity = live.status.activity;
+                self.controller = live.controller;
+                self.control_frames += 1;
+                if !self.replayed {
+                    self.replayed = true;
+                    // a turn that runs when the reader arrives opens.
+                    if self.transcript.state.turn.is_some()
+                        && let Some(last) = self.turn_entries().last()
+                    {
+                        self.folds.open.insert(*last);
+                    }
+                }
+            }
+            TYPE_CONTROL => {
+                self.controller = e.control.map(|c| c.client).unwrap_or_default();
+                self.control_frames += 1;
+            }
+            _ => {
+                if e.kind == TYPE_INPUT
+                    && let Some(input) = &e.input
+                {
+                    self.sending.retain(|s| s.id != input.id);
+                }
+                self.transcript.push(&e);
+                if e.kind == TYPE_TURN_START && self.replayed {
+                    let last = self.transcript.entries.len().saturating_sub(1);
+                    self.folds.open.insert(last);
+                }
+            }
+        }
     }
 
     /// Keeps the last row in view when it was.
@@ -996,7 +1031,7 @@ impl SessionView {
     /// changed: a splice moves a reader scrolled inside it to its start.
     fn relayout(&mut self, reset: bool) {
         let _trace = crate::perf::span("relayout");
-        let rows: Vec<(Row, u64)> = rows(&self.transcript, &self.folds, &self.children)
+        let mut rows: Vec<(Row, u64)> = rows(&self.transcript, &self.folds, &self.children)
             .into_iter()
             .map(|row| {
                 let shape = shape(&self.transcript, &self.folds, &self.children, row)
@@ -1004,6 +1039,9 @@ impl SessionView {
                 (row, shape)
             })
             .collect();
+        if let Some(row) = stream_row(&self.transcript, &self.folds, &self.streamed) {
+            rows.push((row, self.streamed.text.len() as u64));
+        }
         if reset {
             self.list.reset(rows.len());
         } else {
@@ -1019,11 +1057,42 @@ impl SessionView {
                 .take_while(|p| same(*p))
                 .count();
             if prefix + suffix != old.len() || old.len() != rows.len() {
-                self.list
-                    .splice(prefix..old.len() - suffix, rows.len() - prefix - suffix);
+                let count = rows.len() - prefix - suffix;
+                self.splice(prefix..old.len() - suffix, count, &rows);
             }
         }
         self.rows = rows;
+    }
+
+    /// Has the list measure the rows in `range` again, now `count` rows
+    /// of `rows`. The list moves a reader scrolled inside them to their
+    /// start; one inside the streaming row stays where they were, since
+    /// the row only grew, or became its message.
+    fn splice(&self, range: std::ops::Range<usize>, count: usize, rows: &[(Row, u64)]) {
+        let top = self.list.logical_scroll_top();
+        self.list.splice(range.clone(), count);
+        let was_streaming = matches!(self.rows.get(top.item_ix), Some((Row::Stream(_), _)));
+        let same = matches!(
+            rows.get(top.item_ix),
+            Some((Row::Stream(_) | Row::Item(..), _))
+        );
+        if range.contains(&top.item_ix) && was_streaming && same {
+            self.list.scroll_to(top);
+        }
+    }
+
+    /// Measures the streaming row again as its text grows, or lays all
+    /// rows out when it appears or goes.
+    fn restream(&mut self) {
+        let want = stream_row(&self.transcript, &self.folds, &self.streamed);
+        let last = self.rows.len().wrapping_sub(1);
+        match self.rows.last() {
+            Some(&(row @ Row::Stream(_), _)) if Some(row) == want => {
+                self.rows[last].1 = self.streamed.text.len() as u64;
+                self.splice(last..last + 1, 1, &self.rows);
+            }
+            _ => self.relayout(false),
+        }
     }
 
     /// What the reader did in the form of a waiting question that changes
@@ -1508,6 +1577,7 @@ impl SessionView {
             Row::Item(entry, item) | Row::Nested(entry, item) => {
                 self.item_card(ix, Key::top(entry, item), turn.items.get(item), view)
             }
+            Row::Stream(_) => self.stream_card(ix),
             Row::Note(_) => empty(),
         };
         let top = self.spacing(row, previous);
@@ -1587,7 +1657,8 @@ impl SessionView {
             Some(Item::Assistant {
                 text, interrupted, ..
             }) => {
-                let card = cards::assistant(ix, text, &self.blocks(key, text), *interrupted);
+                let markdown = markdown::render(&self.blocks(key, text));
+                let card = cards::assistant(ix, text, markdown, *interrupted);
                 if key.call.is_none() {
                     return card;
                 }
@@ -1628,6 +1699,17 @@ impl SessionView {
             Some(Item::Note(note)) => cards::note(note),
             None => div().into_any_element(),
         }
+    }
+
+    /// The streaming text, drawn as its message will be. Only the text
+    /// added since the last frame is parsed, with the blocks it may
+    /// change.
+    fn stream_card(&self, ix: usize) -> AnyElement {
+        let _trace = crate::perf::span("stream");
+        let text = &self.streamed.text;
+        let mut growing = self.stream_markdown.borrow_mut();
+        growing.update(text);
+        cards::assistant(ix, text, markdown::render_parts(&growing.parts()), false)
     }
 
     fn tool_card(
@@ -2102,8 +2184,18 @@ fn shape(
                 };
                 u64::from(folds.test_open(row, failed))
             }),
-        Row::TurnEnd(_) | Row::Note(_) => 0,
+        // relayout gives the streaming row its own shape.
+        Row::TurnEnd(_) | Row::Note(_) | Row::Stream(_) => 0,
     }
+}
+
+/// The streaming row, while the running turn is open and the model
+/// streams text.
+fn stream_row(t: &Transcript, folds: &Folds, streamed: &Streamed) -> Option<Row> {
+    let entry = t.entries.len().checked_sub(1)?;
+    let running = matches!(t.entries.get(entry), Some(Entry::Turn(turn)) if turn.end.is_none());
+    (running && !streamed.text.is_empty() && folds.open.contains(&entry))
+        .then_some(Row::Stream(entry))
 }
 
 fn step_shape(t: &Transcript, folds: &Folds, call: (usize, usize), step: Step) -> u64 {
@@ -2169,6 +2261,7 @@ fn row_entry(row: Row) -> usize {
         | Row::Plan(e, _)
         | Row::TurnEnd(e)
         | Row::Note(e)
+        | Row::Stream(e)
         | Row::Child((e, _), _)
         | Row::Test(TestRow { entry: e, .. }) => e,
     }
@@ -2823,5 +2916,32 @@ mod tests {
         let before = plan_shape(&turn(&ended), &folds, key);
         folds.plans.clear();
         assert_ne!(before, plan_shape(&turn(&ended), &folds, key));
+    }
+
+    #[test]
+    fn streamed_text_shows_at_the_end_of_the_open_running_turn() {
+        let mut events = events("plan");
+        let ended = transcript("plan");
+        events.pop();
+        let running = Transcript::from_events(&events);
+        let streamed = Streamed {
+            text: "## So far".into(),
+            gap: false,
+        };
+        let mut folds = Folds::default();
+        open_all(&ended, &mut folds);
+        let e = running.entries.len() - 1;
+        assert_eq!(
+            stream_row(&running, &folds, &streamed),
+            Some(Row::Stream(e))
+        );
+        assert_eq!(
+            stream_row(&ended, &folds, &streamed),
+            None,
+            "the turn ended"
+        );
+        assert_eq!(stream_row(&running, &folds, &Streamed::default()), None);
+        folds.open.clear();
+        assert_eq!(stream_row(&running, &folds, &streamed), None, "folded");
     }
 }

@@ -4,6 +4,7 @@
 //! frame.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
@@ -60,6 +61,84 @@ fn long_session_updates_fit_in_a_frame() {
         );
         assert!(t.p95 < UPDATE_BUDGET, "an update in case {case:?}: {t:?}");
     }
+}
+
+/// The bytes a text frame adds: a model writes about 100 tokens a second,
+/// and the server sends a frame every 40 ms.
+const FRAME_BYTES: usize = 16;
+/// Parsing the streaming row's Markdown must leave room for the rest of
+/// the frame on the longest answer.
+const STREAM_BUDGET: Duration = Duration::from_millis(1);
+
+#[test]
+#[ignore = "timing; run in release with make view-perf"]
+fn streaming_markdown_fits_in_a_frame() {
+    for sections in [6, 60] {
+        let answer = long_answer(sections);
+        let full = stream(&answer, |text, _| {
+            black_box(crate::markdown::parse(text));
+        });
+        let grown = stream(&answer, |text, growing| {
+            growing.update(text);
+            black_box(growing.parts());
+        });
+        for (name, t) in [("reparse", &full), ("growing", &grown)] {
+            println!(
+                "perf stream bytes={} frames={} {name} p50_us={} p95_us={} max_us={}",
+                answer.len(),
+                answer.len().div_ceil(FRAME_BYTES),
+                t.p50.as_micros(),
+                t.p95.as_micros(),
+                t.max.as_micros()
+            );
+        }
+        assert!(grown.p95 < STREAM_BUDGET, "a streamed frame: {grown:?}");
+    }
+}
+
+/// Times `parse` on each prefix of `answer` that a text frame ends.
+fn stream(answer: &str, mut parse: impl FnMut(&str, &mut crate::markdown::Growing)) -> Timings {
+    let mut growing = crate::markdown::Growing::default();
+    let mut times = Vec::new();
+    let mut end = 0;
+    while end < answer.len() {
+        end = (end + FRAME_BYTES).min(answer.len());
+        while !answer.is_char_boundary(end) {
+            end += 1;
+        }
+        let start = Instant::now();
+        parse(&answer[..end], &mut growing);
+        times.push(start.elapsed());
+    }
+    times.sort();
+    Timings {
+        p50: times[times.len() / 2],
+        p95: times[times.len() * 95 / 100],
+        max: times[times.len() - 1],
+    }
+}
+
+/// An answer of `sections` parts with headings, lists, code, and prose,
+/// about 650 bytes each.
+fn long_answer(sections: usize) -> String {
+    (0..sections).fold(String::new(), |mut answer, i| {
+        let _ = write!(
+            answer,
+            "## Part {i}\n\nThe server sends **coalesced** frames, and the viewer keeps the \
+                 blocks that cannot change. It parses only the `tail` of the answer, so a long \
+                 answer costs no more per frame than a short one.\n\n\
+                 1. First, the frame arrives with an *offset*.\n\
+                 2. Then the text grows and the row is measured again.\n\
+                 3. Last, the message replaces the row in place.\n\n\
+                 - a bullet with [a link](https://example.com)\n\
+                 - another bullet\n  - nested under it\n\n\
+                 ```rust\nfn frame(offset: usize) -> usize {{\n    offset + {i}\n}}\n```\n\n\
+                 > A quote that spans\n> two lines.\n\n\
+                 A closing paragraph that is long enough to wrap over more than one line in \
+                 the transcript column of the window, as answers do.\n\n"
+        );
+        answer
+    })
 }
 
 /// What the reader has open while events arrive.

@@ -53,6 +53,77 @@ pub fn parse(source: &str) -> Vec<Block> {
     builder.finish()
 }
 
+/// Markdown that grows at its end, as a model streams it. Top-level
+/// blocks before the last two are final: text appended later does not
+/// change them, except a link reference defined after its use, which
+/// models do not write. Final blocks are parsed once; an update parses
+/// the rest.
+#[derive(Debug, Default)]
+pub struct Growing {
+    /// The blocks of `source[..kept_len]`, which are final.
+    kept: Vec<Block>,
+    kept_len: usize,
+    /// The blocks of the rest of the source as last parsed.
+    tail: Vec<Block>,
+    parsed_len: usize,
+}
+
+impl Growing {
+    /// Parses what `source` added since the last update; `source` must
+    /// extend the source of the last update.
+    pub fn update(&mut self, source: &str) {
+        if source.len() < self.parsed_len || !source.is_char_boundary(self.kept_len) {
+            *self = Self::default();
+        }
+        if source.len() == self.parsed_len && self.parsed_len > 0 {
+            return;
+        }
+        let (mut blocks, cut) = parse_tail(&source[self.kept_len..]);
+        if let Some((offset, count)) = cut {
+            self.tail = blocks.split_off(count);
+            self.kept.append(&mut blocks);
+            self.kept_len += offset;
+        } else {
+            self.tail = blocks;
+        }
+        self.parsed_len = source.len();
+    }
+
+    /// The final blocks, then the blocks that may still change.
+    pub fn parts(&self) -> [&[Block]; 2] {
+        [&self.kept, &self.tail]
+    }
+}
+
+/// Parses `source` and finds the latest place to cut it at no later than
+/// the start of the top-level block before the last: the byte offset and
+/// the number of blocks before it, where the parse had nothing open.
+fn parse_tail(source: &str) -> (Vec<Block>, Option<(usize, usize)>) {
+    let mut builder = Builder::default();
+    let mut starts: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut depth = 0usize;
+    for (event, range) in Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH).into_offset_iter()
+    {
+        if depth == 0 && matches!(event, Event::Start(_) | Event::Rule) {
+            starts.push((range.start, builder.settled()));
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        builder.event(event);
+    }
+    // a cut at the start of the block before the last keeps the blocks
+    // before it.
+    let cut = starts[..starts.len().saturating_sub(1)]
+        .iter()
+        .skip(1)
+        .rev()
+        .find_map(|&(offset, count)| Some((offset, count?)));
+    (builder.finish(), cut)
+}
+
 /// A container being filled: the document, a list item, or a quote.
 #[derive(Default)]
 struct Frame {
@@ -227,6 +298,16 @@ impl Builder {
         }
     }
 
+    /// The number of finished top-level blocks, when nothing is open.
+    fn settled(&self) -> Option<usize> {
+        let open = self.inline.is_some() || self.code.is_some() || self.frames.len() > 1;
+        match self.frames.first() {
+            None => Some(0),
+            Some(frame) if !open => Some(frame.blocks.len()),
+            Some(_) => None,
+        }
+    }
+
     fn finish(mut self) -> Vec<Block> {
         self.flush_inline();
         // close anything a truncated message left open.
@@ -253,12 +334,18 @@ impl Builder {
 
 /// Draws blocks as a column.
 pub fn render(blocks: &[Block]) -> AnyElement {
+    render_parts(&[blocks])
+}
+
+/// Draws the blocks of several parts as one column, as `render` draws
+/// them joined.
+pub fn render_parts(parts: &[&[Block]]) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .gap(px(10.))
         .line_height(gpui::relative(1.5))
-        .children(blocks.iter().map(render_block))
+        .children(parts.iter().flat_map(|p| p.iter()).map(render_block))
         .into_any_element()
 }
 
@@ -434,6 +521,28 @@ mod tests {
         );
         assert!(matches!(&blocks[4], Block::Quote(inner) if inner.len() == 1));
         assert_eq!(blocks[5], Block::Rule);
+    }
+
+    /// Every prefix of a document, grown in steps of a few bytes, parses
+    /// as the whole prefix does.
+    #[test]
+    fn growing_markdown_parses_as_the_whole() {
+        let doc = "# Title\n\nFirst *para*\ncontinues.\n\nSetext\n---\n\n1. one\n2. two\n\n   more of two\n3. three\n\n- a\n  - nested\n- b\n\n```rust\nfn main() {}\n\n// blank above\n```\n\n> quoted\n> more\n\n***\n\n<div>html</div>\n\nLast **bold** line with `code` and [a link](http://x).\n";
+        for step in [1, 3, 7, 16] {
+            let mut growing = Growing::default();
+            let mut end = 0;
+            while end < doc.len() {
+                end = (end + step).min(doc.len());
+                growing.update(&doc[..end]);
+                let [kept, tail] = growing.parts();
+                let joined: Vec<Block> = kept.iter().chain(tail).cloned().collect();
+                assert_eq!(joined, parse(&doc[..end]), "step {step}, prefix {end}");
+            }
+            assert!(
+                !growing.parts()[0].is_empty(),
+                "nothing kept at step {step}"
+            );
+        }
     }
 
     #[test]
