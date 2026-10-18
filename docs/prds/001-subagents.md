@@ -20,9 +20,8 @@ on another machine when the work is self-contained. To choose well, the model
 needs facts about each machine, so every server also publishes a small, cheap
 snapshot of its host.
 
-This PRD merges proposals 001, 002, and 003 after an independent review: the
-blocking child session of 001, the machine option of 002 built in from the
-start, and parallel fan-out without the asynchronous machinery of 003.
+This PRD is the result of comparing three proposals and a gossip study; the
+alternatives and why they were not chosen are recorded in Solution Design.
 
 ## 2. Goals
 
@@ -49,6 +48,8 @@ start, and parallel fan-out without the asynchronous machinery of 003.
 - Closing children automatically when the parent closes.
 - A Prometheus text endpoint, per-machine metrics history, or scheduling done
   by ev itself; the model decides placement.
+- Gossip between servers, through hearsay or a package of our own; machines
+  are probed directly.
 - Probing whether a repository checkout exists on another machine.
 - Per-child model, effort, or permission overrides.
 
@@ -85,6 +86,13 @@ one at a time.
 read from the kernel without commands or new modules: `/proc` on Linux,
 `sysctl` on macOS.
 
+**Cheap discovery.** Discovery keeps probing machines directly, and gets
+cheaper: `ev machines` uses the session counts in `host` instead of listing
+each machine's sessions, each server remembers the port where a peer last
+answered and tries it first, and `/v1/machines` reuses a result younger than
+5 seconds, with one refresh at a time. A `machines` call followed by a
+`subagent` call then reuses the same discovery.
+
 **Placement guidance.** When the server has a tailnet, the instructions say:
 use another machine for self-contained work that needs no local state, prefer
 idle machines, put several `subagent` calls in one response to run them in
@@ -96,6 +104,33 @@ survives.
 per log, at the cost of the parent waiting while children run; parallel calls
 recover most of the lost time. Asynchronous delivery (003) stays possible
 later because children are already ordinary sessions.
+
+**Alternatives considered.** Three proposals were written and reviewed
+independently:
+
+- *Child sessions on the same server* (blocking tool, smallest design). Kept
+  as the core, but alone it cannot place work on other machines, which the
+  owner requires.
+- *Subagents on any machine* (an optional `machine`, one client code path).
+  Kept and built in from the start. Its separate `child` event and a policy
+  enforced in the fold were cut: the parent link on the child and derived ids
+  are enough.
+- *An asynchronous team* (five `agent_*` tools, results pushed to the parent
+  as a new input mode). Rejected for now: far more machinery, recovery across
+  two logs, and pushing results across machines would need servers to dial
+  back to parents. Parallel `subagent` calls in one response give most of the
+  benefit. Children being normal sessions keeps this possible later.
+
+A gossip layer was also studied, to spread host facts instead of probing.
+hearsay, the owner's replication library, solves durable causal replication
+in about 13,900 lines, more than all of ev, with its own clocks, wire format,
+and listener. A minimal gossip of our own would be about 250 lines. Neither
+pays off here: Tailscale already provides membership and connectivity,
+gossiped facts are older than a probe, and they can report a machine as usable
+when this machine cannot reach it, which is the question placement must
+answer. All options cost little below about 50 machines; gossip only wins on
+load around 100 or more. The cheap discovery above is the chosen alternative,
+and the study's minimal design is the path if ev outgrows probing.
 
 **Rollout.** The API version goes to 4 because the server decodes requests
 strictly and older servers would reject the new `parent` field. Discovery
@@ -357,15 +392,22 @@ over loaded sessions, API version 4.
 ### US-002: Host facts in discovery
 
 **Description:** As a user, I want `ev machines` to show each machine's
-capacity so that I see what the model sees.
+capacity, quickly, so that I see what the model sees.
 
-**Context:** Discovery already probes `/v1/info`; it discards the body.
+**Context:** Discovery already probes `/v1/info` but discards the body, and
+`ev machines` then lists each machine's sessions, two more round trips per
+machine; with gcp-tokyo-01 at 174 ms per round trip, `ev machines` takes
+about 0.57 s.
 
-**Outcome:** `/v1/machines` entries carry `host`; `ev machines` prints them.
+**Outcome:** `/v1/machines` entries carry `host`; `ev machines` prints them
+without extra requests, remembered ports are tried first, and a recent result
+is reused.
 
-**Scope:** keep `Info.Host` in the probe, columns in `ev machines`.
+**Scope:** keep `Info.Host` in the probe, columns in `ev machines` from
+`host.sessions`, remembered port per peer, 5 s result cache with one refresh
+at a time.
 
-**Out of Scope:** caching beyond one discovery call.
+**Out of Scope:** gossip; background refresh when nobody asks.
 
 **Dependencies:** US-001
 
@@ -373,10 +415,13 @@ capacity so that I see what the model sees.
 - [ ] `ev machines` prints a header `MACHINE  OS  CPUS  LOAD  FREE  RUNNING  EV`.
 - [ ] For xps the row shows `16` CPUs and a load such as `0.4`.
 - [ ] A machine without ev shows `-` in the host columns.
+- [ ] `ev machines` sends no `GET /v1/sessions` to other machines.
+- [ ] With xps and gcp-tokyo-01 running, `ev machines` completes in under 0.4 s; a second call within 5 s completes in under 50 ms.
+- [ ] A peer that moved from port 7448 to 7449 is found again on the next discovery.
 
 **Verification:**
-- [ ] `go test ./internal/server -run Discovery`.
-- [ ] `ev machines` on the Mac with xps and gcp-tokyo-01 running.
+- [ ] `go test ./internal/server -run Discovery`, including cache and remembered-port cases.
+- [ ] `time ev machines` twice on the Mac with xps and gcp-tokyo-01 running.
 
 ### US-003: Parent link on child sessions
 
@@ -749,10 +794,11 @@ flowchart TD
 
 **Read scope:** internal/server/host.go
 
-**Handoff context:** keep `Info.Host` from the probe; print the new columns.
+**Handoff context:** keep `Info.Host` from the probe; print the new columns from `host.sessions`; remember each peer's last working URL and try it first; cache `/v1/machines` results for 5 s with one refresh at a time.
 
 **Acceptance Criteria:**
-- [ ] `ev machines` prints `CPUS`, `LOAD`, `FREE`, `RUNNING`.
+- [ ] `ev machines` prints `CPUS`, `LOAD`, `FREE`, `RUNNING` and makes no session list requests to other machines.
+- [ ] A second `ev machines` within 5 s completes in under 50 ms.
 - [ ] `go test ./internal/server -run Discovery` passes.
 
 ### T-004: Parent link in sessions and the server
@@ -949,9 +995,16 @@ flowchart TD
 
 ## 14. Progress Tracking
 
-- 2026-10-18: PRD created from proposals 001, 002, and 003 and an independent
-  review that recommended 001's blocking child session with 002's machine
-  option built in, parallel calls instead of 003's asynchronous team, host
-  facts in `/v1/info`, and derived child ids. Verified before writing:
-  gcp-tokyo-01 reaches the Mac and xps over the tailnet; the provider sends
-  `parallel_tool_calls: true`; all three machines have Codex logins.
+- 2026-10-18: PRD created after three proposals (child sessions, subagents on
+  any machine, an asynchronous team) and an independent review that
+  recommended the blocking child session with the machine option built in,
+  parallel calls instead of an asynchronous team, host facts in `/v1/info`,
+  and derived child ids. The owner set two requirements: the model can choose
+  another machine, and machine facts come from one cheap endpoint. Verified
+  before writing: gcp-tokyo-01 reaches the Mac and xps over the tailnet; the
+  provider sends `parallel_tool_calls: true`; all three machines have Codex
+  logins.
+- 2026-10-18: Gossip studied and rejected (hearsay and a minimal package of
+  our own); discovery gets a remembered port, host session counts, and a 5 s
+  cache instead. Measured: `ev machines` 0.57 s with gcp-tokyo-01 at 174 ms
+  per round trip.
