@@ -167,7 +167,7 @@ pub fn turn_end(turn: &Turn) -> AnyElement {
 }
 
 /// How many lines of a prompt show before "Show more".
-const PROMPT_LINES: usize = 12;
+const PROMPT_LINES: usize = 6;
 
 pub fn user(
     row: usize,
@@ -188,11 +188,10 @@ pub fn user(
         text.to_string()
     };
     let mut bubble = div()
-        .ml_2()
-        .max_w(relative(0.75))
-        .px(px(14.))
-        .py_2()
-        .rounded(px(18.))
+        .max_w(relative(0.9))
+        .px_3()
+        .py_1p5()
+        .rounded(px(10.))
         .bg(theme::bubble())
         .child(shown);
     if long {
@@ -215,16 +214,17 @@ pub fn user(
             ),
         );
     }
+    // the reader's words sit on the left like the rest, set apart by a
+    // light fill.
     div()
         .group("message")
         .flex()
-        .justify_end()
         .items_start()
-        .child(div().mt_2().flex_none().child(copy_button(
+        .child(bubble)
+        .child(div().ml_1().mt_1().flex_none().child(copy_button(
             ElementId::NamedInteger("copy".into(), row as u64),
             text,
         )))
-        .child(bubble)
         .into_any_element()
 }
 
@@ -325,7 +325,7 @@ fn call_line(id: ElementId) -> Stateful<Div> {
     clickable(id)
         .flex()
         .items_center()
-        .h(px(28.))
+        .h(px(24.))
         .px_1()
         .mx(px(-4.))
         .rounded_md()
@@ -607,7 +607,7 @@ pub fn approval(
     let line = div()
         .flex()
         .items_center()
-        .h(px(28.))
+        .h(px(24.))
         .px_2()
         .text_sm()
         .child(div().w(px(14.)).flex_none())

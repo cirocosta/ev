@@ -776,9 +776,9 @@ impl SessionView {
                 let header =
                     cards::turn_header(turn, self.turn_number(entry), entry, collapsed, view);
                 let top = match previous {
-                    None => 20.,
+                    None => 14.,
                     Some(Row::Turn(e)) if !self.folds.open.contains(&e) => 6.,
-                    Some(_) => 36.,
+                    Some(_) => 22.,
                 };
                 return pad(header, top);
             }
@@ -860,9 +860,9 @@ impl SessionView {
         };
         match row {
             Row::Nested(..) => 0.,
-            _ if quiet(Some(row)) && quiet(previous) => 2.,
-            _ if quiet(Some(row)) => 12.,
-            _ => 18.,
+            _ if quiet(Some(row)) && quiet(previous) => 0.,
+            _ if quiet(Some(row)) => 6.,
+            _ => 10.,
         }
     }
 
@@ -891,8 +891,7 @@ fn pad(body: AnyElement, top: f32) -> AnyElement {
     div()
         .w_full()
         .flex()
-        .justify_center()
-        .px_8()
+        .px_6()
         .child(
             div()
                 .w_full()
@@ -1138,7 +1137,7 @@ impl Render for SessionView {
             &view,
         );
         let bar = self.bar(title, cx);
-        let meta = div().px_8().pb_1().flex().justify_center().child(
+        let meta = div().px_6().pb_1().flex().child(
             div()
                 .w_full()
                 .max_w(px(theme::MEASURE))

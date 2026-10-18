@@ -188,7 +188,7 @@ pub const MONO: &str = "IBM Plex Mono";
 pub const BAR: f32 = 46.;
 
 /// The widest a column of text grows, so lines stay easy to read.
-pub const MEASURE: f32 = 780.;
+pub const MEASURE: f32 = 860.;
 
 /// The bundled fonts, so text looks the same on every machine.
 pub const FONTS: [&[u8]; 6] = [

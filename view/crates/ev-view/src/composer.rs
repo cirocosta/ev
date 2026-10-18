@@ -208,8 +208,7 @@ fn footer(control: &Control, empty: bool, send: OnClick) -> gpui::Div {
 fn center(column: gpui::Div) -> AnyElement {
     div()
         .flex()
-        .justify_center()
-        .px_8()
+        .px_6()
         .pt_2()
         .pb_4()
         .child(column)

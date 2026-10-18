@@ -153,8 +153,7 @@ pub fn render(
         );
     div()
         .flex()
-        .justify_center()
-        .px_8()
+        .px_6()
         .pt_2()
         .pb_1()
         .child(strip)
