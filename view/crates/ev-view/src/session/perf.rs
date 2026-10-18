@@ -97,7 +97,7 @@ fn streaming_markdown_fits_in_a_frame() {
 }
 
 /// Parsing and laying out a long table, which a message does once, must
-/// fit in a frame with room to spare; it takes about 0.3 ms.
+/// fit in a frame with room to spare; it takes about 0.1 ms.
 const TABLE_BUDGET: Duration = Duration::from_millis(2);
 
 #[test]
