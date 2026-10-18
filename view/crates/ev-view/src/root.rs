@@ -13,6 +13,7 @@ use std::hash::Hash;
 use crate::cards::{chevron, clickable, drag_region};
 use crate::crumbs::{Crumb, Reveal, Trail};
 use crate::feed::{self, MachineSessions};
+use crate::icons::{self, Icon};
 use crate::machine::MachineView;
 use crate::session::{OpenSession, SessionView, short};
 use crate::subagent::Clients;
@@ -663,12 +664,15 @@ impl Root {
 
     /// A session's second line: its machine, checkout, state and id, and a
     /// toggle for its subagents.
+    /// A session's second line, only when it has something to say: where
+    /// it runs when that varies, what it is, its plan's progress, and its
+    /// subagents. The dot says how it is.
     fn subtitle(
         (machine, s): Entry,
         (children, unfolded): (usize, bool),
         hints: Hints,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Option<Div> {
         let mut detail = Vec::new();
         if hints.machine {
             detail.push(machine.to_string());
@@ -676,56 +680,58 @@ impl Root {
         if hints.checkout {
             detail.push(checkout_name(&s.cwd));
         }
-        // a live status says more while it lasts; then the label's state.
-        let state = match (&s.label, s.status.as_str()) {
-            (Some(label), "idle" | "closed") if !label.state.is_empty() => label.state.clone(),
-            // a question waits for the reader, quietly.
-            (_, "question") => "waiting".to_string(),
-            _ => s.status.clone(),
-        };
-        detail.push(if s.parent.is_some() && !hints.nested {
-            format!("subagent · {state}")
-        } else {
-            state
-        });
-        // a plan's progress, quietly, while it has steps left.
+        if s.parent.is_some() && !hints.nested {
+            detail.push("subagent".to_string());
+        }
         if let Some(plan) = s.plan.as_ref().filter(|p| p.done < p.total) {
             detail.push(format!("{}/{}", plan.done, plan.total));
+        }
+        if detail.is_empty() && children == 0 {
+            return None;
         }
         let mut subtitle = div()
             .flex()
             .items_center()
             .text_xs()
             .text_color(theme::faint())
-            .child(div().min_w_0().truncate().child(detail.join(" · ")));
+            .when(!detail.is_empty(), |line| {
+                line.child(div().min_w_0().truncate().mr_2().child(detail.join(" · ")))
+            });
         if children > 0 {
             let key = (machine.to_string(), s.id.clone());
+            let icon = if unfolded {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            };
             subtitle = subtitle.child(
                 clickable(gpui::ElementId::Name(
                     format!("kids/{machine}/{}", s.id).into(),
                 ))
-                .ml_2()
+                .flex()
+                .items_center()
                 .px_1()
+                .mx(px(-4.))
                 .flex_none()
                 .rounded_sm()
-                .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+                .hover(|b| b.bg(theme::hover()).text_color(theme::muted()))
                 .on_click(cx.listener(move |root, _, _, cx| {
                     cx.stop_propagation();
                     toggle(&mut root.unfolded, key.clone());
                     cx.notify();
                 }))
-                .child(format!(
-                    "{} {children} {}",
-                    if unfolded { "▾" } else { "▸" },
+                .child(icons::icon(icon, 11., theme::faint()))
+                .child(div().ml_1().child(format!(
+                    "{children} {}",
                     if children == 1 {
                         "subagent"
                     } else {
                         "subagents"
                     }
-                )),
+                ))),
             );
         }
-        subtitle
+        Some(subtitle)
     }
 
     fn session_row(
@@ -750,19 +756,12 @@ impl Root {
             None if s.title.is_empty() => "No input yet".to_string(),
             None => s.title.lines().next().unwrap_or_default().to_string(),
         };
-        let running = s.status == "running";
-        let mark = if running {
-            theme::accent()
-        } else if s.status == "closed" {
-            gpui::transparent_black().into()
-        } else {
-            theme::faint()
-        };
         let subtitle = Self::subtitle(entry, fold, hints, cx);
+        let mark = status_dot(s);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .flex()
             .px_2()
-            .py_1p5()
+            .py_1()
             .rounded_md()
             .when(selected, |row| row.bg(theme::selected()))
             .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
@@ -778,7 +777,7 @@ impl Root {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .child(div().size(px(6.)).rounded_full().bg(mark)),
+                    .child(mark),
             )
             .child(
                 div()
@@ -790,7 +789,7 @@ impl Root {
                         div()
                             .flex()
                             .items_center()
-                            .text_sm()
+                            .text_size(px(13.))
                             .child(
                                 div()
                                     .flex_1()
@@ -810,9 +809,24 @@ impl Root {
                                     .child(theme::ago(s.updated, now)),
                             ),
                     )
-                    .child(subtitle),
+                    .children(subtitle),
             )
             .into_any_element()
+    }
+}
+
+/// How a session is, as a small dot: filled while it runs, a ring while
+/// it waits for the reader, red when its label says it is blocked, faint
+/// when idle, and none once closed.
+fn status_dot(s: &SessionInfo) -> Div {
+    let dot = div().size(px(6.)).rounded_full();
+    let blocked = s.label.as_ref().is_some_and(|l| l.state == "blocked");
+    match s.status.as_str() {
+        "running" => dot.bg(theme::accent()),
+        "approval" | "question" => dot.border_1().border_color(theme::accent()),
+        "closed" => dot,
+        _ if blocked => dot.bg(theme::danger()),
+        _ => dot.bg(theme::faint()),
     }
 }
 
