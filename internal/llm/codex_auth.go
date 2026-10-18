@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -24,12 +23,17 @@ const (
 	maxAuthBytes  = 64 << 10
 )
 
+// useCodexLogin tells how to recover from unusable gx-owned credentials.
+// gx has no login command; without its file it reads the Codex CLI login.
+func useCodexLogin(path string) string {
+	return "delete " + path + " to use the Codex CLI login from codex login"
+}
+
 // codexAuth reads gx-owned credentials or a read-only Codex CLI fallback.
 // only gx-owned refresh tokens are rotated; the Codex CLI file is never written.
 type codexAuth struct {
 	home      string
 	codexHome string
-	tokenURL  string
 	client    *http.Client
 }
 
@@ -64,9 +68,9 @@ func (a *codexAuth) credentials(ctx context.Context, force bool) (credentials, e
 	if a.home == "" {
 		return credentials{}, errors.New("missing gx home directory for Codex credentials")
 	}
-	token, err := a.loadOwned(ctx)
+	token, err := a.loadOwned()
 	if errors.Is(err, os.ErrNotExist) {
-		return a.external(ctx, force)
+		return a.external(force)
 	}
 	if err != nil {
 		return credentials{}, err
@@ -77,34 +81,35 @@ func (a *codexAuth) credentials(ctx context.Context, force bool) (credentials, e
 	return a.refresh(ctx, token, force)
 }
 
-func (a *codexAuth) loadOwned(ctx context.Context) (codexToken, error) {
-	data, err := fsutil.ReadPrivate(ctx, a.path(), maxAuthBytes)
+func (a *codexAuth) loadOwned() (codexToken, error) {
+	path := a.path()
+	data, err := fsutil.ReadPrivate(path, maxAuthBytes)
 	if err != nil {
 		return codexToken{}, err
 	}
 	var token codexToken
 	if err := json.Unmarshal(data, &token); err != nil {
-		return token, errors.New("invalid gx Codex credential file; run gx login codex")
+		return token, errors.New("invalid gx Codex credentials; " + useCodexLogin(path))
 	}
 	if token.LoggedOut {
-		return token, errors.New("logged out of Codex; run gx login codex")
+		return token, errors.New("logged out of Codex in gx; " + useCodexLogin(path))
 	}
 	if token.AccessToken == "" || token.RefreshToken == "" || token.AccountID == "" ||
 		token.ExpiresAt.IsZero() {
-		return token, errors.New("incomplete gx Codex credentials; run gx login codex")
+		return token, errors.New("incomplete gx Codex credentials; " + useCodexLogin(path))
 	}
 	return token, nil
 }
 
 // external reads the Codex CLI login, which gx must never rewrite.
-func (a *codexAuth) external(ctx context.Context, force bool) (credentials, error) {
+func (a *codexAuth) external(force bool) (credentials, error) {
 	if a.codexHome == "" {
-		return credentials{}, errors.New("missing Codex credentials; run gx login codex")
+		return credentials{}, errors.New("missing Codex credentials; run codex login")
 	}
 	path := filepath.Join(a.codexHome, "auth.json")
-	data, err := fsutil.ReadPrivate(ctx, path, maxAuthBytes)
+	data, err := fsutil.ReadPrivate(path, maxAuthBytes)
 	if err != nil {
-		return credentials{}, fmt.Errorf("read Codex login; run gx login codex: %w", err)
+		return credentials{}, fmt.Errorf("read Codex CLI login; run codex login: %w", err)
 	}
 	var file struct {
 		Tokens struct {
@@ -113,13 +118,11 @@ func (a *codexAuth) external(ctx context.Context, force bool) (credentials, erro
 		} `json:"tokens"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
-		return credentials{}, errors.New("invalid Codex CLI credentials; run gx login codex")
+		return credentials{}, errors.New("invalid Codex CLI credentials; run codex login")
 	}
 	expires, account, err := tokenClaims(file.Tokens.AccessToken)
 	if err != nil || force || !time.Now().Add(time.Minute).Before(expires) {
-		return credentials{}, errors.New(
-			"expired or rejected Codex CLI login; run codex login or gx login codex",
-		)
+		return credentials{}, errors.New("expired or rejected Codex CLI login; run codex login")
 	}
 	if file.Tokens.AccountID != "" {
 		account = file.Tokens.AccountID
@@ -139,12 +142,12 @@ func (a *codexAuth) refresh(
 ) (credentials, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	lock, err := fsutil.Acquire(ctx, filepath.Join(a.home, "codex-auth.lock"))
+	lock, err := fsutil.Lock(ctx, filepath.Join(a.home, "codex-auth.lock"))
 	if err != nil {
 		return credentials{}, err
 	}
 	defer func() { _ = lock.Close() }() // closing the file also releases the process lock.
-	current, err := a.loadOwned(ctx)
+	current, err := a.loadOwned()
 	if err != nil {
 		return credentials{}, err
 	}
@@ -176,11 +179,10 @@ func (a *codexAuth) refresh(
 }
 
 func (a *codexAuth) exchange(ctx context.Context, values url.Values) (codexToken, error) {
-	endpoint := cmp.Or(a.tokenURL, codexTokenURL)
 	request, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
-		endpoint,
+		codexTokenURL,
 		strings.NewReader(values.Encode()),
 	)
 	if err != nil {
@@ -194,8 +196,9 @@ func (a *codexAuth) exchange(ctx context.Context, values url.Values) (codexToken
 	defer func() { _ = response.Body.Close() }() // read-only response cleanup.
 	if response.StatusCode != http.StatusOK {
 		return codexToken{}, fmt.Errorf(
-			"rejected Codex login (HTTP %d); run gx login codex",
+			"rejected Codex token refresh (HTTP %d); %s",
 			response.StatusCode,
+			useCodexLogin(a.path()),
 		)
 	}
 	return decodeCodexToken(response.Body)

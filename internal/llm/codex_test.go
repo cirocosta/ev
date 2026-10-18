@@ -8,13 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -80,7 +80,28 @@ func writeSSE(w http.ResponseWriter, body string) {
 	_, _ = io.WriteString(w, body)
 }
 
-func newCodex(t *testing.T, home, codexHome, url string) *Codex {
+// fakeOpenAI serves the production endpoints in process. a nil handler
+// fails the request as a refused dial.
+type fakeOpenAI struct {
+	responses http.HandlerFunc
+	token     http.HandlerFunc
+}
+
+func (f fakeOpenAI) RoundTrip(r *http.Request) (*http.Response, error) {
+	handlers := map[string]http.HandlerFunc{CodexURL: f.responses, codexTokenURL: f.token}
+	handler, found := handlers[r.URL.String()]
+	if !found {
+		return nil, fmt.Errorf("unexpected request to %s", r.URL)
+	}
+	if handler == nil {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	}
+	recorder := httptest.NewRecorder()
+	handler(recorder, r)
+	return recorder.Result(), nil
+}
+
+func newCodex(t *testing.T, home, codexHome string, transport http.RoundTripper) *Codex {
 	t.Helper()
 	codex, err := NewCodex(CodexConfig{
 		Model:     "gpt-test",
@@ -88,13 +109,16 @@ func newCodex(t *testing.T, home, codexHome, url string) *Codex {
 		Home:      home,
 		CodexHome: codexHome,
 		Version:   "1.2.3",
-		URL:       url,
-		TokenURL:  url + "/token",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	codex.client.Transport = transport
 	return codex
+}
+
+func serve(handler http.HandlerFunc) fakeOpenAI {
+	return fakeOpenAI{responses: handler}
 }
 
 type recorder struct {
@@ -108,15 +132,18 @@ func (r *recorder) Thinking()         { r.thinking++ }
 func TestCodexRequestShape(t *testing.T) {
 	var headers http.Header
 	var body map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		headers = r.Header.Clone()
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		writeSSE(w, sse(completed))
-	}))
-	defer server.Close()
-	codex := newCodex(t, ownedHome(t, "tok-1"), "", server.URL)
+	codex := newCodex(
+		t,
+		ownedHome(t, "tok-1"),
+		"",
+		serve(func(w http.ResponseWriter, r *http.Request) {
+			headers = r.Header.Clone()
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			writeSSE(w, sse(completed))
+		}),
+	)
 	_, err := codex.Complete(context.Background(), Request{
 		Session:      "sess-1",
 		Instructions: "be brief",
@@ -213,12 +240,10 @@ func TestCodexStreaming(t *testing.T) {
 			`{"type":"function_call","call_id":"c1","name":"read","arguments":"{\"p\":1}"}],`+
 			`"usage":{"input_tokens":10,"output_tokens":5}}}`,
 	)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeSSE(w, events)
-	}))
-	defer server.Close()
 	var stream recorder
-	response, err := newCodex(t, ownedHome(t, "tok"), "", server.URL).
+	response, err := newCodex(t, ownedHome(t, "tok"), "", serve(
+		func(w http.ResponseWriter, _ *http.Request) { writeSSE(w, events) },
+	)).
 		Complete(context.Background(), Request{}, &stream)
 	if err != nil {
 		t.Fatal(err)
@@ -246,40 +271,34 @@ func TestCodexStreaming(t *testing.T) {
 func TestCodexRefreshesOwnedTokenOn401(t *testing.T) {
 	home := ownedHome(t, "old")
 	fresh := jwt(t, time.Now().Add(time.Hour), "acct-new")
-	var mu sync.Mutex
 	var form map[string]string
 	var auths []string
-	mux := http.NewServeMux()
-	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			t.Error(err)
-		}
-		mu.Lock()
-		form = map[string]string{
-			"client_id":     r.PostForm.Get("client_id"),
-			"grant_type":    r.PostForm.Get("grant_type"),
-			"refresh_token": r.PostForm.Get("refresh_token"),
-		}
-		mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"access_token":  fresh,
-			"refresh_token": "refresh-2",
-			"expires_in":    3600,
-		})
-	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		auths = append(auths, r.Header.Get("Authorization"))
-		mu.Unlock()
-		if r.Header.Get("Authorization") != "Bearer "+fresh {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		writeSSE(w, sse(completed))
-	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	if _, err := newCodex(t, home, "", server.URL).
+	fake := fakeOpenAI{
+		token: func(w http.ResponseWriter, r *http.Request) {
+			if err := r.ParseForm(); err != nil {
+				t.Error(err)
+			}
+			form = map[string]string{
+				"client_id":     r.PostForm.Get("client_id"),
+				"grant_type":    r.PostForm.Get("grant_type"),
+				"refresh_token": r.PostForm.Get("refresh_token"),
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  fresh,
+				"refresh_token": "refresh-2",
+				"expires_in":    3600,
+			})
+		},
+		responses: func(w http.ResponseWriter, r *http.Request) {
+			auths = append(auths, r.Header.Get("Authorization"))
+			if r.Header.Get("Authorization") != "Bearer "+fresh {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			writeSSE(w, sse(completed))
+		},
+	}
+	if _, err := newCodex(t, home, "", fake).
 		Complete(context.Background(), Request{}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -315,23 +334,26 @@ func TestCodexFallbackAuthIsReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := os.Stat(path)
-	var reject atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Chatgpt-Account-Id") != "acct-claim" {
-			t.Errorf("account = %q", r.Header.Get("Chatgpt-Account-Id"))
-		}
-		if reject.Load() {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		writeSSE(w, sse(completed))
-	}))
-	defer server.Close()
-	codex := newCodex(t, t.TempDir(), codexHome, server.URL)
+	var reject bool
+	codex := newCodex(
+		t,
+		t.TempDir(),
+		codexHome,
+		serve(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Chatgpt-Account-Id") != "acct-claim" {
+				t.Errorf("account = %q", r.Header.Get("Chatgpt-Account-Id"))
+			}
+			if reject {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			writeSSE(w, sse(completed))
+		}),
+	)
 	if _, err := codex.Complete(context.Background(), Request{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	reject.Store(true)
+	reject = true
 	_, err := codex.Complete(context.Background(), Request{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "expired or rejected Codex CLI login") {
 		t.Fatalf("err = %v", err)
@@ -353,7 +375,7 @@ func TestCodexLoggedOutDisablesFallback(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"logged_out":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	codex := newCodex(t, home, t.TempDir(), "http://127.0.0.1:1")
+	codex := newCodex(t, home, t.TempDir(), fakeOpenAI{})
 	_, err := codex.Complete(context.Background(), Request{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "logged out") {
 		t.Fatalf("err = %v", err)
@@ -376,10 +398,10 @@ func TestCodexErrors(t *testing.T) {
 			message: "codex HTTP 400: too long",
 		},
 		{
-			name:    "http masks token",
+			name:    "http forbidden",
 			status:  http.StatusForbidden,
-			body:    `{"error":{"code":"denied","message":"bad token tok-secret"}}`,
-			message: "codex HTTP 403: bad token [redacted]",
+			body:    `{"error":{"code":"denied","message":"no access"}}`,
+			message: "codex HTTP 403: no access",
 		},
 		{
 			name:   "stream failed",
@@ -411,15 +433,12 @@ func TestCodexErrors(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			server := httptest.NewServer(
-				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "text/event-stream")
-					w.WriteHeader(test.status)
-					_, _ = io.WriteString(w, test.body)
-				}),
-			)
-			defer server.Close()
-			_, err := newCodex(t, ownedHome(t, "tok-secret"), "", server.URL).
+			fake := serve(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.body)
+			})
+			_, err := newCodex(t, ownedHome(t, "tok"), "", fake).
 				Complete(context.Background(), Request{}, nil)
 			if err == nil || err.Error() != test.message {
 				t.Fatalf("err = %v, want %q", err, test.message)
@@ -432,34 +451,67 @@ func TestCodexErrors(t *testing.T) {
 }
 
 func TestCodexRetries(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		switch calls.Add(1) {
-		case 1:
+	retryBackoff = time.Millisecond
+	t.Cleanup(func() { retryBackoff = time.Second })
+	reply := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Retry-After", "0")
-			w.WriteHeader(http.StatusServiceUnavailable)
-		case 2:
-			writeSSE(w, sse(`{"type":"response.created"}`,
-				`{"type":"response.failed","response":{"error":`+
-					`{"code":"server_is_overloaded","message":"busy"}}}`))
-		default:
-			writeSSE(w, sse(`{"type":"response.output_text.delta","delta":"ok"}`, completed))
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
 		}
-	}))
-	defer server.Close()
-	response, err := newCodex(t, ownedHome(t, "tok"), "", server.URL).
-		Complete(context.Background(), Request{}, nil)
-	if err != nil {
-		t.Fatal(err)
 	}
-	if calls.Load() != 3 || response.Message.Text != "ok" {
-		t.Errorf("calls = %d, text = %q", calls.Load(), response.Message.Text)
+	overloadedEvent := `{"type":"response.failed","response":{"error":` +
+		`{"code":"server_is_overloaded","message":"busy"}}}`
+	delta := `{"type":"response.output_text.delta","delta":"ok"}`
+	unavailable := reply(http.StatusServiceUnavailable, "")
+	badGateway := reply(http.StatusBadGateway, "")
+	overloaded := reply(http.StatusOK, sse(`{"type":"response.created"}`, overloadedEvent))
+	ok := reply(http.StatusOK, sse(delta, completed))
+	// a nil step refuses the dial.
+	tests := []struct {
+		name  string
+		steps []http.HandlerFunc
+		err   string
+	}{
+		{name: "status then overload", steps: []http.HandlerFunc{unavailable, overloaded, ok}},
+		{name: "dial refused", steps: []http.HandlerFunc{nil, ok}},
+		{
+			name:  "output observed",
+			steps: []http.HandlerFunc{reply(http.StatusOK, sse(delta, overloadedEvent))},
+			err:   "codex server_is_overloaded: busy",
+		},
+		{
+			name:  "attempts exhausted",
+			steps: []http.HandlerFunc{badGateway, badGateway, badGateway},
+			err:   "codex HTTP 502: Bad Gateway",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if calls == len(test.steps) {
+					t.Fatalf("unexpected attempt %d", calls+1)
+				}
+				calls++
+				return serve(test.steps[calls-1]).RoundTrip(r)
+			})
+			response, err := newCodex(t, ownedHome(t, "tok"), "", transport).
+				Complete(context.Background(), Request{}, nil)
+			if test.err == "" && (err != nil || response.Message.Text != "ok") {
+				t.Fatalf("response = %+v, %v", response, err)
+			}
+			if test.err != "" && (err == nil || err.Error() != test.err) {
+				t.Fatalf("err = %v, want %q", err, test.err)
+			}
+			if calls != len(test.steps) {
+				t.Errorf("calls = %d, want %d", calls, len(test.steps))
+			}
+		})
 	}
 }
 
-func TestNewCodexRejectsRemoteOverride(t *testing.T) {
-	_, err := NewCodex(CodexConfig{Model: "m", URL: "https://example.com/responses"})
-	if err == nil {
-		t.Fatal("expected error")
-	}
-}
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

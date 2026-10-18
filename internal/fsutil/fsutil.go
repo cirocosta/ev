@@ -1,4 +1,4 @@
-// Package fsutil reads and durably replaces small private files and
+// Package fsutil reads and atomically replaces small private files and
 // serializes processes with advisory file locks.
 package fsutil
 
@@ -10,16 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-	"time"
 )
 
 // ReadPrivate reads an owner-only regular file of at most limit bytes
 // without following its final symlink.
-func ReadPrivate(ctx context.Context, path string, limit int64) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+func ReadPrivate(path string, limit int64) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -34,42 +30,20 @@ func ReadPrivate(ctx context.Context, path string, limit int64) ([]byte, error) 
 	if info.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("file %q must be accessible only to its owner", path)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("file %q exceeds %d bytes", path, limit)
-	}
-	return data, ctx.Err()
+	return io.ReadAll(io.LimitReader(file, limit))
 }
 
-// EnsureDir creates or validates an owner-only directory without a final symlink.
-func EnsureDir(path string) error {
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		return err
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("directory %q must be a private directory", path)
-	}
-	return nil
-}
-
-// Replace durably replaces path with an owner-only file holding data.
-// the previous version remains intact until the rename commits the new contents.
+// Replace atomically and durably replaces path with a 0600 file holding
+// data; readers see either the old or the new contents. the parent
+// directory must already exist. its mode is neither checked nor changed,
+// so a 0700 parent works, and callers that need privacy for the directory
+// itself create it with that mode.
 func Replace(ctx context.Context, path string, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	dir := filepath.Dir(path)
-	if err := EnsureDir(dir); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(dir, ".write-*")
+	file, err := os.CreateTemp(dir, ".write-*") // CreateTemp uses mode 0600.
 	if err != nil {
 		return err
 	}
@@ -91,52 +65,29 @@ func Replace(ctx context.Context, path string, data []byte) error {
 	return errors.Join(handle.Sync(), handle.Close())
 }
 
-// Lock holds an exclusive advisory lock. Close releases it.
-type Lock struct {
-	file *os.File
-}
-
-// Acquire waits for an exclusive lock on path until ctx is canceled.
-// callers must close the returned lock; the lock file remains on disk.
-func Acquire(ctx context.Context, path string) (*Lock, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := EnsureDir(filepath.Dir(path)); err != nil {
-		return nil, err
-	}
+// Lock waits for an exclusive advisory lock on path, creating the file
+// with mode 0600. closing the returned file releases the lock; the file
+// remains on disk. if ctx ends first, Lock returns its error and a
+// background goroutine releases the lock once the pending flock returns.
+func Lock(ctx context.Context, path string) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if err := waitLock(ctx, file); err != nil {
-		return nil, errors.Join(err, file.Close())
-	}
-	return &Lock{file: file}, nil
-}
-
-func waitLock(ctx context.Context, file *os.File) error {
-	for {
-		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			return err
+	fd := int(file.Fd())
+	locked := make(chan error, 1)
+	go func() { locked <- syscall.Flock(fd, syscall.LOCK_EX) }()
+	select {
+	case err := <-locked:
+		if err != nil {
+			return nil, errors.Join(err, file.Close())
 		}
-		timer := time.NewTimer(25 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
+		return file, nil
+	case <-ctx.Done():
+		go func() {
+			<-locked
+			_ = file.Close() // releases a lock nobody is waiting for.
+		}()
+		return nil, ctx.Err()
 	}
-}
-
-// Close releases the lock and its file. Repeated calls are harmless.
-func (l *Lock) Close() error {
-	if l.file == nil {
-		return nil
-	}
-	err := errors.Join(syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN), l.file.Close())
-	l.file = nil
-	return err
 }
