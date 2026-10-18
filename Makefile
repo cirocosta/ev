@@ -45,4 +45,4 @@ view-test:
 # view-perf times what the view does per event on a long session, in
 # release, and fails over budget; run it after changes to the timeline.
 view-perf:
-	cd view && cargo test --release -p ev-view perf -- --ignored --nocapture
+	cd view && cargo test --release -p ev-view perf -- --include-ignored --nocapture

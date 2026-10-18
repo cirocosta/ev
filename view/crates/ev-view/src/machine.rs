@@ -293,7 +293,7 @@ impl MachineView {
         };
         let title = s.title.lines().next().unwrap_or_default().to_string();
         // the page stays still: a static dot, by the sidebar's colors.
-        let mark = crate::attention::dot(crate::attention::mark(&self.machine, s, None), 0.6);
+        let mark = crate::attention::dot(crate::attention::mark(&self.machine, s, None), None);
         clickable(gpui::ElementId::Name(
             format!("machine-session/{}", s.id).into(),
         ))
