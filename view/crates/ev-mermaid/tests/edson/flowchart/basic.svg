@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="edson" role="img" aria-label="Flowchart" width="352.80" height="734.00" viewBox="0 0 352.80 734.00"><style>
+.edson {color:var(--edson-fg,#1f2937);background:var(--edson-bg,#fff);font:14px monospace}
+.edson text {fill:currentColor;stroke:none;white-space:pre}
+.edson .node,.edson .participant {fill:var(--edson-surface,#f3f4f6);stroke:currentColor;stroke-width:1.5}
+.edson .edge,.edson .message,.edson .lifeline,.edson .actor {fill:none;stroke:currentColor;stroke-width:1.5}
+.edson .dashed,.edson .lifeline {stroke-dasharray:5 4}
+.edson .thick {stroke-width:3}
+.edson .arrowhead {fill:none;stroke:currentColor;stroke-width:1.5;stroke-dasharray:none}
+.edson .arrowhead.filled {fill:currentColor}
+.edson .label-bg {fill:var(--edson-bg,#fff);stroke:none}
+.edson .note {fill:var(--edson-note,#fff7cc);stroke:currentColor}
+.edson .fragment,.edson .cluster {fill:none;stroke:var(--edson-muted,#6b7280);stroke-width:1.5}
+.edson .activation {fill:var(--edson-surface,#e5e7eb);stroke:currentColor}
+.edson .title,.edson .fragment-label {font-weight:bold}
+</style><path d="M 176.40 173.00 L 176.40 343.00" class="edge connection"/><g transform="translate(176.40 343.00) rotate(90.00)"><path d="M -9 -4 L 0 0 L -9 4 Z" class="arrowhead filled"/></g><path d="M 176.40 391.00 L 176.40 561.00" class="edge connection"/><g transform="translate(176.40 561.00) rotate(90.00)"><path d="M -9 -4 L 0 0 L -9 4 Z" class="arrowhead filled"/></g><rect x="101.80" y="125.00" width="149.20" height="48.00" rx="0.00" class="node"/><text x="176.40" y="154.00" class="node-label" text-anchor="middle"><tspan x="176.40">Write Mermaid</tspan></text><rect x="85.00" y="343.00" width="182.80" height="48.00" rx="0.00" class="node"/><text x="176.40" y="372.00" class="node-label" text-anchor="middle"><tspan x="176.40">Call edson.Render</tspan></text><rect x="101.80" y="561.00" width="149.20" height="48.00" rx="0.00" class="node"/><text x="176.40" y="590.00" class="node-label" text-anchor="middle"><tspan x="176.40">Embed the SVG</tspan></text></svg>

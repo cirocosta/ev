@@ -1,0 +1,9 @@
+sequenceDiagram
+    title Checkout
+    actor User
+    participant Web as Web app
+    participant Pay as Payment service
+    User->>Web: Place order
+    Web->>Pay: Charge card
+    Pay-->>Web: Approved
+    Web-->>User: Confirmation<br>with receipt

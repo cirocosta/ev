@@ -1,0 +1,7 @@
+flowchart TD
+    Idle((Idle)) -->|start| Running[Running]
+    Running -->|pause| Paused[Paused]
+    Paused -->|resume| Running
+    Running -->|retry| Running
+    Running -->|finish| Idle
+    Orphan[Disconnected node]

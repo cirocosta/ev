@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="edson" role="img" aria-label="Sequence diagram" width="290.40" height="404.00" viewBox="0 0 290.40 404.00"><style>
+.edson {color:var(--edson-fg,#1f2937);background:var(--edson-bg,#fff);font:14px monospace}
+.edson text {fill:currentColor;stroke:none;white-space:pre}
+.edson .node,.edson .participant {fill:var(--edson-surface,#f3f4f6);stroke:currentColor;stroke-width:1.5}
+.edson .edge,.edson .message,.edson .lifeline,.edson .actor {fill:none;stroke:currentColor;stroke-width:1.5}
+.edson .dashed,.edson .lifeline {stroke-dasharray:5 4}
+.edson .thick {stroke-width:3}
+.edson .arrowhead {fill:none;stroke:currentColor;stroke-width:1.5;stroke-dasharray:none}
+.edson .arrowhead.filled {fill:currentColor}
+.edson .label-bg {fill:var(--edson-bg,#fff);stroke:none}
+.edson .note {fill:var(--edson-note,#fff7cc);stroke:currentColor}
+.edson .fragment,.edson .cluster {fill:none;stroke:var(--edson-muted,#6b7280);stroke-width:1.5}
+.edson .activation {fill:var(--edson-surface,#e5e7eb);stroke:currentColor}
+.edson .title,.edson .fragment-label {font-weight:bold}
+</style><text x="145.20" y="25.00" class="title" text-anchor="middle"><tspan x="145.20"></tspan></text><line x1="55.20" y1="110.00" x2="55.20" y2="294.00" class="lifeline"/><rect x="15.00" y="45.00" width="80.40" height="55.00" rx="4.00" class="participant"/><text x="55.20" y="68.00" class="label" text-anchor="middle"><tspan x="55.20">Client</tspan></text><rect x="15.00" y="309.00" width="80.40" height="55.00" rx="4.00" class="participant"/><text x="55.20" y="332.00" class="label" text-anchor="middle"><tspan x="55.20">Client</tspan></text><line x1="235.20" y1="110.00" x2="235.20" y2="294.00" class="lifeline"/><rect x="195.00" y="45.00" width="80.40" height="55.00" rx="4.00" class="participant"/><text x="235.20" y="68.00" class="label" text-anchor="middle"><tspan x="235.20">Server</tspan></text><rect x="195.00" y="309.00" width="80.40" height="55.00" rx="4.00" class="participant"/><text x="235.20" y="332.00" class="label" text-anchor="middle"><tspan x="235.20">Server</tspan></text><path d="M 55.20 182.00 L 235.20 182.00" class="message"/><g transform="translate(235.20 182.00) rotate(0.00)"><path d="M -9 -4 L 0 0 L -9 4 Z" class="arrowhead filled"/></g><text x="145.20" y="168.00" class="label" text-anchor="middle"><tspan x="145.20">Request</tspan></text><path d="M 235.20 234.00 L 55.20 234.00" class="message dashed"/><g transform="translate(55.20 234.00) rotate(180.00)"><path d="M -9 -4 L 0 0 L -9 4 Z" class="arrowhead filled"/></g><text x="145.20" y="220.00" class="label" text-anchor="middle"><tspan x="145.20">Response</tspan></text></svg>
