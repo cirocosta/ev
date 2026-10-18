@@ -203,7 +203,7 @@ fn only_the_dots_breathe() {
     });
     frame(&root, cx);
     let interval = root.read_with(cx, |root, _| root.breath.as_ref().map(|(every, _)| *every));
-    assert_eq!(interval, Some(Duration::from_millis(33)));
+    assert_eq!(interval, Some(Duration::from_millis(50)));
     let (halos, sidebar) = root.read_with(cx, |root, _| {
         (root.halos.clone(), root.sidebar_view.clone())
     });

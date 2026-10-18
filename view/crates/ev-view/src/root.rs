@@ -1319,8 +1319,8 @@ fn nest<'a>(entries: &[Entry<'a>]) -> (Vec<Entry<'a>>, Vec<Entry<'a>>) {
 }
 
 /// What a machine is doing in a few characters, such as
-/// `2 running, 1 shell`; empty when nothing runs, waits, or keeps a
-/// shell.
+/// `2 running, 1 shell`; empty when nothing runs or keeps a shell. What
+/// waits shows as a blue count beside it.
 fn activity(sessions: &[SessionInfo]) -> String {
     let count = |status: &str| sessions.iter().filter(|s| s.status == status).count();
     let shells: usize = sessions
@@ -1330,7 +1330,6 @@ fn activity(sessions: &[SessionInfo]) -> String {
         .sum();
     [
         (count("running"), "running"),
-        (count("approval") + count("question"), "waiting"),
         (shells, if shells == 1 { "shell" } else { "shells" }),
     ]
     .into_iter()

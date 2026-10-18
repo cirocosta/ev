@@ -68,15 +68,15 @@ pub fn mark(machine: &str, s: &SessionInfo, seen: Option<&Seen>) -> Mark {
 pub fn frame_interval(marks: impl IntoIterator<Item = Mark>) -> Option<Duration> {
     let fastest = marks.into_iter().filter(|m| m.moves()).min()?;
     Some(if fastest == Mark::Running {
-        // a slow fade reads as smooth at a low rate.
         RUNNING_FRAME
     } else {
         HALO_FRAME
     })
 }
 
-const HALO_FRAME: Duration = Duration::from_millis(33);
-const RUNNING_FRAME: Duration = Duration::from_millis(83);
+// a slow breath reads as smooth at a low rate, and each frame costs.
+const HALO_FRAME: Duration = Duration::from_millis(50);
+const RUNNING_FRAME: Duration = Duration::from_millis(125);
 /// One breath of the halo, in and out.
 const BREATH: Duration = Duration::from_millis(2400);
 
