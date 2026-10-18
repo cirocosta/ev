@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ev_protocol::{Decision, Input, Parent, Time};
+use ev_protocol::{Change, Decision, Input, Parent, Time};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -138,6 +138,19 @@ pub struct SessionInfo {
     /// What the server's label routine last wrote of the session.
     #[serde(default)]
     pub label: Option<Label>,
+}
+
+/// `GET /v1/models`: what a session may switch to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Models {
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+}
+
+fn is_404(err: &Error) -> bool {
+    matches!(err, Error::Refused { status: 404, .. })
 }
 
 /// A session described in a few words by a routine that reads its log.
@@ -339,6 +352,21 @@ impl Client {
                 Err(Error::Io(_)) if tries < 2 => tries += 1,
                 result => return result,
             }
+        }
+    }
+
+    /// Switches the model or the effort from the next turn on.
+    pub fn configure(&self, session: &str, change: &Change) -> Result<(), Error> {
+        let body = encode(change)?;
+        self.post(&format!("/v1/sessions/{session}/settings"), &body)
+    }
+
+    /// The models and efforts a session may switch to; empty lists from a
+    /// server without them.
+    pub fn models(&self) -> Result<Models, Error> {
+        match self.get_json("/v1/models") {
+            Err(err) if err.code() == Some("not_found") || is_404(&err) => Ok(Models::default()),
+            result => result,
         }
     }
 

@@ -15,6 +15,7 @@ pub const TYPE_DECISION: &str = "decision";
 pub const TYPE_TURN_END: &str = "turn.end";
 pub const TYPE_COMPACT: &str = "compact";
 pub const TYPE_CLOSE: &str = "close";
+pub const TYPE_SETTINGS: &str = "settings";
 
 // live-only frames: no sequence number, never persisted, may be missed.
 pub const TYPE_STATUS: &str = "status";
@@ -59,6 +60,8 @@ pub struct Event {
     pub turn_end: Option<TurnEnd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<Compact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Change>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
@@ -98,6 +101,16 @@ pub struct Parent {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub machine: String,
     pub call: String,
+}
+
+/// A switch of the model or the effort from the next turn on; an empty
+/// field keeps its value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

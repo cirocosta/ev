@@ -4,7 +4,7 @@ use std::fmt;
 use crate::event::{
     Approval, Compact, Event, Input, Message, QUEUE, STEER, Session, TYPE_APPROVAL, TYPE_CLOSE,
     TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_SESSION,
-    TYPE_TURN_END, TYPE_TURN_START, Usage,
+    TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START, Usage,
 };
 
 const TITLE_CHARS: usize = 80;
@@ -77,6 +77,7 @@ impl State {
                 self.closed = true;
                 Ok(())
             }
+            TYPE_SETTINGS => self.apply_settings(e),
             other => Err(format!("unknown event type {other:?}")),
         };
         result.map_err(fail)?;
@@ -103,6 +104,21 @@ impl State {
     /// Whether the server recorded an input with this id.
     pub fn seen(&self, id: &str) -> bool {
         self.seen.contains(id)
+    }
+
+    fn apply_settings(&mut self, e: &Event) -> Result<(), String> {
+        let change = e
+            .settings
+            .as_ref()
+            .filter(|c| !c.model.is_empty() || !c.effort.is_empty())
+            .ok_or("missing settings")?;
+        if !change.model.is_empty() {
+            self.session.settings.model.clone_from(&change.model);
+        }
+        if !change.effort.is_empty() {
+            self.session.settings.effort.clone_from(&change.effort);
+        }
+        Ok(())
     }
 
     fn apply_session(&mut self, e: &Event) -> Result<(), String> {

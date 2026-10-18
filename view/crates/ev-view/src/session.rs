@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::cards;
-use crate::composer::{self, Composer, Control, Waiting};
+use crate::composer::{self, Choice, Composer, Control, Picker, Waiting};
 use crate::crumbs::{self, Reveal, Trail};
 use crate::editor::{Editor, EditorEvent};
 use crate::feed::{self, Followed};
@@ -167,6 +167,13 @@ pub struct SessionView {
     titles: HashMap<String, String>,
     /// Tools whose calls the inspector lists, by name.
     open_tools: HashSet<String>,
+    /// The model and effort picked for the next message, empty for the
+    /// session's own.
+    choice: ev_protocol::Change,
+    /// What the server lets a session switch to.
+    models: ev_client::Models,
+    /// The open menu of the message box.
+    picker: Option<Picker>,
     /// Where the session sits: its project and the sessions that led to
     /// it, as the window last found them.
     trail: Trail,
@@ -229,6 +236,18 @@ impl SessionView {
         let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx));
         let (jobs, rx) = async_channel::unbounded();
         let worker = Self::worker(rx, client.clone(), id.clone(), cx);
+        let lister = client.clone();
+        cx.spawn(async move |this, cx| {
+            let models = cx
+                .background_executor()
+                .spawn(async move { lister.models().unwrap_or_default() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.models = models;
+                cx.notify();
+            });
+        })
+        .detach();
         let events = [
             cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| match e {
                 EditorEvent::Send => view.send(false, false, cx),
@@ -277,6 +296,9 @@ impl SessionView {
             label: None,
             titles: HashMap::new(),
             open_tools: HashSet::new(),
+            choice: ev_protocol::Change::default(),
+            models: ev_client::Models::default(),
+            picker: None,
             trail: Trail::default(),
             crumbs_open: None,
             _follow: task,
@@ -518,10 +540,22 @@ impl SessionView {
         self.editor.update(cx, |editor, cx| editor.set_text("", cx));
         self.at_tail.set(true);
         let sent = input.clone();
+        // a picked model or effort applies from this message on.
+        let change = self.change();
         self.run(
             claim,
-            move |client, session| client.submit(session, &sent),
-            move |view, result, cx| view.sent(input, result, cx),
+            move |client, session| {
+                if change != ev_protocol::Change::default() {
+                    client.configure(session, &change)?;
+                }
+                client.submit(session, &sent)
+            },
+            move |view, result, cx| {
+                if result.is_ok() {
+                    view.choice = ev_protocol::Change::default();
+                }
+                view.sent(input, result, cx);
+            },
         );
         cx.notify();
     }
@@ -820,6 +854,38 @@ impl SessionView {
             });
             cx.notify();
         }
+    }
+
+    /// The settings the next message changes, given the picks.
+    fn change(&self) -> ev_protocol::Change {
+        let current = &self.transcript.state.session.settings;
+        let differs = |pick: &String, now: &String| {
+            if pick.is_empty() || pick == now {
+                String::new()
+            } else {
+                pick.clone()
+            }
+        };
+        ev_protocol::Change {
+            model: differs(&self.choice.model, &current.model),
+            effort: differs(&self.choice.effort, &current.effort),
+        }
+    }
+
+    /// Opens a menu of the message box, or closes it.
+    pub fn open_picker(&mut self, picker: Option<Picker>, cx: &mut Context<Self>) {
+        self.picker = picker;
+        cx.notify();
+    }
+
+    /// Picks a model or an effort for the next message.
+    pub fn pick(&mut self, picker: Picker, value: String, cx: &mut Context<Self>) {
+        match picker {
+            Picker::Model => self.choice.model = value,
+            Picker::Effort => self.choice.effort = value,
+        }
+        self.picker = None;
+        cx.notify();
     }
 
     /// Jumps to a call from the inspector: reveals it and opens its
@@ -1571,14 +1637,35 @@ impl Render for SessionView {
         } else {
             None
         };
+        let rows_view = view.clone();
         let transcript = list(self.list.clone(), move |ix, _window, cx| {
-            view.read(cx).render_row(ix, &view)
+            rows_view.read(cx).render_row(ix, &rows_view)
         })
         .flex_1()
         .text_size(px(14.))
         .pb(Pixels::from(24.));
+        let settings = &self.transcript.state.session.settings;
+        let pick = |pick: &String, now: &String| {
+            if pick.is_empty() {
+                now.clone()
+            } else {
+                pick.clone()
+            }
+        };
+        let (model, effort) = (
+            pick(&self.choice.model, &settings.model),
+            pick(&self.choice.effort, &settings.effort),
+        );
         let composer = Composer {
             editor: &self.editor,
+            choice: Choice {
+                model: &model,
+                effort: &effort,
+                models: &self.models.models,
+                efforts: &self.models.efforts,
+                open: self.picker,
+                view: &view,
+            },
             control: self.control(),
             waiting: self.waiting(),
             notice: self.notice.clone(),

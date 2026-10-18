@@ -2,13 +2,14 @@
 //! with what waits to run above it and who has control below it.
 
 use gpui::{
-    AnyElement, ClickEvent, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled,
-    Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Corner, ElementId, Entity, FontWeight, IntoElement, ParentElement,
+    SharedString, Styled, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use crate::cards::clickable;
 use crate::editor::Editor;
 use crate::icons::{self, Icon};
+use crate::session::SessionView;
 use crate::theme;
 
 /// Who may send input to the session.
@@ -52,8 +53,27 @@ pub struct Waiting {
     pub text: String,
 }
 
+/// A menu of the message box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picker {
+    Model,
+    Effort,
+}
+
+/// The model and effort the next message runs with, and what may be
+/// picked.
+pub struct Choice<'a> {
+    pub model: &'a str,
+    pub effort: &'a str,
+    pub models: &'a [String],
+    pub efforts: &'a [String],
+    pub open: Option<Picker>,
+    pub view: &'a Entity<SessionView>,
+}
+
 pub struct Composer<'a> {
     pub editor: &'a Entity<Editor>,
+    pub choice: Choice<'a>,
     pub control: Control,
     pub waiting: Vec<Waiting>,
     pub notice: Option<String>,
@@ -78,7 +98,7 @@ impl Composer<'_> {
             );
         }
         let waiting = self.waiting.iter().map(waiting_row);
-        let footer = footer(&self.control, self.empty, send);
+        let footer = footer(&self.control, self.empty, send, pickers(&self.choice));
         // an open line between two rules, with a prompt mark, as a
         // terminal agent's input reads.
         let field = div()
@@ -155,8 +175,95 @@ fn waiting_row(w: &Waiting) -> gpui::Div {
         )
 }
 
+/// The model and effort pickers: quiet text that opens a small menu
+/// above it.
+fn pickers(choice: &Choice) -> gpui::Div {
+    let picker = |which: Picker, value: &str, options: &[String]| {
+        let open = choice.open == Some(which);
+        let view = choice.view.clone();
+        let mut button = div().relative().child(
+            clickable(ElementId::Name(format!("picker-{which:?}").into()))
+                .flex()
+                .items_center()
+                .px_1p5()
+                .mx(px(-6.))
+                .rounded_md()
+                .text_color(theme::muted())
+                .when(open, |b| b.bg(theme::hover()))
+                .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+                .on_click(move |_, _, cx| {
+                    let next = (!open).then_some(which);
+                    view.update(cx, |v, cx| v.open_picker(next, cx));
+                })
+                .child(value.to_string())
+                .child(
+                    div()
+                        .ml_1()
+                        .child(icons::icon(Icon::ChevronDown, 11., theme::faint())),
+                ),
+        );
+        if open && !options.is_empty() {
+            button = button.child(deferred(
+                anchored()
+                    .anchor(Corner::BottomLeft)
+                    .snap_to_window()
+                    .child(menu(which, value, options, choice.view)),
+            ));
+        }
+        button
+    };
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .mr_4()
+        .child(picker(Picker::Model, choice.model, choice.models))
+        .child(
+            div()
+                .ml_3()
+                .child(picker(Picker::Effort, choice.effort, choice.efforts)),
+        )
+}
+
+fn menu(which: Picker, current: &str, options: &[String], view: &Entity<SessionView>) -> gpui::Div {
+    let close = view.clone();
+    div()
+        .mb_1()
+        .min_w(px(180.))
+        .py_1()
+        .flex()
+        .flex_col()
+        .rounded(px(8.))
+        .bg(theme::raised())
+        .border_1()
+        .border_color(theme::border())
+        .shadow_md()
+        .text_sm()
+        .on_mouse_down_out(move |_, _, cx| close.update(cx, |v, cx| v.open_picker(None, cx)))
+        .children(options.iter().map(|option| {
+            let view = view.clone();
+            let value = option.clone();
+            clickable(ElementId::Name(format!("pick-{which:?}-{option}").into()))
+                .flex()
+                .items_center()
+                .h(px(28.))
+                .px_3()
+                .mx_1()
+                .rounded_md()
+                .hover(|b| b.bg(theme::hover()))
+                .on_click(move |_, _, cx| {
+                    let value = value.clone();
+                    view.update(cx, |v, cx| v.pick(which, value, cx));
+                })
+                .child(div().flex_1().child(option.clone()))
+                .when(option == current, |row| {
+                    row.child(icons::icon(Icon::CircleCheck, 13., theme::accent()))
+                })
+        }))
+}
+
 /// Who has control, the keys, and the send button.
-fn footer(control: &Control, empty: bool, send: OnClick) -> gpui::Div {
+fn footer(control: &Control, empty: bool, send: OnClick, pickers: gpui::Div) -> gpui::Div {
     let status: SharedString = match control {
         Control::Mine => "You have control".into(),
         Control::Free => "Sending takes control".into(),
@@ -203,6 +310,7 @@ fn footer(control: &Control, empty: bool, send: OnClick) -> gpui::Div {
         .flex()
         .items_center()
         .text_xs()
+        .child(pickers)
         .child(
             div()
                 .flex_1()
