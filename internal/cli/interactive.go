@@ -141,6 +141,7 @@ func (u *ui) run(ctx context.Context, id, prompt string) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s := newAttachment(ctx, u, id, prompt)
+	defer func() { _ = s.view.Close() }()
 	events := make(chan event.Event, 256)
 	ended := make(chan error, 1)
 	go func() {

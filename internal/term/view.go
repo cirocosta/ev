@@ -3,6 +3,7 @@
 package term
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,8 +33,10 @@ type View struct {
 	color    bool
 	markdown func(string) string
 
-	calls    map[string]llm.ToolCall
-	lastTime time.Time
+	pending   string
+	pendingID string
+	calls     map[string]llm.ToolCall
+	lastTime  time.Time
 }
 
 // ViewOptions configure a view.
@@ -91,6 +94,9 @@ func (v *View) message(m *event.Message, at time.Time) error {
 }
 
 func (v *View) userLine(text string) error {
+	if err := v.flush(); err != nil {
+		return err
+	}
 	_, err := fmt.Fprintf(v.out, "\n%s\n\n", v.style(user, "> "+Sanitize(text)))
 	return err
 }
@@ -101,7 +107,10 @@ func (v *View) assistant(m *event.Message) error {
 	}
 	text := strings.TrimSpace(m.Text)
 	if text == "" {
-		return nil
+		return v.showCalls(m.ToolCalls)
+	}
+	if err := v.flush(); err != nil {
+		return err
 	}
 	if v.markdown != nil {
 		text = v.markdown(text)
@@ -112,7 +121,10 @@ func (v *View) assistant(m *event.Message) error {
 		text += v.style(grey, " [interrupted]")
 	}
 	_, err := fmt.Fprintf(v.out, "%s\n", strings.TrimRight(text, "\n"))
-	return err
+	if err != nil {
+		return err
+	}
+	return v.showCalls(m.ToolCalls)
 }
 
 // toolResult prints one line per tool call: name, outcome, elapsed time,
@@ -125,10 +137,20 @@ func (v *View) toolResult(m *event.Message, at time.Time) error {
 	if !v.lastTime.IsZero() {
 		elapsed = " | " + roundDuration(at.Sub(v.lastTime))
 	}
-	line := v.style(bold, call.Name) + " " + v.style(color, "("+status) +
+	line := v.style(bold, Sanitize(call.Name)) + " " + v.style(color, "("+status) +
 		v.style(grey, elapsed) + v.style(color, ")")
 	if hint := callHint(call); hint != "" {
 		line += " " + v.style(grey, Sanitize(hint))
+	}
+	if live, ok := v.out.(interface{ SetLatest(string) }); ok {
+		if v.pendingID != m.ToolCallID {
+			if err := v.flush(); err != nil {
+				return err
+			}
+		}
+		v.pending, v.pendingID = line, m.ToolCallID
+		live.SetLatest(line + "\n" + resultText(call, m.Text))
+		return nil
 	}
 	if _, err := fmt.Fprintln(v.out, line); err != nil {
 		return err
@@ -174,6 +196,9 @@ func (v *View) turnEnd(end *event.TurnEnd) error {
 }
 
 func (v *View) line(color, text string) error {
+	if err := v.flush(); err != nil {
+		return err
+	}
 	_, err := fmt.Fprintln(v.out, v.style(color, Sanitize(text)))
 	return err
 }
@@ -257,3 +282,52 @@ func Sanitize(text string) string {
 		return r
 	}, text)
 }
+
+// flush commits only the summary; expanded content belongs to the live region.
+func (v *View) flush() error {
+	if v.pending == "" {
+		return nil
+	}
+	v.out.(interface{ SetLatest(string) }).SetLatest("")
+	text := v.pending
+	v.pending, v.pendingID = "", ""
+	_, err := fmt.Fprintln(v.out, text)
+	return err
+}
+
+func (v *View) showCalls(calls []llm.ToolCall) error {
+	live, ok := v.out.(interface{ SetLatest(string) })
+	if !ok {
+		return nil
+	}
+	for _, call := range calls {
+		if err := v.flush(); err != nil {
+			return err
+		}
+		v.pending = v.style(bold, Sanitize(call.Name)) + " " + Sanitize(callHint(call))
+		v.pendingID = call.ID
+		live.SetLatest(v.pending + "\n" + resultText(llm.ToolCall{}, string(call.Arguments)))
+	}
+	return nil
+}
+
+func resultText(call llm.ToolCall, text string) string {
+	if call.Name == "shell" {
+		var observation shell.Observation
+		if json.Unmarshal([]byte(text), &observation) == nil && observation.ID != "" {
+			text = observation.Output
+			if observation.Truncated {
+				text = "[tool output truncated]\n" + text
+			}
+			return Sanitize(text)
+		}
+	}
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, []byte(text), "", "  ") == nil {
+		text = pretty.String()
+	}
+	return Sanitize(text)
+}
+
+// Close commits the final summary when detaching or switching sessions.
+func (v *View) Close() error { return v.flush() }
