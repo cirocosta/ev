@@ -14,7 +14,7 @@ flowchart LR
         C["gx ask"]
     end
     subgraph server["gx serve"]
-        H["HTTP API<br/>JSON requests + SSE"]
+        H["HTTP API<br/>JSON requests + event stream"]
         M["Manager"]
         S1["Session 1<br/>log + turn goroutine"]
         S2["Session 2"]
@@ -48,14 +48,17 @@ The server applies each event before it writes it, and replays the log
 through the same function when it loads a session. Clients apply the same
 events to know the queue, the open turn, and the waiting approval.
 
-Three frames are live only and never written: `delta` (assistant text as
-it streams), `status` (what the turn does), and `live` (the end of a
-replay, with the current status and controller). A client that misses them
-loses nothing: the complete `message` follows.
+A few frames are live only and never written: `status` (what the turn
+does, such as "responding" or "running shell"), `control` (which client
+controls the session), `live` (the end of a replay, with the current
+status and controller), and `ping` (a keep-alive). A client that misses
+them loses nothing that the log holds. Assistant text appears when its
+message is complete, which is also when it can be rendered as Markdown.
 
 ## Attaching
 
-A client asks for the events after the last sequence number it has.
+A client asks for the events after the last sequence number it has. The
+server answers with one JSON event per line.
 
 ```mermaid
 sequenceDiagram
@@ -69,7 +72,7 @@ sequenceDiagram
     S-->>T: live
     loop until the stream ends
         G-->>S: new events and frames
-        S-->>T: event (id: seq)
+        S-->>T: event (seq)
     end
     Note over T: on a drop, reconnect with after=M
 ```
@@ -78,7 +81,10 @@ The session registers the subscriber and copies the replay under one lock,
 so no event falls between replay and live delivery. Delivery never blocks
 the session: a subscriber that falls behind misses live frames, and is
 dropped on a persisted event; its client reconnects from its last sequence
-number.
+number. Only the first connection of an attach claims control, so a
+terminal whose connection drops does not take control back on its return.
+A cursor past the end of the log, which a crash can cause by losing events
+that were not yet synced, is refused rather than followed.
 
 ## Input
 
@@ -121,8 +127,10 @@ input, since nobody may be watching.
 Any number of terminals may attach to a session and see the same events.
 One of them controls it: an interactive attach claims control, the last
 claim wins, and the others see "another terminal controls this session;
-press Enter to take over". Input, interrupts, and decisions from a client
-that does not control the session are refused. Control is kept in memory
+press Enter to take over". Input, interrupts, decisions, and close from a
+client that does not control the session are refused; each request names
+its client in the `X-Gx-Client` header. A retry of input that was already
+accepted succeeds whoever controls the session. Control is kept in memory
 only.
 
 ## Processes
@@ -146,8 +154,17 @@ server's. A panic in a turn ends that turn as an error.
 `gx` dials `$GX_STATE/gx.sock`. When nothing listens, it starts
 `gx serve` in the background and waits for the socket. A non-blocking lock
 on `server.lock` keeps one server per state directory. When the running
-server is another build and runs no turn, the client restarts it. The
+server is another build and runs no turn and no background command, the
+client stops it, waits for its process to exit, and starts its own. The
 socket is in a 0700 directory and needs no token.
+
+## Log size
+
+A session log holds at most 64 MiB. An event that does not fit is refused
+before it changes anything, and the turn ends with an error. The events
+that end a turn or a session may use 1 MiB of headroom above the limit, so
+that a full log can still end its turn, recover after a restart, and
+close.
 
 ## Packages
 
