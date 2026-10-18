@@ -14,7 +14,7 @@ import (
 )
 
 // errTurnFailed ends ask after a turn that did not finish.
-var errTurnFailed = exitError(1)
+var errTurnFailed = errors.New("exit status 1")
 
 // ask runs one turn in a new session and prints the answer. The session
 // stays on the server, so it can be resumed.

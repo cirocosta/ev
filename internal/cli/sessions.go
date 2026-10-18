@@ -101,11 +101,11 @@ func (a *app) locate(ctx context.Context, o *options, ref string) (target, sessi
 	if !errors.Is(err, errNoSession) || o.remote != "" || ref == "" || ref == "last" {
 		return t, info, err
 	}
-	machines, discoverErr := a.discover(ctx)
+	machines, discoverErr := t.client.Machines(ctx)
 	if discoverErr != nil {
 		return t, info, err
 	}
-	for _, other := range servers(machines) {
+	for _, other := range a.servers(machines) {
 		if found, findErr := a.find(ctx, other, o, ref); findErr == nil {
 			return other, found, nil
 		}
@@ -152,7 +152,7 @@ func (a *app) sessions(ctx context.Context, args []string) error {
 	if o.remote != "" {
 		return writeSessions(a.io.Out, tag(t.name, infos))
 	}
-	machines, _ := a.discover(ctx)
+	machines, _ := t.client.Machines(ctx)
 	here := "local"
 	if len(machines) > 0 {
 		here = machines[0].Name
@@ -162,9 +162,9 @@ func (a *app) sessions(ctx context.Context, args []string) error {
 }
 
 // tailnetSessions lists the sessions of the other machines of the tailnet.
-func (a *app) tailnetSessions(ctx context.Context, machines []machine) []row {
+func (a *app) tailnetSessions(ctx context.Context, machines []server.Machine) []row {
 	var rows []row
-	for _, t := range servers(machines) {
+	for _, t := range a.servers(machines) {
 		if infos, err := t.client.List(ctx); err == nil {
 			rows = append(rows, tag(t.name, infos)...)
 		}
@@ -172,7 +172,6 @@ func (a *app) tailnetSessions(ctx context.Context, machines []machine) []row {
 	return rows
 }
 
-// row is a session on a machine.
 type row struct {
 	machine string
 	session.Info

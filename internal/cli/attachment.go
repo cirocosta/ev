@@ -66,7 +66,6 @@ func (s *attachment) post(f func()) {
 	}
 }
 
-// report prints a failed request.
 func (s *attachment) report(err error) {
 	if err != nil {
 		s.ui.print("ev: %v\n", err)

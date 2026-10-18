@@ -107,19 +107,10 @@ func Run(ctx context.Context, args []string, streams IO, version string) int {
 		return 130
 	}
 	_, _ = fmt.Fprintln(streams.Err, "ev:", err)
-	var exit exitError
-	if errors.As(err, &exit) {
-		return int(exit)
-	}
 	return 1
 }
 
 var errUsage = errors.New("usage")
-
-// exitError carries an exit code for an error that was already reported.
-type exitError int
-
-func (e exitError) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 
 func (a *app) dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 {
