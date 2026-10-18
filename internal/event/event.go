@@ -32,6 +32,7 @@ const (
 const (
 	TypeChildActivity = "child.activity"
 	TypeStatus        = "status"
+	TypeText          = "text"
 	TypeLive          = "live"
 	TypeControl       = "control"
 	TypePing          = "ping"
@@ -85,6 +86,7 @@ type Event struct {
 
 	ChildActivity *ChildActivity `json:"child_activity,omitzero"`
 	Status        *Status        `json:"status,omitzero"`
+	Text          *Text          `json:"text,omitzero"`
 	Live          *Live          `json:"live,omitzero"`
 	Control       *Control       `json:"control,omitzero"`
 }
@@ -443,11 +445,72 @@ type Status struct {
 	Activity string `json:"activity"`
 }
 
+// Text continues the text that the model streams in turn Turn: Delta
+// starts at byte Offset of the text of the current model call. The
+// assistant message, or the end of the turn, replaces the streamed text.
+type Text struct {
+	Turn   string `json:"turn"`
+	Offset int    `json:"offset"`
+	Delta  string `json:"delta"`
+}
+
 // Live ends the replay of an attach and carries the in-memory state that
-// no persisted event holds.
+// no persisted event holds. Text is what the current model call streamed
+// so far.
 type Live struct {
 	Status     Status `json:"status"`
 	Controller string `json:"controller,omitzero"`
+	Text       string `json:"text,omitzero"`
+}
+
+// Streamed is the text a client has of the model call that streams: Live
+// starts it, Text frames extend it, and the assistant message or the end
+// of the turn clears it. Gap is set when a frame was missed; the text then
+// stays as it was until it clears.
+type Streamed struct {
+	Text string
+	Gap  bool
+}
+
+// Apply folds e into the streamed text and reports whether the text
+// changed.
+func (s *Streamed) Apply(e Event) bool {
+	switch e.Type {
+	case TypeText:
+		return s.extend(e.Text)
+	case TypeLive:
+		changed := s.Text != e.Live.Text
+		*s = Streamed{Text: e.Live.Text}
+		return changed
+	case TypeTurnStart, TypeTurnEnd:
+		return s.clear()
+	case TypeMessage:
+		if e.Message.Role == llm.Assistant {
+			return s.clear()
+		}
+	}
+	return false
+}
+
+func (s *Streamed) clear() bool {
+	changed := s.Text != ""
+	*s = Streamed{}
+	return changed
+}
+
+// extend appends the part of t the text lacks; an overlap, as after an
+// attach whose live text was ahead of the frames, is skipped.
+func (s *Streamed) extend(t *Text) bool {
+	end := t.Offset + len(t.Delta)
+	switch {
+	case s.Gap || end <= len(s.Text):
+		return false
+	case t.Offset > len(s.Text):
+		s.Gap = true
+		return false
+	}
+	s.Text += t.Delta[len(s.Text)-t.Offset:]
+	return true
 }
 
 // Control names the client that controls the session.

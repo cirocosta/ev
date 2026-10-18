@@ -56,12 +56,16 @@ type Session struct {
 	subs       map[*Subscription]struct{}
 	controller string
 	activity   string
-	partial    strings.Builder
-	cancel     context.CancelFunc
-	decision   chan bool
-	answer     chan []event.Reply
-	closing    bool
-	broken     error
+	// partial is the text the current model call streamed; clients were
+	// sent its first sent bytes, and flushing is set while a send waits.
+	partial  strings.Builder
+	sent     int
+	flushing bool
+	cancel   context.CancelFunc
+	decision chan bool
+	answer   chan []event.Reply
+	closing  bool
+	broken   error
 }
 
 // Info summarizes a session for listings.
@@ -456,6 +460,7 @@ func (s *Session) Subscribe(after uint64, claim string) (*Subscription, error) {
 		Live: event.Live{
 			Status:     event.Status{Activity: s.activity},
 			Controller: s.controller,
+			Text:       s.partial.String(),
 		},
 		C:  ch,
 		ch: ch,
