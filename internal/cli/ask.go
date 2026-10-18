@@ -81,6 +81,11 @@ func (a *app) askEvent(
 		return c.Decide(ctx, id, event.Decision{
 			Approval: e.Approval.ID, Reason: "ev ask cannot ask for approval",
 		})
+	case e.Type == event.TypeQuestion:
+		// ask has no reader; the model decides on its own.
+		return c.Answer(ctx, id, event.Answer{
+			Question: e.Question.ID, Answers: make([]event.Reply, len(e.Question.Questions)),
+		})
 	case e.Type == event.TypeDiscard && e.Discard.Input == input:
 		return fmt.Errorf("the input did not run: %s", e.Discard.Reason)
 	case e.Type == event.TypeMessage && e.Message.Role == llm.Assistant && e.Message.Text != "":

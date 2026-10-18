@@ -29,6 +29,7 @@ type attachment struct {
 	dots       int
 	// sending holds input posted but not yet in the log, by id.
 	sending map[string]string
+	replies replies
 	results chan func()
 
 	done bool
@@ -111,7 +112,7 @@ func (s *attachment) onLiveEvent(e event.Event) error {
 		s.activity = e.Status.Activity
 	case event.TypeLive:
 		s.controller, s.activity = e.Live.Controller, e.Live.Status.Activity
-	case event.TypeApproval, event.TypeTurnEnd:
+	case event.TypeApproval, event.TypeQuestion, event.TypeTurnEnd:
 		s.bell()
 	case event.TypeClose:
 		s.ui.closed, s.done = true, true
@@ -193,10 +194,18 @@ func (s *attachment) refresh() {
 		notice = "another terminal controls this session; press Enter to take over"
 	case s.state.Approval != nil:
 		prompt = "approve " + term.Sanitize(s.state.Approval.Effect) + "? [y/N] "
+	case s.asking():
+		prompt = s.questionPrompt()
 	}
 	editor.SetNotice(notice)
 	editor.SetPrompt(prompt)
 	s.drawStatus()
+}
+
+// asking reports whether a question waits for replies not yet sent.
+func (s *attachment) asking() bool {
+	q := s.state.Question
+	return q != nil && (s.replies.question != q.ID || len(s.replies.got) < len(q.Questions))
 }
 
 func (s *attachment) controls() bool {
@@ -209,6 +218,8 @@ func (s *attachment) drawStatus() {
 	switch {
 	case s.state.Approval != nil:
 		status = "waiting for approval"
+	case s.state.Question != nil:
+		status = "waiting for answers  (Esc to interrupt)"
 	case s.state.Turn != "":
 		s.dots = s.dots%3 + 1
 		status = cmp.Or(
@@ -251,6 +262,8 @@ func (s *attachment) submit(mode string) {
 		s.async(func() error { return s.ui.target.client.Claim(s.ctx, s.id) }, s.report)
 	case s.state.Approval != nil:
 		s.answer(text)
+	case s.asking():
+		s.reply(text)
 	case text == "":
 	case strings.HasPrefix(text, "/"):
 		s.ui.editor.Remember(text)

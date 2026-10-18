@@ -40,6 +40,8 @@ type View struct {
 	lastTime  time.Time
 	// steps are the step texts of the plan last printed in full.
 	steps string
+	// asked is the question that waits for an answer, nil when none does.
+	asked *event.Question
 }
 
 // ViewOptions configure a view.
@@ -71,6 +73,10 @@ func (v *View) Apply(e event.Event) error {
 		err = v.line(yellow, "approval needed: "+e.Approval.Effect)
 	case event.TypeDecision:
 		err = v.decision(e.Decision)
+	case event.TypeQuestion:
+		err = v.question(e.Question)
+	case event.TypeAnswer:
+		err = v.answer(e.Answer)
 	case event.TypeDiscard:
 		err = v.line(grey, "input not run ("+e.Discard.Reason+")")
 	case event.TypeTurnEnd:
