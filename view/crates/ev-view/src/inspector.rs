@@ -81,6 +81,7 @@ fn field(name: &str, value: impl Into<SharedString>) -> AnyElement {
 pub fn render(
     t: &Transcript,
     summary: &Summary,
+    label: Option<&ev_client::Label>,
     machine: &str,
     status: &str,
     closed: &HashSet<&'static str>,
@@ -106,6 +107,7 @@ pub fn render(
                 .flex()
                 .flex_col()
                 .gap_3()
+                .children(label.map(|l| section.make("Summary", None, about(l))))
                 .child(section.make("Session", None, session(t, machine, status)))
                 .child(section.make("Activity", None, vec![activity(summary)]))
                 .children(links(t, summary, machine, view).map(|rows| {
@@ -122,6 +124,23 @@ pub fn render(
                 )),
         );
     pane.into_any_element()
+}
+
+/// What the label routine wrote: the summary, then what is left.
+fn about(label: &ev_client::Label) -> Vec<AnyElement> {
+    let mut rows = vec![
+        div()
+            .text_sm()
+            .child(label.summary.clone())
+            .into_any_element(),
+    ];
+    if !label.next.is_empty() {
+        rows.push(field("next", label.next.clone()));
+    }
+    if !label.state.is_empty() {
+        rows.push(field("state", label.state.clone()));
+    }
+    rows
 }
 
 fn session(t: &Transcript, machine: &str, status: &str) -> Vec<AnyElement> {

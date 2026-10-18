@@ -135,6 +135,24 @@ pub struct SessionInfo {
     /// `github.com/cirocosta/ev`; empty from older servers.
     #[serde(default)]
     pub repo: String,
+    /// What the server's label routine last wrote of the session.
+    #[serde(default)]
+    pub label: Option<Label>,
+}
+
+/// A session described in a few words by a routine that reads its log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Label {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    /// One of `working`, `waiting`, `done`, `blocked`.
+    #[serde(default)]
+    pub state: String,
+    /// What is left to do; empty when nothing is.
+    #[serde(default)]
+    pub next: String,
 }
 
 /// `GET /v1/activity`: what the sessions of a server did after `since`,

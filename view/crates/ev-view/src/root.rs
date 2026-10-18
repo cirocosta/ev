@@ -66,6 +66,7 @@ impl Root {
             while let Ok(update) = rx.recv().await {
                 let applied = this.update(cx, |root, cx| {
                     root.machines = update;
+                    root.sync_label(cx);
                     root.refresh_machine_page(cx);
                     root.open_requested(cx);
                     cx.notify();
@@ -152,7 +153,25 @@ impl Root {
             }),
         );
         self.session = Some(session);
+        self.sync_label(cx);
         cx.notify();
+    }
+
+    /// Gives the open session the label its server last listed.
+    fn sync_label(&mut self, cx: &mut Context<Self>) {
+        let (Some((machine, id)), Some(view), Ok(machines)) =
+            (&self.selected, &self.session, &self.machines)
+        else {
+            return;
+        };
+        let label = machines
+            .iter()
+            .filter(|m| m.server.machine == *machine)
+            .filter_map(|m| m.sessions.as_ref().ok())
+            .flatten()
+            .find(|s| s.id == *id)
+            .and_then(|s| s.label.clone());
+        view.update(cx, |view, cx| view.set_label(label, cx));
     }
 
     /// Shows a machine's page in place of the selected session.
@@ -566,12 +585,16 @@ impl Root {
         if hints.checkout {
             detail.push(checkout_name(&s.cwd));
         }
+        // a live status says more while it lasts; then the label's state.
+        let state = match (&s.label, s.status.as_str()) {
+            (Some(label), "idle" | "closed") if !label.state.is_empty() => label.state.clone(),
+            _ => s.status.clone(),
+        };
         detail.push(if s.parent.is_some() && !hints.nested {
-            format!("subagent · {}", s.status)
+            format!("subagent · {state}")
         } else {
-            s.status.clone()
+            state
         });
-        detail.push(short(&s.id).to_string());
         let mut subtitle = div()
             .flex()
             .items_center()
@@ -624,10 +647,11 @@ impl Root {
         let client = self.client(machine);
         let machine = machine.to_string();
         let id = s.id.clone();
-        let title = if s.title.is_empty() {
-            "No input yet".to_string()
-        } else {
-            s.title.lines().next().unwrap_or_default().to_string()
+        let labelled = s.label.as_ref().filter(|l| !l.title.is_empty());
+        let title = match labelled {
+            Some(label) => label.title.clone(),
+            None if s.title.is_empty() => "No input yet".to_string(),
+            None => s.title.lines().next().unwrap_or_default().to_string(),
         };
         let running = s.status == "running";
         let mark = if running {
@@ -675,7 +699,9 @@ impl Root {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .when(s.title.is_empty(), |t| t.text_color(theme::faint()))
+                                    .when(s.title.is_empty() && labelled.is_none(), |t| {
+                                        t.text_color(theme::faint())
+                                    })
                                     .child(title),
                             )
                             .child(
@@ -950,6 +976,7 @@ mod tests {
                 call: String::new(),
             }),
             repo: repo.into(),
+            label: None,
         }
     }
 

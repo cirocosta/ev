@@ -108,11 +108,21 @@ appear in the parent, such as
 `approve subagent on xps 9c0d11aa2b3c: run make test? [y/N]`. Subagents
 cannot start subagents.
 
+## Routines
+
+The server labels your sessions as they run: a cheap model
+(`gpt-6-luna`) reads each session that changed and writes a short title,
+a summary, a state (working, waiting, done, or blocked), and what is
+left. ev-view shows them in the sidebar and the session's details. It is
+at most 60 model calls an hour by default; set `"routines": {"off":
+true}` in `~/.ev/settings.json`, or `EV_ROUTINES=off`, to stop it, and
+`"model"` or `"budget"` in the same object to change it.
+
 ## Files
 
 ev keeps its state in `$EV_STATE` (default `~/.local/state/ev`): the local
-socket, the server lock and log, the server token, the remotes, and one
-log per session in `sessions/`. It reads `~/.ev/settings.json`,
+socket, the server lock and log, the server token, the remotes, one log
+per session in `sessions/`, and the results of routines in `routines/`. It reads `~/.ev/settings.json`,
 `~/.ev/models.json`, `~/.ev/AGENTS.md`, and the `AGENTS.md` files of your
 projects, and never changes them. `$EV_HOME` moves `~/.ev`.
 

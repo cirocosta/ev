@@ -228,6 +228,28 @@ than `since` are skipped. A turn that recovery ended closes at its last
 event before the stop, not at the restart. The viewer draws these spans
 as one lane per session on a machine's page.
 
+## Routines
+
+A server runs routines in the background: work that no client asks for,
+such as labelling sessions. A routine names its targets, each with a
+marker that changes when the target does. The scheduler looks for work
+every 30 seconds and runs a target again only when its marker changed, no
+sooner than 2 minutes after the last run, and within a budget of runs per
+hour for all routines (60 by default). A failed run keeps the last good
+result and is tried again after 30 minutes. Each result is a file,
+`$EV_STATE/routines/<routine>/<target>.json`, so routines never write to a
+session's log and never load a session.
+
+The label routine reads the logs that changed in the last day, digests
+each into prompts, answers, tool calls, approvals, and turn ends (about
+12 KB, keeping the first prompt and the most recent lines), and asks a
+cheap model, `gpt-6-luna` by default, for a title, a summary, a state
+(`working`, `waiting`, `done`, or `blocked`), and what is left. It runs
+while a session works, so the label follows it. `GET /v1/sessions` adds
+each session's label. The `routines` object of `~/.ev/settings.json`
+sets `model`, `budget`, and `off`; `EV_ROUTINES=off` and
+`EV_ROUTINE_MODEL` override it.
+
 ## Packages
 
 | Package | Role |
@@ -240,5 +262,6 @@ as one lane per session on a machine's page.
 | `tailnet` | the local Tailscale daemon: machines and whois |
 | `server`, `client` | the HTTP API and its client |
 | `subagent` | the subagent and machines tools: child sessions anywhere |
+| `routine` | background routines, their scheduler and results, labels |
 | `term` | the terminal editor, key decoding, and the event view |
 | `cli` | commands, the terminal client loop, the local server, remotes |

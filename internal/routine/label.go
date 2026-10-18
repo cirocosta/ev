@@ -45,7 +45,7 @@ const labelInstructions = `You label sessions of ev, a coding agent, so a person
 You read a digest of one session: what the person asked, what the agent said and did, and how turns ended.
 Reply with only a JSON object, no prose and no code fence:
 {"title": "...", "summary": "...", "state": "...", "next": "..."}
-- title: at most 6 words naming the work, like a commit subject; no trailing period.
+- title: at most 6 words naming the work, in sentence case (only the first word and names capitalized), like a commit subject; no trailing period.
 - summary: one or two plain sentences on what was done so far and the outcome.
 - state: "working" if a turn is running, "waiting" if the agent waits for the person (a question, an approval, a review), "done" if the asked work is complete, "blocked" if it failed or cannot go on.
 - next: what is left to do, in one short sentence; empty when nothing is.

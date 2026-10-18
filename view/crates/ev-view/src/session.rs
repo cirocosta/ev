@@ -114,6 +114,8 @@ pub struct SessionView {
     stopping: Option<String>,
     /// The approval this viewer answered, until the decision arrives.
     deciding: Option<String>,
+    /// What the server's label routine last wrote of the session.
+    label: Option<ev_client::Label>,
     /// The stream has replayed the log and now sends events as they
     /// happen; a turn that starts from then on opens.
     replayed: bool,
@@ -206,6 +208,7 @@ impl SessionView {
             stopping: None,
             deciding: None,
             replayed: false,
+            label: None,
             _follow: task,
             _worker: worker,
             _editor: events,
@@ -302,6 +305,14 @@ impl SessionView {
             });
         }
         cx.notify();
+    }
+
+    /// Shows what the label routine last wrote of the session.
+    pub fn set_label(&mut self, label: Option<ev_client::Label>, cx: &mut Context<Self>) {
+        if self.label != label {
+            self.label = label;
+            cx.notify();
+        }
     }
 
     fn control(&self) -> Control {
@@ -1112,14 +1123,15 @@ impl SessionView {
 impl Render for SessionView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view: Entity<Self> = cx.entity();
-        let title = if self.transcript.state.title.is_empty() {
-            short(&self.id).to_string()
-        } else {
-            self.transcript.state.title.clone()
+        let title = match &self.label {
+            Some(label) if !label.title.is_empty() => label.title.clone(),
+            _ if self.transcript.state.title.is_empty() => short(&self.id).to_string(),
+            _ => self.transcript.state.title.clone(),
         };
         let inspector = inspector::render(
             &self.transcript,
             &self.summary,
+            self.label.as_ref(),
             &self.machine,
             &self.status(),
             &self.closed_sections,
