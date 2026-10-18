@@ -97,11 +97,27 @@ through the same function when it loads a session. Clients apply the same
 events to know the queue, the open turn, and the waiting approval.
 
 A few frames are live only and never written: `status` (what the turn
-does, such as "responding" or "running shell"), `control` (which client
-controls the session), `live` (the end of a replay, with the current
-status and controller), and `ping` (a keep-alive). A client that misses
-them loses nothing that the log holds. Assistant text appears when its
-message is complete, which is also when it can be rendered as Markdown.
+does, such as "responding" or "running shell"), `text` (streamed
+assistant text), `control` (which client controls the session), `live`
+(the end of a replay, with the current status, controller, and streamed
+text), and `ping` (a keep-alive). A client that misses them loses nothing
+that the log holds.
+
+### Streamed text
+
+While the model answers, the session sends what it streamed as `text`
+frames: `{"turn", "offset", "delta"}`, where `delta` starts at byte
+`offset` of the text of the current model call. The session coalesces
+deltas and sends at most one frame per 40 ms, and sends the rest before
+it records the assistant message, so a client sees `text`... then
+`message`. The `live` frame carries the text streamed so far as `text`,
+so a client that attaches mid-answer starts from it; a later frame may
+overlap it, and the client skips the overlap. A frame whose offset is
+past the client's text means the client missed one: it keeps its text
+until it clears. The assistant message, `turn.start`, or `turn.end`
+clears the streamed text, since the message holds the final text (an
+interrupted turn records the partial text as an interrupted message).
+`event.Streamed` implements these rules for Go clients.
 
 ## Attaching
 

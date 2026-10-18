@@ -106,7 +106,7 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 	err := s.closeCallsLocked(cause)
 	if s.partial.Len() > 0 {
 		text := s.partial.String()
-		s.partial.Reset()
+		s.resetTextLocked()
 		err = errors.Join(
 			err,
 			s.endLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
@@ -149,17 +149,52 @@ type turn struct {
 	s *Session
 }
 
-// Text keeps streamed text, which an interrupted turn saves, and reports
-// that the model responds. Clients see the text when its message is
-// recorded.
+// textInterval is the most often a session sends streamed text, so
+// that clients get a few frames a second rather than one per token.
+var textInterval = 40 * time.Millisecond
+
+// Text keeps streamed text, which an interrupted turn saves, sends it to
+// clients at most every textInterval, and reports that the model
+// responds.
 func (t *turn) Text(delta string) {
-	t.s.mu.Lock()
-	t.s.partial.WriteString(delta)
-	responding := t.s.activity == "responding"
-	t.s.mu.Unlock()
+	s := t.s
+	s.mu.Lock()
+	s.partial.WriteString(delta)
+	if !s.flushing {
+		s.flushing = true
+		time.AfterFunc(textInterval, s.flushText)
+	}
+	responding := s.activity == "responding"
+	s.mu.Unlock()
 	if !responding {
 		t.Activity("responding")
 	}
+}
+
+func (s *Session) flushText() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushing = false
+	s.sendTextLocked()
+}
+
+// sendTextLocked sends the streamed text that clients lack.
+func (s *Session) sendTextLocked() {
+	if s.partial.Len() <= s.sent {
+		return
+	}
+	text := s.partial.String()
+	s.broadcastLocked(event.Event{Time: time.Now(), Type: event.TypeText, Text: &event.Text{
+		Turn: s.state.Turn, Offset: s.sent, Delta: text[s.sent:],
+	}})
+	s.sent = len(text)
+}
+
+// resetTextLocked ends the streamed text of a model call; a send that
+// still waits finds nothing to send.
+func (s *Session) resetTextLocked() {
+	s.partial.Reset()
+	s.sent = 0
 }
 
 func (t *turn) Thinking() {
@@ -185,7 +220,9 @@ func (t *turn) Record(message event.Message) error {
 	t.s.mu.Lock()
 	defer t.s.mu.Unlock()
 	if message.Role == llm.Assistant {
-		t.s.partial.Reset()
+		// clients get the streamed text before the message replaces it.
+		t.s.sendTextLocked()
+		t.s.resetTextLocked()
 	}
 	return t.s.appendLocked(event.Event{Type: event.TypeMessage, Message: &message})
 }
