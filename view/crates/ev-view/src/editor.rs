@@ -46,6 +46,7 @@ actions!(
         Send,
         Queue,
         Interrupt,
+        Complete,
         Paste,
         Cut,
         Copy,
@@ -89,6 +90,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", Send, c),
         KeyBinding::new("cmd-enter", Queue, c),
         KeyBinding::new("escape", Interrupt, c),
+        KeyBinding::new("tab", Complete, c),
         KeyBinding::new("cmd-v", Paste, c),
         KeyBinding::new("cmd-x", Cut, c),
         KeyBinding::new("cmd-c", Copy, c),
@@ -104,6 +106,10 @@ pub enum EditorEvent {
     Queue,
     /// Esc: stop the running turn.
     Interrupt,
+    /// Tab while suggestions show: take the highlighted one.
+    Complete,
+    /// An arrow while suggestions show: move the highlight by one.
+    Move(isize),
 }
 
 pub struct Editor {
@@ -120,6 +126,9 @@ pub struct Editor {
     selecting: bool,
     /// Where a run of up and down moves aims, so it keeps its column.
     goal: Option<Pixels>,
+    /// Suggestions show above the box, so the arrows and Tab move
+    /// through them instead of the text.
+    suggesting: bool,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -143,11 +152,25 @@ impl Editor {
             revision: 0,
             selecting: false,
             goal: None,
+            suggesting: false,
         }
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Lets the arrows and Tab move through suggestions, or the text.
+    pub fn set_suggesting(&mut self, on: bool) {
+        self.suggesting = on;
+    }
+
+    /// Takes an arrow for the suggestions when they show.
+    fn suggestion_move(&self, delta: isize, cx: &mut Context<Self>) -> bool {
+        if self.suggesting {
+            cx.emit(EditorEvent::Move(delta));
+        }
+        self.suggesting
     }
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
@@ -268,6 +291,9 @@ impl Editor {
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggestion_move(-1, cx) {
+            return;
+        }
         let to = if self.selected.is_empty() {
             self.previous_boundary(self.cursor())
         } else {
@@ -277,6 +303,9 @@ impl Editor {
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggestion_move(1, cx) {
+            return;
+        }
         let to = if self.selected.is_empty() {
             self.next_boundary(self.cursor())
         } else {
@@ -286,6 +315,9 @@ impl Editor {
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggestion_move(-1, cx) {
+            return;
+        }
         let goal = self.goal;
         let to = self.vertical(false);
         let kept = self.goal.or(goal);
@@ -294,6 +326,9 @@ impl Editor {
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggestion_move(1, cx) {
+            return;
+        }
         let goal = self.goal;
         let to = self.vertical(true);
         let kept = self.goal.or(goal);
@@ -1024,6 +1059,11 @@ impl Render for Editor {
             .on_action(cx.listener(|_, _: &Queue, _, cx| cx.emit(EditorEvent::Queue)))
             .on_action(cx.listener(|_, _: &Interrupt, _, cx| {
                 cx.emit(EditorEvent::Interrupt);
+            }))
+            .on_action(cx.listener(|editor, _: &Complete, _, cx| {
+                if editor.suggesting {
+                    cx.emit(EditorEvent::Complete);
+                }
             }))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))

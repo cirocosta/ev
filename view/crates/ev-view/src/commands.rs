@@ -1,0 +1,210 @@
+//! Slash commands of the message box: what `/` and the text after it
+//! suggest, as a cheap filter over a short list.
+
+/// A command the message box runs instead of sending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    New,
+    Close,
+    Stop,
+    Model,
+    Effort,
+    Fold,
+    Unfold,
+    Timeline,
+    Help,
+}
+
+/// Every command, by name, with a line that says what it does.
+pub const COMMANDS: [(Command, &str, &str); 9] = [
+    (Command::New, "/new", "Start a session in this directory"),
+    (
+        Command::Model,
+        "/model",
+        "Switch the model from the next message",
+    ),
+    (Command::Effort, "/effort", "Switch the reasoning effort"),
+    (Command::Stop, "/stop", "Stop the running turn"),
+    (Command::Fold, "/fold", "Fold every turn"),
+    (Command::Unfold, "/unfold", "Unfold every turn"),
+    (Command::Timeline, "/timeline", "Show or hide the timeline"),
+    (Command::Close, "/close", "End this session"),
+    (Command::Help, "/help", "List the commands"),
+];
+
+impl Command {
+    pub fn name(self) -> &'static str {
+        COMMANDS
+            .iter()
+            .find(|(c, ..)| *c == self)
+            .map_or("", |(_, name, _)| name)
+    }
+
+    /// Whether the command takes a choice after its name.
+    fn takes_choice(self) -> bool {
+        matches!(self, Command::Model | Command::Effort)
+    }
+}
+
+/// What picking a suggestion does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    /// Runs a command.
+    Run(Command),
+    /// Writes the command and a space, to show its choices.
+    Choose(Command),
+    /// Runs a command with one of its choices.
+    With(Command, String),
+}
+
+/// One chip of the row above the box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub label: String,
+    pub detail: String,
+    pub pick: Pick,
+    /// The choice in use now, such as the current model.
+    pub current: bool,
+}
+
+/// What a command's choices are, and which is in use.
+pub struct Choices<'a> {
+    pub models: &'a [String],
+    pub efforts: &'a [String],
+    pub model: &'a str,
+    pub effort: &'a str,
+}
+
+/// The suggestions for the text of the box, best first; `None` when the
+/// text is not a command.
+pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
+    let rest = text.strip_prefix('/')?;
+    if rest.contains('\n') {
+        return None;
+    }
+    let Some((name, arg)) = rest.split_once(' ') else {
+        return Some(commands(rest));
+    };
+    let (command, ..) = COMMANDS.iter().find(|(_, n, _)| n[1..] == *name)?;
+    if !command.takes_choice() {
+        return None;
+    }
+    let (options, current) = match command {
+        Command::Model => (choices.models, choices.model),
+        _ => (choices.efforts, choices.effort),
+    };
+    let arg = arg.trim();
+    let suggestions = ranked(options.iter().map(String::as_str), arg, |o| o)
+        .into_iter()
+        .map(|option| Suggestion {
+            label: option.to_string(),
+            detail: if option == current {
+                "In use".into()
+            } else {
+                String::new()
+            },
+            pick: Pick::With(*command, option.to_string()),
+            current: option == current,
+        })
+        .collect();
+    Some(suggestions)
+}
+
+fn commands(typed: &str) -> Vec<Suggestion> {
+    ranked(COMMANDS.iter(), typed, |(_, name, _)| &name[1..])
+        .into_iter()
+        .map(|&(command, name, detail)| Suggestion {
+            label: name.to_string(),
+            detail: detail.to_string(),
+            pick: if command.takes_choice() {
+                Pick::Choose(command)
+            } else {
+                Pick::Run(command)
+            },
+            current: false,
+        })
+        .collect()
+}
+
+/// The items whose key starts with `typed`, then those that hold it,
+/// each group in list order; case does not matter.
+fn ranked<T: Copy>(
+    items: impl Iterator<Item = T>,
+    typed: &str,
+    key: impl Fn(&T) -> &str,
+) -> Vec<T> {
+    let typed = typed.to_lowercase();
+    let (mut first, mut then) = (Vec::new(), Vec::new());
+    for item in items {
+        let k = key(&item).to_lowercase();
+        if k.starts_with(&typed) {
+            first.push(item);
+        } else if k.contains(&typed) {
+            then.push(item);
+        }
+    }
+    first.extend(then);
+    first
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choices<'a>(models: &'a [String], efforts: &'a [String]) -> Choices<'a> {
+        Choices {
+            models,
+            efforts,
+            model: "gpt-5",
+            effort: "low",
+        }
+    }
+
+    fn labels(text: &str) -> Option<Vec<String>> {
+        let models = ["gpt-5".to_string(), "gpt-5-mini".into(), "o3".into()];
+        let efforts = ["low".to_string(), "high".into()];
+        suggest(text, &choices(&models, &efforts)).map(|s| s.into_iter().map(|s| s.label).collect())
+    }
+
+    #[test]
+    fn a_slash_lists_every_command() {
+        assert_eq!(labels("/").unwrap().len(), COMMANDS.len());
+        assert_eq!(labels("hello"), None);
+        assert_eq!(labels(" /new"), None, "only at the start of the box");
+        assert_eq!(labels("/new\nmore"), None);
+    }
+
+    #[test]
+    fn prefixes_come_before_substrings() {
+        assert_eq!(labels("/fo").unwrap(), ["/fold", "/effort", "/unfold"]);
+        assert_eq!(labels("/fold").unwrap(), ["/fold", "/unfold"]);
+        assert_eq!(labels("/old").unwrap(), ["/fold", "/unfold"]);
+        assert_eq!(
+            labels("/e").unwrap(),
+            ["/effort", "/new", "/model", "/timeline", "/close", "/help"]
+        );
+        assert_eq!(labels("/MO").unwrap(), ["/model"]);
+        assert_eq!(labels("/xyz").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_command_with_a_space_lists_its_choices() {
+        assert_eq!(labels("/model ").unwrap(), ["gpt-5", "gpt-5-mini", "o3"]);
+        assert_eq!(labels("/model mini").unwrap(), ["gpt-5-mini"]);
+        assert_eq!(labels("/effort h").unwrap(), ["high"]);
+        assert_eq!(labels("/new now"), None, "no choices to make");
+        assert_eq!(labels("/nope x"), None);
+        let models = ["gpt-5".to_string()];
+        let s = suggest("/model g", &choices(&models, &[])).unwrap();
+        assert_eq!(s[0].pick, Pick::With(Command::Model, "gpt-5".into()));
+        assert!(s[0].current);
+    }
+
+    #[test]
+    fn picks_say_what_runs() {
+        let s = suggest("/mod", &choices(&[], &[])).unwrap();
+        assert_eq!(s[0].pick, Pick::Choose(Command::Model));
+        let s = suggest("/clo", &choices(&[], &[])).unwrap();
+        assert_eq!(s[0].pick, Pick::Run(Command::Close));
+    }
+}

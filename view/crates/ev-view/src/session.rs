@@ -16,7 +16,8 @@ use gpui::{
 };
 
 use crate::cards;
-use crate::composer::{self, Choice, Composer, Control, Picker, Waiting};
+use crate::commands::{self, Command, Pick, Suggestion};
+use crate::composer::{self, Chips, Choice, Composer, Control, Picker, Waiting};
 use crate::crumbs::{self, Reveal, Trail};
 use crate::editor::{Editor, EditorEvent};
 use crate::feed::{self, Followed};
@@ -36,6 +37,11 @@ pub struct OpenSession {
     pub machine: String,
     pub session: String,
 }
+
+/// Asks the window to open a session this view just created, which no
+/// listing may name yet.
+#[derive(Debug, Clone)]
+pub struct NewSession(pub OpenSession);
 
 /// The state of the stream behind the view.
 #[derive(Debug, Clone, PartialEq)]
@@ -194,6 +200,15 @@ pub struct SessionView {
     models: ev_client::Models,
     /// The open menu of the message box.
     picker: Option<Picker>,
+    /// The commands that match the box, while it holds a command.
+    slash: Option<Vec<Suggestion>>,
+    /// The highlighted suggestion.
+    slash_at: usize,
+    /// The text the suggestions were made for.
+    slash_text: String,
+    /// A command that needs control waits for a second Enter, because
+    /// another client has it.
+    confirming: Option<Command>,
     /// Where the session sits: its project and the sessions that led to
     /// it, as the window last found them.
     trail: Trail,
@@ -224,6 +239,7 @@ struct Job {
 const UNKNOWN: &str = "?";
 
 impl EventEmitter<OpenSession> for SessionView {}
+impl EventEmitter<NewSession> for SessionView {}
 impl EventEmitter<Reveal> for SessionView {}
 
 type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
@@ -267,22 +283,23 @@ impl SessionView {
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.models = models;
+                view.suggest(cx);
                 cx.notify();
             });
         })
         .detach();
         let events = [
             cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| match e {
+                _ if view.slash.is_some() => view.slash_key(*e, cx),
                 EditorEvent::Send => view.send(false, false, cx),
                 EditorEvent::Queue => view.send(true, false, cx),
                 EditorEvent::Interrupt => view.escape(cx),
+                EditorEvent::Complete | EditorEvent::Move(_) => {}
             }),
-            // the send button follows what the box holds.
+            // the send button and the suggestions follow what the box
+            // holds.
             cx.observe(&editor, |view, _, cx| {
-                if view.confirm {
-                    view.confirm = false;
-                    view.notice = None;
-                }
+                view.edited(cx);
                 cx.notify();
             }),
         ];
@@ -324,6 +341,10 @@ impl SessionView {
             choice: ev_protocol::Change::default(),
             models: ev_client::Models::default(),
             picker: None,
+            slash: None,
+            slash_at: 0,
+            slash_text: String::new(),
+            confirming: None,
             trail: Trail::default(),
             crumbs_open: None,
             _follow: task,
@@ -696,6 +717,7 @@ impl SessionView {
         [
             cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
                 EditorEvent::Send | EditorEvent::Queue => view.question_step(1, cx),
+                EditorEvent::Complete | EditorEvent::Move(_) => {}
                 // Esc leaves the field for the options.
                 EditorEvent::Interrupt => {
                     view.asking.take_focus = true;
@@ -1009,10 +1031,14 @@ impl SessionView {
 
     /// Folds every turn, or unfolds them all when all are folded.
     fn toggle_all(&mut self, cx: &mut Context<Self>) {
-        if self.folds.open.is_empty() {
-            self.folds.open.extend(self.turn_entries());
-        } else {
+        self.fold_all(!self.folds.open.is_empty(), cx);
+    }
+
+    fn fold_all(&mut self, fold: bool, cx: &mut Context<Self>) {
+        if fold {
             self.folds.open.clear();
+        } else {
+            self.folds.open.extend(self.turn_entries());
         }
         self.at_tail.set(false);
         self.relayout(false);
@@ -1059,6 +1085,191 @@ impl SessionView {
             model: differs(&self.choice.model, &current.model),
             effort: differs(&self.choice.effort, &current.effort),
         }
+    }
+
+    /// The model and effort the next message runs with.
+    fn picked(&self) -> (String, String) {
+        let settings = &self.transcript.state.session.settings;
+        let pick = |pick: &String, now: &String| {
+            if pick.is_empty() {
+                now.clone()
+            } else {
+                pick.clone()
+            }
+        };
+        (
+            pick(&self.choice.model, &settings.model),
+            pick(&self.choice.effort, &settings.effort),
+        )
+    }
+
+    /// Follows an edit of the box: a changed text drops what a second
+    /// Enter would have done, and suggests again.
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.editor.read(cx).text() == self.slash_text {
+            return;
+        }
+        if self.confirm || self.confirming.is_some() {
+            self.confirm = false;
+            self.confirming = None;
+            self.notice = None;
+        }
+        self.slash_at = 0;
+        self.suggest(cx);
+    }
+
+    /// Makes the suggestions for what the box holds.
+    fn suggest(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).text().to_string();
+        let (model, effort) = self.picked();
+        let choices = commands::Choices {
+            models: &self.models.models,
+            efforts: &self.models.efforts,
+            model: &model,
+            effort: &effort,
+        };
+        self.slash = commands::suggest(&text, &choices);
+        self.slash_text = text;
+        let on = self.slash.as_ref().is_some_and(|s| !s.is_empty());
+        self.editor
+            .update(cx, |editor, _| editor.set_suggesting(on));
+    }
+
+    /// Replaces what the box holds, and suggests for it at once.
+    fn set_box(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.set_text(text, cx));
+        self.edited(cx);
+    }
+
+    /// A key of the box while it holds a command.
+    fn slash_key(&mut self, e: EditorEvent, cx: &mut Context<Self>) {
+        let count = self
+            .slash
+            .as_ref()
+            .map_or(0, |s| s.len().min(composer::MAX_CHIPS));
+        match e {
+            EditorEvent::Move(delta) if count > 0 => {
+                // the highlight wraps around the row.
+                let back = if delta < 0 { count - 1 } else { 1 };
+                self.slash_at = (self.slash_at + back) % count;
+            }
+            EditorEvent::Interrupt => self.set_box("", cx),
+            EditorEvent::Send | EditorEvent::Queue | EditorEvent::Complete if count > 0 => {
+                self.pick_slash(self.slash_at, cx);
+            }
+            EditorEvent::Send | EditorEvent::Queue => {
+                self.notice = Some("No command matches; Esc clears the box".into());
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Takes a suggestion: runs its command, or shows its choices.
+    pub fn pick_slash(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(pick) = self
+            .slash
+            .as_ref()
+            .and_then(|s| s.get(ix))
+            .map(|s| s.pick.clone())
+        else {
+            return;
+        };
+        match pick {
+            Pick::Choose(command) => self.set_box(&format!("{} ", command.name()), cx),
+            Pick::Run(Command::Help) => self.set_box("/", cx),
+            Pick::Run(command) => self.command(command, None, cx),
+            Pick::With(command, value) => self.command(command, Some(value), cx),
+        }
+        cx.notify();
+    }
+
+    /// Puts the session's next step in the box, to edit before sending.
+    pub fn use_next(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.set_box(text, cx);
+        cx.notify();
+    }
+
+    fn command(&mut self, command: Command, value: Option<String>, cx: &mut Context<Self>) {
+        let needs_control = matches!(command, Command::Close | Command::Stop);
+        let claim = needs_control && matches!(self.control(), Control::Other(_));
+        if claim && self.confirming != Some(command) {
+            let Control::Other(client) = self.control() else {
+                return;
+            };
+            self.set_box(command.name(), cx);
+            self.confirming = Some(command);
+            let what = if command == Command::Close {
+                "close the session"
+            } else {
+                "stop the turn"
+            };
+            self.notice = Some(format!(
+                "{} has control. Press Enter again to take control and {what}.",
+                cards::capitalize(composer::who(&client))
+            ));
+            return;
+        }
+        self.set_box("", cx);
+        match (command, value) {
+            (Command::New, _) => self.create_session(cx),
+            (Command::Close, _) => self.close(claim),
+            (Command::Stop, _) if self.transcript.state.turn.is_none() => {
+                self.notice = Some("No turn is running".into());
+            }
+            (Command::Stop, _) => self.interrupt(cx),
+            (Command::Model, Some(value)) => self.pick(Picker::Model, value, cx),
+            (Command::Effort, Some(value)) => self.pick(Picker::Effort, value, cx),
+            (Command::Fold, _) => self.fold_all(true, cx),
+            (Command::Unfold, _) => self.fold_all(false, cx),
+            (Command::Timeline, _) => self.toggle_timeline(cx),
+            _ => {}
+        }
+    }
+
+    fn close(&mut self, claim: bool) {
+        if self.transcript.state.closed {
+            self.notice = Some("This session is closed".into());
+            return;
+        }
+        self.run(claim, ev_client::Client::close, |view, result, _| {
+            if let Err(err) = result {
+                view.failed("close the session", &err);
+            }
+        });
+    }
+
+    /// Starts a session in this one's directory with the model and
+    /// effort picked now, and asks the window to open it.
+    fn create_session(&mut self, cx: &mut Context<Self>) {
+        let (model, effort) = self.picked();
+        let session = &self.transcript.state.session;
+        let request = ev_client::Create {
+            id: ev_client::new_input_id(),
+            cwd: session.cwd.clone(),
+            model,
+            effort,
+            permissions: session.settings.permissions.clone(),
+        };
+        let (client, machine) = (self.client.clone(), self.machine.clone());
+        cx.spawn(async move |this, cx| {
+            let created = cx
+                .background_executor()
+                .spawn(async move { client.create(&request) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match created {
+                    Ok(info) => cx.emit(NewSession(OpenSession {
+                        machine,
+                        session: info.id,
+                    })),
+                    Err(err) => view.failed("start a session", &err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Opens a menu of the message box, or closes it.
@@ -1989,18 +2200,17 @@ impl SessionView {
         .flex_1()
         .text_size(px(14.))
         .pb(Pixels::from(24.));
-        let settings = &self.transcript.state.session.settings;
-        let pick = |pick: &String, now: &String| {
-            if pick.is_empty() {
-                now.clone()
-            } else {
-                pick.clone()
-            }
+        let (model, effort) = self.picked();
+        let empty = self.editor.read(cx).text().trim().is_empty();
+        let next = self.label.as_ref().map_or("", |l| l.next.trim());
+        let chips = match &self.slash {
+            Some(items) => Chips::Commands {
+                items,
+                at: self.slash_at,
+            },
+            None if empty && !next.is_empty() => Chips::Next(next),
+            None => Chips::None,
         };
-        let (model, effort) = (
-            pick(&self.choice.model, &settings.model),
-            pick(&self.choice.effort, &settings.effort),
-        );
         let composer = Composer {
             editor: &self.editor,
             choice: Choice {
@@ -2011,11 +2221,12 @@ impl SessionView {
                 open: self.picker,
                 view: &view,
             },
+            chips,
             control: self.control(),
             waiting: self.waiting(),
             notice: self.notice.clone(),
             closed: self.transcript.state.closed,
-            empty: self.editor.read(cx).text().trim().is_empty(),
+            empty,
         }
         .render(Box::new(
             cx.listener(|view, _, _, cx| view.send(false, true, cx)),
