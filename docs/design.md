@@ -1,0 +1,163 @@
+# Design
+
+gx has one primitive: a session on a server. A session is an append-only
+log of events. Everything else is a view of that log: the model's
+conversation, the input queue, the waiting approval, and what a terminal
+shows. Local and remote use the same code path; locally the server
+listens on a Unix socket and starts on demand.
+
+```mermaid
+flowchart LR
+    subgraph clients["Terminals"]
+        A["gx (local)"]
+        B["gx --remote xps"]
+        C["gx ask"]
+    end
+    subgraph server["gx serve"]
+        H["HTTP API<br/>JSON requests + SSE"]
+        M["Manager"]
+        S1["Session 1<br/>log + turn goroutine"]
+        S2["Session 2"]
+    end
+    A -- "Unix socket" --> H
+    B -- "TCP + bearer token" --> H
+    C --> H
+    H --> M --> S1 & S2
+    S1 -- "append" --> L1[("sessions/ID.jsonl")]
+    S1 --> T["agent loop"] --> P["Codex"]
+    T --> X["tools + shells"]
+```
+
+## The log
+
+Each event has a sequence number, a time, a type, and one payload.
+
+| Event | Meaning |
+|---|---|
+| `session` | first event: id, directory, project instructions, settings |
+| `input` | accepted input with a client-chosen id and a mode (steer or queue) |
+| `discard` | queued input that will not run, with the reason |
+| `turn.start`, `turn.end` | a turn opens and closes (done, interrupted, error) |
+| `message` | one conversation message: user, assistant, or tool result |
+| `approval`, `decision` | a tool call waits for a decision, and the decision |
+| `compact` | older messages are summarized for the model; the log keeps them |
+| `close` | the session ended |
+
+`event.State.Apply` folds events into state. It is pure: no I/O, no clock.
+The server applies each event before it writes it, and replays the log
+through the same function when it loads a session. Clients apply the same
+events to know the queue, the open turn, and the waiting approval.
+
+Three frames are live only and never written: `delta` (assistant text as
+it streams), `status` (what the turn does), and `live` (the end of a
+replay, with the current status and controller). A client that misses them
+loses nothing: the complete `message` follows.
+
+## Attaching
+
+A client asks for the events after the last sequence number it has.
+
+```mermaid
+sequenceDiagram
+    participant T as terminal
+    participant S as server
+    participant G as session
+    T->>S: GET /v1/sessions/ID/events?after=N&claim=1
+    S->>G: claim, then subscribe
+    G-->>S: events after N + live state
+    S-->>T: replay (seq N+1..M)
+    S-->>T: live
+    loop until the stream ends
+        G-->>S: new events and frames
+        S-->>T: event (id: seq)
+    end
+    Note over T: on a drop, reconnect with after=M
+```
+
+The session registers the subscriber and copies the replay under one lock,
+so no event falls between replay and live delivery. Delivery never blocks
+the session: a subscriber that falls behind misses live frames, and is
+dropped on a persisted event; its client reconnects from its last sequence
+number.
+
+## Input
+
+```mermaid
+sequenceDiagram
+    participant T as terminal
+    participant G as session
+    T->>G: POST input {id, text, mode}
+    G->>G: seen id? accept once
+    G-->>T: input event (queued row)
+    alt idle
+        G->>G: turn.start, user message
+    else steer, turn running
+        G->>G: user message at the next step
+    else queue, turn running
+        G->>G: next turn starts with it
+    end
+```
+
+The client picks the input id and retries with it until the server
+answers. The fold remembers every accepted id, so a retry, even after a
+server restart, cannot run input twice. The terminal shows queued rows from
+the log, not from what it typed.
+
+## Turns
+
+A turn runs the agent loop on its own goroutine: request a response, run
+its tool calls in order, record each message, repeat until the model
+answers without tool calls. Steering input joins at the next request.
+
+One function closes a turn, whatever the cause: an answer, Esc, `/close`,
+a server stop, or, when a log is loaded after a crash, the restart itself.
+It records the text that streamed before an interrupt, gives every tool
+call without a result an "outcome unknown" result, withdraws a waiting
+approval, and appends `turn.end`. A loaded session also discards queued
+input, since nobody may be watching.
+
+## Control
+
+Any number of terminals may attach to a session and see the same events.
+One of them controls it: an interactive attach claims control, the last
+claim wins, and the others see "another terminal controls this session;
+press Enter to take over". Input, interrupts, and decisions from a client
+that does not control the session are refused. Control is kept in memory
+only.
+
+## Processes
+
+Commands run as background process groups (`setsid`) that their session
+owns. They keep running across turns and interrupts, until they exit, the
+model stops them, the session closes, or the server stops; stopping sends
+SIGTERM, then SIGKILL, to the whole group. After a server crash
+(`kill -9`) the groups keep running unowned. To stop everything reliably,
+run the server in a systemd scope:
+`systemd-run --user --scope -p Delegate=yes gx serve --listen ADDR`.
+
+Sessions share one process, so no code may change process-wide state: a
+test fails on `os.Chdir`, `os.Setenv`, or `syscall.Umask` outside `main`.
+Every tool resolves paths against its session directory. A local session
+gets the environment of the terminal that created it; a remote one gets the
+server's. A panic in a turn ends that turn as an error.
+
+## Local server
+
+`gx` dials `$GX_STATE/gx.sock`. When nothing listens, it starts
+`gx serve` in the background and waits for the socket. A non-blocking lock
+on `server.lock` keeps one server per state directory. When the running
+server is another build and runs no turn, the client restarts it. The
+socket is in a 0700 directory and needs no token.
+
+## Packages
+
+| Package | Role |
+|---|---|
+| `event` | event types and the fold |
+| `session` | sessions: log file, turns, control, manager, recovery |
+| `agent` | the model loop and compaction |
+| `tool`, `shell` | tools and the process groups behind the shell tool |
+| `llm`, `fsutil` | the Codex Responses provider and its credentials |
+| `server`, `client` | the HTTP API and its client |
+| `term` | the terminal editor, key decoding, and the event view |
+| `cli` | commands, the terminal client loop, the local server, remotes |
