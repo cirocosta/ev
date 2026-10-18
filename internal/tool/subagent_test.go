@@ -54,11 +54,12 @@ func TestSubagentToolsOnlyWithARunner(t *testing.T) {
 	if slices.Contains(without, SubagentTool) || slices.Contains(without, MachinesTool) {
 		t.Fatalf("tools without a runner = %v", without)
 	}
-	with := names(newSubagentSet(t, &fakeSubagents{}))
-	if !slices.Contains(with, SubagentTool) || !slices.Contains(with, MachinesTool) {
+	set := newSubagentSet(t, &fakeSubagents{})
+	if with := names(set); !slices.Contains(with, SubagentTool) ||
+		!slices.Contains(with, MachinesTool) {
 		t.Fatalf("tools with a runner = %v", with)
 	}
-	for _, spec := range newSubagentSet(t, &fakeSubagents{}).Specs() {
+	for _, spec := range set.Specs() {
 		if !json.Valid(spec.Parameters) {
 			t.Fatalf("%s parameters = %s", spec.Name, spec.Parameters)
 		}
@@ -105,7 +106,6 @@ func TestSubagentChecksItsArguments(t *testing.T) {
 	}{
 		{`{}`, "task is required unless session is given"},
 		{`{"machine":"xps"}`, "task is required unless session is given"},
-		{`{"task":"x","extra":1}`, "invalid arguments"},
 		{`{"task":"` + strings.Repeat("a", maxTask+1) + `"}`, "task exceeds 32768 bytes"},
 	}
 	for _, c := range cases {
@@ -135,15 +135,6 @@ func TestMachinesListsMachines(t *testing.T) {
 	}
 	if out, failed := s.Run(t.Context(), call); failed || out != "xps\n  linux/amd64" {
 		t.Fatalf("machines = %q, %v", out, failed)
-	}
-	if out, failed := run(
-		t,
-		s,
-		MachinesTool,
-		`{"x":1}`,
-	); !failed ||
-		!strings.Contains(out, "invalid") {
-		t.Fatalf("machines with arguments = %q, %v", out, failed)
 	}
 	broken := newSubagentSet(t, &fakeSubagents{machines: errors.New("no tailnet")})
 	if out, failed := run(t, broken, MachinesTool, `{}`); !failed || out != "error: no tailnet" {

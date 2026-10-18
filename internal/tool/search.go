@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -47,7 +48,7 @@ func (f files) glob() Tool {
 				return "", err
 			}
 			var out []string
-			err = walk(ctx, resolve(f.dir, a.Path), func(rel, _ string) error {
+			err = walk(ctx, Resolve(f.dir, a.Path), func(rel, _ string) error {
 				if matcher(rel) {
 					out = append(out, rel)
 				}
@@ -76,7 +77,7 @@ func (f files) grep() Tool {
 			if err := decode(args, &a); err != nil {
 				return "", err
 			}
-			return grep(ctx, resolve(f.dir, a.Path), a.Query, a.Include, a.Limit)
+			return grep(ctx, Resolve(f.dir, a.Path), a.Query, a.Include, a.Limit)
 		},
 	}
 }
@@ -92,6 +93,9 @@ func grep(ctx context.Context, root, query, include string, most int) (string, e
 			return "", err
 		}
 	}
+	if most <= 0 {
+		most = defaultMatches
+	}
 	var out []string
 	err = walk(ctx, root, func(rel, path string) error {
 		if !included(rel) {
@@ -100,7 +104,7 @@ func grep(ctx context.Context, root, query, include string, most int) (string, e
 		out = append(out, grepFile(path, rel, pattern)...)
 		return limit(len(out), most)
 	})
-	if most > 0 && len(out) > most {
+	if len(out) > most {
 		out = out[:most]
 	}
 	return results(out, err)
@@ -185,11 +189,16 @@ func results(out []string, err error) (string, error) {
 	return text, nil
 }
 
+// clip cuts a long line at a rune boundary.
 func clip(text string) string {
 	if len(text) <= maxLineText {
 		return text
 	}
-	return text[:maxLineText] + "..."
+	end := maxLineText
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + "..."
 }
 
 // globMatcher compiles a glob into a matcher of slash-separated relative

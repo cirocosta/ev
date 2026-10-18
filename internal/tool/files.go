@@ -25,10 +25,11 @@ type files struct {
 func (f files) read() Tool {
 	return Tool{
 		Spec: spec("read_file",
-			"Read a UTF-8 text file. Lines are numbered from 1. Use start_line and "+
-				"line_count (default 200, max 2000) to page through long files.",
-			`{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},`+
-				`"line_count":{"type":"integer","minimum":1,"maximum":2000}}`,
+			fmt.Sprintf("Read a UTF-8 text file. Lines are numbered from 1. Use start_line "+
+				"and line_count (default %d, max %d) to page through long files.",
+				defaultLineCount, maxLineCount),
+			fmt.Sprintf(`{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},`+
+				`"line_count":{"type":"integer","minimum":1,"maximum":%d}}`, maxLineCount),
 			"path"),
 		Run: func(_ context.Context, args json.RawMessage) (string, error) {
 			var a struct {
@@ -39,12 +40,23 @@ func (f files) read() Tool {
 			if err := decode(args, &a); err != nil {
 				return "", err
 			}
-			text, err := readText(resolve(f.dir, a.Path))
+			text, err := readText(Resolve(f.dir, a.Path))
 			if err != nil {
 				return "", err
 			}
 			return numberLines(text, max(a.StartLine, 1), a.LineCount), nil
 		},
+	}
+}
+
+// pathEffect describes a call by verb and the absolute path it changes.
+func (f files) pathEffect(verb string) func(json.RawMessage) string {
+	return func(args json.RawMessage) string {
+		var a struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal(args, &a)
+		return verb + " " + Resolve(f.dir, a.Path)
 	}
 }
 
@@ -54,13 +66,7 @@ func (f files) write() Tool {
 			"Create or replace a file with content. Parent directories are created.",
 			`{"path":{"type":"string"},"content":{"type":"string"}}`,
 			"path", "content"),
-		Effect: func(args json.RawMessage) string {
-			var a struct {
-				Path string `json:"path"`
-			}
-			_ = json.Unmarshal(args, &a)
-			return "write " + resolve(f.dir, a.Path)
-		},
+		Effect: f.pathEffect("write"),
 		Run: func(_ context.Context, args json.RawMessage) (string, error) {
 			var a struct {
 				Path    string `json:"path"`
@@ -69,7 +75,7 @@ func (f files) write() Tool {
 			if err := decode(args, &a); err != nil {
 				return "", err
 			}
-			path := resolve(f.dir, a.Path)
+			path := Resolve(f.dir, a.Path)
 			if err := writeFile(path, a.Content); err != nil {
 				return "", err
 			}
@@ -86,13 +92,7 @@ func (f files) edit() Tool {
 			`{"path":{"type":"string"},"old_string":{"type":"string"},`+
 				`"new_string":{"type":"string"}}`,
 			"path", "old_string", "new_string"),
-		Effect: func(args json.RawMessage) string {
-			var a struct {
-				Path string `json:"path"`
-			}
-			_ = json.Unmarshal(args, &a)
-			return "edit " + resolve(f.dir, a.Path)
-		},
+		Effect: f.pathEffect("edit"),
 		Run: func(_ context.Context, args json.RawMessage) (string, error) {
 			var a struct {
 				Path      string `json:"path"`
@@ -102,7 +102,7 @@ func (f files) edit() Tool {
 			if err := decode(args, &a); err != nil {
 				return "", err
 			}
-			return editFile(resolve(f.dir, a.Path), a.OldString, a.NewString)
+			return editFile(Resolve(f.dir, a.Path), a.OldString, a.NewString)
 		},
 	}
 }

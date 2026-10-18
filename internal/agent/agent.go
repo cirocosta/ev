@@ -16,12 +16,9 @@ import (
 	"github.com/cirocosta/ev/internal/tool"
 )
 
-// maxSubagents is how many consecutive subagent calls run at once.
-const maxSubagents = 4
-
-// tooManySubagents is the result of a subagent call past maxSubagents.
+// tooManySubagents is the result of a subagent call past tool.MaxSubagents.
 var tooManySubagents = fmt.Sprintf(
-	"at most %d subagents run at once; wait for these first", maxSubagents)
+	"at most %d subagents run at once; wait for these first", tool.MaxSubagents)
 
 // maxEmpty is how many responses with neither text nor tool calls are
 // accepted in a row before the turn fails.
@@ -170,14 +167,14 @@ func batchLen(calls []llm.ToolCall) int {
 	return n
 }
 
-// batch runs calls concurrently, up to maxSubagents of them; the rest fail
+// batch runs calls concurrently, up to tool.MaxSubagents of them; the rest fail
 // without running. Results are recorded by the caller on the loop
 // goroutine, since the host's Record is not safe for concurrent use.
 func (l *Loop) batch(ctx context.Context, h Host, calls []llm.ToolCall) []outcome {
 	outcomes := make([]outcome, len(calls))
 	var wg sync.WaitGroup
 	for i, call := range calls {
-		if i >= maxSubagents {
+		if i >= tool.MaxSubagents {
 			outcomes[i] = outcome{text: tooManySubagents, failed: true}
 			continue
 		}
