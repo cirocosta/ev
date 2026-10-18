@@ -125,8 +125,10 @@ interrupts a turn, or decides an approval.
 - **Transcript** (Cmd-1): the sessions of each machine on the left, grouped
   by directory, with subagent sessions under their parent. The selected
   session follows new events live: Markdown answers, tool calls with their
-  results, shell exit codes, edit diffs, and approvals. Click a subagent
-  call to open its session, on whatever machine it runs.
+  results, shell exit codes, edit diffs, and approvals. Each turn folds
+  into one line, and each run of tool calls folds into a summary such as
+  "27 tool calls: ran 25 commands, changed 1 file"; click to open them.
+  Click a subagent call to open its session, on whatever machine it runs.
 - **Timeline**: above the transcript, one turn laid out in time, with a
   lane for the model, one for local tools, and one per machine that ran a
   subagent. Click a bar to jump to its call.
@@ -165,6 +167,9 @@ tailnet, and each machine's server answers for its own sessions.
 
 On the canvas, scroll or drag to pan, hold Cmd while scrolling to zoom,
 and click a card to open its transcript.
+
+ev-view follows the system's light or dark appearance. Set
+`EV_VIEW_THEME=light` or `EV_VIEW_THEME=dark` to choose one.
 
 ## Development
 
