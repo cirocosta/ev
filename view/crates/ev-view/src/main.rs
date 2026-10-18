@@ -2,7 +2,9 @@
 
 mod cards;
 mod cli;
+mod composer;
 mod dump;
+mod editor;
 mod feed;
 mod inspector;
 mod markdown;
@@ -60,6 +62,7 @@ fn open_window(open: Option<String>) {
         }
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        cx.bind_keys(editor::bindings());
         cx.set_menus(vec![Menu {
             name: "ev-view".into(),
             items: vec![MenuItem::action("Quit ev-view", Quit)],

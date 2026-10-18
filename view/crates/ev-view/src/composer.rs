@@ -1,0 +1,219 @@
+//! The box under a transcript where the reader writes to the session,
+//! with what waits to run above it and who has control below it.
+
+use gpui::{
+    AnyElement, ClickEvent, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    Window, div, prelude::*, px,
+};
+
+use crate::cards::clickable;
+use crate::editor::Editor;
+use crate::theme;
+
+/// Who may send input to the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Control {
+    /// This viewer.
+    Mine,
+    /// Nobody; the first client to act takes control.
+    Free,
+    /// Another client, by its id.
+    Other(String),
+}
+
+impl Control {
+    pub fn of(controller: &str, me: &str) -> Self {
+        match controller {
+            "" => Control::Free,
+            c if c == me => Control::Mine,
+            c => Control::Other(c.to_string()),
+        }
+    }
+}
+
+/// A client id in words: terminals use plain ids, viewers and subagent
+/// runners a prefix.
+pub fn who(client: &str) -> &'static str {
+    if client.starts_with("ev-view-") {
+        "another viewer"
+    } else if client.starts_with("subagent-") {
+        "its parent session"
+    } else {
+        "a terminal"
+    }
+}
+
+/// Input on its way to the session or waiting there to run.
+pub struct Waiting {
+    pub label: &'static str,
+    pub text: String,
+}
+
+pub struct Composer<'a> {
+    pub editor: &'a Entity<Editor>,
+    pub control: Control,
+    pub waiting: Vec<Waiting>,
+    pub notice: Option<String>,
+    pub closed: bool,
+    pub empty: bool,
+}
+
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App)>;
+
+impl Composer<'_> {
+    pub fn render(self, send: OnClick) -> AnyElement {
+        let column = div().w_full().max_w(px(theme::MEASURE)).flex().flex_col();
+        if self.closed {
+            return center(
+                column.child(
+                    div()
+                        .py_3()
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child("This session is closed"),
+                ),
+            );
+        }
+        let waiting = self.waiting.iter().map(waiting_row);
+        let footer = footer(&self.control, self.empty, send);
+        let field = div()
+            .px_4()
+            .pt_3()
+            .pb_2()
+            .rounded_xl()
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .id("composer-text")
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .child(self.editor.clone()),
+            )
+            .child(footer);
+        let mut column = column.children(waiting);
+        if let Some(notice) = self.notice {
+            column = column.child(
+                div()
+                    .px_2()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(theme::accent())
+                    .child(notice),
+            );
+        }
+        center(column.child(field))
+    }
+}
+
+/// A line for input on its way or waiting to run.
+fn waiting_row(w: &Waiting) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(24.))
+        .px_2()
+        .text_xs()
+        .child(
+            div()
+                .size(px(6.))
+                .flex_none()
+                .rounded_full()
+                .bg(theme::accent()),
+        )
+        .child(
+            div()
+                .ml_2()
+                .flex_none()
+                .text_color(theme::muted())
+                .child(w.label),
+        )
+        .child(
+            div()
+                .ml_2()
+                .min_w_0()
+                .truncate()
+                .text_color(theme::faint())
+                .child(w.text.lines().next().unwrap_or_default().to_string()),
+        )
+}
+
+/// Who has control, the keys, and the send button.
+fn footer(control: &Control, empty: bool, send: OnClick) -> gpui::Div {
+    let status: SharedString = match control {
+        Control::Mine => "You have control".into(),
+        Control::Free => "Sending takes control".into(),
+        Control::Other(client) => format!("Watching · {} has control", who(client)).into(),
+    };
+    let label = if matches!(*control, Control::Other(_)) {
+        "Take control and send"
+    } else {
+        "Send"
+    };
+    let button = clickable("composer-send")
+        .flex_none()
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .when(empty, |b| b.bg(theme::hover()).text_color(theme::faint()))
+        .when(!empty, |b| {
+            b.bg(theme::accent())
+                .text_color(theme::raised())
+                .hover(|b| b.opacity(0.9))
+                .on_click(send)
+        })
+        .child(label);
+    div()
+        .mt_2()
+        .flex()
+        .items_center()
+        .text_xs()
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme::faint())
+                .child(status),
+        )
+        .child(
+            div()
+                .ml_auto()
+                .pl_3()
+                .flex_none()
+                .text_color(theme::faint())
+                .child("Enter to send, Cmd-Enter to queue"),
+        )
+        .child(div().ml_3().child(button))
+}
+
+fn center(column: gpui::Div) -> AnyElement {
+    div()
+        .flex()
+        .justify_center()
+        .px_8()
+        .pt_2()
+        .pb_4()
+        .child(column)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_is_read_from_the_controller_id() {
+        assert_eq!(Control::of("", "me"), Control::Free);
+        assert_eq!(Control::of("me", "me"), Control::Mine);
+        assert_eq!(
+            Control::of("3f2a", "me"),
+            Control::Other("3f2a".to_string())
+        );
+        assert_eq!(who("ev-view-1f-2a"), "another viewer");
+        assert_eq!(who("subagent-3f2a"), "its parent session");
+        assert_eq!(who("0123456789abcdef0123456789abcdef"), "a terminal");
+    }
+}

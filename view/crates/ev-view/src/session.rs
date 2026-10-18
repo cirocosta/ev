@@ -5,14 +5,18 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ev_client::{Client, Signal};
-use ev_protocol::{Entry, Item, TYPE_CONTROL, TYPE_LIVE, TYPE_STATUS, Transcript, Turn};
+use ev_protocol::{
+    Entry, Input, Item, TYPE_CONTROL, TYPE_INPUT, TYPE_LIVE, TYPE_STATUS, Transcript, Turn,
+};
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ListAlignment,
-    ListOffset, ListState, ParentElement, Pixels, Render, Stateful, Styled, Task, Window, div,
-    list, prelude::*, px,
+    ListOffset, ListState, ParentElement, Pixels, Render, Stateful, Styled, Subscription, Task,
+    Window, div, list, prelude::*, px,
 };
 
 use crate::cards;
+use crate::composer::{self, Composer, Control, Waiting};
+use crate::editor::{Editor, EditorEvent};
 use crate::feed::{self, Followed};
 use crate::inspector;
 use crate::markdown::{self, Block};
@@ -88,7 +92,19 @@ pub struct SessionView {
     /// The turn the timeline shows, by entry; `None` follows the latest.
     timeline_turn: Option<usize>,
     timeline_open: bool,
+    client: Client,
+    /// The client that controls the session, as the server last said.
+    controller: String,
+    editor: Entity<Editor>,
+    /// Input this viewer sent that the server has not yet recorded.
+    sending: Vec<Input>,
+    /// Why the last send failed, or what the next Enter does.
+    notice: Option<String>,
+    /// Enter was pressed once while another client had control; a second
+    /// press takes control and sends.
+    confirm: bool,
     _follow: Task<()>,
+    _editor: [Subscription; 2],
 }
 
 impl EventEmitter<OpenSession> for SessionView {}
@@ -98,7 +114,7 @@ type ToolCache = RefCell<HashMap<(usize, usize, bool), Rc<(tools::Status, tools:
 
 impl SessionView {
     pub fn new(machine: String, id: String, client: Client, cx: &mut Context<Self>) -> Self {
-        let rx = feed::follow(client, id.clone());
+        let rx = feed::follow(client.clone(), id.clone());
         let task = cx.spawn(async move |this, cx| {
             while let Ok(first) = rx.recv().await {
                 // apply everything that is already waiting in one update.
@@ -115,6 +131,20 @@ impl SessionView {
         let at_tail = Rc::new(Cell::new(true));
         let tail = at_tail.clone();
         list.set_scroll_handler(move |e, _, _| tail.set(e.visible_range.end >= e.count));
+        let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx));
+        let events = [
+            cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| {
+                view.send(*e == EditorEvent::Queue, false, cx);
+            }),
+            // the send button follows what the box holds.
+            cx.observe(&editor, |view, _, cx| {
+                if view.confirm {
+                    view.confirm = false;
+                    view.notice = None;
+                }
+                cx.notify();
+            }),
+        ];
         Self {
             machine,
             id,
@@ -131,7 +161,14 @@ impl SessionView {
             tool_views: RefCell::new(HashMap::new()),
             timeline_turn: None,
             timeline_open: true,
+            client,
+            controller: String::new(),
+            editor,
+            sending: Vec::new(),
+            notice: None,
+            confirm: false,
             _follow: task,
+            _editor: events,
         }
     }
 
@@ -157,16 +194,34 @@ impl SessionView {
                         self.activity = e.status.map(|s| s.activity).unwrap_or_default();
                     }
                     TYPE_LIVE => {
-                        self.activity = e.live.map(|l| l.status.activity).unwrap_or_default();
+                        let live = e.live.unwrap_or_default();
+                        self.activity = live.status.activity;
+                        self.controller = live.controller;
                     }
-                    TYPE_CONTROL => {}
-                    _ => self.transcript.push(&e),
+                    TYPE_CONTROL => {
+                        self.controller = e.control.map(|c| c.client).unwrap_or_default();
+                    }
+                    _ => {
+                        if e.kind == TYPE_INPUT
+                            && let Some(input) = &e.input
+                        {
+                            self.sending.retain(|s| s.id != input.id);
+                        }
+                        self.transcript.push(&e);
+                    }
                 },
                 Followed::Ended(why) => self.connection = Connection::Ended(why),
             }
         }
         self.relayout(reset);
         self.summary = summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset());
+        let placeholder = if self.transcript.state.turn.is_some() {
+            "Steer the running turn"
+        } else {
+            PLACEHOLDER
+        };
+        self.editor
+            .update(cx, |editor, _| editor.set_placeholder(placeholder));
         if self.at_tail.get() {
             // past the end: the list clamps it to show the last rows, even
             // before it has measured them.
@@ -176,6 +231,117 @@ impl SessionView {
             });
         }
         cx.notify();
+    }
+
+    fn control(&self) -> Control {
+        Control::of(&self.controller, self.client.id())
+    }
+
+    /// Sends what the box holds: now, into the running turn or as a new
+    /// one, or queued for the next turn. When another client has control,
+    /// the reader confirms first, by `take` or by a second Enter.
+    pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).text().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if self.transcript.state.closed {
+            self.notice = Some("This session is closed".into());
+            cx.notify();
+            return;
+        }
+        let claim = match self.control() {
+            Control::Other(client) if !take && !self.confirm => {
+                self.confirm = true;
+                self.notice = Some(format!(
+                    "{} has control. Press Enter again to take control and send.",
+                    capitalize(composer::who(&client))
+                ));
+                cx.notify();
+                return;
+            }
+            Control::Other(_) => true,
+            Control::Mine | Control::Free => false,
+        };
+        self.confirm = false;
+        self.notice = None;
+        let input = Input {
+            id: ev_client::new_input_id(),
+            text,
+            mode: if queue { "queue" } else { "steer" }.into(),
+        };
+        self.sending.push(input.clone());
+        self.editor.update(cx, |editor, cx| editor.set_text("", cx));
+        self.at_tail.set(true);
+        let (client, session) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let sent = input.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if claim {
+                        client.claim(&session)?;
+                    }
+                    client.submit(&session, &sent)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| view.sent(&input, claim, result, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn sent(
+        &mut self,
+        input: &Input,
+        claimed: bool,
+        result: Result<(), ev_client::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            // the server names the controller in a control frame; until it
+            // arrives, or when nobody had control and the send took it
+            // without one, this viewer has it.
+            Ok(()) if claimed || self.controller.is_empty() => {
+                self.controller = self.client.id().to_string();
+            }
+            Ok(()) => {}
+            Err(err) => {
+                self.sending.retain(|s| s.id != input.id);
+                if self.editor.read(cx).text().is_empty() {
+                    self.editor
+                        .update(cx, |editor, cx| editor.set_text(&input.text, cx));
+                }
+                self.notice = Some(match err.code() {
+                    Some("not_controller") => {
+                        self.controller = "unknown".into();
+                        "Another client took control first; your message is back in the box".into()
+                    }
+                    Some("closed") => "This session is closed".into(),
+                    _ => format!("Could not send: {err}"),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// Input that waits: sent by this viewer and not yet recorded, or
+    /// recorded by the server and not yet run.
+    fn waiting(&self) -> Vec<Waiting> {
+        let running = self.transcript.state.turn.is_some();
+        let mine = self.sending.iter().map(|input| Waiting {
+            label: "Sending",
+            text: input.text.clone(),
+        });
+        let queued = self.transcript.state.queue().iter().map(|input| Waiting {
+            label: if running && input.mode == "steer" {
+                "Steering"
+            } else {
+                "Queued"
+            },
+            text: input.text.clone(),
+        });
+        queued.chain(mine).collect()
     }
 
     /// Lays the rows out again and has the list measure only those that
@@ -755,7 +921,18 @@ impl Render for SessionView {
         })
         .flex_1()
         .text_size(px(15.))
-        .pb(Pixels::from(48.));
+        .pb(Pixels::from(24.));
+        let composer = Composer {
+            editor: &self.editor,
+            control: self.control(),
+            waiting: self.waiting(),
+            notice: self.notice.clone(),
+            closed: self.transcript.state.closed,
+            empty: self.editor.read(cx).text().trim().is_empty(),
+        }
+        .render(Box::new(
+            cx.listener(|view, _, _, cx| view.send(false, true, cx)),
+        ));
         div()
             .flex()
             .size_full()
@@ -778,11 +955,22 @@ impl Render for SessionView {
                             .border_color(theme::border())
                             .child(div().pt_3().child(meta))
                             .children(strip)
-                            .child(transcript),
+                            .child(transcript)
+                            .child(composer),
                     ),
             )
             .child(inspector)
     }
+}
+
+const PLACEHOLDER: &str = "Send a message";
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// The first 12 characters of an id, as ev shows them.
