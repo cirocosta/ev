@@ -211,7 +211,14 @@ func callHint(call llm.ToolCall) string {
 	if json.Unmarshal(call.Arguments, &args) != nil {
 		return ""
 	}
-	for _, key := range []string{"command", "path", "pattern", "query", "id"} {
+	// a subagent's task, after the machine that runs it.
+	if task, _ := args["task"].(string); task != "" {
+		if machine, _ := args["machine"].(string); machine != "" {
+			task = machine + ": " + task
+		}
+		return clip(strings.Join(strings.Fields(task), " "), 100)
+	}
+	for _, key := range []string{"command", "path", "pattern", "query", "id", "session"} {
 		if value, ok := args[key].(string); ok && value != "" {
 			return clip(strings.Join(strings.Fields(value), " "), 100)
 		}

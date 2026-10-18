@@ -15,11 +15,13 @@ import (
 
 // waiter follows one child until the turn that ran its task ends.
 type waiter struct {
+	runner *Runner
 	target *target
 	call   tool.Call
 	child  string
-	// task is the id of the child's task input.
-	task string
+	// task is the id of the child's task input, and text its text when
+	// this call gave it (empty when waiting again).
+	task, text string
 	// again waits on an existing child: its last turn is the answer when
 	// the task's turn already ended.
 	again bool
@@ -43,8 +45,10 @@ type view struct {
 	// turn is the turn that delivered the task, empty until it did.
 	turn  string
 	ended bool
-	open  turnResult
-	last  *turnResult
+	// controller is the client that controls the child, as last reported.
+	controller string
+	open       turnResult
+	last       *turnResult
 }
 
 // turnResult is one turn of the child and its last assistant text.
@@ -135,13 +139,21 @@ func (w *waiter) handle(e event.Event) error {
 		v.open = turnResult{start: e.Time}
 	case event.TypeMessage:
 		w.message(e.Message)
+	case event.TypeInput:
+		if e.Input.ID == w.task && w.text != "" && e.Input.Text != w.text {
+			return fmt.Errorf("%s already ran another task for call %s; retry with a new call",
+				w.name(), w.call.ID)
+		}
 	case event.TypeDiscard:
 		if e.Discard.Input == w.task {
 			return fmt.Errorf("%s did not run its task: %s", w.name(), e.Discard.Reason)
 		}
 	case event.TypeTurnEnd:
 		return w.turnEnd(e)
+	case event.TypeControl:
+		v.controller = e.Control.Client
 	case event.TypeLive:
+		v.controller = e.Live.Controller
 		return w.live()
 	}
 	w.syncRelay()
@@ -229,14 +241,15 @@ func (w *waiter) report() func() {
 		return func() {}
 	}
 	start := time.Now()
+	session := w.call.Session
+	w.runner.wait(session, 1)
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(statusEvery)
 		defer ticker.Stop()
 		for {
-			w.call.Activity(fmt.Sprintf("subagent on %s (%s)",
-				w.target.machine, span(time.Since(start))))
+			w.call.Activity(w.status(start))
 			select {
 			case <-ticker.C:
 			case <-stop:
@@ -247,5 +260,30 @@ func (w *waiter) report() func() {
 	return func() {
 		close(stop)
 		<-done
+		w.runner.wait(session, -1)
 	}
+}
+
+// status is the parent's status row: this call, or how many wait.
+func (w *waiter) status(start time.Time) string {
+	if n := w.runner.waits(w.call.Session); n > 1 {
+		return fmt.Sprintf("subagents (%d)", n)
+	}
+	return fmt.Sprintf("subagent on %s (%s)", w.target.machine, span(time.Since(start)))
+}
+
+// wait adds delta to the calls of session that wait.
+func (r *Runner) wait(session string, delta int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.waiting[session] += delta
+	if r.waiting[session] == 0 {
+		delete(r.waiting, session)
+	}
+}
+
+func (r *Runner) waits(session string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.waiting[session]
 }
