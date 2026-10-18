@@ -6,7 +6,6 @@ mod dump;
 mod feed;
 mod inspector;
 mod markdown;
-mod overview;
 mod root;
 mod session;
 mod summary;
@@ -21,8 +20,7 @@ use gpui::{
 
 actions!(ev_view, [Quit]);
 
-const USAGE: &str =
-    "usage: ev-view [open SESSION | canvas | sessions | dump FILE | dump --live SESSION]";
+const USAGE: &str = "usage: ev-view [open SESSION | sessions | dump FILE | dump --live SESSION]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,9 +30,8 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => open_window(None, false),
-        ["canvas"] => open_window(None, true),
-        ["open", session] => open_window(Some((*session).to_string()), false),
+        [] => open_window(None),
+        ["open", session] => open_window(Some((*session).to_string())),
         ["sessions"] => exit_on_error(cli::sessions()),
         ["dump", "--live", session] => exit_on_error(cli::dump(session, true)),
         ["dump", path] => exit_on_error(cli::dump(path, false)),
@@ -52,7 +49,7 @@ fn exit_on_error(result: Result<(), String>) {
     }
 }
 
-fn open_window(open: Option<String>, canvas: bool) {
+fn open_window(open: Option<String>) {
     Application::new().run(move |cx: &mut App| {
         let fonts = theme::FONTS
             .iter()
@@ -62,14 +59,7 @@ fn open_window(open: Option<String>, canvas: bool) {
             eprintln!("ev-view: fonts: {err}");
         }
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-1", root::ShowTranscript, None),
-            KeyBinding::new("cmd-2", root::ShowCanvas, None),
-            KeyBinding::new("cmd-0", root::FitCanvas, None),
-            KeyBinding::new("cmd-=", root::ZoomIn, None),
-            KeyBinding::new("cmd--", root::ZoomOut, None),
-        ]);
+        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus(vec![Menu {
             name: "ev-view".into(),
             items: vec![MenuItem::action("Quit ev-view", Quit)],
@@ -93,7 +83,7 @@ fn open_window(open: Option<String>, canvas: bool) {
                         window.refresh();
                     })
                     .detach();
-                let root = cx.new(|cx| root::Root::new(open, canvas, cx));
+                let root = cx.new(|cx| root::Root::new(open, cx));
                 window.focus(&root.read(cx).focus);
                 root
             },
