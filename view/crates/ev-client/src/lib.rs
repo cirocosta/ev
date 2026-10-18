@@ -156,6 +156,20 @@ pub struct PlanProgress {
     pub current: String,
 }
 
+/// `POST /v1/sessions`: a new session. Empty settings take the server's
+/// defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Create {
+    pub id: String,
+    pub cwd: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub permissions: String,
+}
+
 /// `GET /v1/models`: what a session may switch to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Models {
@@ -386,6 +400,17 @@ impl Client {
         }
     }
 
+    /// Starts a session, or answers the one with the same id.
+    pub fn create(&self, request: &Create) -> Result<SessionInfo, Error> {
+        let answer = self.send("/v1/sessions", &encode(request)?)?;
+        serde_json::from_slice(&answer).map_err(|err| Error::Decode(err.to_string()))
+    }
+
+    /// Ends a session: its turn stops and it takes no more input.
+    pub fn close(&self, session: &str) -> Result<(), Error> {
+        self.post(&format!("/v1/sessions/{session}/close"), b"")
+    }
+
     /// Stops a turn, if it still runs.
     pub fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
         #[derive(Serialize)]
@@ -409,13 +434,18 @@ impl Client {
     }
 
     fn post(&self, path: &str, body: &[u8]) -> Result<(), Error> {
+        self.send(path, body).map(drop)
+    }
+
+    /// Posts a body and returns the answer's.
+    fn send(&self, path: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
         let response = http::post(&self.endpoint, path, &self.id, body, HEAD_TIMEOUT)?;
         let mut answer = Vec::new();
         response.body.take(MAX_RESPONSE).read_to_end(&mut answer)?;
         if response.status != 200 {
             return Err(refusal(response.status, &answer));
         }
-        Ok(())
+        Ok(answer)
     }
 
     pub fn info(&self) -> Result<Info, Error> {
@@ -552,6 +582,20 @@ mod tests {
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         );
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn create_leaves_out_empty_settings() {
+        let request = Create {
+            id: "a".into(),
+            cwd: "/w".into(),
+            effort: "high".into(),
+            ..Create::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&request).unwrap(),
+            r#"{"id":"a","cwd":"/w","effort":"high"}"#
+        );
     }
 
     #[test]
