@@ -12,6 +12,7 @@ use gpui::{
 
 use crate::activity;
 use crate::cards::{clickable, drag_region};
+use crate::crumbs::{self, Reveal};
 use crate::feed::{self, Health};
 use crate::processes;
 use crate::projects;
@@ -79,6 +80,7 @@ pub struct MachineView {
 }
 
 impl EventEmitter<OpenSession> for MachineView {}
+impl EventEmitter<Reveal> for MachineView {}
 
 impl MachineView {
     pub fn new(
@@ -135,7 +137,8 @@ impl MachineView {
         self.activity = activity;
     }
 
-    fn bar(&self) -> Div {
+    /// The bar's crumbs, `Cluster > name`, then what the machine runs.
+    fn bar(&self, cx: &mut Context<Self>) -> Div {
         let detail = self.host.as_ref().map(|h| {
             let mut parts = vec![format!("{}/{}", h.os, h.arch)];
             if h.uptime > 0 {
@@ -148,9 +151,16 @@ impl MachineView {
             .min_w_0()
             .flex()
             .items_center()
+            .text_sm()
+            .child(
+                crumbs::link("crumb-cluster", "Cluster".into())
+                    .flex_none()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Reveal::Cluster))),
+            )
+            .child(crumbs::separator())
             .child(
                 div()
-                    .text_sm()
+                    .flex_none()
                     .font_weight(FontWeight::MEDIUM)
                     .child(self.machine.clone()),
             )
@@ -399,7 +409,7 @@ impl Render for MachineView {
                     .flex()
                     .items_center()
                     .px_6()
-                    .child(self.bar()),
+                    .child(self.bar(cx)),
             )
             .child(
                 div()
