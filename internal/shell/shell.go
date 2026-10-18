@@ -272,7 +272,8 @@ func (p *process) observe(ctx context.Context, yield time.Duration) Observation 
 	observation := Observation{ID: p.info.ID, Running: p.running()}
 	if !observation.Running {
 		p.drain()
-		observation.ExitCode = &p.exitCode
+		code := p.exitCode
+		observation.ExitCode = &code
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -9,7 +9,7 @@ import (
 
 const commandHelp = `Keys: Enter sends (and steers a running turn), Tab queues for a later
 turn, Ctrl-J adds a line, Esc interrupts, Up and Down recall input,
-Ctrl-C clears the draft, Ctrl-D detaches, Ctrl-Z suspends.
+Ctrl-C clears the draft, Ctrl-D on an empty draft detaches, Ctrl-Z suspends.
 
 Commands:
   /new            start a new session in the same directory
