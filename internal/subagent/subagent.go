@@ -68,9 +68,8 @@ func (r *Runner) Run(
 		target: t,
 		call:   call,
 		child:  request.Session,
-		again:  request.Session != "",
 	}
-	if w.again {
+	if request.Session != "" {
 		if w.child, err = t.resolve(ctx, call.Session, request.Session); err != nil {
 			return err.Error(), true
 		}
