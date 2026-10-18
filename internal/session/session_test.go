@@ -311,6 +311,38 @@ func TestOneControllerAtATime(t *testing.T) {
 	submit(t, s, "b", event.Queue, "second")
 }
 
+func TestAReviewIsSentAsItsText(t *testing.T) {
+	h := newHarness(t, say("on it"))
+	s := h.create(event.FullAccess)
+	sub := subscribe(t, s)
+	review := &event.Review{Summary: "two notes", Comments: []event.Comment{
+		{
+			Kind: event.CommentDiff, Anchor: "diff:c1:3-4", Location: "a.go:3",
+			Quote: "+x := 1", Comment: "name it",
+		},
+	}}
+	if err := s.Submit("a", event.Input{
+		ID: event.NewID(), Mode: event.Queue, Text: "ignored", Review: review,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input := await(t, sub, event.TypeInput).Input
+	if input.Review == nil || input.Review.Comments[0].Anchor != "diff:c1:3-4" ||
+		input.Text != review.Text() {
+		t.Fatalf("input = %+v", input)
+	}
+	await(t, sub, event.TypeTurnEnd)
+	if got := h.model.request(0).Messages; got[len(got)-1].Text != review.Text() {
+		t.Fatalf("the model read %q", got[len(got)-1].Text)
+	}
+	err := s.Submit("a", event.Input{
+		ID: event.NewID(), Mode: event.Queue, Review: &event.Review{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "1 to 50 comments") {
+		t.Fatalf("empty review: %v", err)
+	}
+}
+
 // TestSubmitNamesTheInputIDFormat keeps a client that sends a short id from
 // being told that the id is missing.
 func TestSubmitNamesTheInputIDFormat(t *testing.T) {
