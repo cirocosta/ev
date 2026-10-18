@@ -7,8 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -234,22 +236,22 @@ func (a *app) close(ctx context.Context, args []string) error {
 	return t.client.Close(ctx, info.ID)
 }
 
-func (a *app) remote(_ context.Context, args []string) error {
+func (a *app) remote(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errUsage
 	}
 	switch args[0] {
 	case "add":
-		return a.remoteAdd(args[1:])
+		return a.remoteAdd(ctx, args[1:])
 	case "list":
 		return a.remoteList()
 	case "remove":
-		return a.remoteRemove(args[1:])
+		return a.remoteRemove(ctx, args[1:])
 	}
 	return errUsage
 }
 
-func (a *app) remoteAdd(args []string) error {
+func (a *app) remoteAdd(ctx context.Context, args []string) error {
 	var (
 		rawURL, token   string
 		stdin, makeMain bool
@@ -279,7 +281,7 @@ func (a *app) remoteAdd(args []string) error {
 	if makeMain || file.Default == "" {
 		file.Default = rest[0]
 	}
-	return a.paths.saveRemotes(file)
+	return a.paths.saveRemotes(ctx, file)
 }
 
 func (a *app) readToken(stdin bool) (string, error) {
@@ -299,7 +301,8 @@ func (a *app) remoteList() error {
 	if err != nil {
 		return err
 	}
-	for name, r := range file.Remotes {
+	for _, name := range slices.Sorted(maps.Keys(file.Remotes)) {
+		r := file.Remotes[name]
 		mark := " "
 		if name == file.Default {
 			mark = "*"
@@ -309,7 +312,7 @@ func (a *app) remoteList() error {
 	return nil
 }
 
-func (a *app) remoteRemove(args []string) error {
+func (a *app) remoteRemove(ctx context.Context, args []string) error {
 	if len(args) != 1 {
 		return errUsage
 	}
@@ -324,5 +327,5 @@ func (a *app) remoteRemove(args []string) error {
 	if file.Default == args[0] {
 		file.Default = ""
 	}
-	return a.paths.saveRemotes(file)
+	return a.paths.saveRemotes(ctx, file)
 }

@@ -54,11 +54,16 @@ func newAttachment(ctx context.Context, u *ui, id, prompt string) *attachment {
 func (s *attachment) async(request func() error, then func(error)) {
 	go func() {
 		err := request()
-		select {
-		case s.results <- func() { then(err) }:
-		case <-s.ctx.Done():
-		}
+		s.post(func() { then(err) })
 	}()
+}
+
+// post runs f on the terminal goroutine, unless the attachment ended.
+func (s *attachment) post(f func()) {
+	select {
+	case s.results <- f:
+	case <-s.ctx.Done():
+	}
 }
 
 // report prints a failed request.
@@ -75,10 +80,7 @@ func (s *attachment) connection(up bool) {
 	if up {
 		text = "ev: reconnected to the %s\n"
 	}
-	select {
-	case s.results <- func() { s.ui.print(text, s.ui.target.label()) }:
-	case <-s.ctx.Done():
-	}
+	s.post(func() { s.ui.print(text, s.ui.target.label()) })
 }
 
 func (s *attachment) onEvent(e event.Event) error {
@@ -142,13 +144,13 @@ func (s *attachment) goLive(live *event.Live) {
 }
 
 func (s *attachment) header() {
-	s.ui.print("\x1b[90m%s\x1b[0m\n", header(s.id, s.ui.target.name, s.state.Session))
+	s.ui.print("\x1b[90m%s\x1b[0m\n", header(s.id, s.ui.target.host(), s.state.Session))
 }
 
 // header describes a session: where it runs, the parent that started it,
 // its directory, and its settings.
 func header(id, machine string, info event.Session) string {
-	text := fmt.Sprintf("ev session %s on %s | ", event.Short(id), cmp.Or(machine, "local"))
+	text := fmt.Sprintf("ev session %s on %s | ", event.Short(id), machine)
 	if p := info.Parent; p != nil {
 		text += "subagent of " + event.Short(p.Session)
 		if p.Machine != "" {

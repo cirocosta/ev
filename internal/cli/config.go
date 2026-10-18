@@ -73,9 +73,7 @@ func (p paths) defaults(getenv func(string) string) event.Settings {
 		Model  string `json:"model"`
 		Effort string `json:"effort"`
 	}
-	if data, err := os.ReadFile(filepath.Join(p.ConfigDir, "settings.json")); err == nil {
-		_ = json.Unmarshal(data, &file)
-	}
+	readJSON(filepath.Join(p.ConfigDir, "settings.json"), &file)
 	settings.Model = cmp.Or(getenv("EV_MODEL"), file.Model, settings.Model)
 	settings.Effort = cmp.Or(getenv("EV_EFFORT"), file.Effort, settings.Effort)
 	return settings
@@ -87,10 +85,16 @@ func (p paths) tailscale() bool {
 	var file struct {
 		Tailscale *bool `json:"tailscale"`
 	}
-	if data, err := os.ReadFile(filepath.Join(p.ConfigDir, "settings.json")); err == nil {
-		_ = json.Unmarshal(data, &file)
-	}
+	readJSON(filepath.Join(p.ConfigDir, "settings.json"), &file)
 	return file.Tailscale == nil || *file.Tailscale
+}
+
+// readJSON decodes an optional config file into v; a missing or invalid
+// file leaves v as it is.
+func readJSON(path string, v any) {
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, v)
+	}
 }
 
 // window returns the context size of model from ~/.ev/models.json.
@@ -99,9 +103,7 @@ func (p paths) window(model string) int {
 		ID            string `json:"id"`
 		ContextTokens int    `json:"context_tokens"`
 	}
-	if data, err := os.ReadFile(filepath.Join(p.ConfigDir, "models.json")); err == nil {
-		_ = json.Unmarshal(data, &models)
-	}
+	readJSON(filepath.Join(p.ConfigDir, "models.json"), &models)
 	for _, m := range models {
 		if m.ID == model && m.ContextTokens > 0 {
 			return m.ContextTokens
@@ -152,12 +154,12 @@ func (p paths) loadRemotes() (remoteFile, error) {
 	return file, nil
 }
 
-func (p paths) saveRemotes(file remoteFile) error {
+func (p paths) saveRemotes(ctx context.Context, file remoteFile) error {
 	data, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
 		return err
 	}
-	return fsutil.Replace(context.Background(), p.remotes(), append(data, '\n'))
+	return fsutil.Replace(ctx, p.remotes(), append(data, '\n'))
 }
 
 func randomHex(n int) string {

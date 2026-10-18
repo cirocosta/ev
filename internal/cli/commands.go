@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"cmp"
 	"strings"
 
 	"github.com/cirocosta/ev/internal/session"
@@ -87,6 +86,6 @@ func (s *attachment) resumeSession(args []string) {
 
 func (s *attachment) listSessions(infos []session.Info) {
 	var out bytes.Buffer
-	_ = writeSessions(&out, tag(cmp.Or(s.ui.target.name, "local"), infos))
+	_ = writeSessions(&out, tag(s.ui.target.host(), infos))
 	s.ui.print("%sswitch with: /resume ID\n", out.String())
 }
