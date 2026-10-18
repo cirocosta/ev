@@ -22,6 +22,8 @@ type State struct {
 	Turn string
 	// Approval waits for a decision, nil when none does.
 	Approval *Approval
+	// Question waits for an answer, nil when none does.
+	Question *Question
 	Closed   bool
 	// Plan is what the last successful plan call wrote, nil before one.
 	Plan    *Plan
@@ -39,6 +41,8 @@ var appliers = map[string]func(*State, Event) error{
 	TypeMessage:   (*State).applyMessage,
 	TypeApproval:  (*State).applyApproval,
 	TypeDecision:  (*State).applyDecision,
+	TypeQuestion:  (*State).applyQuestion,
+	TypeAnswer:    (*State).applyAnswer,
 	TypeTurnEnd:   (*State).applyTurnEnd,
 	TypeCompact:   (*State).applyCompact,
 	TypeClose:     (*State).applyClose,
@@ -204,11 +208,31 @@ func (s *State) applyDecision(e Event) error {
 	return nil
 }
 
+func (s *State) applyQuestion(e Event) error {
+	if e.Question == nil || s.Turn == "" || s.Question != nil {
+		return fmt.Errorf("question outside a turn or while another waits")
+	}
+	question := *e.Question
+	s.Question = &question
+	return nil
+}
+
+func (s *State) applyAnswer(e Event) error {
+	if e.Answer == nil || s.Question == nil || s.Question.ID != e.Answer.Question {
+		return fmt.Errorf("answer for a question that does not wait")
+	}
+	if n := len(e.Answer.Answers); n != 0 && n != len(s.Question.Questions) {
+		return fmt.Errorf("%d replies for %d questions", n, len(s.Question.Questions))
+	}
+	s.Question = nil
+	return nil
+}
+
 func (s *State) applyTurnEnd(e Event) error {
 	if e.TurnEnd == nil || s.Turn == "" || s.Turn != e.TurnEnd.ID {
 		return fmt.Errorf("end of a turn that is not open")
 	}
-	s.Turn, s.Approval = "", nil
+	s.Turn, s.Approval, s.Question = "", nil, nil
 	return nil
 }
 

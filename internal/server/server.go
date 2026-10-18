@@ -154,6 +154,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/input", h.input)
 	mux.HandleFunc("POST /v1/sessions/{id}/interrupt", h.interrupt)
 	mux.HandleFunc("POST /v1/sessions/{id}/decide", h.decide)
+	mux.HandleFunc("POST /v1/sessions/{id}/answer", h.answer)
 	mux.HandleFunc("POST /v1/sessions/{id}/claim", h.claim)
 	mux.HandleFunc("POST /v1/sessions/{id}/settings", h.configure)
 	mux.HandleFunc("GET /v1/models", h.models)
@@ -328,6 +329,13 @@ func (h *handler) decide(w http.ResponseWriter, r *http.Request) {
 	var decision event.Decision
 	if s, client, ok := h.target(w, r, &decision); ok {
 		done(w, s.Decide(client, decision))
+	}
+}
+
+func (h *handler) answer(w http.ResponseWriter, r *http.Request) {
+	var answer event.Answer
+	if s, client, ok := h.target(w, r, &answer); ok {
+		done(w, s.Answer(client, answer))
 	}
 }
 

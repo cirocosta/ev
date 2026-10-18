@@ -40,6 +40,7 @@ Each event has a sequence number, a time, a type, and one payload.
 | `turn.start`, `turn.end` | a turn opens and closes (done, interrupted, error) |
 | `message` | one conversation message: user, assistant, or tool result |
 | `approval`, `decision` | a tool call waits for a decision, and the decision |
+| `question`, `answer` | an `ask` call waits for the reader's answers, and the answers |
 | `compact` | older messages are summarized for the model; the log keeps them |
 | `settings` | the model or the reasoning effort changes from the next turn on |
 | `close` | the session ended |
@@ -140,15 +141,33 @@ One function closes a turn, whatever the cause: an answer, Esc, `/close`,
 a server stop, or, when a log is loaded after a crash, the restart itself.
 It records the text that streamed before an interrupt, gives every tool
 call without a result an "outcome unknown" result, withdraws a waiting
-approval, and appends `turn.end`. A loaded session also discards queued
-input, since nobody may be watching.
+approval or question, and appends `turn.end`. A loaded session also
+discards queued input, since nobody may be watching.
+
+## Questions
+
+The `ask` tool lets the model ask the reader one to four questions
+instead of guessing. Each question has an optional hint, two to five
+options with a title and an optional description, and `multiple` when
+more than one option may be chosen; the reader may always answer in
+their own words. The turn records a `question` event (id, call id,
+questions) and waits, and the session's status is `question` until it
+is answered. The controller answers with `POST
+/v1/sessions/ID/answer` and `{question, answers}`: one reply per
+question with the indexes of the chosen `options` and free `text`. The
+server records an `answer` event and the tool result lists each question
+with the answers in plain words. As with decisions, only the first answer
+counts, and an answer for a question that no longer waits is ignored. An
+interrupt or the end of the turn withdraws a waiting question with an
+`answer` that has a `reason` and no replies. Subagents have no reader,
+so their sessions do not offer `ask`.
 
 ## Control
 
 Any number of terminals may attach to a session and see the same events.
 One of them controls it: an interactive attach claims control, the last
 claim wins, and the others see "another terminal controls this session;
-press Enter to take over". Input, interrupts, decisions, and close from a
+press Enter to take over". Input, interrupts, decisions, answers, and close from a
 client that does not control the session are refused; each request names
 its client in the `X-Ev-Client` header. A retry of input that was already
 accepted succeeds whoever controls the session. Control is kept in memory

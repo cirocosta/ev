@@ -136,6 +136,13 @@ func (c *Client) Interrupt(ctx context.Context, id, turn string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/interrupt", request, nil)
 }
 
+// Answer answers a question; only the first answer counts.
+func (c *Client) Answer(ctx context.Context, id string, answer event.Answer) error {
+	return retry(ctx, func() error {
+		return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/answer", answer, nil)
+	})
+}
+
 // Decide answers an approval; only the first answer counts.
 func (c *Client) Decide(ctx context.Context, id string, decision event.Decision) error {
 	return retry(ctx, func() error {

@@ -19,6 +19,8 @@ const (
 	TypeMessage   = "message"
 	TypeApproval  = "approval"
 	TypeDecision  = "decision"
+	TypeQuestion  = "question"
+	TypeAnswer    = "answer"
 	TypeTurnEnd   = "turn.end"
 	TypeCompact   = "compact"
 	TypeClose     = "close"
@@ -75,6 +77,8 @@ type Event struct {
 	Message   *Message   `json:"message,omitzero"`
 	Approval  *Approval  `json:"approval,omitzero"`
 	Decision  *Decision  `json:"decision,omitzero"`
+	Question  *Question  `json:"question,omitzero"`
+	Answer    *Answer    `json:"answer,omitzero"`
 	TurnEnd   *TurnEnd   `json:"turn_end,omitzero"`
 	Compact   *Compact   `json:"compact,omitzero"`
 	Settings  *Change    `json:"settings,omitzero"`
@@ -293,6 +297,45 @@ type Decision struct {
 	Approval string `json:"approval"`
 	Approved bool   `json:"approved"`
 	Reason   string `json:"reason,omitzero"`
+}
+
+// Question asks the reader one to four questions on behalf of an ask
+// tool call; the turn waits for an answer.
+type Question struct {
+	ID        string  `json:"id"`
+	CallID    string  `json:"call_id"`
+	Questions []Query `json:"questions"`
+}
+
+// Query is one question with the options the model offers. The reader
+// may always answer in their own words.
+type Query struct {
+	Question string   `json:"question"`
+	Hint     string   `json:"hint,omitzero"`
+	Options  []Option `json:"options"`
+	// Multiple allows more than one option.
+	Multiple bool `json:"multiple,omitzero"`
+}
+
+// Option is one answer the model offers.
+type Option struct {
+	Title       string `json:"title"`
+	Description string `json:"description,omitzero"`
+}
+
+// Answer answers a question. Answers holds one reply per query; an answer
+// without replies withdraws the question and gives the reason.
+type Answer struct {
+	Question string  `json:"question"`
+	Answers  []Reply `json:"answers,omitzero"`
+	Reason   string  `json:"reason,omitzero"`
+}
+
+// Reply answers one query with the indexes of the chosen options and
+// free text, either of which may be empty.
+type Reply struct {
+	Options []int  `json:"options,omitzero"`
+	Text    string `json:"text,omitzero"`
 }
 
 // TurnEnd closes a turn.

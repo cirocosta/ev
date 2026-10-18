@@ -83,18 +83,23 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		Session:      info.ID,
 		Window:       s.deps.Window(settings.Model),
 	}
-	ctx = tool.WithCall(ctx, tool.Call{
+	host := &turn{s: s}
+	call := tool.Call{
 		Session:       info.ID,
 		Dir:           info.Cwd,
 		Permissions:   settings.Permissions,
 		Env:           s.env,
 		ChildActivity: s.childReporter(ctx, id),
-	})
-	return loop.Run(ctx, &turn{s: s})
+	}
+	if info.Parent == nil {
+		call.Ask = host.Ask
+	}
+	return loop.Run(tool.WithCall(ctx, call), host)
 }
 
 // endTurnLocked closes turn id: it saves interrupted text, answers tool
-// calls that have no result, withdraws a waiting approval, and records how
+// calls that have no result, withdraws a waiting approval or question, and
+// records how
 // the turn ended. Recovery after a restart uses the same steps. These
 // events may use the log's headroom, so that a full log still ends.
 func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
@@ -115,6 +120,14 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 			err,
 			s.endLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
 				Approval: approval.ID, Reason: undecidedText,
+			}}),
+		)
+	}
+	if question := s.state.Question; question != nil {
+		err = errors.Join(
+			err,
+			s.endLocked(event.Event{Type: event.TypeAnswer, Answer: &event.Answer{
+				Question: question.ID, Reason: unansweredText,
 			}}),
 		)
 	}
@@ -241,6 +254,54 @@ func (t *turn) withdraw(id string, decision chan bool) error {
 	}
 	return t.s.endLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
 		Approval: id, Reason: "withdrawn",
+	}})
+}
+
+// Ask shows the questions of call id to the reader and waits for the
+// answer. Concurrent calls wait one after the other, since only one
+// question waits at a time.
+func (t *turn) Ask(ctx context.Context, id string, queries []event.Query) ([]event.Reply, error) {
+	select {
+	case t.s.asking <- struct{}{}:
+		defer func() { <-t.s.asking }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	t.s.mu.Lock()
+	question := event.NewID()
+	answer := make(chan []event.Reply, 1)
+	err := t.s.appendLocked(event.Event{Type: event.TypeQuestion, Question: &event.Question{
+		ID: question, CallID: id, Questions: queries,
+	}})
+	if err == nil {
+		t.s.answer = answer
+	}
+	t.s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	t.Activity("waiting for an answer")
+	select {
+	case replies := <-answer:
+		return replies, nil
+	case <-ctx.Done():
+		return nil, errors.Join(ctx.Err(), t.withdrawQuestion(question, answer))
+	}
+}
+
+// withdrawQuestion records that question id no longer waits, unless an
+// answer or the end of the turn already did.
+func (t *turn) withdrawQuestion(id string, answer chan []event.Reply) error {
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	if t.s.answer == answer {
+		t.s.answer = nil
+	}
+	if t.s.state.Question == nil || t.s.state.Question.ID != id {
+		return nil
+	}
+	return t.s.endLocked(event.Event{Type: event.TypeAnswer, Answer: &event.Answer{
+		Question: id, Reason: "withdrawn",
 	}})
 }
 

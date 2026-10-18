@@ -212,3 +212,55 @@ func TestFoldKeepsTheLatestSuccessfulPlan(t *testing.T) {
 		t.Fatalf("progress = %d %d %q", done, total, current)
 	}
 }
+
+func question(id string) Event {
+	return Event{Type: TypeQuestion, Question: &Question{ID: id, CallID: "c1", Questions: []Query{
+		{Question: "Which?", Options: []Option{{Title: "a"}, {Title: "b"}}},
+	}}}
+}
+
+func TestFoldTracksAWaitingQuestion(t *testing.T) {
+	turn := Event{Type: TypeTurnStart, TurnStart: &TurnStart{ID: "t"}}
+	s := fold(t, start(), turn, question("q1"))
+	if s.Question == nil || s.Question.ID != "q1" {
+		t.Fatalf("question = %+v", s.Question)
+	}
+	answer := Event{Type: TypeAnswer, Answer: &Answer{
+		Question: "q1", Answers: []Reply{{Options: []int{1}}},
+	}}
+	s = fold(t, start(), turn, question("q1"), answer)
+	if s.Question != nil {
+		t.Fatalf("answered question still waits: %+v", s.Question)
+	}
+	end := Event{Type: TypeTurnEnd, TurnEnd: &TurnEnd{ID: "t"}}
+	if s = fold(t, start(), turn, question("q1"), end); s.Question != nil {
+		t.Fatal("the end of the turn left the question waiting")
+	}
+}
+
+func TestFoldRejectsInconsistentAnswers(t *testing.T) {
+	turn := Event{Type: TypeTurnStart, TurnStart: &TurnStart{ID: "t"}}
+	for name, events := range map[string][]Event{
+		"idle question":   {start(), question("q1")},
+		"second question": {start(), turn, question("q1"), question("q2")},
+		"stray answer":    {start(), turn, Event{Type: TypeAnswer, Answer: &Answer{Question: "q1"}}},
+		"other question":  {start(), turn, question("q1"), Event{Type: TypeAnswer, Answer: &Answer{Question: "q2"}}},
+		"reply count": {start(), turn, question("q1"), Event{Type: TypeAnswer, Answer: &Answer{
+			Question: "q1", Answers: []Reply{{Text: "x"}, {Text: "y"}},
+		}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &State{}
+			var err error
+			for i, e := range events {
+				e.Seq = uint64(i + 1)
+				if err = s.Apply(e); err != nil {
+					break
+				}
+			}
+			if err == nil {
+				t.Fatal("applied an inconsistent log")
+			}
+		})
+	}
+}

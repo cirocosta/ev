@@ -26,7 +26,9 @@ type Host struct {
 
 // Counts counts the loaded sessions of a server by status.
 type Counts struct {
-	Running  int `json:"running"`
+	Running int `json:"running"`
+	// Approval counts the sessions that wait for their reader: on an
+	// approval or a question.
 	Approval int `json:"approval"`
 	Idle     int `json:"idle"`
 }
@@ -57,7 +59,7 @@ func newHost(dir string, m machine, infos []session.Info) *Host {
 		switch info.Status {
 		case session.StatusRunning:
 			host.Sessions.Running++
-		case session.StatusApproval:
+		case session.StatusApproval, session.StatusQuestion:
 			host.Sessions.Approval++
 		case session.StatusIdle:
 			host.Sessions.Idle++

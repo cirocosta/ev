@@ -209,7 +209,7 @@ func projects(infos []session.Info) []Project {
 			continue
 		}
 		p.Sessions++
-		if info.Status == session.StatusRunning || info.Status == session.StatusApproval {
+		if info.Status == session.StatusRunning || session.Waiting(info.Status) {
 			p.Running++
 		}
 	}

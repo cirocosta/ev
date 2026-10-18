@@ -47,6 +47,8 @@ type Session struct {
 	// wait one at a time and a canceled one stops waiting for its turn. It
 	// is taken before mu.
 	approving chan struct{}
+	// asking holds a token while a question waits, as approving does.
+	asking chan struct{}
 
 	mu         sync.Mutex
 	state      event.State
@@ -57,6 +59,7 @@ type Session struct {
 	partial    strings.Builder
 	cancel     context.CancelFunc
 	decision   chan bool
+	answer     chan []event.Reply
 	closing    bool
 	broken     error
 }
@@ -105,6 +108,7 @@ const (
 	StatusIdle     = "idle"
 	StatusRunning  = "running"
 	StatusApproval = "approval"
+	StatusQuestion = "question"
 	StatusClosed   = "closed"
 )
 
@@ -117,15 +121,21 @@ func newSession(deps *Deps, j *journal, cwd string, env []string, parent *event.
 	if deps.Subagents != nil && parent == nil {
 		subagents = deps.Subagents
 	}
+	tools := tool.New(cwd, shells, subagents)
+	// a child session has no reader to answer questions.
+	if parent == nil {
+		tools = tools.Asking()
+	}
 	return &Session{
 		deps:    deps,
 		journal: j,
 		shells:  shells,
 		env:     env,
-		tools:   tool.New(cwd, shells, subagents),
+		tools:   tools,
 		subs:    make(map[*Subscription]struct{}),
 
 		approving: make(chan struct{}, 1),
+		asking:    make(chan struct{}, 1),
 	}
 }
 
@@ -156,6 +166,8 @@ func (s *Session) Info() Info {
 		info.Status = StatusClosed
 	case s.state.Approval != nil:
 		info.Status = StatusApproval
+	case s.state.Question != nil:
+		info.Status = StatusQuestion
 	case s.state.Turn != "":
 		info.Status = StatusRunning
 	}
@@ -256,6 +268,37 @@ func (s *Session) Decide(client string, decision event.Decision) error {
 		s.decision = nil
 	}
 	return nil
+}
+
+// Answer answers the waiting question. An answer for a question that no
+// longer waits is ignored, so only the first answer counts.
+func (s *Session) Answer(client string, answer event.Answer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.actionLocked(client); err != nil {
+		return err
+	}
+	question := s.state.Question
+	if question == nil || question.ID != answer.Question {
+		return nil
+	}
+	if err := tool.CheckReplies(question.Questions, answer.Answers); err != nil {
+		return err
+	}
+	answer.Reason = ""
+	if err := s.appendLocked(event.Event{Type: event.TypeAnswer, Answer: &answer}); err != nil {
+		return err
+	}
+	if s.answer != nil {
+		s.answer <- answer.Answers
+		s.answer = nil
+	}
+	return nil
+}
+
+// Waiting reports whether a session of status waits for its reader.
+func Waiting(status string) bool {
+	return status == StatusApproval || status == StatusQuestion
 }
 
 // actionLocked checks that client may act on the session. A session that
@@ -372,7 +415,7 @@ func (s *Session) appendWithin(e event.Event, limit int64) error {
 func durable(kind string) bool {
 	switch kind {
 	case event.TypeSession, event.TypeInput, event.TypeDecision, event.TypeTurnEnd,
-		event.TypeClose, event.TypeApproval:
+		event.TypeClose, event.TypeApproval, event.TypeQuestion, event.TypeAnswer:
 		return true
 	}
 	return false

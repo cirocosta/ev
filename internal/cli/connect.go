@@ -141,7 +141,7 @@ func (a *app) replaceable(ctx context.Context, c *client.Client) bool {
 		return false
 	}
 	for _, info := range infos {
-		busy := info.Status == session.StatusRunning || info.Status == session.StatusApproval
+		busy := info.Status == session.StatusRunning || session.Waiting(info.Status)
 		if busy || info.Shells > 0 {
 			return false
 		}

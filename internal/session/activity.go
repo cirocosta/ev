@@ -42,8 +42,9 @@ type Activity struct {
 // The texts that recovery writes when it ends a turn the server stopped
 // in; the activity view recognizes them.
 const (
-	restartedText = "the server restarted"
-	undecidedText = "the turn ended before a decision"
+	restartedText  = "the server restarted"
+	undecidedText  = "the turn ended before a decision"
+	unansweredText = "the turn ended before an answer"
 )
 
 // tracker turns events into spans, one event at a time.
@@ -155,6 +156,8 @@ func recovery(e event.Event) bool {
 		return e.Message.Role == llm.Tool && isRestart(e.Message)
 	case e.Decision != nil:
 		return e.Decision.Reason == undecidedText
+	case e.Answer != nil:
+		return e.Answer.Reason == unansweredText
 	}
 	return false
 }
@@ -214,8 +217,7 @@ func (m *Manager) Activity(since time.Time) ([]Activity, error) {
 // in the log never change, so a copy of the slice header is enough.
 func (s *Session) spans(since, started time.Time) Activity {
 	info := s.Info()
-	if info.Updated.Before(since) && info.Status != StatusRunning &&
-		info.Status != StatusApproval {
+	if info.Updated.Before(since) && info.Status != StatusRunning && !Waiting(info.Status) {
 		return Activity{Info: info}
 	}
 	s.mu.Lock()
