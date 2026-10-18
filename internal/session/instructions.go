@@ -46,7 +46,7 @@ func (d *Deps) instructions(info event.Session) string {
 	switch {
 	case info.Parent != nil:
 		text += "\n\n" + childInstructions
-	case d.Subagents != nil && d.Tailnet:
+	case d.Subagents != nil && d.Tailnet != nil && d.Tailnet():
 		text += "\n\n" + subagentInstructions + "\n\n" + placementInstructions
 	case d.Subagents != nil:
 		text += "\n\n" + subagentInstructions

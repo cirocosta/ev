@@ -34,8 +34,9 @@ type Deps struct {
 	// Subagents runs the subagent and machines tools. When nil, sessions
 	// offer neither tool.
 	Subagents tool.Subagents
-	// Tailnet tells sessions that other machines can run their subagents.
-	Tailnet bool
+	// Tailnet reports whether other machines can run subagents; nil when
+	// they cannot.
+	Tailnet func() bool
 }
 
 // Manager owns the sessions of a server. Sessions load from disk on first

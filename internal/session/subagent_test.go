@@ -186,7 +186,7 @@ func TestRecoveryNamesTheChildOfAnOpenSubagentCall(t *testing.T) {
 
 func TestInstructionsDependOnSubagentsAndPlacement(t *testing.T) {
 	runner := &Deps{Subagents: &fakeSubagents{}}
-	placed := &Deps{Subagents: &fakeSubagents{}, Tailnet: true}
+	placed := &Deps{Subagents: &fakeSubagents{}, Tailnet: func() bool { return true }}
 	child := event.Session{Cwd: "/w", Parent: &event.Parent{Session: event.NewID(), Call: "c"}}
 	for name, test := range map[string]struct {
 		deps     *Deps
