@@ -144,7 +144,7 @@ func (f fakeSubagents) Run(
 	return f.run(ctx, call), false
 }
 
-func (f fakeSubagents) Machines(ctx context.Context) (string, error) {
+func (f fakeSubagents) Machines(ctx context.Context, _ tool.Call) (string, error) {
 	return f.machines(ctx), nil
 }
 

@@ -623,7 +623,7 @@ func (f *fakeSubagents) Run(
 	return "subagent abc on xps: done in 1s", false
 }
 
-func (f *fakeSubagents) Machines(context.Context) (string, error) {
+func (f *fakeSubagents) Machines(context.Context, tool.Call) (string, error) {
 	return "xps", nil
 }
 

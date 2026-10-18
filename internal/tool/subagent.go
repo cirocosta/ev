@@ -25,7 +25,7 @@ type SubagentRequest struct {
 // Subagents runs subagent tasks and lists the machines they can run on.
 type Subagents interface {
 	Run(ctx context.Context, call Call, request SubagentRequest) (result string, failed bool)
-	Machines(ctx context.Context) (string, error)
+	Machines(ctx context.Context, call Call) (string, error)
 }
 
 // failure is a failed result whose text the model sees as is.
@@ -87,7 +87,7 @@ func machinesTool(subagents Subagents) Tool {
 					return "", err
 				}
 			}
-			return subagents.Machines(ctx)
+			return subagents.Machines(ctx, CallFrom(ctx))
 		},
 	}
 }

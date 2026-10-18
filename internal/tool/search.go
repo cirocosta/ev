@@ -47,14 +47,12 @@ func (f files) glob() Tool {
 			if err != nil {
 				return "", err
 			}
-			var out []string
-			err = walk(ctx, Resolve(f.dir, a.Path), func(rel, _ string) error {
+			return collect(ctx, Resolve(f.dir, a.Path), a.Limit, func(rel, _ string) []string {
 				if matcher(rel) {
-					out = append(out, rel)
+					return []string{rel}
 				}
-				return limit(len(out), a.Limit)
+				return nil
 			})
-			return results(out, err)
 		},
 	}
 }
@@ -93,21 +91,12 @@ func grep(ctx context.Context, root, query, include string, most int) (string, e
 			return "", err
 		}
 	}
-	if most <= 0 {
-		most = defaultMatches
-	}
-	var out []string
-	err = walk(ctx, root, func(rel, path string) error {
+	return collect(ctx, root, most, func(rel, path string) []string {
 		if !included(rel) {
 			return nil
 		}
-		out = append(out, grepFile(path, rel, pattern)...)
-		return limit(len(out), most)
+		return grepFile(path, rel, pattern)
 	})
-	if len(out) > most {
-		out = out[:most]
-	}
-	return results(out, err)
 }
 
 func grepFile(path, rel string, pattern *regexp.Regexp) []string {
@@ -165,25 +154,33 @@ func enter(root, path string, entry fs.DirEntry) error {
 	return nil
 }
 
-func limit(count, most int) error {
+// collect walks root and joins what match returns for each file, up to
+// most results (default defaultMatches).
+func collect(
+	ctx context.Context,
+	root string,
+	most int,
+	match func(rel, path string) []string,
+) (string, error) {
 	if most <= 0 {
 		most = defaultMatches
 	}
-	if count >= most {
-		return errLimit
-	}
-	return nil
-}
-
-func results(out []string, err error) (string, error) {
-	if err != nil && !errors.Is(err, errLimit) {
+	var out []string
+	err := walk(ctx, root, func(rel, path string) error {
+		if out = append(out, match(rel, path)...); len(out) >= most {
+			return errLimit
+		}
+		return nil
+	})
+	limited := errors.Is(err, errLimit)
+	if err != nil && !limited {
 		return "", err
 	}
 	if len(out) == 0 {
 		return "no matches", nil
 	}
-	text := strings.Join(out, "\n")
-	if errors.Is(err, errLimit) {
+	text := strings.Join(out[:min(len(out), most)], "\n")
+	if limited {
 		text += "\n[limit reached; narrow the search]"
 	}
 	return text, nil

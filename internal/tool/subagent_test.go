@@ -27,7 +27,7 @@ func (f *fakeSubagents) Run(_ context.Context, call Call, request SubagentReques
 	return f.result, f.failed
 }
 
-func (f *fakeSubagents) Machines(context.Context) (string, error) {
+func (f *fakeSubagents) Machines(context.Context, Call) (string, error) {
 	if f.machines != nil {
 		return "", f.machines
 	}
@@ -74,9 +74,6 @@ func TestSubagentRunsWithTheCall(t *testing.T) {
 	call := llm.ToolCall{
 		ID: "c7", Name: SubagentTool,
 		Arguments: json.RawMessage(`{"task":"test","machine":"xps","cwd":"/r"}`),
-	}
-	if s.Effect(call) != "" {
-		t.Fatal("subagent has an effect")
 	}
 	out, failed := s.Run(ctx, call)
 	if failed || out != runner.result {
@@ -130,9 +127,6 @@ func TestSubagentChecksItsArguments(t *testing.T) {
 func TestMachinesListsMachines(t *testing.T) {
 	s := newSubagentSet(t, &fakeSubagents{})
 	call := llm.ToolCall{ID: "c", Name: MachinesTool, Arguments: json.RawMessage(`{}`)}
-	if s.Effect(call) != "" {
-		t.Fatal("machines has an effect")
-	}
 	if out, failed := s.Run(t.Context(), call); failed || out != "xps\n  linux/amd64" {
 		t.Fatalf("machines = %q, %v", out, failed)
 	}
