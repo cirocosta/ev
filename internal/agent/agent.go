@@ -94,16 +94,11 @@ func (l *Loop) step(ctx context.Context, h Host, usage *llm.Usage, empty *int) (
 		return false, err
 	}
 	if len(message.ToolCalls) == 0 {
-		return l.finished(h)
+		// the turn ends unless steering input arrived meanwhile.
+		steered, err := h.Steer()
+		return !steered, err
 	}
 	return false, l.call(ctx, h, message.ToolCalls)
-}
-
-// finished reports whether the turn can end: no steering input arrived
-// while the model answered.
-func (l *Loop) finished(h Host) (bool, error) {
-	steered, err := h.Steer()
-	return !steered, err
 }
 
 // respond requests one response, compacting the context first when it is

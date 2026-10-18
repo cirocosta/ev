@@ -4,6 +4,7 @@
 package event
 
 import (
+	"errors"
 	"time"
 
 	"github.com/cirocosta/ev/internal/llm"
@@ -101,6 +102,16 @@ type Parent struct {
 	Machine string `json:"machine,omitzero"`
 	// Call is the id of the parent's tool call.
 	Call string `json:"call"`
+}
+
+// Check accepts a nil parent, or one with a session id and a call id.
+func (p *Parent) Check() error {
+	if p != nil && (!ValidID(p.Session) || p.Call == "") {
+		return errors.New(
+			"a parent needs a session id of 32 lowercase hex characters and a call id",
+		)
+	}
+	return nil
 }
 
 // Settings selects the model and how tools are approved.
