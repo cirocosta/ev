@@ -109,7 +109,7 @@ func Handler(config Config, trusted bool, token string) http.Handler {
 // routes serves the API without authentication; trusted routes may stop
 // the server and pass the client's environment to its sessions.
 func routes(config Config, trusted bool) http.Handler {
-	h := &handler{config: config, trusted: trusted}
+	h := &handler{config: config, trusted: trusted, repos: newRepos()}
 	// only trusted clients list machines.
 	if config.Tailnet != nil && trusted {
 		h.discovery = newDiscovery(config.Tailnet)
@@ -163,6 +163,8 @@ type handler struct {
 	trusted bool
 	// discovery remembers peers and recent results, for /v1/machines.
 	discovery *discovery
+	// repos remembers the origin remote of session directories.
+	repos *repos
 }
 
 func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
@@ -226,6 +228,7 @@ func (h *handler) list(w http.ResponseWriter, _ *http.Request) {
 		failWith(w, err)
 		return
 	}
+	h.repos.fill(infos)
 	reply(w, infos)
 }
 

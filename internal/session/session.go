@@ -73,6 +73,9 @@ type Info struct {
 	Shells int `json:"shells,omitzero"`
 	// Parent links a subagent's session to the session that started it.
 	Parent *event.Parent `json:"parent,omitzero"`
+	// Repo names the origin remote of the checkout at Cwd, such as
+	// github.com/cirocosta/ev; the server fills it when listing.
+	Repo string `json:"repo,omitzero"`
 }
 
 // Session statuses.
