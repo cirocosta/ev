@@ -15,7 +15,7 @@ use ev_protocol::{Entry, Event, TYPE_TURN_START, Transcript};
 use gpui::{App, AppContext as _, Entity, WindowHandle, px};
 use serde_json::{Value, json};
 
-use super::{Child, Folds, Row, SessionView, rows, shape, wanted_children};
+use super::{Child, Folds, Row, SessionView, ToolCache, rows_with, shape, wanted_children};
 use crate::bench::{self, Case};
 use crate::feed::Followed;
 use crate::{flame, summary};
@@ -55,6 +55,11 @@ pub const CASES: &[Case] = &[
     // other, and finding what they name runs once per message.
     Case::new("refs.stream", 1_000, refs_stream),
     Case::new("refs.tips", 4_000, refs_tips),
+    // 50 changed files with all of their diffs shown, about 9600 rows of
+    // lines: a frame as the reader scrolls, and the rows laid out again
+    // after a fold.
+    Case::new("diff.scroll", 8_333, diff_scroll),
+    Case::new("diff.relayout", 4_000, diff_relayout),
 ];
 
 /// Copies of the recorded turns: 38001 events in 3000 turns, longer than
@@ -141,6 +146,55 @@ fn transcript_scroll(cx: &mut App) -> Vec<Duration> {
         .collect();
     bench::close(cx, window);
     frames
+}
+
+/// Changed files of the diff session, each a diff of 8 hunks.
+const DIFFS: usize = 50;
+
+/// A session of `DIFFS` large diffs, every turn open and every diff
+/// shown in full.
+fn diff_view(cx: &mut App) -> Entity<SessionView> {
+    let view = session_view(cx, &super::fixture::diff_session(DIFFS, 8));
+    view.update(cx, |view, _| {
+        let calls = view.diff_calls();
+        view.folds.full.extend(calls);
+        view.relayout(true);
+    });
+    view
+}
+
+/// Frames as the reader scrolls up through the diffs.
+fn diff_scroll(cx: &mut App) -> Vec<Duration> {
+    let view = diff_view(cx);
+    let window = bench::window(cx, |_, _| view);
+    bench::draw(cx, window);
+    let frames = (0..SCROLL_FRAMES)
+        .map(|_| {
+            window
+                .update(cx, |view, _, _| view.list.scroll_by(px(-SCROLL_STEP)))
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// The rows of the diff session laid out again after a diff folds or
+/// opens, as each event does.
+fn diff_relayout(cx: &mut App) -> Vec<Duration> {
+    let view = diff_view(cx);
+    view.update(cx, |view, _| {
+        let calls = view.diff_calls();
+        (0..120)
+            .map(|i| {
+                SessionView::fold(&mut view.folds.calls, calls[i % calls.len()]);
+                let start = Instant::now();
+                view.relayout(false);
+                start.elapsed()
+            })
+            .collect()
+    })
 }
 
 /// The bytes a frame of streamed text adds; the server coalesces frames
@@ -400,7 +454,9 @@ fn updates(mode: Mode) -> Vec<Duration> {
         );
     }
     let children = HashMap::new();
-    let mut shown = layout(&t, &folds, &children);
+    // the cards of calls are built once, as the view keeps them.
+    let views = ToolCache::default();
+    let mut shown = layout(&t, &folds, &children, &views);
     let mut memo = flame::Memo::default();
     if mode == Mode::Timeline {
         // the timeline opened before these events: its first build lays
@@ -419,7 +475,7 @@ fn updates(mode: Mode) -> Vec<Duration> {
         let start = Instant::now();
         let timeline = mode == Mode::Timeline;
         black_box(wanted_children(&t, &folds, true, timeline));
-        let rows = layout(&t, &folds, &children);
+        let rows = layout(&t, &folds, &children, &views);
         black_box(changed(&shown, &rows));
         shown = rows;
         let now = chrono::Utc::now().fixed_offset();
@@ -614,8 +670,9 @@ fn layout(
     t: &Transcript,
     folds: &Folds,
     children: &HashMap<(usize, usize), Child>,
+    views: &ToolCache,
 ) -> Vec<(Row, u64)> {
-    rows(t, folds, children)
+    rows_with(t, folds, children, views)
         .into_iter()
         .map(|row| (row, shape(t, folds, children, row)))
         .collect()

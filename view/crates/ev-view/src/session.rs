@@ -2015,7 +2015,7 @@ impl SessionView {
     }
 
     /// This session's calls that show diffs.
-    #[cfg(test)]
+    #[cfg(feature = "perf")]
     fn diff_calls(&self) -> Vec<Key> {
         let mut calls = Vec::new();
         for (entry, e) in self.transcript.entries.iter().enumerate() {
@@ -2799,6 +2799,8 @@ pub fn short(id: &str) -> &str {
     id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
 }
 
+#[cfg(any(test, feature = "perf"))]
+mod fixture;
 #[cfg(feature = "perf")]
 pub mod perf;
 
@@ -2855,7 +2857,7 @@ mod tests {
 
     #[test]
     fn a_diff_shows_its_lines_under_its_call_until_folded() {
-        let t = Transcript::from_events(&perf::diff_session(3, 3));
+        let t = Transcript::from_events(&fixture::diff_session(3, 3));
         let mut folds = Folds::default();
         open_all(&t, &mut folds);
         let views = ToolCache::default();
@@ -2887,12 +2889,15 @@ mod tests {
         rows_with(&t, &folds, &no_children(), &views);
         assert_eq!(views.borrow().len(), built);
         folds.calls.insert(Key::top(entry, item));
-        assert_eq!(lines(&rows_with(&t, &folds, &no_children(), &views), item), []);
+        assert_eq!(
+            lines(&rows_with(&t, &folds, &no_children(), &views), item),
+            []
+        );
     }
 
     #[test]
     fn a_long_diff_shows_all_on_request() {
-        let t = Transcript::from_events(&perf::diff_session(1, 8));
+        let t = Transcript::from_events(&fixture::diff_session(1, 8));
         let mut folds = Folds::default();
         open_all(&t, &mut folds);
         let views = ToolCache::default();
