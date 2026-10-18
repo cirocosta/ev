@@ -71,7 +71,7 @@ fn session(t: &Transcript, machine: &str, status: &str) -> Div {
     let created = s
         .session
         .created
-        .map(|c| c.format("%Y-%m-%d %H:%M").to_string())
+        .map(|c| theme::local(c, "%Y-%m-%d %H:%M"))
         .unwrap_or_default();
     section("Session")
         .child(field("id", short(&s.session.id).to_string()))

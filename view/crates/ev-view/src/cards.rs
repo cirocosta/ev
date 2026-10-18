@@ -75,11 +75,7 @@ pub fn turn_header(turn: &Turn, number: usize) -> AnyElement {
                 .text_color(theme::text())
                 .child(format!("Turn {number}")),
         )
-        .child(
-            div()
-                .ml_3()
-                .child(turn.start.format("%H:%M:%S").to_string()),
-        )
+        .child(div().ml_3().child(theme::local(turn.start, "%H:%M:%S")))
         .child(div().ml_3().child(status))
         .child(
             div()

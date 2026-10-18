@@ -41,7 +41,7 @@ fn render_turn(out: &mut String, number: usize, turn: &Turn) {
     let _ = writeln!(
         out,
         "-- turn {number} · {} · {status} · {}s",
-        turn.start.format("%H:%M:%S"),
+        crate::theme::local(turn.start, "%H:%M:%S"),
         turn.duration(chrono::Utc::now().fixed_offset())
             .num_seconds(),
     );

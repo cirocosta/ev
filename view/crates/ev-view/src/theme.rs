@@ -1,5 +1,6 @@
 //! The dark palette of the approved design.
 
+use ev_protocol::Time;
 use gpui::{Rgba, rgb};
 
 pub fn ground() -> Rgba {
@@ -70,3 +71,11 @@ pub const FONTS: [&[u8]; 6] = [
     include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
     include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf"),
 ];
+
+/// A server's time in this machine's zone, so that sessions on machines
+/// in other zones line up.
+pub fn local(time: Time, format: &str) -> String {
+    time.with_timezone(&chrono::Local)
+        .format(format)
+        .to_string()
+}

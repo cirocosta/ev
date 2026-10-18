@@ -36,7 +36,7 @@ pub fn sessions() -> Result<(), String> {
                         server.machine,
                         &s.id[..12.min(s.id.len())],
                         s.status,
-                        s.updated.format("%m-%d %H:%M"),
+                        crate::theme::local(s.updated, "%m-%d %H:%M"),
                         s.cwd,
                         s.title,
                         parent.unwrap_or_default(),

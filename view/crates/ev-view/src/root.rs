@@ -279,7 +279,7 @@ impl Root {
                     .child(format!(
                         "{} · {} · {}{subagent}",
                         short(&s.id),
-                        s.updated.format("%H:%M"),
+                        theme::local(s.updated, "%H:%M"),
                         s.status
                     )),
             )
