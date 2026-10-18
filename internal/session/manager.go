@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -130,35 +131,13 @@ func (m *Manager) checkParentLocked(parent *event.Parent) error {
 	var grandparent *event.Parent
 	if s, ok := m.sessions[parent.Session]; ok {
 		grandparent = s.Info().Parent
-	} else if start, err := readStart(m.path(parent.Session)); err == nil {
-		grandparent = start.Parent
+	} else if info, err := m.peek(parent.Session); err == nil {
+		grandparent = info.Parent
 	}
 	if grandparent != nil {
 		return ErrNested
 	}
 	return nil
-}
-
-// readStart returns the session event of a log without loading it.
-func readStart(path string) (*event.Session, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = file.Close() }()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(nil, maxLogBytes)
-	if !scanner.Scan() {
-		return nil, errors.Join(scanner.Err(), errors.New("the log is empty"))
-	}
-	var e event.Event
-	if err := json.Unmarshal(scanner.Bytes(), &e); err != nil {
-		return nil, err
-	}
-	if e.Session == nil {
-		return nil, errors.New("the log does not start with a session event")
-	}
-	return e.Session, nil
 }
 
 // Get returns a session, loading it from disk when needed.
@@ -233,10 +212,7 @@ func (m *Manager) List() ([]Info, error) {
 		return nil, err
 	}
 	m.mu.Lock()
-	loaded := make(map[string]*Session, len(m.sessions))
-	for id, s := range m.sessions {
-		loaded[id] = s
-	}
+	loaded := maps.Clone(m.sessions)
 	m.mu.Unlock()
 	var infos []Info
 	for _, entry := range entries {
@@ -246,7 +222,7 @@ func (m *Manager) List() ([]Info, error) {
 		}
 		if s, ok := loaded[id]; ok {
 			infos = append(infos, s.Info())
-		} else if info, err := m.peek(id, entry); err == nil {
+		} else if info, err := m.peek(id); err == nil {
 			infos = append(infos, info)
 		}
 	}
@@ -258,10 +234,7 @@ func (m *Manager) List() ([]Info, error) {
 // log.
 func (m *Manager) Loaded() []Info {
 	m.mu.Lock()
-	sessions := make([]*Session, 0, len(m.sessions))
-	for _, s := range m.sessions {
-		sessions = append(sessions, s)
-	}
+	sessions := slices.Collect(maps.Values(m.sessions))
 	m.mu.Unlock()
 	infos := make([]Info, 0, len(sessions))
 	for _, s := range sessions {
@@ -272,14 +245,14 @@ func (m *Manager) Loaded() []Info {
 
 // peek reads the session event and the first input of a log that is not
 // loaded.
-func (m *Manager) peek(id string, entry fs.DirEntry) (Info, error) {
+func (m *Manager) peek(id string) (Info, error) {
 	file, err := os.Open(m.path(id))
 	if err != nil {
 		return Info{}, err
 	}
 	defer func() { _ = file.Close() }()
 	info := Info{ID: id, Status: StatusIdle}
-	if stat, err := entry.Info(); err == nil {
+	if stat, err := file.Stat(); err == nil {
 		info.Updated = stat.ModTime()
 	}
 	scanner := bufio.NewScanner(file)
@@ -323,10 +296,7 @@ func closed(file *os.File) bool {
 func (m *Manager) Shutdown() error {
 	m.mu.Lock()
 	m.closed = true
-	sessions := make([]*Session, 0, len(m.sessions))
-	for _, s := range m.sessions {
-		sessions = append(sessions, s)
-	}
+	sessions := slices.Collect(maps.Values(m.sessions))
 	m.mu.Unlock()
 	var (
 		wg   sync.WaitGroup
