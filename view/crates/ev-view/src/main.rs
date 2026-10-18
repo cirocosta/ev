@@ -1,5 +1,6 @@
 //! ev-view: a native viewer for ev sessions.
 
+mod cli;
 mod dump;
 
 use gpui::{
@@ -7,7 +8,7 @@ use gpui::{
     rgb, size,
 };
 
-const USAGE: &str = "usage: ev-view [dump FILE]";
+const USAGE: &str = "usage: ev-view [sessions | dump FILE | dump --live SESSION]";
 
 struct Hello;
 
@@ -33,16 +34,20 @@ fn main() {
         .as_slice()
     {
         [] => open_window(),
-        ["dump", path] => {
-            if let Err(err) = dump::run(path) {
-                eprintln!("ev-view: {err}");
-                std::process::exit(1);
-            }
-        }
+        ["sessions"] => exit_on_error(cli::sessions()),
+        ["dump", "--live", session] => exit_on_error(cli::dump(session, true)),
+        ["dump", path] => exit_on_error(cli::dump(path, false)),
         _ => {
             eprintln!("{USAGE}");
             std::process::exit(2);
         }
+    }
+}
+
+fn exit_on_error(result: Result<(), String>) {
+    if let Err(err) = result {
+        eprintln!("ev-view: {err}");
+        std::process::exit(1);
     }
 }
 

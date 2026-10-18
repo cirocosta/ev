@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
+ev-client.workspace = true
 ev-protocol.workspace = true
 gpui.workspace = true
 serde_json.workspace = true

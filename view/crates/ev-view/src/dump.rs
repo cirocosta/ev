@@ -1,23 +1,8 @@
-//! `ev-view dump FILE`: prints a session log as plain text, to check the
-//! transcript without a window.
+//! Plain-text rendering of a transcript, to check it without a window.
 
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader};
 
-use ev_protocol::{Entry, Event, Item, Note, Transcript, Turn};
-
-pub fn run(path: &str) -> Result<(), String> {
-    let file = std::fs::File::open(path).map_err(|err| format!("open {path}: {err}"))?;
-    let mut transcript = Transcript::default();
-    for (index, line) in BufReader::new(file).lines().enumerate() {
-        let line = line.map_err(|err| format!("read {path}: {err}"))?;
-        let event: Event =
-            serde_json::from_str(&line).map_err(|err| format!("{path}:{}: {err}", index + 1))?;
-        transcript.push(&event);
-    }
-    print!("{}", render(&transcript));
-    Ok(())
-}
+use ev_protocol::{Entry, Item, Note, Transcript, Turn};
 
 pub fn render(t: &Transcript) -> String {
     let mut out = String::new();
