@@ -1,0 +1,219 @@
+use std::collections::HashSet;
+use std::fmt;
+
+use crate::event::{
+    Approval, Compact, Event, Input, Message, QUEUE, STEER, Session, TYPE_APPROVAL, TYPE_CLOSE,
+    TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_SESSION,
+    TYPE_TURN_END, TYPE_TURN_START, Usage,
+};
+
+const TITLE_CHARS: usize = 80;
+
+/// The fold of a session log. It applies the same rules as
+/// `event.State.Apply` in Go, so an event the server would refuse is
+/// refused here too.
+#[derive(Debug, Clone, Default)]
+pub struct State {
+    pub session: Session,
+    pub title: String,
+    pub messages: Vec<Message>,
+    pub compact: Compact,
+    /// The open turn, `None` while the session is idle.
+    pub turn: Option<String>,
+    /// The approval that waits for a decision.
+    pub approval: Option<Approval>,
+    pub closed: bool,
+    pub usage: Usage,
+    pub last_seq: u64,
+
+    queue: Vec<Input>,
+    seen: HashSet<String>,
+}
+
+/// An event that does not fit the log so far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldError {
+    pub seq: u64,
+    pub message: String,
+}
+
+impl fmt::Display for FoldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "event {}: {}", self.seq, self.message)
+    }
+}
+
+impl std::error::Error for FoldError {}
+
+impl State {
+    /// Folds the next persisted event into the state. An inconsistent
+    /// event leaves the state unchanged.
+    pub fn apply(&mut self, e: &Event) -> Result<(), FoldError> {
+        let fail = |message: String| FoldError {
+            seq: e.seq,
+            message,
+        };
+        if e.seq != self.last_seq + 1 {
+            return Err(fail(format!("event {} after {}", e.seq, self.last_seq)));
+        }
+        if (e.kind == TYPE_SESSION) != (self.last_seq == 0) {
+            return Err(fail(format!(
+                "a log starts with exactly one session event, got {}",
+                e.kind
+            )));
+        }
+        let result = match e.kind.as_str() {
+            TYPE_SESSION => self.apply_session(e),
+            TYPE_INPUT => self.apply_input(e),
+            TYPE_DISCARD => self.apply_discard(e),
+            TYPE_TURN_START => self.apply_turn_start(e),
+            TYPE_MESSAGE => self.apply_message(e),
+            TYPE_APPROVAL => self.apply_approval(e),
+            TYPE_DECISION => self.apply_decision(e),
+            TYPE_TURN_END => self.apply_turn_end(e),
+            TYPE_COMPACT => self.apply_compact(e),
+            TYPE_CLOSE => {
+                self.closed = true;
+                Ok(())
+            }
+            other => Err(format!("unknown event type {other:?}")),
+        };
+        result.map_err(fail)?;
+        self.last_seq = e.seq;
+        Ok(())
+    }
+
+    /// The input that is accepted but not yet delivered.
+    pub fn queue(&self) -> &[Input] {
+        &self.queue
+    }
+
+    fn apply_session(&mut self, e: &Event) -> Result<(), String> {
+        let session = e.session.as_ref().filter(|s| !s.id.is_empty());
+        let session = session.ok_or("missing session")?;
+        if let Some(parent) = &session.parent
+            && (!valid_id(&parent.session) || parent.call.is_empty())
+        {
+            return Err(
+                "a parent needs a session id of 32 lowercase hex characters and a call id".into(),
+            );
+        }
+        self.session = session.clone();
+        Ok(())
+    }
+
+    fn apply_input(&mut self, e: &Event) -> Result<(), String> {
+        let input = e.input.as_ref().filter(|i| !i.id.is_empty());
+        let input = input.ok_or("missing input")?;
+        if self.seen.contains(&input.id) {
+            return Err(format!("duplicate input {}", input.id));
+        }
+        if input.mode != STEER && input.mode != QUEUE {
+            return Err(format!("unknown input mode {:?}", input.mode));
+        }
+        self.seen.insert(input.id.clone());
+        self.queue.push(input.clone());
+        if self.title.is_empty() {
+            self.title = title(&input.text);
+        }
+        Ok(())
+    }
+
+    fn apply_discard(&mut self, e: &Event) -> Result<(), String> {
+        match &e.discard {
+            Some(d) if self.dequeue(&d.input) => Ok(()),
+            _ => Err("discard of an input that is not queued".into()),
+        }
+    }
+
+    fn apply_turn_start(&mut self, e: &Event) -> Result<(), String> {
+        match &e.turn_start {
+            Some(start) if self.turn.is_none() => {
+                self.turn = Some(start.id.clone());
+                Ok(())
+            }
+            _ => Err("turn start while a turn is open".into()),
+        }
+    }
+
+    fn apply_message(&mut self, e: &Event) -> Result<(), String> {
+        let message = e.message.as_ref().ok_or("missing message")?;
+        if self.turn.is_none() {
+            return Err("message outside a turn".into());
+        }
+        if !message.input.is_empty() && !self.dequeue(&message.input) {
+            return Err(format!(
+                "message delivers input {} that is not queued",
+                message.input
+            ));
+        }
+        self.messages.push(message.clone());
+        Ok(())
+    }
+
+    fn apply_approval(&mut self, e: &Event) -> Result<(), String> {
+        match &e.approval {
+            Some(a) if self.turn.is_some() && self.approval.is_none() => {
+                self.approval = Some(a.clone());
+                Ok(())
+            }
+            _ => Err("approval outside a turn or while another waits".into()),
+        }
+    }
+
+    fn apply_decision(&mut self, e: &Event) -> Result<(), String> {
+        let waiting = self.approval.as_ref().map(|a| a.id.as_str());
+        match &e.decision {
+            Some(d) if waiting == Some(d.approval.as_str()) => {
+                self.approval = None;
+                Ok(())
+            }
+            _ => Err("decision for an approval that does not wait".into()),
+        }
+    }
+
+    fn apply_turn_end(&mut self, e: &Event) -> Result<(), String> {
+        match &e.turn_end {
+            Some(end) if self.turn.as_deref() == Some(end.id.as_str()) => {
+                self.turn = None;
+                self.approval = None;
+                self.usage.input_tokens += end.usage.input_tokens;
+                self.usage.output_tokens += end.usage.output_tokens;
+                Ok(())
+            }
+            _ => Err("end of a turn that is not open".into()),
+        }
+    }
+
+    fn apply_compact(&mut self, e: &Event) -> Result<(), String> {
+        match &e.compact {
+            Some(c) if c.start >= self.compact.start && c.start <= self.messages.len() => {
+                self.compact = c.clone();
+                Ok(())
+            }
+            _ => Err("compaction outside the conversation".into()),
+        }
+    }
+
+    fn dequeue(&mut self, id: &str) -> bool {
+        let Some(index) = self.queue.iter().position(|i| i.id == id) else {
+            return false;
+        };
+        self.queue.remove(index);
+        true
+    }
+}
+
+/// A one-line title of at most 80 characters for `text`, as `event.Title`
+/// makes it.
+pub fn title(text: &str) -> String {
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    joined.chars().take(TITLE_CHARS).collect()
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}

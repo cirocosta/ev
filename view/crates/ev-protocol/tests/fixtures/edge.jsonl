@@ -1,0 +1,14 @@
+{"seq":1,"time":"2026-10-18T10:00:00+02:00","type":"session","session":{"id":"c3a1ab727d7818f46ffd0f3433f2227b","cwd":"/tmp/edge","created":"2026-10-18T10:00:00+02:00","settings":{"model":"gpt-6.1-sol","effort":"low","permissions":"ask"},"parent":{"session":"21df190f70c233c7560ce9e5e2c9aa22","machine":"ciros-macbook-air","call":"call_c49a4cf2b6254af385dc90c205db296e"}}}
+{"seq":2,"time":"2026-10-18T10:00:01+02:00","type":"input","input":{"id":"in1","text":"  first\n task  ","mode":"queue"}}
+{"seq":3,"time":"2026-10-18T10:00:02+02:00","type":"input","input":{"id":"in2","text":"second task","mode":"queue"}}
+{"seq":4,"time":"2026-10-18T10:00:03+02:00","type":"turn.start","turn_start":{"id":"t1"}}
+{"seq":5,"time":"2026-10-18T10:00:03+02:00","type":"message","message":{"role":"user","text":"first task","input":"in1"}}
+{"seq":6,"time":"2026-10-18T10:00:05+02:00","type":"message","message":{"role":"assistant","text":"Running two tools.","tool_calls":[{"id":"call_a","name":"shell","arguments":{"action":"run","command":"false"}},{"id":"call_b","name":"subagent","arguments":{"machine":"xps","session":"5d78c9487205"}}]}}
+{"seq":7,"time":"2026-10-18T10:00:06+02:00","type":"message","message":{"role":"tool","text":"exit status 1","tool_call_id":"call_a","failed":true}}
+{"seq":8,"time":"2026-10-18T10:00:09+02:00","type":"message","message":{"role":"tool","text":"subagent 5d78c9487205 on xps: done in 3s","tool_call_id":"call_b"}}
+{"seq":9,"time":"2026-10-18T10:00:10+02:00","type":"compact","compact":{"summary":"The user asked for two tools.","start":2}}
+{"seq":10,"time":"2026-10-18T10:00:12+02:00","type":"message","message":{"role":"assistant","text":"Partial answer","interrupted":true}}
+{"seq":11,"time":"2026-10-18T10:00:12+02:00","type":"turn.end","turn_end":{"id":"t1","status":"error","error":"model refused","usage":{"input_tokens":100,"output_tokens":7}}}
+{"seq":12,"time":"2026-10-18T10:00:13+02:00","type":"discard","discard":{"input":"in2","reason":"the server restarted"}}
+{"seq":13,"time":"2026-10-18T10:00:14+02:00","type":"widget","widget":{"name":"from a newer server"}}
+{"seq":14,"time":"2026-10-18T10:00:15+02:00","type":"close"}

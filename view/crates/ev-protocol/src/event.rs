@@ -1,0 +1,225 @@
+use chrono::{DateTime, FixedOffset};
+use serde::{Deserialize, Serialize};
+
+/// A point in time as the server writes it: RFC 3339 with an offset.
+pub type Time = DateTime<FixedOffset>;
+
+// persisted event types, in the order a log uses them.
+pub const TYPE_SESSION: &str = "session";
+pub const TYPE_INPUT: &str = "input";
+pub const TYPE_DISCARD: &str = "discard";
+pub const TYPE_TURN_START: &str = "turn.start";
+pub const TYPE_MESSAGE: &str = "message";
+pub const TYPE_APPROVAL: &str = "approval";
+pub const TYPE_DECISION: &str = "decision";
+pub const TYPE_TURN_END: &str = "turn.end";
+pub const TYPE_COMPACT: &str = "compact";
+pub const TYPE_CLOSE: &str = "close";
+
+// live-only frames: no sequence number, never persisted, may be missed.
+pub const TYPE_STATUS: &str = "status";
+pub const TYPE_LIVE: &str = "live";
+pub const TYPE_CONTROL: &str = "control";
+pub const TYPE_PING: &str = "ping";
+
+// input delivery modes.
+pub const STEER: &str = "steer";
+pub const QUEUE: &str = "queue";
+
+// message roles.
+pub const ROLE_USER: &str = "user";
+pub const ROLE_ASSISTANT: &str = "assistant";
+pub const ROLE_TOOL: &str = "tool";
+
+/// One entry of a session log, or a live frame when `seq` is zero.
+/// Exactly one payload is set, matching `kind`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    #[serde(default)]
+    pub seq: u64,
+    pub time: Time,
+    #[serde(rename = "type")]
+    pub kind: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Session>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Input>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard: Option<Discard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_start: Option<TurnStart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<Message>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<Decision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_end: Option<TurnEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact: Option<Compact>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Status>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<Live>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<Control>,
+}
+
+impl Event {
+    /// Reports whether the event belongs to the log rather than being a
+    /// live frame.
+    pub fn persisted(&self) -> bool {
+        self.seq != 0
+    }
+}
+
+/// The first event of a log.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: String,
+    pub cwd: String,
+    pub created: Option<Time>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    #[serde(default)]
+    pub settings: Settings,
+    /// Set on a subagent's session (API 4 and later).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Parent>,
+}
+
+/// Links a child session to the session and tool call that started it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parent {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub machine: String,
+    pub call: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    #[serde(default)]
+    pub permissions: String,
+}
+
+/// Text a client submitted, with the id the client chose for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Input {
+    pub id: String,
+    pub text: String,
+    pub mode: String,
+}
+
+/// Queued input that will not run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discard {
+    pub input: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnStart {
+    pub id: String,
+}
+
+/// One conversation message: a user message names the input it
+/// delivered, and a tool message reports whether the tool failed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool_call_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub input: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
+}
+
+/// A model request to run a tool. `arguments` is a JSON object.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+}
+
+/// A tool call waiting for a decision.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub id: String,
+    pub call_id: String,
+    pub tool: String,
+    #[serde(default)]
+    pub effect: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    pub approval: String,
+    pub approved: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnEnd {
+    pub id: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    #[serde(default)]
+    pub usage: Usage,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    #[serde(default)]
+    pub input_tokens: i64,
+    #[serde(default)]
+    pub output_tokens: i64,
+}
+
+/// Replaces the messages before `start` with `summary` in the model's
+/// context; the log keeps them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compact {
+    pub summary: String,
+    pub start: usize,
+}
+
+/// What a running turn is doing, such as "responding".
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    #[serde(default)]
+    pub activity: String,
+}
+
+/// Ends the replay of an attach with the state no persisted event holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Live {
+    #[serde(default)]
+    pub status: Status,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub controller: String,
+}
+
+/// Names the client that controls the session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Control {
+    pub client: String,
+}

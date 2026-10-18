@@ -1,0 +1,202 @@
+use ev_protocol::{Child, Entry, Event, Item, Note, State, Transcript, Turn, child_id, title};
+
+fn load(name: &str) -> Vec<Event> {
+    let path = format!("{}/tests/fixtures/{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).expect("read fixture");
+    text.lines()
+        .map(|line| serde_json::from_str(line).expect("decode event"))
+        .collect()
+}
+
+fn only_turn(t: &Transcript) -> &Turn {
+    let turns: Vec<_> = t.turns().collect();
+    assert_eq!(turns.len(), 1, "turns");
+    turns[0]
+}
+
+fn tools(turn: &Turn) -> Vec<&ev_protocol::ToolCallItem> {
+    turn.items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn real_logs_fold_without_errors() {
+    for name in ["approval", "interrupted", "subagent", "shell"] {
+        let mut state = State::default();
+        for e in load(name) {
+            state
+                .apply(&e)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+        }
+        assert!(state.turn.is_none(), "{name}: turn left open");
+        assert!(state.queue().is_empty(), "{name}: queue");
+    }
+}
+
+#[test]
+fn subagent_session_pairs_calls_with_results() {
+    let t = Transcript::from_events(&load("subagent"));
+    assert_eq!(
+        t.state.title,
+        "Pick the idle machine of my tailnet with the most CPUs, other than this one, and"
+    );
+    assert_eq!(
+        (t.state.usage.input_tokens, t.state.usage.output_tokens),
+        (3475, 103)
+    );
+
+    let turn = only_turn(&t);
+    let (_, end) = turn.end.as_ref().expect("turn ended");
+    assert_eq!(end.status, "done");
+    assert_eq!(turn.duration(turn.start).num_seconds(), 12);
+
+    let calls = tools(turn);
+    assert_eq!(
+        calls
+            .iter()
+            .map(|c| c.call.name.as_str())
+            .collect::<Vec<_>>(),
+        ["machines", "subagent"]
+    );
+    assert!(
+        calls.iter().all(|c| c.result.is_some()),
+        "every call has a result"
+    );
+    assert!(calls[0].child.is_none());
+    assert_eq!(
+        calls[1].child,
+        Some(Child {
+            session: "5d78c9487205e9d3a984ef650fa028ed".into(),
+            machine: "xps".into()
+        })
+    );
+    assert!(matches!(turn.items.first(), Some(Item::User { .. })));
+    assert!(
+        matches!(turn.items.last(), Some(Item::Assistant { text, .. }) if text.starts_with("Picked **xps**"))
+    );
+}
+
+#[test]
+fn approval_is_paired_with_its_decision() {
+    let t = Transcript::from_events(&load("approval"));
+    let turn = only_turn(&t);
+    let approval = turn.items.iter().find_map(|item| match item {
+        Item::Approval {
+            approval, decision, ..
+        } => Some((approval, decision)),
+        _ => None,
+    });
+    let (approval, decision) = approval.expect("approval item");
+    assert_eq!(approval.tool, "subagent");
+    assert!(decision.as_ref().is_some_and(|d| d.approved));
+}
+
+#[test]
+fn interrupted_turn_keeps_its_status() {
+    let t = Transcript::from_events(&load("interrupted"));
+    let turn = only_turn(&t);
+    assert_eq!(
+        turn.end.as_ref().map(|(_, end)| end.status.as_str()),
+        Some("interrupted")
+    );
+    assert!(
+        tools(turn)[0]
+            .result
+            .as_ref()
+            .is_some_and(|r| r.text.contains("interrupted"))
+    );
+}
+
+#[test]
+fn edge_cases_are_shown_and_do_not_stop_the_view() {
+    let t = Transcript::from_events(&load("edge"));
+    let parent = t.state.session.parent.as_ref().expect("parent");
+    assert_eq!(parent.machine, "ciros-macbook-air");
+    assert_eq!(t.state.title, "first task");
+    assert!(
+        t.state.closed,
+        "the close after an unknown event still applies"
+    );
+
+    let turn = only_turn(&t);
+    let calls = tools(turn);
+    assert!(calls[0].result.as_ref().is_some_and(|r| r.failed));
+    // a call that names a session and no task continues that child.
+    assert_eq!(
+        calls[1].child.as_ref().map(|c| c.session.as_str()),
+        Some("5d78c9487205")
+    );
+    assert!(
+        turn.items
+            .iter()
+            .any(|i| matches!(i, Item::Note(Note::Compact { .. })))
+    );
+    assert!(turn.items.iter().any(|i| matches!(
+        i,
+        Item::Assistant {
+            interrupted: true,
+            ..
+        }
+    )));
+    assert_eq!(
+        turn.end.as_ref().map(|(_, end)| end.error.as_str()),
+        Some("model refused")
+    );
+
+    let notes: Vec<_> = t
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Note(note) => Some(note),
+            Entry::Turn(_) => None,
+        })
+        .collect();
+    assert!(
+        matches!(notes[0], Note::Discard { text, reason, .. } if text == "second task" && reason == "the server restarted")
+    );
+    assert!(
+        matches!(notes[1], Note::Error(err) if err.seq == 13 && err.message.contains("widget"))
+    );
+    assert!(matches!(notes[2], Note::Close { .. }));
+}
+
+#[test]
+fn out_of_order_events_are_refused() {
+    let events = load("subagent");
+    let mut state = State::default();
+    state.apply(&events[0]).unwrap();
+    let err = state.apply(&events[2]).unwrap_err();
+    assert_eq!(err.message, "event 3 after 1");
+    assert_eq!(
+        state.last_seq, 1,
+        "a refused event leaves the state unchanged"
+    );
+}
+
+#[test]
+fn live_frames_are_ignored() {
+    let frame: Event =
+        serde_json::from_str(r#"{"time":"2026-10-18T10:00:00Z","type":"ping"}"#).unwrap();
+    let mut t = Transcript::default();
+    t.push(&frame);
+    assert_eq!(t.entries.len(), 0, "{:?}", t.entries);
+    assert_eq!(t.state.last_seq, 0);
+}
+
+#[test]
+fn titles_and_child_ids_match_go() {
+    assert_eq!(title("  a\n\tb  c "), "a b c");
+    assert_eq!(title(&"é".repeat(100)).chars().count(), 80);
+    assert_eq!(
+        child_id(
+            "21df190f70c233c7560ce9e5e2c9aa22",
+            "call_c49a4cf2b6254af385dc90c205db296e"
+        ),
+        "c3a1ab727d7818f46ffd0f3433f2227b"
+    );
+}

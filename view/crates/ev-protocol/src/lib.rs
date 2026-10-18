@@ -1,0 +1,15 @@
+//! The events of an ev session log, the fold that checks them, and the
+//! transcript that the viewer draws from them. Nothing here does I/O.
+//!
+//! The types mirror `internal/event` in the ev Go module. A session is its
+//! log: the server, the terminal, and this viewer fold the same events.
+
+mod event;
+mod state;
+mod transcript;
+
+pub use event::*;
+pub use state::{FoldError, State, title};
+pub use transcript::{
+    Child, Entry, Item, Note, ToolCallItem, ToolResult, Transcript, Turn, child_id,
+};
