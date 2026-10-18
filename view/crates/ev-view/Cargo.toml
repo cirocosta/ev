@@ -17,8 +17,12 @@ serde_json.workspace = true
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
-# a headless window for the sidebar's timings
+# a headless window for the idle and breathing checks
 gpui = { workspace = true, features = ["test-support"] }
+
+[features]
+# the `ev-view perf` command, which make view-perf runs.
+perf = []
 
 [lints]
 workspace = true

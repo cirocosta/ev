@@ -15,6 +15,10 @@ use std::time::Duration;
 
 mod card;
 #[cfg(test)]
+mod fixture;
+#[cfg(test)]
+mod idle;
+#[cfg(test)]
 mod perf;
 
 use crate::attention::{self, Halos, Mark, Seen, Spots};
@@ -1549,6 +1553,7 @@ pub fn project_name(key: &str) -> String {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::perf::frame_start();
         let _trace = crate::perf::span("root");
         theme::set_appearance(window.appearance());
         // the main view redraws only when it changes, not on each frame of
@@ -1605,6 +1610,14 @@ impl Render for Root {
             .child(main)
             .child(self.halos.clone())
             .children(menu)
+            .when(crate::perf::tracing(), |root| {
+                // painted after everything else, so it ends the frame.
+                root.child(
+                    gpui::canvas(|_, _, _| {}, |_, (), _, _| crate::perf::frame_end())
+                        .absolute()
+                        .size_0(),
+                )
+            })
     }
 }
 

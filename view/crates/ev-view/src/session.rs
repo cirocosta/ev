@@ -310,6 +310,18 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let rx = feed::follow(client.clone(), id.clone());
+        Self::with_feed(machine, id, client, clients, rx, cx)
+    }
+
+    /// A view of a session whose events come from `rx`.
+    pub fn with_feed(
+        machine: String,
+        id: String,
+        client: Client,
+        clients: Clients,
+        rx: async_channel::Receiver<Followed>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let task = cx.spawn(async move |this, cx| {
             while let Ok(first) = rx.recv().await {
                 // apply everything that is already waiting in one update.
