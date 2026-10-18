@@ -93,11 +93,11 @@ func screenLines(out io.Writer) int {
 // should end with a newline.
 func (e *Editor) Write(p []byte) (int, error) {
 	e.clear()
-	text := strings.ReplaceAll(string(p), "\n", "\r\n")
-	if _, err := io.WriteString(e.out, text); err != nil {
+	text := string(p)
+	if _, err := io.WriteString(e.out, strings.ReplaceAll(text, "\n", "\r\n")); err != nil {
 		return 0, err
 	}
-	e.height = max(e.height-lineRows(string(p), e.width), 0)
+	e.height = max(e.height-lineRows(text, e.width), 0)
 	e.Draw()
 	return len(p), nil
 }
@@ -191,7 +191,7 @@ func (e *Editor) edit(k Key) {
 	case KeyRune:
 		e.insert(string(k.Rune))
 	case KeyPaste:
-		e.insert(strings.ReplaceAll(strings.ReplaceAll(k.Text, "\r\n", "\n"), "\r", "\n"))
+		e.insert(newlines.Replace(k.Text))
 	case KeyNewline:
 		e.insert("\n")
 	case KeyUp, KeyDown:
@@ -201,14 +201,11 @@ func (e *Editor) edit(k Key) {
 	}
 }
 
+// newlines turns pasted line endings into newlines.
+var newlines = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
 func (e *Editor) insert(text string) {
-	text = strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
-			return r
-		}
-		return -1
-	}, text)
-	runes := []rune(text)
+	runes := []rune(Sanitize(text))
 	e.draft = slices.Insert(e.draft, e.cursor, runes...)
 	e.cursor += len(runes)
 }
@@ -282,7 +279,8 @@ func (e *Editor) recall(kind int) {
 	if e.browse < len(e.history) {
 		text = e.history[e.browse]
 	}
-	e.draft, e.cursor = []rune(text), len([]rune(text))
+	runes := []rune(text)
+	e.draft, e.cursor = runes, len(runes)
 }
 
 func wordStart(text []rune, cursor int) int {
@@ -459,8 +457,11 @@ func oneLine(text string) string {
 	return strings.Join(strings.Fields(Sanitize(text)), " ")
 }
 
-func dim(text string) string  { return "\x1b[90m" + text + "\x1b[0m" }
-func warn(text string) string { return "\x1b[33m" + text + "\x1b[0m" }
+func dim(text string) string  { return sgr(grey, text) }
+func warn(text string) string { return sgr(yellow, text) }
+
+// sgr styles text with an SGR code and resets the style after it.
+func sgr(code, text string) string { return "\x1b[" + code + "m" + text + "\x1b[0m" }
 
 // latestRows never wraps, reserving a row to make overflow explicit.
 func (e *Editor) latestRows(budget int) []string {

@@ -21,8 +21,8 @@ func Markdown(width func() int) func(string) string {
 		columns  int
 	)
 	return func(text string) string {
-		if renderer == nil || columns != width() {
-			columns = width()
+		if w := width(); renderer == nil || columns != w {
+			columns = w
 			renderer, _ = glamour.NewTermRenderer(
 				glamour.WithStandardStyle("light"),
 				glamour.WithWordWrap(max(columns-2, 20)),

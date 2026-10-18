@@ -1,6 +1,7 @@
 package term
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -25,14 +26,8 @@ func TestDecoderKeys(t *testing.T) {
 		KeyInterrupt,
 		KeyRune,
 	}
-	got := kinds(keys)
-	if len(got) != len(want) {
-		t.Fatalf("keys = %v", got)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("keys = %v, want %v", got, want)
-		}
+	if got := kinds(keys); !slices.Equal(got, want) {
+		t.Fatalf("keys = %v, want %v", got, want)
 	}
 	if keys[7].Rune != 'é' {
 		t.Fatalf("rune = %q", keys[7].Rune)

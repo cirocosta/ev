@@ -2,6 +2,7 @@ package term
 
 import (
 	"os"
+	"slices"
 	"syscall"
 	"time"
 
@@ -73,7 +74,7 @@ func read(in *os.File, raw chan<- []byte) {
 	for {
 		n, err := in.Read(buffer)
 		if n > 0 {
-			raw <- append([]byte(nil), buffer[:n]...)
+			raw <- slices.Clone(buffer[:n])
 		}
 		if err != nil {
 			return

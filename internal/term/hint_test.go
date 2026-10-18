@@ -18,3 +18,11 @@ func TestSubagentCallHint(t *testing.T) {
 		}
 	}
 }
+
+func TestCallHintDropsControlCharacters(t *testing.T) {
+	if got := callHint(
+		llm.ToolCall{Arguments: []byte(`{"command":"a\rb\u001b[31mc"}`)},
+	); got != "ab[31mc" {
+		t.Fatalf("hint = %q", got)
+	}
+}
