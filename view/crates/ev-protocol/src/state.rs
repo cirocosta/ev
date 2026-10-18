@@ -12,7 +12,8 @@ const TITLE_CHARS: usize = 80;
 
 /// The fold of a session log. It applies the same rules as
 /// `event.State.Apply` in Go, so an event the server would refuse is
-/// refused here too.
+/// refused here too; only a type it does not know is stepped over, since
+/// it comes from a newer server.
 #[derive(Debug, Clone, Default)]
 pub struct State {
     pub session: Session,
@@ -85,7 +86,9 @@ impl State {
                 Ok(())
             }
             TYPE_SETTINGS => self.apply_settings(e),
-            other => Err(format!("unknown event type {other:?}")),
+            // a type from a newer server carries nothing this fold
+            // needs: step over it, as the viewer cannot do better.
+            _ => Ok(()),
         };
         result.map_err(fail)?;
         self.last_seq = e.seq;
@@ -253,8 +256,7 @@ impl State {
                 self.turn = None;
                 self.approval = None;
                 self.question = None;
-                self.usage.input_tokens += end.usage.input_tokens;
-                self.usage.output_tokens += end.usage.output_tokens;
+                self.usage.add(end.usage);
                 Ok(())
             }
             _ => Err("end of a turn that is not open".into()),

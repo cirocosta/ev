@@ -1,4 +1,6 @@
-use ev_protocol::{Child, Entry, Event, Item, Note, State, Transcript, Turn, child_id, title};
+use ev_protocol::{
+    Child, Entry, Event, Item, Note, State, StepKind, Transcript, Turn, child_id, title,
+};
 
 fn load(name: &str) -> Vec<Event> {
     let path = format!("{}/tests/fixtures/{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
@@ -34,6 +36,9 @@ fn real_logs_fold_without_errors() {
         "facts",
         "plan",
         "question",
+        "timed",
+        "timed-child",
+        "idle",
     ] {
         let mut state = State::default();
         for e in load(name) {
@@ -171,10 +176,9 @@ fn edge_cases_are_shown_and_do_not_stop_the_view() {
     assert!(
         matches!(notes[0], Note::Discard { text, reason, input, .. } if text == "second task" && reason == "the server restarted" && input == "in2")
     );
-    assert!(
-        matches!(notes[1], Note::Error(err) if err.seq == 13 && err.message.contains("widget"))
-    );
-    assert!(matches!(notes[2], Note::Close { .. }));
+    // a type from a newer server is stepped over without a note.
+    assert!(matches!(notes[1], Note::Close { .. }), "{notes:?}");
+    assert_eq!(notes.len(), 2);
 }
 
 #[test]
@@ -368,4 +372,76 @@ fn an_answer_that_does_not_fit_is_refused() {
         "one reply for two questions"
     );
     assert!(state.question.is_some());
+}
+
+#[test]
+fn timed_steps_come_from_recorded_calls_and_runs() {
+    use StepKind::{Model, Tool};
+    let t = Transcript::from_events(&load("timed"));
+    let turn = only_turn(&t);
+    assert_eq!(turn.calls.len(), 5, "one per assistant message");
+    assert!(turn.calls.iter().all(|c| c.call.is_some()));
+    let usage = t.state.usage;
+    assert_eq!(
+        (usage.input_tokens, usage.cached_input_tokens),
+        (5936, 2304)
+    );
+
+    let steps = turn.steps(turn.start);
+    let kinds: Vec<_> = steps.iter().map(|s| s.kind).collect();
+    assert_eq!(
+        kinds,
+        [Model, Tool, Model, Tool, Model, Tool, Model, Tool, Model]
+    );
+    let model = &steps[0];
+    assert_eq!(model.ms(), 3347);
+    assert_eq!(model.call.map(|c| c.first_output_ms), Some(3054));
+    let sleep = &steps[3];
+    assert_eq!(sleep.ms(), 2035);
+    let subagent = &steps[7];
+    assert!(
+        matches!(&turn.items[subagent.item.unwrap()], Item::Tool(t) if t.call.name == "subagent")
+    );
+    assert_eq!(subagent.ms(), 4231);
+    for pair in steps.windows(2) {
+        assert!(
+            pair[0].end <= pair[1].start,
+            "sequential steps do not overlap"
+        );
+    }
+}
+
+#[test]
+fn old_steps_are_inferred_with_approvals_as_waits() {
+    let t = Transcript::from_events(&load("idle"));
+    let turn = t.turns().next().unwrap();
+    let steps: Vec<_> = turn
+        .steps(turn.start)
+        .iter()
+        .map(|s| (s.kind, s.ms(), s.item))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (StepKind::Model, 4000, Some(1)),
+            (StepKind::Approval, 6000, Some(2)),
+            (StepKind::Tool, 20_000, Some(1)),
+            (StepKind::Model, 2000, Some(3)),
+        ]
+    );
+}
+
+#[test]
+fn calls_of_one_message_run_one_after_another() {
+    let t = Transcript::from_events(&load("facts"));
+    let turn = only_turn(&t);
+    let tools: Vec<_> = turn
+        .steps(turn.start)
+        .into_iter()
+        .filter(|s| s.kind == StepKind::Tool)
+        .collect();
+    assert!(tools.len() > 1);
+    for pair in tools.windows(2) {
+        assert!(pair[0].end <= pair[1].start, "{pair:?}");
+    }
 }

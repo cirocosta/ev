@@ -169,6 +169,50 @@ pub struct Message {
     /// What a tool call did, from servers that record it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<Facts>,
+    /// The model call that produced an assistant message, from servers
+    /// that record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<ModelCall>,
+    /// When a tool call ran, from servers that record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Run>,
+}
+
+/// One model call: when it started, how long it took, and its tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCall {
+    pub start: Time,
+    #[serde(default)]
+    pub duration_ms: i64,
+    /// The time to the first streamed output, zero when none streamed.
+    #[serde(default)]
+    pub first_output_ms: i64,
+    #[serde(default)]
+    pub retries: i64,
+    #[serde(default)]
+    pub retry_wait_ms: i64,
+    #[serde(default)]
+    pub usage: Usage,
+}
+
+impl ModelCall {
+    pub fn end(&self) -> Time {
+        self.start + chrono::Duration::milliseconds(self.duration_ms)
+    }
+}
+
+/// When a tool ran: after its approval and after the calls before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub start: Time,
+    #[serde(default)]
+    pub duration_ms: i64,
+}
+
+impl Run {
+    pub fn end(&self) -> Time {
+        self.start + chrono::Duration::milliseconds(self.duration_ms)
+    }
 }
 
 /// What a tool call did, for the viewer to show without parsing the
@@ -380,20 +424,55 @@ pub struct TurnEnd {
     pub usage: Usage,
 }
 
+/// Tokens of one model call or of several; the cached input and the
+/// reasoning are parts of the input and output, when servers say.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Usage {
-    #[serde(default)]
     pub input_tokens: i64,
-    #[serde(default)]
     pub output_tokens: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cached_input_tokens: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub reasoning_tokens: i64,
+}
+
+impl Usage {
+    pub fn add(&mut self, other: Usage) {
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.cached_input_tokens += other.cached_input_tokens;
+        self.reasoning_tokens += other.reasoning_tokens;
+    }
+
+    pub fn total(&self) -> i64 {
+        self.input_tokens + self.output_tokens
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// Replaces the messages before `start` with `summary` in the model's
-/// context; the log keeps them.
+/// context; the log keeps them. Newer servers time the summarizing call
+/// and estimate the context's tokens before and after.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compact {
     pub summary: String,
     pub start: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<ModelCall>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub before_tokens: usize,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub after_tokens: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
 }
 
 /// What a running turn is doing, such as "responding".

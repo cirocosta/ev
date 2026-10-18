@@ -400,6 +400,7 @@ mod tests {
             failed,
             interrupted: false,
             facts: None,
+            run: None,
         }
     }
 

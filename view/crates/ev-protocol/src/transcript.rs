@@ -3,9 +3,10 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 
 use crate::event::{
-    Answer, Approval, Decision, Event, Facts, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER,
-    TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD,
-    TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, Time, ToolCall, TurnEnd,
+    Answer, Approval, Decision, Event, Facts, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL,
+    ROLE_USER, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION,
+    TYPE_DISCARD, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, Time, ToolCall,
+    TurnEnd,
 };
 use crate::state::{FoldError, State};
 
@@ -32,6 +33,19 @@ pub struct Turn {
     /// The time and contents of `turn.end`, `None` while the turn runs.
     pub end: Option<(Time, TurnEnd)>,
     pub items: Vec<Item>,
+    /// One per assistant message, in order: when it was recorded, the
+    /// first item it added, and its model call, `None` in logs from
+    /// older servers.
+    pub calls: Vec<Response>,
+}
+
+/// An assistant message as a step of its turn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Response {
+    pub time: Time,
+    /// The item of its text or first tool call; `None` when it added none.
+    pub item: Option<usize>,
+    pub call: Option<ModelCall>,
 }
 
 impl Turn {
@@ -72,6 +86,8 @@ pub enum Item {
         time: Time,
         approval: Approval,
         decision: Option<Decision>,
+        /// When the decision arrived.
+        decided: Option<Time>,
     },
     /// Questions an `ask` call put to the reader, with the answer once it
     /// came or the question was withdrawn.
@@ -112,6 +128,8 @@ pub struct ToolResult {
     /// What the call did, `None` in logs from older servers; boxed to
     /// keep items small.
     pub facts: Option<Box<Facts>>,
+    /// When the tool ran, `None` in logs from older servers.
+    pub run: Option<Run>,
 }
 
 /// A subagent session. `session` is a full id, or the id prefix a call
@@ -134,6 +152,10 @@ pub enum Note {
     Compact {
         time: Time,
         summary: String,
+        /// The summarizing call and the estimated tokens before and
+        /// after, from servers that record them.
+        call: Option<ModelCall>,
+        tokens: (usize, usize),
     },
     Close {
         time: Time,
@@ -189,10 +211,15 @@ impl Transcript {
                     input: d.input,
                 });
             }
-            TYPE_COMPACT => self.note(Note::Compact {
-                time: e.time,
-                summary: e.compact.clone().unwrap_or_default().summary,
-            }),
+            TYPE_COMPACT => {
+                let c = e.compact.clone().unwrap_or_default();
+                self.note(Note::Compact {
+                    time: e.time,
+                    summary: c.summary,
+                    call: c.call,
+                    tokens: (c.before_tokens, c.after_tokens),
+                });
+            }
             TYPE_CLOSE => self.note(Note::Close { time: e.time }),
             _ => {}
         }
@@ -237,6 +264,7 @@ impl Transcript {
             start: e.time,
             end: None,
             items: Vec::new(),
+            calls: Vec::new(),
         }));
     }
 
@@ -252,6 +280,13 @@ impl Transcript {
             }),
             ROLE_TOOL => attach_result(turn, e.time, m),
             ROLE_ASSISTANT => {
+                let first =
+                    (!m.text.is_empty() || !m.tool_calls.is_empty()).then_some(turn.items.len());
+                turn.calls.push(Response {
+                    time: e.time,
+                    item: first,
+                    call: m.call,
+                });
                 if !m.text.is_empty() {
                     turn.items.push(Item::Assistant {
                         time: e.time,
@@ -281,6 +316,7 @@ impl Transcript {
                 time: e.time,
                 approval,
                 decision: None,
+                decided: None,
             });
         }
     }
@@ -294,11 +330,13 @@ impl Transcript {
             if let Item::Approval {
                 approval,
                 decision: slot,
+                decided,
                 ..
             } = item
                 && approval.id == decision.approval
             {
                 *slot = Some(decision);
+                *decided = Some(e.time);
                 return;
             }
         }
@@ -353,6 +391,7 @@ fn attach_result(turn: &mut Turn, time: Time, m: &crate::event::Message) {
         failed: m.failed,
         interrupted: m.interrupted,
         facts: m.facts.clone().map(Box::new),
+        run: m.run,
     };
     for item in turn.items.iter_mut().rev() {
         if let Item::Tool(tool) = item
