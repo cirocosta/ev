@@ -4,6 +4,7 @@
 
 ```sh
 make fmt check test
+make view-check view-test   # after changes under view/
 ```
 
 Commit subjects are lowercase `area: summary`, at most 50 characters; wrap
@@ -39,6 +40,13 @@ GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-X main.version=$(git descr
 scp /tmp/ev tokyo:.local/bin/ev
 ```
 
+## ev-view
+
+Install Rust with [rustup](https://rustup.rs) and add
+`. "$HOME/.cargo/env"` to your shell profile; `make` needs `cargo` on
+`PATH`. Run `make install view-install` in that order, so `ev-view` lands
+beside `ev`. The first release build takes a few minutes.
+
 ## Experiments
 
 Leave the shared servers alone. Use your own state, without Tailscale:
@@ -47,6 +55,16 @@ Leave the shared servers alone. Use your own state, without Tailscale:
 EV_STATE=/tmp/ev-test ev serve --tailscale=false
 EV_STATE=/tmp/ev-test ev stop && rm -rf /tmp/ev-test
 ```
+
+`ev view` starts the local server itself; to keep that one off the
+tailnet, give it settings of its own:
+
+```sh
+mkdir -p /tmp/ev-test/home && echo '{"tailscale": false}' > /tmp/ev-test/home/settings.json
+EV_STATE=/tmp/ev-test EV_HOME=/tmp/ev-test/home ev view
+```
+
+Keep `EV_STATE` short: macOS limits socket paths to about 104 bytes.
 
 Name temporary tmux sessions `ev-test-*`. Over SSH, use bracket patterns
 such as `pkill -f "[e]v serve"`, so that the pattern does not match the
