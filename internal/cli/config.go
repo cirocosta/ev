@@ -113,7 +113,7 @@ func (p paths) window(model string) int {
 }
 
 // serverToken returns the token of remote clients, creating it once.
-func (p paths) serverToken() (string, error) {
+func (p paths) serverToken(ctx context.Context) (string, error) {
 	data, err := os.ReadFile(p.token())
 	if err == nil {
 		return strings.TrimSpace(string(data)), nil
@@ -122,7 +122,7 @@ func (p paths) serverToken() (string, error) {
 		return "", err
 	}
 	token := randomHex(32)
-	return token, os.WriteFile(p.token(), []byte(token+"\n"), 0o600)
+	return token, fsutil.Replace(ctx, p.token(), []byte(token+"\n"))
 }
 
 // remote is a server this client can use.

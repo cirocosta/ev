@@ -9,8 +9,9 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
+
+	"github.com/cirocosta/ev/internal/fsutil"
 )
 
 // ErrRunning reports that another server holds the state directory.
@@ -134,15 +135,11 @@ func tokenListener(o Options) (net.Listener, error) {
 
 // lock takes an exclusive lock on path without waiting.
 func lock(path string) (func(), error) {
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, err
+	file, err := fsutil.TryLock(path)
+	if errors.Is(err, fsutil.ErrLocked) {
+		return nil, ErrRunning
 	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = file.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, ErrRunning
-		}
+	if err != nil {
 		return nil, err
 	}
 	return func() { _ = file.Close() }, nil
