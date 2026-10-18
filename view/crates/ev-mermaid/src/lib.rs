@@ -1,7 +1,7 @@
 //! Mermaid diagrams, parsed and laid out natively into a plain scene of
 //! boxes, paths, and lines of text that a window paints.
 //!
-//! Flowcharts and sequence diagrams are supported; other diagram types
+//! Flowcharts, sequence diagrams, and state diagrams are supported; other diagram types
 //! and unsupported syntax return an [`Error`] that says what is wrong.
 //! Text is measured through [`Measure`], so the layout fits the fonts the
 //! window draws with. Input is bounded: see [`source`] for the limits.
@@ -20,6 +20,7 @@ mod scene;
 pub mod sequence;
 pub mod shapes;
 pub mod source;
+pub mod state;
 
 pub use scene::{
     Anchor, FixedWidth, Font, Item, Measure, Paint, Point, Role, Scene, Seg, Stroke, Weight,
@@ -66,6 +67,7 @@ impl std::error::Error for Error {}
 pub enum Diagram {
     Flowchart(flowchart::Graph),
     Sequence(sequence::Diagram),
+    State(state::Diagram),
 }
 
 /// Parses `source`. This is cheap next to laying it out, so a caller can
@@ -76,6 +78,7 @@ pub fn parse(source: &str) -> Result<Diagram, Error> {
     match keyword {
         "flowchart" | "graph" => flowchart::parse(&lines).map(Diagram::Flowchart),
         "sequenceDiagram" => sequence::parse(&lines).map(Diagram::Sequence),
+        "stateDiagram" | "stateDiagram-v2" => state::parse(&lines).map(Diagram::State),
         _ => Err(Error::Unsupported(
             keyword.trim_end_matches(':').to_string(),
         )),
@@ -88,6 +91,7 @@ impl Diagram {
         match self {
             Diagram::Flowchart(graph) => flowchart::draw(graph, measure),
             Diagram::Sequence(diagram) => sequence::draw(diagram, measure),
+            Diagram::State(diagram) => state::draw(diagram, measure),
         }
     }
 }
