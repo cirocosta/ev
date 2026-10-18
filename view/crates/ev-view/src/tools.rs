@@ -1,8 +1,11 @@
 //! How each ev tool call reads in the transcript: a one-line hint of its
 //! arguments, a status, and the body shown when the card is expanded.
 
-use ev_protocol::{ToolCall, ToolResult};
+use ev_protocol::{Facts, ToolCall, ToolCallItem, ToolResult};
 use serde::Deserialize;
+
+/// A command that ran this long shows how long it took.
+const SLOW_MS: i64 = 3000;
 
 /// How a call ended, from the result and, for shell, its exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +141,13 @@ pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
     if call.name != "shell" {
         return Status::Done;
     }
+    if let Some(shell) = facts(result).and_then(|f| f.shell.as_ref()) {
+        return match shell.exit_code {
+            _ if shell.background => Status::Background(shell.id.clone()),
+            Some(code) if code != 0 => Status::Failed(format!("exit {code}")),
+            _ => Status::Done,
+        };
+    }
     match observation(result) {
         Some(o) if o.running => Status::Background(o.id),
         Some(Observation {
@@ -166,6 +176,161 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
         "write_file" => Body::Text(format!("{}\n\n{text}", argument(call, "content"))),
         _ => Body::Text(text),
     }
+}
+
+fn facts(result: &ToolResult) -> Option<&Facts> {
+    result.facts.as_deref()
+}
+
+/// How a quiet fact after a call reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Faint,
+    Added,
+    Removed,
+}
+
+/// A few words about what a call did, such as `+12 -3` or `lines 1-80 of
+/// 420`, from the facts the server recorded, else from the call and its
+/// result text. A call that failed or still runs has none.
+pub fn details(call: &ToolCall, result: Option<&ToolResult>) -> Vec<(String, Tone)> {
+    let Some(result) = result.filter(|r| !r.failed && !r.interrupted) else {
+        return Vec::new();
+    };
+    let facts = facts(result);
+    match call.name.as_str() {
+        "write_file" | "edit_file" => {
+            let (added, removed) = changes(call, Some(result));
+            let mut out = Vec::new();
+            if added > 0 {
+                out.push((format!("+{added}"), Tone::Added));
+            }
+            if removed > 0 {
+                out.push((format!("-{removed}"), Tone::Removed));
+            }
+            out
+        }
+        "read_file" => facts
+            .and_then(|f| f.read.as_ref())
+            .map(|r| match (r.start, r.end) {
+                // past the end, or the whole file: its size says enough.
+                (_, 0) | (1, _) if r.end == 0 || r.end == r.total => lines(r.total),
+                (start, end) => format!("lines {start}-{end} of {}", r.total),
+            })
+            .map(|text| vec![(text, Tone::Faint)])
+            .unwrap_or_default(),
+        "grep_files" | "glob_files" => vec![(search(call, result), Tone::Faint)],
+        "shell" => facts
+            .and_then(|f| f.shell.as_ref())
+            .filter(|s| s.duration_ms >= SLOW_MS && !s.background)
+            .map(|s| vec![(crate::theme::duration(s.duration_ms), Tone::Faint)])
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn lines(n: u64) -> String {
+    plural(n, "line", "lines")
+}
+
+fn plural(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// What a search found, such as `14 matches in 6 files`.
+fn search(call: &ToolCall, result: &ToolResult) -> String {
+    let (matches, files, limited) = match facts(result).and_then(|f| f.search.as_ref()) {
+        Some(s) => (s.matches, s.files, s.limited),
+        None => count_results(&result.text),
+    };
+    let more = if limited { "+" } else { "" };
+    match (call.name.as_str(), matches) {
+        (_, 0) => "no matches".into(),
+        ("glob_files", n) => format!("{n}{more} {}", if n == 1 { "file" } else { "files" }),
+        (_, n) => format!(
+            "{n}{more} {} in {}",
+            if n == 1 { "match" } else { "matches" },
+            plural(files, "file", "files")
+        ),
+    }
+}
+
+/// Counts a search result of an older server: one result per line, a
+/// file per distinct path before the first colon.
+fn count_results(text: &str) -> (u64, u64, bool) {
+    if text == "no matches" {
+        return (0, 0, false);
+    }
+    let mut paths: Vec<&str> = Vec::new();
+    let mut matches = 0;
+    let mut limited = false;
+    for line in text.lines() {
+        if line.starts_with("[limit reached") {
+            limited = true;
+            continue;
+        }
+        matches += 1;
+        let path = line.split_once(':').map_or(line, |(path, _)| path);
+        if paths.last() != Some(&path) {
+            paths.push(path);
+        }
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    (matches, paths.len() as u64, limited)
+}
+
+/// The lines a file call added and removed: the server's count, else one
+/// from the call's arguments that skips common head and tail lines.
+pub fn changes(call: &ToolCall, result: Option<&ToolResult>) -> (u64, u64) {
+    let Some(result) = result.filter(|r| !r.failed && !r.interrupted) else {
+        return (0, 0);
+    };
+    if let Some(edit) = facts(result).and_then(|f| f.edit.as_ref()) {
+        return (edit.added, edit.removed);
+    }
+    match call.name.as_str() {
+        "edit_file" => line_changes(argument(call, "old_string"), argument(call, "new_string")),
+        "write_file" => (argument(call, "content").lines().count() as u64, 0),
+        _ => (0, 0),
+    }
+}
+
+fn line_changes(old: &str, new: &str) -> (u64, u64) {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (
+        (new.len() - head - tail) as u64,
+        (old.len() - head - tail) as u64,
+    )
+}
+
+/// The lines a run of calls added and removed, summed.
+pub fn run_changes(calls: &[&ToolCallItem]) -> (u64, u64) {
+    calls.iter().fold((0, 0), |(added, removed), c| {
+        let (a, r) = changes(&c.call, c.result.as_ref());
+        (added + a, removed + r)
+    })
+}
+
+/// What a call did, as a past-tense verb; a write that made a new file
+/// created it.
+pub fn call_verb<'a>(call: &'a ToolCall, result: Option<&ToolResult>) -> &'a str {
+    let created = result
+        .and_then(facts)
+        .and_then(|f| f.edit.as_ref())
+        .is_some_and(|e| e.created);
+    if created {
+        return "Created";
+    }
+    verb(&call.name)
 }
 
 /// What a call did, as a past-tense verb.
@@ -335,6 +500,95 @@ mod tests {
         assert_eq!(
             tally(["shell", "read_file", "shell", "write_file", "edit_file"]),
             "ran 2 commands, read 1 file, changed 2 files"
+        );
+    }
+
+    fn with_facts(text: &str, facts: serde_json::Value) -> ToolResult {
+        ToolResult {
+            facts: Some(Box::new(serde_json::from_value(facts).unwrap())),
+            ..result(text, false)
+        }
+    }
+
+    fn faint(text: &str) -> Vec<(String, Tone)> {
+        vec![(text.into(), Tone::Faint)]
+    }
+
+    #[test]
+    fn details_prefer_facts() {
+        let edit = call(
+            "edit_file",
+            json!({"path":"a","old_string":"x","new_string":"y"}),
+        );
+        let r = with_facts(
+            "edited a",
+            json!({"edit":{"path":"a","added":12,"removed":3}}),
+        );
+        assert_eq!(
+            details(&edit, Some(&r)),
+            vec![("+12".into(), Tone::Added), ("-3".into(), Tone::Removed)]
+        );
+        let write = call("write_file", json!({"path":"a","content":"1\n2\n"}));
+        let created = with_facts(
+            "wrote",
+            json!({"edit":{"path":"a","added":2,"created":true}}),
+        );
+        assert_eq!(call_verb(&write, Some(&created)), "Created");
+        assert_eq!(call_verb(&write, Some(&result("wrote", false))), "Wrote");
+
+        let read = call("read_file", json!({"path":"a"}));
+        let range = |start, end, total| {
+            let facts = json!({"read":{"path":"a","start":start,"end":end,"total":total}});
+            details(&read, Some(&with_facts("", facts)))
+        };
+        assert_eq!(range(1, 80, 420), faint("lines 1-80 of 420"));
+        assert_eq!(range(1, 2, 2), faint("2 lines"));
+        assert_eq!(range(9, 0, 2), faint("2 lines"));
+        assert_eq!(details(&read, Some(&result("1: x", false))), vec![]);
+
+        let grep = call("grep_files", json!({"query":"TODO"}));
+        let found = with_facts("", json!({"search":{"matches":14,"files":6}}));
+        assert_eq!(details(&grep, Some(&found)), faint("14 matches in 6 files"));
+        let glob = call("glob_files", json!({"pattern":"*.go"}));
+        let one = with_facts("", json!({"search":{"matches":1,"files":1}}));
+        assert_eq!(details(&glob, Some(&one)), faint("1 file"));
+
+        let shell = call("shell", json!({"command":"go test"}));
+        let slow = with_facts(
+            "",
+            json!({"shell":{"id":"sh1","exit_code":1,"duration_ms":12400}}),
+        );
+        assert_eq!(details(&shell, Some(&slow)), faint("12s"));
+        assert_eq!(status(&shell, Some(&slow)), Status::Failed("exit 1".into()));
+        let quick = with_facts(
+            "",
+            json!({"shell":{"id":"sh2","exit_code":0,"duration_ms":40}}),
+        );
+        assert_eq!(details(&shell, Some(&quick)), vec![]);
+        let away = with_facts("", json!({"shell":{"id":"sh3","background":true}}));
+        assert_eq!(
+            status(&shell, Some(&away)),
+            Status::Background("sh3".into())
+        );
+    }
+
+    #[test]
+    fn details_of_older_logs_come_from_the_call() {
+        let edit = call(
+            "edit_file",
+            json!({"path":"a","old_string":"a\nb\nc","new_string":"a\nB\nB2\nc"}),
+        );
+        assert_eq!(changes(&edit, Some(&result("edited a", false))), (2, 1));
+        assert_eq!(changes(&edit, Some(&result("not found", true))), (0, 0));
+        let grep = call("grep_files", json!({"query":"x"}));
+        let text = "a.go:1: x\na.go:4: x\nb/c.go:2: x\n[limit reached; narrow the search]";
+        assert_eq!(
+            details(&grep, Some(&result(text, false))),
+            faint("3+ matches in 2 files")
+        );
+        assert_eq!(
+            details(&grep, Some(&result("no matches", false))),
+            faint("no matches")
         );
     }
 }

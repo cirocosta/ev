@@ -11,7 +11,7 @@ use crate::icons::{self, Icon};
 use crate::markdown::{self, Block};
 use crate::session::{SessionView, short};
 use crate::theme;
-use crate::tools::{self, Body, Status};
+use crate::tools::{self, Body, Status, Tone};
 
 /// The most text an expanded call lays out, so one huge result cannot
 /// stall the window.
@@ -303,7 +303,7 @@ fn disclosure(open: bool) -> Div {
 
 /// What a call did in words: the verb, then its argument, a command in
 /// mono and other arguments in the text face.
-fn call_text(name: &str, hint: String, color: gpui::Rgba) -> Div {
+fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
     let arg = div().ml_1().min_w_0().truncate().child(hint);
     let arg = if name == "shell" {
         arg.font_family(theme::MONO).text_xs()
@@ -315,8 +315,32 @@ fn call_text(name: &str, hint: String, color: gpui::Rgba) -> Div {
         .items_center()
         .min_w_0()
         .text_color(color)
-        .child(div().flex_none().child(tools::verb(name).to_string()))
+        .child(div().flex_none().child(verb.to_string()))
         .child(arg)
+}
+
+/// Quiet facts after a call's text, such as `+12 -3`: small, and in the
+/// colors of a diff for changed lines.
+fn details(details: Vec<(String, Tone)>) -> Option<Div> {
+    if details.is_empty() {
+        return None;
+    }
+    let mut row = div()
+        .ml_2()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_xs();
+    for (text, tone) in details {
+        let color = match tone {
+            Tone::Faint => theme::faint(),
+            Tone::Added => theme::added(),
+            Tone::Removed => theme::removed(),
+        };
+        row = row.child(div().text_color(color).child(text));
+    }
+    Some(row)
 }
 
 /// A call's line: its mark, what it did, and the disclosure, with how it
@@ -354,10 +378,17 @@ pub fn tool(
         Status::Failed(_) => theme::danger(),
         _ => theme::muted(),
     };
+    let result = tool.result.as_ref();
     let mut line = call_line(ElementId::NamedInteger("tool".into(), row as u64))
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
         .child(mark(status, tool_icon(&tool.call.name)))
-        .child(call_text(&tool.call.name, tools::hint(&tool.call), color))
+        .child(call_text(
+            &tool.call.name,
+            tools::call_verb(&tool.call, result),
+            tools::hint(&tool.call),
+            color,
+        ))
+        .children(details(tools::details(&tool.call, result)))
         .child(disclosure(expanded))
         .child(div().flex_1());
     if let Some(child) = &tool.child {
@@ -417,22 +448,35 @@ pub fn run(
             .text_color(theme::muted())
             .child(format!("{} tool calls", calls.len())),
     );
-    let line = match last {
-        Some(call) => line.child(div().ml_2().min_w_0().child(call_text(
+    let line = if let Some(call) = last {
+        line.child(div().ml_2().min_w_0().child(call_text(
             &call.call.name,
+            tools::verb(&call.call.name),
             tools::hint(&call.call),
             theme::faint(),
-        ))),
-        None => line.child(
+        )))
+    } else {
+        line.child(
             div()
                 .ml_2()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
                 .child(tools::tally(calls.iter().map(|c| c.call.name.as_str()))),
-        ),
+        )
+        .children(details(sums(calls)))
     };
     line.child(disclosure(open)).into_any_element()
+}
+
+/// The lines a run added and removed, as diff colors show them.
+fn sums(calls: &[&ToolCallItem]) -> Vec<(String, Tone)> {
+    let (added, removed) = tools::run_changes(calls);
+    [(added, "+", Tone::Added), (removed, "-", Tone::Removed)]
+        .into_iter()
+        .filter(|(n, ..)| *n > 0)
+        .map(|(n, sign, tone)| (format!("{sign}{n}"), tone))
+        .collect()
 }
 
 fn child_link(
