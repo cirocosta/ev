@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/cirocosta/ev/internal/client"
 	"github.com/cirocosta/ev/internal/event"
@@ -77,11 +76,6 @@ func (r *Runner) Run(
 	return w.run(ctx)
 }
 
-// short is the prefix of a session id that the terminal shows.
-func short(id string) string {
-	return id[:min(12, len(id))]
-}
-
 // span formats a duration in whole seconds, without zero tails: 2m14s,
 // 30m.
 func span(d time.Duration) string {
@@ -92,23 +86,6 @@ func span(d time.Duration) string {
 		}
 	}
 	return s
-}
-
-// capAnswer keeps the head and tail of text longer than maxAnswer, cut at
-// rune boundaries.
-func capAnswer(text string) string {
-	if len(text) <= maxAnswer {
-		return text
-	}
-	half := (maxAnswer - 64) / 2
-	head, tail := half, len(text)-half
-	for head > 0 && !utf8.RuneStart(text[head]) {
-		head--
-	}
-	for tail < len(text) && !utf8.RuneStart(text[tail]) {
-		tail++
-	}
-	return fmt.Sprintf("%s\n[%d bytes omitted]\n%s", text[:head], tail-head, text[tail:])
 }
 
 // Errors that end a follow: the awaited turn ended, or the replay did.

@@ -437,7 +437,7 @@ func TestApprovalRelay(t *testing.T) {
 		}
 		result, failed := w.run(t, call, tool.SubagentRequest{Task: "shell"})
 		child := event.ChildID(call.Session, call.ID)
-		prefix := "subagent on mac " + child[:8] + ": run echo hi in "
+		prefix := "subagent on mac " + event.Short(child) + ": run echo hi in "
 		if len(effects) != 1 || !strings.HasPrefix(effects[0], prefix) {
 			t.Fatalf("effects = %q", effects)
 		}

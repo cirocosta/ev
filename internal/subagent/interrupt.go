@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/server"
 )
 
@@ -32,7 +33,10 @@ func (w *waiter) interrupt() (string, bool) {
 	}
 	err := w.target.client.Interrupt(ctx, w.child, turn)
 	if refused(err, server.CodeNotController) {
-		return fmt.Sprintf("the user controls subagent %s; it keeps running", short(w.child)), true
+		return fmt.Sprintf(
+			"the user controls subagent %s; it keeps running",
+			event.Short(w.child),
+		), true
 	}
 	if err == nil && errors.Is(w.follow(ctx), errDone) {
 		return w.result()

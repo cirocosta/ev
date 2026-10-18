@@ -35,6 +35,13 @@ type Machine struct {
 	Host   *Host  `json:"host,omitzero"`
 }
 
+// Named reports whether name is the machine's name or DNS name, ignoring
+// case and a trailing dot.
+func (m Machine) Named(name string) bool {
+	return strings.EqualFold(m.Name, name) ||
+		strings.EqualFold(strings.TrimSuffix(m.DNS, "."), strings.TrimSuffix(name, "."))
+}
+
 // machines lists the tailnet for a local client. The server does it, and
 // not the client, because it keeps the connection to the Tailscale daemon
 // open, which on macOS is slow to establish.
@@ -67,8 +74,6 @@ func (h *handler) machines(w http.ResponseWriter, r *http.Request) {
 	reply(w, machines)
 }
 
-// discoveries holds the discovery of each tailnet a server serves. A
-// server opens its tailnet once, so the entry lives as long as the server.
 // discovery finds the ev servers of a tailnet. It remembers where each
 // peer last answered and reuses a recent result.
 type discovery struct {

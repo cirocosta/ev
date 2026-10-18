@@ -49,17 +49,10 @@ type Host interface {
 	Compacted(summary string, keep int) error
 }
 
-// Tools runs the tool calls of a turn; *tool.Set implements it.
-type Tools interface {
-	Specs() []llm.ToolSpec
-	Effect(call llm.ToolCall) string
-	Run(ctx context.Context, call llm.ToolCall) (result string, failed bool)
-}
-
 // Loop runs turns with one provider and tool set.
 type Loop struct {
 	Provider     llm.Provider
-	Tools        Tools
+	Tools        *tool.Set
 	Instructions string
 	Session      string
 	Compactor    *Compactor
@@ -180,10 +173,6 @@ func batchLen(calls []llm.ToolCall) int {
 // goroutine, since the host's Record is not safe for concurrent use.
 func (l *Loop) batch(ctx context.Context, h Host, calls []llm.ToolCall) []outcome {
 	outcomes := make([]outcome, len(calls))
-	if len(calls) == 1 {
-		outcomes[0] = l.run(ctx, h, calls[0])
-		return outcomes
-	}
 	var wg sync.WaitGroup
 	for i, call := range calls {
 		if i >= maxSubagents {
