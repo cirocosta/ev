@@ -263,7 +263,8 @@ func (s *Session) claimLocked(client string) {
 
 // Submit accepts input from client. A retried input with a known id is
 // accepted again without effect, even from a client that lost control
-// since. An idle session starts a turn.
+// since. Input with a review gets the review's text. An idle session
+// starts a turn.
 func (s *Session) Submit(client string, input event.Input) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -277,6 +278,14 @@ func (s *Session) Submit(client string, input event.Input) error {
 		return errors.New(
 			"input needs an id of 32 lowercase hex characters and a mode of steer or queue",
 		)
+	}
+	if input.Review != nil {
+		if err := input.Review.Check(); err != nil {
+			return err
+		}
+		// the model reads the review as the server writes it, whatever
+		// text the client sent.
+		input.Text = input.Review.Text()
 	}
 	if err := s.appendLocked(event.Event{Type: event.TypeInput, Input: &input}); err != nil {
 		return err

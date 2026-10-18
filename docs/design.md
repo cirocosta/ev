@@ -197,6 +197,17 @@ sequenceDiagram
     end
 ```
 
+An input may carry a `review` instead of plain text: a `summary` and
+1 to 50 `comments`, each with a `kind` (`diff`, `text`, `prompt`,
+`tool`, `test`, `plan`, or `question`), an `anchor` (where a client
+shows it, opaque to the server), a `location` and a `quote` for the
+model, the `comment`, and for diff lines an optional `suggestion` that
+should replace them. The server writes the input's text from the
+review: the summary, then each comment under its location with its
+quote, code in a fence and words as a quote, so that every client and
+the model read the same text. Clients show the comments at their
+anchors, and the input as a review rather than as its text.
+
 The client picks the input id and retries with it until the server
 answers. The fold remembers every accepted id, so a retry, even after a
 server restart, cannot run input twice. The terminal shows queued rows from

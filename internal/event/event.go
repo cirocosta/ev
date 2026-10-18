@@ -139,11 +139,13 @@ type Settings struct {
 }
 
 // Input is text a client submitted. ID is chosen by the client, so that a
-// retried submission is recognized.
+// retried submission is recognized. Input that carries a review has the
+// review's text, which the server writes.
 type Input struct {
-	ID   string `json:"id"`
-	Text string `json:"text"`
-	Mode string `json:"mode"`
+	ID     string  `json:"id"`
+	Text   string  `json:"text"`
+	Mode   string  `json:"mode"`
+	Review *Review `json:"review,omitzero"`
 }
 
 // Discard drops queued input that will not run.
