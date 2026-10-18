@@ -1,8 +1,10 @@
 package tool
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,5 +34,30 @@ func TestEditFileSymlink(t *testing.T) {
 	}
 	if string(data) != "after\n" {
 		t.Errorf("target = %q, want after newline", data)
+	}
+}
+
+// TestEditEffectNamesTheLinkTarget shows, in ask mode, the file an edit
+// through a symlink writes, which may be outside the session directory.
+func TestEditEffectNamesTheLinkTarget(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "plain"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	edit := files{dir: dir}.edit()
+	effect := edit.Effect(json.RawMessage(`{"path":"link"}`))
+	if !strings.Contains(effect, "outside.txt") {
+		t.Errorf("effect through a link = %q, want it to name outside.txt", effect)
+	}
+	plain := edit.Effect(json.RawMessage(`{"path":"plain"}`))
+	if want := "edit " + filepath.Join(dir, "plain"); plain != want {
+		t.Errorf("effect = %q, want %q", plain, want)
 	}
 }

@@ -66,6 +66,21 @@ func (f files) pathEffect(verb string) func(json.RawMessage) string {
 	}
 }
 
+// editEffect is the edit's path effect, plus the file it writes when the
+// path is a symlink: an edit writes the target, which may be anywhere.
+func (f files) editEffect(args json.RawMessage) string {
+	effect := f.pathEffect("edit")(args)
+	path := strings.TrimPrefix(effect, "edit ")
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return effect
+	}
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		return effect + " (a link to " + target + ")"
+	}
+	return effect
+}
+
 func (f files) write() Tool {
 	return Tool{
 		Spec: spec("write_file",
@@ -102,7 +117,7 @@ func (f files) edit() Tool {
 			`{"path":{"type":"string"},"old_string":{"type":"string"},`+
 				`"new_string":{"type":"string"}}`,
 			"path", "old_string", "new_string"),
-		Effect: f.pathEffect("edit"),
+		Effect: f.editEffect,
 		Run: func(_ context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			var a struct {
 				Path      string `json:"path"`
