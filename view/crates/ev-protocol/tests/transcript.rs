@@ -33,6 +33,7 @@ fn real_logs_fold_without_errors() {
         "shell",
         "facts",
         "plan",
+        "question",
     ] {
         let mut state = State::default();
         for e in load(name) {
@@ -310,4 +311,61 @@ fn a_plan_names_its_current_step() {
     plan.steps[2].status = "pending".into();
     assert_eq!(plan.current().map(|s| s.text.as_str()), Some("b"));
     assert_eq!(plan.done(), 1);
+}
+
+#[test]
+fn questions_pair_with_their_answers() {
+    let events = load("question");
+    let t = Transcript::from_events(&events);
+    let turns: Vec<_> = t.turns().collect();
+    assert_eq!(turns.len(), 2, "turns");
+    let questions: Vec<_> = turns
+        .iter()
+        .flat_map(|turn| &turn.items)
+        .filter_map(|item| match item {
+            Item::Question {
+                question, answer, ..
+            } => Some((question, answer)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(questions.len(), 2);
+    let (asked, answer) = questions[0];
+    assert_eq!(asked.questions.len(), 2);
+    assert_eq!(asked.questions[0].hint, "The app has no front end yet.");
+    assert!(asked.questions[1].multiple);
+    let answer = answer.as_ref().expect("answered");
+    assert_eq!(answer.answers[1].options, [0, 2]);
+    assert_eq!(answer.answers[1].text, "keep it small");
+    assert_eq!(
+        asked.questions[1].describe(&answer.answers[1]),
+        "Theme, Notifications, keep it small"
+    );
+    let withdrawn = questions[1].1.as_ref().expect("withdrawn");
+    assert_eq!(withdrawn.answers, []);
+    assert_eq!(withdrawn.reason, "withdrawn");
+    assert!(t.state.question.is_none());
+
+    // a question waits until its answer.
+    let mut state = State::default();
+    for e in &events[..6] {
+        state.apply(e).expect("fold");
+    }
+    assert_eq!(state.question.as_ref().map(|q| q.id.as_str()), Some("q1"));
+}
+
+#[test]
+fn an_answer_that_does_not_fit_is_refused() {
+    let mut events = load("question");
+    events.truncate(7);
+    events[6].answer.as_mut().expect("answer").answers.pop();
+    let mut state = State::default();
+    for e in &events[..6] {
+        state.apply(e).expect("fold");
+    }
+    assert!(
+        state.apply(&events[6]).is_err(),
+        "one reply for two questions"
+    );
+    assert!(state.question.is_some());
 }

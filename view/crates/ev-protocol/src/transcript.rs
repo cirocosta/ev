@@ -3,9 +3,9 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 
 use crate::event::{
-    Approval, Decision, Event, Facts, Plan, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, TYPE_APPROVAL,
-    TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_MESSAGE, TYPE_TURN_END,
-    TYPE_TURN_START, Time, ToolCall, TurnEnd,
+    Answer, Approval, Decision, Event, Facts, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER,
+    TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD,
+    TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, Time, ToolCall, TurnEnd,
 };
 use crate::state::{FoldError, State};
 
@@ -72,6 +72,13 @@ pub enum Item {
         time: Time,
         approval: Approval,
         decision: Option<Decision>,
+    },
+    /// Questions an `ask` call put to the reader, with the answer once it
+    /// came or the question was withdrawn.
+    Question {
+        time: Time,
+        question: Question,
+        answer: Option<Answer>,
     },
     Note(Note),
 }
@@ -170,6 +177,8 @@ impl Transcript {
             TYPE_MESSAGE => self.message(e),
             TYPE_APPROVAL => self.approval(e),
             TYPE_DECISION => self.decision(e),
+            TYPE_QUESTION => self.question(e),
+            TYPE_ANSWER => self.answer(e),
             TYPE_TURN_END => self.end_turn(e),
             TYPE_DISCARD => {
                 let d = e.discard.clone().unwrap_or_default();
@@ -290,6 +299,38 @@ impl Transcript {
                 && approval.id == decision.approval
             {
                 *slot = Some(decision);
+                return;
+            }
+        }
+    }
+
+    fn question(&mut self, e: &Event) {
+        let Some(question) = e.question.clone() else {
+            return;
+        };
+        if let Some(turn) = self.open_turn() {
+            turn.items.push(Item::Question {
+                time: e.time,
+                question,
+                answer: None,
+            });
+        }
+    }
+
+    fn answer(&mut self, e: &Event) {
+        let Some(answer) = e.answer.clone() else {
+            return;
+        };
+        let Some(turn) = self.open_turn() else { return };
+        for item in turn.items.iter_mut().rev() {
+            if let Item::Question {
+                question,
+                answer: slot,
+                ..
+            } = item
+                && question.id == answer.question
+            {
+                *slot = Some(answer);
                 return;
             }
         }

@@ -12,6 +12,8 @@ pub const TYPE_TURN_START: &str = "turn.start";
 pub const TYPE_MESSAGE: &str = "message";
 pub const TYPE_APPROVAL: &str = "approval";
 pub const TYPE_DECISION: &str = "decision";
+pub const TYPE_QUESTION: &str = "question";
+pub const TYPE_ANSWER: &str = "answer";
 pub const TYPE_TURN_END: &str = "turn.end";
 pub const TYPE_COMPACT: &str = "compact";
 pub const TYPE_CLOSE: &str = "close";
@@ -56,6 +58,10 @@ pub struct Event {
     pub approval: Option<Approval>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Decision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Question>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Answer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_end: Option<TurnEnd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -297,6 +303,71 @@ pub struct Decision {
     pub approved: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
+}
+
+/// Questions an `ask` call puts to the reader; the turn waits for an
+/// answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub id: String,
+    pub call_id: String,
+    #[serde(default)]
+    pub questions: Vec<Query>,
+}
+
+/// One question with the options the model offers; the reader may always
+/// answer in their own words.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Query {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hint: String,
+    #[serde(default)]
+    pub options: Vec<QueryOption>,
+    /// More than one option may be chosen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiple: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryOption {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+impl Query {
+    /// A reply in words: the titles of the chosen options, then the
+    /// reader's own text; empty when it says nothing.
+    pub fn describe(&self, reply: &Reply) -> String {
+        let titles = reply
+            .options
+            .iter()
+            .filter_map(|&i| self.options.get(i).map(|o| o.title.trim().to_string()));
+        let text = Some(reply.text.trim().to_string()).filter(|t| !t.is_empty());
+        titles.chain(text).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// Answers a question with one reply per query; without replies it
+/// withdraws the question and gives the reason.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Reply>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+/// The chosen option indexes and the reader's own words; either may be
+/// empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<usize>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

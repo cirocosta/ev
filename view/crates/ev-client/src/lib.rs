@@ -1,6 +1,7 @@
 //! A blocking client of an ev server: the local socket, or a tailnet
 //! machine over TCP. It reads sessions, and, only when asked, takes
-//! control of one to send input, interrupt a turn, or decide an approval.
+//! control of one to send input, interrupt a turn, decide an approval, or
+//! answer a question.
 //!
 //! Calls block, so the viewer runs them on threads of their own.
 
@@ -12,7 +13,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ev_protocol::{Change, Decision, Input, Parent, Time};
+use ev_protocol::{Answer, Change, Decision, Input, Parent, Time};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -399,6 +400,12 @@ impl Client {
     pub fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
         let body = encode(decision)?;
         self.post(&format!("/v1/sessions/{session}/decide"), &body)
+    }
+
+    /// Answers a question, if it still waits.
+    pub fn answer(&self, session: &str, answer: &Answer) -> Result<(), Error> {
+        let body = encode(answer)?;
+        self.post(&format!("/v1/sessions/{session}/answer"), &body)
     }
 
     fn post(&self, path: &str, body: &[u8]) -> Result<(), Error> {

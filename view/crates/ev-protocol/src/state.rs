@@ -2,9 +2,10 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::event::{
-    Approval, Compact, Event, Input, Message, Plan, QUEUE, ROLE_TOOL, STEER, Session,
-    TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE,
-    TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START, Usage,
+    Approval, Compact, Event, Input, Message, Plan, QUEUE, Question, ROLE_TOOL, STEER, Session,
+    TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT,
+    TYPE_MESSAGE, TYPE_QUESTION, TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
+    Usage,
 };
 
 const TITLE_CHARS: usize = 80;
@@ -22,6 +23,8 @@ pub struct State {
     pub turn: Option<String>,
     /// The approval that waits for a decision.
     pub approval: Option<Approval>,
+    /// The question that waits for an answer.
+    pub question: Option<Question>,
     pub closed: bool,
     pub usage: Usage,
     /// What the last successful `plan` call wrote.
@@ -73,6 +76,8 @@ impl State {
             TYPE_MESSAGE => self.apply_message(e),
             TYPE_APPROVAL => self.apply_approval(e),
             TYPE_DECISION => self.apply_decision(e),
+            TYPE_QUESTION => self.apply_question(e),
+            TYPE_ANSWER => self.apply_answer(e),
             TYPE_TURN_END => self.apply_turn_end(e),
             TYPE_COMPACT => self.apply_compact(e),
             TYPE_CLOSE => {
@@ -214,11 +219,40 @@ impl State {
         }
     }
 
+    fn apply_question(&mut self, e: &Event) -> Result<(), String> {
+        match &e.question {
+            Some(q) if self.turn.is_some() && self.question.is_none() => {
+                self.question = Some(q.clone());
+                Ok(())
+            }
+            _ => Err("question outside a turn or while another waits".into()),
+        }
+    }
+
+    fn apply_answer(&mut self, e: &Event) -> Result<(), String> {
+        let waiting = self.question.as_ref();
+        let answer = e
+            .answer
+            .as_ref()
+            .filter(|a| waiting.is_some_and(|q| q.id == a.question))
+            .ok_or("answer for a question that does not wait")?;
+        let asked = waiting.map_or(0, |q| q.questions.len());
+        if !answer.answers.is_empty() && answer.answers.len() != asked {
+            return Err(format!(
+                "{} replies for {asked} questions",
+                answer.answers.len()
+            ));
+        }
+        self.question = None;
+        Ok(())
+    }
+
     fn apply_turn_end(&mut self, e: &Event) -> Result<(), String> {
         match &e.turn_end {
             Some(end) if self.turn.as_deref() == Some(end.id.as_str()) => {
                 self.turn = None;
                 self.approval = None;
+                self.question = None;
                 self.usage.input_tokens += end.usage.input_tokens;
                 self.usage.output_tokens += end.usage.output_tokens;
                 Ok(())
