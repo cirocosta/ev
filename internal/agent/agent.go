@@ -54,7 +54,8 @@ type Loop struct {
 	Tools        *tool.Set
 	Instructions string
 	Session      string
-	Compactor    *Compactor
+	// Window is the model's context size in tokens; zero never compacts.
+	Window int
 }
 
 // Run runs one turn. It returns when the model answers without tool calls
@@ -109,13 +110,13 @@ func (l *Loop) finished(h Host) (bool, error) {
 // close to the model's window, and once more if the provider rejects it as
 // too long.
 func (l *Loop) respond(ctx context.Context, h Host, usage *llm.Usage) (llm.Response, error) {
-	if err := l.Compactor.MaybeCompact(ctx, h, l.request(h), false); err != nil {
+	if err := l.compact(ctx, h, false); err != nil {
 		return llm.Response{}, err
 	}
 	h.Activity("waiting for " + l.Provider.Model())
 	response, err := l.Provider.Complete(ctx, l.request(h), h)
 	if errors.Is(err, llm.ErrContextLimit) && ctx.Err() == nil {
-		if err := l.Compactor.MaybeCompact(ctx, h, l.request(h), true); err != nil {
+		if err := l.compact(ctx, h, true); err != nil {
 			return llm.Response{}, err
 		}
 		response, err = l.Provider.Complete(ctx, l.request(h), h)

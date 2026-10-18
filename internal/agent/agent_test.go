@@ -105,7 +105,7 @@ func TestContextLimitCompactsAndRetries(t *testing.T) {
 		{Role: llm.User, Text: "question"},
 	}}
 	l := loop(provider)
-	l.Compactor = &Compactor{Provider: provider, Window: 2000}
+	l.Window = 2000
 	if _, err := l.Run(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
@@ -126,13 +126,6 @@ func TestKeepNeverStartsWithAToolResult(t *testing.T) {
 	keep := keepFrom(messages, 10)
 	if first := messages[len(messages)-keep]; first.Role == llm.Tool {
 		t.Fatalf("kept messages start with a tool result: keep %d", keep)
-	}
-}
-
-func TestNilCompactorNeverCompacts(t *testing.T) {
-	var c *Compactor
-	if err := c.MaybeCompact(t.Context(), &host{}, llm.Request{}, true); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -196,19 +189,31 @@ func TestSubagentCallsRunConcurrentlyAndRecordInOrder(t *testing.T) {
 	provider := &scripted{answers: []func(llm.Request) (llm.Response, error){
 		calls(tool.SubagentTool, tool.SubagentTool, tool.SubagentTool), text("done"),
 	}}
-	// later calls finish first, so the record order cannot follow completion.
+	// all three start before any ends, and each waits for the next one to
+	// end, so the record order cannot follow completion.
+	var started sync.WaitGroup
+	started.Add(3)
+	ended := []chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
 	l := withFakes(provider, fakeSubagents{run: func(_ context.Context, call tool.Call) string {
 		n := int(call.ID[1] - '0')
-		time.Sleep(time.Second - time.Duration(n)*200*time.Millisecond)
+		started.Done()
+		started.Wait()
+		if n < 2 {
+			<-ended[n+1]
+		}
+		close(ended[n])
 		return "ok"
 	}})
 	h := &host{}
-	start := time.Now()
-	if _, err := l.Run(t.Context(), h); err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(start); elapsed >= 2*time.Second {
-		t.Fatalf("three subagent calls took %v", elapsed)
+	done := make(chan error, 1)
+	go func() { _, err := l.Run(t.Context(), h); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the subagent calls did not run concurrently")
 	}
 	if got, want := results(h), []string{"c0:ok", "c1:ok", "c2:ok"}; !slices.Equal(got, want) {
 		t.Fatalf("results = %q, want %q", got, want)
