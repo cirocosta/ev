@@ -36,6 +36,10 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	var daemon *tailnet.Lazy
+	if reachable {
+		daemon = &tailnet.Lazy{}
+	}
 	defaults := a.paths.defaults(a.io.Getenv)
 	manager, err := session.NewManager(session.Deps{
 		Dir:       a.paths.sessions(),
@@ -44,7 +48,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		UserHome:  a.paths.UserHome,
 		ConfigDir: a.paths.ConfigDir,
 		Subagents: subagent.New(a.paths.socket()),
-		Tailnet:   reachable,
+		Tailnet:   daemon.Available,
 	})
 	if err != nil {
 		return err
@@ -58,7 +62,9 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		Listen: listen,
 		Ready:  func(tailnet string) { a.announce(listen, tailnet) },
 	}
-	options.Tailnet = openTailnet(reachable)
+	if daemon != nil {
+		options.Tailnet = daemon
+	}
 	if listen != "" {
 		if options.Token, err = a.paths.serverToken(); err != nil {
 			return err
@@ -70,15 +76,6 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		return nil
 	}
 	return err
-}
-
-// openTailnet returns the local Tailscale daemon, opened on first use, when
-// the server should serve the tailnet.
-func openTailnet(reachable bool) server.Tailnet {
-	if !reachable {
-		return nil
-	}
-	return &tailnet.Lazy{}
 }
 
 // announce tells the user how to connect a client to this server.

@@ -140,6 +140,15 @@ func (l *Lazy) open() (*Daemon, error) {
 	return l.daemon, l.err
 }
 
+// Available reports whether Tailscale runs here; false for a nil Lazy.
+func (l *Lazy) Available() bool {
+	if l == nil {
+		return false
+	}
+	_, err := l.open()
+	return err == nil
+}
+
 // Machines returns this machine and the others of the tailnet.
 func (l *Lazy) Machines(ctx context.Context) ([]Machine, error) {
 	d, err := l.open()

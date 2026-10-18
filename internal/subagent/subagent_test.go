@@ -534,6 +534,15 @@ func TestWaitAgain(t *testing.T) {
 	if failed || result != first {
 		t.Fatalf("result = %q, want %q", result, first)
 	}
+	// the short id that results show works too.
+	if result, failed := w.run(t, call, tool.SubagentRequest{Session: child[:12]}); failed ||
+		result != first {
+		t.Fatalf("short id: %q", result)
+	}
+	if result, failed := w.run(t, call, tool.SubagentRequest{Session: "ffff"}); !failed ||
+		!strings.HasPrefix(result, "no subagent ffff of this session on ") {
+		t.Fatalf("unknown short id: %q", result)
+	}
 	// another session's child and a top-level session are refused.
 	other := newCall(t, "call_1")
 	if result, failed := w.run(t, other, tool.SubagentRequest{Session: child}); !failed ||

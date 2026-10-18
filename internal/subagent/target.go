@@ -129,3 +129,28 @@ func (t *target) hint(child string) string {
 	}
 	return fmt.Sprintf("Call subagent with session=%s to wait again.", child)
 }
+
+// resolve returns the full id of the child of parent that ref names: its
+// full id, or the short id that results show.
+func (t *target) resolve(ctx context.Context, parent, ref string) (string, error) {
+	if event.ValidID(ref) {
+		return ref, nil
+	}
+	infos, err := t.client.List(ctx)
+	if err != nil {
+		return "", err
+	}
+	var found []string
+	for _, info := range infos {
+		if strings.HasPrefix(info.ID, ref) && info.Parent != nil && info.Parent.Session == parent {
+			found = append(found, info.ID)
+		}
+	}
+	switch len(found) {
+	case 1:
+		return found[0], nil
+	case 0:
+		return "", fmt.Errorf("no subagent %s of this session on %s", ref, t.machine)
+	}
+	return "", fmt.Errorf("%s matches %d subagents; give more of the id", ref, len(found))
+}

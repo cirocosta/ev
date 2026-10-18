@@ -8,7 +8,6 @@ package subagent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -60,8 +59,8 @@ func (r *Runner) Run(
 	}
 	w := &waiter{target: t, call: call, child: request.Session, again: request.Session != ""}
 	if w.again {
-		if !event.ValidID(w.child) {
-			return fmt.Sprintf("%s is not a subagent of this session", w.child), true
+		if w.child, err = t.resolve(ctx, call.Session, request.Session); err != nil {
+			return err.Error(), true
 		}
 	} else {
 		if ctx.Err() != nil {

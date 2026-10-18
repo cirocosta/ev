@@ -16,6 +16,7 @@ import (
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/session"
+	"github.com/cirocosta/ev/internal/tailnet"
 )
 
 // API is the version of this HTTP API. Clients refuse a server with
@@ -380,7 +381,7 @@ func reply(w http.ResponseWriter, v any) {
 
 func failWith(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, session.ErrNotFound):
+	case errors.Is(err, session.ErrNotFound), errors.Is(err, tailnet.ErrUnavailable):
 		fail(w, http.StatusNotFound, CodeNotFound, err)
 	case errors.Is(err, session.ErrNotController):
 		fail(w, http.StatusConflict, CodeNotController, err)

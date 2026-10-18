@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,4 +135,26 @@ func (p *peerTailnet) Machines(ctx context.Context) ([]tailnet.Machine, error) {
 	}
 	peers[0].Online = true
 	return append([]tailnet.Machine{self}, peers...), nil
+}
+
+// noTailnet is a machine where Tailscale does not run.
+type noTailnet struct{}
+
+func (noTailnet) Machines(context.Context) ([]tailnet.Machine, error) {
+	return nil, tailnet.ErrUnavailable
+}
+
+func (noTailnet) WhoIs(context.Context, string) (tailnet.Caller, error) {
+	return tailnet.Caller{}, tailnet.ErrUnavailable
+}
+
+// without Tailscale, /v1/machines is not found, so that clients fall back
+// to this machine alone.
+func TestMachinesWithoutTailscaleIsNotFound(t *testing.T) {
+	h := Handler(Config{Tailnet: noTailnet{}, Dir: t.TempDir()}, true, "")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/machines", nil))
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), CodeNotFound) {
+		t.Fatalf("machines = %d %s", w.Code, w.Body)
+	}
 }
