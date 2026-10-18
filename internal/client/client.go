@@ -22,6 +22,11 @@ import (
 
 const maxResponse = 16 << 20
 
+// headerTimeout bounds the wait for a response's headers, so that an event
+// stream reconnecting to a frozen server fails and retries instead of
+// hanging.
+var headerTimeout = 30 * time.Second
+
 // Error is a request the server refused.
 type Error struct {
 	Status int
@@ -37,7 +42,8 @@ type Client struct {
 	token string
 	id    string
 	http  *http.Client
-	// stream has no timeout, for event streams.
+	// stream has no overall timeout, for event streams; only its headers
+	// must arrive in time.
 	stream *http.Client
 }
 
@@ -67,6 +73,7 @@ func Remote(rawURL, token, id string) (*Client, error) {
 
 func newClient(base, token, id string, transport *http.Transport) *Client {
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	transport.ResponseHeaderTimeout = headerTimeout
 	return &Client{
 		base:  base,
 		token: token,

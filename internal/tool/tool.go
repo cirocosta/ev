@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -33,17 +34,22 @@ type Set struct {
 }
 
 // New returns the tools for a session in dir whose commands run through
-// shells.
-func New(dir string, shells *shell.Manager) *Set {
+// shells. With subagents, the set also offers the subagent and machines
+// tools; nil subagents offers neither.
+func New(dir string, shells *shell.Manager, subagents Subagents) *Set {
 	f := files{dir: dir}
-	return &Set{tools: []Tool{
+	tools := []Tool{
 		shellTool(dir, shells),
 		f.read(),
 		f.write(),
 		f.edit(),
 		f.glob(),
 		f.grep(),
-	}}
+	}
+	if subagents != nil {
+		tools = append(tools, subagentTool(subagents), machinesTool(subagents))
+	}
+	return &Set{tools: tools}
 }
 
 // Specs describes the tools to the model.
@@ -72,6 +78,9 @@ func (s *Set) Run(ctx context.Context, call llm.ToolCall) (result string, failed
 		return fmt.Sprintf("error: unknown tool %q", call.Name), true
 	}
 	text, err := t.Run(ctx, call.Arguments)
+	if f, ok := errors.AsType[failure](err); ok {
+		return Cap(string(f)), true
+	}
 	if err != nil {
 		return Cap("error: " + err.Error()), true
 	}

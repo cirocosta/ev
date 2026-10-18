@@ -16,7 +16,7 @@ func newSet(t *testing.T) (*Set, string) {
 	dir := t.TempDir()
 	shells := shell.New(os.Environ())
 	t.Cleanup(shells.Close)
-	return New(dir, shells), dir
+	return New(dir, shells, nil), dir
 }
 
 func run(t *testing.T, s *Set, name, args string) (string, bool) {

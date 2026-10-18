@@ -13,6 +13,7 @@ import (
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 // step is one scripted model response.
@@ -89,11 +90,18 @@ type harness struct {
 
 func newHarness(t *testing.T, steps ...step) *harness {
 	t.Helper()
+	return newHarnessWith(t, nil, steps...)
+}
+
+// newHarnessWith is newHarness with a subagent runner.
+func newHarnessWith(t *testing.T, subagents tool.Subagents, steps ...step) *harness {
+	t.Helper()
 	model := &fake{steps: steps}
 	manager, err := NewManager(Deps{
-		Dir:      filepath.Join(t.TempDir(), "sessions"),
-		Provider: func(event.Settings) (llm.Provider, error) { return model, nil },
-		Window:   func(string) int { return 100000 },
+		Dir:       filepath.Join(t.TempDir(), "sessions"),
+		Provider:  func(event.Settings) (llm.Provider, error) { return model, nil },
+		Window:    func(string) int { return 100000 },
+		Subagents: subagents,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -585,5 +593,100 @@ func TestAFullLogDiscardsInputThatCannotStartATurn(t *testing.T) {
 	}
 	if state := s.snapshot(); state.Turn != "" || len(state.Queue()) != 0 {
 		t.Fatalf("turn %q queue %v", state.Turn, state.Queue())
+	}
+}
+
+// fakeSubagents records the subagent calls it runs.
+type fakeSubagents struct {
+	mu       sync.Mutex
+	calls    []tool.Call
+	requests []tool.SubagentRequest
+}
+
+func (f *fakeSubagents) Run(
+	_ context.Context,
+	call tool.Call,
+	request tool.SubagentRequest,
+) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
+	f.requests = append(f.requests, request)
+	return "subagent abc on xps: done in 1s", false
+}
+
+func (f *fakeSubagents) Machines(context.Context) (string, error) {
+	return "xps", nil
+}
+
+func toolNames(specs []llm.ToolSpec) map[string]bool {
+	names := make(map[string]bool, len(specs))
+	for _, spec := range specs {
+		names[spec.Name] = true
+	}
+	return names
+}
+
+func TestSubagentToolsNeedARunnerAndNoParent(t *testing.T) {
+	cases := []struct {
+		name      string
+		subagents tool.Subagents
+		child     bool
+		want      bool
+	}{
+		{name: "runner", subagents: &fakeSubagents{}, want: true},
+		{name: "no runner"},
+		{name: "child", subagents: &fakeSubagents{}, child: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarnessWith(t, c.subagents, say("done"))
+			var parent *event.Parent
+			if c.child {
+				parent = &event.Parent{Session: event.NewID(), Call: "c1"}
+			}
+			s := h.createChild(event.FullAccess, parent)
+			sub := subscribe(t, s)
+			submit(t, s, "a", event.Queue, "hi")
+			await(t, sub, event.TypeTurnEnd)
+			names := toolNames(h.model.request(0).Tools)
+			if names[tool.SubagentTool] != c.want || names[tool.MachinesTool] != c.want {
+				t.Fatalf("tools = %v, want subagent tools %v", names, c.want)
+			}
+		})
+	}
+}
+
+func TestSubagentCallCarriesTheSession(t *testing.T) {
+	runner := &fakeSubagents{}
+	h := newHarnessWith(t, runner,
+		call(tool.SubagentTool, `{"task":"run the tests","machine":"xps"}`), say("done"))
+	env := []string{"EV_TEST=1"}
+	s, err := h.manager.Create(event.NewID(), h.dir, env, event.Settings{
+		Model: "fake", Permissions: event.FullAccess,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := subscribe(t, s)
+	submit(t, s, "a", event.Queue, "delegate")
+	await(t, sub, event.TypeTurnEnd)
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if len(runner.calls) != 1 {
+		t.Fatalf("calls = %+v", runner.calls)
+	}
+	got := runner.calls[0]
+	if got.ID != "c-subagent" || got.Session != s.Info().ID || got.Dir != h.dir ||
+		got.Permissions != event.FullAccess || strings.Join(got.Env, ",") != "EV_TEST=1" {
+		t.Fatalf("call = %+v", got)
+	}
+	want := tool.SubagentRequest{Task: "run the tests", Machine: "xps"}
+	if runner.requests[0] != want {
+		t.Fatalf("request = %+v", runner.requests[0])
+	}
+	second := h.model.request(1).Messages
+	if !strings.Contains(second[len(second)-1].Text, "subagent abc on xps: done") {
+		t.Fatalf("second request = %+v", second)
 	}
 }

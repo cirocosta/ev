@@ -78,7 +78,7 @@ func (h *host) Compacted(summary string, keep int) error {
 
 func loop(provider llm.Provider) *Loop {
 	shells := shell.New(os.Environ())
-	return &Loop{Provider: provider, Tools: tool.New(os.TempDir(), shells)}
+	return &Loop{Provider: provider, Tools: tool.New(os.TempDir(), shells, nil)}
 }
 
 func TestEmptyResponsesEndTheTurn(t *testing.T) {
@@ -153,7 +153,7 @@ func withFakes(
 	fakes map[string]func(context.Context, llm.ToolCall) string,
 ) *Loop {
 	l := loop(provider)
-	l.Tools = fakeTools{Set: tool.New(os.TempDir(), shell.New(os.Environ())), fakes: fakes}
+	l.Tools = fakeTools{Set: tool.New(os.TempDir(), shell.New(os.Environ()), nil), fakes: fakes}
 	return l
 }
 
