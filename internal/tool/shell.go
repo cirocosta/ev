@@ -23,7 +23,7 @@ type shellArgs struct {
 	Command string `json:"command"`
 	Cwd     string `json:"cwd"`
 	ID      string `json:"id"`
-	YieldMS int    `json:"yield_ms"`
+	YieldMS *int   `json:"yield_ms"`
 	Force   bool   `json:"force"`
 }
 
@@ -71,8 +71,8 @@ func runShell(
 	a shellArgs,
 ) (string, *event.Facts, error) {
 	yield := defaultYield
-	if a.YieldMS > 0 {
-		yield = min(time.Duration(a.YieldMS)*time.Millisecond, maxYield)
+	if a.YieldMS != nil && *a.YieldMS >= 0 {
+		yield = min(time.Duration(*a.YieldMS)*time.Millisecond, maxYield)
 	}
 	var (
 		observation shell.Observation
