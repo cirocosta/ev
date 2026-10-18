@@ -119,9 +119,11 @@ enum Row {
     Test(TestRow),
     /// A line of the diff of a file change, under its call.
     Diff(DiffRow),
-    /// The text the model streams, at the end of the running turn, until
-    /// its message replaces it.
-    Stream(usize),
+    /// A block of the text the model streams, at the end of the running
+    /// turn, until its message replaces it: one row per final block and
+    /// one for the blocks that may still change, so that a frame lays out
+    /// only the blocks in view.
+    Stream(usize, usize),
 }
 
 /// A file of a test run, or a case of it when `case` is set.
@@ -222,7 +224,7 @@ pub struct SessionView {
     refs: RefCell<HashMap<Key, Option<Rc<markdown::Refs>>>>,
     /// The text the model streams, and its Markdown, parsed as it grows.
     streamed: Streamed,
-    stream_markdown: RefCell<Growing>,
+    stream_markdown: Growing,
     summary: summary::Summary,
     /// Tool card contents by entry, item, and whether the result arrived,
     /// so that a frame does not parse results again.
@@ -412,7 +414,7 @@ impl SessionView {
             markdown: RefCell::new(HashMap::new()),
             refs: RefCell::new(HashMap::new()),
             streamed: Streamed::default(),
-            stream_markdown: RefCell::default(),
+            stream_markdown: Growing::default(),
             summary: summary::Summary::default(),
             tool_views: RefCell::new(HashMap::new()),
             timeline_open: false,
@@ -521,7 +523,7 @@ impl SessionView {
             }
         }
         if self.streamed.text.is_empty() {
-            self.stream_markdown.take();
+            self.stream_markdown = Growing::default();
         }
         if only_text {
             if streamed {
@@ -1127,9 +1129,12 @@ impl SessionView {
             (row, shape)
         })
         .collect();
-        if let Some(row) = stream_row(&self.transcript, &self.folds, &self.streamed) {
-            rows.push((row, self.streamed.text.len() as u64));
-        }
+        rows.extend(stream_rows(
+            &self.transcript,
+            &self.folds,
+            &self.streamed,
+            &mut self.stream_markdown,
+        ));
         if reset {
             self.list.reset(rows.len());
         } else {
@@ -1146,7 +1151,7 @@ impl SessionView {
                 .count();
             if prefix + suffix != old.len() || old.len() != rows.len() {
                 let count = rows.len() - prefix - suffix;
-                self.splice(prefix..old.len() - suffix, count, &rows);
+                self.splice(prefix..old.len() - suffix, &rows[prefix..prefix + count]);
             }
         }
         self.rows = rows;
@@ -1156,35 +1161,67 @@ impl SessionView {
         }
     }
 
-    /// Has the list measure the rows in `range` again, now `count` rows
-    /// of `rows`. The list moves a reader scrolled inside them to their
-    /// start; one inside the streaming row stays where they were, since
-    /// the row only grew, or became its message.
-    fn splice(&self, range: std::ops::Range<usize>, count: usize, rows: &[(Row, u64)]) {
+    /// Has the list measure the rows in `range` again, now `new`. The
+    /// list would move a reader scrolled inside them to their start: one
+    /// on a row that stays, or inside the streaming rows, whose text only
+    /// grew or became its message, stays where they were.
+    fn splice(&self, range: std::ops::Range<usize>, new: &[(Row, u64)]) {
         let top = self.list.logical_scroll_top();
-        self.list.splice(range.clone(), count);
-        let was_streaming = matches!(self.rows.get(top.item_ix), Some((Row::Stream(_), _)));
-        let same = matches!(
-            rows.get(top.item_ix),
-            Some((Row::Stream(_) | Row::Item(..), _))
-        );
-        if range.contains(&top.item_ix) && was_streaming && same {
+        let keep = match self.rows.get(top.item_ix) {
+            _ if !range.contains(&top.item_ix) => None,
+            Some((Row::Stream(..), _)) => Some(ListOffset {
+                item_ix: range.start,
+                offset_in_item: self.offset_below(range.start, top),
+            }),
+            Some(old) => new.iter().position(|row| row == old).map(|at| ListOffset {
+                item_ix: range.start + at,
+                offset_in_item: top.offset_in_item,
+            }),
+            None => None,
+        };
+        self.list.splice(range, new.len());
+        if let Some(top) = keep {
             self.list.scroll_to(top);
         }
     }
 
-    /// Measures the streaming row again as its text grows, or lays all
-    /// rows out when it appears or goes.
+    /// How far `top` is below the start of row `ix`, by the heights the
+    /// list measured.
+    fn offset_below(&self, ix: usize, top: ListOffset) -> Pixels {
+        let at = |offset: ListOffset| {
+            self.list.scroll_to(offset);
+            -self.list.scroll_px_offset_for_scrollbar().y
+        };
+        let start = at(ListOffset {
+            item_ix: ix,
+            offset_in_item: px(0.),
+        });
+        at(top) - start
+    }
+
+    /// Measures the streaming rows again as the text grows: the rows of
+    /// blocks that became final and the last one. Text frames change no
+    /// other row.
     fn restream(&mut self) {
-        let want = stream_row(&self.transcript, &self.folds, &self.streamed);
-        let last = self.rows.len().wrapping_sub(1);
-        match self.rows.last() {
-            Some(&(row @ Row::Stream(_), _)) if Some(row) == want => {
-                self.rows[last].1 = self.streamed.text.len() as u64;
-                self.splice(last..last + 1, 1, &self.rows);
-            }
-            _ => self.relayout(false),
+        let start = self
+            .rows
+            .iter()
+            .position(|(row, _)| matches!(row, Row::Stream(..)))
+            .unwrap_or(self.rows.len());
+        let new = stream_rows(
+            &self.transcript,
+            &self.folds,
+            &self.streamed,
+            &mut self.stream_markdown,
+        );
+        let old = &self.rows[start..];
+        let same = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        if same == old.len() && same == new.len() {
+            return;
         }
+        self.splice(start + same..self.rows.len(), &new[same..]);
+        self.rows.truncate(start);
+        self.rows.extend(new);
     }
 
     /// What the reader did in the form of a waiting question that changes
@@ -1733,7 +1770,7 @@ impl SessionView {
             Row::Item(entry, item) | Row::Nested(entry, item) => {
                 self.item_card(ix, Key::top(entry, item), turn.items.get(item), view)
             }
-            Row::Stream(_) => self.stream_card(ix),
+            Row::Stream(_, part) => self.stream_card(ix, part),
             Row::Note(_) => empty(),
         };
         let top = self.spacing(row, previous);
@@ -1926,16 +1963,18 @@ impl SessionView {
         }
     }
 
-    /// The streaming text, drawn as its message will be. Only the text
-    /// added since the last frame is parsed, with the blocks it may
-    /// change.
-    fn stream_card(&self, ix: usize) -> AnyElement {
+    /// A part of the streaming text, drawn as its message will be: a
+    /// final block, or the blocks that may still change. The first part
+    /// carries the message's copy button.
+    fn stream_card(&self, ix: usize, part: usize) -> AnyElement {
         let _trace = crate::perf::span("stream");
-        let text = &self.streamed.text;
-        let mut growing = self.stream_markdown.borrow_mut();
-        growing.update(text);
-        let markdown = markdown::render_parts(&growing.parts(), &markdown::Diagrams::default());
-        cards::assistant(ix, text, markdown, false)
+        let [kept, tail] = self.stream_markdown.parts();
+        let blocks = kept.get(part..=part).unwrap_or(tail);
+        let markdown = markdown::render_parts(&[blocks], &markdown::Diagrams::default());
+        if part > 0 {
+            return markdown;
+        }
+        cards::assistant(ix, &self.streamed.text, markdown, false)
     }
 
     fn tool_card(
@@ -2518,19 +2557,41 @@ fn shape(
                 };
                 u64::from(folds.test_open(row, failed))
             }),
-        // relayout gives the streaming row its own shape; a diff row's
-        // place is part of the row.
-        Row::TurnEnd(_) | Row::Note(_) | Row::Stream(_) | Row::Diff(_) => 0,
+        // relayout gives the streaming rows their own shapes; a diff
+        // row's place is part of the row.
+        Row::TurnEnd(_) | Row::Note(_) | Row::Stream(..) | Row::Diff(_) => 0,
     }
 }
 
-/// The streaming row, while the running turn is open and the model
-/// streams text.
-fn stream_row(t: &Transcript, folds: &Folds, streamed: &Streamed) -> Option<Row> {
+/// The entry of the turn whose streaming text shows, while the running
+/// turn is open and the model streams text.
+fn stream_entry(t: &Transcript, folds: &Folds, streamed: &Streamed) -> Option<usize> {
     let entry = t.entries.len().checked_sub(1)?;
     let running = matches!(t.entries.get(entry), Some(Entry::Turn(turn)) if turn.end.is_none());
-    (running && !streamed.text.is_empty() && folds.open.contains(&entry))
-        .then_some(Row::Stream(entry))
+    (running && !streamed.text.is_empty() && folds.open.contains(&entry)).then_some(entry)
+}
+
+/// The streaming rows with their shapes, after parsing what the text
+/// added: a row per final block, which never changes, then one for the
+/// blocks that may, shaped by the text's length.
+fn stream_rows(
+    t: &Transcript,
+    folds: &Folds,
+    streamed: &Streamed,
+    growing: &mut Growing,
+) -> Vec<(Row, u64)> {
+    let Some(entry) = stream_entry(t, folds, streamed) else {
+        return Vec::new();
+    };
+    growing.update(&streamed.text);
+    let [kept, tail] = growing.parts();
+    let mut rows: Vec<(Row, u64)> = (0..kept.len())
+        .map(|part| (Row::Stream(entry, part), 0))
+        .collect();
+    if !tail.is_empty() || rows.is_empty() {
+        rows.push((Row::Stream(entry, kept.len()), streamed.text.len() as u64));
+    }
+    rows
 }
 
 fn step_shape(t: &Transcript, folds: &Folds, call: (usize, usize), step: Step) -> u64 {
@@ -2602,7 +2663,7 @@ fn row_entry(row: Row) -> usize {
         | Row::Plan(e, _)
         | Row::TurnEnd(e)
         | Row::Note(e)
-        | Row::Stream(e)
+        | Row::Stream(e, _)
         | Row::Child((e, _), _)
         | Row::Test(TestRow { entry: e, .. })
         | Row::Diff(DiffRow { entry: e, .. }) => e,
@@ -3370,17 +3431,44 @@ mod tests {
         let mut folds = Folds::default();
         open_all(&ended, &mut folds);
         let e = running.entries.len() - 1;
+        assert_eq!(stream_entry(&running, &folds, &streamed), Some(e));
         assert_eq!(
-            stream_row(&running, &folds, &streamed),
-            Some(Row::Stream(e))
-        );
-        assert_eq!(
-            stream_row(&ended, &folds, &streamed),
+            stream_entry(&ended, &folds, &streamed),
             None,
             "the turn ended"
         );
-        assert_eq!(stream_row(&running, &folds, &Streamed::default()), None);
+        assert_eq!(stream_entry(&running, &folds, &Streamed::default()), None);
         folds.open.clear();
-        assert_eq!(stream_row(&running, &folds, &streamed), None, "folded");
+        assert_eq!(stream_entry(&running, &folds, &streamed), None, "folded");
+    }
+
+    #[test]
+    fn streamed_text_shows_a_row_per_final_block() {
+        let mut events = events("plan");
+        events.pop();
+        let running = Transcript::from_events(&events);
+        let mut folds = Folds::default();
+        open_all(&running, &mut folds);
+        let e = running.entries.len() - 1;
+        let mut growing = Growing::default();
+        let mut streamed = Streamed {
+            text: "## So far".into(),
+            gap: false,
+        };
+        let rows = stream_rows(&running, &folds, &streamed, &mut growing);
+        assert_eq!(rows, [(Row::Stream(e, 0), 9)]);
+        streamed.text.push_str("\n\nOne.\n\nTwo.\n\nThree");
+        let rows = stream_rows(&running, &folds, &streamed, &mut growing);
+        let parts: Vec<Row> = rows.iter().map(|(row, _)| *row).collect();
+        assert_eq!(parts.len(), growing.parts()[0].len() + 1);
+        assert!(parts.len() > 1, "final blocks get rows of their own");
+        assert_eq!(
+            rows.last(),
+            Some(&(Row::Stream(e, parts.len() - 1), streamed.text.len() as u64))
+        );
+        assert!(
+            rows[..rows.len() - 1].iter().all(|(_, shape)| *shape == 0),
+            "final blocks never change"
+        );
     }
 }

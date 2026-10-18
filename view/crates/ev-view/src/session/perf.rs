@@ -34,7 +34,7 @@ pub const CASES: &[Case] = &[
     // frames: a frame at 120 Hz is 8.3 ms, all of it for the slowest.
     Case::new("transcript.first_frame", 50_000, transcript_first_frame),
     Case::new("transcript.scroll", 8_333, transcript_scroll),
-    // the last frames of a long answer take about 7 ms.
+    // a frame lays out only the blocks of the answer in view: about 1 ms.
     Case::new("session.stream", 12_000, session_stream),
     Case::new("timeline.first_frame", 80_000, timeline_first_frame),
     // too slow: about 20 ms an event on this session, which lays out the
