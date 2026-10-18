@@ -170,13 +170,16 @@ impl Client {
     }
 
     pub fn list(&self) -> Result<Vec<SessionInfo>, Error> {
-        self.get_json("/v1/sessions")
+        // go encodes an empty list as null.
+        let list: Option<Vec<SessionInfo>> = self.get_json("/v1/sessions")?;
+        Ok(list.unwrap_or_default())
     }
 
     /// The machines of the tailnet, from the local server. A server
     /// without a tailnet refuses with `not_found`.
     pub fn machines(&self) -> Result<Vec<Machine>, Error> {
-        self.get_json("/v1/machines")
+        let list: Option<Vec<Machine>> = self.get_json("/v1/machines")?;
+        Ok(list.unwrap_or_default())
     }
 
     fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
