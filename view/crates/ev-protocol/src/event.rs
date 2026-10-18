@@ -21,6 +21,7 @@ pub const TYPE_SETTINGS: &str = "settings";
 
 // live-only frames: no sequence number, never persisted, may be missed.
 pub const TYPE_STATUS: &str = "status";
+pub const TYPE_TEXT: &str = "text";
 pub const TYPE_LIVE: &str = "live";
 pub const TYPE_CONTROL: &str = "control";
 pub const TYPE_PING: &str = "ping";
@@ -71,6 +72,8 @@ pub struct Event {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<Text>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<Live>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -557,13 +560,88 @@ pub struct Status {
     pub activity: String,
 }
 
-/// Ends the replay of an attach with the state no persisted event holds.
+/// Continues the text the model streams in turn `turn`: `delta` starts
+/// at byte `offset` of the text of the current model call.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Text {
+    #[serde(default)]
+    pub turn: String,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub delta: String,
+}
+
+/// Ends the replay of an attach with the state no persisted event holds,
+/// including the text the current model call streamed so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Live {
     #[serde(default)]
     pub status: Status,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub controller: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+/// The text a client has of the model call that streams: the live frame
+/// starts it, text frames extend it, and the assistant message or the end
+/// of the turn clears it. `gap` is set when a frame was missed; the text
+/// then stays as it was until it clears. Mirrors `event.Streamed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Streamed {
+    pub text: String,
+    pub gap: bool,
+}
+
+impl Streamed {
+    /// Folds `e` into the streamed text and reports whether it changed.
+    pub fn apply(&mut self, e: &Event) -> bool {
+        match e.kind.as_str() {
+            TYPE_TEXT => e.text.as_ref().is_some_and(|t| self.extend(t)),
+            TYPE_LIVE => {
+                let text = e.live.as_ref().map(|l| l.text.as_str()).unwrap_or_default();
+                let changed = self.text != text;
+                *self = Self {
+                    text: text.to_string(),
+                    gap: false,
+                };
+                changed
+            }
+            TYPE_TURN_START | TYPE_TURN_END => self.clear(),
+            TYPE_MESSAGE if e.message.as_ref().is_some_and(|m| m.role == ROLE_ASSISTANT) => {
+                self.clear()
+            }
+            _ => false,
+        }
+    }
+
+    /// Drops the text, as when the session view starts over.
+    pub fn clear(&mut self) -> bool {
+        let changed = !self.text.is_empty();
+        *self = Self::default();
+        changed
+    }
+
+    /// Appends the part of `t` the text lacks; an overlap, as after an
+    /// attach whose live text was ahead of the frames, is skipped.
+    fn extend(&mut self, t: &Text) -> bool {
+        let have = self.text.len();
+        let end = t.offset + t.delta.len();
+        if self.gap || end <= have {
+            return false;
+        }
+        if t.offset > have {
+            self.gap = true;
+            return false;
+        }
+        match t.delta.get(have - t.offset..) {
+            Some(rest) => self.text.push_str(rest),
+            // the overlap ends inside a character: the frames disagree.
+            None => self.gap = true,
+        }
+        !self.gap
+    }
 }
 
 /// Names the client that controls the session.
