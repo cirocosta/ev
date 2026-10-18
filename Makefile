@@ -1,4 +1,4 @@
-.PHONY: build install test test-short check fmt view view-run view-install view-check view-test
+.PHONY: build install test test-short check fmt view view-run view-install view-check view-test view-perf
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
@@ -41,3 +41,8 @@ view-check:
 
 view-test:
 	cd view && cargo test
+
+# view-perf times what the view does per event on a long session, in
+# release, and fails over budget; run it after changes to the timeline.
+view-perf:
+	cd view && cargo test --release -p ev-view perf -- --ignored --nocapture

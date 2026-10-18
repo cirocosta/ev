@@ -2441,6 +2441,9 @@ pub fn short(id: &str) -> &str {
 }
 
 #[cfg(test)]
+mod perf;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ev_protocol::Event;

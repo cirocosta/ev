@@ -5,6 +5,7 @@
 ```sh
 make fmt check test
 make view-check view-test   # after changes under view/
+make view-perf              # after changes to the timeline: prints and checks timings
 ```
 
 Commit subjects are lowercase `area: summary`, at most 50 characters; wrap

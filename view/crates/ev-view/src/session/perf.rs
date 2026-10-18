@@ -1,0 +1,193 @@
+//! Timing of what a session view does for each event, on a long session
+//! built from a recorded one. Run it with `make view-perf`: it fails when
+//! an update would take a noticeable part of a frame.
+
+use std::collections::HashMap;
+use std::hint::black_box;
+use std::time::{Duration, Instant};
+
+use ev_protocol::{Entry, Event, TYPE_TURN_START, Transcript};
+use serde_json::Value;
+
+use super::{Child, Folds, Row, rows, shape, wanted_children};
+use crate::summary;
+
+/// Copies of the recorded turns: 38001 events in 3000 turns, longer than
+/// any real session, so that work growing faster than the log fails.
+const REPEATS: usize = 1000;
+/// The events timed one by one at the end of the session.
+const TIMED: usize = 400;
+/// Half a frame at 120 Hz, leaving the rest to layout and paint. On an
+/// Apple M2 laptop an update takes about 0.6 ms with the running turn open and
+/// 1.2 ms with every turn open; each grows with the length of the log.
+const UPDATE_BUDGET: Duration = Duration::from_millis(4);
+/// Opening a long session should feel instant; it takes about 25 ms.
+const LOAD_BUDGET: Duration = Duration::from_millis(150);
+
+#[test]
+#[ignore = "timing; run in release with make view-perf"]
+fn long_session_updates_fit_in_a_frame() {
+    let events = long_session(REPEATS);
+    let turns = Transcript::from_events(&events).turns().count();
+
+    let load = (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            black_box(Transcript::from_events(&events));
+            start.elapsed()
+        })
+        .min()
+        .unwrap();
+    let live = updates(&events, false);
+    let open = updates(&events, true);
+
+    println!(
+        "perf events={} turns={turns} load_ms={:.2} live_p50_us={} live_p95_us={} \
+         open_p50_us={} open_p95_us={} open_max_us={}",
+        events.len(),
+        load.as_secs_f64() * 1e3,
+        live.p50.as_micros(),
+        live.p95.as_micros(),
+        open.p50.as_micros(),
+        open.p95.as_micros(),
+        open.max.as_micros(),
+    );
+    assert!(load < LOAD_BUDGET, "loading took {load:?}");
+    assert!(
+        live.p95 < UPDATE_BUDGET,
+        "an update with one open turn: {live:?}"
+    );
+    assert!(
+        open.p95 < UPDATE_BUDGET,
+        "an update with every turn open: {open:?}"
+    );
+}
+
+#[derive(Debug)]
+struct Timings {
+    p50: Duration,
+    p95: Duration,
+    max: Duration,
+}
+
+/// Replays the session and times the work of `SessionView::apply` for
+/// each of its last events: the fold, the children it follows, rows and
+/// their shapes, the splice of the rows that changed, and the summary.
+/// As in `apply` once live, each turn opens as it starts and stays open;
+/// with `all_open`, the earlier turns are open too.
+fn updates(events: &[Event], all_open: bool) -> Timings {
+    let split = events.len() - TIMED;
+    let mut t = Transcript::from_events(&events[..split]);
+    let mut folds = Folds::default();
+    if all_open {
+        folds.open.extend(
+            t.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| matches!(e, Entry::Turn(_)))
+                .map(|(i, _)| i),
+        );
+    }
+    let children = HashMap::new();
+    let mut shown = layout(&t, &folds, &children);
+    let mut times = Vec::with_capacity(TIMED);
+    for e in &events[split..] {
+        let start = Instant::now();
+        t.push(e);
+        let pushed = start.elapsed();
+        if e.kind == TYPE_TURN_START {
+            folds.open.insert(t.entries.len() - 1);
+        }
+        let start = Instant::now();
+        black_box(wanted_children(&t, &folds, true, false));
+        let rows = layout(&t, &folds, &children);
+        black_box(changed(&shown, &rows));
+        shown = rows;
+        black_box(summary::summarize(&t, chrono::Utc::now().fixed_offset()));
+        times.push(pushed + start.elapsed());
+    }
+    times.sort();
+    Timings {
+        p50: times[times.len() / 2],
+        p95: times[times.len() * 95 / 100],
+        max: times[times.len() - 1],
+    }
+}
+
+fn layout(
+    t: &Transcript,
+    folds: &Folds,
+    children: &HashMap<(usize, usize), Child>,
+) -> Vec<(Row, u64)> {
+    rows(t, folds, children)
+        .into_iter()
+        .map(|row| (row, shape(t, folds, children, row)))
+        .collect()
+}
+
+/// Counts the rows that stay at the start and at the end, as `relayout`
+/// does to splice only the middle.
+fn changed(old: &[(Row, u64)], new: &[(Row, u64)]) -> (usize, usize) {
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let room = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    (prefix, suffix)
+}
+
+/// Repeats the turns of the recorded multi-turn session, with
+/// ids made unique, so that it folds like one long session.
+fn long_session(repeats: usize) -> Vec<Event> {
+    let path = format!(
+        "{}/../ev-protocol/tests/fixtures/multiturn.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let recorded: Vec<Value> = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    // keep the session event; leave out the close, so turns can follow.
+    let (head, body) = recorded.split_first().unwrap();
+    let body = &body[..body.len() - 1];
+    let mut values = vec![head.clone()];
+    for copy in 0..repeats {
+        for e in body {
+            let mut e = e.clone();
+            suffix_ids(&mut e, copy);
+            values.push(e);
+        }
+    }
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut v)| {
+            v["seq"] = (i as u64 + 1).into();
+            serde_json::from_value(v).unwrap()
+        })
+        .collect()
+}
+
+/// Makes the ids of inputs, turns and tool calls unique to one
+/// copy of the recorded turns.
+fn suffix_ids(v: &mut Value, copy: usize) {
+    match v {
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                match (key.as_str(), value) {
+                    ("id" | "input" | "tool_call_id", Value::String(id)) => {
+                        *id = format!("{id}-{copy}");
+                    }
+                    (_, value) => suffix_ids(value, copy),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| suffix_ids(item, copy)),
+        _ => {}
+    }
+}
