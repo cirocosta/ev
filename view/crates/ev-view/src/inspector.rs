@@ -13,6 +13,9 @@ use crate::session::{OpenSession, SessionView, short};
 use crate::summary::{Activity, Summary};
 use crate::theme;
 
+/// The sections that start folded: only the session's facts show.
+pub const FOLDED: [&str; 4] = ["Activity", "Linked sessions", "Tools", "Files"];
+
 /// A section the reader can fold: a header with a disclosure mark and a
 /// count, then its rows.
 struct Section<'a> {

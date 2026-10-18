@@ -34,7 +34,9 @@ impl Control {
 /// A client id in words: terminals use plain ids, viewers and subagent
 /// runners a prefix.
 pub fn who(client: &str) -> &'static str {
-    if client.starts_with("ev-view-") {
+    if client == "?" {
+        "another client"
+    } else if client.starts_with("ev-view-") {
         "another viewer"
     } else if client.starts_with("subagent-") {
         "its parent session"
@@ -216,6 +218,7 @@ mod tests {
             Control::Other("3f2a".to_string())
         );
         assert_eq!(who("ev-view-1f-2a"), "another viewer");
+        assert_eq!(who("?"), "another client");
         assert_eq!(who("subagent-3f2a"), "its parent session");
         assert_eq!(who("0123456789abcdef0123456789abcdef"), "a terminal");
     }

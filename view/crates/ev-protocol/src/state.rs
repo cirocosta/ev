@@ -100,6 +100,11 @@ impl State {
         &self.queue
     }
 
+    /// Whether the server recorded an input with this id.
+    pub fn seen(&self, id: &str) -> bool {
+        self.seen.contains(id)
+    }
+
     fn apply_session(&mut self, e: &Event) -> Result<(), String> {
         let session = e.session.as_ref().filter(|s| !s.id.is_empty());
         let session = session.ok_or("missing session")?;

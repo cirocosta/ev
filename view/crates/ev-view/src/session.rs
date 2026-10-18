@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use ev_client::{Client, Signal};
 use ev_protocol::{
-    Entry, Input, Item, TYPE_CONTROL, TYPE_INPUT, TYPE_LIVE, TYPE_STATUS, Transcript, Turn,
+    Entry, Input, Item, TYPE_CONTROL, TYPE_INPUT, TYPE_LIVE, TYPE_STATUS, TYPE_TURN_START,
+    Transcript, Turn,
 };
 use gpui::{
     AnyElement, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ListAlignment,
@@ -62,8 +63,8 @@ struct Folds {
     calls: HashSet<(usize, usize)>,
     /// Runs of calls shown one per line, by entry and first item.
     runs: HashSet<(usize, usize)>,
-    /// Turns shown as one line, by entry.
-    turns: HashSet<usize>,
+    /// Turns shown open, by entry; the others show as one line.
+    open: HashSet<usize>,
     /// Prompts and open calls that show all of their text, not only its
     /// start.
     full: HashSet<(usize, usize)>,
@@ -98,6 +99,12 @@ pub struct SessionView {
     editor: Entity<Editor>,
     /// Input this viewer sent that the server has not yet recorded.
     sending: Vec<Input>,
+    /// Input that failed to send, back in the box with its id.
+    unsent: Option<Input>,
+    /// Calls that need control, run in order by one worker.
+    jobs: async_channel::Sender<Job>,
+    /// Counts the frames that named a controller.
+    control_frames: u64,
     /// Why the last send failed, or what the next Enter does.
     notice: Option<String>,
     /// Enter was pressed once while another client had control; a second
@@ -107,9 +114,27 @@ pub struct SessionView {
     stopping: Option<String>,
     /// The approval this viewer answered, until the decision arrives.
     deciding: Option<String>,
+    /// The stream has replayed the log and now sends events as they
+    /// happen; a turn that starts from then on opens.
+    replayed: bool,
     _follow: Task<()>,
+    _worker: Task<()>,
     _editor: [Subscription; 2],
 }
+
+type Call = Box<dyn FnOnce(&Client, &str) -> Outcome + Send>;
+type Done = Box<dyn FnOnce(&mut SessionView, Outcome, &mut Context<SessionView>)>;
+type Outcome = Result<(), ev_client::Error>;
+
+/// A call that needs control and what to do with its result.
+struct Job {
+    claim: bool,
+    call: Call,
+    done: Done,
+}
+
+/// The controller after a refusal named none: another client has it.
+const UNKNOWN: &str = "?";
 
 impl EventEmitter<OpenSession> for SessionView {}
 
@@ -136,6 +161,8 @@ impl SessionView {
         let tail = at_tail.clone();
         list.set_scroll_handler(move |e, _, _| tail.set(e.visible_range.end >= e.count));
         let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx));
+        let (jobs, rx) = async_channel::unbounded();
+        let worker = Self::worker(rx, client.clone(), id.clone(), cx);
         let events = [
             cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| match e {
                 EditorEvent::Send => view.send(false, false, cx),
@@ -161,7 +188,7 @@ impl SessionView {
             activity: String::new(),
             connection: Connection::Connecting,
             folds: Folds::default(),
-            closed_sections: HashSet::new(),
+            closed_sections: inspector::FOLDED.into_iter().collect(),
             markdown: RefCell::new(HashMap::new()),
             summary: summary::Summary::default(),
             tool_views: RefCell::new(HashMap::new()),
@@ -171,11 +198,16 @@ impl SessionView {
             controller: String::new(),
             editor,
             sending: Vec::new(),
+            unsent: None,
+            jobs,
+            control_frames: 0,
             notice: None,
             confirm: false,
             stopping: None,
             deciding: None,
+            replayed: false,
             _follow: task,
+            _worker: worker,
             _editor: events,
         }
     }
@@ -189,6 +221,7 @@ impl SessionView {
                 Followed::Signal(Signal::Reset) => {
                     self.transcript = Transcript::default();
                     self.folds = Folds::default();
+                    self.replayed = false;
                     self.markdown.borrow_mut().clear();
                     self.tool_views.borrow_mut().clear();
                     self.timeline_turn = None;
@@ -205,9 +238,20 @@ impl SessionView {
                         let live = e.live.unwrap_or_default();
                         self.activity = live.status.activity;
                         self.controller = live.controller;
+                        self.control_frames += 1;
+                        if !self.replayed {
+                            self.replayed = true;
+                            // a turn that runs when the reader arrives opens.
+                            if self.transcript.state.turn.is_some()
+                                && let Some(last) = self.turn_entries().last()
+                            {
+                                self.folds.open.insert(*last);
+                            }
+                        }
                     }
                     TYPE_CONTROL => {
                         self.controller = e.control.map(|c| c.client).unwrap_or_default();
+                        self.control_frames += 1;
                     }
                     _ => {
                         if e.kind == TYPE_INPUT
@@ -216,9 +260,19 @@ impl SessionView {
                             self.sending.retain(|s| s.id != input.id);
                         }
                         self.transcript.push(&e);
+                        if e.kind == TYPE_TURN_START && self.replayed {
+                            let last = self.transcript.entries.len().saturating_sub(1);
+                            self.folds.open.insert(last);
+                        }
                     }
                 },
-                Followed::Ended(why) => self.connection = Connection::Ended(why),
+                Followed::Ended(why) => {
+                    // nothing more will arrive to settle what waits.
+                    self.connection = Connection::Ended(why);
+                    self.sending.clear();
+                    self.stopping = None;
+                    self.deciding = None;
+                }
             }
         }
         let state = &self.transcript.state;
@@ -282,64 +336,54 @@ impl SessionView {
         };
         self.confirm = false;
         self.notice = None;
+        // text that failed to send keeps its id, so a send that reached
+        // the server after all is not recorded twice.
+        let id = match self.unsent.take() {
+            Some(unsent) if unsent.text == text => unsent.id,
+            _ => ev_client::new_input_id(),
+        };
         let input = Input {
-            id: ev_client::new_input_id(),
+            id,
             text,
             mode: if queue { "queue" } else { "steer" }.into(),
         };
         self.sending.push(input.clone());
         self.editor.update(cx, |editor, cx| editor.set_text("", cx));
         self.at_tail.set(true);
-        let (client, session) = (self.client.clone(), self.id.clone());
-        cx.spawn(async move |this, cx| {
-            let sent = input.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    if claim {
-                        client.claim(&session)?;
-                    }
-                    client.submit(&session, &sent)
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| view.sent(&input, claim, result, cx));
-        })
-        .detach();
+        let sent = input.clone();
+        self.run(
+            claim,
+            move |client, session| client.submit(session, &sent),
+            move |view, result, cx| view.sent(input, result, cx),
+        );
         cx.notify();
     }
 
-    fn sent(
-        &mut self,
-        input: &Input,
-        claimed: bool,
-        result: Result<(), ev_client::Error>,
-        cx: &mut Context<Self>,
-    ) {
-        match result {
-            // the server names the controller in a control frame; until it
-            // arrives, or when nobody had control and the send took it
-            // without one, this viewer has it.
-            Ok(()) if claimed || self.controller.is_empty() => {
-                self.controller = self.client.id().to_string();
-            }
-            Ok(()) => {}
-            Err(err) => {
-                self.sending.retain(|s| s.id != input.id);
-                if self.editor.read(cx).text().is_empty() {
-                    self.editor
-                        .update(cx, |editor, cx| editor.set_text(&input.text, cx));
-                }
-                self.notice = Some(match err.code() {
-                    Some("not_controller") => {
-                        self.controller = "unknown".into();
-                        "Another client took control first; your message is back in the box".into()
-                    }
-                    Some("closed") => "This session is closed".into(),
-                    _ => format!("Could not send: {err}"),
-                });
-            }
+    fn sent(&mut self, input: Input, result: Result<(), ev_client::Error>, cx: &mut Context<Self>) {
+        // a sent input leaves the list when the server records it.
+        let Err(err) = result else { return };
+        self.sending.retain(|s| s.id != input.id);
+        // the request failed on its way back, but the input arrived.
+        if self.transcript.state.seen(&input.id) {
+            return;
         }
-        cx.notify();
+        let typed = self.editor.read(cx).text().trim().to_string();
+        let text = if typed.is_empty() {
+            input.text.clone()
+        } else {
+            format!("{}\n{typed}", input.text)
+        };
+        self.editor
+            .update(cx, |editor, cx| editor.set_text(&text, cx));
+        self.notice = Some(match err.code() {
+            Some("not_controller") => {
+                self.controller = UNKNOWN.into();
+                "Another client took control first; your message is back in the box".into()
+            }
+            Some("closed") => "This session is closed".into(),
+            _ => format!("Could not send: {err}. Your message is back in the box."),
+        });
+        self.unsent = Some(input);
     }
 
     /// Esc in the box stops the running turn, but never takes control.
@@ -365,68 +409,111 @@ impl SessionView {
             return;
         };
         self.stopping = Some(turn.clone());
-        self.act("stop the turn", cx, move |client, session| {
-            client.interrupt(session, &turn)
-        });
+        self.notice = None;
+        let claim = matches!(self.control(), Control::Other(_));
+        self.run(
+            claim,
+            move |client, session| client.interrupt(session, &turn),
+            |view, result, _| {
+                if let Err(err) = result {
+                    view.stopping = None;
+                    view.failed("stop the turn", &err);
+                }
+            },
+        );
+        cx.notify();
     }
 
     /// Answers an approval, taking control first when another client has
     /// it; the row that calls this says so.
     pub fn decide(&mut self, approval: String, approved: bool, cx: &mut Context<Self>) {
         self.deciding = Some(approval.clone());
+        self.notice = None;
         let decision = ev_protocol::Decision {
             approval,
             approved,
             reason: String::new(),
         };
-        self.act("answer the approval", cx, move |client, session| {
-            client.decide(session, &decision)
+        let claim = matches!(self.control(), Control::Other(_));
+        self.run(
+            claim,
+            move |client, session| client.decide(session, &decision),
+            |view, result, _| {
+                if let Err(err) = result {
+                    view.deciding = None;
+                    view.failed("answer the approval", &err);
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn failed(&mut self, what: &str, err: &ev_client::Error) {
+        self.notice = Some(if err.code() == Some("not_controller") {
+            self.controller = UNKNOWN.into();
+            format!("Could not {what}: another client took control first")
+        } else {
+            format!("Could not {what}: {err}")
         });
     }
 
-    /// Runs a call that needs control on a thread, claiming first when
-    /// another client has control.
-    fn act(
+    /// Queues a call that needs control. Calls run one at a time, in the
+    /// order the reader made them, each claiming first when `claim` says.
+    fn run(
         &mut self,
-        what: &'static str,
-        cx: &mut Context<Self>,
+        claim: bool,
         call: impl FnOnce(&Client, &str) -> Result<(), ev_client::Error> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<(), ev_client::Error>, &mut Context<Self>) + 'static,
     ) {
-        let claim = matches!(self.control(), Control::Other(_));
-        self.notice = None;
-        let (client, session) = (self.client.clone(), self.id.clone());
+        let job = Job {
+            claim,
+            call: Box::new(call),
+            done: Box::new(done),
+        };
+        let _ = self.jobs.try_send(job);
+    }
+
+    /// Takes queued calls in order and applies each result.
+    fn worker(
+        rx: async_channel::Receiver<Job>,
+        client: Client,
+        session: String,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    if claim {
-                        client.claim(&session)?;
-                    }
-                    call(&client, &session)
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                match result {
-                    Ok(()) if claim || view.controller.is_empty() => {
+            while let Ok(job) = rx.recv().await {
+                let Ok(frames) = this.read_with(cx, |view, _| view.control_frames) else {
+                    return;
+                };
+                let (client, session) = (client.clone(), session.clone());
+                let Job { claim, call, done } = job;
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if claim {
+                            client.claim(&session)?;
+                        }
+                        call(&client, &session)
+                    })
+                    .await;
+                let applied = this.update(cx, |view, cx| {
+                    // a control frame names the controller; without one
+                    // since the call started, a call that took control,
+                    // or found nobody with it, leaves this viewer in control.
+                    if result.is_ok()
+                        && view.control_frames == frames
+                        && (claim || view.controller.is_empty())
+                    {
                         view.controller = view.client.id().to_string();
                     }
-                    Ok(()) => {}
-                    Err(err) => {
-                        view.stopping = None;
-                        view.deciding = None;
-                        view.notice = Some(if err.code() == Some("not_controller") {
-                            view.controller = "unknown".into();
-                            format!("Could not {what}: another client took control first")
-                        } else {
-                            format!("Could not {what}: {err}")
-                        });
-                    }
+                    done(view, result, cx);
+                    cx.notify();
+                });
+                if applied.is_err() {
+                    return;
                 }
-                cx.notify();
-            });
+            }
         })
-        .detach();
-        cx.notify();
     }
 
     /// Input that waits: sent by this viewer and not yet recorded, or
@@ -506,7 +593,7 @@ impl SessionView {
 
     /// Folds a turn into its header, or unfolds it.
     pub fn toggle_turn(&mut self, entry: usize, cx: &mut Context<Self>) {
-        Self::fold(&mut self.folds.turns, entry);
+        Self::fold(&mut self.folds.open, entry);
         self.at_tail.set(false);
         self.relayout(false);
         cx.notify();
@@ -514,11 +601,10 @@ impl SessionView {
 
     /// Folds every turn, or unfolds them all when all are folded.
     fn toggle_all(&mut self, cx: &mut Context<Self>) {
-        let turns = self.turn_entries();
-        if turns.iter().all(|e| self.folds.turns.contains(e)) {
-            self.folds.turns.clear();
+        if self.folds.open.is_empty() {
+            self.folds.open.extend(self.turn_entries());
         } else {
-            self.folds.turns.extend(turns);
+            self.folds.open.clear();
         }
         self.at_tail.set(false);
         self.relayout(false);
@@ -546,7 +632,7 @@ impl SessionView {
 
     /// Scrolls the transcript to an item, such as a clicked timeline bar.
     pub fn reveal(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
-        self.folds.turns.remove(&key.0);
+        self.folds.open.insert(key.0);
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
             && let Some((start, _)) = runs(turn).into_iter().find(|r| r.0 <= key.1 && key.1 < r.1)
         {
@@ -675,12 +761,12 @@ impl SessionView {
             .map(|r| r.0);
         let body = match row {
             Row::Turn(entry) => {
-                let collapsed = self.folds.turns.contains(&entry).then(|| prompt(turn));
+                let collapsed = (!self.folds.open.contains(&entry)).then(|| prompt(turn));
                 let header =
                     cards::turn_header(turn, self.turn_number(entry), entry, collapsed, view);
                 let top = match previous {
                     None => 20.,
-                    Some(Row::Turn(e)) if self.folds.turns.contains(&e) => 6.,
+                    Some(Row::Turn(e)) if !self.folds.open.contains(&e) => 6.,
                     Some(_) => 36.,
                 };
                 return pad(header, top);
@@ -852,7 +938,7 @@ fn rows(t: &Transcript, folds: &Folds) -> Vec<Row> {
             }
         };
         rows.push(Row::Turn(entry));
-        if folds.turns.contains(&entry) {
+        if !folds.open.contains(&entry) {
             continue;
         }
         let runs = runs(turn);
@@ -885,7 +971,7 @@ fn shape(t: &Transcript, folds: &Folds, row: Row) -> u64 {
     };
     match row {
         Row::Turn(entry) => {
-            u64::from(turn.end.is_some()) | u64::from(folds.turns.contains(&entry)) << 1
+            u64::from(turn.end.is_some()) | u64::from(folds.open.contains(&entry)) << 1
         }
         Row::Run(entry, start) => {
             let end = runs(turn)
@@ -948,7 +1034,7 @@ impl SessionView {
         let status = self.status();
         let all_folded = {
             let turns = self.turn_entries();
-            !turns.is_empty() && turns.iter().all(|e| self.folds.turns.contains(e))
+            !turns.is_empty() && self.folds.open.is_empty()
         };
         cards::drag_region("session-bar")
             .h(px(theme::BAR))
@@ -1130,6 +1216,17 @@ mod tests {
     fn folds_hide_turns_and_runs() {
         let t = transcript("subagent");
         let mut folds = Folds::default();
+        assert!(
+            rows(&t, &folds).iter().all(|r| matches!(r, Row::Turn(_))),
+            "turns start folded"
+        );
+        folds.open.extend(
+            t.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| matches!(e, Entry::Turn(_)))
+                .map(|(i, _)| i),
+        );
         let open = rows(&t, &folds);
         let entry = match open[0] {
             Row::Turn(entry) => entry,
@@ -1160,7 +1257,7 @@ mod tests {
             "opening a run changes its shape, so the list measures it again"
         );
 
-        folds.turns.insert(entry);
+        folds.open.remove(&entry);
         let folded = rows(&t, &folds);
         assert!(
             !folded
