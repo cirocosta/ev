@@ -10,15 +10,16 @@ use ev_protocol::{
     TYPE_TURN_START, Transcript, Turn,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, IntoElement, KeyDownEvent, ListAlignment,
-    ListOffset, ListState, ParentElement, Pixels, Render, Stateful, Styled, Subscription, Task,
-    Window, div, list, prelude::*, px,
+    AnyElement, Context, Div, ElementId, Entity, EventEmitter, IntoElement, KeyDownEvent,
+    ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, Stateful, Styled,
+    Subscription, Task, Window, div, list, prelude::*, px,
 };
 
 use crate::cards;
 use crate::commands::{self, Command, Pick, Suggestion};
 use crate::composer::{self, Chips, Choice, Composer, Control, Picker, Waiting};
 use crate::crumbs::{self, Reveal, Trail};
+use crate::diff;
 use crate::editor::{Editor, EditorEvent};
 use crate::feed::{self, Followed};
 use crate::flame;
@@ -113,6 +114,8 @@ enum Row {
     /// A file of the tests a shell call ran, or one of its cases, under
     /// that call.
     Test(TestRow),
+    /// A line of the diff of a file change, under its call.
+    Diff(DiffRow),
     /// The text the model streams, at the end of the running turn, until
     /// its message replaces it.
     Stream(usize),
@@ -133,6 +136,23 @@ impl TestRow {
     fn key(self) -> Key {
         Key::top(self.entry, self.item)
     }
+}
+
+/// A line of the diff a call shows, or the row that shows the lines a
+/// long diff hides; `edge` says where it sits in the diff's box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DiffRow {
+    entry: usize,
+    item: usize,
+    line: DiffLine,
+    edge: diff::Edge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DiffLine {
+    Line(usize),
+    /// "Show all", and how many lines it shows.
+    ShowAll(usize),
 }
 
 /// What a reader opened or folded.
@@ -170,6 +190,11 @@ impl Folds {
 
     fn test_open(&self, row: TestRow, failed: bool) -> bool {
         failed != self.tests.contains(&(row.key(), row.file, row.case))
+    }
+
+    /// Whether a call's diff shows: open until the reader folds it.
+    fn diff_open(&self, key: Key) -> bool {
+        !self.calls.contains(&key)
     }
 }
 
@@ -1056,14 +1081,19 @@ impl SessionView {
     /// changed: a splice moves a reader scrolled inside it to its start.
     fn relayout(&mut self, reset: bool) {
         let _trace = crate::perf::span("relayout");
-        let mut rows: Vec<(Row, u64)> = rows(&self.transcript, &self.folds, &self.children)
-            .into_iter()
-            .map(|row| {
-                let shape = shape(&self.transcript, &self.folds, &self.children, row)
-                    ^ self.draft_shape(row);
-                (row, shape)
-            })
-            .collect();
+        let mut rows: Vec<(Row, u64)> = rows_with(
+            &self.transcript,
+            &self.folds,
+            &self.children,
+            &self.tool_views,
+        )
+        .into_iter()
+        .map(|row| {
+            let shape =
+                shape(&self.transcript, &self.folds, &self.children, row) ^ self.draft_shape(row);
+            (row, shape)
+        })
+        .collect();
         if let Some(row) = stream_row(&self.transcript, &self.folds, &self.streamed) {
             rows.push((row, self.streamed.text.len() as u64));
         }
@@ -1515,7 +1545,18 @@ impl SessionView {
     /// Jumps to a call from the inspector: reveals it and opens its
     /// output.
     pub fn jump(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
-        self.folds.calls.insert(Key::top(key.0, key.1));
+        let call = Key::top(key.0, key.1);
+        // a diff shows unless folded; other output shows once opened.
+        let diff = match self.transcript.entries.get(key.0) {
+            Some(Entry::Turn(turn)) => matches!(turn.items.get(key.1),
+                Some(Item::Tool(t)) if tools::has_diff(&t.call, t.result.as_ref())),
+            _ => false,
+        };
+        if diff {
+            self.folds.calls.remove(&call);
+        } else {
+            self.folds.calls.insert(call);
+        }
         self.sync_children(cx);
         self.reveal(key, cx);
     }
@@ -1569,18 +1610,7 @@ impl SessionView {
     }
 
     fn tool_view(&self, key: Key, tool: &ev_protocol::ToolCallItem) -> Rc<ToolView> {
-        let result = tool.result.as_ref();
-        self.tool_views
-            .borrow_mut()
-            .entry((key, result.is_some()))
-            .or_insert_with(|| {
-                Rc::new(ToolView {
-                    status: tools::status(&tool.call, result),
-                    body: tools::body(&tool.call, result),
-                    tests: tools::tests(&tool.call, result),
-                })
-            })
-            .clone()
+        tool_view(&self.tool_views, key, tool)
     }
 
     fn blocks(&self, key: Key, text: &str) -> Rc<Vec<Block>> {
@@ -1660,6 +1690,7 @@ impl SessionView {
             Row::TurnEnd(_) => return pad(cards::turn_end(turn), 10.),
             Row::Child(call, step) => return self.render_step(ix, call, step, previous, view),
             Row::Test(test) => return self.test_row(ix, turn, test, view),
+            Row::Diff(row) => return self.diff_row(ix, turn, row, view),
             Row::Run(entry, start) => self.run_card(ix, turn, Key::top(entry, start), view),
             Row::Plan(entry, item) => self.plan_card(ix, turn, Key::top(entry, item), view),
             Row::Item(entry, item) | Row::Nested(entry, item) => {
@@ -1704,6 +1735,29 @@ impl SessionView {
         };
         let body = cards::hang(body);
         pad(if row.nested { nest(body) } else { body }, 0.)
+    }
+
+    /// A line of a call's diff, in the diff's box under the call.
+    fn diff_row(&self, ix: usize, turn: &Turn, row: DiffRow, view: &Entity<Self>) -> AnyElement {
+        let Some(Item::Tool(tool)) = turn.items.get(row.item) else {
+            return div().into_any_element();
+        };
+        let shown = self.tool_view(Key::top(row.entry, row.item), tool);
+        let tools::Body::Diff(diff) = &shown.body else {
+            return div().into_any_element();
+        };
+        let id = ElementId::NamedInteger("diff".into(), ix as u64);
+        let body = match row.line {
+            DiffLine::Line(line) => diff::row(diff, id, line, row.edge),
+            DiffLine::ShowAll(hidden) => {
+                let view = view.clone();
+                let key = Key::top(row.entry, row.item);
+                diff::show_all(id, hidden, row.edge, move |_, _, cx| {
+                    view.update(cx, |v, cx| v.toggle_full(key, cx));
+                })
+            }
+        };
+        pad(body, 0.)
     }
 
     /// A run of calls that starts at `key`, as one line.
@@ -1823,7 +1877,13 @@ impl SessionView {
             let open = key.call.is_none() && self.folds.tests_open(key, tests.failed > 0);
             return cards::tests(ix, key, tool, tests, open, view);
         }
-        let expanded = self.folds.calls.contains(&key);
+        // this session's diffs show in the rows under the call.
+        let rows = key.call.is_none() && matches!(body, tools::Body::Diff(_));
+        let expanded = if rows {
+            self.folds.diff_open(key)
+        } else {
+            self.folds.calls.contains(&key)
+        };
         // only this session's calls show their children in place.
         let child = match key.call {
             None => self.children.get(&(key.entry, key.item)),
@@ -1832,7 +1892,7 @@ impl SessionView {
         let shown = cards::Shown {
             expanded,
             full: self.folds.full.contains(&key),
-            inline: expanded && child.is_some(),
+            inline: expanded && (child.is_some() || rows),
             live: child.filter(|_| !expanded).and_then(Child::live),
         };
         let machine = key
@@ -1899,7 +1959,9 @@ impl SessionView {
     fn spacing(&self, row: Row, previous: Option<Row>) -> f32 {
         let entries = &self.transcript.entries;
         let quiet = |r: Option<Row>| match r {
-            Some(Row::Run(..) | Row::Nested(..) | Row::Child(..) | Row::Test(_)) => true,
+            Some(Row::Run(..) | Row::Nested(..) | Row::Child(..) | Row::Test(_) | Row::Diff(_)) => {
+                true
+            }
             Some(Row::Item(e, i)) => matches!(
                 entries.get(e),
                 Some(Entry::Turn(t)) if matches!(t.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
@@ -1910,7 +1972,7 @@ impl SessionView {
             Row::Nested(..) => 0.,
             // a child's steps and a test run's files end with a little
             // air under their rule.
-            _ if matches!(previous, Some(Row::Child(..) | Row::Test(_))) => 6.,
+            _ if matches!(previous, Some(Row::Child(..) | Row::Test(_) | Row::Diff(_))) => 6.,
             _ if quiet(Some(row)) && quiet(previous) => 0.,
             _ if quiet(Some(row)) => 6.,
             _ => 10.,
@@ -1950,6 +2012,23 @@ impl SessionView {
                 _ => None,
             },
         })
+    }
+
+    /// This session's calls that show diffs.
+    #[cfg(test)]
+    fn diff_calls(&self) -> Vec<Key> {
+        let mut calls = Vec::new();
+        for (entry, e) in self.transcript.entries.iter().enumerate() {
+            let Entry::Turn(turn) = e else { continue };
+            for (item, i) in turn.items.iter().enumerate() {
+                if let Item::Tool(tool) = i
+                    && tools::has_diff(&tool.call, tool.result.as_ref())
+                {
+                    calls.push(Key::top(entry, item));
+                }
+            }
+        }
+        calls
     }
 
     fn turn_number(&self, entry: usize) -> usize {
@@ -2003,7 +2082,8 @@ fn nest(body: AnyElement) -> AnyElement {
 /// its own line, so that it can open in place, an ask call shows as its
 /// questions, and a test run that failed shows its failures.
 fn joins_runs(item: &Item) -> bool {
-    matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK)
+    matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
+        && !tools::has_diff(&tool.call, tool.result.as_ref()))
         && test_facts(Some(item)).is_none_or(|t| t.totals.failed == 0)
 }
 
@@ -2114,7 +2194,34 @@ fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize)) -> Vec<Step>
     all
 }
 
+/// What a tool card shows, from the cache or built once.
+fn tool_view(views: &ToolCache, key: Key, tool: &ev_protocol::ToolCallItem) -> Rc<ToolView> {
+    let result = tool.result.as_ref();
+    views
+        .borrow_mut()
+        .entry((key, result.is_some()))
+        .or_insert_with(|| {
+            Rc::new(ToolView {
+                status: tools::status(&tool.call, result),
+                body: tools::body(&tool.call, result),
+                tests: tools::tests(&tool.call, result),
+            })
+        })
+        .clone()
+}
+
+#[cfg(test)]
 fn rows(t: &Transcript, folds: &Folds, children: &HashMap<(usize, usize), Child>) -> Vec<Row> {
+    rows_with(t, folds, children, &ToolCache::default())
+}
+
+/// The rows of the transcript, with the diffs of `views`.
+fn rows_with(
+    t: &Transcript,
+    folds: &Folds,
+    children: &HashMap<(usize, usize), Child>,
+    views: &ToolCache,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     for (entry, e) in t.entries.iter().enumerate() {
         let turn = match e {
@@ -2140,6 +2247,7 @@ fn rows(t: &Transcript, folds: &Folds, children: &HashMap<(usize, usize), Child>
                 Step::Item(e, i) => {
                     rows.push(Row::Item(e, i));
                     test_rows(turn, folds, (e, i), false, &mut rows);
+                    diff_rows(turn, folds, views, (e, i), &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
                         let steps = child_steps(&child.transcript, folds, (e, i));
@@ -2202,6 +2310,43 @@ fn test_rows(
             }));
         }
     }
+}
+
+/// The lines of a call's diff while it shows, up to "Show all" unless
+/// the reader asked for all.
+fn diff_rows(
+    turn: &Turn,
+    folds: &Folds,
+    views: &ToolCache,
+    (entry, item): (usize, usize),
+    rows: &mut Vec<Row>,
+) {
+    let Some(Item::Tool(tool)) = turn.items.get(item) else {
+        return;
+    };
+    let key = Key::top(entry, item);
+    if !tools::has_diff(&tool.call, tool.result.as_ref()) || !folds.diff_open(key) {
+        return;
+    }
+    let shown = tool_view(views, key, tool);
+    let tools::Body::Diff(diff) = &shown.body else {
+        return;
+    };
+    let (count, hidden) = diff::shown(diff, folds.full.contains(&key));
+    let total = count + usize::from(hidden > 0);
+    let lines = (0..count).map(DiffLine::Line);
+    let more = (hidden > 0).then_some(DiffLine::ShowAll(hidden));
+    rows.extend(lines.chain(more).enumerate().map(|(n, line)| {
+        Row::Diff(DiffRow {
+            entry,
+            item,
+            line,
+            edge: diff::Edge {
+                first: n == 0,
+                last: n + 1 == total,
+            },
+        })
+    }));
 }
 
 /// The subagent calls whose children to follow: those the reader opened
@@ -2280,8 +2425,9 @@ fn shape(
                 };
                 u64::from(folds.test_open(row, failed))
             }),
-        // relayout gives the streaming row its own shape.
-        Row::TurnEnd(_) | Row::Note(_) | Row::Stream(_) => 0,
+        // relayout gives the streaming row its own shape; a diff row's
+        // place is part of the row.
+        Row::TurnEnd(_) | Row::Note(_) | Row::Stream(_) | Row::Diff(_) => 0,
     }
 }
 
@@ -2365,7 +2511,8 @@ fn row_entry(row: Row) -> usize {
         | Row::Note(e)
         | Row::Stream(e)
         | Row::Child((e, _), _)
-        | Row::Test(TestRow { entry: e, .. }) => e,
+        | Row::Test(TestRow { entry: e, .. })
+        | Row::Diff(DiffRow { entry: e, .. }) => e,
     }
 }
 
@@ -2704,6 +2851,69 @@ mod tests {
 
     fn no_children() -> HashMap<(usize, usize), Child> {
         HashMap::new()
+    }
+
+    #[test]
+    fn a_diff_shows_its_lines_under_its_call_until_folded() {
+        let t = Transcript::from_events(&perf::diff_session(3, 3));
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let views = ToolCache::default();
+        let shown = rows_with(&t, &folds, &no_children(), &views);
+        // file changes stand alone, each with its 3 hunks of 23 lines and
+        // a header each, in one box.
+        assert!(!shown.iter().any(|r| matches!(r, Row::Run(..))));
+        let lines = |rows: &[Row], item: usize| -> Vec<DiffRow> {
+            rows.iter()
+                .filter_map(|r| match r {
+                    Row::Diff(d) if d.item == item => Some(*d),
+                    _ => None,
+                })
+                .collect()
+        };
+        let Some(Row::Item(entry, item)) = shown
+            .iter()
+            .find(|r| matches!(r, Row::Item(_, i) if !lines(&shown, *i).is_empty()))
+            .copied()
+        else {
+            panic!("no diff rows: {shown:?}");
+        };
+        let first = lines(&shown, item);
+        assert_eq!(first.len(), 3 * 24);
+        assert!(first[0].edge.first && first.last().unwrap().edge.last);
+        assert_eq!(first[1].line, DiffLine::Line(1));
+        // building the rows again reuses the diff built once.
+        let built = views.borrow().len();
+        rows_with(&t, &folds, &no_children(), &views);
+        assert_eq!(views.borrow().len(), built);
+        folds.calls.insert(Key::top(entry, item));
+        assert_eq!(lines(&rows_with(&t, &folds, &no_children(), &views), item), []);
+    }
+
+    #[test]
+    fn a_long_diff_shows_all_on_request() {
+        let t = Transcript::from_events(&perf::diff_session(1, 8));
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let views = ToolCache::default();
+        let diff_rows = |folds: &Folds| -> Vec<DiffRow> {
+            rows_with(&t, folds, &no_children(), &views)
+                .into_iter()
+                .filter_map(|r| match r {
+                    Row::Diff(d) => Some(d),
+                    _ => None,
+                })
+                .collect()
+        };
+        let folded = diff_rows(&folds);
+        assert_eq!(folded.len(), diff::SHOWN + 1);
+        assert_eq!(
+            folded.last().unwrap().line,
+            DiffLine::ShowAll(8 * 24 - diff::SHOWN)
+        );
+        let key = Key::top(folded[0].entry, folded[0].item);
+        folds.full.insert(key);
+        assert_eq!(diff_rows(&folds).len(), 8 * 24);
     }
 
     #[test]

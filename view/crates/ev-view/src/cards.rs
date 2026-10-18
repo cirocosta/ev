@@ -900,6 +900,8 @@ fn expanded_body(
         .overflow_hidden()
         .bg(theme::code_bg());
     let empty = |text: &str| text.trim().is_empty();
+    let show_all = std::rc::Rc::new(show_all);
+    let show_diff = show_all.clone();
     let output = |text: &str, color| {
         let (text, hidden) = clip(text, full);
         let block = output_block(text, color);
@@ -915,7 +917,10 @@ fn expanded_body(
                     .font_family(theme::SANS)
                     .text_color(theme::link())
                     .hover(|b| b.bg(theme::hover()))
-                    .on_click(show_all)
+                    .on_click({
+                        let show_all = show_all.clone();
+                        move |e, w, cx| show_all(e, w, cx)
+                    })
                     .child(format!("Show all ({hidden} more lines)")),
             ),
         )
@@ -940,14 +945,24 @@ fn expanded_body(
                 content.child(output(out, theme::muted()))
             }
         }
-        Body::Diff { old, new, result } => panel_box
-            .child(diff_side(old, "- ", theme::removed()))
-            .child(diff_side(new, "+ ", theme::added()))
-            .child(
-                output_block(cap(result), theme::faint())
-                    .border_t_1()
-                    .border_color(theme::border()),
-            ),
+        Body::Diff(diff) => {
+            let (_, hidden) = crate::diff::shown(diff, full);
+            let block = crate::diff::block(diff, &format!("diff-{row}"), full);
+            let link = (hidden > 0).then(|| {
+                clickable(ElementId::NamedInteger("all".into(), row as u64))
+                    .mt_1()
+                    .px_1()
+                    .rounded_sm()
+                    .text_size(px(theme::SMALL))
+                    .text_color(theme::link())
+                    .hover(|b| b.bg(theme::hover()))
+                    .on_click(move |e, w, cx| show_diff(e, w, cx))
+                    .child(format!("Show all ({hidden} more lines)"))
+            });
+            return panel
+                .child(block)
+                .children(link.map(|l| div().flex().child(l)));
+        }
     };
     // the box fits its output, as a code block in a message does.
     panel.child(div().flex().child(content))
@@ -955,14 +970,6 @@ fn expanded_body(
 
 fn command_text(command: &str) -> String {
     format!("$ {}", cap(command.trim()))
-}
-
-fn diff_side(text: &str, prefix: &str, color: gpui::Rgba) -> Div {
-    let lines: Vec<String> = cap(text)
-        .lines()
-        .map(|line| format!("{prefix}{line}"))
-        .collect();
-    output_block(lines.join("\n"), color).py_2()
 }
 
 fn cap(text: &str) -> String {
