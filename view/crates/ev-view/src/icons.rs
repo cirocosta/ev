@@ -33,9 +33,12 @@ pub enum Icon {
     X,
     Archive,
     Plus,
+    ArrowUpRight,
+    CircleDot,
+    BellDot,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 25] = [
+const ICONS: [(Icon, &str, &[u8]); 28] = [
     (
         Icon::Terminal,
         "terminal",
@@ -156,6 +159,21 @@ const ICONS: [(Icon, &str, &[u8]); 25] = [
         Icon::Plus,
         "plus",
         include_bytes!("../assets/icons/plus.svg"),
+    ),
+    (
+        Icon::ArrowUpRight,
+        "arrow-up-right",
+        include_bytes!("../assets/icons/arrow-up-right.svg"),
+    ),
+    (
+        Icon::CircleDot,
+        "circle-dot",
+        include_bytes!("../assets/icons/circle-dot.svg"),
+    ),
+    (
+        Icon::BellDot,
+        "bell-dot",
+        include_bytes!("../assets/icons/bell-dot.svg"),
     ),
 ];
 

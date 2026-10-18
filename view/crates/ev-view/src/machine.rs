@@ -292,11 +292,8 @@ impl MachineView {
             session: s.id.clone(),
         };
         let title = s.title.lines().next().unwrap_or_default().to_string();
-        let mark = match s.status.as_str() {
-            "running" => theme::accent(),
-            "closed" => gpui::transparent_black().into(),
-            _ => theme::faint(),
-        };
+        // the page stays still: a static dot, by the sidebar's colors.
+        let mark = crate::attention::dot(crate::attention::mark(&self.machine, s, None), 0.6);
         clickable(gpui::ElementId::Name(
             format!("machine-session/{}", s.id).into(),
         ))
@@ -308,12 +305,7 @@ impl MachineView {
         .text_sm()
         .hover(|row| row.bg(theme::hover()))
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(request.clone())))
-        .child(
-            div()
-                .w(px(14.))
-                .flex_none()
-                .child(div().size(px(6.)).rounded_full().bg(mark)),
-        )
+        .child(mark)
         .child(
             div()
                 .flex_1()

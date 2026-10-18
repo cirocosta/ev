@@ -1,0 +1,796 @@
+//! A session row's hover card and context menu, and the decisions they
+//! send: approve or deny, answer, stop, archive, and open.
+
+use std::time::Duration;
+
+use ev_client::{Client, SessionInfo};
+use gpui::{
+    AnyElement, Context, Corner, Div, FontWeight, MouseButton, Pixels, Point, SharedString,
+    Stateful, anchored, deferred, div, prelude::*, px,
+};
+
+use super::{Key, Root, entries, is_child, path_key};
+use crate::attention::{self, Mark};
+use crate::cards::clickable;
+use crate::composer::who;
+use crate::icons::{self, Icon};
+use crate::theme;
+
+/// How long the pointer rests on a row before its card shows.
+const SHOW_AFTER: Duration = Duration::from_millis(400);
+/// How long a card stays once the pointer leaves, so it can reach it.
+const HIDE_AFTER: Duration = Duration::from_millis(250);
+const CARD_WIDTH: f32 = 316.;
+const META: f32 = 12.;
+
+/// What a card or menu can do to a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    Open,
+    Approve(String),
+    Deny(String),
+    /// A question and the option chosen.
+    Answer(String, usize),
+    /// Stop the turn of this id.
+    Stop(String),
+    Archive,
+    Read,
+    Unread,
+}
+
+impl Act {
+    /// The action's name among those of one session, for arming and
+    /// sending state.
+    fn name(&self) -> String {
+        match self {
+            Act::Open => "open".into(),
+            Act::Approve(_) => "approve".into(),
+            Act::Deny(_) => "deny".into(),
+            Act::Answer(_, i) => format!("answer-{i}"),
+            Act::Stop(_) => "stop".into(),
+            Act::Archive => "archive".into(),
+            Act::Read => "read".into(),
+            Act::Unread => "unread".into(),
+        }
+    }
+
+    /// Whether the server refuses the action from a client without
+    /// control.
+    fn needs_control(&self) -> bool {
+        !matches!(self, Act::Open | Act::Read | Act::Unread)
+    }
+}
+
+/// Who has control of `s`, when acting takes it from another client.
+fn takes(s: &SessionInfo, client: &Client) -> Option<&'static str> {
+    (!s.controller.is_empty() && s.controller != client.id()).then(|| who(&s.controller))
+}
+
+impl Root {
+    /// The listed session `key` names.
+    fn listed(&self, (machine, id): &Key) -> Option<&SessionInfo> {
+        self.machines
+            .as_ref()
+            .ok()?
+            .iter()
+            .filter(|m| m.server.machine == *machine)
+            .filter_map(|m| m.sessions.as_ref().ok())
+            .flatten()
+            .find(|s| s.id == *id)
+    }
+
+    fn listed_mut(&mut self, (machine, id): &Key) -> Option<&mut SessionInfo> {
+        self.machines
+            .as_mut()
+            .ok()?
+            .iter_mut()
+            .filter(|m| m.server.machine == *machine)
+            .filter_map(|m| m.sessions.as_mut().ok())
+            .flatten()
+            .find(|s| s.id == *id)
+    }
+
+    /// The pointer entered or left a session's row: its card shows after
+    /// a rest, or at once when another card already shows.
+    pub(super) fn hovered(&mut self, key: Key, on: bool, cx: &mut Context<Self>) {
+        if !on {
+            if self.hover.as_ref() == Some(&key) {
+                self.hover = None;
+            }
+            Self::hide_card_later(cx);
+            return;
+        }
+        self.hover = Some(key.clone());
+        if self.menu.is_some() || self.card.as_ref() == Some(&key) {
+            return;
+        }
+        if self.card.is_some() {
+            self.card = Some(key);
+            self.armed = None;
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SHOW_AFTER).await;
+            let _ = this.update(cx, |root, cx| {
+                if root.hover.as_ref() == Some(&key) && root.menu.is_none() {
+                    root.card = Some(key);
+                    root.armed = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn hide_card_later(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HIDE_AFTER).await;
+            let _ = this.update(cx, |root, cx| {
+                if root.card.is_some() && !root.card_hovered && root.hover != root.card {
+                    root.hide_card(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn hide_card(&mut self, cx: &mut Context<Self>) {
+        self.card = None;
+        self.card_hovered = false;
+        self.armed = None;
+        cx.notify();
+    }
+
+    /// Opens the context menu of a row where the pointer is.
+    pub(super) fn open_menu(&mut self, key: Key, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.card = None;
+        self.card_hovered = false;
+        self.armed = None;
+        self.menu = Some((key, at));
+        cx.notify();
+    }
+
+    /// Runs `act` on session `key`. An action that takes control from
+    /// another client waits for a second click, as the composer does.
+    pub(super) fn act(&mut self, key: Key, act: Act, cx: &mut Context<Self>) {
+        let (Some(s), Some(client)) = (self.listed(&key).cloned(), self.client(&key.0)) else {
+            return;
+        };
+        let name = format!("{}/{}/{}", key.0, key.1, act.name());
+        let claim = act.needs_control() && takes(&s, &client).is_some();
+        if claim && self.armed.as_ref() != Some(&name) {
+            self.armed = Some(name);
+            cx.notify();
+            return;
+        }
+        self.armed = None;
+        match act {
+            Act::Open => {
+                self.menu = None;
+                self.hide_card(cx);
+                self.select(key.0, key.1, client, cx);
+            }
+            Act::Read => {
+                self.menu = None;
+                if self.seen.mark(&key.0, &s) {
+                    self.save_seen(cx);
+                }
+                cx.notify();
+            }
+            Act::Unread => {
+                self.menu = None;
+                self.seen.forget(&key.0, &s);
+                self.save_seen(cx);
+                cx.notify();
+            }
+            act => self.send(key, act, name, claim, client, cx),
+        }
+    }
+
+    /// Sends an action to the session's server, taking control first when
+    /// `claim`, and shows its effect before the next listing does.
+    fn send(
+        &mut self,
+        key: Key,
+        act: Act,
+        name: String,
+        claim: bool,
+        client: Client,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sending.insert(name.clone()) {
+            return;
+        }
+        self.menu = None;
+        cx.notify();
+        let session = key.1.clone();
+        let request = act.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if claim {
+                        client.claim(&session)?;
+                    }
+                    request_to(&client, &session, &request)
+                })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                root.sending.remove(&name);
+                match result {
+                    Ok(()) => root.applied(&key, &act, cx),
+                    Err(err) => {
+                        root.notice = Some(format!("Could not {}: {err}", verb(&act)));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Shows what an action changed until the next listing says so.
+    fn applied(&mut self, key: &Key, act: &Act, cx: &mut Context<Self>) {
+        if *act == Act::Archive {
+            self.mark_closed(&key.0, &key.1);
+            if self.card.as_ref() == Some(key) {
+                self.hide_card(cx);
+            }
+            return;
+        }
+        let Some(s) = self.listed_mut(key) else {
+            return;
+        };
+        match act {
+            Act::Approve(_) | Act::Deny(_) => {
+                s.approval = None;
+                s.status = "running".into();
+            }
+            Act::Answer(..) => {
+                s.question = None;
+                s.status = "running".into();
+                s.activity = "responding".into();
+            }
+            _ => {}
+        }
+    }
+
+    /// The card of the session `key` names, beside its row.
+    pub(super) fn card(&self, key: &Key, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self.listed(key)?;
+        let client = self.client(&key.0)?;
+        let now = chrono::Utc::now().fixed_offset();
+        let mark = attention::mark(&key.0, s, Some(&self.seen));
+        let card = div()
+            .id("hover-card")
+            .occlude()
+            .w(px(CARD_WIDTH))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(8.))
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_md()
+            .text_size(px(13.))
+            .text_color(theme::text())
+            .on_hover(cx.listener(|root, on: &bool, _, cx| {
+                root.card_hovered = *on;
+                if !*on {
+                    Self::hide_card_later(cx);
+                }
+            }))
+            .child(heading(s, mark, now))
+            .children(self.decision(key, s, &client, cx))
+            .child(self.meta(&key.0, s))
+            .child(self.footer(key, s, cx));
+        let anchored = anchored()
+            .anchor(Corner::TopLeft)
+            .snap_to_window_with_margin(px(8.))
+            .child(card);
+        Some(
+            div()
+                .absolute()
+                .top(px(-6.))
+                .right(px(-18.))
+                .child(deferred(anchored).with_priority(1))
+                .into_any_element(),
+        )
+    }
+
+    /// What waits for the reader, with the buttons that answer it.
+    fn decision(
+        &self,
+        key: &Key,
+        s: &SessionInfo,
+        client: &Client,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let mut body = div().flex().flex_col().gap_2();
+        if let Some(a) = &s.approval {
+            let what = if a.hint.is_empty() {
+                &a.effect
+            } else {
+                &a.hint
+            };
+            body = body
+                .child(
+                    div()
+                        .px_2()
+                        .py_1p5()
+                        .rounded(px(6.))
+                        .bg(theme::code_bg())
+                        .font_family(theme::MONO)
+                        .text_size(px(META))
+                        .text_color(theme::code())
+                        .line_clamp(3)
+                        .child(format!("{} \u{b7} {what}", a.tool)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(self.button(key, Act::Approve(a.id.clone()), "Approve", true, cx))
+                        .child(self.button(key, Act::Deny(a.id.clone()), "Deny", false, cx)),
+                );
+        } else if let Some(q) = &s.question {
+            let query = q.questions.first()?;
+            let simple = q.questions.len() == 1 && !query.multiple;
+            if !query.hint.is_empty() {
+                body = body.child(faint(query.hint.clone()));
+            }
+            if simple {
+                body = body.child(div().flex().flex_wrap().gap_1p5().children(
+                    query.options.iter().enumerate().map(|(i, option)| {
+                        let act = Act::Answer(q.id.clone(), i);
+                        self.button(key, act, &option.title, i == 0, cx)
+                    }),
+                ));
+            } else {
+                body = body.child(faint(format!(
+                    "{} questions; open the session to answer",
+                    q.questions.len()
+                )));
+            }
+        } else {
+            return None;
+        }
+        let armed = self
+            .armed
+            .as_ref()
+            .is_some_and(|a| a.starts_with(&format!("{}/{}/", key.0, key.1)));
+        let note = match takes(s, client) {
+            Some(who) if armed => Some(format!("{who} has control; click again to take it")),
+            Some(who) => Some(format!("Answering takes control from {who}")),
+            None => None,
+        };
+        Some(body.children(note.map(|note| {
+            div()
+                .text_size(px(META))
+                .text_color(if armed {
+                    theme::attention()
+                } else {
+                    theme::faint()
+                })
+                .child(note)
+        })))
+    }
+
+    /// The details the one-line row leaves out, in faint type.
+    fn meta(&self, machine: &str, s: &SessionInfo) -> Div {
+        let mut lines = vec![format!("{machine} \u{b7} {}", path_key(&s.cwd))];
+        if !s.model.is_empty() {
+            let effort = if s.effort.is_empty() {
+                String::new()
+            } else {
+                format!(" \u{b7} {}", s.effort)
+            };
+            lines.push(format!("{}{effort}", s.model));
+        }
+        if let Some(plan) = s.plan.as_ref().filter(|p| p.total > 0) {
+            let current = if plan.current.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", plan.current)
+            };
+            lines.push(format!("Plan {}/{}{current}", plan.done, plan.total));
+        }
+        if let Ok(machines) = &self.machines {
+            let all = entries(machines);
+            let kids: Vec<_> = all.iter().filter(|&&c| is_child(c, (machine, s))).collect();
+            if !kids.is_empty() {
+                let running = kids.iter().filter(|(_, k)| k.status == "running").count();
+                let noun = if kids.len() == 1 {
+                    "subagent"
+                } else {
+                    "subagents"
+                };
+                let mut line = format!("{} {noun}", kids.len());
+                if running > 0 {
+                    line = format!("{line}, {running} running");
+                }
+                lines.push(line);
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .text_size(px(META))
+            .text_color(theme::faint())
+            .children(lines.into_iter().map(|l| div().truncate().child(l)))
+    }
+
+    fn footer(&self, key: &Key, s: &SessionInfo, cx: &mut Context<Self>) -> Div {
+        let mut row = div()
+            .pt_2()
+            .border_t_1()
+            .border_color(theme::border())
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(self.ghost(key, Act::Open, Icon::ArrowUpRight, "Open", cx));
+        if s.status != "closed" && !s.turn.is_empty() && s.status != "idle" {
+            row = row.child(self.ghost(key, Act::Stop(s.turn.clone()), Icon::Square, "Stop", cx));
+        }
+        if s.status != "closed" {
+            row = row.child(self.ghost(key, Act::Archive, Icon::Archive, "Archive", cx));
+        }
+        row.child(
+            div()
+                .ml_auto()
+                .text_size(px(META))
+                .text_color(theme::faint())
+                .child("Next \u{2318}J"),
+        )
+    }
+
+    fn state(&self, key: &Key, act: &Act) -> (bool, bool) {
+        let name = format!("{}/{}/{}", key.0, key.1, act.name());
+        (
+            self.sending.contains(&name),
+            self.armed.as_ref() == Some(&name),
+        )
+    }
+
+    /// A solid button that decides: the primary one in attention blue.
+    fn button(
+        &self,
+        key: &Key,
+        act: Act,
+        label: &str,
+        primary: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (busy, armed) = self.state(key, &act);
+        let id = format!("card/{}/{}/{}", key.0, key.1, act.name());
+        let key = key.clone();
+        let label = if busy {
+            "Sending".to_string()
+        } else {
+            label.to_string()
+        };
+        clickable(gpui::ElementId::Name(id.into()))
+            .h(px(26.))
+            .px_3()
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .when(primary || armed, |b| {
+                b.bg(theme::attention())
+                    .text_color(theme::on_attention())
+                    .hover(|b| b.opacity(0.9))
+            })
+            .when(!primary && !armed, |b| {
+                b.bg(theme::hover())
+                    .text_color(theme::text())
+                    .hover(|b| b.bg(theme::selected()))
+            })
+            .when(!busy, |b| {
+                b.on_click(cx.listener(move |root, _, _, cx| {
+                    root.act(key.clone(), act.clone(), cx);
+                }))
+            })
+            .child(SharedString::from(label))
+    }
+
+    /// A quiet button with an icon, for the card's footer.
+    fn ghost(
+        &self,
+        key: &Key,
+        act: Act,
+        icon: Icon,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (busy, armed) = self.state(key, &act);
+        let id = format!("ghost/{}/{}/{}", key.0, key.1, act.name());
+        let key = key.clone();
+        let color = if armed {
+            theme::attention()
+        } else {
+            theme::muted()
+        };
+        clickable(gpui::ElementId::Name(id.into()))
+            .h(px(24.))
+            .px_1p5()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded(px(6.))
+            .text_size(px(META))
+            .text_color(color)
+            .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+            .when(!busy, |b| {
+                b.on_click(cx.listener(move |root, _, _, cx| {
+                    root.act(key.clone(), act.clone(), cx);
+                }))
+            })
+            .child(icons::icon(icon, 12., color))
+            .child(if armed { "Click again" } else { label })
+    }
+
+    /// The context menu, where the pointer opened it.
+    pub(super) fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (key, at) = self.menu.clone()?;
+        let s = self.listed(&key)?;
+        let mut items: Vec<Option<(Act, Icon, String, &'static str)>> =
+            vec![Some((Act::Open, Icon::ArrowUpRight, "Open".into(), ""))];
+        if let Some(a) = &s.approval {
+            items.push(None);
+            items.push(Some((
+                Act::Approve(a.id.clone()),
+                Icon::Check,
+                "Approve".into(),
+                "",
+            )));
+            items.push(Some((Act::Deny(a.id.clone()), Icon::X, "Deny".into(), "")));
+        }
+        if let Some(q) = s.question.as_ref().filter(|q| q.questions.len() == 1) {
+            let query = &q.questions[0];
+            if !query.multiple {
+                items.push(None);
+                for (i, option) in query.options.iter().enumerate() {
+                    let label = format!("Answer \u{201c}{}\u{201d}", option.title);
+                    items.push(Some((
+                        Act::Answer(q.id.clone(), i),
+                        Icon::MessageQuestion,
+                        label,
+                        "",
+                    )));
+                }
+            }
+        }
+        items.push(None);
+        if s.status != "closed" && !s.turn.is_empty() && s.status != "idle" {
+            items.push(Some((
+                Act::Stop(s.turn.clone()),
+                Icon::Square,
+                "Stop".into(),
+                "",
+            )));
+        }
+        if self.seen.unread(&key.0, s) {
+            items.push(Some((
+                Act::Read,
+                Icon::CircleCheck,
+                "Mark as Read".into(),
+                "",
+            )));
+        } else if s.ended.is_some() {
+            items.push(Some((
+                Act::Unread,
+                Icon::CircleDot,
+                "Mark as Unread".into(),
+                "",
+            )));
+        }
+        if s.status != "closed" {
+            items.push(Some((Act::Archive, Icon::Archive, "Archive".into(), "")));
+        }
+        let menu = div()
+            .id("session-menu")
+            .occlude()
+            .min_w(px(200.))
+            .py_1()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_md()
+            .text_size(px(13.))
+            .on_mouse_down_out(cx.listener(|root, _, _, cx| {
+                root.menu = None;
+                cx.notify();
+            }))
+            .children(items.into_iter().map(|item| {
+                match item {
+                    None => div()
+                        .my_1()
+                        .h(px(1.))
+                        .bg(theme::border())
+                        .into_any_element(),
+                    Some((act, icon, label, hint)) => {
+                        self.menu_item(&key, act, icon, label, hint, cx)
+                    }
+                }
+            }))
+            .child(div().my_1().h(px(1.)).bg(theme::border()))
+            .child(Self::menu_next(cx));
+        Some(
+            deferred(
+                anchored()
+                    .position(at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    fn menu_item(
+        &self,
+        key: &Key,
+        act: Act,
+        icon: Icon,
+        label: String,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (busy, armed) = self.state(key, &act);
+        let id = format!("menu/{}/{}/{}", key.0, key.1, act.name());
+        let key = key.clone();
+        let label = if armed {
+            format!("{label}: click again to take control")
+        } else {
+            label
+        };
+        menu_row(id)
+            .when(!busy, |b| {
+                b.on_click(cx.listener(move |root, _, _, cx| {
+                    root.act(key.clone(), act.clone(), cx);
+                }))
+            })
+            .child(icons::icon(icon, 13., theme::muted()))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .when(armed, |d| d.text_color(theme::attention()))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .text_size(px(META))
+                    .text_color(theme::faint())
+                    .child(hint),
+            )
+            .into_any_element()
+    }
+
+    fn menu_next(cx: &mut Context<Self>) -> AnyElement {
+        menu_row("menu/next".into())
+            .on_click(cx.listener(|root, _, _, cx| {
+                root.menu = None;
+                root.next_needing_you(cx);
+            }))
+            .child(icons::icon(Icon::BellDot, 13., theme::muted()))
+            .child(div().flex_1().child("Next Needing You"))
+            .child(
+                div()
+                    .text_size(px(META))
+                    .text_color(theme::faint())
+                    .child("\u{2318}J"),
+            )
+            .into_any_element()
+    }
+}
+
+fn menu_row(id: String) -> Stateful<Div> {
+    clickable(gpui::ElementId::Name(id.into()))
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .h(px(26.))
+        .mx_1()
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(5.))
+        .hover(|b| b.bg(theme::hover()))
+}
+
+/// The card's title, what the session does in words, and its label's
+/// summary.
+fn heading(s: &SessionInfo, mark: Mark, now: ev_protocol::Time) -> Div {
+    let labelled = s.label.as_ref().filter(|l| !l.title.is_empty());
+    let title = match labelled {
+        Some(label) => label.title.clone(),
+        None if s.title.is_empty() => "No input yet".to_string(),
+        None => s.title.lines().next().unwrap_or_default().to_string(),
+    };
+    let color = match mark {
+        Mark::Approval | Mark::Question | Mark::Unread => theme::attention(),
+        Mark::Failed => theme::danger(),
+        Mark::Running | Mark::Quiet => theme::muted(),
+    };
+    let summary = s
+        .label
+        .as_ref()
+        .map(|l| l.summary.clone())
+        .filter(|t| !t.is_empty());
+    div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_clamp(2)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_color(color)
+                .line_clamp(3)
+                .child(attention::doing(s, now)),
+        )
+        .children(summary.map(|t| {
+            div()
+                .text_size(px(META))
+                .text_color(theme::muted())
+                .line_clamp(3)
+                .child(t)
+        }))
+}
+
+fn faint(text: String) -> Div {
+    div()
+        .text_size(px(META))
+        .text_color(theme::faint())
+        .child(text)
+}
+
+fn verb(act: &Act) -> &'static str {
+    match act {
+        Act::Approve(_) => "approve",
+        Act::Deny(_) => "deny",
+        Act::Answer(..) => "answer the question",
+        Act::Stop(_) => "stop the turn",
+        Act::Archive => "archive the session",
+        Act::Open | Act::Read | Act::Unread => "do that",
+    }
+}
+
+fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client::Error> {
+    match act {
+        Act::Approve(id) | Act::Deny(id) => client.decide(
+            session,
+            &ev_protocol::Decision {
+                approval: id.clone(),
+                approved: matches!(act, Act::Approve(_)),
+                reason: String::new(),
+            },
+        ),
+        Act::Answer(question, option) => client.answer(
+            session,
+            &ev_protocol::Answer {
+                question: question.clone(),
+                answers: vec![ev_protocol::Reply {
+                    options: vec![*option],
+                    text: String::new(),
+                }],
+                reason: String::new(),
+            },
+        ),
+        Act::Stop(turn) => client.interrupt(session, turn),
+        Act::Archive => client.close(session),
+        Act::Open | Act::Read | Act::Unread => Ok(()),
+    }
+}

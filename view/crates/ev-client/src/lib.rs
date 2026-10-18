@@ -148,6 +148,9 @@ pub struct SessionInfo {
     pub model: String,
     #[serde(default)]
     pub effort: String,
+    /// The running turn, which an interrupt names.
+    #[serde(default)]
+    pub turn: String,
     /// What the running turn does, such as `responding`.
     #[serde(default)]
     pub activity: String,

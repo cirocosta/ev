@@ -26,6 +26,7 @@ struct Palette {
     added: u32,
     removed: u32,
     danger: u32,
+    attention: u32,
 }
 
 const LIGHT: Palette = Palette {
@@ -48,6 +49,7 @@ const LIGHT: Palette = Palette {
     added: 0x002d_8a4e,
     removed: 0x00c0_4a3e,
     danger: 0x00c0_4a3e,
+    attention: 0x002f_6fdf,
 };
 
 const DARK: Palette = Palette {
@@ -70,6 +72,7 @@ const DARK: Palette = Palette {
     added: 0x0086_c79a,
     removed: 0x00ee_8f86,
     danger: 0x00ee_8f86,
+    attention: 0x004c_8dff,
 };
 
 thread_local! {
@@ -178,6 +181,16 @@ pub fn removed() -> Rgba {
 
 pub fn danger() -> Rgba {
     pick(|p| p.danger)
+}
+
+/// What needs the reader: a calm blue that holds in both palettes.
+pub fn attention() -> Rgba {
+    pick(|p| p.attention)
+}
+
+/// Text on an attention fill.
+pub fn on_attention() -> Rgba {
+    rgb(0x00ff_ffff)
 }
 
 pub const SANS: &str = "IBM Plex Sans";
