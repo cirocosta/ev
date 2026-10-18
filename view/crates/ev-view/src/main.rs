@@ -1,5 +1,6 @@
 //! ev-view: a native viewer for ev sessions.
 
+mod activity;
 mod cards;
 mod cli;
 mod composer;

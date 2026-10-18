@@ -1,15 +1,16 @@
 //! The page of one machine: how loaded it is, the last minutes of it,
-//! and its sessions by project.
+//! what its sessions did in the last hour, and its sessions by project.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use ev_client::{Counts, Host, Server, SessionInfo};
+use ev_client::{Activity, Counts, Host, Server, SessionInfo};
 use gpui::{
     AnyElement, Context, Div, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Styled,
     Task, Window, div, prelude::*, px, relative,
 };
 
+use crate::activity;
 use crate::cards::{clickable, drag_region};
 use crate::feed;
 use crate::root::machine_projects;
@@ -67,6 +68,8 @@ pub struct MachineView {
     error: Option<String>,
     history: History,
     sessions: Result<Vec<SessionInfo>, String>,
+    /// What the sessions did lately; `None` hides the section.
+    activity: Option<Activity>,
     _poll: Task<()>,
 }
 
@@ -76,6 +79,7 @@ impl MachineView {
     pub fn new(
         server: &Server,
         sessions: Result<Vec<SessionInfo>, String>,
+        activity: Option<Activity>,
         cx: &mut Context<Self>,
     ) -> Self {
         let rx = feed::health(server.client.clone());
@@ -92,6 +96,7 @@ impl MachineView {
             error: None,
             history: History::default(),
             sessions,
+            activity,
             _poll: task,
         }
     }
@@ -116,6 +121,11 @@ impl MachineView {
     /// Takes the latest listing of the machine's sessions.
     pub fn set_sessions(&mut self, sessions: Result<Vec<SessionInfo>, String>) {
         self.sessions = sessions;
+    }
+
+    /// Takes the latest report of what the sessions did.
+    pub fn set_activity(&mut self, activity: Option<Activity>) {
+        self.activity = activity;
     }
 
     fn bar(&self) -> Div {
@@ -328,6 +338,9 @@ impl Render for MachineView {
                     .child("Asking the machine"),
             ),
         };
+        if let Some(a) = &self.activity {
+            body = body.child(activity::section(&self.machine, a, cx));
+        }
         body = body.child(self.sessions(cx));
         div()
             .size_full()

@@ -163,7 +163,8 @@ impl Root {
         let Some(m) = machines.iter().find(|m| m.server.machine == name) else {
             return;
         };
-        let page = cx.new(|cx| MachineView::new(&m.server, m.sessions.clone(), cx));
+        let page =
+            cx.new(|cx| MachineView::new(&m.server, m.sessions.clone(), m.activity.clone(), cx));
         self.machine_events = Some(cx.subscribe(&page, |root, _, request: &OpenSession, cx| {
             root.open_session(request, cx);
         }));
@@ -182,9 +183,10 @@ impl Root {
         };
         let name = page.read(cx).machine.clone();
         if let Some(m) = machines.iter().find(|m| m.server.machine == name) {
-            let sessions = m.sessions.clone();
+            let (sessions, activity) = (m.sessions.clone(), m.activity.clone());
             page.update(cx, |page, cx| {
                 page.set_sessions(sessions);
+                page.set_activity(activity);
                 cx.notify();
             });
         }

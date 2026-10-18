@@ -7,17 +7,22 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
-use ev_client::{Client, Endpoint, Error, Host, Server, SessionInfo, Signal};
+use ev_client::{Activity, Client, Endpoint, Error, Host, Server, SessionInfo, Signal};
 
 const LIST_EVERY: Duration = Duration::from_secs(5);
 const HEALTH_EVERY: Duration = Duration::from_secs(3);
 const DISCOVER_EVERY: Duration = Duration::from_secs(60);
+/// How far back a machine's activity goes.
+pub const ACTIVITY_WINDOW: &str = "1h";
 
 /// The sessions of one server, or why they could not be listed.
 #[derive(Debug, Clone)]
 pub struct MachineSessions {
     pub server: Server,
     pub sessions: Result<Vec<SessionInfo>, String>,
+    /// What its sessions did in the last hour; `None` from a server
+    /// that does not say, or that failed to.
+    pub activity: Option<Activity>,
 }
 
 /// Lists the sessions of every server every few seconds, finding the
@@ -66,19 +71,34 @@ fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
     thread::scope(|scope| {
         let handles: Vec<_> = servers
             .iter()
-            .map(|server| scope.spawn(move || server.client.list().map_err(|err| err.to_string())))
+            .map(|server| scope.spawn(move || list_one(server)))
             .collect();
         servers
             .iter()
             .zip(handles)
-            .map(|(server, handle)| MachineSessions {
-                server: server.clone(),
-                sessions: handle
-                    .join()
-                    .unwrap_or_else(|_| Err("listing panicked".into())),
+            .map(|(server, handle)| {
+                handle.join().unwrap_or_else(|_| MachineSessions {
+                    server: server.clone(),
+                    sessions: Err("listing panicked".into()),
+                    activity: None,
+                })
             })
             .collect()
     })
+}
+
+fn list_one(server: &Server) -> MachineSessions {
+    let sessions = server.client.list().map_err(|err| err.to_string());
+    // a machine that cannot list cannot say what it did either.
+    let activity = match &sessions {
+        Ok(_) => server.client.activity(ACTIVITY_WINDOW).ok().flatten(),
+        Err(_) => None,
+    };
+    MachineSessions {
+        server: server.clone(),
+        sessions,
+        activity,
+    }
 }
 
 /// Asks one server for its host facts every few seconds, until the
