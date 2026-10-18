@@ -282,7 +282,8 @@ impl Run {
 
 /// What a tool call did, for the viewer to show without parsing the
 /// result text. A call sets at most one field, except that a shell run
-/// may add `tests`; unknown kinds are ignored.
+/// may add `tests` and a file change adds `diff`; unknown kinds are
+/// ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Facts {
@@ -293,6 +294,9 @@ pub struct Facts {
     pub tests: Option<TestFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edit: Option<EditFacts>,
+    /// The hunks of a file change; dropped when malformed.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub diff: Option<DiffFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub read: Option<ReadFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -395,6 +399,32 @@ pub struct EditFacts {
     pub added: u64,
     pub removed: u64,
     pub created: bool,
+}
+
+/// How a file changed, as unified hunks numbered as the lines of the file
+/// before and after; `more` counts the lines left out past the limit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffFacts {
+    pub path: String,
+    pub hunks: Vec<Hunk>,
+    pub more: u64,
+}
+
+/// One changed region with its context. A range starts at its first
+/// line, from 1, or at the line before it when empty. Each line starts
+/// with ' ' for context, '-' when removed, or '+' when added.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hunk {
+    pub old_start: u64,
+    pub old_lines: u64,
+    pub new_start: u64,
+    pub new_lines: u64,
+    /// The line above the hunk that names where it is, such as a
+    /// function's signature.
+    pub section: String,
+    pub lines: Vec<String>,
 }
 
 /// The lines `read_file` returned, from 1; `end` is zero past the end.
