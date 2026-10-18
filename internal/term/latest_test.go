@@ -11,7 +11,7 @@ import (
 
 func TestLatestToolLifecycle(t *testing.T) {
 	var out bytes.Buffer
-	e := NewEditor(&out, 40)
+	e := NewEditor(&out, 40, 0)
 	v := NewView(e, ViewOptions{})
 	apply := func(m *event.Message) {
 		t.Helper()
@@ -49,8 +49,7 @@ func TestLatestToolLifecycle(t *testing.T) {
 
 func TestLatestRowsBounded(t *testing.T) {
 	var out bytes.Buffer
-	e := NewEditor(&out, 20)
-	e.lines = 8
+	e := NewEditor(&out, 20, 8)
 	e.SetStatus("running")
 	e.SetDraft(strings.Repeat("draft\n", 10))
 	e.SetLatest(strings.Repeat("long output line\n", 100) + "last")
@@ -137,8 +136,7 @@ func TestStructuredResultKeepsNumbers(t *testing.T) {
 func TestLatestNarrowScreen(t *testing.T) {
 	for _, width := range []int{8, 19, 40} {
 		s := newScreen(width, 8)
-		e := NewEditor(s, width)
-		e.lines = 8
+		e := NewEditor(s, width, 8)
 		e.SetStatus("running")
 		e.SetQueued([]string{"one", "two"})
 		e.SetNotice("notice")

@@ -12,17 +12,10 @@ func TestSubagentCallHint(t *testing.T) {
 		`{"task":"count files"}`:                     "count files",
 		`{"session":"9c0d11aa2b3c","machine":"xps"}`: "9c0d11aa2b3c",
 		`{"command":"ls"}`:                           "ls",
+		`{"command":"a\rb\u001b[31mc"}`:              "ab[31mc",
 	} {
 		if got := callHint(llm.ToolCall{Arguments: []byte(args)}); got != want {
 			t.Errorf("hint(%s) = %q, want %q", args, got, want)
 		}
-	}
-}
-
-func TestCallHintDropsControlCharacters(t *testing.T) {
-	if got := callHint(
-		llm.ToolCall{Arguments: []byte(`{"command":"a\rb\u001b[31mc"}`)},
-	); got != "ab[31mc" {
-		t.Fatalf("hint = %q", got)
 	}
 }
