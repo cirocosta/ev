@@ -60,7 +60,9 @@ older logs have none. A call sets at most one of:
 The fold keeps the plan of the last successful `plan` call as the
 session's plan; each call replaces the whole plan. `GET /v1/sessions`
 adds the `plan` progress of loaded sessions: `title`, `done`, `total`,
-and the `current` step.
+and the `current` step. The instructions ask the model to plan any task
+of more than two steps; a turn that makes 8 tool calls while the session
+has no plan gets a one-line reminder after that result, once.
 
 `event.State.Apply` folds events into state. It is pure: no I/O, no clock.
 The server applies each event before it writes it, and replays the log

@@ -62,34 +62,44 @@ type Loop struct {
 // and no steering input waits, or with the first error. A canceled context
 // leaves calls without results; the host closes them.
 func (l *Loop) Run(ctx context.Context, h Host) (llm.Usage, error) {
-	var usage llm.Usage
-	empty := 0
+	var t turn
 	for {
-		done, err := l.step(ctx, h, &usage, &empty)
+		done, err := l.step(ctx, h, &t)
 		if done || err != nil {
-			return usage, err
+			return t.usage, err
 		}
 	}
 }
 
+// turn is what the loop counts during one turn.
+type turn struct {
+	usage llm.Usage
+	// empty counts consecutive empty responses.
+	empty int
+	// calls counts the tool calls run so far.
+	calls int
+	// nudged is set once the turn was reminded to plan.
+	nudged bool
+}
+
 // step requests one response and runs its tool calls. It reports whether
-// the turn is done. empty counts consecutive empty responses.
-func (l *Loop) step(ctx context.Context, h Host, usage *llm.Usage, empty *int) (bool, error) {
+// the turn is done.
+func (l *Loop) step(ctx context.Context, h Host, t *turn) (bool, error) {
 	if _, err := h.Steer(); err != nil {
 		return false, err
 	}
-	response, err := l.respond(ctx, h, usage)
+	response, err := l.respond(ctx, h, &t.usage)
 	if err != nil {
 		return false, err
 	}
 	message := response.Message
 	if message.Text == "" && len(message.ToolCalls) == 0 {
-		if *empty++; *empty > maxEmpty {
+		if t.empty++; t.empty > maxEmpty {
 			return false, ErrEmptyResponse
 		}
 		return false, nil
 	}
-	*empty = 0
+	t.empty = 0
 	if err := h.Record(event.Message{Message: message}); err != nil {
 		return false, err
 	}
@@ -98,7 +108,7 @@ func (l *Loop) step(ctx context.Context, h Host, usage *llm.Usage, empty *int) (
 		steered, err := h.Steer()
 		return !steered, err
 	}
-	return false, l.call(ctx, h, message.ToolCalls)
+	return false, l.call(ctx, h, t, message.ToolCalls)
 }
 
 // respond requests one response, compacting the context first when it is
@@ -140,15 +150,54 @@ type outcome struct {
 }
 
 // call runs tool calls in batches and records each result in call order.
-func (l *Loop) call(ctx context.Context, h Host, calls []llm.ToolCall) error {
+func (l *Loop) call(ctx context.Context, h Host, t *turn, calls []llm.ToolCall) error {
 	for len(calls) > 0 {
 		n := batchLen(calls)
-		if err := record(ctx, h, calls[:n], l.batch(ctx, h, calls[:n])); err != nil {
+		outcomes := l.batch(ctx, h, calls[:n])
+		t.calls += n
+		if !t.nudged && t.calls >= nudgeAfter && !planned(h.Conversation()) {
+			t.nudged = nudge(outcomes)
+		}
+		if err := record(ctx, h, calls[:n], outcomes); err != nil {
 			return err
 		}
 		calls = calls[n:]
 	}
 	return nil
+}
+
+// nudgeAfter is how many tool calls a turn makes before it is reminded to
+// plan, unless the session has a plan.
+const nudgeAfter = 8
+
+// planReminder follows a tool result once in a turn that works long
+// without a plan.
+var planReminder = fmt.Sprintf("\n\n[ev: this turn has made %d tool calls and the session has "+
+	"no plan. If the task has more than two steps, call %s to record them.]",
+	nudgeAfter, tool.PlanTool)
+
+// planned reports whether the conversation has a plan call.
+func planned(messages []llm.Message) bool {
+	for _, m := range messages {
+		for _, c := range m.ToolCalls {
+			if c.Name == tool.PlanTool {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// nudge appends the plan reminder to the last result that will be
+// recorded, and reports whether there was one.
+func nudge(outcomes []outcome) bool {
+	for i := len(outcomes) - 1; i >= 0; i-- {
+		if outcomes[i].err == nil {
+			outcomes[i].text += planReminder
+			return true
+		}
+	}
+	return false
 }
 
 // batchLen returns how many calls at the head of calls run together: all

@@ -158,6 +158,8 @@ func withFakes(provider llm.Provider, fake fakeSubagents) *Loop {
 var args = map[string]json.RawMessage{
 	tool.SubagentTool: json.RawMessage(`{"task":"t"}`),
 	tool.MachinesTool: json.RawMessage(`{}`),
+	tool.PlanTool: json.RawMessage(
+		`{"title":"t","steps":[{"text":"a","status":"in_progress"}]}`),
 }
 
 // calls answers with one tool call per name, ids c0, c1, ...
@@ -371,3 +373,45 @@ func TestTranscriptCutsAtRuneBoundaries(t *testing.T) {
 		t.Fatalf("transcript of %d bytes, valid %v", len(text), utf8.ValidString(text))
 	}
 }
+
+// TestALongTurnWithoutAPlanIsRemindedOnce appends the reminder to the
+// result that reaches the threshold, and to no other.
+func TestALongTurnWithoutAPlanIsRemindedOnce(t *testing.T) {
+	names := slices.Repeat([]string{tool.MachinesTool}, 6)
+	provider := &scripted{answers: []func(llm.Request) (llm.Response, error){
+		calls(names...), calls(tool.MachinesTool, tool.MachinesTool), calls(names...),
+		text("done"),
+	}}
+	h := &host{}
+	if _, err := withFakes(provider, idle).Run(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	var reminded []int
+	for i, r := range results(h) {
+		if strings.Contains(r, "call plan") {
+			reminded = append(reminded, i)
+		}
+	}
+	if !slices.Equal(reminded, []int{7}) {
+		t.Fatalf("reminded results %v of %q", reminded, results(h))
+	}
+}
+
+func TestAPlannedSessionIsNotReminded(t *testing.T) {
+	names := append([]string{tool.PlanTool}, slices.Repeat([]string{tool.MachinesTool}, 9)...)
+	provider := &scripted{answers: []func(llm.Request) (llm.Response, error){
+		calls(names...), text("done"),
+	}}
+	h := &host{}
+	if _, err := withFakes(provider, idle).Run(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range results(h) {
+		if strings.Contains(r, "call plan") {
+			t.Fatalf("reminded: %q", r)
+		}
+	}
+}
+
+// idle is a subagent runner whose machines tool lists none.
+var idle = fakeSubagents{machines: func(context.Context) string { return "none" }}
