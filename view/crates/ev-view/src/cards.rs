@@ -564,20 +564,37 @@ fn cap(text: &str) -> String {
     format!("{}\n... {} more characters", &text[..end], text.len() - end)
 }
 
-pub fn approval(approval: &Approval, decision: Option<&Decision>) -> AnyElement {
-    let (answer, color) = match decision {
-        Some(d) if d.approved => ("Approved", theme::added()),
-        Some(_) => ("Denied", theme::danger()),
-        None => ("Waiting for approval", theme::accent()),
+/// Whether the reader can answer an approval from its row.
+#[derive(Debug, Clone, Copy)]
+pub struct Answer {
+    /// The approval still waits, in a session that is open.
+    pub open: bool,
+    /// An answer is on its way.
+    pub busy: bool,
+    /// Who has control, when answering takes it from another client.
+    pub takes: Option<&'static str>,
+}
+
+pub fn approval(
+    approval: &Approval,
+    decision: Option<&Decision>,
+    answer: Answer,
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    let (state, color) = match decision {
+        Some(d) if d.approved => ("Approved".to_string(), theme::added()),
+        Some(d) if !d.reason.is_empty() => (capitalize(&d.reason), theme::faint()),
+        Some(_) => ("Denied".to_string(), theme::danger()),
+        None => ("Waiting for approval".to_string(), theme::accent()),
     };
-    div()
+    let line = div()
         .flex()
         .items_center()
         .h(px(28.))
         .px_2()
         .text_sm()
         .child(div().w(px(14.)).flex_none())
-        .child(div().flex_none().text_color(color).child(answer))
+        .child(div().flex_none().text_color(color).child(state))
         .child(
             div()
                 .ml_1p5()
@@ -588,8 +605,74 @@ pub fn approval(approval: &Approval, decision: Option<&Decision>) -> AnyElement 
                     "{} · {}",
                     approval.tool, approval.effect
                 ))),
-        )
+        );
+    if decision.is_some() || !answer.open {
+        return line.into_any_element();
+    }
+    let button = |label: &'static str, approved: bool, primary: bool| {
+        let view = view.clone();
+        let id = approval.id.clone();
+        clickable(ElementId::Name(format!("{label}-{}", approval.id).into()))
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .when(primary, |b| {
+                b.bg(theme::accent()).text_color(theme::raised())
+            })
+            .when(!primary, |b| {
+                b.bg(theme::hover())
+                    .text_color(theme::text())
+                    .hover(|b| b.bg(theme::selected()))
+            })
+            .when(!answer.busy, |b| {
+                b.on_click(move |_, _, cx| {
+                    let id = id.clone();
+                    view.update(cx, |v, cx| v.decide(id, approved, cx));
+                })
+            })
+            .child(label)
+    };
+    let mut actions = div()
+        .ml(px(22.))
+        .mt_1()
+        .flex()
+        .items_center()
+        .child(button("Approve", true, true))
+        .child(div().ml_2().child(button("Deny", false, false)));
+    if let Some(who) = answer.takes {
+        actions = actions.child(
+            div()
+                .ml_3()
+                .text_xs()
+                .text_color(theme::faint())
+                .child(format!("Answering takes control from {who}")),
+        );
+    }
+    if answer.busy {
+        actions = actions.child(
+            div()
+                .ml_3()
+                .text_xs()
+                .text_color(theme::faint())
+                .child("Sending"),
+        );
+    }
+    div()
+        .flex()
+        .flex_col()
+        .child(line)
+        .child(actions)
         .into_any_element()
+}
+
+pub fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 pub fn note(note: &Note) -> AnyElement {

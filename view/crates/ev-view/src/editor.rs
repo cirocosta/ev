@@ -45,6 +45,7 @@ actions!(
         Newline,
         Send,
         Queue,
+        Interrupt,
         Paste,
         Cut,
         Copy,
@@ -87,6 +88,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-enter", Newline, c),
         KeyBinding::new("enter", Send, c),
         KeyBinding::new("cmd-enter", Queue, c),
+        KeyBinding::new("escape", Interrupt, c),
         KeyBinding::new("cmd-v", Paste, c),
         KeyBinding::new("cmd-x", Cut, c),
         KeyBinding::new("cmd-c", Copy, c),
@@ -100,6 +102,8 @@ pub enum EditorEvent {
     Send,
     /// Cmd-Enter: send it for the next turn.
     Queue,
+    /// Esc: stop the running turn.
+    Interrupt,
 }
 
 pub struct Editor {
@@ -941,6 +945,9 @@ impl Render for Editor {
             .on_action(cx.listener(Self::newline))
             .on_action(cx.listener(|_, _: &Send, _, cx| cx.emit(EditorEvent::Send)))
             .on_action(cx.listener(|_, _: &Queue, _, cx| cx.emit(EditorEvent::Queue)))
+            .on_action(cx.listener(|_, _: &Interrupt, _, cx| {
+                cx.emit(EditorEvent::Interrupt);
+            }))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))

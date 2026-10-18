@@ -103,6 +103,10 @@ pub struct SessionView {
     /// Enter was pressed once while another client had control; a second
     /// press takes control and sends.
     confirm: bool,
+    /// The turn this viewer asked to stop, until it ends.
+    stopping: Option<String>,
+    /// The approval this viewer answered, until the decision arrives.
+    deciding: Option<String>,
     _follow: Task<()>,
     _editor: [Subscription; 2],
 }
@@ -133,8 +137,10 @@ impl SessionView {
         list.set_scroll_handler(move |e, _, _| tail.set(e.visible_range.end >= e.count));
         let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx));
         let events = [
-            cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| {
-                view.send(*e == EditorEvent::Queue, false, cx);
+            cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| match e {
+                EditorEvent::Send => view.send(false, false, cx),
+                EditorEvent::Queue => view.send(true, false, cx),
+                EditorEvent::Interrupt => view.escape(cx),
             }),
             // the send button follows what the box holds.
             cx.observe(&editor, |view, _, cx| {
@@ -167,6 +173,8 @@ impl SessionView {
             sending: Vec::new(),
             notice: None,
             confirm: false,
+            stopping: None,
+            deciding: None,
             _follow: task,
             _editor: events,
         }
@@ -213,6 +221,15 @@ impl SessionView {
                 Followed::Ended(why) => self.connection = Connection::Ended(why),
             }
         }
+        let state = &self.transcript.state;
+        if self.stopping.is_some() && self.stopping != state.turn {
+            self.stopping = None;
+        }
+        if self.deciding.is_some()
+            && self.deciding.as_ref() != state.approval.as_ref().map(|a| &a.id)
+        {
+            self.deciding = None;
+        }
         self.relayout(reset);
         self.summary = summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset());
         let placeholder = if self.transcript.state.turn.is_some() {
@@ -255,7 +272,7 @@ impl SessionView {
                 self.confirm = true;
                 self.notice = Some(format!(
                     "{} has control. Press Enter again to take control and send.",
-                    capitalize(composer::who(&client))
+                    cards::capitalize(composer::who(&client))
                 ));
                 cx.notify();
                 return;
@@ -322,6 +339,93 @@ impl SessionView {
                 });
             }
         }
+        cx.notify();
+    }
+
+    /// Esc in the box stops the running turn, but never takes control.
+    fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.transcript.state.turn.is_none() {
+            return;
+        }
+        if let Control::Other(client) = self.control() {
+            self.notice = Some(format!(
+                "{} has control. Use Take control and stop to stop the turn.",
+                cards::capitalize(composer::who(&client))
+            ));
+            cx.notify();
+            return;
+        }
+        self.interrupt(cx);
+    }
+
+    /// Stops the running turn, taking control first when another client
+    /// has it; the button that calls this says so.
+    pub fn interrupt(&mut self, cx: &mut Context<Self>) {
+        let Some(turn) = self.transcript.state.turn.clone() else {
+            return;
+        };
+        self.stopping = Some(turn.clone());
+        self.act("stop the turn", cx, move |client, session| {
+            client.interrupt(session, &turn)
+        });
+    }
+
+    /// Answers an approval, taking control first when another client has
+    /// it; the row that calls this says so.
+    pub fn decide(&mut self, approval: String, approved: bool, cx: &mut Context<Self>) {
+        self.deciding = Some(approval.clone());
+        let decision = ev_protocol::Decision {
+            approval,
+            approved,
+            reason: String::new(),
+        };
+        self.act("answer the approval", cx, move |client, session| {
+            client.decide(session, &decision)
+        });
+    }
+
+    /// Runs a call that needs control on a thread, claiming first when
+    /// another client has control.
+    fn act(
+        &mut self,
+        what: &'static str,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&Client, &str) -> Result<(), ev_client::Error> + Send + 'static,
+    ) {
+        let claim = matches!(self.control(), Control::Other(_));
+        self.notice = None;
+        let (client, session) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if claim {
+                        client.claim(&session)?;
+                    }
+                    call(&client, &session)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) if claim || view.controller.is_empty() => {
+                        view.controller = view.client.id().to_string();
+                    }
+                    Ok(()) => {}
+                    Err(err) => {
+                        view.stopping = None;
+                        view.deciding = None;
+                        view.notice = Some(if err.code() == Some("not_controller") {
+                            view.controller = "unknown".into();
+                            format!("Could not {what}: another client took control first")
+                        } else {
+                            format!("Could not {what}: {err}")
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -623,7 +727,7 @@ impl SessionView {
                 }
                 Some(Item::Approval {
                     approval, decision, ..
-                }) => cards::approval(approval, decision.as_ref()),
+                }) => cards::approval(approval, decision.as_ref(), self.answer(approval), view),
                 Some(Item::Note(note)) => cards::note(note),
                 None => empty(),
             },
@@ -662,6 +766,18 @@ impl SessionView {
             _ if quiet(Some(row)) && quiet(previous) => 2.,
             _ if quiet(Some(row)) => 12.,
             _ => 18.,
+        }
+    }
+
+    fn answer(&self, approval: &ev_protocol::Approval) -> cards::Answer {
+        let state = &self.transcript.state;
+        cards::Answer {
+            open: !state.closed && state.approval.as_ref() == Some(approval),
+            busy: self.deciding.as_ref() == Some(&approval.id),
+            takes: match self.control() {
+                Control::Other(client) => Some(composer::who(&client)),
+                _ => None,
+            },
         }
     }
 
@@ -868,6 +984,7 @@ impl SessionView {
                     }))
                     .child(div().ml_1p5().max_w(px(220.)).truncate().child(status)),
             )
+            .children(running.then(|| self.stop_button(cx)))
             .child(
                 div().ml_4().flex_none().child(
                     bar_button("fold-all", false)
@@ -882,6 +999,27 @@ impl SessionView {
                         .child("Timeline"),
                 ),
             )
+    }
+}
+
+impl SessionView {
+    /// Stops the running turn; it names the take-over when another client
+    /// has control.
+    fn stop_button(&self, cx: &mut Context<Self>) -> Div {
+        let label = match (&self.stopping, self.control()) {
+            (Some(_), _) => "Stopping",
+            (None, Control::Other(_)) => "Take control and stop",
+            (None, _) => "Stop",
+        };
+        let button = bar_button("stop", false)
+            .text_color(theme::danger())
+            .child(label);
+        let button = if self.stopping.is_some() {
+            button
+        } else {
+            button.on_click(cx.listener(|view, _, _, cx| view.interrupt(cx)))
+        };
+        div().ml_4().flex_none().child(button)
     }
 }
 
@@ -964,14 +1102,6 @@ impl Render for SessionView {
 }
 
 const PLACEHOLDER: &str = "Send a message";
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
-}
 
 /// The first 12 characters of an id, as ev shows them.
 pub fn short(id: &str) -> &str {
