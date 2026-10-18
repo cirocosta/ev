@@ -515,7 +515,7 @@ fn test_line(id: ElementId, toggle: Option<Toggle>) -> Stateful<Div> {
         .px_1()
         .mx(px(-4.))
         .rounded_md()
-        .text_sm();
+        .text_size(px(theme::SMALL));
     match toggle {
         Some(toggle) => line
             .cursor_pointer()

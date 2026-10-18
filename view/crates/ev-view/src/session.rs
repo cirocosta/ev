@@ -1585,7 +1585,7 @@ impl SessionView {
                 }
                 // a child's words read quieter and smaller than the parent's.
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(theme::SMALL))
                     .text_color(theme::muted())
                     .child(card)
                     .into_any_element()
