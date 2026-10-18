@@ -6,6 +6,14 @@ On another machine, run `ev serve --listen` and connect to it with
 `--remote`. The same session can be left, resumed, watched from a second
 terminal, and continued after a network drop or a server restart.
 
+Because every session is a log on a server, other clients can show it
+too. ev-view is a native macOS app that shows the sessions of all your
+machines side by side: it follows a session live, shows where each turn
+spent its time, and draws the subagent sessions that one session starts on
+other machines.
+
+![ev-view: a session with its timeline, transcript, and details](docs/images/ev-view-transcript.png)
+
 ev began as a clean-slate rewrite of
 [gx](https://github.com/cirocosta/gx) built around that idea. See
 [docs/design.md](docs/design.md) for how it works.
@@ -110,16 +118,83 @@ log per session in `sessions/`. It reads `~/.ev/settings.json`,
 `~/.ev/models.json`, `~/.ev/AGENTS.md`, and the `AGENTS.md` files of your
 projects, and never changes them. `$EV_HOME` moves `~/.ev`.
 
-## Viewer
+## See every session with ev-view
 
-`view/` holds ev-view, a native macOS app that shows the sessions of every
-machine, follows one live, and draws subagent sessions across machines.
-It only reads. See [view/README.md](view/README.md); `make view-run`
-builds and opens it.
+ev-view shows what your sessions do, on every machine, without a terminal
+attached. It only reads: it never takes control of a session, sends input,
+interrupts a turn, or decides an approval.
+
+- **Transcript** (Cmd-1): the sessions of each machine on the left, grouped
+  by directory, with subagent sessions under their parent. The selected
+  session follows new events live: Markdown answers, tool calls with their
+  results, shell exit codes, edit diffs, and approvals. Click a subagent
+  call to open its session, on whatever machine it runs.
+- **Timeline**: above the transcript, one turn laid out in time, with a
+  lane for the model, one for local tools, and one per machine that ran a
+  subagent. Click a bar to jump to its call.
+- **Details**: the session's model, status, time split between model and
+  tools, linked sessions, tool counts, and the files it read or changed.
+- **Canvas** (Cmd-2): every machine as a region and every session as a
+  card, with lines from each session to the subagents it started.
+
+![ev-view: the canvas of three machines, with subagent links between them](docs/images/ev-view-canvas.png)
+
+ev-view is written in Rust with [GPUI](https://www.gpui.rs), the UI
+framework of the Zed editor, which draws on the GPU through Metal. Install
+Rust with [rustup](https://rustup.rs) and put `~/.cargo/bin` on your
+`PATH`; `view/rust-toolchain.toml` pins the version, and rustup installs it
+on first use. Full Xcode is not needed.
+
+```sh
+make view-run                 # build and open the window
+cd view
+cargo run --release -- open 3f2a          # start on a session (id prefix)
+cargo run --release -- canvas             # start on the canvas
+cargo run --release -- sessions           # list sessions of every machine
+cargo run --release -- dump --live 3f2a   # print a session as text
+```
+
+ev-view connects to the local server and never starts one, so run `ev` or
+`ev serve` first. The local server lists the machines of your tailnet, and
+each machine's server answers for its own sessions.
+
+| Key | Action |
+|---|---|
+| Cmd-1, Cmd-2 | transcript, canvas |
+| Cmd-0 | fit the canvas to the window |
+| Cmd-=, Cmd-- | zoom the canvas in and out |
+| Cmd-Q | quit |
+
+On the canvas, scroll or drag to pan, hold Cmd while scrolling to zoom,
+and click a card to open its transcript.
 
 ## Development
 
 ```sh
-make test     # go test -race ./...
-make check    # go vet and golangci-lint
+make test        # go test -race ./...
+make check       # go vet and golangci-lint
+make view-test   # ev-view tests
+make view-check  # rustfmt and clippy, with warnings as errors
+make view        # build view/target/release/ev-view
 ```
+
+ev-view lives in `view/`, a Cargo workspace beside the Go module:
+
+```
+view/crates/
+  ev-protocol/   event types, the fold, and the transcript model; no I/O
+  ev-client/     a blocking HTTP/1.1 client with the standard library:
+                 session lists, machine discovery, and the live follow
+  ev-view/       the GPUI app: window, transcript, timeline, details,
+                 canvas, Markdown, and the debug commands
+```
+
+ev-view folds the event stream with the same rules as `internal/event`.
+Following a session loads it into its server's memory, and loading a log
+that a crash left open appends recovery events, so ev-view follows only
+the selected session; the sidebar and the canvas use only
+`GET /v1/sessions`. Each request or stream runs on a thread of its own and
+reports to the window over a channel, which applies a batch per redraw.
+
+ev-view bundles IBM Plex Sans and IBM Plex Mono under the SIL Open Font
+License 1.1 (`view/crates/ev-view/assets/fonts/OFL.txt`).
