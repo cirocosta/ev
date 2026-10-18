@@ -1,16 +1,20 @@
 //! The Markdown that models write, parsed into blocks the window draws:
-//! paragraphs, headings, lists, quotes, code blocks, and rules, with
-//! bold, italic, code, links, and strikethrough inside text.
+//! paragraphs, headings, lists, quotes, code blocks, Mermaid diagrams,
+//! and rules, with bold, italic, code, links, and strikethrough inside
+//! text.
 
+use std::collections::HashSet;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, FontStyle, FontWeight, HighlightStyle, IntoElement, ParentElement,
-    StrikethroughStyle, Styled, StyledText, UnderlineStyle, div, px,
+    AnyElement, App, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveElement,
+    IntoElement, ParentElement, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText,
+    UnderlineStyle, Window, div, px,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-use crate::theme;
+use crate::{diagram, theme};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
@@ -27,6 +31,14 @@ pub enum Block {
     },
     Quote(Vec<Block>),
     Rule,
+    /// A closed ```` ```mermaid ```` fence: drawn as a diagram, or as its
+    /// source with the reason it does not draw. A fence still open while
+    /// the model streams is a code block until it closes.
+    Diagram {
+        source: String,
+        hash: u64,
+        problem: Option<String>,
+    },
 }
 
 /// Text with styled ranges.
@@ -47,10 +59,34 @@ pub enum Span {
 
 pub fn parse(source: &str) -> Vec<Block> {
     let mut builder = Builder::default();
-    for event in Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH) {
-        builder.event(event);
+    for (event, range) in Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH).into_offset_iter()
+    {
+        builder.feed(event, &source[range]);
     }
     builder.finish()
+}
+
+/// Whether a fenced code block's source, from its opening fence, ends in
+/// a closing fence.
+fn fence_closed(block: &str) -> bool {
+    // lines in quotes carry their markers; lines in lists, their indent.
+    let mut lines = block
+        .lines()
+        .map(|l| {
+            l.trim_start_matches(|c: char| c == '>' || c.is_whitespace())
+                .trim_end()
+        })
+        .filter(|l| !l.is_empty());
+    let Some(open) = lines.next() else {
+        return false;
+    };
+    let Some(mark) = open.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+        return true;
+    };
+    let width = open.chars().take_while(|&c| c == mark).count();
+    lines
+        .next_back()
+        .is_some_and(|last| last.len() >= width && last.chars().all(|c| c == mark))
 }
 
 /// Markdown that grows at its end, as a model streams it. Top-level
@@ -112,7 +148,7 @@ fn parse_tail(source: &str) -> (Vec<Block>, Option<(usize, usize)>) {
             Event::End(_) => depth = depth.saturating_sub(1),
             _ => {}
         }
-        builder.event(event);
+        builder.feed(event, &source[range]);
     }
     // a cut at the start of the block before the last keeps the blocks
     // before it.
@@ -151,9 +187,19 @@ struct Builder {
     open: Vec<(Span, usize)>,
     heading: Option<u8>,
     code: Option<(String, String)>,
+    /// Whether the code block that ends next closed its fence.
+    fence_closed: bool,
 }
 
 impl Builder {
+    /// Takes an event and the source it spans.
+    fn feed(&mut self, event: Event<'_>, source: &str) {
+        if let Event::End(TagEnd::CodeBlock) = event {
+            self.fence_closed = fence_closed(source);
+        }
+        self.event(event);
+    }
+
     fn event(&mut self, event: Event<'_>) {
         if self.frames.is_empty() {
             self.frames.push(Frame::default());
@@ -226,7 +272,17 @@ impl Builder {
             TagEnd::CodeBlock => {
                 if let Some((language, text)) = self.code.take() {
                     let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
-                    self.push(Block::Code { language, text });
+                    if language.eq_ignore_ascii_case("mermaid") && self.fence_closed {
+                        let hash = diagram::hash(&text);
+                        let problem = diagram::check(&text, hash).err();
+                        self.push(Block::Diagram {
+                            source: text,
+                            hash,
+                            problem,
+                        });
+                    } else {
+                        self.push(Block::Code { language, text });
+                    }
                 }
             }
             TagEnd::Item => {
@@ -332,24 +388,40 @@ impl Builder {
     }
 }
 
+/// Switches a diagram, by its hash, between drawing and source.
+pub type Toggle = Rc<dyn Fn(u64, &mut Window, &mut App)>;
+
+/// What a reader may do with a message's diagrams: see one as source,
+/// by its hash, and switch between the two.
+#[derive(Clone, Default)]
+pub struct Diagrams {
+    pub sources: Rc<HashSet<u64>>,
+    pub toggle: Option<Toggle>,
+}
+
 /// Draws blocks as a column.
-pub fn render(blocks: &[Block]) -> AnyElement {
-    render_parts(&[blocks])
+pub fn render(blocks: &[Block], diagrams: &Diagrams) -> AnyElement {
+    render_parts(&[blocks], diagrams)
 }
 
 /// Draws the blocks of several parts as one column, as `render` draws
 /// them joined.
-pub fn render_parts(parts: &[&[Block]]) -> AnyElement {
+pub fn render_parts(parts: &[&[Block]], diagrams: &Diagrams) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .gap(px(10.))
         .line_height(gpui::relative(1.5))
-        .children(parts.iter().flat_map(|p| p.iter()).map(render_block))
+        .children(
+            parts
+                .iter()
+                .flat_map(|p| p.iter())
+                .map(|block| render_block(block, diagrams)),
+        )
         .into_any_element()
 }
 
-fn render_block(block: &Block) -> AnyElement {
+fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
     match block {
         Block::Paragraph(inline) => render_inline(inline),
         Block::Heading(level, inline) => {
@@ -366,9 +438,79 @@ fn render_block(block: &Block) -> AnyElement {
         // a code block fits its text instead of spanning the column.
         Block::Code { text, .. } => div().flex().child(code_block(text)).into_any_element(),
         Block::Rule => div().h(px(1.)).bg(theme::border()).into_any_element(),
-        Block::List { start, items } => list(*start, items),
-        Block::Quote(blocks) => quote(blocks),
+        Block::List { start, items } => list(*start, items, diagrams),
+        Block::Quote(blocks) => quote(blocks, diagrams),
+        Block::Diagram {
+            source,
+            hash,
+            problem: Some(why),
+        } => div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().flex().child(code_block(source)))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(format!("mermaid: {why}")),
+            )
+            .id(ElementId::NamedInteger("mermaid-error".into(), *hash))
+            .into_any_element(),
+        Block::Diagram {
+            source,
+            hash,
+            problem: None,
+        } => diagram_panel(source, *hash, diagrams),
     }
+}
+
+/// A diagram on a soft panel across the column, with a faint label and a
+/// switch to its source.
+fn diagram_panel(source: &str, hash: u64, diagrams: &Diagrams) -> AnyElement {
+    let showing_source = diagrams.sources.contains(&hash);
+    let mut switch = div()
+        .id(ElementId::NamedInteger("mermaid-switch".into(), hash))
+        .px_1()
+        .rounded_sm()
+        .child(if showing_source { "Diagram" } else { "Source" });
+    if let Some(toggle) = diagrams.toggle.clone() {
+        switch = switch
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::hover()).text_color(theme::muted()))
+            .on_click(move |_, window, cx| toggle(hash, window, cx));
+    }
+    let header = div()
+        .flex()
+        .justify_between()
+        .text_xs()
+        .text_color(theme::faint())
+        .child(div().font_family(theme::MONO).child("mermaid"))
+        .children(diagrams.toggle.is_some().then_some(switch));
+    let body = if showing_source {
+        div()
+            .font_family(theme::MONO)
+            .text_xs()
+            .line_height(gpui::relative(1.5))
+            .text_color(theme::code())
+            .child(source.trim_end().to_string())
+            .into_any_element()
+    } else {
+        diagram::canvas(hash).into_any_element()
+    };
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .px_3()
+        .pt_2()
+        .pb_3()
+        .rounded(px(10.))
+        .bg(theme::diagram(ev_mermaid::Role::Canvas))
+        .child(header)
+        .child(body)
+        .into_any_element()
 }
 
 fn code_block(text: &str) -> gpui::Div {
@@ -385,7 +527,7 @@ fn code_block(text: &str) -> gpui::Div {
         .child(text.trim_end().to_string())
 }
 
-fn list(start: Option<u64>, items: &[Vec<Block>]) -> AnyElement {
+fn list(start: Option<u64>, items: &[Vec<Block>], diagrams: &Diagrams) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -404,18 +546,18 @@ fn list(start: Option<u64>, items: &[Vec<Block>]) -> AnyElement {
                         .text_color(theme::faint())
                         .child(marker),
                 )
-                .child(div().flex_1().min_w_0().child(render(item)))
+                .child(div().flex_1().min_w_0().child(render(item, diagrams)))
         }))
         .into_any_element()
 }
 
-fn quote(blocks: &[Block]) -> AnyElement {
+fn quote(blocks: &[Block], diagrams: &Diagrams) -> AnyElement {
     div()
         .pl_3()
         .border_l_2()
         .border_color(theme::border())
         .text_color(theme::muted())
-        .child(render(blocks))
+        .child(render(blocks, diagrams))
         .into_any_element()
 }
 
@@ -542,6 +684,41 @@ mod tests {
                 !growing.parts()[0].is_empty(),
                 "nothing kept at step {step}"
             );
+        }
+    }
+
+    #[test]
+    fn draws_closed_mermaid_fences_as_diagrams() {
+        let blocks = parse(
+            "Look:\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n```mermaid\nflowchart LR\n  A -> B\n```\n\n> ```mermaid\n> sequenceDiagram\n> A->>B: hi\n> ```\n",
+        );
+        assert!(
+            matches!(&blocks[1], Block::Diagram { source, problem: None, .. }
+            if source == "flowchart LR\n  A --> B")
+        );
+        assert!(
+            matches!(&blocks[2], Block::Diagram { problem: Some(why), .. }
+            if why == "line 2: unsupported or malformed edge")
+        );
+        assert!(matches!(&blocks[3], Block::Quote(inner)
+            if matches!(&inner[0], Block::Diagram { problem: None, .. })));
+    }
+
+    /// A fence the model has not closed yet is code; once it closes, the
+    /// streamed blocks hold the diagram, as the message will.
+    #[test]
+    fn streams_a_mermaid_fence_as_code_until_it_closes() {
+        let doc = "Here:\n\n```mermaid\nflowchart TD\n  A --> B\n```\n\nDone.\n";
+        let close = doc.find("```\n\nDone").expect("a closing fence") + 3;
+        let mut growing = Growing::default();
+        for end in (1..=doc.len()).filter(|&e| doc.is_char_boundary(e)) {
+            growing.update(&doc[..end]);
+            let [kept, tail] = growing.parts();
+            let diagram = kept
+                .iter()
+                .chain(tail)
+                .any(|b| matches!(b, Block::Diagram { .. }));
+            assert_eq!(diagram, end >= close, "prefix {end}");
         }
     }
 

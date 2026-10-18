@@ -1627,6 +1627,7 @@ dependencies = [
  "async-channel 2.5.0",
  "chrono",
  "ev-client",
+ "ev-mermaid",
  "ev-protocol",
  "gpui",
  "pulldown-cmark",
