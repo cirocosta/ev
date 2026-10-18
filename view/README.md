@@ -92,38 +92,6 @@ The client blocks, so each request or stream runs on a thread of its own
 and sends results over a channel. A GPUI task receives them on the main
 thread, applies everything that waits in one batch, and redraws once.
 
-## Reading the code as a Go developer
-
-The code uses a small set of Rust ideas. Each has a close Go relative:
-
-| Rust | Go | Where |
-|---|---|---|
-| `Result<T, E>` and `?` | `(T, error)` and `if err != nil { return }` | everywhere |
-| `Option<T>` | a pointer that can be nil, checked by the compiler | event payloads |
-| `enum` with data, `match` | an interface plus a type switch | `Item`, `Row`, `Signal` |
-| `impl Trait for Type` | a method set that satisfies an interface | `Render for SessionView` |
-| `&T` and `&mut T` | a pointer, but the compiler proves no one else writes while you do | function parameters |
-| `.clone()` | copying a value; explicit because copies of strings and vectors allocate | closures |
-| `Rc<Cell<T>>` | a shared variable on one goroutine | `at_tail`, canvas bounds |
-| `thread::spawn` + channel | `go func()` + `chan` | `feed.rs` |
-| `#[derive(Deserialize)]` | struct tags for `encoding/json` | `event.rs` |
-| `#[cfg(test)] mod tests` | `_test.go` in the same package | most files |
-
-GPUI ideas to know:
-
-- An `Entity<T>` owns state. A view is an entity whose type implements
-  `Render`. `cx.notify()` asks GPUI to draw that view again.
-- `div()` builds an element with a Tailwind-like style API: `flex()`,
-  `px_3()`, `text_sm()`, `bg(...)`. Layout is flexbox.
-- `list(...)` draws only the visible rows of a long list and caches their
-  heights; `ListState::splice` tells it which rows changed.
-- `cx.listener(...)` turns a click into a method call on the view, and
-  `cx.spawn(...)` runs async work that can update the view later.
-
-Good first reads: `ev-protocol/src/state.rs` (the fold, next to
-`internal/event/state.go`), then `ev-client/src/follow.rs` (next to
-`internal/client/follow.go`), then `ev-view/src/session.rs`.
-
 ## Fonts
 
 The app bundles IBM Plex Sans and IBM Plex Mono, licensed under the SIL
