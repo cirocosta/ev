@@ -116,6 +116,8 @@ pub struct SessionView {
     deciding: Option<String>,
     /// What the server's label routine last wrote of the session.
     label: Option<ev_client::Label>,
+    /// Titles of the sessions the servers list, by id, for links.
+    titles: HashMap<String, String>,
     /// The stream has replayed the log and now sends events as they
     /// happen; a turn that starts from then on opens.
     replayed: bool,
@@ -209,6 +211,7 @@ impl SessionView {
             deciding: None,
             replayed: false,
             label: None,
+            titles: HashMap::new(),
             _follow: task,
             _worker: worker,
             _editor: events,
@@ -307,10 +310,17 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Shows what the label routine last wrote of the session.
-    pub fn set_label(&mut self, label: Option<ev_client::Label>, cx: &mut Context<Self>) {
-        if self.label != label {
+    /// Shows what the label routine last wrote of the session, and the
+    /// titles of the sessions it links to.
+    pub fn set_label(
+        &mut self,
+        label: Option<ev_client::Label>,
+        titles: HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.label != label || self.titles != titles {
             self.label = label;
+            self.titles = titles;
             cx.notify();
         }
     }
@@ -1128,12 +1138,14 @@ impl Render for SessionView {
             _ => self.transcript.state.title.clone(),
         };
         let inspector = inspector::render(
-            &self.transcript,
-            &self.summary,
-            self.label.as_ref(),
-            &self.machine,
-            &self.status(),
-            &self.closed_sections,
+            &inspector::Details {
+                transcript: &self.transcript,
+                summary: &self.summary,
+                label: self.label.as_ref(),
+                machine: &self.machine,
+                titles: &self.titles,
+                closed: &self.closed_sections,
+            },
             &view,
         );
         let bar = self.bar(title, cx);

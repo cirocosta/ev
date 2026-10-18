@@ -171,7 +171,21 @@ impl Root {
             .flatten()
             .find(|s| s.id == *id)
             .and_then(|s| s.label.clone());
-        view.update(cx, |view, cx| view.set_label(label, cx));
+        let titles = machines
+            .iter()
+            .filter_map(|m| m.sessions.as_ref().ok())
+            .flatten()
+            .map(|s| {
+                let title = s
+                    .label
+                    .as_ref()
+                    .map(|l| l.title.clone())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| s.title.clone());
+                (s.id.clone(), title)
+            })
+            .collect();
+        view.update(cx, |view, cx| view.set_label(label, titles, cx));
     }
 
     /// Shows a machine's page in place of the selected session.
