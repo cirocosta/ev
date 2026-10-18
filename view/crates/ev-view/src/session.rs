@@ -25,6 +25,7 @@ use crate::flame;
 use crate::inspector;
 use crate::markdown::{self, Block, Growing};
 use crate::question::{self, Asking, Draft};
+use crate::refs;
 use crate::subagent::{Child, Clients};
 use crate::summary;
 use crate::theme;
@@ -188,6 +189,9 @@ pub struct SessionView {
     pub closed_sections: HashSet<&'static str>,
     /// Assistant messages parsed once; a message never changes.
     markdown: MarkdownCache,
+    /// The refs of answers, by message, built once: the runs they name
+    /// finished before the answer.
+    refs: RefCell<HashMap<Key, Option<Rc<markdown::Refs>>>>,
     /// The text the model streams, and its Markdown, parsed as it grows.
     streamed: Streamed,
     stream_markdown: RefCell<Growing>,
@@ -383,6 +387,7 @@ impl SessionView {
             folds: Folds::default(),
             closed_sections: inspector::FOLDED.into_iter().collect(),
             markdown: RefCell::new(HashMap::new()),
+            refs: RefCell::new(HashMap::new()),
             streamed: Streamed::default(),
             stream_markdown: RefCell::default(),
             summary: summary::Summary::default(),
@@ -449,6 +454,7 @@ impl SessionView {
                     self.folds = Folds::default();
                     self.replayed = false;
                     self.markdown.borrow_mut().clear();
+                    self.refs.borrow_mut().clear();
                     self.tool_views.borrow_mut().clear();
                     self.children.clear();
                     self.panel = timeline::Panel::default();
@@ -1176,7 +1182,45 @@ impl SessionView {
             toggle: Some(Rc::new(move |hash, _, cx| {
                 view.update(cx, |v, cx| v.toggle_source(key, hash, cx));
             })),
+            refs: None,
         }
+    }
+
+    /// The refs of this session's answer at `key`: what each names, and
+    /// a click that opens the run in the transcript.
+    fn refs(
+        &self,
+        key: Key,
+        text: &str,
+        marks: &[ev_protocol::Mark],
+        view: &Entity<Self>,
+    ) -> Option<Rc<markdown::Refs>> {
+        self.refs
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| {
+                let tips = refs::tips(&self.transcript, text, marks)?;
+                let calls: Vec<Option<String>> = marks
+                    .iter()
+                    .filter(|m| m.is_ev())
+                    .map(|m| m.call().map(str::to_string))
+                    .collect();
+                let view = view.clone();
+                Some(Rc::new(markdown::Refs {
+                    tips,
+                    open: Rc::new(move |ordinal, _, cx| {
+                        let Some(Some(call)) = calls.get(ordinal) else {
+                            return;
+                        };
+                        view.update(cx, |v, cx| {
+                            if let Some((entry, item, _)) = refs::find_call(&v.transcript, call) {
+                                v.jump((entry, item), cx);
+                            }
+                        });
+                    }),
+                }))
+            })
+            .clone()
     }
 
     /// Opens a plan into its steps, or folds it to its line.
@@ -1699,9 +1743,16 @@ impl SessionView {
                 cards::user(ix, key, text, self.folds.full.contains(&key), view)
             }
             Some(Item::Assistant {
-                text, interrupted, ..
+                text,
+                interrupted,
+                marks,
+                ..
             }) => {
-                let markdown = markdown::render(&self.blocks(key, text), &self.diagrams(key, view));
+                let mut diagrams = self.diagrams(key, view);
+                if key.call.is_none() && !marks.is_empty() {
+                    diagrams.refs = self.refs(key, text, marks, view);
+                }
+                let markdown = markdown::render(&self.blocks(key, text), &diagrams);
                 let card = cards::assistant(ix, text, markdown, *interrupted);
                 if key.call.is_none() {
                     return card;

@@ -22,6 +22,7 @@ mod perf;
 mod processes;
 mod projects;
 mod question;
+mod refs;
 mod root;
 mod session;
 mod subagent;

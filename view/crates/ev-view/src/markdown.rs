@@ -1,15 +1,18 @@
 //! The Markdown that models write, parsed into blocks the window draws:
 //! paragraphs, headings, lists, quotes, code blocks, Mermaid diagrams,
 //! rules, and tables, with bold, italic, code, links, and strikethrough
-//! inside text.
+//! inside text. A link to `ev:ref/shN` is a ref: the claim it marks rests
+//! on a shell run of the session, which the reader can see and open.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveElement,
-    IntoElement, ParentElement, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText,
+    AnyElement, AnyView, App, AppContext, Context, ElementId, FontStyle, FontWeight,
+    HighlightStyle, InteractiveElement, InteractiveText, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText,
     UnderlineStyle, Window, div, px,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -67,9 +70,15 @@ pub enum Span {
     Code,
     Link,
     Strike,
+    /// A ref, by its ordinal among the message's `ev:` links, which is
+    /// how the server's marks line up with them.
+    Ref(u16),
 }
 
 const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES);
+/// The scheme of the links ev draws itself.
+const EV: &str = "ev:";
+const REF: &str = "ev:ref/";
 
 pub fn parse(source: &str) -> Vec<Block> {
     let mut builder = Builder::default();
@@ -127,7 +136,7 @@ impl Growing {
         if source.len() == self.parsed_len && self.parsed_len > 0 {
             return;
         }
-        let (mut blocks, cut) = parse_tail(&source[self.kept_len..]);
+        let (mut blocks, cut) = parse_tail(&hide_open_mark(&source[self.kept_len..]));
         adopt_widths(&mut blocks, &self.tail);
         if let Some((offset, count)) = cut {
             self.tail = blocks.split_off(count);
@@ -159,6 +168,27 @@ fn adopt_widths(blocks: &mut [Block], old: &[Block]) {
         {
             *widths = measured.clone();
         }
+    }
+}
+
+/// Shows an `ev:` link that is still streaming, `[words](ev:ref/sh`, as
+/// its words, so that its syntax does not flash in the last paragraph.
+/// Only the last paragraph changes, after any place `parse_tail` cuts.
+fn hide_open_mark(tail: &str) -> Cow<'_, str> {
+    let Some(at) = tail.rfind("](ev:") else {
+        return Cow::Borrowed(tail);
+    };
+    let rest = &tail[at..];
+    if rest.contains(')') || rest.contains("\n\n") {
+        return Cow::Borrowed(tail);
+    }
+    let paragraph = tail[..at].rfind("\n\n").map_or(0, |p| p + 2);
+    match tail[paragraph..at].rfind('[') {
+        Some(open) => {
+            let open = paragraph + open;
+            Cow::Owned(format!("{}{}", &tail[..open], &tail[open + 1..at]))
+        }
+        None => Cow::Borrowed(tail),
     }
 }
 
@@ -220,6 +250,11 @@ struct Builder {
     /// Whether the code block that ends next closed its fence.
     fence_closed: bool,
     table: Option<TableBuild>,
+    /// The span each open link closes, `None` for an `ev:` link drawn
+    /// as plain words.
+    links: Vec<Option<Span>>,
+    /// The `ev:` links so far.
+    ev_links: u16,
 }
 
 impl Builder {
@@ -296,7 +331,7 @@ impl Builder {
             Tag::Strong => self.open_span(Span::Strong),
             Tag::Emphasis => self.open_span(Span::Emphasis),
             Tag::Strikethrough => self.open_span(Span::Strike),
-            Tag::Link { .. } => self.open_span(Span::Link),
+            Tag::Link { dest_url, .. } => self.open_link(&dest_url),
             _ => {}
         }
     }
@@ -374,7 +409,11 @@ impl Builder {
             TagEnd::Strong => self.close_span(Span::Strong),
             TagEnd::Emphasis => self.close_span(Span::Emphasis),
             TagEnd::Strikethrough => self.close_span(Span::Strike),
-            TagEnd::Link => self.close_span(Span::Link),
+            TagEnd::Link => {
+                if let Some(Some(span)) = self.links.pop() {
+                    self.close_span(span);
+                }
+            }
             _ => {}
         }
     }
@@ -390,6 +429,22 @@ impl Builder {
     fn open_span(&mut self, span: Span) {
         let at = self.inline().text.len();
         self.open.push((span, at));
+    }
+
+    /// Opens a link: a ref, another `ev:` link, which shows its words
+    /// only, or an ordinary link.
+    fn open_link(&mut self, dest: &str) {
+        let span = if dest.starts_with(EV) {
+            let ordinal = self.ev_links;
+            self.ev_links = self.ev_links.saturating_add(1);
+            dest.starts_with(REF).then_some(Span::Ref(ordinal))
+        } else {
+            Some(Span::Link)
+        };
+        if let Some(span) = span {
+            self.open_span(span);
+        }
+        self.links.push(span);
     }
 
     fn close_span(&mut self, span: Span) {
@@ -472,6 +527,68 @@ pub type Toggle = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 pub struct Diagrams {
     pub sources: Rc<HashSet<u64>>,
     pub toggle: Option<Toggle>,
+    /// The message's refs, which the reader can see and open; `None`
+    /// while it streams.
+    pub refs: Option<Rc<Refs>>,
+}
+
+/// What the refs of a message name, by ordinal among its `ev:` links,
+/// and how to open one.
+pub struct Refs {
+    /// The run each ref names, `None` when it named none.
+    pub tips: Vec<Option<RefTip>>,
+    pub open: Open,
+}
+
+/// Opens a ref's run, by the ref's ordinal.
+pub type Open = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// The shell run a ref names, as its hover card shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefTip {
+    pub command: SharedString,
+    /// How the run ended, such as "exit 1 in 2.1 s".
+    pub status: SharedString,
+    /// The last lines of its output.
+    pub excerpt: Vec<SharedString>,
+}
+
+/// The hover card of a ref.
+struct RefCard(RefTip);
+
+impl Render for RefCard {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tip = &self.0;
+        div()
+            .max_w(px(520.))
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::raised())
+            .shadow_md()
+            .text_xs()
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(theme::code())
+                            .child(format!("$ {}", tip.command)),
+                    )
+                    .child(div().text_color(theme::faint()).child(tip.status.clone())),
+            )
+            .children(tip.excerpt.iter().map(|line| {
+                div()
+                    .font_family("Menlo")
+                    .text_color(theme::muted())
+                    .child(line.clone())
+            }))
+    }
 }
 
 /// Draws blocks as a column.
@@ -498,11 +615,11 @@ pub fn render_parts(parts: &[&[Block]], diagrams: &Diagrams) -> AnyElement {
 
 fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
     match block {
-        Block::Paragraph(inline) => render_inline(inline),
+        Block::Paragraph(inline) => render_inline(inline, diagrams),
         Block::Heading(level, inline) => {
             let heading = div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(render_inline(inline));
+                .child(render_inline(inline, diagrams));
             match level {
                 1 => heading.mt_2().text_size(px(15.)),
                 2 => heading.mt_1().text_size(px(14.)),
@@ -642,7 +759,7 @@ fn quote(blocks: &[Block], diagrams: &Diagrams) -> AnyElement {
         .into_any_element()
 }
 
-fn render_inline(inline: &Inline) -> AnyElement {
+fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
     let highlights = inline.spans.iter().map(|(range, span)| {
         let style = match span {
             Span::Strong => HighlightStyle {
@@ -673,12 +790,63 @@ fn render_inline(inline: &Inline) -> AnyElement {
                 }),
                 ..Default::default()
             },
+            // a ref reads as text with a faint underline, so an answer
+            // with many stays calm.
+            Span::Ref(_) => HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(theme::faint().into()),
+                    wavy: false,
+                }),
+                ..Default::default()
+            },
         };
         (range.clone(), style)
     });
-    div()
-        .child(StyledText::new(inline.text.clone()).with_highlights(highlights))
-        .into_any_element()
+    let text = StyledText::new(inline.text.clone()).with_highlights(highlights);
+    match (&diagrams.refs, ref_ranges(inline)) {
+        (Some(refs), ranges) if !ranges.is_empty() => {
+            div().child(interactive_refs(inline, text, refs, ranges))
+        }
+        _ => div().child(text),
+    }
+    .into_any_element()
+}
+
+/// The refs of an inline that name a run: each range and its ordinal.
+fn ref_ranges(inline: &Inline) -> Vec<(Range<usize>, usize)> {
+    inline
+        .spans
+        .iter()
+        .filter_map(|(range, span)| match span {
+            Span::Ref(ordinal) => Some((range.clone(), usize::from(*ordinal))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Text whose refs show their run on hover and open it on click.
+fn interactive_refs(
+    inline: &Inline,
+    text: StyledText,
+    refs: &Rc<Refs>,
+    ranges: Vec<(Range<usize>, usize)>,
+) -> InteractiveText {
+    let named: Vec<_> = ranges
+        .into_iter()
+        .filter(|(_, ordinal)| matches!(refs.tips.get(*ordinal), Some(Some(_))))
+        .collect();
+    let id = ElementId::NamedInteger("refs".into(), diagram::hash(&inline.text));
+    let (clicks, ordinals): (Vec<_>, Vec<_>) = named.iter().cloned().unzip();
+    let open = refs.open.clone();
+    let tips = refs.clone();
+    InteractiveText::new(id, text)
+        .on_click(clicks, move |ix, window, cx| open(ordinals[ix], window, cx))
+        .tooltip(move |index, _, cx| {
+            let (_, ordinal) = named.iter().find(|(range, _)| range.contains(&index))?;
+            let tip = tips.tips.get(*ordinal)?.clone()?;
+            Some(AnyView::from(cx.new(|_| RefCard(tip))))
+        })
 }
 
 #[cfg(test)]
@@ -690,6 +858,49 @@ mod tests {
             Block::Paragraph(inline) => inline,
             other => panic!("not a paragraph: {other:?}"),
         }
+    }
+
+    fn spans_of(inline: &Inline) -> Vec<(&str, Span)> {
+        inline
+            .spans
+            .iter()
+            .map(|(r, s)| (&inline.text[r.clone()], *s))
+            .collect()
+    }
+
+    #[test]
+    fn refs_count_every_ev_link() {
+        let blocks = parse(
+            "It [failed](ev:ref/sh1), [maybe](ev:unsure \"x\") and [ran **twice**](ev:ref/sh2) \
+             per [docs](https://x.dev).",
+        );
+        let inline = paragraph(&blocks);
+        assert_eq!(inline.text, "It failed, maybe and ran twice per docs.");
+        assert_eq!(
+            spans_of(inline),
+            vec![
+                ("failed", Span::Ref(0)),
+                ("twice", Span::Strong),
+                ("ran twice", Span::Ref(2)),
+                ("docs", Span::Link)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_streaming_ref_shows_only_its_words() {
+        let mut growing = Growing::default();
+        growing.update("First.\n\nThe suite [failed](ev:ref/s");
+        let [kept, tail] = growing.parts();
+        let blocks: Vec<_> = kept.iter().chain(tail).cloned().collect();
+        assert_eq!(paragraph(&blocks[1..]).text, "The suite failed");
+        growing.update("First.\n\nThe suite [failed](ev:ref/sh1) here.");
+        let [kept, tail] = growing.parts();
+        let blocks: Vec<_> = kept.iter().chain(tail).cloned().collect();
+        assert_eq!(
+            blocks,
+            parse("First.\n\nThe suite [failed](ev:ref/sh1) here.")
+        );
     }
 
     #[test]

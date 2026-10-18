@@ -573,6 +573,6 @@ fn answers_keep_their_marks() {
     );
     assert_eq!(marks[0][0].call(), Some("c1"));
     assert_eq!(marks[0][1].call(), None);
-    assert!(marks[0].iter().all(|m| m.is_ev()));
-    assert!(marks[1].is_empty());
+    assert!(marks[0].iter().all(ev_protocol::Mark::is_ev));
+    assert_eq!(marks[1].len(), 0);
 }
