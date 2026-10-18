@@ -35,10 +35,7 @@ func TestLiveDaemon(t *testing.T) {
 	if os.Getenv("EV_TAILNET_TEST") == "" {
 		t.Skip("set EV_TAILNET_TEST=1 to talk to the local Tailscale daemon")
 	}
-	d, err := Open()
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := &Daemon{}
 	machines, err := d.Machines(t.Context())
 	if err != nil {
 		t.Fatal(err)

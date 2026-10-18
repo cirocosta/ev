@@ -57,25 +57,39 @@ type Caller struct {
 	Machine string
 }
 
-// Daemon is a connection to the local Tailscale daemon.
+// Daemon is a connection to the local Tailscale daemon, opened on first
+// use, so that a slow first contact (macOS checks a program's access to
+// the Tailscale app's files) does not delay its caller. If the daemon
+// cannot be reached then, it never is.
 type Daemon struct {
+	once   sync.Once
 	client *http.Client
 	token  string
+	err    error
 }
 
-// Open finds the local Tailscale daemon: the macOS app through the port and
-// token it publishes for the tailscale command, or tailscaled through its
-// socket.
-func Open() (*Daemon, error) {
-	if port, token, ok := macCredentials(); ok {
-		return newDaemon("tcp", "127.0.0.1:"+port, token), nil
-	}
-	for _, path := range sockets {
-		if info, err := os.Stat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
-			return newDaemon("unix", path, ""), nil
+// open finds the daemon: the macOS app through the port and token it
+// publishes for the tailscale command, or tailscaled through its socket.
+func (d *Daemon) open() error {
+	d.once.Do(func() {
+		if port, token, ok := macCredentials(); ok {
+			d.connect("tcp", "127.0.0.1:"+port, token)
+			return
 		}
-	}
-	return nil, ErrUnavailable
+		for _, path := range sockets {
+			if info, err := os.Stat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
+				d.connect("unix", path, "")
+				return
+			}
+		}
+		d.err = ErrUnavailable
+	})
+	return d.err
+}
+
+// Available reports whether Tailscale runs here; false for a nil Daemon.
+func (d *Daemon) Available() bool {
+	return d != nil && d.open() == nil
 }
 
 var sockets = []string{
@@ -84,18 +98,16 @@ var sockets = []string{
 	"/var/run/tailscaled.socket",
 }
 
-func newDaemon(network, address, token string) *Daemon {
+func (d *Daemon) connect(network, address, token string) {
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, network, address)
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, address)
 	}
-	return &Daemon{
-		client: &http.Client{
-			Transport: &http.Transport{DialContext: dial},
-			Timeout:   requestTimeout,
-		},
-		token: token,
+	d.client = &http.Client{
+		Transport: &http.Transport{DialContext: dial},
+		Timeout:   requestTimeout,
 	}
+	d.token = token
 }
 
 // macCredentials reads the port and token that the macOS app publishes:
@@ -123,47 +135,6 @@ func macCredentials() (port, token string, ok bool) {
 	data, err := os.ReadFile("/Library/Tailscale/sameuserproof-" + port)
 	token = strings.TrimSpace(string(data))
 	return port, token, err == nil && token != ""
-}
-
-// Lazy opens the daemon on first use, so that a slow first contact (macOS
-// checks a program's access to the Tailscale app's files) does not delay
-// its caller. If the daemon cannot be reached then, it never is.
-type Lazy struct {
-	once   sync.Once
-	daemon *Daemon
-	err    error
-}
-
-func (l *Lazy) open() (*Daemon, error) {
-	l.once.Do(func() { l.daemon, l.err = Open() })
-	return l.daemon, l.err
-}
-
-// Available reports whether Tailscale runs here; false for a nil Lazy.
-func (l *Lazy) Available() bool {
-	if l == nil {
-		return false
-	}
-	_, err := l.open()
-	return err == nil
-}
-
-// Machines returns this machine and the others of the tailnet.
-func (l *Lazy) Machines(ctx context.Context) ([]Machine, error) {
-	d, err := l.open()
-	if err != nil {
-		return nil, err
-	}
-	return d.Machines(ctx)
-}
-
-// WhoIs identifies the device behind the remote address of a connection.
-func (l *Lazy) WhoIs(ctx context.Context, remote string) (Caller, error) {
-	d, err := l.open()
-	if err != nil {
-		return Caller{}, err
-	}
-	return d.WhoIs(ctx, remote)
 }
 
 // Machines returns this machine and the others of the tailnet.
@@ -239,6 +210,9 @@ func (n *node) machine() Machine {
 }
 
 func (d *Daemon) get(ctx context.Context, path string, out any) error {
+	if err := d.open(); err != nil {
+		return err
+	}
 	request, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodGet,

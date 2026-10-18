@@ -36,9 +36,9 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	var daemon *tailnet.Lazy
+	var daemon *tailnet.Daemon
 	if reachable {
-		daemon = &tailnet.Lazy{}
+		daemon = &tailnet.Daemon{}
 	}
 	defaults := a.paths.defaults(a.io.Getenv)
 	manager, err := session.NewManager(session.Deps{
