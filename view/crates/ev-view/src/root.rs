@@ -14,12 +14,12 @@ use std::hash::Hash;
 use std::time::Duration;
 
 mod card;
-#[cfg(test)]
+#[cfg(any(test, feature = "perf"))]
 mod fixture;
 #[cfg(test)]
 mod idle;
-#[cfg(test)]
-mod perf;
+#[cfg(feature = "perf")]
+pub mod perf;
 
 use crate::attention::{self, Halos, Mark, Seen, Spots};
 

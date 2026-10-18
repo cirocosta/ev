@@ -1,4 +1,4 @@
-.PHONY: build install test test-short check fmt view view-run view-install view-check view-test view-perf
+.PHONY: build install test test-short check fmt view view-run view-install view-check view-test view-perf view-perf-baseline
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
@@ -37,12 +37,20 @@ view-install: view
 	echo "installed $$bin/ev-view"
 
 view-check:
-	cd view && cargo fmt --check && cargo clippy --all-targets -- -D warnings
+	cd view && cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings
 
 view-test:
 	cd view && cargo test
 
-# view-perf times what the view does per event on a long session, in
-# release, and fails over budget; run it after changes to the timeline.
+# view-perf times the viewer in release (model work per event, and frames
+# of real views drawn in a hidden window), compares each case with
+# view/perf-baseline.json, prints a table, and fails when a case's p95 is
+# 30% slower than the baseline or over its budget. run it after every
+# change under view/ and paste the table into the pr.
 view-perf:
-	cd view && cargo test --release -p ev-view perf -- --include-ignored --nocapture
+	cd view && cargo build --release -p ev-view --features perf && ./target/release/ev-view perf
+
+# view-perf-baseline rewrites view/perf-baseline.json from this machine;
+# commit it with the reason the numbers changed.
+view-perf-baseline:
+	cd view && cargo build --release -p ev-view --features perf && ./target/release/ev-view perf --write-baseline
