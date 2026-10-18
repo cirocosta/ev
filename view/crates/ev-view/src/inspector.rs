@@ -256,8 +256,7 @@ fn activity(summary: &Summary) -> AnyElement {
         .into_any_element()
 }
 
-/// The parent of a subagent's session and the children this one started,
-/// by title.
+/// The children this session started, by title.
 fn links(d: &Details, view: &Entity<SessionView>) -> Option<Vec<AnyElement>> {
     let on = |m: &str| {
         if m.is_empty() {
