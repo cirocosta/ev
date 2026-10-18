@@ -12,6 +12,7 @@ use std::hash::Hash;
 
 use crate::cards::{chevron, clickable, drag_region};
 use crate::feed::{self, MachineSessions};
+use crate::machine::MachineView;
 use crate::session::{OpenSession, SessionView, short};
 use crate::theme;
 
@@ -39,6 +40,9 @@ pub struct Root {
     /// Why the last request to open a session failed.
     notice: Option<String>,
     session_events: Option<Subscription>,
+    /// The machine page, shown instead of a session.
+    machine_page: Option<Entity<MachineView>>,
+    machine_events: Option<Subscription>,
     /// Whether the reader folded the projects or the cluster section.
     projects_folded: bool,
     cluster_folded: bool,
@@ -62,6 +66,7 @@ impl Root {
             while let Ok(update) = rx.recv().await {
                 let applied = this.update(cx, |root, cx| {
                     root.machines = update;
+                    root.refresh_machine_page(cx);
                     root.open_requested(cx);
                     cx.notify();
                 });
@@ -78,6 +83,8 @@ impl Root {
             open: open.map(|prefix| (String::new(), prefix)),
             notice: None,
             session_events: None,
+            machine_page: None,
+            machine_events: None,
             projects_folded: false,
             cluster_folded: false,
             opened_projects: HashSet::new(),
@@ -131,6 +138,8 @@ impl Root {
         if self.selected.as_ref() == Some(&(machine.clone(), id.clone())) {
             return;
         }
+        self.machine_page = None;
+        self.machine_events = None;
         self.selected = Some((machine.clone(), id.clone()));
         self.reveal(&machine, &id);
         // a newer choice replaces a request still waiting for its session.
@@ -144,6 +153,41 @@ impl Root {
         );
         self.session = Some(session);
         cx.notify();
+    }
+
+    /// Shows a machine's page in place of the selected session.
+    fn show_machine(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        let Some(m) = machines.iter().find(|m| m.server.machine == name) else {
+            return;
+        };
+        let page = cx.new(|cx| MachineView::new(&m.server, m.sessions.clone(), cx));
+        self.machine_events = Some(cx.subscribe(&page, |root, _, request: &OpenSession, cx| {
+            root.open_session(request, cx);
+        }));
+        self.machine_page = Some(page);
+        self.selected = None;
+        self.session = None;
+        self.session_events = None;
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Hands the machine page the latest listing of its sessions.
+    fn refresh_machine_page(&self, cx: &mut Context<Self>) {
+        let (Some(page), Ok(machines)) = (&self.machine_page, &self.machines) else {
+            return;
+        };
+        let name = page.read(cx).machine.clone();
+        if let Some(m) = machines.iter().find(|m| m.server.machine == name) {
+            let sessions = m.sessions.clone();
+            page.update(cx, |page, cx| {
+                page.set_sessions(sessions);
+                cx.notify();
+            });
+        }
     }
 
     /// The client of the machine named `machine`.
@@ -304,53 +348,10 @@ impl Root {
     ) -> AnyElement {
         let name = m.server.machine.clone();
         let open = self.opened_machines.contains(&name);
-        let (dot, state) = match &m.sessions {
-            Ok(sessions) => {
-                let running = sessions.iter().filter(|s| s.status == "running").count();
-                let state = if running > 0 {
-                    format!("{running} running")
-                } else {
-                    String::new()
-                };
-                (theme::added(), state)
-            }
-            Err(_) => (theme::danger(), "unreachable".to_string()),
-        };
-        let mut group = div().flex().flex_col().child(
-            clickable(gpui::ElementId::Name(format!("machine/{name}").into()))
-                .h(px(28.))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded_md()
-                .text_sm()
-                .hover(|h| h.bg(theme::hover()))
-                .on_click(cx.listener(move |root, _, _, cx| {
-                    toggle(&mut root.opened_machines, name.clone());
-                    cx.notify();
-                }))
-                .child(div().min_w_0().truncate().child(m.server.machine.clone()))
-                .child(
-                    div()
-                        .ml_1p5()
-                        .flex_none()
-                        .size(px(5.))
-                        .rounded_full()
-                        .bg(dot),
-                )
-                .child(
-                    div()
-                        .ml_auto()
-                        .pl_2()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(theme::faint())
-                        .child(state)
-                        .child(chevron(open)),
-                ),
-        );
+        let group = div()
+            .flex()
+            .flex_col()
+            .child(self.machine_header(m, open, cx));
         if !open {
             return group.into_any_element();
         }
@@ -391,8 +392,72 @@ impl Root {
                 body = body.child(nested(ROW_INSET).children(rows));
             }
         }
-        group = group.child(body);
-        group.into_any_element()
+        group.child(body).into_any_element()
+    }
+
+    /// A machine's row: its name opens the machine's page, and its
+    /// chevron folds its sessions.
+    fn machine_header(
+        &self,
+        m: &MachineSessions,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = m.server.machine.clone();
+        let shown = self
+            .machine_page
+            .as_ref()
+            .is_some_and(|p| p.read(cx).machine == name);
+        let (dot, state) = match &m.sessions {
+            Ok(sessions) => (theme::added(), activity(sessions)),
+            Err(_) => (theme::danger(), "unreachable".to_string()),
+        };
+        let page = name.clone();
+        clickable(gpui::ElementId::Name(format!("machine/{name}").into()))
+            .h(px(28.))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .text_sm()
+            .when(shown, |row| row.bg(theme::selected()))
+            .when(!shown, |row| row.hover(|h| h.bg(theme::hover())))
+            .on_click(cx.listener(move |root, _, _, cx| root.show_machine(&page, cx)))
+            .child(div().min_w_0().truncate().child(name.clone()))
+            .child(
+                div()
+                    .ml_1p5()
+                    .flex_none()
+                    .size(px(5.))
+                    .rounded_full()
+                    .bg(dot),
+            )
+            .child(
+                div()
+                    .ml_auto()
+                    .pl_2()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(state)
+                    .child(
+                        clickable(gpui::ElementId::Name(format!("fold/{name}").into()))
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .rounded_sm()
+                            .hover(|h| h.bg(theme::hover()))
+                            .on_click(cx.listener(move |root, _, _, cx| {
+                                cx.stop_propagation();
+                                toggle(&mut root.opened_machines, name.clone());
+                                cx.notify();
+                            }))
+                            .child(chevron(open)),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// A section's header, such as Projects, which folds the section.
@@ -702,6 +767,39 @@ fn child_hints(parent: Entry, child: Entry, hints: Hints) -> Hints {
     }
 }
 
+/// What a machine is doing in a few characters, such as `2 running`;
+/// empty when nothing runs or waits.
+fn activity(sessions: &[SessionInfo]) -> String {
+    let count = |status: &str| sessions.iter().filter(|s| s.status == status).count();
+    [
+        (count("running"), "running"),
+        (count("approval"), "waiting"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, name)| format!("{n} {name}"))
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+/// One machine's sessions by project, named as the sidebar names them.
+pub fn machine_projects<'a>(
+    machine: &'a str,
+    sessions: &'a [SessionInfo],
+) -> Vec<(String, Vec<&'a SessionInfo>)> {
+    let all: Vec<Entry> = sessions.iter().map(|s| (machine, s)).collect();
+    let keys = Keys::new(&all);
+    by_project(&all, &keys)
+        .into_iter()
+        .map(|(key, members)| {
+            (
+                project_name(&key),
+                members.into_iter().map(|(_, s)| s).collect(),
+            )
+        })
+        .collect()
+}
+
 /// Sessions grouped by project, in the order given.
 fn by_project<'a>(sessions: &[Entry<'a>], keys: &Keys) -> Vec<(String, Vec<Entry<'a>>)> {
     let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
@@ -794,14 +892,20 @@ fn checkout_name(cwd: &str) -> String {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::set_appearance(window.appearance());
-        let main = match &self.session {
-            Some(session) => div()
+        let main = match (&self.machine_page, &self.session) {
+            (Some(page), _) => div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(page.clone())
+                .into_any_element(),
+            (None, Some(session)) => div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .child(session.clone())
                 .into_any_element(),
-            None => div()
+            (None, None) => div()
                 .flex_1()
                 .h_full()
                 .flex()

@@ -7,9 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
-use ev_client::{Client, Endpoint, Error, Server, SessionInfo, Signal};
+use ev_client::{Client, Endpoint, Error, Host, Server, SessionInfo, Signal};
 
 const LIST_EVERY: Duration = Duration::from_secs(5);
+pub const HEALTH_EVERY: Duration = Duration::from_secs(3);
 const DISCOVER_EVERY: Duration = Duration::from_secs(60);
 
 /// The sessions of one server, or why they could not be listed.
@@ -78,6 +79,27 @@ fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
             })
             .collect()
     })
+}
+
+/// Asks one server for its host facts every few seconds, until the
+/// window stops listening.
+pub fn health(client: Client) -> Receiver<Result<Host, String>> {
+    let (tx, rx) = async_channel::bounded(1);
+    thread::spawn(move || {
+        loop {
+            let update = match client.info() {
+                Ok(info) => info
+                    .host
+                    .ok_or_else(|| "this server does not report its machine".to_string()),
+                Err(err) => Err(err.to_string()),
+            };
+            if tx.send_blocking(update).is_err() {
+                return;
+            }
+            thread::sleep(HEALTH_EVERY);
+        }
+    });
+    rx
 }
 
 /// What following one session reports.

@@ -7,6 +7,7 @@ mod dump;
 mod editor;
 mod feed;
 mod inspector;
+mod machine;
 mod markdown;
 mod root;
 mod session;
