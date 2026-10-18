@@ -1,6 +1,7 @@
 //! ev-view: a native viewer for ev sessions.
 
 mod activity;
+mod attention;
 mod cards;
 mod cli;
 mod commands;
@@ -74,12 +75,24 @@ fn open_window(open: Option<String>) {
                 eprintln!("ev-view: fonts: {err}");
             }
             cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.bind_keys([
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("cmd-j", root::NextNeedingYou, None),
+            ]);
             cx.bind_keys(editor::bindings());
-            cx.set_menus(vec![Menu {
-                name: "ev-view".into(),
-                items: vec![MenuItem::action("Quit ev-view", Quit)],
-            }]);
+            cx.set_menus(vec![
+                Menu {
+                    name: "ev-view".into(),
+                    items: vec![MenuItem::action("Quit ev-view", Quit)],
+                },
+                Menu {
+                    name: "Go".into(),
+                    items: vec![MenuItem::action(
+                        "Next Session Needing You",
+                        root::NextNeedingYou,
+                    )],
+                },
+            ]);
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(
                 WindowOptions {

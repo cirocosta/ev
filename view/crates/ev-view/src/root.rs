@@ -3,12 +3,21 @@
 
 use ev_client::{Client, SessionInfo};
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, IntoElement, ParentElement, Render,
-    ScrollHandle, Styled, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, AnyView, Context, Div, Entity, FocusHandle, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, StyleRefinement, Styled,
+    Subscription, Task, Window, actions, div, prelude::*, px,
 };
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
+use std::time::{Duration, Instant};
+
+mod card;
+#[cfg(test)]
+mod perf;
+
+use crate::attention::{self, Mark, Seen};
 
 use crate::cards::{chevron, clickable, drag_region};
 use crate::crumbs::{Crumb, Reveal, Trail};
@@ -21,6 +30,11 @@ use crate::theme;
 
 /// A session and the name of the machine that lists it.
 type Entry<'a> = (&'a str, &'a SessionInfo);
+
+/// A session by machine name and id.
+type Key = (String, String);
+
+actions!(ev_view, [NextNeedingYou]);
 
 pub struct Root {
     pub focus: FocusHandle,
@@ -61,6 +75,25 @@ pub struct Root {
     /// The sidebar's scroll, and the place a crumb asked it to show.
     sidebar_scroll: ScrollHandle,
     scroll_to: Option<Reveal>,
+    /// What this viewer last showed of each session, for unread marks.
+    seen: Seen,
+    /// The row under the pointer, the session whose hover card shows,
+    /// and whether the pointer is on that card.
+    hover: Option<Key>,
+    card: Option<Key>,
+    card_hovered: bool,
+    /// The context menu's session, and where the pointer opened it.
+    menu: Option<(Key, Point<Pixels>)>,
+    /// An action that takes control from another client, armed by a
+    /// first click, by machine, session, and action.
+    armed: Option<String>,
+    /// Actions on their way, named as `armed` names them.
+    sending: HashSet<String>,
+    /// The fastest frame interval the dots drawn last asked for, and the
+    /// timer that redraws them; none when no drawn dot moves.
+    frames: Cell<Option<Duration>>,
+    breath: Option<(Duration, Task<()>)>,
+    breath_start: Instant,
     _machines: Task<()>,
 }
 
@@ -77,6 +110,7 @@ impl Root {
                             .collect();
                     }
                     root.machines = update;
+                    root.mark_shown(cx);
                     root.sync_label(cx);
                     root.refresh_machine_page(cx);
                     root.open_requested(cx);
@@ -108,6 +142,16 @@ impl Root {
             frozen: None,
             sidebar_scroll: ScrollHandle::new(),
             scroll_to: None,
+            seen: Seen::load(),
+            hover: None,
+            card: None,
+            card_hovered: false,
+            menu: None,
+            armed: None,
+            sending: HashSet::new(),
+            frames: Cell::new(None),
+            breath: None,
+            breath_start: Instant::now(),
             _machines: task,
         }
     }
@@ -187,8 +231,98 @@ impl Root {
             }),
         ];
         self.session = Some(session);
+        self.mark_shown(cx);
         self.sync_label(cx);
         cx.notify();
+    }
+
+    /// Records that the reader saw the open session as listed, so a turn
+    /// that ends while it shows is not unread.
+    fn mark_shown(&mut self, cx: &mut Context<Self>) {
+        let (Some(key), Ok(machines)) = (&self.selected, &self.machines) else {
+            return;
+        };
+        let shown = machines
+            .iter()
+            .filter(|m| m.server.machine == key.0)
+            .filter_map(|m| m.sessions.as_ref().ok())
+            .flatten()
+            .find(|s| s.id == key.1);
+        if let Some(s) = shown
+            && self.seen.mark(&key.0, s)
+        {
+            self.save_seen(cx);
+        }
+    }
+
+    fn save_seen(&mut self, cx: &mut Context<Self>) {
+        if let Some(snapshot) = self.seen.snapshot() {
+            cx.background_executor()
+                .spawn(async move { attention::save(snapshot) })
+                .detach();
+        }
+    }
+
+    /// Opens the next session that needs the reader, after the open one.
+    fn next_needing_you(&mut self, cx: &mut Context<Self>) {
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        let all = entries(machines);
+        let marked: Vec<(Mark, &str, &SessionInfo)> = all
+            .iter()
+            .map(|&(m, s)| (attention::mark(m, s, Some(&self.seen)), m, s))
+            .collect();
+        let current = self
+            .selected
+            .as_ref()
+            .map(|(m, id)| (m.as_str(), id.as_str()));
+        let Some((machine, s)) = attention::next(&marked, current) else {
+            self.notice = Some("Nothing needs you".into());
+            cx.notify();
+            return;
+        };
+        let (machine, id) = (machine.to_string(), s.id.clone());
+        if let Some(client) = self.client(&machine) {
+            self.hide_card(cx);
+            self.select(machine, id, client, cx);
+        }
+    }
+
+    /// Redraws the dots as often as the moving ones drawn last ask, and
+    /// not at all when none moves.
+    fn sync_breath(&mut self, cx: &mut Context<Self>) {
+        let want = self.frames.get();
+        if self.breath.as_ref().map(|(every, _)| *every) == want {
+            return;
+        }
+        self.breath = want.map(|every| {
+            let task = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(every).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            });
+            (every, task)
+        });
+    }
+
+    /// Notes that a dot of `mark` is drawn this frame.
+    fn drawn(&self, mark: Mark) {
+        if let Some(every) = attention::frame_interval([mark]) {
+            let fastest = self.frames.get().map_or(every, |f| f.min(every));
+            self.frames.set(Some(fastest));
+        }
+    }
+
+    /// How many listed sessions need the reader.
+    fn needing(&self, sessions: &[Entry]) -> usize {
+        sessions
+            .iter()
+            .filter(|(m, s)| attention::mark(m, s, Some(&self.seen)).needs_you())
+            .count()
     }
 
     /// Gives the open session the label its server last listed, and
@@ -476,6 +610,7 @@ impl Root {
         let mut out = vec![Self::section_header(
             "Projects",
             !self.projects_folded,
+            self.needing(&all),
             cx,
             |root| root.projects_folded = !root.projects_folded,
         )];
@@ -495,6 +630,7 @@ impl Root {
         out.push(Self::section_header(
             "Cluster",
             !self.cluster_folded,
+            0,
             cx,
             |root| root.cluster_folded = !root.cluster_folded,
         ));
@@ -540,7 +676,7 @@ impl Root {
             out.push(Self::project_header(
                 id,
                 &key,
-                live_count(&members),
+                (live_count(&members), self.needing(&members)),
                 open,
                 cx,
                 move |root| {
@@ -610,7 +746,7 @@ impl Root {
             body = body.child(Self::project_header(
                 id,
                 &name,
-                live_count(&members),
+                (live_count(&members), self.needing(&members)),
                 open,
                 cx,
                 move |root| toggle(&mut root.opened, key.clone()),
@@ -642,6 +778,13 @@ impl Root {
             Ok(sessions) => (theme::added(), activity(sessions)),
             Err(_) => (theme::danger(), "unreachable".to_string()),
         };
+        let needing = match &m.sessions {
+            Ok(sessions) => {
+                let mine: Vec<Entry> = sessions.iter().map(|s| (name.as_str(), s)).collect();
+                self.needing(&mine)
+            }
+            Err(_) => 0,
+        };
         let page = name.clone();
         clickable(gpui::ElementId::Name(format!("machine/{name}").into()))
             .h(px(28.))
@@ -672,6 +815,7 @@ impl Root {
                     .text_xs()
                     .text_color(theme::faint())
                     .child(state)
+                    .children((needing > 0).then(|| attention::badge(needing)))
                     .child(
                         clickable(gpui::ElementId::Name(format!("fold/{name}").into()))
                             .h(px(20.))
@@ -694,6 +838,7 @@ impl Root {
     fn section_header(
         label: &'static str,
         open: bool,
+        needing: usize,
         cx: &mut Context<Self>,
         on_toggle: impl Fn(&mut Self) + 'static,
     ) -> AnyElement {
@@ -712,6 +857,7 @@ impl Root {
                 cx.notify();
             }))
             .child(label)
+            .children((needing > 0).then(|| div().ml_1p5().child(attention::badge(needing))))
             .child(div().ml_auto().child(chevron(open)))
             .into_any_element()
     }
@@ -720,7 +866,7 @@ impl Root {
     fn project_header(
         id: String,
         key: &str,
-        count: usize,
+        (count, needing): (usize, usize),
         open: bool,
         cx: &mut Context<Self>,
         on_toggle: impl Fn(&mut Self) + 'static,
@@ -746,6 +892,7 @@ impl Root {
                     .text_color(theme::faint())
                     .child(count.to_string()),
             )
+            .children((needing > 0).then(|| div().ml_1p5().child(attention::badge(needing))))
             .child(div().ml_auto().pl_2().child(chevron(open)))
             .into_any_element()
     }
@@ -974,53 +1121,43 @@ impl Root {
             None => s.title.lines().next().unwrap_or_default().to_string(),
         };
         let kids = Self::subagents(entry, fold, cx);
-        let mark = status_dot(s);
-        let archive = (!archived(s)).then(|| {
-            let (machine, id) = (machine.clone(), s.id.clone());
-            clickable(gpui::ElementId::Name(
-                format!("archive/{machine}/{id}").into(),
-            ))
-            .absolute()
-            .right_0()
-            .top_0()
-            .bottom_0()
-            .px_1()
-            .flex()
-            .items_center()
-            .rounded_sm()
-            .bg(theme::hover())
-            .invisible()
-            .group_hover("session-row", gpui::StyleRefinement::visible)
-            .on_click(cx.listener(move |root, _, _, cx| {
-                cx.stop_propagation();
-                root.archive(machine.clone(), id.clone(), cx);
-            }))
-            .child(icons::icon(Icon::Archive, 12., theme::muted()))
-        });
+        let mark = attention::mark(machine.as_str(), s, Some(&self.seen));
+        self.drawn(mark);
+        let key: Key = (machine.clone(), s.id.clone());
+        let card = (self.card.as_ref() == Some(&key))
+            .then(|| self.card(&key, cx))
+            .flatten();
+        let unread = mark == Mark::Unread;
+        let (hover_key, menu_key) = (key.clone(), key);
+        let archive = (!archived(s)).then(|| Self::archive_button(&machine, &s.id, cx));
         let stale = self.stale(&machine);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .group("session-row")
             .when(stale, |row| row.opacity(0.55))
+            .relative()
             .flex()
             .px_2()
             .py_1()
             .rounded_md()
             .when(selected, |row| row.bg(theme::selected()))
             .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
+            .on_hover(cx.listener(move |root, on: &bool, _, cx| {
+                root.hovered(hover_key.clone(), *on, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |root, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    root.open_menu(menu_key.clone(), e.position, cx);
+                }),
+            )
             .on_click(cx.listener(move |root, _, _, cx| {
+                root.hide_card(cx);
                 if let Some(client) = client.clone() {
                     root.select(machine.clone(), id.clone(), client, cx);
                 }
             }))
-            .child(
-                div()
-                    .w(px(14.))
-                    .h(px(20.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(mark),
-            )
+            .child(attention::dot(mark, self.phase()))
             .child(
                 div()
                     .flex_1()
@@ -1036,6 +1173,7 @@ impl Root {
                             .when(s.title.is_empty() && labelled.is_none(), |t| {
                                 t.text_color(theme::faint())
                             })
+                            .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
                             .child(title),
                     )
                     .child(div().flex_1())
@@ -1051,22 +1189,37 @@ impl Root {
                             .children(archive),
                     ),
             )
+            .children(card)
             .into_any_element()
     }
-}
 
-/// How a session is, as a small dot: filled while it runs, a ring while
-/// it waits for the reader, red when its label says it is blocked, faint
-/// when idle, and none once closed.
-fn status_dot(s: &SessionInfo) -> Div {
-    let dot = div().size(px(6.)).rounded_full();
-    let blocked = s.label.as_ref().is_some_and(|l| l.state == "blocked");
-    match s.status.as_str() {
-        "running" => dot.bg(theme::accent()),
-        "approval" | "question" => dot.border_1().border_color(theme::accent()),
-        "closed" => dot,
-        _ if blocked => dot.bg(theme::danger()),
-        _ => dot.bg(theme::faint()),
+    /// The row's archive button, which shows while the pointer is on it.
+    fn archive_button(machine: &str, id: &str, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let (machine, id) = (machine.to_string(), id.to_string());
+        clickable(gpui::ElementId::Name(
+            format!("archive/{machine}/{id}").into(),
+        ))
+        .absolute()
+        .right_0()
+        .top_0()
+        .bottom_0()
+        .px_1()
+        .flex()
+        .items_center()
+        .rounded_sm()
+        .bg(theme::hover())
+        .invisible()
+        .group_hover("session-row", gpui::StyleRefinement::visible)
+        .on_click(cx.listener(move |root, _, _, cx| {
+            cx.stop_propagation();
+            root.archive(machine.clone(), id.clone(), cx);
+        }))
+        .child(icons::icon(Icon::Archive, 12., theme::muted()))
+    }
+
+    /// Where the halo's breath is this frame.
+    fn phase(&self) -> f32 {
+        attention::breath(self.breath_start, Instant::now())
     }
 }
 
@@ -1368,18 +1521,26 @@ impl Render for Root {
         let _trace = crate::perf::span("root");
         theme::set_appearance(window.appearance());
         let scroll_to = self.scroll_to.take();
+        // the main view redraws only when it changes, not on each frame of
+        // the sidebar's dots.
+        let cached = |view: AnyView| {
+            let mut style = StyleRefinement::default();
+            style.size.width = Some(gpui::relative(1.).into());
+            style.size.height = Some(gpui::relative(1.).into());
+            view.cached(style)
+        };
         let main = match (&self.machine_page, &self.session) {
             (Some(page), _) => div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(page.clone())
+                .child(cached(page.clone().into()))
                 .into_any_element(),
             (None, Some(session)) => div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(session.clone())
+                .child(cached(session.clone().into()))
                 .into_any_element(),
             (None, None) => div()
                 .flex_1()
@@ -1392,16 +1553,24 @@ impl Render for Root {
                 .child("Select a session")
                 .into_any_element(),
         };
+        self.frames.set(None);
+        let sidebar = self.sidebar(scroll_to.as_ref(), cx);
+        self.sync_breath(cx);
+        let menu = self.menu(cx);
         div()
             .track_focus(&self.focus)
+            .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
+                root.next_needing_you(cx);
+            }))
             .size_full()
             .flex()
             .bg(theme::ground())
             .text_color(theme::text())
             .font_family(theme::SANS)
             .text_base()
-            .child(self.sidebar(scroll_to.as_ref(), cx))
+            .child(sidebar)
             .child(main)
+            .children(menu)
     }
 }
 
@@ -1428,6 +1597,7 @@ mod tests {
             plan: None,
             model: String::new(),
             effort: String::new(),
+            turn: String::new(),
             activity: String::new(),
             started: None,
             ended: None,
