@@ -1,6 +1,10 @@
 package tool
 
-import "context"
+import (
+	"context"
+
+	"github.com/cirocosta/ev/internal/event"
+)
 
 // SubagentTool and MachinesTool name the tools that start subagents and
 // list the machines they can run on.
@@ -13,13 +17,14 @@ const (
 // session sets Session, Dir, Permissions, and Env on its turn's context; the
 // agent loop adds ID, Approve, and Activity for each call.
 type Call struct {
-	ID          string
-	Session     string
-	Dir         string
-	Permissions string
-	Env         []string
-	Approve     func(ctx context.Context, effect string) (bool, error)
-	Activity    func(text string)
+	ID            string
+	Session       string
+	Dir           string
+	Permissions   string
+	Env           []string
+	Approve       func(ctx context.Context, effect string) (bool, error)
+	Activity      func(text string)
+	ChildActivity func(event.Event)
 }
 
 type callKey struct{}

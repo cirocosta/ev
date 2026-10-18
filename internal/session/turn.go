@@ -68,6 +68,7 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		}
 	}()
 	s.mu.Lock()
+	id := s.state.Turn
 	info := s.state.Session
 	settings := info.Settings
 	s.mu.Unlock()
@@ -83,10 +84,11 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		Window:       s.deps.Window(settings.Model),
 	}
 	ctx = tool.WithCall(ctx, tool.Call{
-		Session:     info.ID,
-		Dir:         info.Cwd,
-		Permissions: settings.Permissions,
-		Env:         s.env,
+		Session:       info.ID,
+		Dir:           info.Cwd,
+		Permissions:   settings.Permissions,
+		Env:           s.env,
+		ChildActivity: s.childReporter(ctx, id),
 	})
 	return loop.Run(ctx, &turn{s: s})
 }
@@ -249,4 +251,16 @@ func (t *turn) Compacted(summary string, keep int) error {
 	return t.s.appendLocked(event.Event{
 		Type: event.TypeCompact, Compact: &event.Compact{Summary: summary, Start: start},
 	})
+}
+
+// childReporter cannot leak late callbacks into the next turn.
+func (s *Session) childReporter(ctx context.Context, id string) func(event.Event) {
+	return func(e event.Event) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if ctx.Err() != nil || s.state.Turn != id || s.closing {
+			return
+		}
+		s.broadcastLocked(e)
+	}
 }

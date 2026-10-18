@@ -28,9 +28,11 @@ type waiter struct {
 	// quiet stops relaying approvals once the call was interrupted.
 	quiet bool
 	// catchUp ends a follow at the end of its replay.
-	catchUp bool
-	relay   *relay
-	view    view
+	catchUp     bool
+	relay       *relay
+	view        view
+	initialLive bool
+	highwater   uint64
 }
 
 // view is what the waiter knows from the child's log; a refused cursor
@@ -124,10 +126,8 @@ func (w *waiter) stream(ctx context.Context, silent *time.Timer) error {
 // awaited turn ended.
 func (w *waiter) handle(e event.Event) error {
 	v := &w.view
-	if e.Seq != 0 {
-		if err := v.state.Apply(e); err != nil {
-			return err
-		}
+	if err := w.fold(e); err != nil {
+		return err
 	}
 	switch e.Type {
 	case event.TypeSession:
@@ -161,6 +161,8 @@ func (w *waiter) handle(e event.Event) error {
 // is, and an approval that waits may now be relayed.
 func (w *waiter) live() error {
 	w.view.live = true
+	w.initialLive = true
+	w.highwater = max(w.highwater, w.view.state.LastSeq)
 	switch {
 	case w.view.ended:
 		return errDone
@@ -283,4 +285,53 @@ func (r *Runner) waits(session string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.waiting[session]
+}
+
+// completion uses the fold's open calls before the result, not a second call registry.
+func (w *waiter) completion(e event.Event, calls []llm.ToolCall) {
+	if e.Seq == 0 || e.Seq <= w.highwater || !w.initialLive {
+		return
+	}
+	if w.checkParent() != nil {
+		return
+	}
+	w.highwater = e.Seq
+	if w.quiet || w.call.ChildActivity == nil || e.Type != event.TypeMessage ||
+		e.Message.Role != llm.Tool {
+		return
+	}
+	for _, c := range calls {
+		if c.ID != e.Message.ToolCallID {
+			continue
+		}
+		w.call.ChildActivity(event.Event{
+			Type: event.TypeChildActivity,
+			Time: e.Time,
+			ChildActivity: &event.ChildActivity{
+				Child:   tool.CapAt(w.child, 128),
+				Machine: tool.CapAt(w.target.machine, 128),
+				Call:    tool.CapAt(c.ID, 128),
+				Tool:    tool.CapAt(c.Name, 128),
+				Failed:  e.Message.Failed,
+				Hint:    tool.CallHint(c),
+			},
+		})
+		return
+	}
+}
+
+// fold captures only the calls needed to describe a completion, then applies it.
+func (w *waiter) fold(e event.Event) error {
+	if e.Seq == 0 {
+		return nil
+	}
+	var calls []llm.ToolCall
+	if e.Type == event.TypeMessage && e.Message != nil && e.Message.Role == llm.Tool {
+		calls = w.view.state.OpenCalls()
+	}
+	if err := w.view.state.Apply(e); err != nil {
+		return err
+	}
+	w.completion(e, calls)
+	return nil
 }
