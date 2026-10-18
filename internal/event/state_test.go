@@ -182,3 +182,33 @@ func TestSettingsChangeTheSession(t *testing.T) {
 		t.Fatal("an empty change applied")
 	}
 }
+
+func TestFoldKeepsTheLatestSuccessfulPlan(t *testing.T) {
+	call := llm.ToolCall{ID: "c1", Name: "plan", Arguments: []byte(`{}`)}
+	planned := func(id string, failed bool, title string) Event {
+		return Event{Type: TypeMessage, Message: &Message{
+			Message: llm.Message{Role: llm.Tool, ToolCallID: id, Text: "ok"},
+			Failed:  failed,
+			Facts: &Facts{Plan: &Plan{Title: title, Steps: []Step{
+				{Text: "a", Status: StepDone}, {Text: "b", Status: StepInProgress},
+			}}},
+		}}
+	}
+	s := fold(t,
+		start(),
+		input("i1", Queue, "go"),
+		Event{Type: TypeTurnStart, TurnStart: &TurnStart{ID: "t1"}},
+		message(llm.Message{Role: llm.User, Text: "go"}, "i1"),
+		message(llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{call}}, ""),
+		planned("c1", false, "first"),
+		message(llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{call}}, ""),
+		planned("c1", true, "refused"),
+		Event{Type: TypeTurnEnd, TurnEnd: &TurnEnd{ID: "t1", Status: Done}},
+	)
+	if s.Plan == nil || s.Plan.Title != "first" {
+		t.Fatalf("plan = %+v", s.Plan)
+	}
+	if done, total, current := s.Plan.Progress(); done != 1 || total != 2 || current != "b" {
+		t.Fatalf("progress = %d %d %q", done, total, current)
+	}
+}

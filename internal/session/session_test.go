@@ -724,3 +724,22 @@ func TestConfigureSwitchesTheModelForTheNextTurn(t *testing.T) {
 		t.Fatalf("another client: %v", err)
 	}
 }
+
+func TestInfoCarriesPlanProgress(t *testing.T) {
+	h := newHarness(t,
+		call(tool.PlanTool, `{"title":"Ship","steps":[{"text":"build","status":"done"},`+
+			`{"text":"test","status":"in_progress"},{"text":"tag","status":"pending"}]}`),
+		say("done"),
+	)
+	s := h.create(event.FullAccess)
+	if s.Info().Plan != nil {
+		t.Fatal("a new session has a plan")
+	}
+	sub := subscribe(t, s)
+	submit(t, s, "a", event.Queue, "ship it")
+	await(t, sub, event.TypeTurnEnd)
+	want := PlanProgress{Title: "Ship", Done: 1, Total: 3, Current: "test"}
+	if got := s.Info().Plan; got == nil || *got != want {
+		t.Fatalf("plan = %+v", got)
+	}
+}

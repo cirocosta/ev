@@ -23,7 +23,9 @@ type State struct {
 	// Approval waits for a decision, nil when none does.
 	Approval *Approval
 	Closed   bool
-	LastSeq  uint64
+	// Plan is what the last successful plan call wrote, nil before one.
+	Plan    *Plan
+	LastSeq uint64
 
 	queue []Input
 	seen  map[string]bool
@@ -179,6 +181,9 @@ func (s *State) applyMessage(e Event) error {
 		return fmt.Errorf("message delivers input %s that is not queued", m.Input)
 	}
 	s.Messages = append(s.Messages, *m)
+	if m.Role == llm.Tool && !m.Failed && m.Facts != nil && m.Facts.Plan != nil {
+		s.Plan = m.Facts.Plan
+	}
 	return nil
 }
 

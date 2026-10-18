@@ -79,6 +79,25 @@ type Info struct {
 	// Label is what the label routine last wrote of the session; the
 	// server fills it when listing.
 	Label *event.Label `json:"label,omitzero"`
+	// Plan is the progress of the session's latest plan, nil before one.
+	Plan *PlanProgress `json:"plan,omitzero"`
+}
+
+// PlanProgress summarizes a plan for listings: how many steps are done,
+// and the step in progress, or else the next one.
+type PlanProgress struct {
+	Title   string `json:"title"`
+	Done    int    `json:"done"`
+	Total   int    `json:"total"`
+	Current string `json:"current,omitzero"`
+}
+
+func planProgress(plan *event.Plan) *PlanProgress {
+	if plan == nil {
+		return nil
+	}
+	done, total, current := plan.Progress()
+	return &PlanProgress{Title: plan.Title, Done: done, Total: total, Current: current}
 }
 
 // Session statuses.
@@ -122,6 +141,7 @@ func (s *Session) Info() Info {
 		Controller: s.controller,
 		// the parent link never changes once the session starts.
 		Parent: s.state.Session.Parent,
+		Plan:   planProgress(s.state.Plan),
 	}
 	if n := len(s.events); n > 0 {
 		info.Updated = s.events[n-1].Time

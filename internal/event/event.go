@@ -171,6 +171,7 @@ type Facts struct {
 	Read     *ReadFacts     `json:"read,omitzero"`
 	Search   *SearchFacts   `json:"search,omitzero"`
 	Subagent *SubagentFacts `json:"subagent,omitzero"`
+	Plan     *Plan          `json:"plan,omitzero"`
 }
 
 // ShellFacts describe one observation of a shell process.
@@ -220,6 +221,44 @@ type SubagentFacts struct {
 	Child   string `json:"child"`
 	Machine string `json:"machine,omitzero"`
 	Status  string `json:"status,omitzero"`
+}
+
+// Plan is the work a session set out to do, as its last plan call wrote
+// it: a short title, what done looks like, and the steps in order.
+type Plan struct {
+	Title string `json:"title"`
+	Goal  string `json:"goal,omitzero"`
+	Steps []Step `json:"steps"`
+}
+
+// Step is one step of a plan; Status is StepPending, StepInProgress, or
+// StepDone.
+type Step struct {
+	Text   string `json:"text"`
+	Status string `json:"status"`
+}
+
+// Step statuses.
+const (
+	StepPending    = "pending"
+	StepInProgress = "in_progress"
+	StepDone       = "done"
+)
+
+// Progress counts the done steps of p and names the step in progress, or
+// else the first pending one.
+func (p *Plan) Progress() (done, total int, current string) {
+	for _, step := range p.Steps {
+		switch {
+		case step.Status == StepDone:
+			done++
+		case step.Status == StepInProgress:
+			current = step.Text
+		case current == "":
+			current = step.Text
+		}
+	}
+	return done, len(p.Steps), current
 }
 
 // Label describes a session in a few words, written by a routine that

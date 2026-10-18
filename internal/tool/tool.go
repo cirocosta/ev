@@ -57,6 +57,7 @@ func New(dir string, shells *shell.Manager, subagents Subagents) *Set {
 		f.edit(),
 		f.glob(),
 		f.grep(),
+		planTool(),
 	}
 	if subagents != nil {
 		tools = append(tools, subagentTool(subagents), machinesTool(subagents))

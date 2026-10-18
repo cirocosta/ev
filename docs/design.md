@@ -55,6 +55,12 @@ older logs have none. A call sets at most one of:
 | `read` | `read_file` | `path`, `start` and `end` lines (from 1), `total` lines |
 | `search` | `glob_files`, `grep_files` | `matches`, `files`, `limited` |
 | `subagent` | `subagent` | `child` session, `machine`, the child's turn `status` |
+| `plan` | `plan` | `title`, `goal`, `steps` (each `text` and `status`: `pending`, `in_progress`, `done`) |
+
+The fold keeps the plan of the last successful `plan` call as the
+session's plan; each call replaces the whole plan. `GET /v1/sessions`
+adds the `plan` progress of loaded sessions: `title`, `done`, `total`,
+and the `current` step.
 
 `event.State.Apply` folds events into state. It is pure: no I/O, no clock.
 The server applies each event before it writes it, and replays the log
