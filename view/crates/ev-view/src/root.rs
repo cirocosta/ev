@@ -3,11 +3,14 @@
 
 use ev_client::{Client, SessionInfo};
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, IntoElement, MouseButton, MouseDownEvent,
+    AnyElement, Context, Div, Entity, FocusHandle, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, Render, ScrollWheelEvent, Styled, Subscription, Task, Window,
     actions, div, prelude::*, px,
 };
 
+use std::collections::HashSet;
+
+use crate::cards::{chevron, clickable, drag_region};
 use crate::feed::{self, MachineSessions};
 use crate::overview::{self, Viewport};
 use crate::session::{OpenSession, SessionView, short};
@@ -38,6 +41,10 @@ pub struct Root {
     /// Why the last request to open a session failed.
     notice: Option<String>,
     session_events: Option<Subscription>,
+    /// Project groups the reader folded, by machine and directory.
+    folded: HashSet<(String, String)>,
+    /// Sessions whose subagents show under them, by machine and id.
+    unfolded: HashSet<(String, String)>,
     _machines: Task<()>,
 }
 
@@ -70,6 +77,8 @@ impl Root {
             open: open.map(|prefix| (String::new(), prefix)),
             notice: None,
             session_events: None,
+            folded: HashSet::new(),
+            unfolded: HashSet::new(),
             _machines: task,
         }
     }
@@ -158,34 +167,29 @@ impl Root {
     fn modes(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = |id: &'static str, name: &'static str, mode: Mode, cx: &mut Context<Self>| {
             let active = self.mode == mode;
-            div()
-                .id(id)
-                .flex_1()
-                .py_1()
-                .flex()
-                .justify_center()
+            clickable(id)
+                .px_2()
+                .py_0p5()
                 .rounded_md()
-                .text_sm()
-                .cursor_pointer()
+                .text_xs()
                 .text_color(if active {
                     theme::text()
                 } else {
                     theme::muted()
                 })
                 .when(active, |t| t.bg(theme::selected()))
+                .hover(|t| t.text_color(theme::text()))
                 .on_click(cx.listener(move |root, _, _, cx| root.show(mode, cx)))
                 .child(name)
         };
         div()
-            .mx_3()
-            .mb_2()
-            .p_1()
             .flex()
-            .rounded_md()
-            .border_1()
-            .border_color(theme::border())
             .child(tab("mode-transcript", "Transcript", Mode::Transcript, cx))
-            .child(tab("mode-canvas", "Canvas", Mode::Canvas, cx))
+            .child(
+                div()
+                    .ml_0p5()
+                    .child(tab("mode-canvas", "Canvas", Mode::Canvas, cx)),
+            )
     }
 
     fn canvas(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -196,17 +200,16 @@ impl Root {
                       cx: &mut Context<Self>,
                       act: fn(&mut Viewport, &overview::Layout)| {
             let layout = layout.clone();
-            div()
-                .id(id)
+            clickable(id)
+                .min_w(px(24.))
+                .flex()
+                .justify_center()
                 .px_2()
-                .py_1()
+                .py_0p5()
                 .rounded_md()
-                .border_1()
-                .border_color(theme::border())
-                .bg(theme::panel())
-                .text_sm()
-                .cursor_pointer()
-                .hover(|b| b.bg(theme::raised()))
+                .text_xs()
+                .text_color(theme::muted())
+                .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
                 .on_click(cx.listener(move |root, _, _, cx| {
                     act(&mut root.viewport, &layout);
                     cx.notify();
@@ -214,11 +217,8 @@ impl Root {
                 .child(label)
         };
         let controls = div()
-            .absolute()
-            .top_3()
-            .right_3()
             .flex()
-            .gap_1()
+            .items_center()
             .child(button("zoom-out", "-", cx, |v, _| v.zoom_center(0.8)))
             .child(
                 div()
@@ -226,11 +226,33 @@ impl Root {
                     .child(button("zoom-in", "+", cx, |v, _| v.zoom_center(1.25))),
             )
             .child(div().ml_1().child(button("fit", "Fit", cx, Viewport::fit)));
-        div()
+        let count = layout.cards.len();
+        let bar = drag_region("canvas-bar")
+            .h(px(theme::BAR))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px_6()
+            .border_b_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child("All sessions"),
+            )
+            .child(
+                div()
+                    .ml_2()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(count.to_string()),
+            )
+            .child(div().ml_auto().child(controls));
+        let area = div()
             .id("canvas")
             .flex_1()
-            .min_w_0()
-            .h_full()
+            .min_h_0()
             .relative()
             .on_scroll_wheel(cx.listener(|root, e: &ScrollWheelEvent, _, cx| {
                 root.viewport.scroll(e);
@@ -257,100 +279,116 @@ impl Root {
                 &self.viewport,
                 self.selected.as_ref(),
                 cx,
-            ))
-            .child(controls)
+            ));
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(bar)
+            .child(area)
             .into_any_element()
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut column = div()
-            .id("sidebar")
-            .w(px(280.))
-            .h_full()
+        let bar = drag_region("sidebar-bar")
+            .h(px(theme::BAR))
             .flex_none()
             .flex()
+            .items_center()
+            .justify_end()
+            .px_3()
+            .child(self.modes(cx));
+        let mut list = div()
+            .id("sidebar")
+            .flex_1()
+            .min_h_0()
+            .flex()
             .flex_col()
-            .gap_1()
-            .py_3()
+            .px_2()
+            .pb_4()
             .overflow_y_scroll()
-            .bg(theme::panel())
-            .border_r_1()
-            .border_color(theme::border())
-            .child(self.modes(cx))
-            .child(
-                div()
-                    .px_4()
-                    .pb_1()
-                    .text_xs()
-                    .text_color(theme::muted())
-                    .child("MACHINES"),
-            )
             .children(self.notice.clone().map(|notice| {
                 div()
-                    .px_4()
+                    .px_2()
                     .pb_2()
                     .text_xs()
-                    .text_color(theme::tool())
+                    .text_color(theme::accent())
                     .child(notice)
             }));
         match &self.machines {
             Err(why) => {
-                column = column.child(
+                list = list.child(
                     div()
-                        .px_4()
+                        .px_2()
                         .text_sm()
                         .text_color(theme::danger())
                         .child(why.clone()),
                 );
             }
             Ok(machines) if machines.is_empty() => {
-                column = column.child(
+                list = list.child(
                     div()
-                        .px_4()
+                        .px_2()
                         .text_sm()
-                        .text_color(theme::muted())
-                        .child("looking for ev servers"),
+                        .text_color(theme::faint())
+                        .child("Looking for ev servers"),
                 );
             }
             Ok(machines) => {
+                let now = chrono::Utc::now().fixed_offset();
                 for m in machines {
-                    column = column.child(self.machine(m, cx));
+                    list = list.child(self.machine(m, now, cx));
                 }
             }
         }
-        column.into_any_element()
+        div()
+            .w(px(272.))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(theme::panel())
+            .border_r_1()
+            .border_color(theme::border())
+            .child(bar)
+            .child(list)
+            .into_any_element()
     }
 
-    fn machine(&self, m: &MachineSessions, cx: &mut Context<Self>) -> AnyElement {
+    fn machine(
+        &self,
+        m: &MachineSessions,
+        now: ev_protocol::Time,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let cpus = m
             .server
             .host
             .as_ref()
             .map(|h| format!("{} CPU", h.cpus))
             .unwrap_or_default();
-        let mut group = div().flex().flex_col().gap_1().pt_2().child(
+        let mut group = div().flex().flex_col().pt_2().child(
             div()
-                .px_4()
+                .px_2()
+                .pb_1()
                 .flex()
-                .gap_2()
                 .items_center()
-                .child(div().size_2().rounded_full().bg(if m.sessions.is_ok() {
-                    theme::accent()
+                .text_xs()
+                .child(div().size(px(6.)).rounded_full().bg(if m.sessions.is_ok() {
+                    theme::added()
                 } else {
-                    theme::muted()
+                    theme::faint()
                 }))
                 .child(
                     div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .ml_2()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme::muted())
                         .child(m.server.machine.clone()),
                 )
-                .child(
-                    div()
-                        .ml_auto()
-                        .text_xs()
-                        .text_color(theme::muted())
-                        .child(cpus),
-                ),
+                .child(div().ml_auto().text_color(theme::faint()).child(cpus)),
         );
         let sessions = match &m.sessions {
             Ok(sessions) => sessions,
@@ -358,7 +396,7 @@ impl Root {
                 return group
                     .child(
                         div()
-                            .px_8()
+                            .px_2()
                             .text_xs()
                             .text_color(theme::danger())
                             .child(why.clone()),
@@ -366,35 +404,147 @@ impl Root {
                     .into_any_element();
             }
         };
+        let machine = m.server.machine.clone();
         let (top, children) = nest(sessions);
         for (cwd, members) in by_project(&top) {
-            group = group.child(
-                div()
-                    .px_8()
-                    .pt_1()
-                    .font_family(theme::MONO)
-                    .text_xs()
-                    .text_color(theme::muted())
-                    .child(format!("{} · {}", project_name(&cwd), members.len())),
-            );
+            let key = (machine.clone(), cwd.clone());
+            let open = !self.folded.contains(&key);
+            group = group.child(self.project_header(key, members.len(), cx));
+            if !open {
+                continue;
+            }
             for s in members {
-                group = group.child(self.session_row(m, s, 0, cx));
-                for child in children
+                let mine: Vec<_> = children
                     .iter()
                     .filter(|c| c.parent.as_ref().is_some_and(|p| p.session == s.id))
-                {
-                    group = group.child(self.session_row(m, child, 1, cx));
+                    .collect();
+                let key = (machine.clone(), s.id.clone());
+                let selected_child = mine
+                    .iter()
+                    .any(|c| self.selected.as_ref() == Some(&(machine.clone(), c.id.clone())));
+                let unfolded = selected_child || self.unfolded.contains(&key);
+                group = group.child(self.session_row(m, s, mine.len(), unfolded, now, cx));
+                if unfolded {
+                    for child in mine {
+                        group = group.child(
+                            div()
+                                .ml(px(15.))
+                                .pl_1()
+                                .border_l_1()
+                                .border_color(theme::border())
+                                .child(self.session_row(m, child, 0, false, now, cx)),
+                        );
+                    }
                 }
             }
         }
         group.into_any_element()
     }
 
+    /// A project's header, which folds its sessions.
+    fn project_header(
+        &self,
+        key: (String, String),
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = !self.folded.contains(&key);
+        let (machine, cwd) = key.clone();
+        clickable(gpui::ElementId::Name(
+            format!("project/{machine}/{cwd}").into(),
+        ))
+        .mt_2()
+        .flex()
+        .items_center()
+        .h(px(26.))
+        .px_2()
+        .rounded_md()
+        .text_xs()
+        .hover(|h| h.bg(theme::hover()))
+        .on_click(cx.listener(move |root, _, _, cx| {
+            if !root.folded.remove(&key) {
+                root.folded.insert(key.clone());
+            }
+            cx.notify();
+        }))
+        .child(chevron(open))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme::muted())
+                .child(project_name(&cwd)),
+        )
+        .child(
+            div()
+                .ml_1p5()
+                .flex_none()
+                .text_color(theme::faint())
+                .child(count.to_string()),
+        )
+        .into_any_element()
+    }
+
+    /// A session's second line: its state and id, and a toggle for its
+    /// subagents.
+    fn subtitle(
+        machine: &str,
+        s: &SessionInfo,
+        children: usize,
+        unfolded: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut detail = vec![if s.parent.is_some() {
+            format!("subagent · {}", s.status)
+        } else {
+            s.status.clone()
+        }];
+        detail.push(short(&s.id).to_string());
+        let mut subtitle = div()
+            .flex()
+            .items_center()
+            .text_xs()
+            .text_color(theme::faint())
+            .child(div().min_w_0().truncate().child(detail.join(" · ")));
+        if children > 0 {
+            let key = (machine.to_string(), s.id.clone());
+            subtitle = subtitle.child(
+                clickable(gpui::ElementId::Name(
+                    format!("kids/{machine}/{}", s.id).into(),
+                ))
+                .ml_2()
+                .px_1()
+                .flex_none()
+                .rounded_sm()
+                .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+                .on_click(cx.listener(move |root, _, _, cx| {
+                    cx.stop_propagation();
+                    if !root.unfolded.remove(&key) {
+                        root.unfolded.insert(key.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(format!(
+                    "{} {children} {}",
+                    if unfolded { "▾" } else { "▸" },
+                    if children == 1 {
+                        "subagent"
+                    } else {
+                        "subagents"
+                    }
+                )),
+            );
+        }
+        subtitle
+    }
+
     fn session_row(
         &self,
         m: &MachineSessions,
         s: &SessionInfo,
-        depth: usize,
+        children: usize,
+        unfolded: bool,
+        now: ev_protocol::Time,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let machine = m.server.machine.clone();
@@ -402,45 +552,67 @@ impl Root {
         let client = m.server.client.clone();
         let id = s.id.clone();
         let title = if s.title.is_empty() {
-            "(no input yet)".to_string()
+            "No input yet".to_string()
         } else {
-            s.title.clone()
+            s.title.lines().next().unwrap_or_default().to_string()
         };
-        // a nested child sits under its parent; one shown on its own says
-        // what it is.
-        let subagent = if s.parent.is_some() && depth == 0 {
-            " · subagent"
+        let running = s.status == "running";
+        let mark = if running {
+            theme::accent()
+        } else if s.status == "closed" {
+            gpui::transparent_black().into()
         } else {
-            ""
+            theme::faint()
         };
-        div()
-            .id(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
-            .mx_2()
-            .ml(if depth > 0 { px(40.) } else { px(24.) })
-            .when(depth > 0, |row| {
-                row.border_l_1().border_color(theme::border())
-            })
+        let subtitle = Self::subtitle(&machine, s, children, unfolded, cx);
+        clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
+            .flex()
             .px_2()
-            .py_1()
+            .py_1p5()
             .rounded_md()
-            .cursor_pointer()
             .when(selected, |row| row.bg(theme::selected()))
-            .hover(|row| row.bg(theme::raised()))
+            .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
             .on_click(cx.listener(move |root, _, _, cx| {
                 root.select(machine.clone(), id.clone(), client.clone(), cx);
             }))
-            .child(div().text_sm().truncate().child(title))
             .child(
                 div()
-                    .font_family(theme::MONO)
-                    .text_xs()
-                    .text_color(theme::muted())
-                    .child(format!(
-                        "{} · {} · {}{subagent}",
-                        short(&s.id),
-                        theme::local(s.updated, "%H:%M"),
-                        s.status
-                    )),
+                    .w(px(14.))
+                    .h(px(20.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(div().size(px(6.)).rounded_full().bg(mark)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .text_sm()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(s.title.is_empty(), |t| t.text_color(theme::faint()))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .ml_2()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(theme::faint())
+                                    .child(theme::ago(s.updated, now)),
+                            ),
+                    )
+                    .child(subtitle),
             )
             .into_any_element()
     }
@@ -468,16 +640,19 @@ fn by_project<'a>(sessions: &[&'a SessionInfo]) -> Vec<(String, Vec<&'a SessionI
     groups
 }
 
+/// A directory by its last two parts, such as `cirocosta/ev`.
 fn project_name(cwd: &str) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    match cwd.strip_prefix(&home) {
-        Some(rest) if !home.is_empty() => format!("~{rest}"),
+    let parts: Vec<&str> = cwd.trim_end_matches('/').rsplit('/').take(2).collect();
+    match parts.as_slice() {
+        [name, parent] if !parent.is_empty() => format!("{parent}/{name}"),
+        [name, ..] if !name.is_empty() => (*name).to_string(),
         _ => cwd.to_string(),
     }
 }
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::set_appearance(window.appearance());
         let main = match (&self.mode, &self.session) {
             (Mode::Canvas, _) => self.canvas(cx),
             (Mode::Transcript, Some(session)) => div()
@@ -493,6 +668,7 @@ impl Render for Root {
                 .items_center()
                 .justify_center()
                 .text_color(theme::muted())
+                .text_sm()
                 .child("Select a session, or open the canvas with Cmd-2")
                 .into_any_element(),
         };

@@ -256,7 +256,7 @@ pub fn render(blocks: &[Block]) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap_2()
+        .gap_3()
         .children(blocks.iter().map(render_block))
         .into_any_element()
 }
@@ -269,25 +269,26 @@ fn render_block(block: &Block) -> AnyElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(render_inline(inline));
             match level {
-                1 => heading.text_xl(),
-                2 => heading.text_lg(),
+                1 => heading.mt_2().text_lg(),
+                2 => heading.mt_2().text_base(),
                 _ => heading,
             }
             .into_any_element()
         }
         Block::Code { text, .. } => div()
-            .bg(theme::raised())
-            .rounded_md()
-            .px_3()
-            .py_2()
+            .bg(theme::code_bg())
+            .rounded_lg()
+            .px_4()
+            .py_3()
             .font_family(theme::MONO)
-            .text_sm()
-            .child(text.clone())
+            .text_xs()
+            .text_color(theme::code())
+            .child(text.trim_end().to_string())
             .into_any_element(),
         Block::List { start, items } => div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_1p5()
             .children(items.iter().enumerate().map(|(index, item)| {
                 let marker = match start {
                     Some(first) => format!("{}.", first + index as u64),
@@ -297,9 +298,9 @@ fn render_block(block: &Block) -> AnyElement {
                     .flex()
                     .child(
                         div()
-                            .w(px(24.))
+                            .w(px(22.))
                             .flex_none()
-                            .text_color(theme::muted())
+                            .text_color(theme::faint())
                             .child(marker),
                     )
                     .child(div().flex_1().min_w_0().child(render(item)))
@@ -329,11 +330,11 @@ fn render_inline(inline: &Inline) -> AnyElement {
             },
             Span::Code => HighlightStyle {
                 color: Some(theme::code().into()),
-                background_color: Some(theme::raised().into()),
+                background_color: Some(theme::code_bg().into()),
                 ..Default::default()
             },
             Span::Link => HighlightStyle {
-                color: Some(theme::accent().into()),
+                color: Some(theme::link().into()),
                 underline: Some(UnderlineStyle {
                     thickness: px(1.),
                     ..Default::default()

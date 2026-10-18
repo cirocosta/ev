@@ -9,6 +9,8 @@ use serde::Deserialize;
 pub enum Status {
     Running,
     Done,
+    /// A shell that the model left running in the background, by its id.
+    Background(String),
     Failed(String),
 }
 
@@ -17,6 +19,7 @@ impl Status {
         match self {
             Status::Running => "running".into(),
             Status::Done => "done".into(),
+            Status::Background(id) => format!("in background as {id}"),
             Status::Failed(why) => why.clone(),
         }
     }
@@ -63,8 +66,17 @@ fn observation(result: &ToolResult) -> Option<Observation> {
         .filter(|o| !o.id.is_empty())
 }
 
-/// The arguments of a call in one line.
+/// The arguments of a call in one line: a command of many lines shows
+/// its first.
 pub fn hint(call: &ToolCall) -> String {
+    let hint = full_hint(call);
+    match hint.trim().split_once('\n') {
+        Some((first, _)) => format!("{} ...", first.trim_end()),
+        None => hint.trim().to_string(),
+    }
+}
+
+fn full_hint(call: &ToolCall) -> String {
     let path = argument(call, "path");
     match call.name.as_str() {
         "shell" => match argument(call, "action") {
@@ -127,7 +139,7 @@ pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
         return Status::Done;
     }
     match observation(result) {
-        Some(o) if o.running => Status::Failed(format!("still running as {}", o.id)),
+        Some(o) if o.running => Status::Background(o.id),
         Some(Observation {
             exit_code: Some(code),
             ..
@@ -142,7 +154,7 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
         "shell" => {
             let output = result.and_then(observation).map_or(text, |o| o.output);
             Body::Command {
-                command: hint(call),
+                command: full_hint(call),
                 output,
             }
         }
@@ -156,21 +168,51 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
     }
 }
 
-/// The first `lines` lines of `text`, and how many lines follow them.
-/// Each preview line keeps at most this many characters.
-const PREVIEW_LINE_CHARS: usize = 240;
+/// What a call did, as a past-tense verb.
+pub fn verb(name: &str) -> &str {
+    match name {
+        "shell" => "Ran",
+        "read_file" => "Read",
+        "write_file" => "Wrote",
+        "edit_file" => "Edited",
+        "glob_files" => "Listed",
+        "grep_files" => "Searched",
+        "subagent" => "Delegated",
+        "machines" => "Listed machines",
+        other => other,
+    }
+}
 
-pub fn preview(text: &str, lines: usize) -> (String, usize) {
-    let mut all = text.trim_end().lines();
-    let shown: Vec<String> = all
-        .by_ref()
-        .take(lines)
-        .map(|line| match line.char_indices().nth(PREVIEW_LINE_CHARS) {
-            Some((at, _)) => format!("{}...", &line[..at]),
-            None => line.to_string(),
+/// A run of calls in a few words, such as `ran 3 commands, read 2
+/// files`, in the order each kind first ran.
+pub fn tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for name in names {
+        let kind = match name {
+            "write_file" => "edit_file",
+            "glob_files" => "grep_files",
+            other => other,
+        };
+        match counts.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((kind, 1)),
+        }
+    }
+    let parts: Vec<String> = counts
+        .into_iter()
+        .map(|(kind, n)| {
+            let (verb, one, many) = match kind {
+                "shell" => ("ran", "command", "commands"),
+                "read_file" => ("read", "file", "files"),
+                "edit_file" => ("changed", "file", "files"),
+                "grep_files" => ("searched", "time", "times"),
+                "subagent" => ("started", "subagent", "subagents"),
+                other => return format!("{other} {n}x"),
+            };
+            format!("{verb} {n} {}", if n == 1 { one } else { many })
         })
         .collect();
-    (shown.join("\n"), all.count())
+    parts.join(", ")
 }
 
 #[cfg(test)]
@@ -247,7 +289,7 @@ mod tests {
         let running = result(r#"{"id":"sh3","running":true,"output":""}"#, false);
         assert_eq!(
             status(&shell, Some(&running)),
-            Status::Failed("still running as sh3".into())
+            Status::Background("sh3".into())
         );
         assert_eq!(status(&shell, None), Status::Running);
         assert_eq!(
@@ -283,14 +325,15 @@ mod tests {
     }
 
     #[test]
-    fn previews_count_the_hidden_lines() {
-        assert_eq!(preview("a\nb\nc\nd\n", 2), ("a\nb".into(), 2));
-        assert_eq!(preview("a", 3), ("a".into(), 0));
-        let (long, _) = preview(&"é".repeat(1000), 1);
+    fn hints_keep_one_line_and_runs_read_as_words() {
+        let script = call("shell", json!({"command":"python3 - <<'PY'\nprint(1)\nPY"}));
+        assert_eq!(hint(&script), "python3 - <<'PY' ...");
+        assert!(
+            matches!(body(&script, None), Body::Command { command, .. } if command.ends_with("PY"))
+        );
         assert_eq!(
-            long.chars().count(),
-            PREVIEW_LINE_CHARS + 3,
-            "a long line is cut"
+            tally(["shell", "read_file", "shell", "write_file", "edit_file"]),
+            "ran 2 commands, read 1 file, changed 2 files"
         );
     }
 }

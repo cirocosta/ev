@@ -1,66 +1,186 @@
-//! The dark palette of the approved design.
+//! Two warm palettes, light and dark, that follow the system appearance,
+//! and the spacing and type that every view shares.
+
+use std::cell::Cell;
 
 use ev_protocol::Time;
-use gpui::{Rgba, rgb};
+use gpui::{Rgba, WindowAppearance, rgb};
 
+struct Palette {
+    ground: u32,
+    panel: u32,
+    raised: u32,
+    hover: u32,
+    selected: u32,
+    border: u32,
+    text: u32,
+    muted: u32,
+    faint: u32,
+    accent: u32,
+    link: u32,
+    model: u32,
+    tool: u32,
+    code: u32,
+    code_bg: u32,
+    added: u32,
+    removed: u32,
+    danger: u32,
+}
+
+const LIGHT: Palette = Palette {
+    ground: 0x00f7_f6f2,
+    panel: 0x00ef_eee9,
+    raised: 0x00ff_ffff,
+    hover: 0x00e8_e6e0,
+    selected: 0x00e2_e0d9,
+    border: 0x00e2_dfd8,
+    text: 0x002a_2926,
+    muted: 0x0072_6f68,
+    faint: 0x00a3_a099,
+    accent: 0x00b0_7426,
+    link: 0x0035_67ad,
+    model: 0x00a9_b3c6,
+    tool: 0x00dd_ab68,
+    code: 0x0036_3430,
+    code_bg: 0x00ec_eae4,
+    added: 0x002d_8a4e,
+    removed: 0x00c0_4a3e,
+    danger: 0x00c0_4a3e,
+};
+
+const DARK: Palette = Palette {
+    ground: 0x001b_1a19,
+    panel: 0x0016_1514,
+    raised: 0x0024_2321,
+    hover: 0x002a_2927,
+    selected: 0x0031_2f2c,
+    border: 0x002f_2d2a,
+    text: 0x00e8_e6e1,
+    muted: 0x009d_9990,
+    faint: 0x006b_6862,
+    accent: 0x00dc_a55c,
+    link: 0x008a_b4f8,
+    model: 0x0055_6178,
+    tool: 0x00c9_9350,
+    code: 0x00e2_ddd0,
+    code_bg: 0x002c_2a28,
+    added: 0x0086_c79a,
+    removed: 0x00ee_8f86,
+    danger: 0x00ee_8f86,
+};
+
+thread_local! {
+    static IS_DARK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Picks the palette for the window's appearance, or the one that
+/// `EV_VIEW_THEME` names (`light` or `dark`); views draw on the main
+/// thread, so the choice holds for the whole frame.
+pub fn set_appearance(appearance: WindowAppearance) {
+    let dark = match std::env::var("EV_VIEW_THEME").as_deref() {
+        Ok("dark") => true,
+        Ok("light") => false,
+        _ => matches!(
+            appearance,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        ),
+    };
+    IS_DARK.with(|d| d.set(dark));
+}
+
+fn pick(color: impl Fn(&Palette) -> u32) -> Rgba {
+    rgb(color(if IS_DARK.with(Cell::get) {
+        &DARK
+    } else {
+        &LIGHT
+    }))
+}
+
+/// The transcript's background.
 pub fn ground() -> Rgba {
-    rgb(0x0012_1418)
+    pick(|p| p.ground)
 }
 
+/// The side panes' background.
 pub fn panel() -> Rgba {
-    rgb(0x0018_1b21)
+    pick(|p| p.panel)
 }
 
+/// Boxes that sit on the ground, such as the prompt and tool output.
 pub fn raised() -> Rgba {
-    rgb(0x001f_232b)
+    pick(|p| p.raised)
 }
 
-pub fn border() -> Rgba {
-    rgb(0x002b_3039)
+pub fn hover() -> Rgba {
+    pick(|p| p.hover)
 }
 
 pub fn selected() -> Rgba {
-    rgb(0x0026_3049)
+    pick(|p| p.selected)
+}
+
+pub fn border() -> Rgba {
+    pick(|p| p.border)
 }
 
 pub fn text() -> Rgba {
-    rgb(0x00e3_e6ec)
+    pick(|p| p.text)
 }
 
 pub fn muted() -> Rgba {
-    rgb(0x009a_a1ad)
+    pick(|p| p.muted)
+}
+
+/// Labels and details that should recede, such as times and counts.
+pub fn faint() -> Rgba {
+    pick(|p| p.faint)
 }
 
 pub fn accent() -> Rgba {
-    rgb(0x007f_b0ff)
+    pick(|p| p.accent)
+}
+
+pub fn link() -> Rgba {
+    pick(|p| p.link)
 }
 
 pub fn model() -> Rgba {
-    rgb(0x004b_5d80)
+    pick(|p| p.model)
 }
 
 pub fn tool() -> Rgba {
-    rgb(0x00f2_a65a)
+    pick(|p| p.tool)
 }
 
 pub fn code() -> Rgba {
-    rgb(0x00c8_d3f5)
+    pick(|p| p.code)
+}
+
+pub fn code_bg() -> Rgba {
+    pick(|p| p.code_bg)
 }
 
 pub fn added() -> Rgba {
-    rgb(0x008b_d5a1)
+    pick(|p| p.added)
 }
 
 pub fn removed() -> Rgba {
-    rgb(0x00f0_9a9a)
+    pick(|p| p.removed)
 }
 
 pub fn danger() -> Rgba {
-    rgb(0x00ff_8a80)
+    pick(|p| p.danger)
 }
 
 pub const SANS: &str = "IBM Plex Sans";
 pub const MONO: &str = "IBM Plex Mono";
+
+/// The height of the bar along the top of the window, which also holds
+/// the traffic lights.
+pub const BAR: f32 = 46.;
+
+/// The widest a column of text grows, so lines stay easy to read.
+pub const MEASURE: f32 = 780.;
 
 /// The bundled fonts, so text looks the same on every machine.
 pub const FONTS: [&[u8]; 6] = [
@@ -78,4 +198,51 @@ pub fn local(time: Time, format: &str) -> String {
     time.with_timezone(&chrono::Local)
         .format(format)
         .to_string()
+}
+
+/// How long ago `time` was, in the fewest characters: `now`, `4m`, `3h`,
+/// `2d`.
+pub fn ago(time: Time, now: Time) -> String {
+    let seconds = (now - time).num_seconds().max(0);
+    match seconds {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86_400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86_400),
+    }
+}
+
+/// A token count in the fewest characters: `840`, `12.5k`, `2.0M`.
+#[allow(clippy::cast_precision_loss)] // counts are shown with one decimal
+pub fn tokens(count: i64) -> String {
+    match count {
+        ..1000 => count.to_string(),
+        1000..1_000_000 => format!("{:.1}k", count as f64 / 1e3),
+        _ => format!("{:.1}M", count as f64 / 1e6),
+    }
+}
+
+/// A duration in the fewest characters: `0.4s`, `12s`, `8m 48s`.
+pub fn duration(ms: i64) -> String {
+    let ms = ms.max(0);
+    match ms {
+        ..10_000 => format!("{}.{}s", ms / 1000, ms % 1000 / 100),
+        10_000..60_000 => format!("{}s", ms / 1000),
+        _ => format!("{}m {}s", ms / 60_000, ms % 60_000 / 1000),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_numbers() {
+        assert_eq!(tokens(840), "840");
+        assert_eq!(tokens(12_480), "12.5k");
+        assert_eq!(tokens(2_012_775), "2.0M");
+        assert_eq!(duration(430), "0.4s");
+        assert_eq!(duration(12_700), "12s");
+        assert_eq!(duration(528_800), "8m 48s");
+    }
 }

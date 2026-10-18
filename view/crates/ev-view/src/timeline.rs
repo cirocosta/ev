@@ -8,6 +8,7 @@ use gpui::{
     relative,
 };
 
+use crate::cards::clickable;
 use crate::session::SessionView;
 use crate::summary::{Activity, stretches};
 use crate::theme;
@@ -102,19 +103,19 @@ pub fn render(
     let (lanes, total) = lanes(turn, chrono::Utc::now().fixed_offset());
     let step = |id: &'static str, label: &'static str, delta: isize, enabled: bool| {
         let view = view.clone();
-        div()
-            .id(id)
-            .px_2()
-            .rounded_sm()
+        clickable(id)
+            .w(px(20.))
+            .flex()
+            .justify_center()
+            .rounded_md()
             .text_color(if enabled {
-                theme::text()
+                theme::muted()
             } else {
                 theme::border()
             })
             .when(enabled, |button| {
                 button
-                    .cursor_pointer()
-                    .hover(|b| b.bg(theme::raised()))
+                    .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
                     .on_click(move |_, _, cx| view.update(cx, |v, cx| v.step_turn(delta, cx)))
             })
             .child(label)
@@ -125,24 +126,23 @@ pub fn render(
         .text_xs()
         .text_color(theme::muted())
         .child(step("turn-back", "◂", -1, number > 1))
-        .child(div().mx_1().child(format!("turn {number} of {turns}")))
+        .child(div().mx_1().child(format!("Turn {number} of {turns}")))
         .child(step("turn-next", "▸", 1, number < turns))
         .child(
             div()
                 .ml_auto()
-                .font_family(theme::MONO)
-                .child(format!("{:.1}s", seconds(total))),
+                .text_color(theme::faint())
+                .child(theme::duration(total)),
         );
-    div()
+    let strip = div()
+        .w_full()
+        .max_w(px(theme::MEASURE))
         .flex()
         .flex_col()
-        .gap_1()
-        .mx_8()
-        .mb_2()
-        .p_2()
-        .rounded_md()
-        .border_1()
-        .border_color(theme::border())
+        .gap_1p5()
+        .px_3()
+        .py_2p5()
+        .rounded_lg()
         .bg(theme::panel())
         .child(header)
         .children(
@@ -150,13 +150,15 @@ pub fn render(
                 .iter()
                 .enumerate()
                 .map(|(index, lane)| render_lane(lane, total, entry, index, view)),
-        )
+        );
+    div()
+        .flex()
+        .justify_center()
+        .px_8()
+        .pt_2()
+        .pb_1()
+        .child(strip)
         .into_any_element()
-}
-
-#[allow(clippy::cast_precision_loss)] // a duration shown with one decimal
-fn seconds(ms: i64) -> f64 {
-    ms as f64 / 1000.
 }
 
 #[allow(clippy::cast_precision_loss)] // a position on a strip needs no precision
@@ -171,16 +173,16 @@ fn render_lane(
     lane_index: usize,
     view: &Entity<SessionView>,
 ) -> Div {
-    let color = match lane.name.as_str() {
-        "model" => theme::model(),
-        _ => theme::tool(),
-    };
+    let model = lane.name == "model";
+    let color = if model { theme::model() } else { theme::tool() };
     let track = div()
         .relative()
         .flex_1()
-        .h(px(18.))
+        .h(px(16.))
+        .rounded_md()
+        .bg(theme::hover())
         .children(lane.bars.iter().enumerate().map(|(index, bar)| {
-            let width = share((bar.end - bar.start).max(total / 200), total);
+            let width = share((bar.end - bar.start).max(total / 300), total);
             let mut element = div()
                 .id(ElementId::NamedInteger(
                     format!("bar-{lane_index}").into(),
@@ -191,18 +193,23 @@ fn render_lane(
                 .h_full()
                 .left(relative(share(bar.start, total)))
                 .w(relative(width))
-                .rounded_sm()
+                .rounded_md()
                 .bg(color)
                 .overflow_hidden()
-                .px_1()
+                .px_1p5()
                 .text_xs()
-                .text_color(theme::ground())
-                .whitespace_nowrap()
-                .child(bar.label.clone());
+                .line_height(px(16.))
+                .text_color(theme::text())
+                .whitespace_nowrap();
+            // a label only where it fits; narrow bars say nothing.
+            if !model && width > 0.16 {
+                element = element.child(bar.label.clone());
+            }
             if let Some(item) = bar.item {
                 let view = view.clone();
                 element = element
                     .cursor_pointer()
+                    .hover(|b| b.opacity(0.8))
                     .on_click(move |_, _, cx| view.update(cx, |v, cx| v.reveal((entry, item), cx)));
             }
             element
@@ -212,11 +219,11 @@ fn render_lane(
         .items_center()
         .child(
             div()
-                .w(px(120.))
+                .w(px(76.))
                 .flex_none()
                 .truncate()
                 .text_xs()
-                .text_color(theme::muted())
+                .text_color(theme::faint())
                 .child(lane.name.clone()),
         )
         .child(track)

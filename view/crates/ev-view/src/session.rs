@@ -7,8 +7,9 @@ use std::rc::Rc;
 use ev_client::{Client, Signal};
 use ev_protocol::{Entry, Item, TYPE_CONTROL, TYPE_LIVE, TYPE_STATUS, Transcript, Turn};
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, IntoElement, ListAlignment, ListOffset, ListState,
-    ParentElement, Pixels, Render, Styled, Task, Window, div, list, prelude::*, px,
+    AnyElement, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ListAlignment,
+    ListOffset, ListState, ParentElement, Pixels, Render, Stateful, Styled, Task, Window, div,
+    list, prelude::*, px,
 };
 
 use crate::cards;
@@ -36,29 +37,48 @@ enum Connection {
     Ended(Option<String>),
 }
 
-/// One row of the transcript list: a turn header, an item of a turn, or a
-/// note between turns.
+/// One row of the transcript list.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Row {
     Turn(usize),
     Item(usize, usize),
-    /// The error that ended a turn.
-    TurnError(usize),
+    /// A run of tool calls that starts at an item, shown as one line.
+    Run(usize, usize),
+    /// A tool call inside an open run.
+    Nested(usize, usize),
+    /// How a finished turn went.
+    TurnEnd(usize),
     Note(usize),
+}
+
+/// What a reader opened or folded.
+#[derive(Debug, Default)]
+struct Folds {
+    /// Tool calls whose output shows, by entry and item.
+    calls: HashSet<(usize, usize)>,
+    /// Runs of calls shown one per line, by entry and first item.
+    runs: HashSet<(usize, usize)>,
+    /// Turns shown as one line, by entry.
+    turns: HashSet<usize>,
+    /// Prompts and open calls that show all of their text, not only its
+    /// start.
+    full: HashSet<(usize, usize)>,
 }
 
 pub struct SessionView {
     pub machine: String,
     pub id: String,
     transcript: Transcript,
-    rows: Vec<Row>,
+    /// The rows the list shows, each with its shape when last measured.
+    rows: Vec<(Row, u64)>,
     list: ListState,
     /// Whether the last row is in view, so that new rows keep it there.
     at_tail: Rc<Cell<bool>>,
     activity: String,
     connection: Connection,
-    /// Tool cards the user expanded, by entry and item.
-    expanded: HashSet<(usize, usize)>,
+    folds: Folds,
+    /// Inspector sections the reader closed.
+    pub closed_sections: HashSet<&'static str>,
     /// Assistant messages parsed once; a message never changes.
     markdown: MarkdownCache,
     summary: summary::Summary,
@@ -104,7 +124,8 @@ impl SessionView {
             at_tail,
             activity: String::new(),
             connection: Connection::Connecting,
-            expanded: HashSet::new(),
+            folds: Folds::default(),
+            closed_sections: HashSet::new(),
             markdown: RefCell::new(HashMap::new()),
             summary: summary::Summary::default(),
             tool_views: RefCell::new(HashMap::new()),
@@ -115,12 +136,6 @@ impl SessionView {
     }
 
     fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
-        // only the last entry can change; everything before it stays.
-        let stable = first_row_of_last_entry(&self.rows);
-        let before: Vec<(Row, u8)> = self.rows[stable..]
-            .iter()
-            .map(|r| (*r, shape(&self.transcript, *r)))
-            .collect();
         let mut reset = false;
         for message in batch {
             match message {
@@ -128,7 +143,7 @@ impl SessionView {
                 Followed::Signal(Signal::Lost(why)) => self.connection = Connection::Lost(why),
                 Followed::Signal(Signal::Reset) => {
                     self.transcript = Transcript::default();
-                    self.expanded.clear();
+                    self.folds = Folds::default();
                     self.markdown.borrow_mut().clear();
                     self.tool_views.borrow_mut().clear();
                     self.timeline_turn = None;
@@ -150,25 +165,7 @@ impl SessionView {
                 Followed::Ended(why) => self.connection = Connection::Ended(why),
             }
         }
-        let old = self.rows.len();
-        self.rows = rows(&self.transcript);
-        if reset {
-            self.list.reset(self.rows.len());
-        } else {
-            // re-measure only from the first row that changed: a splice
-            // moves a reader scrolled inside it to its start.
-            let changed = before.iter().enumerate().find_map(|(i, (row, was))| {
-                let now = self
-                    .rows
-                    .get(stable + i)
-                    .map(|r| (*r, shape(&self.transcript, *r)));
-                (now != Some((*row, *was))).then_some(stable + i)
-            });
-            let first = changed.unwrap_or(old);
-            if first < old || self.rows.len() != old {
-                self.list.splice(first..old, self.rows.len() - first);
-            }
-        }
+        self.relayout(reset);
         self.summary = summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset());
         if self.at_tail.get() {
             // past the end: the list clamps it to show the last rows, even
@@ -181,19 +178,85 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Expands or collapses a tool card.
+    /// Lays the rows out again and has the list measure only those that
+    /// changed: a splice moves a reader scrolled inside it to its start.
+    fn relayout(&mut self, reset: bool) {
+        let rows: Vec<(Row, u64)> = rows(&self.transcript, &self.folds)
+            .into_iter()
+            .map(|row| (row, shape(&self.transcript, &self.folds, row)))
+            .collect();
+        if reset {
+            self.list.reset(rows.len());
+        } else {
+            let old = &self.rows;
+            let same = |(a, b): (&(Row, u64), &(Row, u64))| a == b;
+            let prefix = old.iter().zip(&rows).take_while(|p| same(*p)).count();
+            let room = old.len().min(rows.len()) - prefix;
+            let suffix = old
+                .iter()
+                .rev()
+                .zip(rows.iter().rev())
+                .take(room)
+                .take_while(|p| same(*p))
+                .count();
+            if prefix + suffix != old.len() || old.len() != rows.len() {
+                self.list
+                    .splice(prefix..old.len() - suffix, rows.len() - prefix - suffix);
+            }
+        }
+        self.rows = rows;
+    }
+
+    fn fold<T: std::hash::Hash + Eq>(set: &mut HashSet<T>, key: T) {
+        if !set.remove(&key) {
+            set.insert(key);
+        }
+    }
+
+    /// Shows or hides a tool call's output.
     pub fn toggle(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
-        if !self.expanded.remove(&key) {
-            self.expanded.insert(key);
+        Self::fold(&mut self.folds.calls, key);
+        self.relayout(false);
+        cx.notify();
+    }
+
+    /// Shows all of a long prompt or of a call's output, or only its start.
+    pub fn toggle_full(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
+        Self::fold(&mut self.folds.full, key);
+        self.relayout(false);
+        cx.notify();
+    }
+
+    /// Opens a run of tool calls into one line per call, or closes it.
+    pub fn toggle_run(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
+        Self::fold(&mut self.folds.runs, key);
+        self.relayout(false);
+        cx.notify();
+    }
+
+    /// Folds a turn into its header, or unfolds it.
+    pub fn toggle_turn(&mut self, entry: usize, cx: &mut Context<Self>) {
+        Self::fold(&mut self.folds.turns, entry);
+        self.at_tail.set(false);
+        self.relayout(false);
+        cx.notify();
+    }
+
+    /// Folds every turn, or unfolds them all when all are folded.
+    fn toggle_all(&mut self, cx: &mut Context<Self>) {
+        let turns = self.turn_entries();
+        if turns.iter().all(|e| self.folds.turns.contains(e)) {
+            self.folds.turns.clear();
+        } else {
+            self.folds.turns.extend(turns);
         }
-        if let Some(ix) = self
-            .rows
-            .iter()
-            .position(|row| *row == Row::Item(key.0, key.1))
-        {
-            // the card changes height, so the list measures it again.
-            self.list.splice(ix..ix + 1, 1);
-        }
+        self.at_tail.set(false);
+        self.relayout(false);
+        cx.notify();
+    }
+
+    pub fn toggle_section(&mut self, name: &'static str, cx: &mut Context<Self>) {
+        Self::fold(&mut self.closed_sections, name);
         cx.notify();
     }
 
@@ -213,11 +276,16 @@ impl SessionView {
 
     /// Scrolls the transcript to an item, such as a clicked timeline bar.
     pub fn reveal(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
-        if let Some(ix) = self
-            .rows
-            .iter()
-            .position(|row| *row == Row::Item(key.0, key.1))
+        self.folds.turns.remove(&key.0);
+        if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
+            && let Some((start, _)) = runs(turn).into_iter().find(|r| r.0 <= key.1 && key.1 < r.1)
         {
+            self.folds.runs.insert((key.0, start));
+        }
+        self.relayout(false);
+        if let Some(ix) = self.rows.iter().position(
+            |(row, _)| matches!(*row, Row::Item(e, i) | Row::Nested(e, i) if (e, i) == key),
+        ) {
             self.at_tail.set(false);
             self.list.scroll_to(ListOffset {
                 item_ix: ix,
@@ -284,17 +352,22 @@ impl SessionView {
 
     fn status_line(&self) -> String {
         let s = &self.transcript.state;
+        let turns = self.transcript.turns().count();
         [
+            self.machine.clone(),
             format!("{} {}", s.session.settings.model, s.session.settings.effort),
             s.session.settings.permissions.clone(),
-            format!("{} turns", self.transcript.turns().count()),
+            format!("{turns} {}", if turns == 1 { "turn" } else { "turns" }),
             format!(
-                "{} in / {} out",
-                s.usage.input_tokens, s.usage.output_tokens
+                "{} in · {} out",
+                theme::tokens(s.usage.input_tokens),
+                theme::tokens(s.usage.output_tokens)
             ),
-            self.status(),
         ]
-        .join(" · ")
+        .into_iter()
+        .filter(|part| !part.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("  ·  ")
     }
 
     /// What the session is doing, or why the view lost it.
@@ -316,24 +389,59 @@ impl SessionView {
 
     fn render_row(&self, ix: usize, view: &Entity<Self>) -> AnyElement {
         let empty = || div().into_any_element();
-        let Some(row) = self.rows.get(ix).copied() else {
+        let Some((row, _)) = self.rows.get(ix).copied() else {
             return empty();
         };
         let entries = &self.transcript.entries;
-        let body = match (row, entries.get(row_entry(row))) {
-            (Row::Turn(entry), Some(Entry::Turn(turn))) => {
-                cards::turn_header(turn, self.turn_number(entry))
+        let Some(Entry::Turn(turn)) = entries.get(row_entry(row)) else {
+            return match (row, entries.get(row_entry(row))) {
+                (Row::Note(_), Some(Entry::Note(note))) => pad(cards::note(note), 16.),
+                _ => empty(),
+            };
+        };
+        let previous = ix
+            .checked_sub(1)
+            .and_then(|i| self.rows.get(i))
+            .map(|r| r.0);
+        let body = match row {
+            Row::Turn(entry) => {
+                let collapsed = self.folds.turns.contains(&entry).then(|| prompt(turn));
+                let header =
+                    cards::turn_header(turn, self.turn_number(entry), entry, collapsed, view);
+                let top = match previous {
+                    None => 20.,
+                    Some(Row::Turn(e)) if self.folds.turns.contains(&e) => 6.,
+                    Some(_) => 36.,
+                };
+                return pad(header, top);
             }
-            (
-                Row::TurnError(_),
-                Some(Entry::Turn(Turn {
-                    end: Some((_, end)),
-                    ..
-                })),
-            ) => cards::turn_error(&end.error),
-            (Row::Note(_), Some(Entry::Note(note))) => cards::note(note),
-            (Row::Item(entry, item), Some(Entry::Turn(turn))) => match turn.items.get(item) {
-                Some(Item::User { text, .. }) => cards::user(ix, text),
+            Row::TurnEnd(_) => return pad(cards::turn_end(turn), 10.),
+            Row::Run(entry, start) => {
+                let end = runs(turn)
+                    .into_iter()
+                    .find(|r| r.0 == start)
+                    .map_or(start, |r| r.1);
+                let calls: Vec<_> = turn.items[start..end]
+                    .iter()
+                    .filter_map(|item| match item {
+                        Item::Tool(tool) => Some(tool),
+                        _ => None,
+                    })
+                    .collect();
+                let running = turn.end.is_none() && end == turn.items.len();
+                cards::run(
+                    (entry, start),
+                    &calls,
+                    self.folds.runs.contains(&(entry, start)),
+                    running,
+                    view,
+                )
+            }
+            Row::Item(entry, item) | Row::Nested(entry, item) => match turn.items.get(item) {
+                Some(Item::User { text, .. }) => {
+                    let full = self.folds.full.contains(&(entry, item));
+                    cards::user(ix, (entry, item), text, full, view)
+                }
                 Some(Item::Assistant {
                     text, interrupted, ..
                 }) => cards::assistant(ix, text, &self.blocks((entry, item), text), *interrupted),
@@ -341,8 +449,11 @@ impl SessionView {
                     let key = (entry, item);
                     let shown = self.tool_view(key, tool);
                     let (status, body) = &*shown;
-                    let expanded = self.expanded.contains(&key);
-                    cards::tool(ix, key, tool, (status, body, expanded), &self.machine, view)
+                    let shown = cards::Shown {
+                        expanded: self.folds.calls.contains(&key),
+                        full: self.folds.full.contains(&key),
+                    };
+                    cards::tool(ix, key, tool, (status, body, shown), &self.machine, view)
                 }
                 Some(Item::Approval {
                     approval, decision, ..
@@ -350,9 +461,42 @@ impl SessionView {
                 Some(Item::Note(note)) => cards::note(note),
                 None => empty(),
             },
-            _ => empty(),
+            Row::Note(_) => empty(),
         };
-        div().px_8().py_1().child(body).into_any_element()
+        let top = self.spacing(row, previous);
+        if let Row::Nested(..) = row {
+            // calls inside an open run hang from a rule under its chevron.
+            let nested = div()
+                .ml(px(14.))
+                .pl(px(8.))
+                .border_l_1()
+                .border_color(theme::border())
+                .pt(px(2.))
+                .child(body)
+                .into_any_element();
+            return pad(nested, top);
+        }
+        pad(body, top)
+    }
+
+    /// The space above a row: tight between tool calls, looser around
+    /// messages.
+    fn spacing(&self, row: Row, previous: Option<Row>) -> f32 {
+        let entries = &self.transcript.entries;
+        let quiet = |r: Option<Row>| match r {
+            Some(Row::Run(..) | Row::Nested(..)) => true,
+            Some(Row::Item(e, i)) => matches!(
+                entries.get(e),
+                Some(Entry::Turn(t)) if matches!(t.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
+            ),
+            _ => false,
+        };
+        match row {
+            Row::Nested(..) => 0.,
+            _ if quiet(Some(row)) && quiet(previous) => 2.,
+            _ if quiet(Some(row)) => 12.,
+            _ => 18.,
+        }
     }
 
     fn turn_number(&self, entry: usize) -> usize {
@@ -363,61 +507,223 @@ impl SessionView {
     }
 }
 
-fn rows(t: &Transcript) -> Vec<Row> {
-    let mut rows = Vec::new();
-    for (index, entry) in t.entries.iter().enumerate() {
-        match entry {
-            Entry::Turn(turn) => {
-                rows.push(Row::Turn(index));
-                rows.extend((0..turn.items.len()).map(|item| Row::Item(index, item)));
-                if turn
-                    .end
-                    .as_ref()
-                    .is_some_and(|(_, end)| !end.error.is_empty())
-                {
-                    rows.push(Row::TurnError(index));
+/// A row in the reading column, `top` pixels under the one before.
+fn pad(body: AnyElement, top: f32) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .px_8()
+        .child(
+            div()
+                .w_full()
+                .max_w(px(theme::MEASURE))
+                .pt(px(top))
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// What the reader asked in a turn, shown when it is folded.
+fn prompt(turn: &Turn) -> &str {
+    turn.items
+        .iter()
+        .find_map(|item| match item {
+            Item::User { text, .. } => Some(text.trim()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Runs of two or more tool calls in a row, as item ranges.
+fn runs(turn: &Turn) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for (index, item) in turn.items.iter().enumerate() {
+        match (item, start) {
+            (Item::Tool(_), None) => start = Some(index),
+            (Item::Tool(_), Some(_)) | (_, None) => {}
+            (_, Some(first)) => {
+                if index - first > 1 {
+                    runs.push((first, index));
                 }
+                start = None;
             }
-            Entry::Note(_) => rows.push(Row::Note(index)),
+        }
+    }
+    if let Some(first) = start
+        && turn.items.len() - first > 1
+    {
+        runs.push((first, turn.items.len()));
+    }
+    runs
+}
+
+fn rows(t: &Transcript, folds: &Folds) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (entry, e) in t.entries.iter().enumerate() {
+        let turn = match e {
+            Entry::Turn(turn) => turn,
+            Entry::Note(_) => {
+                rows.push(Row::Note(entry));
+                continue;
+            }
+        };
+        rows.push(Row::Turn(entry));
+        if folds.turns.contains(&entry) {
+            continue;
+        }
+        let runs = runs(turn);
+        let mut item = 0;
+        while item < turn.items.len() {
+            if let Some(&(start, end)) = runs.iter().find(|r| r.0 == item) {
+                rows.push(Row::Run(entry, start));
+                if folds.runs.contains(&(entry, start)) {
+                    rows.extend((start..end).map(|i| Row::Nested(entry, i)));
+                }
+                item = end;
+            } else {
+                rows.push(Row::Item(entry, item));
+                item += 1;
+            }
+        }
+        if turn.end.is_some() {
+            rows.push(Row::TurnEnd(entry));
         }
     }
     rows
 }
 
-/// What can change in a row once it is shown: a turn ends, a tool call
-/// gets its result, an approval its decision.
-fn shape(t: &Transcript, row: Row) -> u8 {
-    match (row, t.entries.get(row_entry(row))) {
-        (Row::Turn(_), Some(Entry::Turn(turn))) => u8::from(turn.end.is_some()),
-        (Row::Item(_, item), Some(Entry::Turn(turn))) => match turn.items.get(item) {
-            Some(Item::Tool(tool)) => u8::from(tool.result.is_some()),
-            Some(Item::Approval { decision, .. }) => u8::from(decision.is_some()),
+/// What can change in a row once it is shown: a turn ends or folds, a
+/// run grows or opens, a call gets its result or shows it, an approval
+/// gets its decision.
+fn shape(t: &Transcript, folds: &Folds, row: Row) -> u64 {
+    let Some(Entry::Turn(turn)) = t.entries.get(row_entry(row)) else {
+        return 0;
+    };
+    match row {
+        Row::Turn(entry) => {
+            u64::from(turn.end.is_some()) | u64::from(folds.turns.contains(&entry)) << 1
+        }
+        Row::Run(entry, start) => {
+            let end = runs(turn)
+                .into_iter()
+                .find(|r| r.0 == start)
+                .map_or(start, |r| r.1);
+            let done = turn.items[start..end]
+                .iter()
+                .filter(|i| matches!(i, Item::Tool(tool) if tool.result.is_some()))
+                .count();
+            let open = folds.runs.contains(&(entry, start));
+            (end as u64) << 32 | (done as u64) << 1 | u64::from(open)
+        }
+        Row::Item(entry, item) | Row::Nested(entry, item) => match turn.items.get(item) {
+            Some(Item::Tool(tool)) => {
+                u64::from(tool.result.is_some())
+                    | u64::from(folds.calls.contains(&(entry, item))) << 1
+                    | u64::from(folds.full.contains(&(entry, item))) << 2
+            }
+            Some(Item::Approval { decision, .. }) => u64::from(decision.is_some()),
+            Some(Item::User { .. }) => u64::from(folds.full.contains(&(entry, item))),
             _ => 0,
         },
-        _ => 0,
+        Row::TurnEnd(_) | Row::Note(_) => 0,
     }
 }
 
 fn row_entry(row: Row) -> usize {
     match row {
-        Row::Turn(e) | Row::Item(e, _) | Row::TurnError(e) | Row::Note(e) => e,
+        Row::Turn(e)
+        | Row::Item(e, _)
+        | Row::Run(e, _)
+        | Row::Nested(e, _)
+        | Row::TurnEnd(e)
+        | Row::Note(e) => e,
     }
 }
 
-fn first_row_of_last_entry(rows: &[Row]) -> usize {
-    let Some(last) = rows.last().map(|row| row_entry(*row)) else {
-        return 0;
-    };
-    rows.iter()
-        .position(|row| row_entry(*row) == last)
-        .unwrap_or(0)
+/// A quiet button in the session's bar.
+fn bar_button(id: &'static str, active: bool) -> Stateful<Div> {
+    cards::clickable(id)
+        .px_2()
+        .py_0p5()
+        .rounded_md()
+        .text_xs()
+        .text_color(if active {
+            theme::text()
+        } else {
+            theme::muted()
+        })
+        .when(active, |b| b.bg(theme::selected()))
+        .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+}
+
+impl SessionView {
+    /// The bar along the top: the title, what the session is doing, and
+    /// the view's controls.
+    fn bar(&self, title: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let running = self.transcript.state.turn.is_some();
+        let status = self.status();
+        let all_folded = {
+            let turns = self.turn_entries();
+            !turns.is_empty() && turns.iter().all(|e| self.folds.turns.contains(e))
+        };
+        cards::drag_region("session-bar")
+            .h(px(theme::BAR))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px_6()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .ml_4()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(if running {
+                        theme::accent()
+                    } else {
+                        theme::faint()
+                    })
+                    .child(div().size(px(6.)).rounded_full().bg(if running {
+                        theme::accent()
+                    } else {
+                        theme::border()
+                    }))
+                    .child(div().ml_1p5().max_w(px(220.)).truncate().child(status)),
+            )
+            .child(
+                div().ml_4().flex_none().child(
+                    bar_button("fold-all", false)
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_all(cx)))
+                        .child(if all_folded { "Unfold all" } else { "Fold all" }),
+                ),
+            )
+            .child(
+                div().ml_1().flex_none().child(
+                    bar_button("timeline-toggle", self.timeline_open)
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_timeline(cx)))
+                        .child("Timeline"),
+                ),
+            )
+    }
 }
 
 impl Render for SessionView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view: Entity<Self> = cx.entity();
         let title = if self.transcript.state.title.is_empty() {
-            self.id.clone()
+            short(&self.id).to_string()
         } else {
             self.transcript.state.title.clone()
         };
@@ -426,42 +732,18 @@ impl Render for SessionView {
             &self.summary,
             &self.machine,
             &self.status(),
+            &self.closed_sections,
             &view,
         );
-        let header = div()
-            .px_8()
-            .pt_6()
-            .pb_3()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().text_xl().child(title))
-            .child(
-                div()
-                    .font_family(theme::MONO)
-                    .text_xs()
-                    .text_color(theme::muted())
-                    .child(format!(
-                        "{} · {} · {}",
-                        self.machine,
-                        short(&self.id),
-                        self.status_line()
-                    )),
-            );
-        let toggle = cx.listener(|view, _, _, cx| view.toggle_timeline(cx));
-        let header = header.child(
+        let bar = self.bar(title, cx);
+        let meta = div().px_8().pb_1().flex().justify_center().child(
             div()
-                .id("timeline-toggle")
+                .w_full()
+                .max_w(px(theme::MEASURE))
                 .text_xs()
-                .text_color(theme::muted())
-                .cursor_pointer()
-                .hover(|t| t.text_color(theme::text()))
-                .on_click(toggle)
-                .child(if self.timeline_open {
-                    "▾ timeline"
-                } else {
-                    "▸ timeline"
-                }),
+                .text_color(theme::faint())
+                .truncate()
+                .child(self.status_line()),
         );
         let strip = if self.timeline_open {
             self.timeline(&view)
@@ -472,7 +754,8 @@ impl Render for SessionView {
             view.read(cx).render_row(ix, &view)
         })
         .flex_1()
-        .pb(Pixels::from(24.));
+        .text_size(px(15.))
+        .pb(Pixels::from(48.));
         div()
             .flex()
             .size_full()
@@ -483,9 +766,20 @@ impl Render for SessionView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(header)
-                    .children(strip)
-                    .child(transcript),
+                    .bg(theme::ground())
+                    .child(bar)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .border_t_1()
+                            .border_color(theme::border())
+                            .child(div().pt_3().child(meta))
+                            .children(strip)
+                            .child(transcript),
+                    ),
             )
             .child(inspector)
     }
@@ -494,4 +788,67 @@ impl Render for SessionView {
 /// The first 12 characters of an id, as ev shows them.
 pub fn short(id: &str) -> &str {
     id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_protocol::Event;
+
+    fn transcript(name: &str) -> Transcript {
+        let path = format!(
+            "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let events: Vec<Event> = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        Transcript::from_events(&events)
+    }
+
+    #[test]
+    fn folds_hide_turns_and_runs() {
+        let t = transcript("subagent");
+        let mut folds = Folds::default();
+        let open = rows(&t, &folds);
+        let entry = match open[0] {
+            Row::Turn(entry) => entry,
+            other => panic!("first row: {other:?}"),
+        };
+        let Some(Entry::Turn(turn)) = t.entries.get(entry) else {
+            panic!("not a turn")
+        };
+        let Some(&(start, end)) = runs(turn).first() else {
+            panic!("the fixture has a run of calls")
+        };
+        assert!(open.contains(&Row::Run(entry, start)));
+        assert!(
+            !open.contains(&Row::Item(entry, start)),
+            "a run hides its calls"
+        );
+
+        folds.runs.insert((entry, start));
+        let unfolded = rows(&t, &folds);
+        let nested = unfolded
+            .iter()
+            .filter(|r| matches!(r, Row::Nested(..)))
+            .count();
+        assert_eq!(nested, end - start);
+        assert_ne!(
+            shape(&t, &folds, Row::Run(entry, start)),
+            shape(&t, &Folds::default(), Row::Run(entry, start)),
+            "opening a run changes its shape, so the list measures it again"
+        );
+
+        folds.turns.insert(entry);
+        let folded = rows(&t, &folds);
+        assert!(
+            !folded
+                .iter()
+                .any(|r| row_entry(*r) == entry && *r != Row::Turn(entry)),
+            "a folded turn shows only its header"
+        );
+    }
 }

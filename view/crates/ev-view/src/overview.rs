@@ -362,7 +362,7 @@ fn render_links(layout: &Layout, viewport: &Viewport) -> impl IntoElement {
                     path.line_to(b.origin + *p);
                 }
                 if let Ok(path) = path.build() {
-                    window.paint_path(path, theme::accent());
+                    window.paint_path(path, theme::faint());
                 }
             }
         },
@@ -384,13 +384,12 @@ fn render_region(region: &Region, viewport: &Viewport) -> Div {
                 ..l
             },
         )
-        .font_family(theme::MONO)
         .text_size(px(12. * z))
         .text_color(theme::muted())
         .truncate();
         // too small to read when zoomed far out.
         if z >= 0.4 {
-            label.child(project_label(cwd))
+            label.child(crate::inspector::tilde(cwd))
         } else {
             label
         }
@@ -434,7 +433,7 @@ fn render_card(
     let is_selected = selected == Some(&(card.machine.clone(), card.session.id.clone()));
     let (machine, id) = (card.machine.clone(), card.session.id.clone());
     let title = if card.session.title.is_empty() {
-        "(no input yet)".to_string()
+        "No input yet".to_string()
     } else {
         card.session.title.clone()
     };
@@ -451,13 +450,9 @@ fn render_card(
         } else {
             theme::border()
         })
-        .bg(if is_selected {
-            theme::selected()
-        } else {
-            theme::raised()
-        })
+        .bg(theme::raised())
         .cursor_pointer()
-        .hover(|card| card.border_color(theme::accent()))
+        .hover(|card| card.border_color(theme::faint()))
         .on_click(
             cx.listener(move |root, _, _, cx| root.open_card(machine.clone(), id.clone(), cx)),
         )
@@ -468,25 +463,17 @@ fn render_card(
     }
     element.child(
         div()
-            .font_family(theme::MONO)
+            .mt(px(2. * z))
             .text_size(px(11. * z))
-            .text_color(theme::muted())
+            .text_color(theme::faint())
             .truncate()
             .child(format!(
-                "{} · {} · {}",
+                "{}  ·  {}  ·  {}",
+                card.session.status,
+                theme::ago(card.session.updated, chrono::Utc::now().fixed_offset()),
                 crate::session::short(&card.session.id),
-                theme::local(card.session.updated, "%H:%M"),
-                card.session.status
             )),
     )
-}
-
-fn project_label(cwd: &str) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    match cwd.strip_prefix(&home) {
-        Some(rest) if !home.is_empty() => format!("~{rest}"),
-        _ => cwd.to_string(),
-    }
 }
 
 /// An elbow from a parent card to a child: down the left side to a nested

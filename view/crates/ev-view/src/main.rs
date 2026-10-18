@@ -16,7 +16,7 @@ mod tools;
 
 use gpui::{
     App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, prelude::*, px, size,
+    WindowOptions, actions, point, prelude::*, px, size,
 };
 
 actions!(ev_view, [Quit]);
@@ -80,11 +80,19 @@ fn open_window(open: Option<String>, canvas: bool) {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("ev-view".into()),
-                    ..Default::default()
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(16.), px(16.))),
                 }),
                 ..Default::default()
             },
             |window, cx| {
+                theme::set_appearance(window.appearance());
+                window
+                    .observe_window_appearance(|window, _| {
+                        theme::set_appearance(window.appearance());
+                        window.refresh();
+                    })
+                    .detach();
                 let root = cx.new(|cx| root::Root::new(open, canvas, cx));
                 window.focus(&root.read(cx).focus);
                 root
