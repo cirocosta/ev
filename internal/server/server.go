@@ -244,8 +244,8 @@ func (h *handler) target(w http.ResponseWriter, r *http.Request, v any) (*sessio
 }
 
 // events streams the log after the requested sequence, then a live frame,
-// then new events. With claim set, the client takes control of the
-// session once its stream is in place.
+// then new events. With claim set, the client first takes control of the
+// session.
 func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 	s, ok := h.target(w, r, nil)
 	if !ok {
@@ -257,11 +257,13 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, CodeInvalid, errors.New("after must be a sequence number"))
 		return
 	}
-	sub := s.Subscribe(after)
-	defer sub.Close()
+	// a claim before the subscription makes its live frame name this
+	// client as the controller.
 	if client := query.Get("client"); query.Get("claim") == "1" && client != "" {
 		s.Claim(client)
 	}
+	sub := s.Subscribe(after)
+	defer sub.Close()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	stream(r.Context(), newWriter(w), sub)
