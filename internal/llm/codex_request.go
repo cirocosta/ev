@@ -38,6 +38,8 @@ type responseItem struct {
 	Arguments string         `json:"arguments,omitzero"`
 	Output    *string        `json:"output,omitzero"`
 	Content   []responsePart `json:"content,omitzero"`
+	// replay is the raw item of finished reasoning, sent back next turn.
+	replay json.RawMessage
 }
 
 type responsePart struct {

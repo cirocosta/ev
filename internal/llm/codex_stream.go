@@ -40,7 +40,6 @@ type codexStream struct {
 	stream   Stream
 	text     strings.Builder
 	items    map[int]responseItem
-	replay   map[int]json.RawMessage
 	usage    Usage
 	thinking bool
 	// observed is set by output that makes a retry unsafe.
@@ -96,14 +95,14 @@ func (s *codexStream) recordItem(index int, raw json.RawMessage, kind string) er
 	if err := json.Unmarshal(raw, &item); err != nil {
 		return fmt.Errorf("decode codex item: %w", err)
 	}
-	s.items[index] = item
 	switch {
 	case item.Type != "reasoning":
 	case kind == "response.output_item.added":
 		s.signalThinking()
 	default:
-		s.replay[index] = append(json.RawMessage(nil), raw...)
+		item.replay = append(json.RawMessage(nil), raw...)
 	}
+	s.items[index] = item
 	return nil
 }
 
@@ -153,8 +152,8 @@ func (s *codexStream) response() Response {
 				final.WriteString(part.Text + part.Refusal)
 			}
 		}
-		if raw, found := s.replay[index]; found {
-			replay = append(replay, raw)
+		if item.replay != nil {
+			replay = append(replay, item.replay)
 		}
 	}
 	if message.Text == "" {
