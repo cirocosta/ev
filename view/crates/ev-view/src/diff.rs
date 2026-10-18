@@ -1,0 +1,691 @@
+//! A file change as a code review shows it: hunk headers, old and new
+//! line numbers, markers, and the words that changed inside a changed
+//! line. A diff is built once per tool result, and each of its lines is
+//! a row of the transcript list, so a frame draws only the lines in view.
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::rc::Rc;
+
+use ev_protocol::DiffFacts;
+use gpui::{
+    AnyElement, Div, ElementId, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
+    Rgba, StatefulInteractiveElement, Styled, StyledText, div, prelude::FluentBuilder, px,
+};
+
+use crate::cards;
+use crate::theme;
+
+/// How a line of a diff changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Context,
+    Added,
+    Removed,
+}
+
+/// One line of a diff, as one row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Line {
+    /// The start of a hunk, such as `@@ -18,7 +22,7 @@ impl Limiter {`,
+    /// and the unchanged lines folded above it.
+    Hunk {
+        header: String,
+        section: String,
+        folded: u64,
+    },
+    Code(Code),
+    /// The lines the server left out past its limit.
+    More(u64),
+}
+
+/// A line of code, with its numbers in the file before and after when
+/// they are known, and the byte ranges of the words that changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Code {
+    pub kind: Kind,
+    pub old: Option<u64>,
+    pub new: Option<u64>,
+    pub text: String,
+    pub marks: Vec<Range<usize>>,
+}
+
+/// A file change, laid out once.
+#[derive(Debug)]
+pub struct Diff {
+    pub lines: Vec<Line>,
+    /// The digits of the largest line number; zero when lines have none.
+    pub digits: usize,
+    /// The characters of the longest line, for scrolling sideways.
+    pub widest: usize,
+    /// How far the code is scrolled sideways, shared by all its rows.
+    pub scroll: Cell<f32>,
+}
+
+impl PartialEq for Diff {
+    fn eq(&self, other: &Self) -> bool {
+        self.lines == other.lines
+    }
+}
+
+impl Diff {
+    fn new(lines: Vec<Line>) -> Self {
+        let mut largest = 0;
+        let mut widest = 0;
+        for line in &lines {
+            if let Line::Code(code) = line {
+                largest = largest
+                    .max(code.old.unwrap_or(0))
+                    .max(code.new.unwrap_or(0));
+                widest = widest.max(code.text.chars().count());
+            }
+        }
+        Self {
+            lines,
+            digits: if largest == 0 {
+                0
+            } else {
+                largest.to_string().len()
+            },
+            widest,
+            scroll: Cell::new(0.),
+        }
+    }
+}
+
+/// The diff the server recorded, numbered as the file's lines.
+pub fn from_facts(facts: &DiffFacts) -> Diff {
+    let mut lines = Vec::new();
+    // the line after the last hunk, in the old file.
+    let mut next = 1;
+    for hunk in &facts.hunks {
+        let first = if hunk.old_lines == 0 {
+            hunk.old_start + 1
+        } else {
+            hunk.old_start
+        };
+        lines.push(Line::Hunk {
+            header: format!(
+                "@@ -{},{} +{},{} @@",
+                hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
+            ),
+            section: hunk.section.clone(),
+            folded: first.saturating_sub(next),
+        });
+        next = first + hunk.old_lines;
+        let mut old = first;
+        let mut new = if hunk.new_lines == 0 {
+            hunk.new_start + 1
+        } else {
+            hunk.new_start
+        };
+        let start = lines.len();
+        for line in &hunk.lines {
+            let (kind, text) = split(line);
+            let (o, n) = match kind {
+                Kind::Context => (Some(old), Some(new)),
+                Kind::Removed => (Some(old), None),
+                Kind::Added => (None, Some(new)),
+            };
+            old += u64::from(o.is_some());
+            new += u64::from(n.is_some());
+            lines.push(code(kind, o, n, text));
+        }
+        mark_words(&mut lines[start..]);
+    }
+    if facts.more > 0 {
+        lines.push(Line::More(facts.more));
+    }
+    Diff::new(lines)
+}
+
+fn split(line: &str) -> (Kind, &str) {
+    match line.as_bytes().first() {
+        Some(b'+') => (Kind::Added, &line[1..]),
+        Some(b'-') => (Kind::Removed, &line[1..]),
+        Some(b' ') => (Kind::Context, &line[1..]),
+        _ => (Kind::Context, line),
+    }
+}
+
+fn code(kind: Kind, old: Option<u64>, new: Option<u64>, text: &str) -> Line {
+    Line::Code(Code {
+        kind,
+        old,
+        new,
+        // tabs as four spaces, so columns line up in the mono font.
+        text: text.replace('\t', "    "),
+        marks: Vec::new(),
+    })
+}
+
+/// The most cells of the table that compares an older edit's text.
+const MAX_CELLS: usize = 250_000;
+
+/// A diff of the text an edit replaced and its replacement, for logs
+/// older than the server's diffs: right lines, but no numbers.
+pub fn from_texts(old: &str, new: &str) -> Diff {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let mut lines: Vec<Line> = script(&a, &b)
+        .into_iter()
+        .map(|(kind, text)| code(kind, None, None, text))
+        .collect();
+    mark_words(&mut lines);
+    Diff::new(lines)
+}
+
+/// The lines of a and b in order, as kept, removed, or added: the longest
+/// common subsequence, or all removed then all added when the table
+/// would be too large.
+fn script<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(Kind, &'a str)> {
+    if a.len() * b.len() > MAX_CELLS {
+        let removed = a.iter().map(|l| (Kind::Removed, *l));
+        return removed.chain(b.iter().map(|l| (Kind::Added, *l))).collect();
+    }
+    // common[i][j] is the longest common subsequence of a[i..] and b[j..].
+    let width = b.len() + 1;
+    let mut common = vec![0u32; (a.len() + 1) * width];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            common[i * width + j] = if a[i] == b[j] {
+                common[(i + 1) * width + j + 1] + 1
+            } else {
+                common[(i + 1) * width + j].max(common[i * width + j + 1])
+            };
+        }
+    }
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            out.push((Kind::Context, a[i]));
+            i += 1;
+            j += 1;
+        } else if j < b.len()
+            && (i == a.len() || common[i * width + j + 1] >= common[(i + 1) * width + j])
+        {
+            out.push((Kind::Added, b[j]));
+            j += 1;
+        } else {
+            out.push((Kind::Removed, a[i]));
+            i += 1;
+        }
+    }
+    // removals first in each change, as a review reads them.
+    order_changes(&mut out);
+    out
+}
+
+/// Moves the removed lines of each run of changes before its added ones.
+fn order_changes(lines: &mut [(Kind, &str)]) {
+    let mut start = 0;
+    while start < lines.len() {
+        if lines[start].0 == Kind::Context {
+            start += 1;
+            continue;
+        }
+        let end = lines[start..]
+            .iter()
+            .position(|l| l.0 == Kind::Context)
+            .map_or(lines.len(), |p| start + p);
+        lines[start..end].sort_by_key(|l| l.0 != Kind::Removed);
+        start = end;
+    }
+}
+
+/// Marks the words that changed between the removed and added lines of
+/// each change, pairing them in order, when the pair shares a start or an
+/// end: what is left between the common start and end changed.
+fn mark_words(lines: &mut [Line]) {
+    let kind = |line: &Line| match line {
+        Line::Code(c) => Some(c.kind),
+        _ => None,
+    };
+    let mut i = 0;
+    while i < lines.len() {
+        let removed = lines[i..]
+            .iter()
+            .take_while(|l| kind(l) == Some(Kind::Removed))
+            .count();
+        let added = lines[i + removed..]
+            .iter()
+            .take_while(|l| kind(l) == Some(Kind::Added))
+            .count();
+        for pair in 0..removed.min(added) {
+            let (head, tail) = lines.split_at_mut(i + removed);
+            if let (Line::Code(old), Line::Code(new)) = (&mut head[i + pair], &mut tail[pair])
+                && let Some((a, b)) = changed(&old.text, &new.text)
+            {
+                old.marks = vec![a];
+                new.marks = vec![b];
+            }
+        }
+        i += (removed + added).max(1);
+    }
+}
+
+/// The changed middle of two lines, as byte ranges of each, when they
+/// share at least a quarter of their characters at the start and end.
+fn changed(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)> {
+    let prefix: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let suffix: usize = old[prefix..]
+        .chars()
+        .rev()
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let shared = prefix + suffix;
+    let longest = old.len().max(new.len());
+    if shared == 0 || shared * 4 < longest {
+        return None;
+    }
+    Some((prefix..old.len() - suffix, prefix..new.len() - suffix))
+}
+
+/// The height of a line of code.
+const LINE: f32 = 20.;
+/// The size of code, and the width of one of its characters in the mono
+/// font, for scrolling sideways.
+const CODE_SIZE: f32 = 12.;
+const CHAR_WIDTH: f32 = CODE_SIZE * 0.6;
+/// The width of the marker column.
+const MARKER: f32 = 16.;
+/// How many lines a diff shows before "Show all".
+pub const SHOWN: usize = 80;
+
+/// Where a row sits in its diff's box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Edge {
+    pub first: bool,
+    pub last: bool,
+}
+
+/// How many rows a diff shows, and how many lines it hides behind
+/// "Show all" unless `full`.
+pub fn shown(diff: &Diff, full: bool) -> (usize, usize) {
+    let total = diff.lines.len();
+    if full || total <= SHOWN + 10 {
+        (total, 0)
+    } else {
+        (SHOWN, total - SHOWN)
+    }
+}
+
+fn fade(color: Rgba, alpha: f32) -> Rgba {
+    Rgba { a: alpha, ..color }
+}
+
+/// A row of the diff's box, hung from the rule under its call's mark.
+fn frame(edge: Edge, body: impl IntoElement) -> Div {
+    let inner = div()
+        .border_x_1()
+        .border_color(theme::border())
+        .bg(theme::raised())
+        .overflow_hidden()
+        .when(edge.first, |b| b.border_t_1().rounded_t(px(8.)).pt_1())
+        .when(edge.last, |b| b.border_b_1().rounded_b(px(8.)).pb_1())
+        .child(body);
+    div()
+        .ml(px(cards::MARK_CENTER))
+        .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
+        .border_l_1()
+        .border_color(theme::border())
+        .when(edge.first, Styled::pt_1)
+        .when(edge.last, Styled::pb_2)
+        .child(inner)
+}
+
+/// Line `ix` of `diff` as a row of the transcript.
+pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge) -> AnyElement {
+    let body = match diff.lines.get(ix) {
+        Some(Line::Code(code)) => code_line(diff, code),
+        Some(Line::Hunk {
+            header,
+            section,
+            folded,
+        }) => hunk_line(diff, header, section, *folded),
+        Some(Line::More(more)) => note_line(diff, format!("{more} more lines not recorded")),
+        None => div(),
+    };
+    frame(edge, scroller(diff, id, body)).into_any_element()
+}
+
+/// The row that shows the lines a long diff hides.
+pub fn show_all(
+    id: ElementId,
+    hidden: usize,
+    edge: Edge,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let link = cards::clickable(id)
+        .px_1()
+        .rounded_sm()
+        .text_color(theme::link())
+        .hover(|b| b.bg(theme::hover()))
+        .on_click(on_click)
+        .child(format!("Show all ({hidden} more lines)"));
+    frame(
+        edge,
+        div()
+            .h(px(LINE + 6.))
+            .px_2()
+            .flex()
+            .items_center()
+            .text_size(px(theme::SMALL))
+            .child(link),
+    )
+    .into_any_element()
+}
+
+/// The lines a diff shows in one box, for a call whose rows are not the
+/// list's, such as a child's.
+pub fn block(diff: &Rc<Diff>, id: &str, full: bool) -> Div {
+    let (count, _) = shown(diff, full);
+    let lines = (0..count).map(|ix| {
+        let line = match &diff.lines[ix] {
+            Line::Code(code) => code_line(diff, code),
+            Line::Hunk {
+                header,
+                section,
+                folded,
+            } => hunk_line(diff, header, section, *folded),
+            Line::More(more) => note_line(diff, format!("{more} more lines not recorded")),
+        };
+        scroller(
+            diff,
+            ElementId::NamedInteger(id.to_string().into(), ix as u64),
+            line,
+        )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .py_1()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::raised())
+        .overflow_hidden()
+        .children(lines)
+}
+
+/// Scrolls the code of every row of a diff sideways together, on a
+/// sideways swipe or Shift with the wheel.
+fn scroller(diff: &Rc<Diff>, id: ElementId, body: Div) -> impl IntoElement {
+    let diff = Rc::clone(diff);
+    body.id(id).on_scroll_wheel(move |e, window, cx| {
+        let delta = e.delta.pixel_delta(px(LINE));
+        let (x, y) = (f32::from(delta.x), f32::from(delta.y));
+        let x = if e.modifiers.shift && x == 0. { y } else { x };
+        if x.abs() <= y.abs() && !e.modifiers.shift {
+            return;
+        }
+        #[allow(clippy::cast_precision_loss)] // a line is far shorter than 2^24
+        let wide = diff.widest as f32 * CHAR_WIDTH;
+        let room = theme::MEASURE - 160. - gutter(&diff) * 2.;
+        let next = (diff.scroll.get() - x).clamp(0., (wide - room).max(0.));
+        if (next - diff.scroll.get()).abs() > f32::EPSILON {
+            diff.scroll.set(next);
+            window.refresh();
+        }
+        cx.stop_propagation();
+    })
+}
+
+/// The width of a line number column.
+fn gutter(diff: &Diff) -> f32 {
+    #[allow(clippy::cast_precision_loss)] // a few digits
+    let digits = diff.digits as f32;
+    digits * CHAR_WIDTH + 14.
+}
+
+fn line_base() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(LINE))
+        .font_family(theme::MONO)
+        .text_size(px(CODE_SIZE))
+}
+
+fn number(diff: &Diff, n: Option<u64>) -> Div {
+    div()
+        .w(px(gutter(diff)))
+        .flex_none()
+        .pr(px(8.))
+        .flex()
+        .justify_end()
+        .text_color(theme::faint())
+        .children(n.map(|n| n.to_string()))
+}
+
+/// The bar at the left of a changed line: solid when added, dashed when
+/// removed.
+fn bar(kind: Kind) -> Div {
+    let bar = div().w(px(3.)).h_full().flex_none();
+    match kind {
+        Kind::Added => bar.bg(theme::added()),
+        Kind::Removed => bar
+            .border_l_2()
+            .border_dashed()
+            .border_color(theme::removed()),
+        Kind::Context => bar,
+    }
+}
+
+fn code_line(diff: &Diff, code: &Code) -> Div {
+    let (marker, color) = match code.kind {
+        Kind::Added => ("+", Some(theme::added())),
+        Kind::Removed => ("-", Some(theme::removed())),
+        Kind::Context => (" ", None),
+    };
+    let highlights = code.marks.iter().filter_map(|range| {
+        Some((
+            range.clone(),
+            HighlightStyle {
+                background_color: Some(fade(color?, 0.25).into()),
+                ..HighlightStyle::default()
+            },
+        ))
+    });
+    let text = StyledText::new(code.text.clone()).with_highlights(highlights);
+    line_base()
+        .when_some(color, |line, color| line.bg(fade(color, 0.09)))
+        .child(bar(code.kind))
+        .when(diff.digits > 0, |line| {
+            line.child(number(diff, code.old))
+                .child(number(diff, code.new))
+        })
+        .child(
+            div()
+                .w(px(MARKER))
+                .pl(px(4.))
+                .flex_none()
+                .text_color(color.unwrap_or_else(theme::faint))
+                .child(marker),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex_none()
+                        .ml(px(-diff.scroll.get()))
+                        .pr_3()
+                        .whitespace_nowrap()
+                        .text_color(theme::code())
+                        .child(text),
+                ),
+        )
+}
+
+/// The left edge of code, past the bar, the numbers, and the marker.
+fn code_indent(diff: &Diff) -> f32 {
+    let numbers = if diff.digits > 0 {
+        gutter(diff) * 2.
+    } else {
+        0.
+    };
+    3. + numbers + MARKER
+}
+
+fn hunk_line(diff: &Diff, header: &str, section: &str, folded: u64) -> Div {
+    line_base()
+        .h(px(LINE + 4.))
+        .bg(fade(theme::link(), 0.06))
+        .pl(px(code_indent(diff)))
+        .pr_3()
+        .gap_2()
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme::faint())
+                .child(header.to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme::muted())
+                .child(section.to_string()),
+        )
+        .when(folded > 0, |line| {
+            let lines = if folded == 1 { "line" } else { "lines" };
+            line.child(
+                div()
+                    .flex_none()
+                    .font_family(theme::SANS)
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(format!("{folded} unchanged {lines}")),
+            )
+        })
+}
+
+fn note_line(diff: &Diff, text: String) -> Div {
+    line_base()
+        .pl(px(code_indent(diff)))
+        .font_family(theme::SANS)
+        .text_xs()
+        .text_color(theme::faint())
+        .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_protocol::Hunk;
+
+    fn codes(diff: &Diff) -> Vec<(Kind, Option<u64>, Option<u64>, &str)> {
+        diff.lines
+            .iter()
+            .filter_map(|l| match l {
+                Line::Code(c) => Some((c.kind, c.old, c.new, c.text.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn facts_number_each_line_and_fold_the_gaps() {
+        let facts = DiffFacts {
+            path: "a.rs".into(),
+            hunks: vec![
+                Hunk {
+                    old_start: 3,
+                    old_lines: 3,
+                    new_start: 3,
+                    new_lines: 3,
+                    section: "fn a() {".into(),
+                    lines: vec![" x".into(), "-let a = 1;".into(), "+let a = 2;".into()],
+                },
+                Hunk {
+                    old_start: 20,
+                    old_lines: 1,
+                    new_start: 20,
+                    new_lines: 2,
+                    section: String::new(),
+                    lines: vec![" y".into(), "+z".into()],
+                },
+            ],
+            more: 7,
+        };
+        let diff = from_facts(&facts);
+        assert!(
+            matches!(&diff.lines[0], Line::Hunk { folded: 2, header, .. }
+            if header == "@@ -3,3 +3,3 @@")
+        );
+        assert!(matches!(&diff.lines[4], Line::Hunk { folded: 14, .. }));
+        assert_eq!(diff.lines.last(), Some(&Line::More(7)));
+        assert_eq!(
+            codes(&diff),
+            vec![
+                (Kind::Context, Some(3), Some(3), "x"),
+                (Kind::Removed, Some(4), None, "let a = 1;"),
+                (Kind::Added, None, Some(4), "let a = 2;"),
+                (Kind::Context, Some(20), Some(20), "y"),
+                (Kind::Added, None, Some(21), "z"),
+            ]
+        );
+        let Line::Code(removed) = &diff.lines[2] else {
+            panic!()
+        };
+        assert_eq!(removed.marks, vec![8..9]);
+        assert_eq!(diff.digits, 2);
+    }
+
+    #[test]
+    fn a_created_file_counts_from_one() {
+        let facts = DiffFacts {
+            hunks: vec![Hunk {
+                old_start: 0,
+                old_lines: 0,
+                new_start: 1,
+                new_lines: 2,
+                lines: vec!["+a".into(), "+b".into()],
+                ..Hunk::default()
+            }],
+            ..DiffFacts::default()
+        };
+        let diff = from_facts(&facts);
+        assert!(matches!(&diff.lines[0], Line::Hunk { folded: 0, .. }));
+        assert_eq!(codes(&diff)[1], (Kind::Added, None, Some(2), "b"));
+    }
+
+    #[test]
+    fn older_edits_diff_their_texts() {
+        let diff = from_texts("a\nb\nc\nd", "a\nB\nc\nd\ne");
+        assert_eq!(
+            codes(&diff),
+            vec![
+                (Kind::Context, None, None, "a"),
+                (Kind::Removed, None, None, "b"),
+                (Kind::Added, None, None, "B"),
+                (Kind::Context, None, None, "c"),
+                (Kind::Context, None, None, "d"),
+                (Kind::Added, None, None, "e"),
+            ]
+        );
+        assert_eq!(diff.digits, 0);
+    }
+
+    #[test]
+    fn unrelated_lines_mark_no_words() {
+        assert_eq!(changed("let a = 1;", "let a = 22;"), Some((8..9, 8..10)));
+        assert_eq!(changed("alpha", "omega"), None);
+        assert_eq!(changed("é1", "é2"), Some((2..3, 2..3)));
+    }
+}

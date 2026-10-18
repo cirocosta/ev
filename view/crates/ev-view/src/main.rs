@@ -10,6 +10,7 @@ mod commands;
 mod composer;
 mod crumbs;
 mod diagram;
+mod diff;
 mod dump;
 mod editor;
 mod feed;

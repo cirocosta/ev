@@ -3,6 +3,9 @@
 
 use ev_protocol::{Facts, TEST_FAIL, TEST_SKIP, TestFacts, ToolCall, ToolCallItem, ToolResult};
 use serde::Deserialize;
+use std::rc::Rc;
+
+use crate::diff::{self, Diff};
 
 /// A command that ran this long shows how long it took.
 const SLOW_MS: i64 = 3000;
@@ -35,12 +38,8 @@ pub enum Body {
     Text(String),
     /// A shell command and what it printed.
     Command { command: String, output: String },
-    /// An edit: the replaced text, then its replacement.
-    Diff {
-        old: String,
-        new: String,
-        result: String,
-    },
+    /// A file change, as hunks of lines.
+    Diff(Rc<Diff>),
 }
 
 /// What the shell tool returns, as JSON in the result text.
@@ -168,13 +167,28 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
                 output,
             }
         }
-        "edit_file" => Body::Diff {
-            old: argument(call, "old_string").to_string(),
-            new: argument(call, "new_string").to_string(),
-            result: text,
+        _ if has_diff(call, result) => match result.and_then(facts).and_then(|f| f.diff.as_ref()) {
+            Some(facts) => Body::Diff(Rc::new(diff::from_facts(facts))),
+            None => Body::Diff(Rc::new(diff::from_texts(
+                argument(call, "old_string"),
+                argument(call, "new_string"),
+            ))),
         },
         "write_file" => Body::Text(format!("{}\n\n{text}", argument(call, "content"))),
         _ => Body::Text(text),
+    }
+}
+
+/// Whether a call shows as a diff: a file change the server described,
+/// or an edit of an older log, before it failed.
+pub fn has_diff(call: &ToolCall, result: Option<&ToolResult>) -> bool {
+    if result.is_some_and(|r| r.failed || r.interrupted) {
+        return false;
+    }
+    match call.name.as_str() {
+        "edit_file" => true,
+        "write_file" => result.and_then(facts).is_some_and(|f| f.diff.is_some()),
+        _ => false,
     }
 }
 
@@ -607,9 +621,14 @@ mod tests {
             "edit_file",
             json!({"path":"a","old_string":"x","new_string":"y"}),
         );
-        assert!(
-            matches!(body(&edit, Some(&result("edited a", false))), Body::Diff { old, new, .. } if old == "x" && new == "y")
-        );
+        let Body::Diff(diff) = body(&edit, Some(&result("edited a", false))) else {
+            panic!("an edit shows as a diff");
+        };
+        assert_eq!(diff.lines.len(), 2);
+        assert!(matches!(
+            body(&edit, Some(&result("no", true))),
+            Body::Text(_)
+        ));
     }
 
     #[test]
