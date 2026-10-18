@@ -114,15 +114,19 @@ type ui struct {
 func (u *ui) goodbye(id string) {
 	u.editor.Close()
 	if u.closed {
-		_, _ = fmt.Fprintf(u.out, "ev: session %s closed\r\n", id[:12])
+		_, _ = fmt.Fprintf(u.out, "ev: session %s closed\r\n", event.Short(id))
 		return
 	}
 	remote := ""
 	if u.target.name != "" {
 		remote = " --remote " + u.target.name
 	}
-	_, _ = fmt.Fprintf(u.out,
-		"ev: detached; the session keeps running. Resume with: ev resume%s %s\r\n", remote, id[:12])
+	_, _ = fmt.Fprintf(
+		u.out,
+		"ev: detached; the session keeps running. Resume with: ev resume%s %s\r\n",
+		remote,
+		event.Short(id),
+	)
 }
 
 func (u *ui) print(format string, args ...any) {
@@ -195,7 +199,7 @@ func (u *ui) step(
 	case <-winch:
 		u.editor.SetWidth(u.terminal.Width())
 	case err := <-ended:
-		return fmt.Errorf("session %s: %w", s.id[:12], err)
+		return fmt.Errorf("session %s: %w", event.Short(s.id), err)
 	}
 	return nil
 }

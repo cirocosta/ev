@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,6 +27,9 @@ type target struct {
 	name string
 }
 
+// host names the target's machine in session rows and headers.
+func (t target) host() string { return cmp.Or(t.name, "local") }
+
 func (t target) label() string {
 	if t.name == "" {
 		return "local server"
@@ -35,7 +39,7 @@ func (t target) label() string {
 
 // connect returns the server that o names.
 func (a *app) connect(ctx context.Context, o *options) (target, error) {
-	if o == nil || o.remote == "" {
+	if o.remote == "" {
 		c, err := a.local(ctx)
 		return target{client: c}, err
 	}
@@ -160,11 +164,9 @@ func (a *app) lockFree() bool {
 }
 
 func wait(ctx context.Context, done func() bool) error {
-	deadline := time.Now().Add(serverTimeout)
+	ctx, cancel := context.WithTimeout(ctx, serverTimeout)
+	defer cancel()
 	for !done() {
-		if time.Now().After(deadline) {
-			return context.DeadlineExceeded
-		}
 		select {
 		case <-time.After(50 * time.Millisecond):
 		case <-ctx.Done():

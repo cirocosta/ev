@@ -20,11 +20,7 @@ type machine struct {
 // discover lists the devices of the tailnet, as the local server finds
 // them. It fails when Tailscale does not run here.
 func (a *app) discover(ctx context.Context) ([]machine, error) {
-	local, err := a.local(ctx)
-	if err != nil {
-		return nil, err
-	}
-	found, err := local.Machines(ctx)
+	found, err := a.found(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -36,6 +32,15 @@ func (a *app) discover(ctx context.Context) ([]machine, error) {
 		}
 	}
 	return machines, nil
+}
+
+// found lists the machines that the local server discovers.
+func (a *app) found(ctx context.Context) ([]server.Machine, error) {
+	local, err := a.local(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return local.Machines(ctx)
 }
 
 // byName finds the machine called name.
@@ -63,11 +68,7 @@ func (a *app) machines(ctx context.Context, args []string) error {
 	if _, err := a.parse("machines", args, nil, nil); err != nil {
 		return err
 	}
-	local, err := a.local(ctx)
-	var machines []server.Machine
-	if err == nil {
-		machines, err = local.Machines(ctx)
-	}
+	machines, err := a.found(ctx)
 	if err != nil {
 		return fmt.Errorf("cannot list machines: %w", err)
 	}
