@@ -70,6 +70,11 @@ type InterruptRequest struct {
 	Turn   string `json:"turn"`
 }
 
+// ClaimRequest takes control of a session.
+type ClaimRequest struct {
+	Client string `json:"client"`
+}
+
 // DecideRequest answers an approval.
 type DecideRequest struct {
 	Client   string         `json:"client"`
@@ -105,6 +110,7 @@ func Handler(config Config, trusted bool, token string) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/input", h.input)
 	mux.HandleFunc("POST /v1/sessions/{id}/interrupt", h.interrupt)
 	mux.HandleFunc("POST /v1/sessions/{id}/decide", h.decide)
+	mux.HandleFunc("POST /v1/sessions/{id}/claim", h.claim)
 	mux.HandleFunc("POST /v1/sessions/{id}/close", h.close)
 	mux.HandleFunc("POST /v1/shutdown", h.shutdown)
 	if trusted {
@@ -197,6 +203,14 @@ func (h *handler) decide(w http.ResponseWriter, r *http.Request) {
 	var request DecideRequest
 	if s, ok := h.target(w, r, &request); ok {
 		done(w, s.Decide(request.Client, request.Decision))
+	}
+}
+
+func (h *handler) claim(w http.ResponseWriter, r *http.Request) {
+	var request ClaimRequest
+	if s, ok := h.target(w, r, &request); ok {
+		s.Claim(request.Client)
+		reply(w, struct{}{})
 	}
 }
 

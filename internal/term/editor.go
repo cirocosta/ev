@@ -1,0 +1,385 @@
+package term
+
+import (
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/rivo/uniseg"
+)
+
+const (
+	maxComposerRows = 6
+	maxQueuedRows   = 4
+	maxHistory      = 100
+)
+
+// Action is what a key asks the caller to do.
+type Action int
+
+// Actions.
+const (
+	None Action = iota
+	// Submit sends the draft, steering a running turn.
+	Submit
+	// Queue sends the draft as a later turn.
+	Queue
+	// Interrupt stops the running turn, or cancels a reply.
+	Interrupt
+	// Leave detaches from the session.
+	Leave
+	// Suspend stops the client like Ctrl-Z in a shell.
+	Suspend
+)
+
+// Editor is the live region below the scrollback: a status row, queued
+// input, a notice, and the composer. It is not safe for concurrent use;
+// one goroutine owns the terminal.
+type Editor struct {
+	out   io.Writer
+	width int
+
+	draft  []rune
+	cursor int
+	prompt string
+
+	status  string
+	queued  []string
+	notice  string
+	history []string
+	browse  int
+
+	// painted is how many rows the live region took when last drawn, and
+	// row is the row of the cursor within it.
+	painted int
+	row     int
+}
+
+// NewEditor returns an editor that draws on out.
+func NewEditor(out io.Writer, width int) *Editor {
+	return &Editor{out: out, width: max(width, 20), prompt: "> "}
+}
+
+// Write prints text into the scrollback above the live region. Text
+// should end with a newline.
+func (e *Editor) Write(p []byte) (int, error) {
+	e.clear()
+	text := strings.ReplaceAll(string(p), "\n", "\r\n")
+	if _, err := io.WriteString(e.out, text); err != nil {
+		return 0, err
+	}
+	e.Draw()
+	return len(p), nil
+}
+
+// SetWidth changes the width after a resize.
+func (e *Editor) SetWidth(width int) {
+	e.clear()
+	e.width = max(width, 20)
+	e.Draw()
+}
+
+// Width returns the terminal width.
+func (e *Editor) Width() int { return e.width }
+
+// SetStatus shows text on the status row; empty hides it.
+func (e *Editor) SetStatus(text string) { e.status = text; e.Draw() }
+
+// SetQueued shows input that waits to run.
+func (e *Editor) SetQueued(lines []string) { e.queued = lines; e.Draw() }
+
+// SetNotice shows one line above the composer; empty hides it.
+func (e *Editor) SetNotice(text string) { e.notice = text; e.Draw() }
+
+// SetPrompt changes the composer prompt, for example to ask a question.
+func (e *Editor) SetPrompt(prompt string) { e.prompt = prompt; e.Draw() }
+
+// Draft returns the composer text.
+func (e *Editor) Draft() string { return string(e.draft) }
+
+// SetDraft replaces the composer text.
+func (e *Editor) SetDraft(text string) {
+	e.draft = []rune(text)
+	e.cursor = len(e.draft)
+	e.Draw()
+}
+
+// Close clears the live region, leaving the cursor at the start of a line.
+func (e *Editor) Close() { e.clear() }
+
+// Handle applies one key and returns what the caller should do. For Submit
+// and Queue the caller reads and clears the draft.
+func (e *Editor) Handle(k Key) Action {
+	if action, ok := e.command(k); ok {
+		return action
+	}
+	e.edit(k)
+	e.Draw()
+	return None
+}
+
+func (e *Editor) command(k Key) (Action, bool) {
+	switch k.Kind {
+	case KeyEnter:
+		return Submit, true
+	case KeyTab:
+		return Queue, true
+	case KeyEsc:
+		return Interrupt, true
+	case KeySuspend:
+		return Suspend, true
+	case KeyEOF:
+		if len(e.draft) == 0 {
+			return Leave, true
+		}
+	case KeyInterrupt:
+		if len(e.draft) == 0 {
+			return Leave, true
+		}
+		e.SetDraft("")
+		return None, true
+	case KeyRedraw:
+		e.painted, e.row = 0, 0
+		e.Draw()
+		return None, true
+	}
+	return None, false
+}
+
+func (e *Editor) edit(k Key) {
+	switch k.Kind {
+	case KeyRune:
+		e.insert(string(k.Rune))
+	case KeyPaste:
+		e.insert(strings.ReplaceAll(strings.ReplaceAll(k.Text, "\r\n", "\n"), "\r", "\n"))
+	case KeyNewline:
+		e.insert("\n")
+	case KeyUp, KeyDown:
+		e.recall(k.Kind)
+	default:
+		e.move(k.Kind)
+	}
+}
+
+func (e *Editor) insert(text string) {
+	text = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+			return r
+		}
+		return -1
+	}, text)
+	runes := []rune(text)
+	e.draft = slices.Insert(e.draft, e.cursor, runes...)
+	e.cursor += len(runes)
+}
+
+func (e *Editor) move(kind int) {
+	switch kind {
+	case KeyLeft:
+		e.cursor = max(e.cursor-1, 0)
+	case KeyRight:
+		e.cursor = min(e.cursor+1, len(e.draft))
+	case KeyHome:
+		e.cursor = 0
+	case KeyEnd:
+		e.cursor = len(e.draft)
+	case KeyWordLeft:
+		e.cursor = wordStart(e.draft, e.cursor)
+	case KeyWordRight:
+		e.cursor = wordEnd(e.draft, e.cursor)
+	default:
+		e.erase(kind)
+	}
+}
+
+func (e *Editor) erase(kind int) {
+	switch kind {
+	case KeyBackspace:
+		if e.cursor > 0 {
+			e.draft = slices.Delete(e.draft, e.cursor-1, e.cursor)
+			e.cursor--
+		}
+	case KeyDelete:
+		if e.cursor < len(e.draft) {
+			e.draft = slices.Delete(e.draft, e.cursor, e.cursor+1)
+		}
+	case KeyDeleteWord:
+		start := wordStart(e.draft, e.cursor)
+		e.draft = slices.Delete(e.draft, start, e.cursor)
+		e.cursor = start
+	case KeyKillLine:
+		e.draft = e.draft[e.cursor:]
+		e.cursor = 0
+	case KeyKillToEnd:
+		e.draft = e.draft[:e.cursor]
+	}
+}
+
+// Remember adds submitted text to the history that Up and Down browse.
+func (e *Editor) Remember(text string) {
+	if text != "" && (len(e.history) == 0 || e.history[len(e.history)-1] != text) {
+		e.history = append(e.history, text)
+		if len(e.history) > maxHistory {
+			e.history = e.history[1:]
+		}
+	}
+	e.browse = len(e.history)
+}
+
+// recall browses the history when the draft is empty or came from it.
+func (e *Editor) recall(kind int) {
+	current := string(e.draft)
+	fromHistory := e.browse < len(e.history) && e.history[e.browse] == current
+	if current != "" && !fromHistory {
+		return
+	}
+	if kind == KeyUp {
+		e.browse = max(e.browse-1, 0)
+	} else {
+		e.browse = min(e.browse+1, len(e.history))
+	}
+	text := ""
+	if e.browse < len(e.history) {
+		text = e.history[e.browse]
+	}
+	e.draft, e.cursor = []rune(text), len([]rune(text))
+}
+
+func wordStart(text []rune, cursor int) int {
+	for cursor > 0 && unicode.IsSpace(text[cursor-1]) {
+		cursor--
+	}
+	for cursor > 0 && !unicode.IsSpace(text[cursor-1]) {
+		cursor--
+	}
+	return cursor
+}
+
+func wordEnd(text []rune, cursor int) int {
+	for cursor < len(text) && unicode.IsSpace(text[cursor]) {
+		cursor++
+	}
+	for cursor < len(text) && !unicode.IsSpace(text[cursor]) {
+		cursor++
+	}
+	return cursor
+}
+
+// clear erases the live region and leaves the cursor where it started.
+func (e *Editor) clear() {
+	if e.painted == 0 {
+		return
+	}
+	up := ""
+	if e.row > 0 {
+		up = fmt.Sprintf("\x1b[%dA", e.row)
+	}
+	_, _ = io.WriteString(e.out, "\r"+up+"\x1b[J")
+	e.painted, e.row = 0, 0
+}
+
+// Draw repaints the live region.
+func (e *Editor) Draw() {
+	e.clear()
+	rows := e.fixedRows()
+	composer, cursorRow, cursorCol := layout(e.prompt, e.draft, e.cursor, e.width)
+	start := max(0, min(cursorRow-maxComposerRows+1, len(composer)-maxComposerRows))
+	end := min(len(composer), start+maxComposerRows)
+	rows = append(rows, composer[start:end]...)
+	_, _ = io.WriteString(e.out, strings.Join(rows, "\r\n"))
+	e.painted = len(rows)
+	cursorRow = len(rows) - (end - start) + cursorRow - start
+	back := len(rows) - 1 - cursorRow
+	position := "\r"
+	if back > 0 {
+		position += fmt.Sprintf("\x1b[%dA", back)
+	}
+	if cursorCol > 0 {
+		position += fmt.Sprintf("\x1b[%dC", cursorCol)
+	}
+	_, _ = io.WriteString(e.out, position)
+	e.row = cursorRow
+}
+
+// fixedRows are the rows above the composer.
+func (e *Editor) fixedRows() []string {
+	var rows []string
+	if e.status != "" {
+		rows = append(rows, "", dim(fit(e.status, e.width)))
+	}
+	queued := e.queued
+	if len(queued) > maxQueuedRows {
+		hidden := len(queued) - maxQueuedRows + 1
+		queued = append(
+			slices.Clone(queued[:maxQueuedRows-1]),
+			fmt.Sprintf("[%d more queued]", hidden),
+		)
+	}
+	for _, line := range queued {
+		rows = append(rows, dim(fit("  queued: "+oneLine(line), e.width)))
+	}
+	if e.notice != "" {
+		rows = append(rows, warn(fit(e.notice, e.width)))
+	}
+	if len(rows) > 0 {
+		rows = append(rows, "")
+	}
+	return rows
+}
+
+// layout wraps the prompt and draft to width and locates the cursor.
+func layout(prompt string, draft []rune, cursor, width int) ([]string, int, int) {
+	var (
+		rows       []string
+		line       strings.Builder
+		col        int
+		cursorRow  int
+		cursorCol  int
+		promptCols = uniseg.StringWidth(prompt)
+	)
+	line.WriteString(prompt)
+	col = promptCols
+	newRow := func() {
+		rows = append(rows, line.String())
+		line.Reset()
+		line.WriteString(strings.Repeat(" ", min(2, width-1)))
+		col = min(2, width-1)
+	}
+	for i, r := range draft {
+		if i == cursor {
+			cursorRow, cursorCol = len(rows), col
+		}
+		if r == '\n' {
+			newRow()
+			continue
+		}
+		w := uniseg.StringWidth(string(r))
+		if col+w > width-1 {
+			newRow()
+		}
+		line.WriteRune(r)
+		col += w
+	}
+	if cursor >= len(draft) {
+		cursorRow, cursorCol = len(rows), col
+	}
+	rows = append(rows, line.String())
+	return rows, cursorRow, cursorCol
+}
+
+func fit(text string, width int) string {
+	runes := []rune(text)
+	for uniseg.StringWidth(string(runes)) > width-1 && len(runes) > 0 {
+		runes = runes[:len(runes)-1]
+	}
+	return string(runes)
+}
+
+func oneLine(text string) string {
+	return strings.Join(strings.Fields(Sanitize(text)), " ")
+}
+
+func dim(text string) string  { return "\x1b[90m" + text + "\x1b[0m" }
+func warn(text string) string { return "\x1b[33m" + text + "\x1b[0m" }

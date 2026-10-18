@@ -124,6 +124,12 @@ func (c *Client) Decide(ctx context.Context, id, client string, decision event.D
 	})
 }
 
+// Claim takes control of a session.
+func (c *Client) Claim(ctx context.Context, id, client string) error {
+	request := server.ClaimRequest{Client: client}
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/claim", request, nil)
+}
+
 // Close ends a session.
 func (c *Client) Close(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/close", struct{}{}, nil)
