@@ -803,7 +803,8 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         };
         (range.clone(), style)
     });
-    let text = StyledText::new(inline.text.clone()).with_highlights(highlights);
+    let text = StyledText::new(inline.text.clone())
+        .with_highlights(flatten(&highlights.collect::<Vec<_>>()));
     match (&diagrams.refs, ref_ranges(inline)) {
         (Some(refs), ranges) if !ranges.is_empty() => {
             div().child(interactive_refs(inline, text, refs, ranges))
@@ -811,6 +812,26 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         _ => div().child(text),
     }
     .into_any_element()
+}
+
+/// Splits nested styles, such as code inside a link, into runs that do
+/// not overlap, in order, each with the styles that cover it: the text
+/// element lays highlights out one after another.
+fn flatten(styles: &[(Range<usize>, HighlightStyle)]) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut cuts: Vec<usize> = styles.iter().flat_map(|(r, _)| [r.start, r.end]).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .filter_map(|w| {
+            let run = w[0]..w[1];
+            styles
+                .iter()
+                .filter(|(r, _)| r.start <= run.start && run.end <= r.end)
+                .map(|(_, style)| *style)
+                .reduce(HighlightStyle::highlight)
+                .map(|style| (run, style))
+        })
+        .collect()
 }
 
 /// The refs of an inline that name a run: each range and its ordinal.
@@ -866,6 +887,22 @@ mod tests {
             .iter()
             .map(|(r, s)| (&inline.text[r.clone()], *s))
             .collect()
+    }
+
+    #[test]
+    fn nested_styles_flatten_into_ordered_runs() {
+        let bold = HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
+        let italic = HighlightStyle {
+            font_style: Some(FontStyle::Italic),
+            ..Default::default()
+        };
+        let runs = flatten(&[(4..6, italic), (2..10, bold)]);
+        let ranges: Vec<_> = runs.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(ranges, vec![2..4, 4..6, 6..10]);
+        assert_eq!(runs[1].1, bold.highlight(italic));
     }
 
     #[test]
