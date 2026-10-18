@@ -1,10 +1,16 @@
 package term
 
 import (
+	"regexp"
 	"strings"
 
 	"charm.land/glamour/v2"
 )
+
+// padding matches the spaces glamour pads each line with to the wrap
+// width. Kept, they make every line wrap in two when the terminal gets
+// narrower and reflows.
+var padding = regexp.MustCompile(`(?m)(?:\x1b\[[0-9;]*m| )+$`)
 
 // Markdown returns a renderer of complete assistant messages for the
 // width that width returns. It falls back to plain text when rendering
@@ -29,6 +35,6 @@ func Markdown(width func() int) func(string) string {
 		if err != nil {
 			return Sanitize(text)
 		}
-		return strings.Trim(rendered, "\n")
+		return padding.ReplaceAllString(strings.Trim(rendered, "\n"), "\x1b[m")
 	}
 }

@@ -3,11 +3,14 @@ package term
 import (
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"unicode"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/rivo/uniseg"
+	"golang.org/x/term"
 )
 
 const (
@@ -55,11 +58,34 @@ type Editor struct {
 	// row is the row of the cursor within it.
 	painted int
 	row     int
+	// height is how many rows from the top of the live region down are
+	// known to be on screen. When the region is at the bottom of the
+	// screen, drawing fewer rows would leave blank rows below the
+	// composer that the terminal cannot scroll back, so Draw pads the
+	// region to this height. Scrollback written over those rows lowers it.
+	height int
+	// lines is the terminal height, or 0 when unknown. Padding never makes
+	// the region fill the screen: clear could not reach rows above it, and
+	// tmux moves a screen erased from its top-left corner into scrollback.
+	lines int
 }
 
 // NewEditor returns an editor that draws on out.
 func NewEditor(out io.Writer, width int) *Editor {
-	return &Editor{out: out, width: max(width, 20), prompt: "> "}
+	return &Editor{out: out, width: max(width, 20), prompt: "> ", lines: screenLines(out)}
+}
+
+// screenLines returns the height of the terminal out writes to, or 0.
+func screenLines(out io.Writer) int {
+	f, ok := out.(*os.File)
+	if !ok {
+		return 0
+	}
+	_, lines, err := term.GetSize(int(f.Fd()))
+	if err != nil {
+		return 0
+	}
+	return lines
 }
 
 // Write prints text into the scrollback above the live region. Text
@@ -70,6 +96,7 @@ func (e *Editor) Write(p []byte) (int, error) {
 	if _, err := io.WriteString(e.out, text); err != nil {
 		return 0, err
 	}
+	e.height = max(e.height-lineRows(string(p), e.width), 0)
 	e.Draw()
 	return len(p), nil
 }
@@ -78,6 +105,7 @@ func (e *Editor) Write(p []byte) (int, error) {
 func (e *Editor) SetWidth(width int) {
 	e.clear()
 	e.width = max(width, 20)
+	e.lines = screenLines(e.out)
 	e.Draw()
 }
 
@@ -110,7 +138,10 @@ func (e *Editor) SetDraft(text string) {
 }
 
 // Close clears the live region, leaving the cursor at the start of a line.
-func (e *Editor) Close() { e.clear() }
+func (e *Editor) Close() {
+	e.clear()
+	e.height = 0
+}
 
 // Handle applies one key and returns what the caller should do. For Submit
 // and Queue the caller reads and clears the draft.
@@ -144,7 +175,7 @@ func (e *Editor) command(k Key) (Action, bool) {
 		e.SetDraft("")
 		return None, true
 	case KeyRedraw:
-		e.painted, e.row = 0, 0
+		e.painted, e.row, e.height = 0, 0, 0
 		e.Draw()
 		return None, true
 	}
@@ -275,6 +306,7 @@ func (e *Editor) clear() {
 	if e.painted == 0 {
 		return
 	}
+	e.height = e.painted
 	up := ""
 	if e.row > 0 {
 		up = fmt.Sprintf("\x1b[%dA", e.row)
@@ -291,6 +323,7 @@ func (e *Editor) Draw() {
 	start := max(0, min(cursorRow-maxComposerRows+1, len(composer)-maxComposerRows))
 	end := min(len(composer), start+maxComposerRows)
 	rows = append(rows, composer[start:end]...)
+	rows = append(make([]string, e.padding(len(rows))), rows...)
 	_, _ = io.WriteString(e.out, strings.Join(rows, "\r\n"))
 	e.painted = len(rows)
 	cursorRow = len(rows) - (end - start) + cursorRow - start
@@ -304,6 +337,16 @@ func (e *Editor) Draw() {
 	}
 	_, _ = io.WriteString(e.out, position)
 	e.row = cursorRow
+}
+
+// padding is how many blank rows go above a region of n rows, so that
+// a region that shrank leaves no gap below the composer.
+func (e *Editor) padding(n int) int {
+	pad := max(e.height-n, 0)
+	if e.lines > 0 {
+		pad = min(pad, max(e.lines-1-n, 0))
+	}
+	return pad
 }
 
 // fixedRows are the rows above the composer.
@@ -370,6 +413,17 @@ func layout(prompt string, draft []rune, cursor, width int) ([]string, int, int)
 	}
 	rows = append(rows, line.String())
 	return rows, cursorRow, cursorCol
+}
+
+// lineRows is how many rows the complete lines of text take on a
+// terminal of the given width, wrapping long lines.
+func lineRows(text string, width int) int {
+	lines := strings.Split(text, "\n")
+	rows := 0
+	for _, line := range lines[:len(lines)-1] {
+		rows += max((ansi.StringWidth(line)+width-1)/width, 1)
+	}
+	return rows
 }
 
 func fit(text string, width int) string {
