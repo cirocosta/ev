@@ -1,0 +1,281 @@
+//! The idle check: a window with nothing running must draw no frames.
+//! An animation left running, or a timer that notifies for nothing,
+//! would redraw the window all the time, spending battery while the
+//! reader looks elsewhere. A window whose sessions wait for the reader
+//! breathes their dots, and only the dots.
+
+use std::time::{Duration, Instant};
+
+use ev_client::Signal;
+use gpui::{
+    Animation, AnyView, AppContext as _, Context, IntoElement, Modifiers, Render, Styled as _,
+    TestAppContext, VisualTestContext, Window, div,
+};
+
+use super::fixture::{PROJECTS, SESSIONS, at, listing, session};
+use super::{Root, Seen};
+use crate::feed::{Followed, MachineSessions};
+use crate::perf::{self, Counters};
+use crate::session::SessionView;
+
+/// How long the window sits idle, in frames of 16 ms.
+const IDLE_FRAMES: u32 = 3 * 60;
+
+/// Lets `IDLE_FRAMES` pass and counts the frames the window asked for:
+/// a frame draws when something marked the window dirty, as the display
+/// link would, and an animation asks for frames whenever it draws.
+fn idle(cx: &mut VisualTestContext) -> Counters {
+    // a frame of its own: an animation that runs always counts here.
+    let before = perf::counters();
+    cx.update(|window, cx| window.draw(cx).clear());
+    let animated = perf::counters().animated - before.animated;
+    let before = perf::counters();
+    for _ in 0..IDLE_FRAMES {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        // a key event draws the window first if it is dirty.
+        cx.simulate_modifiers_change(Modifiers::default());
+    }
+    let after = perf::counters();
+    Counters {
+        frames: after.frames - before.frames,
+        animated: animated + after.animated - before.animated,
+    }
+}
+
+/// A window whose root lists `machines`; `open` opens every project and
+/// archive, so that every row draws.
+fn window(
+    cx: &mut TestAppContext,
+    machines: Vec<MachineSessions>,
+    open: bool,
+) -> (gpui::Entity<Root>, &mut VisualTestContext) {
+    let (tx, rx) = async_channel::bounded(1);
+    drop(tx);
+    // half the finished turns ended before the record started.
+    let seen = Seen::new(at(150));
+    let (root, cx) = cx.add_window_view(move |_, cx| {
+        let mut root = Root::with_feed(None, rx, seen, cx);
+        root.machines = Ok(machines);
+        root
+    });
+    if open {
+        root.update(cx, |root, _| {
+            root.archives.insert("projects".into());
+            for p in 0..PROJECTS {
+                let key = format!("github.com/x/project-{p}");
+                root.archives.insert(format!("p/{key}"));
+                root.opened_projects.insert(key);
+            }
+        });
+    }
+    (root, cx)
+}
+
+/// A frame after the root changed, which draws the sidebar again: the
+/// headless window draws as the change takes effect.
+fn frame(root: &gpui::Entity<Root>, cx: &mut VisualTestContext) -> Duration {
+    let start = Instant::now();
+    root.update(cx, |_, cx| cx.notify());
+    start.elapsed()
+}
+
+#[gpui::test]
+fn an_idle_window_draws_no_frames(cx: &mut TestAppContext) {
+    let quiet = (0..SESSIONS)
+        .map(session)
+        .filter(|s| !matches!(s.status.as_str(), "approval" | "question" | "running"));
+    let (root, cx) = window(cx, listing(quiet), true);
+    // a finished session, open as the reader left it.
+    let (events_tx, events_rx) = async_channel::unbounded();
+    let path = format!(
+        "{}/../ev-protocol/tests/fixtures/multiturn.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    for line in std::fs::read_to_string(path).unwrap().lines() {
+        let event = serde_json::from_str(line).unwrap();
+        events_tx
+            .try_send(Followed::Signal(Signal::Event(Box::new(event))))
+            .unwrap();
+    }
+    root.update(cx, |root, cx| {
+        let client = root.machines.as_ref().unwrap()[0].server.client.clone();
+        let id = format!("{:032x}", 5);
+        let view = cx.new(|cx| {
+            SessionView::with_feed(
+                "mac".into(),
+                id.clone(),
+                client,
+                root.clients.clone(),
+                events_rx,
+                cx,
+            )
+        });
+        root.selected = Some(("mac".into(), id));
+        root.session = Some(view);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let counted = idle(cx);
+    assert_eq!(
+        counted,
+        Counters::default(),
+        "an idle window asked for frames; an animation or a timer keeps running"
+    );
+    drop(events_tx);
+}
+
+/// A view that animates always, or that a timer notifies every 100 ms.
+struct Busy {
+    animate: bool,
+    _timer: Option<gpui::Task<()>>,
+}
+
+impl Render for Busy {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        perf::frame_start();
+        let dot = div().size_2();
+        if self.animate {
+            let pulse = Animation::new(Duration::from_secs(2)).repeat();
+            perf::animate(dot, "pulse", pulse, gpui::Styled::opacity).into_any_element()
+        } else {
+            dot.into_any_element()
+        }
+    }
+}
+
+#[gpui::test]
+fn the_idle_check_sees_animations_and_timers(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Busy {
+        animate: true,
+        _timer: None,
+    });
+    assert!(idle(cx).animated > 0, "an animation that runs always");
+    let (_, cx) = cx.add_window_view(|_, cx| Busy {
+        animate: false,
+        _timer: Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })),
+    });
+    let frames = idle(cx).frames;
+    assert!(
+        (25..=35).contains(&frames),
+        "a timer notifying 10 times a second for 3 s drew {frames} frames"
+    );
+}
+
+/// Animations go through `perf::animate`, so that the idle check counts
+/// their frames; GPUI's own calls would hide them.
+#[test]
+fn animations_are_counted() {
+    let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+    let mut stray = Vec::new();
+    let mut dirs = vec![std::path::PathBuf::from(src)];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.ends_with("perf.rs") && path.parent().unwrap().ends_with("src") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            for (n, line) in text.lines().enumerate() {
+                if [
+                    "with_animation(",
+                    "with_animations(",
+                    "request_animation_frame(",
+                ]
+                .iter()
+                .any(|call| line.contains(call))
+                    && !line.trim_start().starts_with("//")
+                    && !path.ends_with("idle.rs")
+                {
+                    stray.push(format!("{}:{}", path.display(), n + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        stray.is_empty(),
+        "animate through perf::animate so the idle check sees it: {stray:?}"
+    );
+}
+
+/// Counts its renders, standing in for the session view.
+struct Probe(usize);
+
+impl Render for Probe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        self.0 += 1;
+        gpui::div()
+    }
+}
+
+/// A window with nothing to breathe asks for no frames; a waiting
+/// approval asks for the halo's, which redraw the sidebar and leave the
+/// session view as it was.
+#[test]
+fn only_the_dots_breathe() {
+    let mut cx = TestAppContext::single();
+    let quiet = (0..SESSIONS)
+        .map(session)
+        .filter(|s| !matches!(s.status.as_str(), "approval" | "question" | "running"));
+    let (root, cx) = window(&mut cx, listing(quiet), true);
+    frame(&root, cx);
+    root.read_with(cx, |root, _| {
+        assert!(root.breath.is_none(), "an idle window asks for frames");
+    });
+
+    let mut cx = TestAppContext::single();
+    let (root, cx) = window(&mut cx, listing((0..SESSIONS).map(session)), true);
+    let probe = cx.new(|_| Probe(0));
+    root.update(cx, |root, _| {
+        root.probe = Some(AnyView::from(probe.clone()));
+    });
+    frame(&root, cx);
+    let interval = root.read_with(cx, |root, _| root.breath.as_ref().map(|(every, _)| *every));
+    assert_eq!(interval, Some(Duration::from_millis(50)));
+    let (halos, sidebar) = root.read_with(cx, |root, _| {
+        (root.halos.clone(), root.sidebar_view.clone())
+    });
+    let count = |cx: &mut VisualTestContext| {
+        (
+            probe.read_with(cx, |p, _| p.0),
+            sidebar.read_with(cx, |s, _| s.renders),
+            halos.read_with(cx, |h, _| h.frames),
+        )
+    };
+    let drawn = sidebar.read_with(cx, |s, _| s.renders);
+    frame(&root, cx);
+    assert_eq!(
+        sidebar.read_with(cx, |s, _| s.renders),
+        drawn + 1,
+        "a change of the root draws the sidebar once"
+    );
+    let before = count(cx);
+    assert!(before.0 > 0 && before.1 > 0, "nothing drew: {before:?}");
+    for _ in 0..30 {
+        halos.update(cx, |_, cx| cx.notify());
+    }
+    let after = count(cx);
+    assert_eq!(
+        (after.0, after.1),
+        (before.0, before.1),
+        "a breath redrew more than the halos"
+    );
+    assert_eq!(after.2, before.2 + 30, "a breath is one frame of the halos");
+    // folded projects draw no dots, so nothing breathes.
+    root.update(cx, |root, _| root.projects_folded = true);
+    frame(&root, cx);
+    root.read_with(cx, |root, _| assert!(root.breath.is_none()));
+}
