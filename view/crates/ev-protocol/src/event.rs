@@ -443,6 +443,28 @@ pub struct EditFacts {
     pub added: u64,
     pub removed: u64,
     pub created: bool,
+    /// The content before and after the change, by hash.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub before_hash: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub after_hash: String,
+}
+
+/// How a session changed one file, from before its first change to now:
+/// `net` when the server can vouch for it, and `note` when the reader
+/// should know more, such as a change made elsewhere.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileChange {
+    pub path: String,
+    pub edits: u64,
+    pub created: bool,
+    pub added: u64,
+    pub removed: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net: Option<DiffFacts>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// How a file changed, as unified hunks numbered as the lines of the file

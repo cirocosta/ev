@@ -451,6 +451,17 @@ impl Client {
         }
     }
 
+    /// Each file a session changed, from before its first change to now.
+    pub fn changes(&self, session: &str) -> Result<Vec<ev_protocol::FileChange>, Error> {
+        #[derive(serde::Deserialize)]
+        struct Changes {
+            #[serde(default)]
+            files: Vec<ev_protocol::FileChange>,
+        }
+        let changes: Changes = self.get_json(&format!("/v1/sessions/{session}/changes"))?;
+        Ok(changes.files)
+    }
+
     /// Starts a session, or answers the one with the same id.
     pub fn create(&self, request: &Create) -> Result<SessionInfo, Error> {
         let answer = self.send("/v1/sessions", &encode(request)?)?;
