@@ -168,7 +168,6 @@ func (c *Codex) attempt(
 		model:  c.model,
 		stream: stream,
 		items:  make(map[int]responseItem),
-		replay: make(map[int]json.RawMessage),
 	}
 	err = readSSE(response.Body, state.consume)
 	return state.response(), state.observed, err
