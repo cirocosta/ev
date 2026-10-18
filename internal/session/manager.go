@@ -41,6 +41,9 @@ type Deps struct {
 	// Tailnet reports whether other machines can run subagents; nil when
 	// they cannot.
 	Tailnet func() bool
+	// Annotations asks the model to link claims to the shell runs behind
+	// them and records the links of each answer as marks.
+	Annotations bool
 }
 
 // Manager owns the sessions of a server. Sessions load from disk on first

@@ -9,6 +9,7 @@ import (
 	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/mark"
 	"github.com/cirocosta/ev/internal/tool"
 )
 
@@ -223,6 +224,10 @@ func (t *turn) Record(message event.Message) error {
 		// clients get the streamed text before the message replaces it.
 		t.s.sendTextLocked()
 		t.s.resetTextLocked()
+		if t.s.deps.Annotations && len(message.ToolCalls) == 0 && message.Text != "" {
+			state := &t.s.state
+			message.Marks = mark.Find(message.Text, state.Messages[state.Compact.Start:])
+		}
 	}
 	return t.s.appendLocked(event.Event{Type: event.TypeMessage, Message: &message})
 }

@@ -37,6 +37,12 @@ would change its scope or risk, call ask with concrete options before
 acting. Prefer one round of up to 3 questions. Do not ask what you can
 find by reading the code; read first, then ask what only the user knows.`
 
+const annotationInstructions = `References: when a claim in your final answer rests on a shell run
+of this session, link the claim's words to it: [the suite failed](ev:ref/sh3),
+where sh3 is the id in the shell result. Link files plainly:
+[parse.go:12](parse.go#L12). At most 5 refs per answer. Never put a ref in
+code or a heading, and never link a claim to a run that does not show it.`
+
 const subagentInstructions = `Subagents: the subagent tool runs a task in a child session and returns
 its final answer. Give it a self-contained task with the context it needs.
 Several subagent calls in one response run in parallel (at most 4).`
@@ -56,6 +62,9 @@ func (d *Deps) instructions(info event.Session) string {
 	text := baseInstructions + "\n\nWorking directory: " + info.Cwd
 	if info.Parent == nil {
 		text += "\n\n" + askInstructions
+		if d.Annotations {
+			text += "\n\n" + annotationInstructions
+		}
 	}
 	switch {
 	case info.Parent != nil:

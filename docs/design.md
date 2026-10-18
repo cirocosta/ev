@@ -76,6 +76,25 @@ and the `current` step. The instructions ask the model to plan any task
 of more than two steps; a turn that makes 8 tool calls while the session
 has no plan gets a one-line reminder after that result, once.
 
+When the settings turn annotations on (`"annotations": true` in
+`~/.ev/settings.json`, or `EV_ANNOTATIONS=on`), the instructions ask the
+model to link a claim of its answer to the shell run behind it,
+`[the suite failed](ev:ref/sh3)`, and to link files plainly,
+`[parse.go:12](parse.go#L12)`. Each answer, an assistant message without
+tool calls, then carries `marks`, which the model never sees: one per
+`ev:` link and file link, in order, with `kind` (`ref`, `file`, or the
+unsupported kind of another `ev:` link), `src` (the whole link) and
+`text` (its words) as UTF-8 byte offsets into the message text, and
+`invalid` with the reason when a client should show only the words. A
+`ref` names a shell id and resolves, among the messages the model saw, to
+the latest `run` of that id and the polls after it (`calls`); a shell id
+may repeat after a server restart. An answer makes at most 5 refs. A
+`file` mark has `path`, relative to the session directory, and the
+`line` and `end_line` of a `#L12-L20` fragment. The server parses
+CommonMark with strikethrough, as ev-view does, so both find the same
+links; a client checks that its nth `ev:` link names the nth mark's ref
+before it trusts the offsets (proposal: docs/proposals/annotations.md).
+
 Messages and compactions also record timing and usage, for clients to
 show; older logs have none, and the model never sees them:
 
