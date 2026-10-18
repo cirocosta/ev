@@ -126,7 +126,7 @@ func (a *app) local(ctx context.Context) (*client.Client, error) {
 	if err := a.spawn(); err != nil {
 		return nil, err
 	}
-	started := func() bool { _, err := c.Info(ctx); return err == nil }
+	started := func(ctx context.Context) bool { _, err := c.Info(ctx); return err == nil }
 	if err := wait(ctx, started); err != nil {
 		return nil, fmt.Errorf("the local server did not start; see %s", a.paths.log())
 	}
@@ -155,7 +155,7 @@ func (a *app) stopLocal(ctx context.Context, c *client.Client) error {
 	if err := c.Shutdown(ctx); err != nil {
 		return err
 	}
-	if err := wait(ctx, a.lockFree); err != nil {
+	if err := wait(ctx, func(context.Context) bool { return a.lockFree() }); err != nil {
 		return errors.New("the local server did not stop")
 	}
 	return nil
@@ -171,10 +171,10 @@ func (a *app) lockFree() bool {
 	return true
 }
 
-func wait(ctx context.Context, done func() bool) error {
+func wait(ctx context.Context, done func(context.Context) bool) error {
 	ctx, cancel := context.WithTimeout(ctx, serverTimeout)
 	defer cancel()
-	for !done() {
+	for !done(ctx) {
 		select {
 		case <-time.After(50 * time.Millisecond):
 		case <-ctx.Done():

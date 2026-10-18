@@ -54,6 +54,13 @@ func findPaths(getenv func(string) string) (paths, error) {
 	if p.CodexHome == "" {
 		p.CodexHome = filepath.Join(home, ".codex")
 	}
+	// resolve paths before a detached server changes directories.
+	for _, path := range []*string{&p.State, &p.ConfigDir, &p.CodexHome} {
+		*path, err = filepath.Abs(*path)
+		if err != nil {
+			return paths{}, err
+		}
+	}
 	return p, os.MkdirAll(p.State, 0o700)
 }
 
