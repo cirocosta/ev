@@ -11,22 +11,18 @@ bodies at 72.
 
 ## Machines
 
-Both machines are in the Tailscale network and run an ev server in the
-tmux session `ev`, on port 7448 of their Tailscale address.
+Both machines are in the Tailscale network and run `ev serve` in the tmux
+session `ev`; each finds the other by name (`ev machines`).
 
 | Machine | Tailscale | Access | Checkout | Server directory |
 |---|---|---|---|---|
-| `mac` (macOS, arm64) | 100.109.2.81 | local | your checkout | `~/workspace/cirocosta` |
+| `ciros-macbook-air` (macOS, arm64) | 100.109.2.81 | local | your checkout | `~/workspace/cirocosta` |
 | `xps` (Linux, x86_64, 16 CPUs) | 100.70.24.49 | `ssh cirocosta@xps` | `~/dev/claude/ev` | `~/dev` |
 
-Each knows the other as a remote: `ev --remote xps` from the Mac,
-`ev --remote mac` from xps.
-
-To restart a server after `make install`, in its tmux session:
+To restart a server after `make install`:
 
 ```sh
-tmux send-keys -t ev C-c
-tmux send-keys -t ev 'ev serve --listen <tailscale-ip>:7448' Enter
+tmux send-keys -t ev C-c && tmux send-keys -t ev 'ev serve' Enter
 ```
 
 On xps, Go is in `/usr/local/go/bin` and `ev` in `~/go/bin`; SSH commands
@@ -36,10 +32,10 @@ in `~/dev`.
 
 ## Experiments
 
-Leave the shared servers alone. Use your own state and port:
+Leave the shared servers alone. Use your own state, without Tailscale:
 
 ```sh
-EV_STATE=/tmp/ev-test ev serve --listen 127.0.0.1:7449
+EV_STATE=/tmp/ev-test ev serve --tailscale=false
 EV_STATE=/tmp/ev-test ev stop && rm -rf /tmp/ev-test
 ```
 

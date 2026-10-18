@@ -20,7 +20,7 @@ flowchart LR
         S2["Session 2"]
     end
     A -- "Unix socket" --> H
-    B -- "TCP + bearer token" --> H
+    B -- "Tailscale (owner's devices)" --> H
     C --> H
     H --> M --> S1 & S2
     S1 -- "append" --> L1[("sessions/ID.jsonl")]
@@ -166,6 +166,25 @@ that end a turn or a session may use 1 MiB of headroom above the limit, so
 that a full log can still end its turn, recover after a restart, and
 close.
 
+## Tailnet
+
+Every server also listens on its machine's Tailscale address, on the first
+free port from 7448 to 7457, unless the settings turn this off. It admits a
+connection when the local Tailscale daemon says, through `whois`, that the
+calling device belongs to the server's owner; the answer is cached for a
+minute. Tailscale already authenticates and encrypts the connection, so no
+token is needed.
+
+ev talks to the Tailscale daemon without the `tailscale` command, the way
+that command does: on Linux through the daemon's socket, on macOS through
+the port and token that the Tailscale app publishes for it.
+
+Discovery runs in the local server, which keeps that connection open: a
+client asks it for `/v1/machines`, and the server lists the online devices
+of the tailnet and probes the ev ports of each in parallel. Clients then
+resolve `--remote NAME` to a machine, list sessions on every machine, and
+resume or close a session wherever it is.
+
 ## Packages
 
 | Package | Role |
@@ -175,6 +194,7 @@ close.
 | `agent` | the model loop and compaction |
 | `tool`, `shell` | tools and the process groups behind the shell tool |
 | `llm`, `fsutil` | the Codex Responses provider and its credentials |
+| `tailnet` | the local Tailscale daemon: machines and whois |
 | `server`, `client` | the HTTP API and its client |
 | `term` | the terminal editor, key decoding, and the event view |
 | `cli` | commands, the terminal client loop, the local server, remotes |

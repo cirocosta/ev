@@ -56,26 +56,33 @@ ev stop                    # stop the local server
 `--permissions ask` asks before each command, write, and edit. The
 default, `full-access`, does not ask.
 
-## Remote sessions
+## Other machines
 
-On the server machine:
-
-```sh
-cd ~/src && ev serve --listen 192.168.1.20:7448
-```
-
-It prints the command to run on your machine, for example:
+With [Tailscale](https://tailscale.com), there is nothing to set up. Use ev
+on each machine, or run `ev serve` there to keep a server up; every ev
+server is reachable by the other devices of its owner in the tailnet.
 
 ```sh
-ssh xps cat ~/.local/state/ev/server-token | ev remote add xps --url http://192.168.1.20:7448 --token-stdin
-ev --remote xps                          # session in the server's directory
-ev --remote xps --cwd /home/me/src/app   # session in another directory
-ev sessions --remote xps
-ev resume --remote xps 3f2a
+ev machines                    # the machines of your tailnet, and which run ev
+ev --remote xps                # a session on xps, in its server's directory
+ev --remote xps --cwd ~/src/app
+ev sessions                    # sessions on every machine
+ev resume 3f2a                 # wherever the session is
 ```
 
-Use a private network, such as your LAN or Tailscale; the server speaks
-plain HTTP with a bearer token.
+A server admits a Tailscale device only when it belongs to the same user,
+so no token is needed. `"tailscale": false` in `~/.ev/settings.json` turns
+this off.
+
+Without Tailscale, serve on an address with a token and add the server on
+your machine with the command it prints:
+
+```sh
+ev serve --listen 192.168.1.20:7448
+ssh host cat ~/.local/state/ev/server-token | ev remote add host --url http://192.168.1.20:7448 --token-stdin
+```
+
+Use a private network; the server speaks plain HTTP.
 
 ## Files
 
