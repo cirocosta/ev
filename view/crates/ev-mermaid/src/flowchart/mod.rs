@@ -20,7 +20,7 @@ use crate::shapes::{self, Shape};
 use crate::source::Line;
 use crate::{Error, f32_of};
 
-pub const NODE_FONT: Font = Font::sans(14., Weight::Medium);
+pub const NODE_FONT: Font = Font::sans(14., Weight::Regular);
 pub const EDGE_FONT: Font = Font::sans(12., Weight::Regular);
 pub const GROUP_FONT: Font = Font::sans(13., Weight::Regular);
 const NODE_SEP: f64 = 40.;
