@@ -1,0 +1,157 @@
+{
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load",
+  "cases": {
+    "diagram.large_flowchart": {
+      "p50_us": 12709,
+      "p95_us": 12956,
+      "max_us": 12956,
+      "samples": 3,
+      "provisional": true
+    },
+    "diagram.large_sequence": {
+      "p50_us": 878,
+      "p95_us": 886,
+      "max_us": 886,
+      "samples": 3,
+      "provisional": true
+    },
+    "diagram.layout": {
+      "p50_us": 8,
+      "p95_us": 35,
+      "max_us": 35,
+      "samples": 17,
+      "provisional": true
+    },
+    "diagram.scroll": {
+      "p50_us": 62,
+      "p95_us": 113,
+      "max_us": 124,
+      "samples": 340,
+      "provisional": true
+    },
+    "markdown.stream": {
+      "p50_us": 0,
+      "p95_us": 1,
+      "max_us": 10,
+      "samples": 2497
+    },
+    "model.load": {
+      "p50_us": 29925,
+      "p95_us": 30490,
+      "max_us": 30490,
+      "samples": 5
+    },
+    "model.update.live": {
+      "p50_us": 533,
+      "p95_us": 606,
+      "max_us": 1158,
+      "samples": 400
+    },
+    "model.update.open": {
+      "p50_us": 1215,
+      "p95_us": 1339,
+      "max_us": 1930,
+      "samples": 400
+    },
+    "model.update.timeline": {
+      "p50_us": 2122,
+      "p95_us": 2462,
+      "max_us": 3125,
+      "samples": 400
+    },
+    "session.stream": {
+      "p50_us": 3476,
+      "p95_us": 6256,
+      "max_us": 6611,
+      "samples": 416
+    },
+    "sidebar.card": {
+      "p50_us": 25450,
+      "p95_us": 27534,
+      "max_us": 27911,
+      "samples": 60,
+      "provisional": true
+    },
+    "sidebar.first_frame": {
+      "p50_us": 54886,
+      "p95_us": 57580,
+      "max_us": 57580,
+      "samples": 5,
+      "provisional": true
+    },
+    "sidebar.folded": {
+      "p50_us": 1025,
+      "p95_us": 1101,
+      "max_us": 1127,
+      "samples": 60,
+      "provisional": true
+    },
+    "sidebar.halo": {
+      "p50_us": 756,
+      "p95_us": 818,
+      "max_us": 956,
+      "samples": 60,
+      "provisional": true
+    },
+    "sidebar.open": {
+      "p50_us": 23030,
+      "p95_us": 24616,
+      "max_us": 25847,
+      "samples": 60,
+      "provisional": true
+    },
+    "sidebar.scroll": {
+      "p50_us": 28235,
+      "p95_us": 30343,
+      "max_us": 31294,
+      "samples": 100,
+      "provisional": true
+    },
+    "table.layout": {
+      "p50_us": 66,
+      "p95_us": 66,
+      "max_us": 66,
+      "samples": 5,
+      "provisional": true
+    },
+    "table.stream": {
+      "p50_us": 24,
+      "p95_us": 42,
+      "max_us": 48,
+      "samples": 278,
+      "provisional": true
+    },
+    "timeline.first_frame": {
+      "p50_us": 41969,
+      "p95_us": 42300,
+      "max_us": 42300,
+      "samples": 5
+    },
+    "timeline.live": {
+      "p50_us": 18900,
+      "p95_us": 19870,
+      "max_us": 22311,
+      "samples": 100
+    },
+    "transcript.first_frame": {
+      "p50_us": 14175,
+      "p95_us": 14653,
+      "max_us": 14653,
+      "samples": 5,
+      "provisional": true
+    },
+    "transcript.scroll": {
+      "p50_us": 818,
+      "p95_us": 846,
+      "max_us": 1014,
+      "samples": 200
+    },
+    "window.open": {
+      "p50_us": 5209,
+      "p95_us": 6526,
+      "max_us": 6526,
+      "samples": 10,
+      "provisional": true
+    }
+  }
+}

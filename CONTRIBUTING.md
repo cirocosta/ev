@@ -5,7 +5,7 @@
 ```sh
 make fmt check test
 make view-check view-test   # after changes under view/
-make view-perf              # after changes to the timeline: prints and checks timings
+make view-perf              # after changes under view/: timings against the baseline
 ```
 
 Commit subjects are lowercase `area: summary`, at most 50 characters; wrap
@@ -47,6 +47,60 @@ Install Rust with [rustup](https://rustup.rs) and add
 `. "$HOME/.cargo/env"` to your shell profile; `make` needs `cargo` on
 `PATH`. Run `make install view-install` in that order, so `ev-view` lands
 beside `ev`. The first release build takes a few minutes.
+
+## ev-view performance
+
+Speed is the viewer's first feature. Every change under `view/` runs
+`make view-perf` on a quiet machine and pastes its table into the PR
+body. The command:
+
+- times each case in release: model work per event, Markdown tables,
+  Mermaid layouts, and frames of real views (the transcript, the
+  sidebar with its hover card and breathing dots, a streaming answer,
+  the timeline) drawn through GPUI's macOS platform in a hidden
+  window, with CoreText shaping text but no GPU. macOS draws a
+  window's first frame as it opens, so a first-frame case includes
+  opening the window, which `window.open` times alone;
+- runs every case once to warm up, then five rounds over all cases, and
+  keeps each case's best p95, so a burst of other work spoils a round of
+  a few cases rather than every run of one;
+- fails when a case's p95 is more than 30% (or the case's own
+  tolerance) and 50 us over `view/perf-baseline.json`, when its max
+  doubles and grows by 1 ms (a new class of slow frames), or when its
+  p95 is over the case's absolute budget;
+- waits up to 30 s when the 1-minute load (`sysctl vm.loadavg`) is over
+  3, then only warns about regressions and budgets, as it does when the
+  load rises over 4 during the run: other builds make the numbers
+  meaningless;
+- only warns against baseline entries marked `provisional`: those were
+  recorded on a busy machine;
+- holds `/tmp/ev-perf.lock` (the directory holds its pid) so that two
+  runs on one machine, from any checkout, never overlap. Scripts that
+  time the viewer some other way take the same lock.
+
+`make view-perf-baseline` rewrites the baseline from this machine; run it
+on a quiet machine to firm up provisional entries. Change it only on
+purpose, in a commit whose message says why the numbers moved. A new
+case that cannot wait for a quiet machine gets a provisional entry with
+`./view/target/release/ev-view perf --write-baseline --provisional
+CASE_PREFIX`, which records only missing or provisional entries. `ev-view perf CASE_PREFIX` runs only some cases, for example
+`./view/target/release/ev-view perf sidebar` after `make view-perf`.
+
+To add a case, write a function `fn(&mut App) -> Vec<Duration>` that
+returns one duration per sample, and list it with a budget in the
+`CASES` of the module whose views it builds (`session/perf.rs`,
+`root/perf.rs`, or a new `perf.rs` added to `bench::cases`).
+`bench::window`, `bench::draw`, `bench::first_frames` and
+`bench::frames_after` open a hidden window and time its frames;
+`root/fixture.rs` lists 300 sessions for the sidebar.
+
+`make view-test` also checks that an idle window asks for no frames.
+Animate only through `perf::animate`, so that this check counts the
+frames an animation asks for; a test rejects `with_animation` elsewhere.
+
+`EV_VIEW_TRACE=1 ev-view` prints a line a second: frames, the worst
+frame, frames over 8.3 ms (120 Hz), animation frames, and the time of
+each render part. `EV_VIEW_TRACE=json` writes the same as JSON lines.
 
 ## Experiments
 
