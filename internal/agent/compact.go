@@ -48,7 +48,7 @@ func (c *Compactor) MaybeCompact(
 		return nil
 	}
 	keep := keepFrom(request.Messages, usable*keepPercent/100)
-	if len(request.Messages)-keep < 2 {
+	if keep >= len(request.Messages) {
 		if force {
 			return errors.New("the conversation is too long to compact further")
 		}
