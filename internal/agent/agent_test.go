@@ -459,3 +459,42 @@ func TestAPlannedSessionIsNotReminded(t *testing.T) {
 
 // idle is a subagent runner whose machines tool lists none.
 var idle = fakeSubagents{machines: func(context.Context) string { return "none" }}
+
+func TestTurnUsageIncludesCompaction(t *testing.T) {
+	for _, forced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("forced=%v", forced), func(t *testing.T) {
+			answer := func(message string, input, output int64) func(llm.Request) (llm.Response, error) {
+				return func(llm.Request) (llm.Response, error) {
+					return llm.Response{
+						Message: llm.Message{Role: llm.Assistant, Text: message},
+						Usage:   llm.Usage{InputTokens: input, OutputTokens: output},
+					}, nil
+				}
+			}
+			provider := &scripted{answers: []func(llm.Request) (llm.Response, error){
+				answer("summary", 100, 20), answer("done", 30, 5),
+			}}
+			l := loop(provider)
+			l.Window = 100000
+			if forced {
+				provider.answers = append([]func(llm.Request) (llm.Response, error){
+					fail(llm.ErrContextLimit),
+				}, provider.answers...)
+			} else {
+				l.Instructions = strings.Repeat("x", 300000)
+			}
+			h := &host{messages: []llm.Message{
+				{Role: llm.User, Text: strings.Repeat("old ", 10000)},
+				{Role: llm.Assistant, Text: strings.Repeat("recent ", 3000)},
+				{Role: llm.User, Text: "question"},
+			}}
+			usage, err := l.Run(t.Context(), h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := (llm.Usage{InputTokens: 130, OutputTokens: 25}); usage != want {
+				t.Fatalf("usage = %+v, want %+v", usage, want)
+			}
+		})
+	}
+}
