@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::cards::clickable;
+use crate::commands::Suggestion;
 use crate::editor::Editor;
 use crate::icons::{self, Icon};
 use crate::session::SessionView;
@@ -71,9 +72,18 @@ pub struct Choice<'a> {
     pub view: &'a Entity<SessionView>,
 }
 
+/// The chips above the box: the commands that match what follows `/`,
+/// or else the session's next step to write.
+pub enum Chips<'a> {
+    None,
+    Commands { items: &'a [Suggestion], at: usize },
+    Next(&'a str),
+}
+
 pub struct Composer<'a> {
     pub editor: &'a Entity<Editor>,
     pub choice: Choice<'a>,
+    pub chips: Chips<'a>,
     pub control: Control,
     pub waiting: Vec<Waiting>,
     pub notice: Option<String>,
@@ -98,7 +108,15 @@ impl Composer<'_> {
             );
         }
         let waiting = self.waiting.iter().map(waiting_row);
-        let footer = footer(&self.control, self.empty, send, pickers(&self.choice));
+        let hint = match self.chips {
+            Chips::Commands { items, at } => items
+                .get(at)
+                .map_or("Esc to clear", |s| s.detail.as_str())
+                .to_string(),
+            _ => "Enter to send, Cmd-Enter to queue".into(),
+        };
+        let footer = footer(&self.control, self.empty, send, pickers(&self.choice), hint);
+        let chips = chips(&self.chips, self.choice.view);
         // an open line between two rules, with a prompt mark, as a
         // terminal agent's input reads.
         let field = div()
@@ -139,8 +157,99 @@ impl Composer<'_> {
                     .child(notice),
             );
         }
-        center(column.child(field).child(footer))
+        center(column.children(chips).child(field).child(footer))
     }
+}
+
+/// The most chips a row draws; the rest would sit past its edge.
+pub const MAX_CHIPS: usize = 12;
+
+/// One row of pill chips that clips with a fade at its right edge.
+fn chips(chips: &Chips, view: &Entity<SessionView>) -> Option<gpui::Div> {
+    let row = div().flex().items_center().gap_1p5().overflow_hidden();
+    let row = match *chips {
+        Chips::None => return None,
+        Chips::Next(text) => {
+            let view = view.clone();
+            let text = text.to_string();
+            let line = text.lines().next().unwrap_or_default().to_string();
+            row.child(
+                chip("chip-next", false)
+                    .min_w_0()
+                    .text_color(theme::faint())
+                    .hover(|c| c.text_color(theme::muted()))
+                    .on_click(move |_, _, cx| {
+                        let text = text.clone();
+                        view.update(cx, |v, cx| v.use_next(&text, cx));
+                    })
+                    .child(div().min_w_0().truncate().child(line)),
+            )
+        }
+        Chips::Commands { items: [], .. } => row.child(
+            div()
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .px_1()
+                .text_xs()
+                .text_color(theme::faint())
+                .child("No command matches"),
+        ),
+        Chips::Commands { items, at } => {
+            row.children(items.iter().take(MAX_CHIPS).enumerate().map(|(ix, s)| {
+                let view = view.clone();
+                chip(ElementId::Name(format!("chip-{ix}").into()), ix == at)
+                    .flex_none()
+                    .text_color(if ix == at {
+                        theme::text()
+                    } else {
+                        theme::muted()
+                    })
+                    .hover(|c| c.text_color(theme::text()))
+                    .on_click(move |_, _, cx| view.update(cx, |v, cx| v.pick_slash(ix, cx)))
+                    .child(s.label.clone())
+                    .when(s.current, |c| {
+                        c.child(div().ml_1().child(icons::icon(
+                            Icon::CircleCheck,
+                            11.,
+                            theme::accent(),
+                        )))
+                    })
+            }))
+        }
+    };
+    let ground: gpui::Hsla = theme::ground().into();
+    let fade = gpui::linear_gradient(
+        90.,
+        gpui::linear_color_stop(ground.opacity(0.), 0.),
+        gpui::linear_color_stop(ground, 1.),
+    );
+    Some(
+        div().relative().mb_1p5().child(row).child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .h_full()
+                .w(px(40.))
+                .bg(fade),
+        ),
+    )
+}
+
+/// A pill with a hairline outline, filled only when highlighted.
+fn chip(id: impl Into<ElementId>, highlighted: bool) -> gpui::Stateful<gpui::Div> {
+    clickable(id)
+        .h(px(24.))
+        .px_2p5()
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(theme::border())
+        .text_size(px(12.5))
+        .when(highlighted, |c| c.bg(theme::hover()))
+        .hover(|c| c.bg(theme::hover()))
 }
 
 /// A line for input on its way or waiting to run.
@@ -263,7 +372,13 @@ fn menu(which: Picker, current: &str, options: &[String], view: &Entity<SessionV
 }
 
 /// Who has control, the keys, and the send button.
-fn footer(control: &Control, empty: bool, send: OnClick, pickers: gpui::Div) -> gpui::Div {
+fn footer(
+    control: &Control,
+    empty: bool,
+    send: OnClick,
+    pickers: gpui::Div,
+    hint: String,
+) -> gpui::Div {
     let status: SharedString = match control {
         Control::Mine => "You have control".into(),
         Control::Free => "Sending takes control".into(),
@@ -324,7 +439,7 @@ fn footer(control: &Control, empty: bool, send: OnClick, pickers: gpui::Div) -> 
                 .pl_3()
                 .flex_none()
                 .text_color(theme::faint())
-                .child("Enter to send, Cmd-Enter to queue"),
+                .child(hint),
         )
         .child(div().ml_3().child(button))
 }

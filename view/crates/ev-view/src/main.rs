@@ -3,6 +3,7 @@
 mod activity;
 mod cards;
 mod cli;
+mod commands;
 mod composer;
 mod crumbs;
 mod dump;

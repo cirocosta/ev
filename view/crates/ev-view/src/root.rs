@@ -15,7 +15,7 @@ use crate::crumbs::{Crumb, Reveal, Trail};
 use crate::feed::{self, MachineSessions};
 use crate::icons::{self, Icon};
 use crate::machine::MachineView;
-use crate::session::{OpenSession, SessionView, short};
+use crate::session::{NewSession, OpenSession, SessionView, short};
 use crate::subagent::Clients;
 use crate::theme;
 
@@ -153,6 +153,18 @@ impl Root {
         }
     }
 
+    /// Opens a session just created on a machine whose client is known,
+    /// before any listing names it.
+    fn open_new(&mut self, request: &OpenSession, cx: &mut Context<Self>) {
+        let client = self.clients.borrow().get(&request.machine).cloned();
+        match client {
+            Some(client) => {
+                self.select(request.machine.clone(), request.session.clone(), client, cx);
+            }
+            None => self.open_session(request, cx),
+        }
+    }
+
     fn select(&mut self, machine: String, id: String, client: Client, cx: &mut Context<Self>) {
         if self.selected.as_ref() == Some(&(machine.clone(), id.clone())) {
             return;
@@ -168,6 +180,9 @@ impl Root {
         self.session_events = vec![
             cx.subscribe(&session, |root, _, request: &OpenSession, cx| {
                 root.open_session(request, cx);
+            }),
+            cx.subscribe(&session, |root, _, NewSession(request), cx| {
+                root.open_new(request, cx);
             }),
             cx.subscribe(&session, |root, _, reveal: &Reveal, cx| {
                 root.reveal_place(reveal.clone(), cx);
