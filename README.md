@@ -111,7 +111,7 @@ cannot start subagents.
 ## Routines
 
 The server labels your sessions as they run: a cheap model
-(`gpt-6-luna`) reads each session that changed and writes a short title,
+(`gpt-6-luna`) reads each session, new or changed, and writes a short title,
 a summary, a state (working, waiting, done, or blocked), and what is
 left. ev-view shows them in the sidebar and the session's details. It is
 at most 60 model calls an hour by default; set `"routines": {"off":

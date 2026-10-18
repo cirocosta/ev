@@ -122,7 +122,9 @@ func (a *app) scheduler(
 		Provider: func() (llm.Provider, error) {
 			return providers(event.Settings{Model: settings.Model, Effort: "low"})
 		},
-		Since: 24 * time.Hour,
+		// every session gets a label; older ones only once, within the
+		// budget, newest first.
+		Since: 30 * 24 * time.Hour,
 	}
 	return &routine.Scheduler{
 		Routines: []routine.Routine{label},

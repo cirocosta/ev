@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,14 +62,19 @@ func (l *Label) now() time.Time {
 	return time.Now()
 }
 
-// Targets lists the sessions whose logs changed within l.Since; a log's
-// size is its marker, since logs only grow.
+// Targets lists the sessions whose logs changed within l.Since, most
+// recently changed first; a log's size is its marker, since logs only
+// grow.
 func (l *Label) Targets(context.Context) ([]Target, error) {
 	entries, err := os.ReadDir(l.Dir)
 	if err != nil {
 		return nil, err
 	}
-	var targets []Target
+	type found struct {
+		target  Target
+		changed time.Time
+	}
+	var all []found
 	for _, entry := range entries {
 		id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
 		if !ok || !event.ValidID(id) {
@@ -78,7 +84,13 @@ func (l *Label) Targets(context.Context) ([]Target, error) {
 		if err != nil || l.now().Sub(info.ModTime()) > l.Since {
 			continue
 		}
-		targets = append(targets, Target{ID: id, Marker: fmt.Sprint(info.Size())})
+		target := Target{ID: id, Marker: fmt.Sprint(info.Size())}
+		all = append(all, found{target, info.ModTime()})
+	}
+	slices.SortFunc(all, func(a, b found) int { return b.changed.Compare(a.changed) })
+	targets := make([]Target, len(all))
+	for i, f := range all {
+		targets[i] = f.target
 	}
 	return targets, nil
 }

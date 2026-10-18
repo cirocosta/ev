@@ -254,7 +254,8 @@ result and is tried again after 30 minutes. Each result is a file,
 `$EV_STATE/routines/<routine>/<target>.json`, so routines never write to a
 session's log and never load a session.
 
-The label routine reads the logs that changed in the last day, digests
+The label routine reads the logs of the last 30 days, newest first; a
+log is labelled once and again only after it grows. It digests
 each into prompts, answers, tool calls, approvals, and turn ends (about
 12 KB, keeping the first prompt and the most recent lines), and asks a
 cheap model, `gpt-6-luna` by default, for a title, a summary, a state
