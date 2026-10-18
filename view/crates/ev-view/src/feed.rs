@@ -10,7 +10,7 @@ use async_channel::{Receiver, Sender};
 use ev_client::{Client, Endpoint, Error, Host, Server, SessionInfo, Signal};
 
 const LIST_EVERY: Duration = Duration::from_secs(5);
-pub const HEALTH_EVERY: Duration = Duration::from_secs(3);
+const HEALTH_EVERY: Duration = Duration::from_secs(3);
 const DISCOVER_EVERY: Duration = Duration::from_secs(60);
 
 /// The sessions of one server, or why they could not be listed.

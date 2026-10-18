@@ -1,23 +1,25 @@
-//! The page of one machine: how loaded it is, a few minutes of history,
+//! The page of one machine: how loaded it is, the last minutes of it,
 //! and its sessions by project.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use ev_client::{Host, Server, SessionInfo};
+use ev_client::{Counts, Host, Server, SessionInfo};
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Rgba,
-    Styled, Task, Window, div, prelude::*, px, relative,
+    AnyElement, Context, Div, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Styled,
+    Task, Window, div, prelude::*, px, relative,
 };
 
 use crate::cards::{clickable, drag_region};
 use crate::feed;
 use crate::root::machine_projects;
-use crate::session::{OpenSession, short};
+use crate::session::OpenSession;
 use crate::theme;
 
 /// How far back the sparklines reach.
-const WINDOW: Duration = Duration::from_secs(300);
+const WINDOW: Duration = Duration::from_secs(120);
+/// How many samples a sparkline shows: one per 2px of its width.
+const SLOTS: usize = 40;
 
 /// One answer of the machine.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -156,50 +158,45 @@ impl MachineView {
             }))
     }
 
-    fn load_card(&self, host: &Host) -> Div {
-        let share = host.load1 / f64::from(host.cpus.max(1));
+    fn metrics(&self, host: &Host) -> Div {
+        // the listing also counts sessions the server has not loaded.
+        let tallied = self.sessions.as_deref().map_or(host.sessions, tally);
         let cpus = if host.cpus == 1 { "CPU" } else { "CPUs" };
-        card("Load")
-            .child(figure(
-                format!("{:.2}", host.load1),
-                format!("of {} {cpus}", host.cpus),
-            ))
-            .child(gauge(share))
-            .child(sparkline(&self.history.load()))
-    }
-
-    fn memory_card(&self, host: &Host) -> Div {
-        let card = card("Memory");
-        match used(host) {
-            Some(share) => card
-                .child(figure(
-                    bytes(host.mem_total - host.mem_available),
-                    format!("used of {}", bytes(host.mem_total)),
-                ))
-                .child(gauge(share))
-                .child(sparkline(&self.history.memory())),
-            None if host.mem_total > 0 => card.child(figure(
-                bytes(host.mem_total),
-                "total; use not reported".into(),
-            )),
-            None => card.child(figure("-".into(), "not reported".into())),
-        }
-    }
-
-    fn counts(host: &Host) -> Div {
-        let c = host.sessions;
+        let load = row("load").child(metric(
+            format!("{:.1} of {} {cpus}", host.load1, host.cpus),
+            Some(host.load1 / f64::from(host.cpus.max(1))),
+            &self.history.load(),
+        ));
+        let memory = row("memory").child(match used(host) {
+            Some(share) => metric(
+                format!(
+                    "{} of {} GB",
+                    gigabytes(host.mem_total - host.mem_available),
+                    gigabytes(host.mem_total)
+                ),
+                Some(share),
+                &self.history.memory(),
+            ),
+            None if host.mem_total > 0 => metric(
+                format!("{} GB, use not reported", gigabytes(host.mem_total)),
+                None,
+                &[],
+            ),
+            None => metric("not reported".into(), None, &[]),
+        });
+        let sessions = row("sessions").child(
+            div()
+                .flex_1()
+                .text_color(theme::faint())
+                .child(counts(tallied, host.shells)),
+        );
         div()
             .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(chip(c.running, "running", theme::accent()))
-            .child(chip(c.approval, "approval", theme::danger()))
-            .child(chip(c.idle, "idle", theme::faint()))
-            .child(chip(
-                host.shells,
-                if host.shells == 1 { "shell" } else { "shells" },
-                theme::tool(),
-            ))
+            .flex_col()
+            .gap_4()
+            .child(load)
+            .child(memory)
+            .child(sessions)
     }
 
     fn sessions(&self, cx: &mut Context<Self>) -> Div {
@@ -215,38 +212,38 @@ impl MachineView {
                 );
             }
         };
-        let header = div()
-            .flex()
-            .items_center()
-            .text_xs()
-            .text_color(theme::muted())
-            .child(div().font_weight(FontWeight::MEDIUM).child("Sessions"))
-            .child(
-                div()
-                    .ml_1p5()
-                    .text_color(theme::faint())
-                    .child(sessions.len().to_string()),
-            );
-        let mut list = list.child(header);
         if sessions.is_empty() {
             return list.child(
                 div()
-                    .pt_2()
                     .text_sm()
                     .text_color(theme::faint())
                     .child("No sessions on this machine"),
             );
         }
         let now = chrono::Utc::now().fixed_offset();
+        let mut list = list;
         for (name, members) in machine_projects(&self.machine, sessions) {
             list = list.child(
                 div()
-                    .pt_4()
-                    .pb_1()
+                    .mt_2()
+                    .h(px(26.))
                     .px_2()
+                    .flex()
+                    .items_center()
                     .text_xs()
-                    .text_color(theme::faint())
-                    .child(name),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme::muted())
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .ml_1p5()
+                            .text_color(theme::faint())
+                            .child(members.len().to_string()),
+                    ),
             );
             for s in members {
                 list = list.child(self.session_row(s, now, cx));
@@ -255,6 +252,8 @@ impl MachineView {
         list
     }
 
+    /// A session as the sidebar shows it: a status mark, the title, and
+    /// how long ago it changed.
     fn session_row(
         &self,
         s: &SessionInfo,
@@ -266,17 +265,16 @@ impl MachineView {
             session: s.id.clone(),
         };
         let title = s.title.lines().next().unwrap_or_default().to_string();
-        let status = if s.parent.is_some() {
-            format!("subagent · {}", s.status)
-        } else {
-            s.status.clone()
+        let mark = match s.status.as_str() {
+            "running" => theme::accent(),
+            "closed" => gpui::transparent_black().into(),
+            _ => theme::faint(),
         };
         clickable(gpui::ElementId::Name(
             format!("machine-session/{}", s.id).into(),
         ))
         .flex()
         .items_center()
-        .gap_3()
         .px_2()
         .py_1p5()
         .rounded_md()
@@ -285,10 +283,9 @@ impl MachineView {
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(request.clone())))
         .child(
             div()
-                .size(px(6.))
+                .w(px(14.))
                 .flex_none()
-                .rounded_full()
-                .bg(status_color(&s.status)),
+                .child(div().size(px(6.)).rounded_full().bg(mark)),
         )
         .child(
             div()
@@ -304,14 +301,11 @@ impl MachineView {
         )
         .child(
             div()
+                .ml_2()
                 .flex_none()
                 .text_xs()
                 .text_color(theme::faint())
-                .child(format!(
-                    "{status} · {} · {}",
-                    short(&s.id),
-                    theme::ago(s.updated, now)
-                )),
+                .child(theme::ago(s.updated, now)),
         )
         .into_any_element()
     }
@@ -324,28 +318,16 @@ impl Render for MachineView {
             .max_w(px(theme::MEASURE))
             .flex()
             .flex_col()
-            .gap_6();
-        match self.host.clone() {
-            Some(host) => {
-                body = body
-                    .child(
-                        div()
-                            .flex()
-                            .gap_4()
-                            .child(self.load_card(&host))
-                            .child(self.memory_card(&host)),
-                    )
-                    .child(Self::counts(&host));
-            }
-            None => {
-                body = body.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme::faint())
-                        .child("Asking the machine"),
-                );
-            }
-        }
+            .gap_8();
+        body = match self.host.clone() {
+            Some(host) => body.child(self.metrics(&host)),
+            None => body.child(
+                div()
+                    .text_sm()
+                    .text_color(theme::faint())
+                    .child("Asking the machine"),
+            ),
+        };
         body = body.child(self.sessions(cx));
         div()
             .size_full()
@@ -370,7 +352,7 @@ impl Render for MachineView {
                     .border_t_1()
                     .border_color(theme::border())
                     .px_8()
-                    .pt_6()
+                    .pt_8()
                     .pb_12()
                     .flex()
                     .flex_col()
@@ -388,140 +370,114 @@ fn used(host: &Host) -> Option<f64> {
         .then(|| (host.mem_total - host.mem_available) as f64 / host.mem_total as f64)
 }
 
-/// How busy a share of a resource reads: calm, busy, or saturated.
-fn level(share: f64) -> Rgba {
-    if share >= 1. {
-        theme::danger()
-    } else if share >= 0.7 {
-        theme::accent()
-    } else {
-        theme::added()
-    }
+/// A row of the page: a faint label, then its value.
+fn row(label: &'static str) -> Div {
+    div().flex().items_start().text_sm().child(
+        div()
+            .w(px(96.))
+            .flex_none()
+            .text_color(theme::faint())
+            .child(label),
+    )
 }
 
-fn card(title: &'static str) -> Div {
+/// A value, a thin bar of its share, and the last minutes at its right.
+#[allow(clippy::cast_possible_truncation)] // a share of a bar
+fn metric(value: String, share: Option<f64>, history: &[f64]) -> Div {
+    let line = div()
+        .flex()
+        .items_center()
+        .child(div().flex_1().min_w_0().truncate().child(value))
+        .when(!history.is_empty(), |line| line.child(sparkline(history)));
     div()
         .flex_1()
         .min_w_0()
+        .max_w(px(420.))
         .flex()
         .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::raised())
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::muted())
-                .child(title),
-        )
+        .gap_1p5()
+        .child(line)
+        .children(share.map(|share| {
+            div().h(px(2.)).bg(theme::hover()).child(
+                div()
+                    .h_full()
+                    .w(relative(share.clamp(0., 1.) as f32))
+                    .bg(if share >= HIGH {
+                        theme::accent()
+                    } else {
+                        theme::muted()
+                    }),
+            )
+        }))
 }
 
-fn figure(value: String, detail: String) -> Div {
-    div()
-        .flex()
-        .items_baseline()
-        .gap_2()
-        .child(div().text_xl().font_weight(FontWeight::MEDIUM).child(value))
-        .child(div().text_xs().text_color(theme::faint()).child(detail))
-}
+/// The share past which a resource reads as busy.
+const HIGH: f64 = 0.9;
 
-#[allow(clippy::cast_possible_truncation)] // a share of a bar
-fn gauge(share: f64) -> Div {
-    div()
-        .h(px(6.))
-        .rounded_full()
-        .overflow_hidden()
-        .bg(theme::code_bg())
-        .child(
-            div()
-                .h_full()
-                .w(relative(share.clamp(0., 1.) as f32))
-                .rounded_full()
-                .bg(level(share)),
-        )
-}
-
-/// The last few minutes as thin columns, newest on the right; a share of
-/// 1 fills the strip, unless one went higher.
+/// The last samples as 1px columns, newest on the right; a share of 1
+/// fills the strip, unless one went higher.
 #[allow(clippy::cast_possible_truncation)] // a share of a strip
 fn sparkline(shares: &[f64]) -> Div {
-    let slots = usize::try_from(WINDOW.as_secs() / feed::HEALTH_EVERY.as_secs()).unwrap_or(1);
-    let shown = &shares[shares.len().saturating_sub(slots)..];
+    let shown = &shares[shares.len().saturating_sub(SLOTS)..];
     let top = shown.iter().copied().fold(1., f64::max);
-    let mut strip = div().h(px(32.)).flex().items_end().gap(px(1.));
-    for _ in shown.len()..slots {
-        strip = strip.child(div().flex_1());
-    }
+    let mut strip = div()
+        .ml_4()
+        .w(px(80.))
+        .h(px(16.))
+        .flex_none()
+        .flex()
+        .items_end()
+        .justify_end()
+        .gap(px(1.));
     for &share in shown {
         strip = strip.child(
             div()
-                .flex_1()
-                .h(relative(((share / top) as f32).max(0.04)))
-                .rounded_sm()
-                .bg(level(share))
-                .opacity(0.7),
+                .w(px(1.))
+                .h(relative(((share / top) as f32).max(0.06)))
+                .bg(theme::faint()),
         );
     }
-    let span = if shown.is_empty() {
-        "Waiting for the first sample".to_string()
+    strip
+}
+
+/// Sessions by status; closed ones do not count.
+fn tally(sessions: &[SessionInfo]) -> Counts {
+    let mut c = Counts::default();
+    for s in sessions {
+        match s.status.as_str() {
+            "running" => c.running += 1,
+            "approval" => c.approval += 1,
+            "idle" => c.idle += 1,
+            _ => {}
+        }
+    }
+    c
+}
+
+/// Sessions by status and shells, zeros left out: `1 running, 2 idle`.
+fn counts(c: Counts, shells: u32) -> String {
+    let name = if shells == 1 { "shell" } else { "shells" };
+    let parts: Vec<String> = [
+        (c.running, "running"),
+        (c.approval, "waiting for approval"),
+        (c.idle, "idle"),
+        (shells, name),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, name)| format!("{n} {name}"))
+    .collect();
+    if parts.is_empty() {
+        "none".into()
     } else {
-        "Last 5 minutes".to_string()
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(strip)
-        .child(div().text_xs().text_color(theme::faint()).child(span))
-}
-
-/// A count of something the machine runs, such as `2 running`.
-fn chip(count: u32, name: &str, color: Rgba) -> Div {
-    let dim = count == 0;
-    div()
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .px_2p5()
-        .py_1()
-        .rounded_full()
-        .border_1()
-        .border_color(theme::border())
-        .text_xs()
-        .text_color(if dim { theme::faint() } else { theme::text() })
-        .child(
-            div()
-                .size(px(6.))
-                .rounded_full()
-                .bg(if dim { theme::border() } else { color }),
-        )
-        .child(format!("{count} {name}"))
-}
-
-pub fn status_color(status: &str) -> Rgba {
-    match status {
-        "running" => theme::accent(),
-        "approval" => theme::danger(),
-        "closed" => theme::border(),
-        _ => theme::faint(),
+        parts.join(", ")
     }
 }
 
-/// Bytes in the fewest characters: `512 MB`, `7.9 GB`.
+/// Bytes as gigabytes with one decimal: `3.5`.
 #[allow(clippy::cast_precision_loss)] // shown with one decimal
-fn bytes(n: u64) -> String {
-    const GB: f64 = (1u64 << 30) as f64;
-    const MB: f64 = (1u64 << 20) as f64;
-    let n = n as f64;
-    if n >= GB {
-        format!("{:.1} GB", n / GB)
-    } else {
-        format!("{:.0} MB", n / MB)
-    }
+fn gigabytes(n: u64) -> String {
+    format!("{:.1}", n as f64 / (1u64 << 30) as f64)
 }
 
 /// An uptime in its two largest units: `37d 4h`, `5h 12m`, `8m`.
@@ -558,9 +514,9 @@ mod tests {
         for i in 0..200 {
             history.push(sample(start + Duration::from_secs(i * 3), 2.));
         }
-        assert_eq!(history.0.len(), 101, "five minutes of samples, both ends");
+        assert_eq!(history.0.len(), 41, "two minutes of samples, both ends");
         assert_eq!(history.load().last(), Some(&0.5));
-        assert_eq!(history.memory().len(), 101);
+        assert_eq!(history.memory().len(), 41);
     }
 
     #[test]
@@ -579,9 +535,19 @@ mod tests {
     }
 
     #[test]
+    fn counts_leave_out_zeros() {
+        let mut c = Counts::default();
+        assert_eq!(counts(c, 0), "none");
+        c.running = 1;
+        c.idle = 2;
+        assert_eq!(counts(c, 0), "1 running, 2 idle");
+        assert_eq!(counts(c, 1), "1 running, 2 idle, 1 shell");
+    }
+
+    #[test]
     fn short_sizes_and_times() {
-        assert_eq!(bytes(512 << 20), "512 MB");
-        assert_eq!(bytes(7_900_000_000), "7.4 GB");
+        assert_eq!(gigabytes(512 << 20), "0.5");
+        assert_eq!(gigabytes(7_900_000_000), "7.4");
         assert_eq!(uptime(480), "8m");
         assert_eq!(uptime(5 * 3600 + 720), "5h 12m");
         assert_eq!(uptime(37 * 86_400 + 4 * 3600 + 5), "37d 4h");
