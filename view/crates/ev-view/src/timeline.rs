@@ -564,8 +564,41 @@ fn paint_chart(
                 window,
                 cx,
             );
+            if let Some(call) = &span.call {
+                #[allow(clippy::cast_precision_loss)] // milliseconds of a call
+                let first = x(span.start + call.first_output_ms as f64);
+                if call.first_output_ms > 0 {
+                    paint_streaming(b, row, (first.max(x0), x1), window);
+                }
+            }
         }
     }
+}
+
+/// Lightens the end of a model call, after its first output arrived: the
+/// time spent streaming rather than waiting.
+fn paint_streaming(b: Bounds<Pixels>, row: usize, (x0, x1): (f32, f32), window: &mut Window) {
+    if x1 - x0 < 2. {
+        return;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let y = row as f32 * ROW;
+    let mut quad = fill(
+        Bounds::new(
+            b.origin + point(px(x0), px(y)),
+            size(px(x1 - x0 - 1.), px(ROW - 1.)),
+        ),
+        Rgba {
+            a: 0.35,
+            ..theme::raised()
+        },
+    );
+    quad.corner_radii = gpui::Corners {
+        top_right: px(3.),
+        bottom_right: px(3.),
+        ..gpui::Corners::default()
+    };
+    window.paint_quad(quad);
 }
 
 /// Marks folded idle time: two hairlines and how long it was.
