@@ -179,6 +179,68 @@ pub struct Message {
     /// When a tool call ran, from servers that record it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
+    /// The refs and file links of an answer, from servers with
+    /// annotations on; dropped when malformed.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_vec"
+    )]
+    pub marks: Vec<Mark>,
+}
+
+// mark kinds.
+pub const MARK_REF: &str = "ref";
+pub const MARK_FILE: &str = "file";
+
+/// A link of an answer that clients draw: a claim linked to a tool result
+/// (`ref`), a file (`file`), or an `ev:` link of a kind this server does
+/// not support. `src` spans the whole link and `text` its words, as byte
+/// offsets into the message text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub kind: String,
+    pub src: [usize; 2],
+    pub text: [usize; 2],
+    /// The shell id a ref names.
+    #[serde(default, rename = "ref", skip_serializing_if = "String::is_empty")]
+    pub reference: String,
+    /// The calls a ref resolved to: the run, then its polls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub line: usize,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub end_line: usize,
+    /// Why a link shows as plain words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub invalid: String,
+}
+
+impl Mark {
+    /// Whether this is an `ev:` link, which clients count to match marks
+    /// with the links they parse.
+    pub fn is_ev(&self) -> bool {
+        self.kind != MARK_FILE
+    }
+
+    /// The call a valid ref opens.
+    pub fn call(&self) -> Option<&str> {
+        let valid = self.kind == MARK_REF && self.invalid.is_empty();
+        self.calls.first().filter(|_| valid).map(String::as_str)
+    }
+}
+
+/// Decodes a list or nothing, so a malformed list never fails its message.
+fn lenient_vec<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// One model call: when it started, how long it took, and its tokens.

@@ -3,8 +3,8 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 
 use crate::event::{
-    Answer, Approval, Decision, Event, Facts, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL,
-    ROLE_USER, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION,
+    Answer, Approval, Decision, Event, Facts, Mark, ModelCall, Plan, Question, ROLE_ASSISTANT,
+    ROLE_TOOL, ROLE_USER, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION,
     TYPE_DISCARD, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, Time, ToolCall,
     TurnEnd,
 };
@@ -80,6 +80,9 @@ pub enum Item {
         time: Time,
         text: String,
         interrupted: bool,
+        /// Its refs and file links, empty from servers without
+        /// annotations.
+        marks: Vec<Mark>,
     },
     Tool(ToolCallItem),
     Approval {
@@ -292,6 +295,7 @@ impl Transcript {
                         time: e.time,
                         text: m.text.clone(),
                         interrupted: m.interrupted,
+                        marks: m.marks.clone(),
                     });
                 }
                 for call in &m.tool_calls {
