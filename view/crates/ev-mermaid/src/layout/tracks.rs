@@ -1,0 +1,375 @@
+//! Tracks and levels for the pieces of edges that cross one gap between
+//! ranks. Ported from `assignTracks` in Pele's `src/layout/layered.ts`
+//! (MIT, see NOTICE).
+
+#![allow(
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::items_after_statements,
+    clippy::too_many_lines,
+    clippy::needless_range_loop
+)] // a numeric port of typed-array code
+
+use std::collections::{BTreeMap, HashSet};
+
+use super::layered::{IN_LINE, ease};
+
+const LEVEL_LEAD: f64 = 12.;
+const LEVEL_CLEAR: f64 = 8.;
+const LEVEL_TOUCH: f64 = 4.;
+const CROSSED_SLOPE: f64 = 0.5;
+const MAX_WEIGHED: usize = 400;
+const SAMPLES: usize = 16;
+
+/// The pieces of edges that each cross one gap: where they leave the
+/// rank above and reach the one below, the rank above, the bend they end
+/// at (none at the edge's last node), and the track they run on (-1 for
+/// none). `levels` is how many tracks a piece's group takes; `wide`
+/// marks pieces that run far across.
+#[derive(Debug, Default)]
+pub struct Pieces {
+    pub from: Vec<f64>,
+    pub to: Vec<f64>,
+    pub rank: Vec<usize>,
+    pub lower: Vec<Option<usize>>,
+    pub track: Vec<i32>,
+    pub levels: Vec<i32>,
+    pub wide: Vec<bool>,
+}
+
+impl Pieces {
+    pub fn push(&mut self, from: f64, to: f64, rank: usize, lower: Option<usize>) {
+        self.from.push(from);
+        self.to.push(to);
+        self.rank.push(rank);
+        self.lower.push(lower);
+    }
+}
+
+struct Spans<'a> {
+    from: &'a [f64],
+    to: &'a [f64],
+    lo: Vec<f64>,
+    hi: Vec<f64>,
+}
+
+impl Spans<'_> {
+    fn within(&self, x: f64, k: usize) -> u32 {
+        u32::from(x >= self.lo[k] - IN_LINE && x <= self.hi[k] + IN_LINE)
+    }
+
+    fn mates(&self, a: usize, b: usize) -> bool {
+        (self.from[a] - self.from[b]).abs() < IN_LINE || (self.to[a] - self.to[b]).abs() < IN_LINE
+    }
+
+    fn overlap(&self, a: usize, b: usize) -> bool {
+        self.lo[a] < self.hi[b] - IN_LINE && self.lo[b] < self.hi[a] - IN_LINE
+    }
+
+    fn clash(&self, a: usize, b: usize) -> bool {
+        self.overlap(a, b) && !self.mates(a, b)
+    }
+
+    fn meet(&self, a: usize, b: usize) -> bool {
+        self.overlap(a, b)
+            || self.within(self.to[a], b)
+                + self.within(self.from[b], a)
+                + self.within(self.to[b], a)
+                + self.within(self.from[a], b)
+                > 0
+    }
+
+    fn crossings(&self, a: usize, b: usize) -> u32 {
+        self.within(self.to[a], b) + self.within(self.from[b], a)
+    }
+
+    fn reach(&self, k: usize) -> f64 {
+        self.hi[k] - self.lo[k]
+    }
+}
+
+/// Gives the pieces of one gap in `list` their tracks, and each the
+/// number of tracks its group takes. Returns the number of tracks.
+fn lay(
+    s: &Spans<'_>,
+    list: &mut [usize],
+    track: &mut [i32],
+    levels: &mut [i32],
+    curved: bool,
+) -> i32 {
+    // the pieces that reach furthest go first, so that those of one fan
+    // nest.
+    list.sort_by(|&a, &b| {
+        s.reach(b)
+            .total_cmp(&s.reach(a))
+            .then(s.lo[a].total_cmp(&s.lo[b]))
+            .then(a.cmp(&b))
+    });
+    let count = list.len();
+    let mut above: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut group: Vec<usize> = (0..count).collect();
+    fn find(group: &mut [usize], mut i: usize) -> usize {
+        while group[i] != i {
+            group[i] = group[group[i]];
+            i = group[i];
+        }
+        i
+    }
+    let mut sequence: Vec<usize> = list.to_vec();
+    if count <= MAX_WEIGHED {
+        let mut waiting = vec![0i32; count];
+        let mut after: Vec<Vec<usize>> = vec![Vec::new(); count];
+        for i in 0..count {
+            for j in i + 1..count {
+                let (a, b) = (list[i], list[j]);
+                if !s.meet(a, b) {
+                    continue;
+                }
+                let root = find(&mut group, j);
+                let own = find(&mut group, i);
+                group[own] = root;
+                let ab = s.crossings(a, b);
+                let ba = s.crossings(b, a);
+                if ab == ba {
+                    continue;
+                }
+                let (first, second) = if ab < ba { (i, j) } else { (j, i) };
+                above[second].push(first);
+                after[first].push(second);
+                waiting[second] += 1;
+            }
+        }
+        let mut placed = vec![false; count];
+        let mut result = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut pick: Option<usize> = None;
+            for i in 0..count {
+                if placed[i] {
+                    continue;
+                }
+                if pick.is_none_or(|p| waiting[i] < waiting[p]) {
+                    pick = Some(i);
+                }
+                if waiting[i] == 0 {
+                    break;
+                }
+            }
+            let pick = pick.unwrap_or_default();
+            placed[pick] = true;
+            result.push(pick);
+            for &j in &after[pick] {
+                waiting[j] -= 1;
+            }
+        }
+        sequence = result.into_iter().map(|i| list[i]).collect();
+    }
+    let place: std::collections::HashMap<usize, usize> =
+        list.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for &k in &sequence {
+        let mut t = 0i32;
+        if let Some(over) = above.get(place[&k]) {
+            for &i in over {
+                if track[list[i]] >= t {
+                    t = track[list[i]] + 1;
+                }
+            }
+        }
+        loop {
+            let tu = t as usize;
+            if rows.len() <= tu {
+                rows.resize(tu + 1, Vec::new());
+            }
+            if rows[tu].iter().all(|&other| !s.clash(k, other)) {
+                rows[tu].push(k);
+                break;
+            }
+            t += 1;
+        }
+        track[k] = t;
+    }
+    let mut first: std::collections::HashMap<usize, i32> = std::collections::HashMap::new();
+    let mut last: std::collections::HashMap<usize, i32> = std::collections::HashMap::new();
+    for (i, &k) in list.iter().enumerate() {
+        let root = find(&mut group, i);
+        let f = first.entry(root).or_insert(i32::MAX);
+        *f = (*f).min(track[k]);
+        let l = last.entry(root).or_insert(i32::MIN);
+        *l = (*l).max(track[k]);
+    }
+    for (i, &k) in list.iter().enumerate() {
+        let root = find(&mut group, i);
+        levels[k] = last[&root] - first[&root] + 1;
+        if curved {
+            track[k] -= first[&root];
+        }
+    }
+    rows.len() as i32
+}
+
+/// Samples piece `k` as a plain S across a gap `h` high.
+fn sample(s: &Spans<'_>, k: usize, h: f64, out: &mut [f64]) {
+    let c = ease(s.to[k] - s.from[k], h);
+    for i in 0..=SAMPLES {
+        let t = i as f64 / SAMPLES as f64;
+        let u = 1. - t;
+        out[2 * i] = s.from[k] + (s.to[k] - s.from[k]) * t * t * (3. - 2. * t);
+        out[2 * i + 1] = h * (3. * c * t * u * u + 3. * (1. - c) * t * t * u + t * t * t);
+    }
+}
+
+fn reach(points: &[f64], line: &[f64]) -> f64 {
+    let mut least = f64::INFINITY;
+    for i in 0..=SAMPLES {
+        let px = points[2 * i];
+        let py = points[2 * i + 1];
+        for j in 0..SAMPLES {
+            let dx = line[2 * j + 2] - line[2 * j];
+            let dy = line[2 * j + 3] - line[2 * j + 1];
+            let len = dx * dx + dy * dy;
+            let len = if len == 0. { 1. } else { len };
+            let t = (((px - line[2 * j]) * dx + (py - line[2 * j + 1]) * dy) / len).clamp(0., 1.);
+            let d = (px - line[2 * j] - t * dx).hypot(py - line[2 * j + 1] - t * dy);
+            least = least.min(d);
+        }
+    }
+    least
+}
+
+fn nearest(s: &Spans<'_>, a: usize, b: usize, height: f64) -> f64 {
+    let h = (height / 2.).max(height - 2. * LEVEL_LEAD);
+    let mut line_a = [0.; 2 * SAMPLES + 2];
+    let mut line_b = [0.; 2 * SAMPLES + 2];
+    sample(s, a, h, &mut line_a);
+    sample(s, b, h, &mut line_b);
+    reach(&line_a, &line_b).min(reach(&line_b, &line_a))
+}
+
+/// Gives every piece that does not run straight a track across its gap,
+/// and counts the tracks of each gap. With `curved`, tracks are levels
+/// for curves to turn onto, and only pieces that would run along or too
+/// near another get one. `tall` receives the height that a gap whose
+/// curves mostly cross should have instead of levels.
+pub fn assign_tracks(
+    pieces: &mut Pieces,
+    track_count: &mut [i32],
+    curved: bool,
+    room: &[f64],
+    tall: &mut [f64],
+) {
+    let total = pieces.from.len();
+    pieces.track = vec![-1; total];
+    pieces.levels = vec![0; total];
+    let mut by_rank: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    // a map in first-seen order, as Pele's Map iterates.
+    let mut rank_order: Vec<usize> = Vec::new();
+    for k in 0..total {
+        if (pieces.from[k] - pieces.to[k]).abs() < IN_LINE {
+            continue;
+        }
+        let list = by_rank.entry(pieces.rank[k]).or_default();
+        if list.is_empty() {
+            rank_order.push(pieces.rank[k]);
+        }
+        list.push(k);
+    }
+    let s = Spans {
+        from: &pieces.from,
+        to: &pieces.to,
+        lo: (0..total)
+            .map(|k| pieces.from[k].min(pieces.to[k]))
+            .collect(),
+        hi: (0..total)
+            .map(|k| pieces.from[k].max(pieces.to[k]))
+            .collect(),
+    };
+    let track = &mut pieces.track;
+    let levels = &mut pieces.levels;
+    let wide = &pieces.wide;
+    for r in rank_order {
+        let mut all = by_rank.remove(&r).unwrap_or_default();
+        if !curved {
+            track_count[r] = lay(&s, &mut all, track, levels, curved);
+            continue;
+        }
+        if all.len() > MAX_WEIGHED {
+            continue;
+        }
+        let mut far: Vec<usize> = all.iter().copied().filter(|&k| wide[k]).collect();
+        lay(&s, &mut far, track, levels, curved);
+        let mut level: Vec<usize> = Vec::new();
+        let mut in_level: HashSet<usize> = HashSet::new();
+        for &k in &far {
+            if levels[k] > 1 && in_level.insert(k) {
+                level.push(k);
+            }
+        }
+        for i in 0..all.len() {
+            for j in i + 1..all.len() {
+                let (a, b) = (all[i], all[j]);
+                if (in_level.contains(&a) && in_level.contains(&b))
+                    || !s.clash(a, b)
+                    || (s.from[a] < s.to[a]) != (s.from[b] < s.to[b])
+                {
+                    continue;
+                }
+                let limit = if wide[a] || wide[b] {
+                    LEVEL_CLEAR
+                } else {
+                    LEVEL_TOUCH
+                };
+                if nearest(&s, a, b, room[r]) < limit {
+                    if in_level.insert(a) {
+                        level.push(a);
+                    }
+                    if in_level.insert(b) {
+                        level.push(b);
+                    }
+                }
+            }
+        }
+        for &k in &far {
+            track[k] = -1;
+            levels[k] = 0;
+        }
+        if level.is_empty() {
+            continue;
+        }
+        let mut crossing = 0;
+        let mut alongside = 0;
+        for i in 0..level.len() {
+            for j in i + 1..level.len() {
+                let (a, b) = (level[i], level[j]);
+                if !s.overlap(a, b) {
+                    continue;
+                }
+                if (s.from[a] < s.to[a]) != (s.from[b] < s.to[b]) {
+                    crossing += 1;
+                } else if !s.mates(a, b) {
+                    alongside += 1;
+                }
+            }
+        }
+        if crossing > alongside {
+            for &k in &all {
+                let want = s.reach(k) * CROSSED_SLOPE;
+                if want > tall[r] {
+                    tall[r] = want;
+                }
+            }
+            continue;
+        }
+        let beside = |k: usize| level.iter().any(|&j| s.meet(k, j));
+        let mut members: Vec<usize> = all
+            .iter()
+            .copied()
+            .filter(|&k| in_level.contains(&k) || (!wide[k] && beside(k)))
+            .collect();
+        lay(&s, &mut members, track, levels, curved);
+        track_count[r] = members.iter().map(|&k| levels[k]).max().unwrap_or(0);
+    }
+}
