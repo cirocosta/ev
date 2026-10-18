@@ -55,6 +55,9 @@ pub struct Root {
     /// Groups whose archived sessions or projects the reader asked to
     /// see, by the key of their "archived" row.
     archives: HashSet<String>,
+    /// The sidebar's order while the pointer is over it, by machine and
+    /// id, so rows never move under the reader; `None` otherwise.
+    frozen: Option<HashMap<(String, String), usize>>,
     /// The sidebar's scroll, and the place a crumb asked it to show.
     sidebar_scroll: ScrollHandle,
     scroll_to: Option<Reveal>,
@@ -102,6 +105,7 @@ impl Root {
             opened: HashSet::new(),
             unfolded: HashSet::new(),
             archives: HashSet::new(),
+            frozen: None,
             sidebar_scroll: ScrollHandle::new(),
             scroll_to: None,
             _machines: task,
@@ -326,6 +330,32 @@ impl Root {
         }
     }
 
+    /// Freezes the sidebar's order while the pointer is over it, and lets
+    /// it catch up when the pointer leaves.
+    fn hold_order(&mut self, hovered: bool) {
+        self.frozen = None;
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        if hovered {
+            let ranks = entries(machines)
+                .iter()
+                .enumerate()
+                .map(|(i, (m, s))| ((m.to_string(), s.id.clone()), i))
+                .collect();
+            self.frozen = Some(ranks);
+        }
+    }
+
+    /// Whether a machine missed the last listing and shows what it
+    /// listed before.
+    fn stale(&self, machine: &str) -> bool {
+        self.machines.as_ref().is_ok_and(|ms| {
+            ms.iter()
+                .any(|m| m.server.machine == machine && m.stale.is_some())
+        })
+    }
+
     /// Opens the project and parent that hold a session, in both sections,
     /// so the sidebar shows it.
     fn reveal(&mut self, machine: &str, id: &str) {
@@ -361,6 +391,10 @@ impl Root {
         let bar = drag_region("sidebar-bar").h(px(theme::BAR)).flex_none();
         let mut list = div()
             .id("sidebar")
+            .on_hover(cx.listener(|root, hovered: &bool, _, cx| {
+                root.hold_order(*hovered);
+                cx.notify();
+            }))
             .flex_1()
             .min_h_0()
             .flex()
@@ -428,7 +462,16 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, Option<usize>) {
         let now = chrono::Utc::now().fixed_offset();
-        let all = entries(machines);
+        let mut all = entries(machines);
+        if let Some(frozen) = &self.frozen {
+            // sessions new since the pointer came keep their place at the
+            // top; the rest keep the order the reader saw.
+            all.sort_by_key(|(m, s)| {
+                frozen
+                    .get(&(m.to_string(), s.id.clone()))
+                    .map_or(0, |i| i + 1)
+            });
+        }
         let keys = Keys::new(&all);
         let mut out = vec![Self::section_header(
             "Projects",
@@ -593,6 +636,7 @@ impl Root {
             .as_ref()
             .is_some_and(|p| p.read(cx).machine == name);
         let (dot, state) = match &m.sessions {
+            Ok(_) if m.stale.is_some() => (theme::faint(), "offline".to_string()),
             Ok(sessions) => (theme::added(), activity(sessions)),
             Err(_) => (theme::danger(), "unreachable".to_string()),
         };
@@ -879,8 +923,10 @@ impl Root {
             }))
             .child(icons::icon(Icon::Archive, 12., theme::muted()))
         });
+        let stale = self.stale(&machine);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .group("session-row")
+            .when(stale, |row| row.opacity(0.55))
             .flex()
             .px_2()
             .py_1()
@@ -980,7 +1026,13 @@ fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
         .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_ref().ok()?)))
         .flat_map(|(machine, sessions)| sessions.iter().map(move |s| (machine, s)))
         .collect();
-    all.sort_by_key(|(_, s)| std::cmp::Reverse(s.updated));
+    // ties break by machine and id, so equal times keep one order.
+    all.sort_by(|(am, a), (bm, b)| {
+        b.updated
+            .cmp(&a.updated)
+            .then_with(|| am.cmp(bm))
+            .then_with(|| a.id.cmp(&b.id))
+    });
     all
 }
 
