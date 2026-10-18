@@ -154,7 +154,8 @@ func (a *app) parse(
 	if extra != nil {
 		extra(flags)
 	}
-	if err := flags.Parse(args); err != nil {
+	positional, err := parseInterleaved(flags, args)
+	if err != nil {
 		return nil, err
 	}
 	if o != nil {
@@ -162,7 +163,26 @@ func (a *app) parse(
 			return nil, err
 		}
 	}
-	return flags.Args(), nil
+	return positional, nil
+}
+
+// parseInterleaved parses flags that may follow positional arguments, as
+// in "gx remote add NAME --url URL". After "--" every argument is
+// positional.
+func parseInterleaved(flags *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for {
+		if err := flags.Parse(args); err != nil {
+			return nil, err
+		}
+		rest := flags.Args()
+		consumed := len(args) - len(rest)
+		if len(rest) == 0 || (consumed > 0 && args[consumed-1] == "--") {
+			return append(positional, rest...), nil
+		}
+		positional = append(positional, rest[0])
+		args = rest[1:]
+	}
 }
 
 // buildID identifies the running binary by version, size, and time, so
