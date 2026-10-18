@@ -32,9 +32,10 @@ pub enum Icon {
     Check,
     X,
     Archive,
+    Plus,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 24] = [
+const ICONS: [(Icon, &str, &[u8]); 25] = [
     (
         Icon::Terminal,
         "terminal",
@@ -150,6 +151,11 @@ const ICONS: [(Icon, &str, &[u8]); 24] = [
         Icon::Archive,
         "archive",
         include_bytes!("../assets/icons/archive.svg"),
+    ),
+    (
+        Icon::Plus,
+        "plus",
+        include_bytes!("../assets/icons/plus.svg"),
     ),
 ];
 
