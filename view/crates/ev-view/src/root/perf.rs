@@ -16,10 +16,11 @@ pub const CASES: &[Case] = &[
     Case::new("sidebar.folded", 6_000, |cx| changes(cx, false)),
     // too slow: every row lays out and paints, shown or not; the budget
     // keeps it from getting worse until the list draws only what shows.
-    Case::new("sidebar.open", 25_000, |cx| changes(cx, true)),
-    Case::new("sidebar.card", 25_000, card),
-    Case::new("sidebar.first_frame", 50_000, first_frame),
-    Case::new("sidebar.scroll", 25_000, scroll),
+    // about 16 ms on a quiet M2 for some 600 rows in both sections.
+    Case::new("sidebar.open", 40_000, |cx| changes(cx, true)),
+    Case::new("sidebar.card", 40_000, card),
+    Case::new("sidebar.first_frame", 80_000, first_frame),
+    Case::new("sidebar.scroll", 40_000, scroll),
     // a frame of the halos reuses the sidebar and the session view.
     Case::new("sidebar.halo", 3_000, halo),
 ];

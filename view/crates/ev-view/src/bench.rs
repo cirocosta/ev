@@ -86,6 +86,10 @@ pub struct Timings {
     pub p95_us: u64,
     pub max_us: u64,
     pub samples: usize,
+    /// Recorded on a busy machine: the gate only warns against it until
+    /// `make view-perf-baseline` records it on a quiet one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provisional: bool,
 }
 
 impl Timings {
@@ -99,6 +103,7 @@ impl Timings {
             p95_us: us(samples[(n * 95 / 100).min(n - 1)]),
             max_us: us(samples[n - 1]),
             samples: n,
+            provisional: false,
         }
     }
 }
@@ -118,11 +123,13 @@ fn baseline_path() -> std::path::PathBuf {
         .join("perf-baseline.json")
 }
 
-/// Runs `ev-view perf [--write-baseline] [--force] [CASE_PREFIX...]` in
-/// `cx` and exits.
+/// Runs `ev-view perf [--write-baseline [--provisional]] [--force]
+/// [CASE_PREFIX...]` in `cx` and exits. `--provisional` records missing
+/// or provisional entries whatever the load, as warnings only.
 pub fn main(args: &[String], cx: &mut App) -> ! {
     let write = args.iter().any(|a| a == "--write-baseline");
     let force = args.iter().any(|a| a == "--force");
+    let provisional = args.iter().any(|a| a == "--provisional");
     let only: Vec<&str> = args
         .iter()
         .filter(|a| !a.starts_with("--"))
@@ -130,7 +137,7 @@ pub fn main(args: &[String], cx: &mut App) -> ! {
         .collect();
     let code = match Lock::take() {
         Ok(lock) => {
-            let code = run(cx, write, force, &only);
+            let code = run(cx, write, force || provisional, provisional, &only);
             drop(lock);
             code
         }
@@ -196,7 +203,7 @@ impl Drop for Lock {
     }
 }
 
-fn run(cx: &mut App, write: bool, force: bool, only: &[&str]) -> i32 {
+fn run(cx: &mut App, write: bool, force: bool, provisional: bool, only: &[&str]) -> i32 {
     let loaded = wait_for_quiet();
     if let Some(load) = loaded {
         let msg =
@@ -262,12 +269,22 @@ fn run(cx: &mut App, write: bool, force: bool, only: &[&str]) -> i32 {
         start.elapsed().as_secs_f64()
     );
     if write {
+        let old_note = old.as_ref().map(|b| b.note.clone());
         let mut cases = old.map(|b| b.cases).unwrap_or_default();
         for (case, t) in &results {
-            cases.insert(case.name.to_string(), *t);
+            // a provisional run firms up no entry, and fills only those
+            // that are missing or provisional.
+            let firm = cases.get(case.name).is_some_and(|b| !b.provisional);
+            if !(provisional && firm) {
+                cases.insert(case.name.to_string(), Timings { provisional, ..*t });
+            }
         }
         let baseline = Baseline {
-            note: machine_note(),
+            note: if provisional {
+                old_note.unwrap_or_else(machine_note)
+            } else {
+                machine_note()
+            },
             cases,
         };
         let json = serde_json::to_string_pretty(&baseline).unwrap() + "\n";
@@ -305,7 +322,17 @@ fn report(
     for (case, now) in results {
         let base = baseline.and_then(|b| b.cases.get(case.name));
         let tolerance = case.tolerance.unwrap_or(TOLERANCE);
-        let mut result = "ok";
+        // a busy machine or a provisional entry makes a regression a
+        // warning.
+        let why = if loaded {
+            " (load)"
+        } else if base.is_some_and(|b| b.provisional) {
+            " (provisional)"
+        } else {
+            ""
+        };
+        let warn = !why.is_empty();
+        let mut result = String::from("ok");
         let change = base.map_or_else(
             || "new".to_string(),
             |b| {
@@ -316,8 +343,8 @@ fn report(
         if let Some(b) = base {
             let grew = now.p95_us.saturating_sub(b.p95_us);
             if grew > SLACK_US && pct(now.p95_us, b.p95_us) > tolerance * 100.0 {
-                result = if loaded { "SLOWER (load)" } else { "SLOWER" };
-                if !loaded {
+                result = format!("SLOWER{why}");
+                if !warn {
                     failures.push(format!(
                         "{}: p95 {} is more than {:.0}% over the baseline {}",
                         case.name,
@@ -336,9 +363,9 @@ fn report(
         });
         if let Some(b) = spiked {
             if result == "ok" {
-                result = if loaded { "MAX (load)" } else { "MAX" };
+                result = format!("MAX{why}");
             }
-            if !loaded {
+            if !warn {
                 failures.push(format!(
                     "{}: max {} is more than twice the baseline {}",
                     case.name,
@@ -349,13 +376,18 @@ fn report(
         }
         let budget = u64::try_from(case.budget.as_micros()).unwrap_or(u64::MAX);
         if now.p95_us > budget {
-            result = "OVER BUDGET";
+            result = format!("OVER BUDGET{}", if loaded { " (load)" } else { "" });
+        }
+        if now.p95_us > budget && !loaded {
             failures.push(format!(
                 "{}: p95 {} is over its budget {}",
                 case.name,
                 ms(now.p95_us),
                 ms(budget)
             ));
+        }
+        if result == "ok" && base.is_some_and(|b| b.provisional) {
+            result = "ok (provisional)".into();
         }
         let _ = writeln!(
             table,
