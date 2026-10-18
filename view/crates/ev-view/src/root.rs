@@ -207,7 +207,8 @@ impl Root {
                     .into_any_element();
             }
         };
-        for (cwd, members) in by_project(sessions) {
+        let (top, children) = nest(sessions);
+        for (cwd, members) in by_project(&top) {
             group = group.child(
                 div()
                     .px_8()
@@ -218,7 +219,13 @@ impl Root {
                     .child(format!("{} · {}", project_name(&cwd), members.len())),
             );
             for s in members {
-                group = group.child(self.session_row(m, s, cx));
+                group = group.child(self.session_row(m, s, 0, cx));
+                for child in children
+                    .iter()
+                    .filter(|c| c.parent.as_ref().is_some_and(|p| p.session == s.id))
+                {
+                    group = group.child(self.session_row(m, child, 1, cx));
+                }
             }
         }
         group.into_any_element()
@@ -228,6 +235,7 @@ impl Root {
         &self,
         m: &MachineSessions,
         s: &SessionInfo,
+        depth: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let machine = m.server.machine.clone();
@@ -239,7 +247,9 @@ impl Root {
         } else {
             s.title.clone()
         };
-        let subagent = if s.parent.is_some() {
+        // a nested child sits under its parent; one shown on its own says
+        // what it is.
+        let subagent = if s.parent.is_some() && depth == 0 {
             " · subagent"
         } else {
             ""
@@ -247,7 +257,10 @@ impl Root {
         div()
             .id(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .mx_2()
-            .ml_6()
+            .ml(if depth > 0 { px(40.) } else { px(24.) })
+            .when(depth > 0, |row| {
+                row.border_l_1().border_color(theme::border())
+            })
             .px_2()
             .py_1()
             .rounded_md()
@@ -274,11 +287,20 @@ impl Root {
     }
 }
 
+/// Splits sessions into those shown at the top, and subagent sessions
+/// whose parent is listed on the same machine, which show under it.
+fn nest(sessions: &[SessionInfo]) -> (Vec<&SessionInfo>, Vec<&SessionInfo>) {
+    sessions.iter().partition(|s| {
+        let parent = s.parent.as_ref().map(|p| p.session.as_str());
+        !parent.is_some_and(|parent| sessions.iter().any(|other| other.id == parent))
+    })
+}
+
 /// Sessions grouped by directory, in the order the server lists them
 /// (most recently updated first).
-fn by_project(sessions: &[SessionInfo]) -> Vec<(String, Vec<&SessionInfo>)> {
+fn by_project<'a>(sessions: &[&'a SessionInfo]) -> Vec<(String, Vec<&'a SessionInfo>)> {
     let mut groups: Vec<(String, Vec<&SessionInfo>)> = Vec::new();
-    for s in sessions {
+    for &s in sessions {
         match groups.iter_mut().find(|(cwd, _)| *cwd == s.cwd) {
             Some((_, members)) => members.push(s),
             None => groups.push((s.cwd.clone(), vec![s])),
