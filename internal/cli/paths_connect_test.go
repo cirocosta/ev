@@ -7,13 +7,17 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/cirocosta/ev/internal/client"
 )
 
-func TestFindPathsRelativeEnvironment(t *testing.T) {
+// TestTheServerGetsTheClientsPaths starts from relative paths, such as
+// EV_STATE=. or a/b, and checks that the server a client starts in another
+// directory gets the same directories as absolute paths.
+func TestTheServerGetsTheClientsPaths(t *testing.T) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -23,23 +27,40 @@ func TestFindPathsRelativeEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	relative := filepath.Base(dir)
-	p, err := findPaths(func(key string) string {
-		switch key {
-		case "EV_STATE", "EV_HOME", "CODEX_HOME":
-			return relative
-		default:
-			return ""
+	for _, relative := range []string{".", filepath.Join(filepath.Base(dir), "state")} {
+		p, err := findPaths(func(key string) string {
+			switch key {
+			case "EV_STATE", "EV_HOME", "CODEX_HOME":
+				return relative
+			default:
+				return ""
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, got := range map[string]string{"EV_STATE": p.State, "EV_HOME": p.ConfigDir, "CODEX_HOME": p.CodexHome} {
-		if got != dir {
-			t.Errorf("%s = %q, want %q", name, got, dir)
+		want, err := filepath.Abs(relative)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := p.serve("ev").Env
+		for _, key := range []string{"EV_STATE", "EV_HOME", "CODEX_HOME"} {
+			if got := lookup(env, key); got != want {
+				t.Errorf("%s=%s: the server gets %q, want %q", key, relative, got, want)
+			}
 		}
 	}
+}
+
+// lookup returns the value of key in env, where a later entry wins, as
+// it does for exec.
+func lookup(env []string, key string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if value, ok := strings.CutPrefix(env[i], key+"="); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 func TestWaitBoundsStalledStartupProbe(t *testing.T) {
@@ -51,14 +72,17 @@ func TestWaitBoundsStalledStartupProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), serverTimeout+2*time.Second)
-	defer cancel()
+	const timeout = 200 * time.Millisecond
 	start := time.Now()
-	err = wait(ctx, func(ctx context.Context) bool { _, err := c.Info(ctx); return err == nil })
+	err = wait(t.Context(), timeout, func(ctx context.Context) bool {
+		_, err := c.Info(ctx)
+		return err == nil
+	})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("wait: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > serverTimeout+time.Second {
-		t.Fatalf("startup probe exceeded startup timeout: %s", elapsed)
+	// the client's own timeout is 30s; the probe must end with wait's.
+	if elapsed := time.Since(start); elapsed > 10*timeout {
+		t.Fatalf("startup probe outlived the startup timeout: %s", elapsed)
 	}
 }

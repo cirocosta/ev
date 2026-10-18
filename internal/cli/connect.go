@@ -127,7 +127,7 @@ func (a *app) local(ctx context.Context) (*client.Client, error) {
 		return nil, err
 	}
 	started := func(ctx context.Context) bool { _, err := c.Info(ctx); return err == nil }
-	if err := wait(ctx, started); err != nil {
+	if err := wait(ctx, serverTimeout, started); err != nil {
 		return nil, fmt.Errorf("the local server did not start; see %s", a.paths.log())
 	}
 	return c, nil
@@ -155,7 +155,8 @@ func (a *app) stopLocal(ctx context.Context, c *client.Client) error {
 	if err := c.Shutdown(ctx); err != nil {
 		return err
 	}
-	if err := wait(ctx, func(context.Context) bool { return a.lockFree() }); err != nil {
+	lockFree := func(context.Context) bool { return a.lockFree() }
+	if err := wait(ctx, serverTimeout, lockFree); err != nil {
 		return errors.New("the local server did not stop")
 	}
 	return nil
@@ -171,8 +172,10 @@ func (a *app) lockFree() bool {
 	return true
 }
 
-func wait(ctx context.Context, done func(context.Context) bool) error {
-	ctx, cancel := context.WithTimeout(ctx, serverTimeout)
+// wait polls done until it reports true, for at most timeout; done gets
+// the bounded context, so a stalled probe ends with it.
+func wait(ctx context.Context, timeout time.Duration, done func(context.Context) bool) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for !done(ctx) {
 		select {
@@ -195,8 +198,7 @@ func (a *app) spawn() error {
 		return err
 	}
 	defer func() { _ = logFile.Close() }()
-	cmd := exec.Command(exe, "serve")
-	cmd.Dir = filepath.Dir(a.paths.State)
+	cmd := a.paths.serve(exe)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -205,4 +207,16 @@ func (a *app) spawn() error {
 	// reap the server if it exits while this client runs.
 	go func() { _ = cmd.Wait() }()
 	return nil
+}
+
+// serve returns the command of a server that uses these paths. It runs
+// in another directory, so it gets them absolute, not as the client's
+// environment may have given them.
+func (p paths) serve(exe string) *exec.Cmd {
+	cmd := exec.Command(exe, "serve")
+	cmd.Dir = filepath.Dir(p.State)
+	cmd.Env = append(os.Environ(),
+		"EV_STATE="+p.State, "EV_HOME="+p.ConfigDir, "CODEX_HOME="+p.CodexHome,
+	)
+	return cmd
 }
