@@ -642,7 +642,7 @@ fn quote(blocks: &[Block], diagrams: &Diagrams) -> AnyElement {
         .into_any_element()
 }
 
-pub(crate) fn render_inline(inline: &Inline) -> AnyElement {
+fn render_inline(inline: &Inline) -> AnyElement {
     let highlights = inline.spans.iter().map(|(range, span)| {
         let style = match span {
             Span::Strong => HighlightStyle {

@@ -1,7 +1,7 @@
-//! Tables: columns as wide as their text, up to a share of the column of
-//! text, with hairline rules between rows and no box around them. Widths
-//! are measured once per table, from the bundled fonts, and kept with
-//! its blocks.
+//! Tables: small type a step under the prose, a quiet head, columns as
+//! wide as their text up to a measure of their own, and hairline rules
+//! between rows with no box around them. Widths are measured once per
+//! table, from the bundled fonts, and kept with its blocks.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,11 +12,12 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ElementId, FontId, FontStyle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement, StatefulInteractiveElement as _, Styled, TextSystem, div, px,
+    ParentElement, Rgba, StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText,
+    TextRun, TextSystem, div, px,
 };
 use pulldown_cmark::Alignment;
 
-use super::{Block, Inline, Span, render_inline};
+use super::{Block, Inline, Span};
 use crate::theme;
 
 /// How a table column sets its cells.
@@ -29,12 +30,19 @@ pub enum Align {
 
 /// The space between two columns, half on each side.
 const GAP: f32 = 16.;
-/// The height of a row is its line and this above and below it.
-const ROW_PAD: f32 = 8.;
-/// The widest a column grows; a longer cell wraps.
-const MAX_COLUMN: f32 = 420.;
-/// The narrowest a column shrinks to so that others fit.
-const MIN_COLUMN: f32 = 72.;
+/// The height of a row is its line and this above and below it: about
+/// 29 px for a line of the body.
+const ROW_PAD: f32 = 5.;
+/// The type of the body, a step under the prose, and of the head.
+const CELL_TEXT: f32 = 12.5;
+const HEAD_TEXT: f32 = 12.;
+/// The widest a column grows, about 32 characters; a longer cell wraps
+/// at its spaces.
+const MAX_COLUMN: f32 = 240.;
+/// The narrowest a column of longer text shrinks to so that others fit.
+/// No column is narrower than its longest word: a table that does not
+/// fit even so scrolls instead of breaking words.
+const MIN_COLUMN: f32 = 160.;
 
 /// A table being filled, row by row.
 #[derive(Default)]
@@ -120,10 +128,10 @@ pub struct Widths(Rc<RefCell<Measured>>);
 
 #[derive(Default)]
 struct Measured {
-    head: Vec<f32>,
-    /// The width of each cell of each row on one line, with the length of
-    /// the row's text when it was measured.
-    rows: Vec<(usize, Vec<f32>)>,
+    head: Vec<Size>,
+    /// The size of each cell of each row, with the length of the row's
+    /// text when it was measured.
+    rows: Vec<(usize, Vec<Size>)>,
     /// The column widths, for the number of rows and the length of the
     /// last row they fit.
     columns: Option<(usize, usize, Vec<f32>)>,
@@ -160,7 +168,7 @@ impl Widths {
         if m.head.len() != head.len() {
             m.head = head
                 .iter()
-                .map(|cell| measure(cell, Face::Medium))
+                .map(|cell| measure(cell, Face::Medium, HEAD_TEXT))
                 .collect();
             m.rows.clear();
         }
@@ -170,7 +178,12 @@ impl Widths {
             if m.rows.get(i).is_some_and(|(measured, _)| *measured == len) {
                 continue;
             }
-            let widths = (len, row.iter().map(|c| measure(c, Face::Regular)).collect());
+            let widths = (
+                len,
+                row.iter()
+                    .map(|c| measure(c, Face::Regular, CELL_TEXT))
+                    .collect(),
+            );
             if i < m.rows.len() {
                 m.rows[i] = widths;
             } else {
@@ -178,14 +191,21 @@ impl Widths {
             }
         }
         let count = head.len();
-        let natural: Vec<f32> = (0..count)
+        let natural: Vec<Size> = (0..count)
             .map(|c| {
                 let widest = m
                     .rows
                     .iter()
-                    .filter_map(|(_, widths)| widths.get(c).copied())
-                    .fold(m.head[c], f32::max);
-                widest.ceil() + 1. + padding(c, count)
+                    .filter_map(|(_, sizes)| sizes.get(c).copied())
+                    .fold(m.head[c], Size::max);
+                // the sum of advances leaves out how shaping places glyphs
+                // on pixels, which adds a little over a long line.
+                let pad = padding(c, count);
+                let slack = |w: f32| (w * 1.02 + 2.).ceil() + pad;
+                Size {
+                    line: slack(widest.line),
+                    word: slack(widest.word),
+                }
             })
             .collect();
         let columns = fit(&natural, theme::MEASURE);
@@ -206,11 +226,32 @@ fn padding(c: usize, count: usize) -> f32 {
     pad
 }
 
-/// Fits columns of `natural` widths in `room`: the narrow ones keep their
-/// width and the wide ones share the rest evenly, down to `MIN_COLUMN`.
-/// Columns that do not fit even so overflow, and the table scrolls.
-fn fit(natural: &[f32], room: f32) -> Vec<f32> {
-    let mut widths: Vec<f32> = natural.iter().map(|w| w.min(MAX_COLUMN)).collect();
+/// The width of a cell's text on one line, and of its longest word.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Size {
+    line: f32,
+    word: f32,
+}
+
+impl Size {
+    fn max(self, other: Size) -> Size {
+        Size {
+            line: self.line.max(other.line),
+            word: self.word.max(other.word),
+        }
+    }
+}
+
+/// Fits columns of `natural` sizes in `room`: each as wide as its text up
+/// to `MAX_COLUMN`; when they do not fit, the narrow ones keep their width
+/// and the wide ones share the rest evenly, down to `MIN_COLUMN`. No
+/// column is narrower than its longest word; columns that do not fit
+/// even so overflow, and the table scrolls.
+fn fit(natural: &[Size], room: f32) -> Vec<f32> {
+    let mut widths: Vec<f32> = natural
+        .iter()
+        .map(|s| s.line.min(MAX_COLUMN.max(s.word)))
+        .collect();
     if widths.iter().sum::<f32>() <= room {
         return widths;
     }
@@ -220,33 +261,35 @@ fn fit(natural: &[f32], room: f32) -> Vec<f32> {
     for (done, &c) in order.iter().enumerate() {
         #[allow(clippy::cast_precision_loss)] // a handful of columns
         let share = left / (order.len() - done) as f32;
-        widths[c] = widths[c].min(share.max(MIN_COLUMN)).floor();
+        let floor = natural[c].word.max(MIN_COLUMN.min(widths[c]));
+        widths[c] = widths[c].min(share.max(floor).floor());
         left -= widths[c];
     }
     widths
 }
 
-/// The faces of the bundled sans that tables set text in.
+/// The faces of the bundled fonts that tables set text in: bold is
+/// medium, and code is mono.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Face {
     Regular,
     Italic,
     Medium,
-    SemiBold,
+    Mono,
 }
 
 impl Face {
     fn font(self) -> gpui::Font {
-        let (weight, style) = match self {
-            Face::Regular => (FontWeight::NORMAL, FontStyle::Normal),
-            Face::Italic => (FontWeight::NORMAL, FontStyle::Italic),
-            Face::Medium => (FontWeight::MEDIUM, FontStyle::Normal),
-            Face::SemiBold => (FontWeight::SEMIBOLD, FontStyle::Normal),
+        let (family, weight, style) = match self {
+            Face::Regular => (theme::SANS, FontWeight::NORMAL, FontStyle::Normal),
+            Face::Italic => (theme::SANS, FontWeight::NORMAL, FontStyle::Italic),
+            Face::Medium => (theme::SANS, FontWeight::MEDIUM, FontStyle::Normal),
+            Face::Mono => (theme::MONO, FontWeight::NORMAL, FontStyle::Normal),
         };
         gpui::Font {
             weight,
             style,
-            ..gpui::font(theme::SANS)
+            ..gpui::font(family)
         }
     }
 
@@ -255,7 +298,7 @@ impl Face {
     fn average(self) -> f32 {
         match self {
             Face::Regular | Face::Italic => 0.56,
-            Face::Medium | Face::SemiBold => 0.6,
+            Face::Medium | Face::Mono => 0.6,
         }
     }
 }
@@ -283,33 +326,40 @@ pub fn use_text_system(system: Arc<TextSystem>) {
     });
 }
 
-/// The width of `cell` on one line, in the transcript's text size.
-fn measure(cell: &Inline, base: Face) -> f32 {
+/// The size of `cell` set in `base` at `size` pixels.
+fn measure(cell: &Inline, base: Face, size: f32) -> Size {
     TEXT.with(|t| {
         let Text {
             system,
             fonts,
             advances,
         } = &mut *t.borrow_mut();
-        let ems: f32 = cell
-            .text
-            .char_indices()
-            .map(|(at, ch)| {
-                let face = face_at(cell, at, base);
-                *advances.entry((face, ch)).or_insert_with(|| {
-                    let Some(system) = system else {
-                        return face.average();
-                    };
-                    let id = *fonts
-                        .entry(face)
-                        .or_insert_with(|| system.resolve_font(&face.font()));
-                    system
-                        .advance(id, px(1.), ch)
-                        .map_or(face.average(), |size| f32::from(size.width))
-                })
-            })
-            .sum();
-        ems * theme::TEXT
+        let (mut line, mut word, mut longest) = (0f32, 0f32, 0f32);
+        for (at, ch) in cell.text.char_indices() {
+            let face = face_at(cell, at, base);
+            let advance = *advances.entry((face, ch)).or_insert_with(|| {
+                let Some(system) = system else {
+                    return face.average();
+                };
+                let id = *fonts
+                    .entry(face)
+                    .or_insert_with(|| system.resolve_font(&face.font()));
+                system
+                    .advance(id, px(1.), ch)
+                    .map_or(face.average(), |size| f32::from(size.width))
+            });
+            line += advance;
+            if ch.is_whitespace() {
+                word = 0.;
+            } else {
+                word += advance;
+                longest = longest.max(word);
+            }
+        }
+        Size {
+            line: line * size,
+            word: longest * size,
+        }
     })
 }
 
@@ -320,8 +370,10 @@ fn face_at(cell: &Inline, at: usize, base: Face) -> Face {
             .iter()
             .any(|(range, s)| *s == span && range.contains(&at))
     };
-    if styled(Span::Strong) {
-        Face::SemiBold
+    if styled(Span::Code) {
+        Face::Mono
+    } else if styled(Span::Strong) {
+        Face::Medium
     } else if styled(Span::Emphasis) {
         Face::Italic
     } else {
@@ -329,9 +381,63 @@ fn face_at(cell: &Inline, at: usize, base: Face) -> Face {
     }
 }
 
-/// Draws a table: a medium-weight head, rows of the body under hairline
-/// rules, and columns of measured widths that scroll sideways when they
-/// do not fit.
+/// A cell's text in runs of its faces: code in mono, links in the link
+/// color without an underline, and the rest in `color`.
+fn cell_text(cell: &Inline, base: Face, color: Rgba) -> StyledText {
+    let mut cuts: Vec<usize> = cell
+        .spans
+        .iter()
+        .flat_map(|(range, _)| [range.start, range.end])
+        .chain([0, cell.text.len()])
+        .filter(|&at| at <= cell.text.len() && cell.text.is_char_boundary(at))
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let runs = cuts
+        .windows(2)
+        .map(|w| {
+            let at = w[0];
+            let has = |span| {
+                cell.spans
+                    .iter()
+                    .any(|(range, s)| *s == span && range.contains(&at))
+            };
+            let face = face_at(cell, at, base);
+            let color = if has(Span::Link) {
+                theme::link()
+            } else if face == Face::Mono {
+                theme::code()
+            } else {
+                color
+            };
+            TextRun {
+                len: w[1] - at,
+                font: face.font(),
+                color: color.into(),
+                background_color: None,
+                underline: None,
+                strikethrough: has(Span::Strike).then_some(StrikethroughStyle {
+                    thickness: px(1.),
+                    ..Default::default()
+                }),
+            }
+        })
+        .collect();
+    StyledText::new(cell.text.clone()).with_runs(runs)
+}
+
+/// A rule's color: the border, lighter between rows of the body.
+fn rule(strong: bool) -> Rgba {
+    let mut color = theme::border();
+    if !strong {
+        color.a = 0.6;
+    }
+    color
+}
+
+/// Draws a table: a quiet head over a slightly stronger rule, rows of the
+/// body under hairline rules, and columns of measured widths that scroll
+/// sideways when they do not fit.
 pub(super) fn render(
     aligns: &[Align],
     head: &[Inline],
@@ -340,11 +446,16 @@ pub(super) fn render(
 ) -> AnyElement {
     let columns = widths.columns(head, rows);
     let count = columns.len();
-    let row = |cells: &[Inline], header: bool, rule: bool| {
+    let row = |cells: &[Inline], header: bool, rule_below: bool| {
+        let (base, color, size) = if header {
+            (Face::Medium, theme::muted(), HEAD_TEXT)
+        } else {
+            (Face::Regular, theme::text(), CELL_TEXT)
+        };
         div()
             .flex()
-            .when(rule, |d| d.border_b_1().border_color(theme::border()))
-            .when(header, |d| d.font_weight(FontWeight::MEDIUM))
+            .text_size(px(size))
+            .when(rule_below, |d| d.border_b_1().border_color(rule(header)))
             .children(
                 cells
                     .iter()
@@ -362,7 +473,7 @@ pub(super) fn render(
                             Some(Align::Right) => cell_div.text_right(),
                             _ => cell_div,
                         }
-                        .child(render_inline(cell))
+                        .child(cell_text(cell, base, color))
                     }),
             )
     };
@@ -373,7 +484,8 @@ pub(super) fn render(
     let mut scroller = div()
         .id(ElementId::NamedInteger("table".into(), hasher.finish()))
         .max_w_full()
-        .overflow_x_scroll();
+        .overflow_x_scroll()
+        .line_height(gpui::relative(1.5));
     // a vertical scroll over the table moves the transcript, not the table.
     scroller.style().restrict_scroll_to_axis = Some(true);
     scroller
@@ -442,15 +554,39 @@ mod tests {
 
     #[test]
     fn fits_columns_in_the_room() {
-        assert_eq!(fit(&[50., 100.], 860.), [50., 100.]);
-        assert_eq!(fit(&[50., 900.], 860.), [50., MAX_COLUMN]);
+        let lines = |widths: &[f32]| -> Vec<Size> {
+            widths
+                .iter()
+                .map(|&line| Size { line, word: 40. })
+                .collect()
+        };
+        assert_eq!(fit(&lines(&[50., 100.]), 860.), [50., 100.]);
+        assert_eq!(fit(&lines(&[50., 900.]), 860.), [50., MAX_COLUMN]);
         // the narrow column keeps its width; the wide ones share the rest.
         assert_eq!(
-            fit(&[100., 400., 400., 400.], 760.),
+            fit(&lines(&[100., 400., 400., 400.]), 760.),
             [100., 220., 220., 220.]
         );
-        let many = fit(&[200.; 20], 860.);
+        assert_eq!(
+            fit(&lines(&[100., 400., 400., 400.]), 400.),
+            [100., MIN_COLUMN, MIN_COLUMN, MIN_COLUMN]
+        );
+        let many = fit(&lines(&[200.; 20]), 860.);
         assert!(many.iter().all(|&w| w == MIN_COLUMN), "{many:?}");
+    }
+
+    #[test]
+    fn keeps_words_whole() {
+        let size = |line, word| Size { line, word };
+        assert_eq!(fit(&[size(500., 300.)], 860.), [300.]);
+        assert_eq!(
+            fit(&[size(400., 150.), size(900., 60.)], 300.),
+            [MIN_COLUMN, MIN_COLUMN]
+        );
+        assert_eq!(
+            fit(&[size(400., 200.), size(900., 60.)], 300.),
+            [200., MIN_COLUMN]
+        );
     }
 
     #[test]
