@@ -18,6 +18,9 @@ use crate::theme;
 
 /// How long the pointer rests on a row before its card shows.
 const SHOW_AFTER: Duration = Duration::from_millis(400);
+/// How long the pointer rests on another row before its card replaces
+/// the open one.
+const SWITCH_AFTER: Duration = Duration::from_millis(180);
 /// How long a card stays once the pointer leaves, so it can reach it.
 const HIDE_AFTER: Duration = Duration::from_millis(250);
 const CARD_WIDTH: f32 = 316.;
@@ -104,16 +107,17 @@ impl Root {
         if self.menu.is_some() || self.card.as_ref() == Some(&key) {
             return;
         }
-        if self.card.is_some() {
-            self.card = Some(key);
-            self.armed = None;
-            cx.notify();
-            return;
-        }
+        // with a card open, the next row's card follows quickly, unless the
+        // pointer was only crossing rows on its way to the open card.
+        let after = if self.card.is_some() {
+            SWITCH_AFTER
+        } else {
+            SHOW_AFTER
+        };
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SHOW_AFTER).await;
+            cx.background_executor().timer(after).await;
             let _ = this.update(cx, |root, cx| {
-                if root.hover.as_ref() == Some(&key) && root.menu.is_none() {
+                if root.hover.as_ref() == Some(&key) && root.menu.is_none() && !root.card_hovered {
                     root.card = Some(key);
                     root.armed = None;
                     cx.notify();
@@ -363,7 +367,10 @@ impl Root {
             .as_ref()
             .is_some_and(|a| a.starts_with(&format!("{}/{}/", key.0, key.1)));
         let note = match takes(s, client) {
-            Some(who) if armed => Some(format!("{who} has control; click again to take it")),
+            Some(who) if armed => Some(format!(
+                "{} has control; click again to take it",
+                crate::cards::capitalize(who)
+            )),
             Some(who) => Some(format!("Answering takes control from {who}")),
             None => None,
         };
