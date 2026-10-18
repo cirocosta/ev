@@ -22,7 +22,7 @@ Usage:
   ev resume [flags] [ID|last]   attach to a session
   ev sessions [--remote NAME]   list sessions, on every machine
   ev machines                   list the machines of your tailnet
-  ev view [open ID | canvas]    open ev-view, the native session viewer
+  ev view [open ID]             open ev-view, the native session viewer
   ev close [--remote NAME] ID   end a session
   ev serve [--listen ADDR]      run the server in the foreground
   ev stop                       stop the local server

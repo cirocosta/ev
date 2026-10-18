@@ -40,7 +40,7 @@ func (a *app) view(ctx context.Context, args []string) error {
 // opensWindow reports whether ev-view's arguments open its window rather
 // than print.
 func opensWindow(args []string) bool {
-	return len(args) == 0 || args[0] == "open" || args[0] == "canvas"
+	return len(args) == 0 || args[0] == "open"
 }
 
 // findViewer looks for ev-view next to the ev executable, where

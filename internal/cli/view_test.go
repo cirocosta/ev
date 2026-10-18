@@ -40,7 +40,6 @@ func TestOpensWindow(t *testing.T) {
 	for args, want := range map[string]bool{
 		"":              true,
 		"open 3f2a":     true,
-		"canvas":        true,
 		"sessions":      false,
 		"dump --live x": false,
 	} {
