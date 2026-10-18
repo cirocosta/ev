@@ -88,6 +88,34 @@ type Info struct {
 	Label *event.Label `json:"label,omitzero"`
 	// Plan is the progress of the session's latest plan, nil before one.
 	Plan *PlanProgress `json:"plan,omitzero"`
+	// Model and Effort are the settings of the next turn.
+	Model  string `json:"model,omitzero"`
+	Effort string `json:"effort,omitzero"`
+	// Activity says what the running turn does, and Started when it
+	// started.
+	Activity string    `json:"activity,omitzero"`
+	Started  time.Time `json:"started,omitzero"`
+	// Ended is how the last finished turn ended, nil before one ends.
+	Ended *Ended `json:"ended,omitzero"`
+	// Approval and Question wait for the reader, so that a listing can
+	// show and answer them.
+	Approval *PendingApproval `json:"approval,omitzero"`
+	Question *event.Question  `json:"question,omitzero"`
+}
+
+// Ended describes how a turn ended: event.Done, event.Interrupted, or
+// event.Failed with its error.
+type Ended struct {
+	Time   time.Time `json:"time"`
+	Status string    `json:"status"`
+	Error  string    `json:"error,omitzero"`
+}
+
+// PendingApproval is a waiting approval and the arguments of its call in
+// one line.
+type PendingApproval struct {
+	event.Approval
+	Hint string `json:"hint,omitzero"`
 }
 
 // PlanProgress summarizes a plan for listings: how many steps are done,
@@ -156,6 +184,17 @@ func (s *Session) Info() Info {
 		// the parent link never changes once the session starts.
 		Parent: s.state.Session.Parent,
 		Plan:   planProgress(s.state.Plan),
+		Model:  s.state.Session.Settings.Model,
+		Effort: s.state.Session.Settings.Effort,
+		Ended:  ended(s.state.Ended, s.state.EndTime),
+	}
+	if s.state.Turn != "" {
+		info.Activity, info.Started = s.activity, s.state.TurnStart
+	}
+	info.Approval = s.pendingApprovalLocked()
+	if q := s.state.Question; q != nil {
+		question := *q
+		info.Question = &question
 	}
 	if n := len(s.events); n > 0 {
 		info.Updated = s.events[n-1].Time
@@ -176,6 +215,35 @@ func (s *Session) Info() Info {
 		info.Status = StatusRunning
 	}
 	return info
+}
+
+func ended(end *event.TurnEnd, at time.Time) *Ended {
+	if end == nil {
+		return nil
+	}
+	// a listing shows the start of a long error; the log keeps all of it.
+	const errorRunes = 300
+	text := []rune(end.Error)
+	if len(text) > errorRunes {
+		text = append(text[:errorRunes], []rune("...")...)
+	}
+	return &Ended{Time: at, Status: end.Status, Error: string(text)}
+}
+
+// pendingApprovalLocked returns the waiting approval with the hint of
+// its call, which is among the open calls while the approval waits.
+func (s *Session) pendingApprovalLocked() *PendingApproval {
+	approval := s.state.Approval
+	if approval == nil {
+		return nil
+	}
+	pending := &PendingApproval{Approval: *approval}
+	for _, call := range s.state.OpenCalls() {
+		if call.ID == approval.CallID {
+			pending.Hint = tool.CallHint(call)
+		}
+	}
+	return pending
 }
 
 // Claim makes client the controller of the session.
