@@ -297,7 +297,7 @@ Outcomes and texts:
 **Tool `machines`:** no arguments; returns one line per machine:
 
 ```
-xps (this machine is ciros-macbook-air)
+xps (this machine)
   linux/amd64, 16 CPUs, load 0.4, 23.4 GiB free, 1 running session, dir /home/cirocosta/dev
 gcp-tokyo-01
   linux/arm64, 1 CPU, load 0.1, 1.3 GiB free, 0 running sessions, dir /home/cirocosta
