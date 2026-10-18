@@ -138,6 +138,13 @@ func (c *Client) Close(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/close", nil, nil)
 }
 
+// Machines lists the devices of the tailnet and their ev servers, as the
+// local server finds them.
+func (c *Client) Machines(ctx context.Context) ([]server.Machine, error) {
+	var machines []server.Machine
+	return machines, c.call(ctx, http.MethodGet, "/v1/machines", nil, &machines)
+}
+
 // Shutdown stops a local server.
 func (c *Client) Shutdown(ctx context.Context) error {
 	return c.call(ctx, http.MethodPost, "/v1/shutdown", struct{}{}, nil)

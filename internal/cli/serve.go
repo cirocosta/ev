@@ -15,12 +15,15 @@ import (
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
+	"github.com/cirocosta/ev/internal/tailnet"
 )
 
 func (a *app) serve(ctx context.Context, args []string) error {
 	var listen string
+	reachable := a.paths.tailscale()
 	_, err := a.parse("serve", args, nil, func(flags *flag.FlagSet) {
-		flags.StringVar(&listen, "listen", "", "TCP address for remote clients")
+		flags.StringVar(&listen, "listen", "", "TCP address for clients with the token")
+		flags.BoolVar(&reachable, "tailscale", reachable, "serve the devices of your tailnet")
 	})
 	if err != nil {
 		return err
@@ -50,8 +53,9 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		Lock:   a.paths.lock(),
 		Socket: a.paths.socket(),
 		Listen: listen,
-		Ready:  func() { a.announce(listen) },
+		Ready:  func(tailnet string) { a.announce(listen, tailnet) },
 	}
+	options.Tailnet = openTailnet(reachable)
 	if listen != "" {
 		if options.Token, err = a.paths.serverToken(); err != nil {
 			return err
@@ -65,9 +69,25 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	return err
 }
 
+// openTailnet returns the local Tailscale daemon when the server should
+// serve the tailnet and Tailscale runs here.
+func openTailnet(reachable bool) server.Tailnet {
+	if !reachable {
+		return nil
+	}
+	daemon, err := tailnet.Open()
+	if err != nil {
+		return nil
+	}
+	return daemon
+}
+
 // announce tells the user how to connect a client to this server.
-func (a *app) announce(listen string) {
+func (a *app) announce(listen, tailnet string) {
 	_, _ = fmt.Fprintf(a.io.Err, "ev: serving on %s\n", a.paths.socket())
+	if tailnet != "" {
+		_, _ = fmt.Fprintf(a.io.Err, "ev: your tailnet devices reach this machine on %s\n", tailnet)
+	}
 	if listen == "" {
 		return
 	}

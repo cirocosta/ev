@@ -49,10 +49,7 @@ func (a *app) connect(ctx context.Context, o *options) (target, error) {
 	}
 	r, ok := file.Remotes[name]
 	if !ok {
-		return target{}, fmt.Errorf(
-			"no remote %q; add one with: ev remote add NAME --url URL",
-			o.remote,
-		)
+		return a.tailnetTarget(ctx, name)
 	}
 	c, err := client.Remote(r.URL, r.Token, a.clientID)
 	if err != nil {
@@ -62,6 +59,29 @@ func (a *app) connect(ctx context.Context, o *options) (target, error) {
 		return target{}, fmt.Errorf("remote %s: %w", name, err)
 	}
 	return target{client: c, name: name}, nil
+}
+
+// tailnetTarget connects to the ev server of the tailnet machine called
+// name; this machine's own name means the local server.
+func (a *app) tailnetTarget(ctx context.Context, name string) (target, error) {
+	machines, err := a.discover(ctx)
+	if err != nil {
+		return target{}, fmt.Errorf("no remote %q, and no tailnet to find it in: %w", name, err)
+	}
+	m, ok := byName(machines, name)
+	switch {
+	case !ok:
+		return target{}, fmt.Errorf("no machine %q; ev machines lists them", name)
+	case m.Self:
+		c, err := a.local(ctx)
+		return target{client: c}, err
+	case m.client == nil:
+		return target{}, fmt.Errorf(
+			"%s runs no ev server; run any ev command there to start one",
+			m.Name,
+		)
+	}
+	return target{client: m.client, name: m.Name}, nil
 }
 
 func (a *app) socketClient() *client.Client {

@@ -55,11 +55,7 @@ func (a *app) resume(ctx context.Context, args []string) error {
 	if !a.terminal() {
 		return errors.New("ev resume needs a terminal")
 	}
-	t, err := a.connect(ctx, &o)
-	if err != nil {
-		return err
-	}
-	info, err := a.find(ctx, t, &o, strings.Join(rest, ""))
+	t, info, err := a.locate(ctx, &o, strings.Join(rest, ""))
 	if err != nil {
 		return err
 	}

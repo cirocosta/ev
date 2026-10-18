@@ -356,10 +356,14 @@ func TestListDescribesLoadedAndStoredSessions(t *testing.T) {
 	sub := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "list me")
 	await(t, sub, event.TypeTurnEnd)
+	if err := s.Close("a"); err != nil {
+		t.Fatal(err)
+	}
 	other := newHarness(t)
 	other.manager.deps.Dir = h.manager.deps.Dir
 	infos, err := other.manager.List()
-	if err != nil || len(infos) != 1 || infos[0].Title != "list me" || infos[0].Cwd != h.dir {
+	if err != nil || len(infos) != 1 || infos[0].Title != "list me" || infos[0].Cwd != h.dir ||
+		infos[0].Status != StatusClosed {
 		t.Fatalf("list = %+v, %v", infos, err)
 	}
 }

@@ -40,6 +40,12 @@ type Config struct {
 	Dir string
 	// Build identifies the server binary.
 	Build string
+	// Name is the machine's tailnet name, empty without Tailscale.
+	Name string
+	// Tailnet, when set, makes the server reachable on this machine's
+	// Tailscale address by the devices of its owner, and lets local
+	// clients discover the other machines.
+	Tailnet Tailnet
 	// Shutdown stops the server; only trusted clients may call it.
 	Shutdown func()
 }
@@ -48,6 +54,7 @@ type Config struct {
 type Info struct {
 	API   int    `json:"api"`
 	Build string `json:"build"`
+	Name  string `json:"name,omitzero"`
 }
 
 // CreateRequest starts a session.
@@ -86,6 +93,15 @@ const (
 // socket, skip authentication and may stop the server and pass the
 // client's environment to its sessions; others require token.
 func Handler(config Config, trusted bool, token string) http.Handler {
+	if trusted {
+		return routes(config, true)
+	}
+	return authenticate(routes(config, false), token)
+}
+
+// routes serves the API without authentication; trusted routes may stop
+// the server and pass the client's environment to its sessions.
+func routes(config Config, trusted bool) http.Handler {
 	h := &handler{config: config, trusted: trusted}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", h.info)
@@ -98,10 +114,8 @@ func Handler(config Config, trusted bool, token string) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/claim", h.claim)
 	mux.HandleFunc("POST /v1/sessions/{id}/close", h.close)
 	mux.HandleFunc("POST /v1/shutdown", h.shutdown)
-	if trusted {
-		return mux
-	}
-	return authenticate(mux, token)
+	mux.HandleFunc("GET /v1/machines", h.machines)
+	return mux
 }
 
 // authenticate requires the bearer token and rejects browsers, which
@@ -128,7 +142,7 @@ type handler struct {
 }
 
 func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
-	reply(w, Info{API: API, Build: h.config.Build})
+	reply(w, Info{API: API, Build: h.config.Build, Name: h.config.Name})
 }
 
 func (h *handler) create(w http.ResponseWriter, r *http.Request) {

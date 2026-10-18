@@ -82,7 +82,32 @@ func (a *app) find(ctx context.Context, t target, o *options, ref string) (sessi
 			len(matches),
 		)
 	}
-	return session.Info{}, fmt.Errorf("no session %q on the %s", ref, t.label())
+	return session.Info{}, fmt.Errorf("%w %q on the %s", errNoSession, ref, t.label())
+}
+
+var errNoSession = errors.New("no session")
+
+// locate finds the session that ref names on the server that o names. When
+// o names none and ref is an id, it also looks on the tailnet's machines.
+func (a *app) locate(ctx context.Context, o *options, ref string) (target, session.Info, error) {
+	t, err := a.connect(ctx, o)
+	if err != nil {
+		return target{}, session.Info{}, err
+	}
+	info, err := a.find(ctx, t, o, ref)
+	if !errors.Is(err, errNoSession) || o.remote != "" || ref == "" || ref == "last" {
+		return t, info, err
+	}
+	machines, discoverErr := a.discover(ctx)
+	if discoverErr != nil {
+		return t, info, err
+	}
+	for _, other := range servers(machines) {
+		if found, findErr := a.find(ctx, other, o, ref); findErr == nil {
+			return other, found, nil
+		}
+	}
+	return t, info, fmt.Errorf("%w %q on any machine", errNoSession, ref)
 }
 
 func (a *app) findLast(t target, o *options, infos []session.Info) (session.Info, error) {
@@ -115,15 +140,49 @@ func (a *app) sessions(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return writeSessions(a.io.Out, infos)
+	if o.remote != "" {
+		return writeSessions(a.io.Out, tag(t.name, infos))
+	}
+	machines, _ := a.discover(ctx)
+	here := "local"
+	if len(machines) > 0 {
+		here = machines[0].Name
+	}
+	rows := append(tag(here, infos), a.tailnetSessions(ctx, machines)...)
+	return writeSessions(a.io.Out, rows)
 }
 
-func writeSessions(out io.Writer, infos []session.Info) error {
+// tailnetSessions lists the sessions of the other machines of the tailnet.
+func (a *app) tailnetSessions(ctx context.Context, machines []machine) []row {
+	var rows []row
+	for _, t := range servers(machines) {
+		if infos, err := t.client.List(ctx); err == nil {
+			rows = append(rows, tag(t.name, infos)...)
+		}
+	}
+	return rows
+}
+
+// row is a session on a machine.
+type row struct {
+	machine string
+	session.Info
+}
+
+func tag(machine string, infos []session.Info) []row {
+	rows := make([]row, len(infos))
+	for i, info := range infos {
+		rows[i] = row{machine, info}
+	}
+	return rows
+}
+
+func writeSessions(out io.Writer, rows []row) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ID\tSTATUS\tUPDATED\tDIRECTORY\tTITLE")
-	for _, info := range infos {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
-			info.ID[:12], info.Status, ago(info.Updated), info.Cwd, info.Title)
+	_, _ = fmt.Fprintln(w, "ID\tMACHINE\tSTATUS\tUPDATED\tDIRECTORY\tTITLE")
+	for _, r := range rows {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			r.ID[:12], r.machine, r.Status, ago(r.Updated), r.Cwd, r.Title)
 	}
 	return w.Flush()
 }
@@ -153,11 +212,7 @@ func (a *app) close(ctx context.Context, args []string) error {
 	if len(rest) != 1 {
 		return errUsage
 	}
-	t, err := a.connect(ctx, &o)
-	if err != nil {
-		return err
-	}
-	info, err := a.find(ctx, t, &o, rest[0])
+	t, info, err := a.locate(ctx, &o, rest[0])
 	if err != nil {
 		return err
 	}

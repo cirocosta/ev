@@ -19,7 +19,8 @@ Usage:
   ev [flags] [PROMPT]           start an interactive session
   ev ask [flags] PROMPT         run one turn and print the answer
   ev resume [flags] [ID|last]   attach to a session
-  ev sessions [--remote NAME]   list sessions
+  ev sessions [--remote NAME]   list sessions, on every machine
+  ev machines                   list the machines of your tailnet
   ev close [--remote NAME] ID   end a session
   ev serve [--listen ADDR]      run the server in the foreground
   ev stop                       stop the local server
@@ -28,7 +29,8 @@ Usage:
   ev version
 
 Flags:
-  --remote NAME          use a remote server (default: the local one)
+  --remote NAME          use the server of a tailnet machine or a saved
+                         remote (default: the local one)
   --cwd DIR              session directory (default: current directory;
                          for a remote server, its start directory)
   --model ID             model (default from ~/.ev/settings.json)
@@ -128,6 +130,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		"ask":      a.ask,
 		"resume":   a.resume,
 		"sessions": a.sessions,
+		"machines": a.machines,
 		"close":    a.close,
 		"serve":    a.serve,
 		"stop":     a.stop,

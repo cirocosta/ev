@@ -207,7 +207,26 @@ func (m *Manager) peek(id string, entry fs.DirEntry) (Info, error) {
 			info.Title = event.Title(e.Input.Text)
 		}
 	}
+	if closed(file) {
+		info.Status = StatusClosed
+	}
 	return info, nil
+}
+
+// closed reports whether the last event of a log closed its session.
+func closed(file *os.File) bool {
+	stat, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	const tail = 512
+	buffer := make([]byte, min(stat.Size(), tail))
+	if _, err := file.ReadAt(buffer, stat.Size()-int64(len(buffer))); err != nil {
+		return false
+	}
+	lines := strings.Split(strings.TrimSpace(string(buffer)), "\n")
+	var last event.Event
+	return json.Unmarshal([]byte(lines[len(lines)-1]), &last) == nil && last.Type == event.TypeClose
 }
 
 // Shutdown stops every loaded session.

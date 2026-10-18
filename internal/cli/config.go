@@ -81,6 +81,18 @@ func (p paths) defaults(getenv func(string) string) event.Settings {
 	return settings
 }
 
+// tailscale reports whether the server serves the tailnet: true unless
+// ~/.ev/settings.json says "tailscale": false.
+func (p paths) tailscale() bool {
+	var file struct {
+		Tailscale *bool `json:"tailscale"`
+	}
+	if data, err := os.ReadFile(filepath.Join(p.ConfigDir, "settings.json")); err == nil {
+		_ = json.Unmarshal(data, &file)
+	}
+	return file.Tailscale == nil || *file.Tailscale
+}
+
 // window returns the context size of model from ~/.ev/models.json.
 func (p paths) window(model string) int {
 	var models []struct {
