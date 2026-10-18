@@ -334,6 +334,7 @@ impl SessionView {
     }
 
     fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
+        let _trace = crate::perf::span("apply");
         let mut reset = false;
         for message in batch {
             match message {
@@ -413,7 +414,10 @@ impl SessionView {
         self.sync_children(cx);
         self.relayout(reset);
         self.flame.replace(None);
-        self.summary = summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset());
+        self.summary = {
+            let _trace = crate::perf::span("summarize");
+            summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset())
+        };
         let placeholder = if self.transcript.state.turn.is_some() {
             "Steer the running turn"
         } else {
@@ -910,6 +914,7 @@ impl SessionView {
     /// Lays the rows out again and has the list measure only those that
     /// changed: a splice moves a reader scrolled inside it to its start.
     fn relayout(&mut self, reset: bool) {
+        let _trace = crate::perf::span("relayout");
         let rows: Vec<(Row, u64)> = rows(&self.transcript, &self.folds, &self.children)
             .into_iter()
             .map(|row| {
