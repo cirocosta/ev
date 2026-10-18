@@ -185,6 +185,36 @@ of the tailnet and probes the ev ports of each in parallel. Clients then
 resolve `--remote NAME` to a machine, list sessions on every machine, and
 resume or close a session wherever it is.
 
+## Subagents
+
+A subagent is an ordinary session with a `parent` link (session, machine,
+and tool call) in its `session` event. The `subagent` tool creates it
+through the same client that `ev --remote` uses, on the local socket or on
+a machine that discovery found, submits the task, and follows the child's
+events until the task's turn ends; the result is the child's last answer,
+capped at 16 KiB.
+
+The child's id is derived from the parent session and the tool call, and
+the task's input id from the child's id, so a call that is retried after a
+crash or a dropped connection finds the same child and submits nothing new.
+Consecutive `subagent` calls in one response run in parallel, at most 4,
+and their results are recorded in call order. A child cannot start
+subagents (depth 1).
+
+The parent's turn owns its children: interrupting it interrupts them, and a
+child's approval in ask mode is asked in the parent and the answer sent to
+the child. Two minutes without a connection end the call as `unreachable`,
+and 30 minutes end it as `timeout`; the child keeps running in both cases,
+and the result says how to wait for it again (`session=<id>`). After a
+crash, an open subagent call names its child the same way.
+
+To choose a machine, the model calls the `machines` tool. `/v1/info`
+carries host facts (OS, architecture, CPUs, load, memory, and session
+counts), which discovery reads in the same probe that finds the server; the
+server remembers where each machine answered and reuses a list for 5
+seconds, so the call stays cheap. The instructions recommend other
+machines only for work that needs no local state.
+
 ## Packages
 
 | Package | Role |
@@ -196,5 +226,6 @@ resume or close a session wherever it is.
 | `llm`, `fsutil` | the Codex Responses provider and its credentials |
 | `tailnet` | the local Tailscale daemon: machines and whois |
 | `server`, `client` | the HTTP API and its client |
+| `subagent` | the subagent and machines tools: child sessions anywhere |
 | `term` | the terminal editor, key decoding, and the event view |
 | `cli` | commands, the terminal client loop, the local server, remotes |

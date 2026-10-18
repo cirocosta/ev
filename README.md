@@ -84,6 +84,24 @@ ssh host cat ~/.local/state/ev/server-token | ev remote add host --url http://19
 
 Use a private network; the server speaks plain HTTP.
 
+## Subagents
+
+The model can hand a self-contained task to a subagent: a child session on
+this machine or on another machine of your tailnet. Ask for it in plain
+words, such as "run the tests on xps and gcp-tokyo-01 in parallel". Up to
+4 subagents run at once, and the parent waits for their answers.
+
+```sh
+ev machines                    # CPUs, load, free memory, and running sessions
+ev sessions                    # children show their parent in PARENT
+ev resume 9c0d11aa2b3c         # watch or steer a child; its id is in the result
+```
+
+Esc in the parent stops its subagents. In ask mode, a child's approvals
+appear in the parent, such as
+`approve subagent on xps 9c0d11aa2b3c: run make test? [y/N]`. Subagents
+cannot start subagents.
+
 ## Files
 
 ev keeps its state in `$EV_STATE` (default `~/.local/state/ev`): the local
