@@ -49,6 +49,10 @@ pub const CASES: &[Case] = &[
     Case::new("diagram.large_sequence", 60_000, |_| {
         large_layouts(&large_sequence())
     }),
+    // a state diagram near the limits takes about 12 ms.
+    Case::new("diagram.large_state", 60_000, |_| {
+        large_layouts(&large_state())
+    }),
     // a frame of diagrams laid out only tessellates their paths.
     Case::new("diagram.scroll", 1_000, diagram_scroll),
     // refs: an answer with more refs than a server keeps streams like any
@@ -621,7 +625,11 @@ fn diagram_scroll(_: &mut App) -> Vec<Duration> {
     let answer = example_diagrams()
         .iter()
         .fold(String::new(), |mut answer, (name, source)| {
-            let _ = write!(answer, "The {name} diagram:\n\n```mermaid\n{source}```\n\n");
+            let source = source.trim_end();
+            let _ = write!(
+                answer,
+                "The {name} diagram:\n\n```mermaid\n{source}\n```\n\n"
+            );
             answer
         });
     let blocks = crate::markdown::parse(&answer);
@@ -694,6 +702,18 @@ fn example_diagrams() -> Vec<(String, String)> {
             out.push((name, std::fs::read_to_string(path).unwrap()));
         }
     }
+    let states = format!(
+        "{}/../ev-mermaid/tests/pele/state.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let states: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(states).unwrap()).unwrap();
+    for (i, case) in states.iter().enumerate() {
+        out.push((
+            format!("state/{i:02}"),
+            case["source"].as_str().unwrap().to_string(),
+        ));
+    }
     out.push((
         "pele/subgraphs".into(),
         "flowchart LR\n  outside --> subgraph1\n  outside --> top2\n  subgraph subgraph1\n    top1[top] --> bottom1[bottom]\n  end\n  subgraph subgraph2\n    top2[top] --> bottom2[bottom]\n  end\n".into(),
@@ -733,6 +753,36 @@ fn large_flowchart() -> String {
             let _ = writeln!(s, "  n{a} -->|edge {e}| n{b}");
         } else {
             let _ = writeln!(s, "  n{a} --> n{b}");
+        }
+    }
+    s
+}
+
+/// A state diagram near the limits: 400 states, half of them in 20
+/// composites, and 991 transitions, a tenth of them labeled.
+fn large_state() -> String {
+    let mut state = 11u64;
+    let mut next = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % n
+    };
+    let mut s = String::from("stateDiagram-v2\n  [*] --> s0\n");
+    for g in 0..20 {
+        let _ = writeln!(s, "  state Group{g} {{\n    [*] --> s{}", g * 10);
+        for n in 0..9 {
+            let _ = writeln!(s, "    s{} --> s{}", g * 10 + n, g * 10 + n + 1);
+        }
+        s.push_str("  }\n");
+    }
+    for e in 0..790 {
+        let a = 200 + next(200);
+        let b = 200 + (a - 200 + 1 + next(20)) % 200;
+        if e % 10 == 0 {
+            let _ = writeln!(s, "  s{a} --> s{b} : step {e}");
+        } else {
+            let _ = writeln!(s, "  s{a} --> s{b}");
         }
     }
     s
