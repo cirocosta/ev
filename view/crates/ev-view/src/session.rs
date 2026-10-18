@@ -989,7 +989,9 @@ impl SessionView {
                 if key.call.is_none() {
                     return card;
                 }
+                // a child's words read quieter and smaller than the parent's.
                 div()
+                    .text_size(px(13.))
                     .text_color(theme::muted())
                     .child(card)
                     .into_any_element()
@@ -1104,6 +1106,8 @@ impl SessionView {
         };
         match row {
             Row::Nested(..) => 0.,
+            // a child's steps end with a little air under their rule.
+            _ if matches!(previous, Some(Row::Child(..))) => 6.,
             _ if quiet(Some(row)) && quiet(previous) => 0.,
             _ if quiet(Some(row)) => 6.,
             _ => 10.,
