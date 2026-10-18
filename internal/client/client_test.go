@@ -1,0 +1,283 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cirocosta/gx/internal/event"
+	"github.com/cirocosta/gx/internal/llm"
+	"github.com/cirocosta/gx/internal/server"
+	"github.com/cirocosta/gx/internal/session"
+)
+
+const token = "secret-token"
+
+// echo answers every request with the last user message.
+type echo struct{}
+
+func (echo) Model() string { return "echo" }
+
+func (echo) Complete(
+	_ context.Context,
+	request llm.Request,
+	stream llm.Stream,
+) (llm.Response, error) {
+	text := "echo: " + request.Messages[len(request.Messages)-1].Text
+	stream.Text(text)
+	return llm.Response{Message: llm.Message{Role: llm.Assistant, Text: text}}, nil
+}
+
+type testServer struct {
+	http   *httptest.Server
+	client *Client
+	dir    string
+}
+
+func start(t *testing.T) *testServer {
+	t.Helper()
+	manager, err := session.NewManager(session.Deps{
+		Dir:      filepath.Join(t.TempDir(), "sessions"),
+		Provider: func(event.Settings) (llm.Provider, error) { return echo{}, nil },
+		Window:   100000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := server.Config{
+		Sessions: manager,
+		Defaults: event.Settings{Model: "echo", Permissions: event.FullAccess},
+		Dir:      t.TempDir(),
+		Build:    "test",
+	}
+	ts := httptest.NewServer(server.Handler(config, false, token))
+	t.Cleanup(func() {
+		ts.CloseClientConnections()
+		ts.Close()
+		_ = manager.Shutdown()
+	})
+	c, err := Remote(ts.URL, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testServer{http: ts, client: c, dir: config.Dir}
+}
+
+func (s *testServer) create(t *testing.T) string {
+	t.Helper()
+	id := randomID()
+	if _, err := s.client.Create(t.Context(), server.CreateRequest{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+var (
+	idMu sync.Mutex
+	ids  int
+)
+
+func randomID() string {
+	idMu.Lock()
+	defer idMu.Unlock()
+	ids++
+	const hex = "0123456789abcdef"
+	b := []byte("00000000000000000000000000000000")
+	for i, n := len(b)-1, ids; n > 0; i, n = i-1, n/16 {
+		b[i] = hex[n%16]
+	}
+	return string(b)
+}
+
+// collect follows a session until stop returns true for an event.
+func collect(t *testing.T, c *Client, o FollowOptions, stop func(event.Event) bool) []event.Event {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var events []event.Event
+	errStop := errors.New("stop")
+	err := c.Follow(ctx, o, func(e event.Event) error {
+		events = append(events, e)
+		if stop(e) {
+			return errStop
+		}
+		return nil
+	})
+	if !errors.Is(err, errStop) {
+		t.Fatalf("follow: %v", err)
+	}
+	return events
+}
+
+func TestAskFlowOverHTTP(t *testing.T) {
+	s := start(t)
+	id := s.create(t)
+	input := event.Input{ID: randomID(), Mode: event.Queue, Text: "hello"}
+	submitted := false
+	events := collect(t, s.client, FollowOptions{Session: id, Client: "a", Claim: true},
+		func(e event.Event) bool {
+			if e.Type == event.TypeLive && !submitted {
+				submitted = true
+				if err := s.client.Submit(t.Context(), id, "a", input); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return e.Type == event.TypeTurnEnd
+		})
+	var answer string
+	for _, e := range events {
+		if e.Type == event.TypeMessage && e.Message.Role == llm.Assistant {
+			answer = e.Message.Text
+		}
+	}
+	if answer != "echo: hello" {
+		t.Fatalf("answer = %q", answer)
+	}
+	// a retry of the same input is accepted without effect.
+	if err := s.client.Submit(t.Context(), id, "a", input); err != nil {
+		t.Fatal(err)
+	}
+	infos, err := s.client.List(t.Context())
+	if err != nil || len(infos) != 1 || infos[0].Status != session.StatusIdle {
+		t.Fatalf("list = %+v, %v", infos, err)
+	}
+}
+
+func TestFollowResumesAfterTheLastEvent(t *testing.T) {
+	s := start(t)
+	id := s.create(t)
+	if err := s.client.Submit(
+		t.Context(),
+		id,
+		"a",
+		event.Input{ID: randomID(), Mode: event.Queue, Text: "one"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	first := collect(t, s.client, FollowOptions{Session: id, Client: "a"},
+		func(e event.Event) bool { return e.Type == event.TypeTurnEnd })
+	last := first[len(first)-1].Seq
+	if err := s.client.Submit(
+		t.Context(),
+		id,
+		"a",
+		event.Input{ID: randomID(), Mode: event.Queue, Text: "two"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	second := collect(t, s.client, FollowOptions{Session: id, Client: "a", After: last},
+		func(e event.Event) bool { return e.Type == event.TypeTurnEnd })
+	if second[0].Seq != last+1 {
+		t.Fatalf("resumed at %d after %d", second[0].Seq, last)
+	}
+}
+
+func TestFollowReportsALostConnection(t *testing.T) {
+	s := start(t)
+	id := s.create(t)
+	var once sync.Once
+	sawLost := false
+	collect(t, s.client, FollowOptions{Session: id, Client: "a"}, func(e event.Event) bool {
+		switch e.Type {
+		case event.TypeLive:
+			once.Do(s.http.CloseClientConnections)
+		case TypeLost:
+			sawLost = true
+		case TypeRestored:
+			return true
+		}
+		return false
+	})
+	if !sawLost {
+		t.Fatal("no lost notice before the restore")
+	}
+}
+
+func TestOnlyTheControllerActs(t *testing.T) {
+	s := start(t)
+	id := s.create(t)
+	if err := s.client.Submit(
+		t.Context(),
+		id,
+		"a",
+		event.Input{ID: randomID(), Mode: event.Queue, Text: "x"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	err := s.client.Submit(
+		t.Context(),
+		id,
+		"b",
+		event.Input{ID: randomID(), Mode: event.Queue, Text: "y"},
+	)
+	if !IsCode(err, server.CodeNotController) {
+		t.Fatalf("second client: %v", err)
+	}
+}
+
+func TestTokenAndOriginAreChecked(t *testing.T) {
+	s := start(t)
+	wrong, err := Remote(s.http.URL, "wrong")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wrong.List(t.Context()); !IsCode(err, server.CodeUnauthorized) {
+		t.Fatalf("wrong token: %v", err)
+	}
+	request, _ := http.NewRequest(http.MethodGet, s.http.URL+"/v1/sessions", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Origin", "https://example.com")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("browser request = %d", response.StatusCode)
+	}
+	if err := s.client.Shutdown(t.Context()); !IsCode(err, server.CodeForbidden) {
+		t.Fatalf("remote shutdown: %v", err)
+	}
+}
+
+func TestRemoteRefusesRedirects(t *testing.T) {
+	target := start(t)
+	redirect := httptest.NewServer(
+		http.RedirectHandler(target.http.URL+"/v1/sessions", http.StatusFound),
+	)
+	t.Cleanup(redirect.Close)
+	c, err := Remote(redirect.URL, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.List(t.Context()); err == nil {
+		t.Fatal("followed a redirect")
+	}
+}
+
+func TestSocketClient(t *testing.T) {
+	dir, err := os.MkdirTemp("", "gx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "s.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := &http.Server{Handler: server.Handler(server.Config{Build: "b"}, true, "")}
+	go func() { _ = ts.Serve(listener) }()
+	t.Cleanup(func() { _ = ts.Close() })
+	info, err := Socket(path).Info(t.Context())
+	if err != nil || info.API != server.API || info.Build != "b" {
+		t.Fatalf("info = %+v, %v", info, err)
+	}
+}

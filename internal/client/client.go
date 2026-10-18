@@ -1,0 +1,212 @@
+// Package client talks to a gx server: over the local socket, or over TCP
+// with a token.
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/cirocosta/gx/internal/event"
+	"github.com/cirocosta/gx/internal/server"
+	"github.com/cirocosta/gx/internal/session"
+)
+
+const maxResponse = 16 << 20
+
+// Error is a request the server refused.
+type Error struct {
+	Status int
+	Code   string
+	Text   string
+}
+
+func (e *Error) Error() string { return e.Text }
+
+// IsCode reports whether err is a server error with code.
+func IsCode(err error, code string) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == code
+}
+
+// Client is a connection to one server.
+type Client struct {
+	base  string
+	token string
+	http  *http.Client
+	// stream has no timeout, for event streams.
+	stream *http.Client
+}
+
+// Socket returns a client of the server on the local socket at path.
+func Socket(path string) *Client {
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, "unix", path)
+		},
+	}
+	return newClient("http://gx", "", transport)
+}
+
+// Remote returns a client of the server at rawURL that authenticates with
+// token. It never uses a proxy or follows a redirect, so the token goes
+// only to that server.
+func Remote(rawURL, token string) (*Client, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return nil, fmt.Errorf("invalid server URL %q", rawURL)
+	}
+	transport := &http.Transport{Proxy: nil, ForceAttemptHTTP2: true}
+	return newClient(strings.TrimSuffix(rawURL, "/"), token, transport), nil
+}
+
+func newClient(base, token string, transport *http.Transport) *Client {
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{
+		base:  base,
+		token: token,
+		http: &http.Client{
+			Transport:     transport,
+			Timeout:       30 * time.Second,
+			CheckRedirect: noRedirect,
+		},
+		stream: &http.Client{Transport: transport, CheckRedirect: noRedirect},
+	}
+}
+
+// Info describes the server.
+func (c *Client) Info(ctx context.Context) (server.Info, error) {
+	var info server.Info
+	return info, c.call(ctx, http.MethodGet, "/v1/info", nil, &info)
+}
+
+// Create starts a session, or returns it when request.ID exists.
+func (c *Client) Create(ctx context.Context, request server.CreateRequest) (session.Info, error) {
+	var info session.Info
+	return info, c.call(ctx, http.MethodPost, "/v1/sessions", request, &info)
+}
+
+// List describes the server's sessions, most recent first.
+func (c *Client) List(ctx context.Context) ([]session.Info, error) {
+	var infos []session.Info
+	return infos, c.call(ctx, http.MethodGet, "/v1/sessions", nil, &infos)
+}
+
+// Submit sends input, retrying with the same id until the server answers.
+// The server accepts an id once, so a retry cannot run input twice.
+func (c *Client) Submit(ctx context.Context, id, client string, input event.Input) error {
+	request := server.InputRequest{Client: client, Input: input}
+	return retry(ctx, func() error {
+		return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/input", request, nil)
+	})
+}
+
+// Interrupt interrupts turn if it still runs.
+func (c *Client) Interrupt(ctx context.Context, id, client, turn string) error {
+	request := server.InterruptRequest{Client: client, Turn: turn}
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/interrupt", request, nil)
+}
+
+// Decide answers an approval; only the first answer counts.
+func (c *Client) Decide(ctx context.Context, id, client string, decision event.Decision) error {
+	request := server.DecideRequest{Client: client, Decision: decision}
+	return retry(ctx, func() error {
+		return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/decide", request, nil)
+	})
+}
+
+// Close ends a session.
+func (c *Client) Close(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/close", struct{}{}, nil)
+}
+
+// Shutdown stops a local server.
+func (c *Client) Shutdown(ctx context.Context) error {
+	return c.call(ctx, http.MethodPost, "/v1/shutdown", struct{}{}, nil)
+}
+
+func (c *Client) call(ctx context.Context, method, path string, body, out any) error {
+	request, err := c.request(ctx, method, path, body)
+	if err != nil {
+		return err
+	}
+	response, err := c.http.Do(request)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = response.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponse))
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusOK {
+		return responseError(response.StatusCode, data)
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}
+
+func (c *Client) request(
+	ctx context.Context,
+	method, path string,
+	body any,
+) (*http.Request, error) {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(data)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		request.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	return request, nil
+}
+
+func responseError(status int, data []byte) error {
+	var body server.ErrorBody
+	if json.Unmarshal(data, &body) != nil || body.Error == "" {
+		body.Error = fmt.Sprintf("server answered %d", status)
+	}
+	return &Error{Status: status, Code: body.Code, Text: body.Error}
+}
+
+// retry repeats a request that failed in transit, with a growing delay,
+// until it gets an answer or ctx ends. Answers that refuse the request are
+// returned at once.
+func retry(ctx context.Context, request func() error) error {
+	delay := 100 * time.Millisecond
+	for {
+		err := request()
+		var refused *Error
+		if err == nil || errors.As(err, &refused) || ctx.Err() != nil {
+			return err
+		}
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return err
+		}
+		delay = min(2*delay, 3*time.Second)
+	}
+}
