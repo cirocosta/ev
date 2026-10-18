@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="edson" role="img" aria-label="Flowchart" width="1070.40" height="298.00" viewBox="0 0 1070.40 298.00"><style>
+.edson {color:var(--edson-fg,#1f2937);background:var(--edson-bg,#fff);font:14px monospace}
+.edson text {fill:currentColor;stroke:none;white-space:pre}
+.edson .node,.edson .participant {fill:var(--edson-surface,#f3f4f6);stroke:currentColor;stroke-width:1.5}
+.edson .edge,.edson .message,.edson .lifeline,.edson .actor {fill:none;stroke:currentColor;stroke-width:1.5}
+.edson .dashed,.edson .lifeline {stroke-dasharray:5 4}
+.edson .thick {stroke-width:3}
+.edson .arrowhead {fill:none;stroke:currentColor;stroke-width:1.5;stroke-dasharray:none}
+.edson .arrowhead.filled {fill:currentColor}
+.edson .label-bg {fill:var(--edson-bg,#fff);stroke:none}
+.edson .note {fill:var(--edson-note,#fff7cc);stroke:currentColor}
+.edson .fragment,.edson .cluster {fill:none;stroke:var(--edson-muted,#6b7280);stroke-width:1.5}
+.edson .activation {fill:var(--edson-surface,#e5e7eb);stroke:currentColor}
+.edson .title,.edson .fragment-label {font-weight:bold}
+</style><path d="M 866.60 149.00 L 704.20 149.00" class="edge connection"/><g transform="translate(704.20 149.00) rotate(180.00)"><path d="M -9 -4 L 0 0 L -9 4 Z" class="arrowhead filled"/></g><path d="M 613.80 149.00 L 456.60 149.00" class="edge connection"/><g transform="translate(456.60 149.00) rotate(180.00)"><path d="M -9 -4 L 0 0 L -9 4 Z" class="arrowhead filled"/></g><path d="M 366.20 149.00 L 242.60 149.00" class="edge connection"/><g transform="translate(242.60 149.00) rotate(180.00)"><path d="M -9 -4 L 0 0 L -9 4 Z" class="arrowhead filled"/></g><rect x="866.60" y="125.00" width="80.00" height="48.00" rx="0.00" class="node"/><text x="906.60" y="154.00" class="node-label" text-anchor="middle"><tspan x="906.60">SVG</tspan></text><rect x="613.80" y="125.00" width="90.40" height="48.00" rx="0.00" class="node"/><text x="659.00" y="154.00" class="node-label" text-anchor="middle"><tspan x="659.00">Layout</tspan></text><rect x="366.20" y="125.00" width="90.40" height="48.00" rx="0.00" class="node"/><text x="411.40" y="154.00" class="node-label" text-anchor="middle"><tspan x="411.40">Parser</tspan></text><rect x="85.00" y="125.00" width="157.60" height="48.00" rx="0.00" class="node"/><text x="163.80" y="154.00" class="node-label" text-anchor="middle"><tspan x="163.80">Mermaid source</tspan></text></svg>

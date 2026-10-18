@@ -1,0 +1,4 @@
+flowchart TD
+    Build & Test --> Package
+    Package --> Staging & Production
+    Staging -.-> Smoke[Smoke tests]

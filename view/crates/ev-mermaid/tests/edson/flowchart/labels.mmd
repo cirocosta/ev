@@ -1,0 +1,5 @@
+flowchart LR
+    Request[HTTP request] -->|parse| Router{Route?}
+    Router -- known --> Handler[Handler]
+    Router -- unknown --> NotFound[404]
+    Handler -->|"200 OK"| Response([Response])

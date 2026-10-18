@@ -1,0 +1,12 @@
+sequenceDiagram
+    autonumber
+    participant Client
+    participant API
+    participant DB
+    Client->>+API: GET /items
+    API->>+DB: SELECT items
+    DB-->>-API: rows
+    activate API
+    API->>API: Serialize
+    deactivate API
+    API-->>-Client: 200 OK

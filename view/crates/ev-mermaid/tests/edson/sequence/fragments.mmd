@@ -1,0 +1,17 @@
+sequenceDiagram
+    participant Client
+    participant Cache
+    participant Origin
+    loop Every request
+        Client->>Cache: Get key
+        alt Hit
+            Cache-->>Client: Value
+        else Miss
+            Cache->>Origin: Fetch
+            Origin-->>Cache: Value
+            Cache-->>Client: Value
+        end
+    end
+    opt Metrics enabled
+        Client-)Origin: Report latency
+    end

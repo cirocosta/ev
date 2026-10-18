@@ -1,0 +1,18 @@
+sequenceDiagram
+    autonumber 10 10
+    participant Coordinator
+    participant WorkerA as Worker A
+    participant WorkerB as Worker B
+    par Fan out
+        Coordinator->>WorkerA: Task 1
+    and
+        Coordinator->>WorkerB: Task 2
+    end
+    critical Commit results
+        WorkerA-->>Coordinator: Done
+    option Timeout
+        Coordinator-xWorkerB: Cancel
+    end
+    break Worker failed
+        WorkerB--)Coordinator: Error
+    end
