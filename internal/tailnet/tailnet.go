@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -123,6 +124,38 @@ func macCredentials() (port, token string, ok bool) {
 	data, err := os.ReadFile("/Library/Tailscale/sameuserproof-" + port)
 	token = strings.TrimSpace(string(data))
 	return port, token, err == nil && token != ""
+}
+
+// Lazy opens the daemon on first use, so that a slow first contact (macOS
+// checks a program's access to the Tailscale app's files) does not delay
+// its caller. If the daemon cannot be reached then, it never is.
+type Lazy struct {
+	once   sync.Once
+	daemon *Daemon
+	err    error
+}
+
+func (l *Lazy) open() (*Daemon, error) {
+	l.once.Do(func() { l.daemon, l.err = Open() })
+	return l.daemon, l.err
+}
+
+// Machines returns this machine and the others of the tailnet.
+func (l *Lazy) Machines(ctx context.Context) ([]Machine, error) {
+	d, err := l.open()
+	if err != nil {
+		return nil, err
+	}
+	return d.Machines(ctx)
+}
+
+// WhoIs identifies the device behind the remote address of a connection.
+func (l *Lazy) WhoIs(ctx context.Context, remote string) (Caller, error) {
+	d, err := l.open()
+	if err != nil {
+		return Caller{}, err
+	}
+	return d.WhoIs(ctx, remote)
 }
 
 // Machines returns this machine and the others of the tailnet.
