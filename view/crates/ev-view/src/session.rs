@@ -152,6 +152,8 @@ struct Folds {
     /// Files and cases of test runs the reader opened or folded, by call,
     /// file, and case: those that failed open, the others fold.
     tests: HashSet<(Key, usize, Option<usize>)>,
+    /// Diagrams shown as their source, by message and source hash.
+    sources: HashSet<(Key, u64)>,
 }
 
 impl Folds {
@@ -1140,6 +1142,31 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Shows a message's diagram as its source, or as a diagram again.
+    pub fn toggle_source(&mut self, key: Key, hash: u64, cx: &mut Context<Self>) {
+        Self::fold(&mut self.folds.sources, (key, hash));
+        self.relayout(false);
+        cx.notify();
+    }
+
+    /// What the reader may do with the diagrams of the message at `key`.
+    fn diagrams(&self, key: Key, view: &Entity<Self>) -> markdown::Diagrams {
+        let sources = self
+            .folds
+            .sources
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .map(|&(_, hash)| hash)
+            .collect();
+        let view = view.clone();
+        markdown::Diagrams {
+            sources: Rc::new(sources),
+            toggle: Some(Rc::new(move |hash, _, cx| {
+                view.update(cx, |v, cx| v.toggle_source(key, hash, cx));
+            })),
+        }
+    }
+
     /// Opens a plan into its steps, or folds it to its line.
     pub fn toggle_plan(&mut self, key: Key, cx: &mut Context<Self>) {
         Self::fold(&mut self.folds.plans, key);
@@ -1662,7 +1689,7 @@ impl SessionView {
             Some(Item::Assistant {
                 text, interrupted, ..
             }) => {
-                let markdown = markdown::render(&self.blocks(key, text));
+                let markdown = markdown::render(&self.blocks(key, text), &self.diagrams(key, view));
                 let card = cards::assistant(ix, text, markdown, *interrupted);
                 if key.call.is_none() {
                     return card;
@@ -1714,7 +1741,8 @@ impl SessionView {
         let text = &self.streamed.text;
         let mut growing = self.stream_markdown.borrow_mut();
         growing.update(text);
-        cards::assistant(ix, text, markdown::render_parts(&growing.parts()), false)
+        let markdown = markdown::render_parts(&growing.parts(), &markdown::Diagrams::default());
+        cards::assistant(ix, text, markdown, false)
     }
 
     fn tool_card(
@@ -2253,6 +2281,12 @@ fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
             u64::from(answer.is_some()) | u64::from(folds.calls.contains(&key)) << 1
         }
         Some(Item::User { .. }) => u64::from(folds.full.contains(&key)),
+        // a diagram shown as source is as tall as its source.
+        Some(Item::Assistant { .. }) => folds
+            .sources
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .fold(0, |shape, &(_, hash)| shape ^ hash),
         _ => 0,
     }
 }

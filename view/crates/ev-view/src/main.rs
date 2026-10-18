@@ -7,6 +7,7 @@ mod cli;
 mod commands;
 mod composer;
 mod crumbs;
+mod diagram;
 mod dump;
 mod editor;
 mod feed;

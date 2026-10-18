@@ -27,6 +27,12 @@ struct Palette {
     removed: u32,
     danger: u32,
     attention: u32,
+    /// Diagrams: their panel, node and group fills, outlines, and lines.
+    canvas: u32,
+    surface: u32,
+    surface_alt: u32,
+    outline: u32,
+    line: u32,
 }
 
 const LIGHT: Palette = Palette {
@@ -50,6 +56,11 @@ const LIGHT: Palette = Palette {
     removed: 0x00c0_4a3e,
     danger: 0x00c0_4a3e,
     attention: 0x002f_6fdf,
+    canvas: 0x00ff_ffff,
+    surface: 0x00f4_f2ec,
+    surface_alt: 0x00ec_eae3,
+    outline: 0x00d6_d3cb,
+    line: 0x0052_4f49,
 };
 
 const DARK: Palette = Palette {
@@ -73,6 +84,11 @@ const DARK: Palette = Palette {
     removed: 0x00ee_8f86,
     danger: 0x00ee_8f86,
     attention: 0x004c_8dff,
+    canvas: 0x0016_1514,
+    surface: 0x0024_2321,
+    surface_alt: 0x002e_2c29,
+    outline: 0x0044_413d,
+    line: 0x00b0_aca4,
 };
 
 thread_local! {
@@ -191,6 +207,20 @@ pub fn attention() -> Rgba {
 /// Text on an attention fill.
 pub fn on_attention() -> Rgba {
     rgb(0x00ff_ffff)
+}
+
+/// The color of a part of a diagram.
+pub fn diagram(role: ev_mermaid::Role) -> Rgba {
+    use ev_mermaid::Role;
+    match role {
+        Role::Canvas => pick(|p| p.canvas),
+        Role::Text => text(),
+        Role::Muted => muted(),
+        Role::Line => pick(|p| p.line),
+        Role::Surface => pick(|p| p.surface),
+        Role::SurfaceAlt => pick(|p| p.surface_alt),
+        Role::Border => pick(|p| p.outline),
+    }
 }
 
 pub const SANS: &str = "IBM Plex Sans";
