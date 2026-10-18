@@ -119,8 +119,7 @@ projects, and never changes them. `$EV_HOME` moves `~/.ev`.
 ## See every session with ev-view
 
 ev-view shows what your sessions do, on every machine, without a terminal
-attached. It only reads: it never takes control of a session, sends input,
-interrupts a turn, or decides an approval.
+attached, and lets you take part in them.
 
 - **Transcript**: the sessions of each machine on the left, grouped
   by directory, with subagent sessions under their parent. The selected
@@ -134,6 +133,15 @@ interrupts a turn, or decides an approval.
   subagent. Click a bar to jump to its call.
 - **Details**: the session's model, status, time split between model and
   tools, linked sessions, tool counts, and the files it read or changed.
+- **Message box**: under the transcript. Enter sends: into the running turn
+  at its next step, or as a new turn. Shift-Enter starts a new line, and
+  Cmd-Enter queues the message for the next turn. Stop (or Esc in the box)
+  stops the running turn, and a waiting approval has Approve and Deny.
+
+  One client controls a session at a time, and the last to take control
+  wins. ev-view takes control only when you ask: when another client has
+  it, the button reads "Take control and send", or a second Enter confirms.
+  A terminal that loses control says so, and Enter there takes it back.
 ev-view is written in Rust with [GPUI](https://www.gpui.rs), the UI
 framework of the Zed editor, which draws on the GPU through Metal. Install
 Rust with [rustup](https://rustup.rs) and put `~/.cargo/bin` on your
