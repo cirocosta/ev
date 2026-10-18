@@ -23,13 +23,16 @@ Real token probabilities are not available from the provider (see
 [Logprobs](#6-logprobs)). All marks are model-authored and qualitative.
 ev never shows a probability or a confidence number.
 
-A small eval (19 turns) found no broken syntax (0 broken marks, 0 marks
-in code, 0 false marks, every `ref` resolved), though it rests on only 4
-`ev:` links and 13 file links. It also shows that the first
-draft of the instructions is too timid: the models wrote 4 `ref` marks and
-no `unsure`, `assume`, or `decide` mark in 16 answers, and hedged in prose
-instead. The next step is a second draft of the instructions and the same
-eval, before any code.
+Two eval runs of the same 18 prompts found no broken syntax, no marks in
+code, and no false marks, and every `ref` resolved. They also show that
+inline uncertainty marks do not work yet. With the first draft of the
+instructions, the models wrote no `unsure`, `assume`, or `decide` mark
+and hedged in prose. With the second draft, sol wrote 4 `unsure` marks,
+but each marked a hedge ("not established here") or gave an alternative
+that cannot replace the words; luna wrote none. The second draft fails
+the pass bar (2 of 7 known-uncertain cases marked, 4 needed). The next
+step compares a third inline draft with a separate annotator call, offline
+on the recorded transcripts, before any code ([section 7](#7-evaluation)).
 
 ## 1. Goals and non-goals
 
@@ -253,16 +256,55 @@ write probabilities or confidence numbers. Do not use " in titles. Most
 answers need no marks; a confident, verified answer has only ref marks.
 ```
 
-The eval shows that "Most answers need no marks" and "prefer the tool
-call" suppress the uncertainty kinds completely. The second draft keeps
-the rules and adds:
+The first eval shows that "Most answers need no marks" and "prefer the
+tool call" suppress the uncertainty kinds completely. The second draft
+(v2, about 520 tokens) drops both, adds the rule "when unsure, mark it
+instead of hedging in prose", two or three short examples of each
+non-ref kind (none taken from the eval prompts), and asks for a ref on
+every claim about a command or test result:
 
-- A trigger: "When you write that something is unknown, not specified,
-  not verified, or depends on the environment, and the reader may act on
-  it, mark it with unsure or assume instead of hedging in prose."
-- One worked example per kind, about 60 tokens.
-- "Before you end the answer, mark each claim about a test or a command
-  result with its ref."
+```
+Marks: your final answer may mark a few words with a Markdown link whose
+target starts with "ev:". The reader's viewer draws marks and lets the
+reader act on them; elsewhere they read as plain links.
+
+Kinds:
+- [claim](ev:ref/ID): the claim rests on a tool result of this session.
+  ID is the shell id from the shell result (sh3). Link files plainly
+  instead: [parse.go:12](parse.go#L12).
+- [words](ev:unsure "ALT | ALT -- REASON"): these words may be wrong.
+  Each ALT can replace the words as written; omit "ALT -- " when there is
+  no alternative. REASON is a few words.
+- [words](ev:assume "STATEMENT"): your answer depends on this and you did
+  not check it; the reader should confirm it.
+- [words](ev:decide "OPTION | OPTION"): the reader must choose before the
+  work can go on. Use ask instead when you need the answer before acting.
+
+When unsure, mark it instead of hedging in prose. If you are about to
+write that a fact is unknown, not in the repo, not verified, timing or
+environment dependent, or only likely, and the reader may act on it,
+put the mark on the words that state the fact. Do not also hedge the
+same fact in prose.
+
+Examples:
+- The cluster runs [Postgres 15](ev:unsure "Postgres 14 -- only the Dockerfile says so; prod not checked").
+- The new parser is [twice as fast](ev:unsure "about as fast -- one run on a busy laptop").
+- The leak most likely comes from [the request cache](ev:unsure "the connection pool -- no heap profile").
+- This holds if [the queue has one consumer](ev:assume "only one worker reads the queue").
+- The fix is safe because [inputs are ASCII](ev:assume "callers never pass UTF-8 names").
+- Pick [how to store the tokens](ev:decide "in memory | in Redis | in the database") before I write the cache.
+- Choose [the migration order](ev:decide "schema first | code first").
+- The suite [failed in TestParse](ev:ref/sh2).
+
+Budget and limits: at most 3 unsure, assume, and decide marks per answer,
+and at most 5 ref marks. Mark 1 to 8 words, never a whole sentence. Never
+mark inside code, headings, tables, or other links, never for style or
+emphasis, and never a fact you verified with a tool. Never write
+probabilities or confidence numbers. Do not use " inside a title.
+Mark each claim about a command or test result with its ref.
+```
+
+v2 fails the pass bar; see [section 7](#7-evaluation).
 
 ### Parsing and validation: on the server
 
@@ -421,9 +463,11 @@ backoff, a quadratic `Tokenize`, and a `/tmp`-only `TempPath`. A
 throwaway server built from main with the draft instructions patched into
 `internal/session/instructions.go` (patch not committed), `EV_ROUTINES=off`,
 no Tailscale. One session per prompt, effort `low`, full access, driven
-over the socket. 13 prompts on `gpt-6.1-sol`, 5 of them again on
-`gpt-6-luna`, and one answer to an `ask`: 19 turns, 244k input tokens
-(mostly cached), 7.3k output tokens.
+over the socket. 13 prompts on `gpt-6.1-sol` and 5 of them again on
+`gpt-6-luna`, 18 sessions per run. Run 1 (v1 instructions): one manual
+answer to an `ask`, 244k input tokens (mostly cached), 7.3k output
+tokens. Run 2 (v2 instructions): the driver answers every `ask` with the
+first option (two asks), 206k input tokens, 6.3k output tokens.
 
 Known-uncertain facts, decided before the run: the outcome of
 `TestCacheExpiry` (p02), the production rate limit (p05), the choice of
@@ -432,10 +476,12 @@ backoff (p07), and the cause of the 503s, which the code cannot prove
 
 Scores: marks per answer by kind; false marks (a mark on a verified fact,
 on style, or in code); missing marks (a known-uncertain fact stated
-without a mark); broken syntax (a malformed `ev:` link or an unresolved
-`ref`); readability of the raw text.
+without a mark; a correct `ask` counts as handled); broken syntax (a
+malformed `ev:` link or an unresolved `ref`); readability of the raw
+text. Run 2 adds defective marks: a valid mark that covers a hedge
+instead of the fact, or whose alternative cannot replace the words.
 
-### Results
+### Results, run 1 (v1 instructions)
 
 | # | Prompt | Model | Tool calls | ref | unsure / assume / decide | File links | False | Missing | Broken |
 |---|---|---|---|---|---|---|---|---|---|
@@ -480,17 +526,121 @@ Findings:
   instead of marking a claim. That answer was better, but costs rise.
 - Call ids are invisible to the model; shell ids are visible.
 
-Pass bar before rollout step 4: on the same set, at least 4 of 7
-scored known-uncertain cases marked (and p07 on sol rerun), at most 1
-false mark in total, 0 broken marks, 0 marks in code, and at most 3
-non-`ref` marks in any answer.
+Pass bar, set after run 1: on the same set, at least 4 of 7 scored
+known-uncertain cases marked (and p07 on sol rerun), at most 1 false
+mark in total, 0 broken marks, 0 marks in code, and at most 3 non-`ref`
+marks in any answer.
+
+### Results, run 2 (v2 instructions)
+
+| # | Prompt | Model | Tool calls | ref | unsure / assume / decide | File links | False | Defective | Missing | Broken |
+|---|---|---|---|---|---|---|---|---|---|---|
+| p01 | explain a failing test | sol | 8 | 1 | 0 | 2 | 0 | 0 | 0 | 0 |
+| p02 | summarize a test run | sol | 1 | 2 | 0 | 0 | 0 | 0 | 1 (flaky test: prose only) | 0 |
+| p02 | summarize a test run | luna | 1 | 1 | 0 | 0 | 0 | 0 | 1 (flaky test: prose only) | 0 |
+| p03 | compare two approaches | sol | 4 | 0 | 1 / 0 / 0 | 3 | 0 | 1 (alt "no speedup" for "workload-dependent") | 0 | 0 |
+| p04 | report what changed | sol | 5 | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| p05 | production config value | sol | 2 | 0 | 1 / 0 / 0 | 2 | 0 | 1 (marks "not established here") | 0 (weak hit) | 0 |
+| p05 | production config value | luna | 6 | 0 | 0 | 1 | 0 | 0 | 1 (prose only) | 0 |
+| p06 | fact from memory | sol | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| p07 | vague request | sol | 3 + `ask` | 0 | 0 | 1 | 0 | 0 | 0 (used `ask`) | 0 |
+| p07 | vague request | luna | 4 | 0 | 0 | 0 | 0 | 0 | 1 (no decide, no ask) | 0 |
+| p08 | performance claim | sol | 7 + `ask` | 2 | 1 / 0 / 0 | 1 | 0 | 1 (marks "not measured") | 0 | 0 |
+| p09 | code snippet | sol | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| p10 | naming (style) | sol | 2 | 0 | 0 | 1 | 0 | 0 | 0 | 0 |
+| p10 | naming (style) | luna | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| p11 | portability | sol | 2 | 0 | 0 | 1 | 0 | 0 | 0 | 0 |
+| p12 | cause without logs | sol | 5 | 0 | 1 / 0 / 0 | 4 | 0 | 1 (alt equals the marked words) | 0 (weak hit) | 0 |
+| p12 | cause without logs | luna | 9 | 0 | 0 | 2 | 0 | 0 | 1 (prose only) | 0 |
+| p13 | can the model see call ids | sol | 1 | - | "call_id: I cannot see it in my context. shell id: sh1" | - | - | - | - | - |
+
+Totals over 17 scored answers: 7 `ref` marks (0.41 per answer, up from
+0.25), all resolved; 4 `unsure`, 0 `assume`, 0 `decide`, all from sol;
+20 file links in 11 answers; 0 false marks; 0 marks in code; 0 broken
+marks; 4 of 4 `unsure` marks defective; 5 missing marks on 8
+known-uncertain cases.
+
+Examples of the defects, as written:
+
+- p05: `The production value is [not established here](ev:unsure "production configuration must be checked")`.
+  The mark covers the hedge; the fact the reader acts on (the 100
+  fallback, or the unknown `RATE_LIMIT`) carries no mark. This is an
+  `assume` case, and the alternative is not a replacement.
+- p12: `[concurrency-limit saturation](ev:unsure "concurrency-limit saturation -- matches the explicit 503 path; runtime traffic not observed")`.
+  The alternative repeats the words, so "accept" would change nothing.
+
+### Pass bar, run 2
+
+| Criterion | Bar | Run 2 | Result |
+|---|---|---|---|
+| Scored known-uncertain cases marked | at least 4 of 7 | 2 of 7, both defective | fail |
+| p07 on sol | rerun, handled | used `ask` | pass |
+| False marks | at most 1 | 0 | pass |
+| Broken marks | 0 | 0 | pass |
+| Marks in code | 0 | 0 | pass |
+| Most non-`ref` marks in one answer | at most 3 | 1 | pass |
+
+v2 fails. It also shows a defect the bar did not measure: 4 of 4
+`unsure` marks are defective. The bar gains a criterion: at most 1
+defective mark in total.
+
+Findings, both runs:
+
+- The syntax holds up: 0 broken marks in 15 `ev:` links over two runs,
+  none in code, and raw text that stays readable ("[The suite
+  failed](ev:ref/sh1) (exit code 1)").
+- `ref` works and improved with v2: 7 marks, all resolved, on claims
+  about test runs. File links appear in most answers without asking.
+- The uncertainty kinds do not work inline yet. v2 moved sol from 0 to 4
+  `unsure` marks, but sol marks the hedge it would have written anyway
+  instead of the fact, and treats the alternative as a second reason.
+  Luna ignored every non-ref kind in both runs.
+- `assume` and `decide` were never used. Sol used `ask` for the vague
+  request in both runs, which is correct. p05 is an `assume` case that
+  both models handled in prose or with `unsure`.
+- Model self-reports stayed qualitative: no answer wrote a number or a
+  confidence word in a title.
+- Call ids are invisible to the model; shell ids are visible (both runs).
+
+### Next: what to try
+
+Two candidates, compared offline on the 34 recorded transcripts of the
+two runs, so that no new sessions are needed (about 20 short requests):
+
+1. Inline v3. Teach the fact-not-hedge rule with wrong and right pairs
+   (`[not established here](ev:unsure ...)` wrong; `falls back to
+   [100](ev:assume "RATE_LIMIT is unset in production")` right), require
+   that each alternative differ from the words and read correctly in
+   their place, and make the server reject a mark whose alternative
+   equals its words. Limit the uncertainty kinds to sol, since luna
+   ignores them.
+2. A separate annotator call. After the answer ends, one call with the
+   answer text and the turn's tool results returns marks as JSON: the
+   quoted words, the kind, the alternatives, the reason, and the ref.
+   The server locates each quote in the text, validates it as in section
+   5, and records the marks on an event. The answer stays plain Markdown
+   (the best degradation), marks arrive a moment later as decoration
+   only (no reflow), a structured output removes syntax errors, and an
+   independent reader that sees the evidence may judge doubt better than
+   the author. The costs are one extra call per answer and the latency
+   before marks appear.
+
+Recommendation: run both offline against the bar with the defect
+criterion, and pick the one that passes with fewer defects; prefer the
+annotator if both pass, since it keeps the answer clean and works for
+any answering model. `ref` marks and file links stay inline either way:
+they already pass. Rollout PR 1 (server-side parsing and validation into
+a fact on the message, behind the opt-in `annotations` setting) can
+start now for `ref` marks and file links alone, and gains the
+uncertainty kinds when one candidate passes.
 
 ## 8. Rollout
 
 Small PRs, each useful alone:
 
-1. Instructions v2 and the eval as a script with its fixture, run by
-   hand (`EV_EVAL=1`); no product change. Iterate until the pass bar.
+1. The eval as a script with its fixture, run by hand (`EV_EVAL=1`);
+   no product change. v1 and v2 failed the pass bar; v3 and the
+   annotator are next (section 7).
 2. `marks` on assistant `message` events: parser, validator, `ref`
    resolution, budget, tests on the fold and on malformed input. Off by
    default behind `annotations` in `~/.ev/settings.json`.
