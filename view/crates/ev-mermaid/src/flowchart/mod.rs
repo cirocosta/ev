@@ -32,9 +32,8 @@ const WRAP: f64 = 200.;
 /// The room around the drawing.
 const PAD: f64 = 8.;
 
-pub fn render(lines: &[Line], measure: &dyn Measure) -> Result<Scene, Error> {
-    let graph = parse::parse(lines)?;
-    Ok(draw(&graph, measure))
+pub fn parse(lines: &[Line]) -> Result<Graph, Error> {
+    parse::parse(lines)
 }
 
 /// What is drawn for one node of the layout: a group or a shape.
@@ -46,7 +45,8 @@ struct View {
     dy: f64,
 }
 
-fn draw(graph: &Graph, measure: &dyn Measure) -> Scene {
+/// Lays out and draws a parsed flowchart.
+pub fn draw(graph: &Graph, measure: &dyn Measure) -> Scene {
     let groups = graph.groups.len();
     let (views, mut cnodes) = views(graph, measure);
     let sideways: Vec<bool> = (0..cnodes.len())
@@ -428,7 +428,10 @@ mod tests {
     use crate::source::prepare;
 
     fn scene(source: &str) -> Scene {
-        render(&prepare(source).expect("prepares"), &FixedWidth(0.6)).expect("renders")
+        draw(
+            &parse(&prepare(source).expect("prepares")).expect("parses"),
+            &FixedWidth(0.6),
+        )
     }
 
     #[test]
