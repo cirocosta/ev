@@ -82,7 +82,7 @@ func TestLineChanges(t *testing.T) {
 		{"a\nb", "a\nb\n", 1, 1},
 		{"a\n", "", 0, 1},
 	} {
-		added, removed := lineChanges(splitLines(c.before), splitLines(c.after))
+		added, removed := changes(editScript(splitLines(c.before), splitLines(c.after)))
 		if added != c.added || removed != c.removed {
 			t.Errorf("%q to %q: +%d -%d, want +%d -%d",
 				c.before, c.after, added, removed, c.added, c.removed)

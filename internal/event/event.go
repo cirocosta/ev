@@ -239,11 +239,12 @@ type Run struct {
 
 // Facts describe what a tool call did, for clients to show; the model
 // never sees them. A call sets at most one field, except that a shell
-// run may add Tests; older logs have none.
+// run may add Tests and a file change adds Diff; older logs have none.
 type Facts struct {
 	Shell    *ShellFacts    `json:"shell,omitzero"`
 	Tests    *TestFacts     `json:"tests,omitzero"`
 	Edit     *EditFacts     `json:"edit,omitzero"`
+	Diff     *DiffFacts     `json:"diff,omitzero"`
 	Read     *ReadFacts     `json:"read,omitzero"`
 	Search   *SearchFacts   `json:"search,omitzero"`
 	Subagent *SubagentFacts `json:"subagent,omitzero"`
@@ -314,6 +315,32 @@ type EditFacts struct {
 	Added   int    `json:"added"`
 	Removed int    `json:"removed"`
 	Created bool   `json:"created,omitzero"`
+}
+
+// DiffFacts describe how a file changed, as unified hunks numbered as the
+// lines of the file before and after the change.
+type DiffFacts struct {
+	Path  string `json:"path"`
+	Hunks []Hunk `json:"hunks"`
+	// More counts the lines of the hunks left out past the size limit.
+	More int `json:"more,omitzero"`
+}
+
+// Hunk is one changed region of a file with up to three lines of context
+// around it. A range starts at its first line, from 1; an empty range
+// starts at the line before it. Lines keep the hunk's first lines when
+// the diff was cut.
+type Hunk struct {
+	OldStart int `json:"old_start"`
+	OldLines int `json:"old_lines"`
+	NewStart int `json:"new_start"`
+	NewLines int `json:"new_lines"`
+	// Section is the nearest line above the hunk that starts at the
+	// margin, often the signature of the function that holds it.
+	Section string `json:"section,omitzero"`
+	// Lines start with ' ' for context, '-' when removed, or '+' when
+	// added, and have no newline.
+	Lines []string `json:"lines"`
 }
 
 // ReadFacts describe the lines read_file returned, numbered from 1; End

@@ -48,13 +48,14 @@ Each event has a sequence number, a time, a type, and one payload.
 A tool result message may carry `facts`: what the call did, for clients
 to show without parsing the result text. The model never sees them, and
 older logs have none. A call sets at most one of these, except that a
-shell run may add `tests`:
+shell run may add `tests` and a file change adds `diff`:
 
 | Facts | Tools | Fields |
 |---|---|---|
 | `shell` | `shell` run, poll, stop | `id`, `exit_code` (absent while running), `duration_ms`, `background`, `output_bytes`, `output_lines`, `truncated` |
 | `tests` | `shell` run | `runner` (`go`, `cargo`, `pytest`, `jest`, `vitest`), `files` (each `file`, `tests`, and `cases`: `name`, `status` `pass`, `fail`, or `skip`, `duration_ms`, `message`, `location`), `totals` (`tests`, `passed`, `failed`, `skipped`) |
 | `edit` | `edit_file`, `write_file` | `path`, `added` and `removed` lines, `created` |
+| `diff` | `edit_file`, `write_file` | `path`, `hunks` (each `old_start`, `old_lines`, `new_start`, `new_lines`, `section`, and `lines` that start with ` `, `-`, or `+`), `more` |
 | `read` | `read_file` | `path`, `start` and `end` lines (from 1), `total` lines |
 | `search` | `glob_files`, `grep_files` | `matches`, `files`, `limited` |
 | `subagent` | `subagent` | `child` session, `machine`, the child's turn `status` |
@@ -68,6 +69,15 @@ and records nothing when unsure; plain `go test` lists no passing tests,
 so it gets none. A file may count more `tests` than its `cases` when the
 runner does not list them, as vitest does for a file that passed.
 Failure messages keep at most 40 lines.
+
+A `diff` compares the whole file before and after the call, so its line
+numbers are the file's: a created file is all added lines, and a write
+over a file that was not text has no diff. Each hunk keeps 3 lines of
+context, and changes closer than 6 lines share a hunk; `section` is the
+nearest line above the hunk that starts at the margin, as git shows a
+function. A diff keeps at most 500 lines, each cut to 1000 bytes, and
+`more` counts the lines it left out; a change of more than 1000 edits
+shows its changed middle as removed, then added.
 
 The fold keeps the plan of the last successful `plan` call as the
 session's plan; each call replaces the whole plan. `GET /v1/sessions`

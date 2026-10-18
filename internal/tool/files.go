@@ -104,7 +104,12 @@ func (f files) write() Tool {
 				return "", nil, err
 			}
 			text := fmt.Sprintf("wrote %d bytes to %s", len(a.Content), path)
-			return text, editFacts(path, before, a.Content, created), nil
+			facts := editFacts(path, before, a.Content, created)
+			if err != nil && !created {
+				// what the file held is unknown, so no diff is true.
+				facts.Diff = nil
+			}
+			return text, facts, nil
 		},
 	}
 }
@@ -203,11 +208,16 @@ func editFile(path, old, replacement string) (string, *event.Facts, error) {
 	return "edited " + path, editFacts(path, text, edited, false), nil
 }
 
+// editFacts describes the change of the file at path from before to
+// after: its counts and its hunks.
 func editFacts(path, before, after string, created bool) *event.Facts {
-	added, removed := lineChanges(splitLines(before), splitLines(after))
-	return &event.Facts{Edit: &event.EditFacts{
-		Path: path, Added: added, Removed: removed, Created: created,
-	}}
+	old, lines := splitLines(before), splitLines(after)
+	script := editScript(old, lines)
+	added, removed := changes(script)
+	return &event.Facts{
+		Edit: &event.EditFacts{Path: path, Added: added, Removed: removed, Created: created},
+		Diff: diffFacts(path, old, lines, script),
+	}
 }
 
 // splitLines splits text after each newline; a last line without one
