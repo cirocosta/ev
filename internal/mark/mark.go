@@ -236,18 +236,18 @@ func inHeading(n ast.Node) bool {
 // then the polls and stops after it. Without a run, as when compaction
 // dropped it, the latest result with the id stands alone.
 func resolve(id string, messages []event.Message) []string {
-	actions := map[string]string{}
+	calls := map[string]llm.ToolCall{}
 	var results []string
 	for _, m := range messages {
 		for _, call := range m.ToolCalls {
-			actions[call.ID] = action(call)
+			calls[call.ID] = call
 		}
 		if m.Role == llm.Tool && m.Facts != nil && m.Facts.Shell != nil && m.Facts.Shell.ID == id {
 			results = append(results, m.ToolCallID)
 		}
 	}
 	for i := len(results) - 1; i >= 0; i-- {
-		if actions[results[i]] == "run" {
+		if action(calls[results[i]]) == "run" {
 			return results[i:]
 		}
 	}
