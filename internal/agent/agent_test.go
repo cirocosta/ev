@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
@@ -349,16 +350,19 @@ func TestPanicInAParallelCallFailsTheCall(t *testing.T) {
 	if _, err := l.Run(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
-	results := 0
-	for _, m := range h.messages {
-		if m.Role == llm.Tool {
-			results++
-			if !strings.Contains(m.Text, "boom") {
-				t.Fatalf("result = %q", m.Text)
-			}
-		}
+	got := results(h)
+	if len(got) != 2 || !strings.Contains(got[0], "boom") || !strings.Contains(got[1], "boom") {
+		t.Fatalf("results = %q", got)
 	}
-	if results != 2 {
-		t.Fatalf("results = %d", results)
+}
+
+// cut transcripts stay valid UTF-8, since they go to the model as text.
+func TestTranscriptCutsAtRuneBoundaries(t *testing.T) {
+	long := "x" + strings.Repeat("é", maxTranscript)
+	text := transcript(
+		[]llm.Message{{Role: llm.User, Text: long}, {Role: llm.User, Text: "xx" + long}},
+	)
+	if !utf8.ValidString(text) || len(text) > maxTranscript+64 {
+		t.Fatalf("transcript of %d bytes, valid %v", len(text), utf8.ValidString(text))
 	}
 }

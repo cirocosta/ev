@@ -22,7 +22,6 @@ type State struct {
 	// Approval waits for a decision, nil when none does.
 	Approval *Approval
 	Closed   bool
-	Usage    llm.Usage
 	LastSeq  uint64
 
 	queue []Input
@@ -191,8 +190,6 @@ func (s *State) applyTurnEnd(e Event) error {
 		return fmt.Errorf("end of a turn that is not open")
 	}
 	s.Turn, s.Approval = "", nil
-	s.Usage.InputTokens += e.TurnEnd.Usage.InputTokens
-	s.Usage.OutputTokens += e.TurnEnd.Usage.OutputTokens
 	return nil
 }
 
