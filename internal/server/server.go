@@ -91,6 +91,12 @@ type ActivityReply struct {
 // activityWindow is how far back an activity request without since looks.
 const activityWindow = time.Hour
 
+// Changes answers GET /v1/sessions/{id}/changes: each file the session
+// changed, from before its first change to now.
+type Changes struct {
+	Files []event.FileChange `json:"files"`
+}
+
 // Models answers GET /v1/models.
 type Models struct {
 	Models  []string `json:"models"`
@@ -151,6 +157,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions", h.create)
 	mux.HandleFunc("GET /v1/sessions", h.list)
 	mux.HandleFunc("GET /v1/sessions/{id}/events", h.events)
+	mux.HandleFunc("GET /v1/sessions/{id}/changes", h.changes)
 	mux.HandleFunc("POST /v1/sessions/{id}/input", h.input)
 	mux.HandleFunc("POST /v1/sessions/{id}/interrupt", h.interrupt)
 	mux.HandleFunc("POST /v1/sessions/{id}/decide", h.decide)
@@ -303,6 +310,12 @@ func (h *handler) input(w http.ResponseWriter, r *http.Request) {
 	var input event.Input
 	if s, client, ok := h.target(w, r, &input); ok {
 		done(w, s.Submit(client, input))
+	}
+}
+
+func (h *handler) changes(w http.ResponseWriter, r *http.Request) {
+	if s, _, ok := h.target(w, r, nil); ok {
+		reply(w, Changes{Files: s.Changes()})
 	}
 }
 

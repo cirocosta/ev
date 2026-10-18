@@ -54,10 +54,24 @@ func TestEditFacts(t *testing.T) {
 			event.EditFacts{Path: path, Removed: 2},
 		},
 	}
+	last := ""
 	for _, step := range steps {
 		r := result(t, s, step.tool, step.args)
-		if r.Failed || r.Facts == nil || r.Facts.Edit == nil || *r.Facts.Edit != step.want {
+		if r.Failed || r.Facts == nil || r.Facts.Edit == nil {
 			t.Fatalf("%s %s: %+v, facts %+v", step.tool, step.args, r, r.Facts)
+		}
+		got := *r.Facts.Edit
+		// each change starts from the version the one before left.
+		if got.BeforeHash != last && !got.Created || got.AfterHash == got.BeforeHash {
+			t.Fatalf("%s: hashes %s to %s after %s", step.args, got.BeforeHash, got.AfterHash, last)
+		}
+		if !got.Created && Hash(got.Before) != got.BeforeHash {
+			t.Fatalf("%s: before %q does not match its hash", step.args, got.Before)
+		}
+		last = got.AfterHash
+		got.BeforeHash, got.AfterHash, got.Before = "", "", ""
+		if got != step.want {
+			t.Fatalf("%s %s: facts %+v, want %+v", step.tool, step.args, got, step.want)
 		}
 	}
 	if r := result(

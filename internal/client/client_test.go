@@ -156,6 +156,18 @@ func TestConfigureOverHTTP(t *testing.T) {
 	}
 }
 
+func TestChangesOverHTTP(t *testing.T) {
+	s := start(t)
+	id := s.create(t)
+	changes, err := s.client.Changes(t.Context(), id)
+	if err != nil || changes == nil || len(changes) != 0 {
+		t.Fatalf("changes = %+v, %v", changes, err)
+	}
+	if _, err := s.client.Changes(t.Context(), event.NewID()); err == nil {
+		t.Fatal("changes of a missing session")
+	}
+}
+
 func TestFollowResumesAfterTheLastEvent(t *testing.T) {
 	s := start(t)
 	id := s.create(t)

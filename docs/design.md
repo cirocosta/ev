@@ -54,7 +54,7 @@ shell run may add `tests` and a file change adds `diff`:
 |---|---|---|
 | `shell` | `shell` run, poll, stop | `id`, `exit_code` (absent while running), `duration_ms`, `background`, `output_bytes`, `output_lines`, `truncated` |
 | `tests` | `shell` run | `runner` (`go`, `cargo`, `pytest`, `jest`, `vitest`), `files` (each `file`, `tests`, and `cases`: `name`, `status` `pass`, `fail`, or `skip`, `duration_ms`, `message`, `location`), `totals` (`tests`, `passed`, `failed`, `skipped`) |
-| `edit` | `edit_file`, `write_file` | `path`, `added` and `removed` lines, `created` |
+| `edit` | `edit_file`, `write_file` | `path`, `added` and `removed` lines, `created`, `before_hash` and `after_hash`, and `before` at the file's first change |
 | `diff` | `edit_file`, `write_file` | `path`, `hunks` (each `old_start`, `old_lines`, `new_start`, `new_lines`, `section`, and `lines` that start with ` `, `-`, or `+`), `more` |
 | `read` | `read_file` | `path`, `start` and `end` lines (from 1), `total` lines |
 | `search` | `glob_files`, `grep_files` | `matches`, `files`, `limited` |
@@ -69,6 +69,17 @@ and records nothing when unsure; plain `go test` lists no passing tests,
 so it gets none. A file may count more `tests` than its `cases` when the
 runner does not list them, as vitest does for a file that passed.
 Failure messages keep at most 40 lines.
+
+The hashes of an `edit` name the file's content before and after the
+call (the first 16 hex digits of its SHA-256), so a change made outside
+the session between two calls shows. The first change of a file in a
+session also keeps `before`, the content it replaced, when the file was
+text of at most 256 KiB. `GET /v1/sessions/ID/changes` uses them to
+compare each changed file now with its first version: `files`, each
+with its `path`, `edits`, `created`, `added` and `removed` lines, the
+`net` diff, and a `note` when the file changed outside the session, is
+gone, or has no first version, in which case it has no `net` diff, so
+that a client never shows a diff the log cannot vouch for.
 
 A `diff` compares the whole file before and after the call, so its line
 numbers are the file's: a created file is all added lines, and a write
