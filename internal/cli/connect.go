@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -69,24 +70,30 @@ func (a *app) connect(ctx context.Context, o *options) (target, error) {
 // tailnetTarget connects to the ev server of the tailnet machine called
 // name; this machine's own name means the local server.
 func (a *app) tailnetTarget(ctx context.Context, name string) (target, error) {
-	machines, err := a.discover(ctx)
+	var machines []server.Machine
+	local, err := a.local(ctx)
+	if err == nil {
+		machines, err = local.Machines(ctx)
+	}
 	if err != nil {
 		return target{}, fmt.Errorf("no remote %q, and no tailnet to find it in: %w", name, err)
 	}
-	m, ok := byName(machines, name)
-	switch {
-	case !ok:
+	i := slices.IndexFunc(machines, func(m server.Machine) bool { return m.Named(name) })
+	if i < 0 {
 		return target{}, fmt.Errorf("no machine %q; ev machines lists them", name)
+	}
+	switch m := machines[i]; {
 	case m.Self:
-		c, err := a.local(ctx)
-		return target{client: c}, err
-	case m.client == nil:
+		return target{client: local}, nil
+	case m.URL == "":
 		return target{}, fmt.Errorf(
 			"%s runs no ev server; run any ev command there to start one",
 			m.Name,
 		)
+	default:
+		c, err := client.Remote(m.URL, "", a.clientID)
+		return target{client: c, name: m.Name}, err
 	}
-	return target{client: m.client, name: m.Name}, nil
 }
 
 func (a *app) socketClient() *client.Client {

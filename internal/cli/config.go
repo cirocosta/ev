@@ -121,7 +121,9 @@ func (p paths) serverToken(ctx context.Context) (string, error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	token := randomHex(32)
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	token := hex.EncodeToString(b)
 	return token, fsutil.Replace(ctx, p.token(), []byte(token+"\n"))
 }
 
@@ -160,10 +162,4 @@ func (p paths) saveRemotes(ctx context.Context, file remoteFile) error {
 		return err
 	}
 	return fsutil.Replace(ctx, p.remotes(), append(data, '\n'))
-}
-
-func randomHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
 }
