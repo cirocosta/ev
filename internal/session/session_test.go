@@ -620,12 +620,12 @@ func (f *fakeSubagents) Run(
 	_ context.Context,
 	call tool.Call,
 	request tool.SubagentRequest,
-) (string, bool) {
+) tool.Result {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, call)
 	f.requests = append(f.requests, request)
-	return "subagent abc on xps: done in 1s", false
+	return tool.Result{Text: "subagent abc on xps: done in 1s"}
 }
 
 func (f *fakeSubagents) Machines(context.Context, tool.Call) (string, error) {

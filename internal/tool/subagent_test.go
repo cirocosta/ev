@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/shell"
 )
@@ -18,13 +19,14 @@ type fakeSubagents struct {
 	requests []SubagentRequest
 	result   string
 	failed   bool
+	facts    *event.Facts
 	machines error
 }
 
-func (f *fakeSubagents) Run(_ context.Context, call Call, request SubagentRequest) (string, bool) {
+func (f *fakeSubagents) Run(_ context.Context, call Call, request SubagentRequest) Result {
 	f.calls = append(f.calls, call)
 	f.requests = append(f.requests, request)
-	return f.result, f.failed
+	return Result{Text: f.result, Failed: f.failed, Facts: f.facts}
 }
 
 func (f *fakeSubagents) Machines(context.Context, Call) (string, error) {
@@ -75,9 +77,8 @@ func TestSubagentRunsWithTheCall(t *testing.T) {
 		ID: "c7", Name: SubagentTool,
 		Arguments: json.RawMessage(`{"task":"test","machine":"xps","cwd":"/r"}`),
 	}
-	out, failed := s.Run(ctx, call)
-	if failed || out != runner.result {
-		t.Fatalf("run = %q, %v", out, failed)
+	if r := s.Run(ctx, call); r.Failed || r.Text != runner.result {
+		t.Fatalf("run = %+v", r)
 	}
 	got := runner.calls[0]
 	if got.ID != want.ID || got.Session != want.Session || got.Dir != want.Dir ||
@@ -127,8 +128,8 @@ func TestSubagentChecksItsArguments(t *testing.T) {
 func TestMachinesListsMachines(t *testing.T) {
 	s := newSubagentSet(t, &fakeSubagents{})
 	call := llm.ToolCall{ID: "c", Name: MachinesTool, Arguments: json.RawMessage(`{}`)}
-	if out, failed := s.Run(t.Context(), call); failed || out != "xps\n  linux/amd64" {
-		t.Fatalf("machines = %q, %v", out, failed)
+	if r := s.Run(t.Context(), call); r.Failed || r.Text != "xps\n  linux/amd64" {
+		t.Fatalf("machines = %+v", r)
 	}
 	broken := newSubagentSet(t, &fakeSubagents{machines: errors.New("no tailnet")})
 	if out, failed := run(t, broken, MachinesTool, `{}`); !failed || out != "error: no tailnet" {

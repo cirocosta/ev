@@ -140,8 +140,8 @@ func (f fakeSubagents) Run(
 	ctx context.Context,
 	call tool.Call,
 	_ tool.SubagentRequest,
-) (string, bool) {
-	return f.run(ctx, call), false
+) tool.Result {
+	return tool.Result{Text: f.run(ctx, call)}
 }
 
 func (f fakeSubagents) Machines(ctx context.Context, _ tool.Call) (string, error) {

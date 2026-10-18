@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/shell"
 )
 
@@ -51,17 +53,22 @@ func shellTool(dir string, shells *shell.Manager) Tool {
 				return ""
 			}
 		},
-		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			var a shellArgs
 			if err := decode(args, &a); err != nil {
-				return "", err
+				return "", nil, err
 			}
 			return runShell(ctx, shells, Resolve(dir, a.Cwd), a)
 		},
 	}
 }
 
-func runShell(ctx context.Context, shells *shell.Manager, dir string, a shellArgs) (string, error) {
+func runShell(
+	ctx context.Context,
+	shells *shell.Manager,
+	dir string,
+	a shellArgs,
+) (string, *event.Facts, error) {
 	yield := defaultYield
 	if a.YieldMS > 0 {
 		yield = min(time.Duration(a.YieldMS)*time.Millisecond, maxYield)
@@ -73,7 +80,7 @@ func runShell(ctx context.Context, shells *shell.Manager, dir string, a shellArg
 	switch a.Action {
 	case "run":
 		if a.Command == "" {
-			return "", errors.New("run needs a command")
+			return "", nil, errors.New("run needs a command")
 		}
 		observation, err = shells.Run(ctx, a.Command, dir, yield)
 	case "poll":
@@ -81,14 +88,34 @@ func runShell(ctx context.Context, shells *shell.Manager, dir string, a shellArg
 	case "stop":
 		observation, err = shells.Stop(ctx, a.ID, a.Force)
 	case "list":
-		return marshal(shells.List())
+		text, err := marshal(shells.List())
+		return text, nil, err
 	default:
-		return "", fmt.Errorf("unknown action %q", a.Action)
+		return "", nil, fmt.Errorf("unknown action %q", a.Action)
 	}
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return marshal(observation)
+	text, err := marshal(observation)
+	return text, shellFacts(observation, len(text) > maxOutput), err
+}
+
+// shellFacts describe an observation; capped reports that the result is
+// longer than the model will see.
+func shellFacts(o shell.Observation, capped bool) *event.Facts {
+	lines := strings.Count(o.Output, "\n")
+	if o.Output != "" && !strings.HasSuffix(o.Output, "\n") {
+		lines++
+	}
+	return &event.Facts{Shell: &event.ShellFacts{
+		ID:          o.ID,
+		ExitCode:    o.ExitCode,
+		DurationMS:  o.Elapsed.Milliseconds(),
+		Background:  o.Running,
+		OutputBytes: len(o.Output),
+		OutputLines: lines,
+		Truncated:   o.Truncated || capped,
+	}}
 }
 
 func marshal(v any) (string, error) {

@@ -35,6 +35,9 @@ type Observation struct {
 	ExitCode  *int   `json:"exit_code"`
 	Output    string `json:"output"`
 	Truncated bool   `json:"truncated,omitzero"`
+	// Elapsed is how long the process ran, or has run so far; the model
+	// does not see it.
+	Elapsed time.Duration `json:"-"`
 }
 
 // Info describes a process for listings.
@@ -74,8 +77,9 @@ type process struct {
 	// keeps the pipe open can delay it past the exit.
 	drained chan struct{}
 
-	// exitCode is set before done is closed.
+	// exitCode and ended are set before done is closed.
 	exitCode int
+	ended    time.Time
 
 	mu        sync.Mutex
 	output    []byte
@@ -261,6 +265,7 @@ func (p *process) append(data []byte) {
 func (p *process) wait(cmd *exec.Cmd) {
 	_ = cmd.Wait()
 	p.exitCode = cmd.ProcessState.ExitCode()
+	p.ended = time.Now()
 	close(p.done)
 }
 
@@ -285,10 +290,12 @@ func (p *process) observe(ctx context.Context, yield time.Duration) Observation 
 	case <-ctx.Done():
 	}
 	observation := Observation{ID: p.info.ID, Running: p.running()}
+	observation.Elapsed = time.Since(p.info.Started)
 	if !observation.Running {
 		p.drain()
 		code := p.exitCode
 		observation.ExitCode = &code
+		observation.Elapsed = p.ended.Sub(p.info.Started)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -22,6 +22,12 @@ func newSet(t *testing.T) (*Set, string) {
 
 func run(t *testing.T, s *Set, name, args string) (string, bool) {
 	t.Helper()
+	r := result(t, s, name, args)
+	return r.Text, r.Failed
+}
+
+func result(t *testing.T, s *Set, name, args string) Result {
+	t.Helper()
 	return s.Run(t.Context(), llm.ToolCall{ID: "c", Name: name, Arguments: json.RawMessage(args)})
 }
 

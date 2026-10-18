@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/shell"
 )
@@ -26,7 +27,17 @@ type Tool struct {
 	// Effect describes what a call changes, for an approval prompt. It is
 	// nil for tools that only read.
 	Effect func(args json.RawMessage) string
-	Run    func(ctx context.Context, args json.RawMessage) (string, error)
+	// Run returns the result text and, optionally, facts for clients; a
+	// failed call may still return facts.
+	Run func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error)
+}
+
+// Result is the outcome of one call: the text the model sees, whether it
+// failed, and facts that only clients see.
+type Result struct {
+	Text   string
+	Failed bool
+	Facts  *event.Facts
 }
 
 // Set is the tools of one session.
@@ -71,21 +82,21 @@ func (s *Set) Effect(call llm.ToolCall) string {
 	return t.Effect(call.Arguments)
 }
 
-// Run runs call and returns its result text. failed reports an error
-// result, which the model still sees.
-func (s *Set) Run(ctx context.Context, call llm.ToolCall) (result string, failed bool) {
+// Run runs call and returns its result. A failed result is still shown to
+// the model.
+func (s *Set) Run(ctx context.Context, call llm.ToolCall) Result {
 	t, ok := s.find(call.Name)
 	if !ok {
-		return fmt.Sprintf("error: unknown tool %q", call.Name), true
+		return Result{Text: fmt.Sprintf("error: unknown tool %q", call.Name), Failed: true}
 	}
-	text, err := t.Run(ctx, call.Arguments)
+	text, facts, err := t.Run(ctx, call.Arguments)
 	if f, ok := errors.AsType[failure](err); ok {
-		return Cap(string(f)), true
+		return Result{Text: Cap(string(f)), Failed: true, Facts: facts}
 	}
 	if err != nil {
-		return Cap("error: " + err.Error()), true
+		return Result{Text: Cap("error: " + err.Error()), Failed: true, Facts: facts}
 	}
-	return Cap(text), false
+	return Result{Text: Cap(text), Facts: facts}
 }
 
 func (s *Set) find(name string) (Tool, bool) {

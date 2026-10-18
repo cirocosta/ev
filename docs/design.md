@@ -43,6 +43,18 @@ Each event has a sequence number, a time, a type, and one payload.
 | `compact` | older messages are summarized for the model; the log keeps them |
 | `close` | the session ended |
 
+A tool result message may carry `facts`: what the call did, for clients
+to show without parsing the result text. The model never sees them, and
+older logs have none. A call sets at most one of:
+
+| Facts | Tools | Fields |
+|---|---|---|
+| `shell` | `shell` run, poll, stop | `id`, `exit_code` (absent while running), `duration_ms`, `background`, `output_bytes`, `output_lines`, `truncated` |
+| `edit` | `edit_file`, `write_file` | `path`, `added` and `removed` lines, `created` |
+| `read` | `read_file` | `path`, `start` and `end` lines (from 1), `total` lines |
+| `search` | `glob_files`, `grep_files` | `matches`, `files`, `limited` |
+| `subagent` | `subagent` | `child` session, `machine`, the child's turn `status` |
+
 `event.State.Apply` folds events into state. It is pure: no I/O, no clock.
 The server applies each event before it writes it, and replays the log
 through the same function when it loads a session. Clients apply the same

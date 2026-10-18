@@ -52,16 +52,17 @@ func New(socket string) *Runner {
 }
 
 // Run starts the task of request in a child session, or waits again on the
-// child request.Session names, and returns the child's answer. failed
-// reports every outcome but a turn that ended normally.
+// child request.Session names, and returns the child's answer. The result
+// fails on every outcome but a turn that ended normally; once the child is
+// known, its facts name it.
 func (r *Runner) Run(
 	ctx context.Context,
 	call tool.Call,
 	request tool.SubagentRequest,
-) (string, bool) {
+) tool.Result {
 	t, err := r.target(ctx, call, request)
 	if err != nil {
-		return err.Error(), true
+		return tool.Result{Text: err.Error(), Failed: true}
 	}
 	w := &waiter{
 		runner: r,
@@ -71,19 +72,36 @@ func (r *Runner) Run(
 	}
 	if request.Session != "" {
 		if w.child, err = t.resolve(ctx, call.Session, request.Session); err != nil {
-			return err.Error(), true
+			return tool.Result{Text: err.Error(), Failed: true}
 		}
 	} else {
 		if ctx.Err() != nil {
-			return "the subagent did not start: the turn was interrupted", true
+			return tool.Result{
+				Text:   "the subagent did not start: the turn was interrupted",
+				Failed: true,
+			}
 		}
 		w.child, w.text = event.ChildID(call.Session, call.ID), request.Task
 		if err := t.start(ctx, call, request.Task, w.child); err != nil {
-			return err.Error(), true
+			return tool.Result{Text: err.Error(), Failed: true, Facts: w.facts()}
 		}
 	}
 	w.task = event.TaskInputID(w.child)
-	return w.run(ctx)
+	text, failed := w.run(ctx)
+	return tool.Result{Text: text, Failed: failed, Facts: w.facts()}
+}
+
+// facts name the child, its machine when known, and how its awaited turn
+// ended.
+func (w *waiter) facts() *event.Facts {
+	facts := &event.SubagentFacts{Child: w.child, Machine: w.target.machine}
+	if !w.target.remote {
+		facts.Machine = w.target.self
+	}
+	if w.view.ended && w.view.last != nil {
+		facts.Status = w.view.last.status
+	}
+	return &event.Facts{Subagent: facts}
 }
 
 // span formats a duration in whole seconds, without zero tails: 2m14s,

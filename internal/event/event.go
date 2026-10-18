@@ -143,12 +143,74 @@ type TurnStart struct {
 }
 
 // Message is one conversation message. A user message names the input it
-// delivered. A tool message reports whether the tool failed.
+// delivered. A tool message reports whether the tool failed, and may carry
+// facts about what the call did.
 type Message struct {
 	llm.Message
 	Input       string `json:"input,omitzero"`
 	Failed      bool   `json:"failed,omitzero"`
 	Interrupted bool   `json:"interrupted,omitzero"`
+	Facts       *Facts `json:"facts,omitzero"`
+}
+
+// Facts describe what a tool call did, for clients to show; the model
+// never sees them. A call sets at most one field, and older logs have
+// none.
+type Facts struct {
+	Shell    *ShellFacts    `json:"shell,omitzero"`
+	Edit     *EditFacts     `json:"edit,omitzero"`
+	Read     *ReadFacts     `json:"read,omitzero"`
+	Search   *SearchFacts   `json:"search,omitzero"`
+	Subagent *SubagentFacts `json:"subagent,omitzero"`
+}
+
+// ShellFacts describe one observation of a shell process.
+type ShellFacts struct {
+	// ID names the process, as the shell tool's poll and stop take it.
+	ID string `json:"id"`
+	// ExitCode is nil while the process runs.
+	ExitCode *int `json:"exit_code,omitzero"`
+	// DurationMS is how long the process ran, or has run so far.
+	DurationMS int64 `json:"duration_ms"`
+	// Background is set when the process still ran after the call.
+	Background  bool `json:"background,omitzero"`
+	OutputBytes int  `json:"output_bytes"`
+	OutputLines int  `json:"output_lines"`
+	// Truncated is set when output was dropped before the model saw it.
+	Truncated bool `json:"truncated,omitzero"`
+}
+
+// EditFacts describe a file that edit_file or write_file changed.
+type EditFacts struct {
+	Path    string `json:"path"`
+	Added   int    `json:"added"`
+	Removed int    `json:"removed"`
+	Created bool   `json:"created,omitzero"`
+}
+
+// ReadFacts describe the lines read_file returned, numbered from 1; End
+// is zero when the range starts past the end of the file.
+type ReadFacts struct {
+	Path  string `json:"path"`
+	Start int    `json:"start"`
+	End   int    `json:"end"`
+	Total int    `json:"total"`
+}
+
+// SearchFacts describe the results of glob_files or grep_files.
+type SearchFacts struct {
+	Matches int `json:"matches"`
+	Files   int `json:"files"`
+	// Limited is set when the search stopped at its limit.
+	Limited bool `json:"limited,omitzero"`
+}
+
+// SubagentFacts describe the child session of a subagent call. Status is
+// the child's turn status, empty when the call ended before it was known.
+type SubagentFacts struct {
+	Child   string `json:"child"`
+	Machine string `json:"machine,omitzero"`
+	Status  string `json:"status,omitzero"`
 }
 
 // Label describes a session in a few words, written by a routine that

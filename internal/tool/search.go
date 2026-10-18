@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/cirocosta/ev/internal/event"
 )
 
 const (
@@ -34,18 +36,18 @@ func (f files) glob() Tool {
 			`{"pattern":{"type":"string"},"path":{"type":"string"},`+
 				`"limit":{"type":"integer","minimum":1}}`,
 			"pattern"),
-		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			var a struct {
 				Pattern string `json:"pattern"`
 				Path    string `json:"path"`
 				Limit   int    `json:"limit"`
 			}
 			if err := decode(args, &a); err != nil {
-				return "", err
+				return "", nil, err
 			}
 			matcher, err := globMatcher(a.Pattern)
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			return collect(ctx, Resolve(f.dir, a.Path), a.Limit, func(rel, _ string) []string {
 				if matcher(rel) {
@@ -65,7 +67,7 @@ func (f files) grep() Tool {
 			`{"query":{"type":"string"},"path":{"type":"string"},"include":{"type":"string"},`+
 				`"limit":{"type":"integer","minimum":1}}`,
 			"query"),
-		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			var a struct {
 				Query   string `json:"query"`
 				Path    string `json:"path"`
@@ -73,22 +75,26 @@ func (f files) grep() Tool {
 				Limit   int    `json:"limit"`
 			}
 			if err := decode(args, &a); err != nil {
-				return "", err
+				return "", nil, err
 			}
 			return grep(ctx, Resolve(f.dir, a.Path), a.Query, a.Include, a.Limit)
 		},
 	}
 }
 
-func grep(ctx context.Context, root, query, include string, most int) (string, error) {
+func grep(
+	ctx context.Context,
+	root, query, include string,
+	most int,
+) (string, *event.Facts, error) {
 	pattern, err := regexp.Compile(query)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	included := func(string) bool { return true }
 	if include != "" {
 		if included, err = globMatcher(include); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	return collect(ctx, root, most, func(rel, path string) []string {
@@ -161,29 +167,38 @@ func collect(
 	root string,
 	most int,
 	match func(rel, path string) []string,
-) (string, error) {
+) (string, *event.Facts, error) {
 	if most <= 0 {
 		most = defaultMatches
 	}
 	var out []string
+	files := 0
 	err := walk(ctx, root, func(rel, path string) error {
-		if out = append(out, match(rel, path)...); len(out) >= most {
+		found := match(rel, path)
+		if len(found) > 0 {
+			files++
+		}
+		if out = append(out, found...); len(out) >= most {
 			return errLimit
 		}
 		return nil
 	})
 	limited := errors.Is(err, errLimit)
 	if err != nil && !limited {
-		return "", err
+		return "", nil, err
 	}
+	out = out[:min(len(out), most)]
+	facts := &event.Facts{Search: &event.SearchFacts{
+		Matches: len(out), Files: files, Limited: limited,
+	}}
 	if len(out) == 0 {
-		return "no matches", nil
+		return "no matches", facts, nil
 	}
-	text := strings.Join(out[:min(len(out), most)], "\n")
+	text := strings.Join(out, "\n")
 	if limited {
 		text += "\n[limit reached; narrow the search]"
 	}
-	return text, nil
+	return text, facts, nil
 }
 
 // clip cuts a long line at a rune boundary.

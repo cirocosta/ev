@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+
+	"github.com/cirocosta/ev/internal/event"
 )
 
 // maxTask bounds the task text of one subagent call.
@@ -24,7 +26,7 @@ type SubagentRequest struct {
 
 // Subagents runs subagent tasks and lists the machines they can run on.
 type Subagents interface {
-	Run(ctx context.Context, call Call, request SubagentRequest) (result string, failed bool)
+	Run(ctx context.Context, call Call, request SubagentRequest) Result
 	Machines(ctx context.Context, call Call) (string, error)
 }
 
@@ -47,19 +49,19 @@ func subagentTool(subagents Subagents) Tool {
 				`"machine":{"type":"string","description":"tailnet machine name; omit to stay on this machine"},`+
 				`"cwd":{"type":"string","description":"absolute on another machine; default: that server's directory"},`+
 				`"session":{"type":"string","description":"id of an earlier child of this session to wait on"}}`),
-		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			var request SubagentRequest
 			if err := decode(args, &request); err != nil {
-				return "", err
+				return "", nil, err
 			}
 			if err := checkRequest(request); err != nil {
-				return "", err
+				return "", nil, err
 			}
-			result, failed := subagents.Run(ctx, CallFrom(ctx), request)
-			if failed {
-				return "", failure(result)
+			result := subagents.Run(ctx, CallFrom(ctx), request)
+			if result.Failed {
+				return "", result.Facts, failure(result.Text)
 			}
-			return result, nil
+			return result.Text, result.Facts, nil
 		},
 	}
 }
@@ -80,14 +82,15 @@ func machinesTool(subagents Subagents) Tool {
 			"List the tailnet machines that can run subagents, with their OS, CPUs, "+
 				"load, free memory, running sessions, and directory.",
 			`{}`),
-		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			if len(args) > 0 {
 				var none struct{}
 				if err := decode(args, &none); err != nil {
-					return "", err
+					return "", nil, err
 				}
 			}
-			return subagents.Machines(ctx, CallFrom(ctx))
+			text, err := subagents.Machines(ctx, CallFrom(ctx))
+			return text, nil, err
 		},
 	}
 }

@@ -1,6 +1,7 @@
 package subagent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -219,6 +220,12 @@ func newCall(t *testing.T, id string) tool.Call {
 
 func (w *world) run(t *testing.T, call tool.Call, request tool.SubagentRequest) (string, bool) {
 	t.Helper()
+	r := w.result(t, call, request)
+	return r.Text, r.Failed
+}
+
+func (w *world) result(t *testing.T, call tool.Call, request tool.SubagentRequest) tool.Result {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	return w.runner.Run(ctx, call, request)
@@ -313,6 +320,26 @@ func TestFailedTurn(t *testing.T) {
 	}
 }
 
+func TestResultFactsNameTheChild(t *testing.T) {
+	w := newWorld(t)
+	for _, c := range []struct{ task, machine, status string }{
+		{"hello", "", event.Done},
+		{"fail", "", event.Failed},
+		{"remote", "xps", event.Done},
+	} {
+		call := newCall(t, "c")
+		r := w.result(t, call, tool.SubagentRequest{Task: c.task, Machine: c.machine})
+		want := event.SubagentFacts{
+			Child:   event.ChildID(call.Session, call.ID),
+			Machine: cmp.Or(c.machine, "mac"),
+			Status:  c.status,
+		}
+		if r.Facts == nil || r.Facts.Subagent == nil || *r.Facts.Subagent != want {
+			t.Fatalf("%s: facts = %+v, want %+v", c.task, r.Facts, want)
+		}
+	}
+}
+
 func TestOtherMachine(t *testing.T) {
 	w := newWorld(t)
 	for _, name := range []string{"XPS", "xps.tail.ts.net"} {
@@ -400,8 +427,8 @@ func TestInterrupt(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		text, failed := w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block"})
-		done <- outcome{text, failed}
+		r := w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block"})
+		done <- outcome{r.Text, r.Failed}
 	}()
 	w.waitStarted(t, "block")
 	cancel()
@@ -427,8 +454,7 @@ func TestInterruptLeavesAUserControlledChild(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan string, 1)
 	go func() {
-		text, _ := w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block"})
-		done <- text
+		done <- w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block"}).Text
 	}()
 	w.waitStarted(t, "block")
 	child := event.ChildID(call.Session, call.ID)
@@ -568,12 +594,11 @@ func TestWaitAgainOnARunningChild(t *testing.T) {
 	againCtx, stop := context.WithCancel(t.Context())
 	done := make(chan string, 1)
 	go func() {
-		text, _ := w.runner.Run(
+		done <- w.runner.Run(
 			againCtx,
 			again,
 			tool.SubagentRequest{Session: child, Machine: "xps"},
-		)
-		done <- text
+		).Text
 	}()
 	// the second wait follows the child before the first call interrupts.
 	for w.streams.Load() < 2 {
@@ -593,8 +618,7 @@ func TestRefusedCursorFollowsAgainFromTheStart(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan string, 1)
 	go func() {
-		text, _ := w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block", Machine: "xps"})
-		done <- text
+		done <- w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block", Machine: "xps"}).Text
 	}()
 	w.waitStarted(t, "block")
 	for w.streams.Load() == 0 {

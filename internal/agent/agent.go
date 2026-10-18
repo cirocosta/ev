@@ -135,6 +135,7 @@ func (l *Loop) request(h Host) llm.Request {
 type outcome struct {
 	text   string
 	failed bool
+	facts  *event.Facts
 	err    error
 }
 
@@ -205,6 +206,7 @@ func record(ctx context.Context, h Host, calls []llm.ToolCall, outcomes []outcom
 		err := h.Record(event.Message{
 			Message: llm.Message{Role: llm.Tool, ToolCallID: calls[i].ID, Text: o.text},
 			Failed:  o.failed,
+			Facts:   o.facts,
 		})
 		if err != nil {
 			return err
@@ -232,8 +234,8 @@ func (l *Loop) run(ctx context.Context, h Host, call llm.ToolCall) outcome {
 		}
 	}
 	h.Activity("running " + call.Name)
-	text, failed := l.Tools.Run(withCall(ctx, h, call), call)
-	return outcome{text: text, failed: failed}
+	result := l.Tools.Run(withCall(ctx, h, call), call)
+	return outcome{text: result.Text, failed: result.Failed, facts: result.Facts}
 }
 
 // withCall adds call's id and the host's approval and activity reporting to

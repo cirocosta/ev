@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/cirocosta/ev/internal/event"
 )
 
 const (
@@ -31,20 +34,23 @@ func (f files) read() Tool {
 			fmt.Sprintf(`{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},`+
 				`"line_count":{"type":"integer","minimum":1,"maximum":%d}}`, maxLineCount),
 			"path"),
-		Run: func(_ context.Context, args json.RawMessage) (string, error) {
+		Run: func(_ context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			var a struct {
 				Path      string `json:"path"`
 				StartLine int    `json:"start_line"`
 				LineCount int    `json:"line_count"`
 			}
 			if err := decode(args, &a); err != nil {
-				return "", err
+				return "", nil, err
 			}
-			text, err := readText(Resolve(f.dir, a.Path))
+			path := Resolve(f.dir, a.Path)
+			text, err := readText(path)
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
-			return numberLines(text, max(a.StartLine, 1), a.LineCount), nil
+			read := event.ReadFacts{Path: path, Start: max(a.StartLine, 1)}
+			out := numberLines(text, &read, a.LineCount)
+			return out, &event.Facts{Read: &read}, nil
 		},
 	}
 }
@@ -67,19 +73,23 @@ func (f files) write() Tool {
 			`{"path":{"type":"string"},"content":{"type":"string"}}`,
 			"path", "content"),
 		Effect: f.pathEffect("write"),
-		Run: func(_ context.Context, args json.RawMessage) (string, error) {
+		Run: func(_ context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			var a struct {
 				Path    string `json:"path"`
 				Content string `json:"content"`
 			}
 			if err := decode(args, &a); err != nil {
-				return "", err
+				return "", nil, err
 			}
 			path := Resolve(f.dir, a.Path)
+			// an existing file that is not text counts as empty.
+			before, err := readText(path)
+			created := errors.Is(err, fs.ErrNotExist)
 			if err := writeFile(path, a.Content); err != nil {
-				return "", err
+				return "", nil, err
 			}
-			return fmt.Sprintf("wrote %d bytes to %s", len(a.Content), path), nil
+			text := fmt.Sprintf("wrote %d bytes to %s", len(a.Content), path)
+			return text, editFacts(path, before, a.Content, created), nil
 		},
 	}
 }
@@ -93,14 +103,14 @@ func (f files) edit() Tool {
 				`"new_string":{"type":"string"}}`,
 			"path", "old_string", "new_string"),
 		Effect: f.pathEffect("edit"),
-		Run: func(_ context.Context, args json.RawMessage) (string, error) {
+		Run: func(_ context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			var a struct {
 				Path      string `json:"path"`
 				OldString string `json:"old_string"`
 				NewString string `json:"new_string"`
 			}
 			if err := decode(args, &a); err != nil {
-				return "", err
+				return "", nil, err
 			}
 			return editFile(Resolve(f.dir, a.Path), a.OldString, a.NewString)
 		},
@@ -125,19 +135,21 @@ func readText(path string) (string, error) {
 	return string(data), nil
 }
 
-func numberLines(text string, start, count int) string {
+// numberLines returns count lines of text from read.Start, numbered, and
+// sets the end of the range and the total in read.
+func numberLines(text string, read *event.ReadFacts, count int) string {
 	if count <= 0 {
 		count = defaultLineCount
 	}
 	count = min(count, maxLineCount)
-	lines := strings.SplitAfter(text, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
+	lines := splitLines(text)
+	start := read.Start
+	read.Total = len(lines)
 	if start > len(lines) {
 		return fmt.Sprintf("[the file has %d lines]", len(lines))
 	}
 	end := min(start-1+count, len(lines))
+	read.End = end
 	var out strings.Builder
 	for i := start - 1; i < end; i++ {
 		fmt.Fprintf(&out, "%d: %s", i+1, strings.TrimSuffix(lines[i], "\n"))
@@ -149,25 +161,43 @@ func numberLines(text string, start, count int) string {
 	return out.String()
 }
 
-func editFile(path, old, replacement string) (string, error) {
+func editFile(path, old, replacement string) (string, *event.Facts, error) {
 	if old == "" {
-		return "", errors.New("old_string must not be empty")
+		return "", nil, errors.New("old_string must not be empty")
 	}
 	text, err := readText(path)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	switch n := strings.Count(text, old); n {
 	case 0:
-		return "", errors.New("old_string was not found")
+		return "", nil, errors.New("old_string was not found")
 	case 1:
 	default:
-		return "", fmt.Errorf("old_string occurs %d times; include more context", n)
+		return "", nil, fmt.Errorf("old_string occurs %d times; include more context", n)
 	}
-	if err := writeFile(path, strings.Replace(text, old, replacement, 1)); err != nil {
-		return "", err
+	edited := strings.Replace(text, old, replacement, 1)
+	if err := writeFile(path, edited); err != nil {
+		return "", nil, err
 	}
-	return "edited " + path, nil
+	return "edited " + path, editFacts(path, text, edited, false), nil
+}
+
+func editFacts(path, before, after string, created bool) *event.Facts {
+	added, removed := lineChanges(splitLines(before), splitLines(after))
+	return &event.Facts{Edit: &event.EditFacts{
+		Path: path, Added: added, Removed: removed, Created: created,
+	}}
+}
+
+// splitLines splits text after each newline; a last line without one
+// counts too.
+func splitLines(text string) []string {
+	lines := strings.SplitAfter(text, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
 }
 
 // writeFile replaces path atomically, keeping the mode of an existing file.
