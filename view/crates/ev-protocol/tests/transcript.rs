@@ -40,6 +40,7 @@ fn real_logs_fold_without_errors() {
         "timed",
         "timed-child",
         "idle",
+        "multiturn",
     ] {
         let mut state = State::default();
         for e in load(name) {
@@ -477,4 +478,61 @@ fn calls_of_one_message_run_one_after_another() {
     for pair in tools.windows(2) {
         assert!(pair[0].end <= pair[1].start, "{pair:?}");
     }
+}
+
+/// A session recorded while an agent fixed a small Go module: a steer
+/// during the first turn, input queued behind it, and an effort switch
+/// between turns.
+#[test]
+fn multiturn_session_delivers_steer_and_queue_where_they_ran() {
+    let t = Transcript::from_events(&load("multiturn"));
+    let turns: Vec<_> = t.turns().collect();
+    assert_eq!(turns.len(), 3, "turns");
+    assert!(turns.iter().all(|turn| {
+        turn.end
+            .as_ref()
+            .is_some_and(|(_, end)| end.status == "done")
+    }));
+
+    let users = |turn: &Turn| -> Vec<String> {
+        turn.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::User { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    // the steer joins the first turn after its prompt; the input queued
+    // during that turn opens the next one.
+    let first = users(turns[0]);
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert!(first[1].starts_with("Also show me the line"), "{first:?}");
+    assert!(users(turns[1])[0].starts_with("Now fix Count"));
+
+    let names =
+        |turn: &Turn| -> Vec<String> { tools(turn).iter().map(|c| c.call.name.clone()).collect() };
+    assert_eq!(names(turns[0]), ["shell", "shell", "shell"]);
+    assert_eq!(names(turns[1]), ["edit_file", "shell"]);
+    assert_eq!(
+        names(turns[2]),
+        ["read_file", "read_file", "edit_file", "edit_file", "shell"]
+    );
+    let test_run = tools(turns[0])[1]
+        .result
+        .as_ref()
+        .and_then(|r| r.facts.clone());
+    let exit = test_run.and_then(|f| f.shell).and_then(|s| s.exit_code);
+    assert_eq!(exit, Some(1), "the failing test run");
+
+    let s = &t.state;
+    assert_eq!(
+        (
+            s.session.settings.model.as_str(),
+            s.session.settings.effort.as_str()
+        ),
+        ("gpt-6.1-sol", "medium")
+    );
+    assert_eq!((s.usage.input_tokens, s.usage.output_tokens), (33152, 1078));
+    assert!(s.closed);
 }
