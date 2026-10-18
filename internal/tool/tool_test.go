@@ -130,21 +130,20 @@ func TestShellRunsInTheSessionDir(t *testing.T) {
 }
 
 func TestEffectsDescribeChanges(t *testing.T) {
-	s, dir := newSet(t)
-	for name, want := range map[string]string{
-		`{"action":"run","command":"make"}`: "run make in " + dir,
-		`{"action":"poll","id":"sh1"}`:      "",
+	dir := t.TempDir()
+	s := New(dir, shell.New(nil), &fakeSubagents{})
+	for _, c := range []struct{ name, args, want string }{
+		{"shell", `{"action":"run","command":"make"}`, "run make in " + dir},
+		{"shell", `{"action":"poll","id":"sh1"}`, ""},
+		{"edit_file", `{"path":"a.go"}`, "edit " + filepath.Join(dir, "a.go")},
+		{"read_file", `{}`, ""},
+		{SubagentTool, `{"task":"t"}`, ""},
+		{MachinesTool, `{}`, ""},
 	} {
-		if got := s.Effect(
-			llm.ToolCall{Name: "shell", Arguments: json.RawMessage(name)},
-		); got != want {
-			t.Fatalf("effect = %q, want %q", got, want)
+		call := llm.ToolCall{Name: c.name, Arguments: json.RawMessage(c.args)}
+		if got := s.Effect(call); got != c.want {
+			t.Errorf("%s %s: effect = %q, want %q", c.name, c.args, got, c.want)
 		}
-	}
-	if got := s.Effect(
-		llm.ToolCall{Name: "read_file", Arguments: json.RawMessage(`{}`)},
-	); got != "" {
-		t.Fatalf("read effect = %q", got)
 	}
 }
 
@@ -173,13 +172,5 @@ func TestGrepDefaultLimitAndLongLines(t *testing.T) {
 	}
 	if !utf8.ValidString(lines[0]) || !strings.HasSuffix(lines[0], "...") {
 		t.Fatalf("long line = %q", lines[0])
-	}
-}
-
-func TestEditEffectNamesThePath(t *testing.T) {
-	s, dir := newSet(t)
-	call := llm.ToolCall{Name: "edit_file", Arguments: json.RawMessage(`{"path":"a.go"}`)}
-	if got := s.Effect(call); got != "edit "+filepath.Join(dir, "a.go") {
-		t.Fatalf("effect = %q", got)
 	}
 }

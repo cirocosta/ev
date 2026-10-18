@@ -372,7 +372,7 @@ func TestPlacementErrors(t *testing.T) {
 
 func TestMachines(t *testing.T) {
 	w := newWorld(t)
-	text, err := w.runner.Machines(t.Context())
+	text, err := w.runner.Machines(t.Context(), newCall(t, "c"))
 	if err != nil {
 		t.Fatal(err)
 	}

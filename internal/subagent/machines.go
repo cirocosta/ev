@@ -14,8 +14,8 @@ import (
 // Machines describes the machines that can run subagents, one block per
 // machine, from the local server's discovery. Without a tailnet it
 // describes this machine alone.
-func (r *Runner) Machines(ctx context.Context) (string, error) {
-	local := client.Socket(r.socket, clientID(tool.CallFrom(ctx)))
+func (r *Runner) Machines(ctx context.Context, call tool.Call) (string, error) {
+	local := client.Socket(r.socket, clientID(call))
 	machines, err := local.Machines(ctx)
 	if client.IsCode(err, server.CodeNotFound) {
 		info, err := local.Check(ctx)
