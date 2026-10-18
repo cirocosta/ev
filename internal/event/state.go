@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cirocosta/ev/internal/llm"
 )
@@ -26,7 +27,13 @@ type State struct {
 	Question *Question
 	Closed   bool
 	// Plan is what the last successful plan call wrote, nil before one.
-	Plan    *Plan
+	Plan *Plan
+	// TurnStart is when the open turn, or else the last one, started.
+	TurnStart time.Time
+	// Ended is how the last finished turn ended, nil before one ends, and
+	// EndTime is when.
+	Ended   *TurnEnd
+	EndTime time.Time
 	LastSeq uint64
 
 	queue []Input
@@ -170,7 +177,7 @@ func (s *State) applyTurnStart(e Event) error {
 	if e.TurnStart == nil || s.Turn != "" {
 		return fmt.Errorf("turn start while a turn is open")
 	}
-	s.Turn = e.TurnStart.ID
+	s.Turn, s.TurnStart = e.TurnStart.ID, e.Time
 	return nil
 }
 
@@ -233,6 +240,8 @@ func (s *State) applyTurnEnd(e Event) error {
 		return fmt.Errorf("end of a turn that is not open")
 	}
 	s.Turn, s.Approval, s.Question = "", nil, nil
+	end := *e.TurnEnd
+	s.Ended, s.EndTime = &end, e.Time
 	return nil
 }
 

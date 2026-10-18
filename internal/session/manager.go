@@ -303,12 +303,16 @@ func (m *Manager) peek(id string) (Info, error) {
 		case e.Session != nil:
 			info.Cwd = e.Session.Cwd
 			info.Parent = e.Session.Parent
+			info.Model, info.Effort = e.Session.Settings.Model, e.Session.Settings.Effort
 		case e.Input != nil:
 			info.Title = event.Title(e.Input.Text)
 		}
 	}
-	if last.Type == event.TypeClose {
+	switch {
+	case last.Type == event.TypeClose:
 		info.Status = StatusClosed
+	case last.TurnEnd != nil:
+		info.Ended = ended(last.TurnEnd, last.Time)
 	}
 	return info, nil
 }
