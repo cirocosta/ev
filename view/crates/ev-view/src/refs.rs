@@ -21,14 +21,7 @@ pub fn tips(transcript: &Transcript, text: &str, marks: &[Mark]) -> Option<Vec<O
     if !links.iter().all(|m| matches_text(text, m)) {
         return None;
     }
-    let tips = links
-        .iter()
-        .map(|m| {
-            m.call()
-                .and_then(|id| find_call(transcript, id))
-                .map(|(_, _, call)| tip(call))
-        })
-        .collect();
+    let tips = links.iter().map(|m| ref_tip(transcript, m)).collect();
     Some(tips)
 }
 
@@ -68,12 +61,28 @@ pub fn find_call<'a>(
         })
 }
 
-fn tip(call: &ToolCallItem) -> RefTip {
-    let result = call.result.as_ref();
-    let (command, output) = match tools::body(&call.call, result) {
-        tools::Body::Command { command, output } => (command, output),
-        tools::Body::Text(output) => (call.call.name.clone(), output),
-        tools::Body::Diff { result, .. } => (call.call.name.clone(), result),
+/// What a valid ref names: its run's command, and how the latest of its
+/// calls, the run or a later poll, saw the process.
+fn ref_tip(transcript: &Transcript, mark: &Mark) -> Option<RefTip> {
+    let (_, _, run) = find_call(transcript, mark.call()?)?;
+    let latest = mark
+        .calls
+        .iter()
+        .rev()
+        .find_map(|id| find_call(transcript, id).filter(|(_, _, c)| c.result.is_some()))
+        .map_or(run, |(_, _, call)| call);
+    Some(tip(run, latest))
+}
+
+fn tip(run: &ToolCallItem, latest: &ToolCallItem) -> RefTip {
+    let result = latest.result.as_ref();
+    let output = match tools::body(&latest.call, result) {
+        tools::Body::Command { output, .. } | tools::Body::Text(output) => output,
+        tools::Body::Diff { result, .. } => result,
+    };
+    let command = match tools::body(&run.call, run.result.as_ref()) {
+        tools::Body::Command { command, .. } => command,
+        _ => run.call.name.clone(),
     };
     let shell = result
         .and_then(|r| r.facts.as_ref())
@@ -155,6 +164,21 @@ mod tests {
         assert_eq!(tip.status.as_ref(), "exit 1 in 2.1s");
         assert_eq!(tip.excerpt, vec!["a", "b", "FAIL"]);
         assert!(tips[1].is_none(), "an unresolved ref names nothing");
+    }
+
+    const POLL: &str = r#"{"seq":5,"time":"2026-10-19T10:00:03Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"c2","name":"shell","arguments":{"action":"poll","id":"sh1"}}]}}"#;
+    const POLLED: &str = r#"{"seq":6,"time":"2026-10-19T10:00:04Z","type":"message","message":{"role":"tool","tool_call_id":"c2","text":"{\"id\":\"sh1\",\"running\":false,\"exit_code\":0,\"output\":\"ok\\n\"}","facts":{"shell":{"id":"sh1","exit_code":0,"duration_ms":500,"background":false,"output_bytes":3,"output_lines":1,"truncated":false}}}}"#;
+
+    #[test]
+    fn a_ref_shows_its_latest_poll() {
+        let t = transcript(&[SESSION, START, CALL, RESULT, POLL, POLLED]);
+        let text = "It [passed](ev:ref/sh1).";
+        let marks = [mark(text, "[passed](ev:ref/sh1)", "sh1", &["c1", "c2"])];
+        let tips = tips(&t, text, &marks).expect("marks match");
+        let tip = tips[0].as_ref().expect("a run");
+        assert_eq!(tip.command.as_ref(), "go test ./...");
+        assert_eq!(tip.status.as_ref(), "exit 0 in 0.5s");
+        assert_eq!(tip.excerpt, vec!["ok"]);
     }
 
     #[test]

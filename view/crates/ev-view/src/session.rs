@@ -1187,7 +1187,8 @@ impl SessionView {
     }
 
     /// The refs of this session's answer at `key`: what each names, and
-    /// a click that opens the run in the transcript.
+    /// a click that opens its latest call, the run or a later poll, in
+    /// the transcript.
     fn refs(
         &self,
         key: Key,
@@ -1203,7 +1204,8 @@ impl SessionView {
                 let calls: Vec<Option<String>> = marks
                     .iter()
                     .filter(|m| m.is_ev())
-                    .map(|m| m.call().map(str::to_string))
+                    // the latest call shows how the run ended.
+                    .map(|m| m.call().and(m.calls.last()).cloned())
                     .collect();
                 let view = view.clone();
                 Some(Rc::new(markdown::Refs {
