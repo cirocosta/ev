@@ -76,13 +76,14 @@ func (a *app) attach(ctx context.Context, t target, o *options, id, prompt strin
 		return err
 	}
 	defer terminal.Close()
+	width, lines := terminal.Size()
 	u := &ui{
 		app:      a,
 		target:   t,
 		opts:     o,
 		out:      out,
 		terminal: terminal,
-		editor:   term.NewEditor(out, terminal.Width()),
+		editor:   term.NewEditor(out, width, lines),
 	}
 	last := id
 	for id != "" {
@@ -197,7 +198,7 @@ func (u *ui) step(
 	case <-ticks:
 		s.drawStatus()
 	case <-winch:
-		u.editor.SetWidth(u.terminal.Width())
+		u.editor.SetSize(u.terminal.Size())
 	case err := <-ended:
 		return fmt.Errorf("session %s: %w", event.Short(s.id), err)
 	}

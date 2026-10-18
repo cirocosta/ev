@@ -35,13 +35,13 @@ func Open(in, out *os.File) (*Terminal, error) {
 // Keys delivers decoded keys until the input ends.
 func (t *Terminal) Keys() <-chan Key { return t.keys }
 
-// Width returns the number of columns.
-func (t *Terminal) Width() int {
-	width, _, err := term.GetSize(int(t.out.Fd()))
+// Size returns the number of columns and rows; 80 and 0 when unknown.
+func (t *Terminal) Size() (int, int) {
+	width, lines, err := term.GetSize(int(t.out.Fd()))
 	if err != nil {
-		return 80
+		return 80, 0
 	}
-	return width
+	return width, lines
 }
 
 // Suspend stops the process like Ctrl-Z does in a shell, with the terminal

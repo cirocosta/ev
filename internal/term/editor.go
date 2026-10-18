@@ -3,14 +3,12 @@ package term
 import (
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/rivo/uniseg"
-	"golang.org/x/term"
 )
 
 const (
@@ -71,22 +69,10 @@ type Editor struct {
 	lines int
 }
 
-// NewEditor returns an editor that draws on out.
-func NewEditor(out io.Writer, width int) *Editor {
-	return &Editor{out: out, width: max(width, 2), prompt: "> ", lines: screenLines(out)}
-}
-
-// screenLines returns the height of the terminal out writes to, or 0.
-func screenLines(out io.Writer) int {
-	f, ok := out.(*os.File)
-	if !ok {
-		return 0
-	}
-	_, lines, err := term.GetSize(int(f.Fd()))
-	if err != nil {
-		return 0
-	}
-	return lines
+// NewEditor returns an editor that draws on out, a terminal of width
+// columns and lines rows (0 when unknown).
+func NewEditor(out io.Writer, width, lines int) *Editor {
+	return &Editor{out: out, width: max(width, 2), prompt: "> ", lines: lines}
 }
 
 // Write prints text into the scrollback above the live region. Text
@@ -102,11 +88,10 @@ func (e *Editor) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// SetWidth changes the width after a resize.
-func (e *Editor) SetWidth(width int) {
+// SetSize changes the terminal size after a resize.
+func (e *Editor) SetSize(width, lines int) {
 	e.clear()
-	e.width = max(width, 2)
-	e.lines = screenLines(e.out)
+	e.width, e.lines = max(width, 2), lines
 	e.Draw()
 }
 

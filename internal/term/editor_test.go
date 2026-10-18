@@ -105,7 +105,7 @@ func TestEditorKeepsComposerAtBottomWhenRegionShrinks(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := newScreen(40, 10)
-			e := NewEditor(s, 40)
+			e := NewEditor(s, 40, 0)
 			c.grow(e)
 			for i := range 20 {
 				_, _ = fmt.Fprintf(e, "line %d\n", i)
@@ -125,7 +125,7 @@ func TestEditorKeepsComposerAtBottomWhenRegionShrinks(t *testing.T) {
 
 func TestEditorDoesNotPadAfterScrollbackFillsTheGap(t *testing.T) {
 	s := newScreen(40, 10)
-	e := NewEditor(s, 40)
+	e := NewEditor(s, 40, 0)
 	e.SetStatus("working")
 	e.Draw()
 	e.SetStatus("")
@@ -138,8 +138,7 @@ func TestEditorDoesNotPadAfterScrollbackFillsTheGap(t *testing.T) {
 
 func TestEditorDoesNotPadPastTheScreen(t *testing.T) {
 	s := newScreen(40, 8)
-	e := NewEditor(s, 40)
-	e.lines = 8
+	e := NewEditor(s, 40, 8)
 	for i := range 20 {
 		_, _ = fmt.Fprintf(e, "line %d\n", i)
 	}
