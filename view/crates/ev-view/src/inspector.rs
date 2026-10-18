@@ -265,16 +265,8 @@ fn links(d: &Details, view: &Entity<SessionView>) -> Option<Vec<AnyElement>> {
             m.to_string()
         }
     };
+    // the parent shows in the breadcrumbs.
     let mut rows = Vec::new();
-    if let Some(parent) = &d.transcript.state.session.parent {
-        rows.push(link(
-            d,
-            view,
-            "parent",
-            (on(&parent.machine), parent.session.clone()),
-            "parent",
-        ));
-    }
     for (index, (child_machine, session, status)) in d.summary.children.iter().enumerate() {
         let id = format!("child-{index}");
         rows.push(link(
