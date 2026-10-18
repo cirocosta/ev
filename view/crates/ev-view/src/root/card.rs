@@ -96,6 +96,10 @@ impl Root {
     /// The pointer entered or left a session's row: its card shows after
     /// a rest, or at once when another card already shows.
     pub(super) fn hovered(&mut self, key: Key, on: bool, cx: &mut Context<Self>) {
+        // the sidebar is a cached view: its rows' hover fills only follow
+        // the pointer when it draws again, which costs well under a
+        // millisecond.
+        cx.notify();
         if !on {
             if self.hover.as_ref() == Some(&key) {
                 self.hover = None;
