@@ -234,7 +234,9 @@ func TestCodexStreaming(t *testing.T) {
 		`{"type":"response.completed","response":{"output":[`+reasoning+`,`+
 			`{"type":"message","content":[{"type":"output_text","text":"Hello"}]},`+
 			`{"type":"function_call","call_id":"c1","name":"read","arguments":"{\"p\":1}"}],`+
-			`"usage":{"input_tokens":10,"output_tokens":5}}}`,
+			`"usage":{"input_tokens":10,"output_tokens":5,`+
+			`"input_tokens_details":{"cached_tokens":6},`+
+			`"output_tokens_details":{"reasoning_tokens":2}}}}`,
 	)
 	var stream recorder
 	response, err := newCodex(t, ownedHome(t, "tok"), "", fakeOpenAI{
@@ -259,8 +261,12 @@ func TestCodexStreaming(t *testing.T) {
 		len(message.Replay.Items) != 1 || string(message.Replay.Items[0]) != reasoning {
 		t.Errorf("replay = %+v", message.Replay)
 	}
-	if response.Usage != (Usage{InputTokens: 10, OutputTokens: 5}) {
+	want := Usage{InputTokens: 10, OutputTokens: 5, CachedInputTokens: 6, ReasoningTokens: 2}
+	if response.Usage != want {
 		t.Errorf("usage = %+v", response.Usage)
+	}
+	if response.Stats.FirstOutput <= 0 || response.Stats.Retries != 0 {
+		t.Errorf("stats = %+v", response.Stats)
 	}
 }
 
@@ -472,6 +478,7 @@ func TestCodexRetries(t *testing.T) {
 	}{
 		{name: "status then overload", steps: []http.HandlerFunc{unavailable, overloaded, ok}},
 		{name: "dial refused", steps: []http.HandlerFunc{nil, ok}},
+		{name: "first attempt", steps: []http.HandlerFunc{ok}},
 		{
 			name:  "output observed",
 			steps: []http.HandlerFunc{reply(http.StatusOK, sse(delta, overloadedEvent))},
@@ -503,6 +510,9 @@ func TestCodexRetries(t *testing.T) {
 			}
 			if calls != len(test.steps) {
 				t.Errorf("calls = %d, want %d", calls, len(test.steps))
+			}
+			if test.err == "" && response.Stats.Retries != calls-1 {
+				t.Errorf("retries = %d after %d calls", response.Stats.Retries, calls)
 			}
 		})
 	}

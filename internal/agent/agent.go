@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
@@ -44,8 +45,9 @@ type Host interface {
 	// Activity reports what the turn is doing.
 	Activity(text string)
 	// Compacted replaces all but the last keep messages of the
-	// conversation with summary.
-	Compacted(summary string, keep int) error
+	// conversation with the summary of compact, which the host completes
+	// with where the kept messages start.
+	Compacted(compact event.Compact, keep int) error
 }
 
 // Loop runs turns with one provider and tool set.
@@ -88,7 +90,7 @@ func (l *Loop) step(ctx context.Context, h Host, t *turn) (bool, error) {
 	if _, err := h.Steer(); err != nil {
 		return false, err
 	}
-	response, err := l.respond(ctx, h, &t.usage)
+	response, call, err := l.respond(ctx, h, &t.usage)
 	if err != nil {
 		return false, err
 	}
@@ -100,7 +102,7 @@ func (l *Loop) step(ctx context.Context, h Host, t *turn) (bool, error) {
 		return false, nil
 	}
 	t.empty = 0
-	if err := h.Record(event.Message{Message: message}); err != nil {
+	if err := h.Record(event.Message{Message: message, Call: call}); err != nil {
 		return false, err
 	}
 	if len(message.ToolCalls) == 0 {
@@ -113,22 +115,27 @@ func (l *Loop) step(ctx context.Context, h Host, t *turn) (bool, error) {
 
 // respond requests one response, compacting the context first when it is
 // close to the model's window, and once more if the provider rejects it as
-// too long.
-func (l *Loop) respond(ctx context.Context, h Host, usage *llm.Usage) (llm.Response, error) {
-	if err := l.compact(ctx, h, false); err != nil {
-		return llm.Response{}, err
+// too long. It describes the call that answered.
+func (l *Loop) respond(
+	ctx context.Context,
+	h Host,
+	usage *llm.Usage,
+) (llm.Response, *event.ModelCall, error) {
+	if err := l.compact(ctx, h, usage, false); err != nil {
+		return llm.Response{}, nil, err
 	}
 	h.Activity("waiting for " + l.Provider.Model())
+	start := time.Now()
 	response, err := l.Provider.Complete(ctx, l.request(h), h)
 	if errors.Is(err, llm.ErrContextLimit) && ctx.Err() == nil {
-		if err := l.compact(ctx, h, true); err != nil {
-			return llm.Response{}, err
+		if err := l.compact(ctx, h, usage, true); err != nil {
+			return llm.Response{}, nil, err
 		}
+		start = time.Now()
 		response, err = l.Provider.Complete(ctx, l.request(h), h)
 	}
-	usage.InputTokens += response.Usage.InputTokens
-	usage.OutputTokens += response.Usage.OutputTokens
-	return response, err
+	usage.Add(response.Usage)
+	return response, event.NewModelCall(start, response), err
 }
 
 func (l *Loop) request(h Host) llm.Request {
@@ -146,6 +153,7 @@ type outcome struct {
 	text   string
 	failed bool
 	facts  *event.Facts
+	run    *event.Run
 	err    error
 }
 
@@ -256,6 +264,7 @@ func record(ctx context.Context, h Host, calls []llm.ToolCall, outcomes []outcom
 			Message: llm.Message{Role: llm.Tool, ToolCallID: calls[i].ID, Text: o.text},
 			Failed:  o.failed,
 			Facts:   o.facts,
+			Run:     o.run,
 		})
 		if err != nil {
 			return err
@@ -283,8 +292,14 @@ func (l *Loop) run(ctx context.Context, h Host, call llm.ToolCall) outcome {
 		}
 	}
 	h.Activity("running " + call.Name)
+	start := time.Now()
 	result := l.Tools.Run(withCall(ctx, h, call), call)
-	return outcome{text: result.Text, failed: result.Failed, facts: result.Facts}
+	return outcome{
+		text:   result.Text,
+		failed: result.Failed,
+		facts:  result.Facts,
+		run:    &event.Run{Start: start, DurationMS: time.Since(start).Milliseconds()},
+	}
 }
 
 // withCall adds call's id and the host's approval and activity reporting to

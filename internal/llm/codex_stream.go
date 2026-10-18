@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 type responseEvent struct {
@@ -21,12 +22,33 @@ type responseEvent struct {
 	Error       *responseFault  `json:"error"`
 	Response    struct {
 		Output            []json.RawMessage `json:"output"`
-		Usage             Usage             `json:"usage"`
+		Usage             codexUsage        `json:"usage"`
 		Error             *responseFault    `json:"error"`
 		IncompleteDetails *struct {
 			Reason string `json:"reason"`
 		} `json:"incomplete_details"`
 	} `json:"response"`
+}
+
+// codexUsage is the usage the Responses API reports.
+type codexUsage struct {
+	InputTokens        int64 `json:"input_tokens"`
+	OutputTokens       int64 `json:"output_tokens"`
+	InputTokensDetails struct {
+		CachedTokens int64 `json:"cached_tokens"`
+	} `json:"input_tokens_details"`
+	OutputTokensDetails struct {
+		ReasoningTokens int64 `json:"reasoning_tokens"`
+	} `json:"output_tokens_details"`
+}
+
+func (u codexUsage) usage() Usage {
+	return Usage{
+		InputTokens:       u.InputTokens,
+		OutputTokens:      u.OutputTokens,
+		CachedInputTokens: u.InputTokensDetails.CachedTokens,
+		ReasoningTokens:   u.OutputTokensDetails.ReasoningTokens,
+	}
 }
 
 type responseFault struct {
@@ -44,6 +66,8 @@ type codexStream struct {
 	thinking bool
 	// observed is set by output that makes a retry unsafe.
 	observed bool
+	// start is when the call started; first, when output first arrived.
+	start, first time.Time
 }
 
 func (s *codexStream) consume(data []byte) (bool, error) {
@@ -57,6 +81,9 @@ func (s *codexStream) consume(data []byte) (bool, error) {
 	case "response.created", "response.queued", "response.in_progress",
 		"response.failed", "error":
 	default:
+		if !s.observed {
+			s.first = time.Now()
+		}
 		s.observed = true
 	}
 	switch event.Type {
@@ -70,10 +97,10 @@ func (s *codexStream) consume(data []byte) (bool, error) {
 	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
 		return false, s.recordArguments(event)
 	case "response.completed":
-		s.usage = event.Response.Usage
+		s.usage = event.Response.Usage.usage()
 		return true, s.recordFinal(event.Response.Output)
 	case "response.failed", "response.incomplete", "error":
-		s.usage = event.Response.Usage
+		s.usage = event.Response.Usage.usage()
 		return true, terminalError(event)
 	}
 	return false, nil
@@ -162,7 +189,15 @@ func (s *codexStream) response() Response {
 	if len(replay) != 0 {
 		message.Replay = &Replay{Model: s.model, Items: replay}
 	}
-	return Response{Message: message, Usage: s.usage}
+	return Response{Message: message, Usage: s.usage, Stats: s.stats()}
+}
+
+// stats measures the first output from the start of the call.
+func (s *codexStream) stats() Stats {
+	if s.first.IsZero() {
+		return Stats{}
+	}
+	return Stats{FirstOutput: s.first.Sub(s.start)}
 }
 
 func terminalError(event responseEvent) error {

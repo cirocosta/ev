@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/tool"
 )
@@ -28,14 +30,16 @@ Keep exact names, paths, identifiers, and error messages. Answer with the summar
 
 // compact summarizes all but the recent messages when the estimated size
 // of the next request reaches the threshold, or whenever force is set. A
-// loop without a Window never compacts.
-func (l *Loop) compact(ctx context.Context, h Host, force bool) error {
+// loop without a Window never compacts. The summary's tokens count toward
+// usage.
+func (l *Loop) compact(ctx context.Context, h Host, usage *llm.Usage, force bool) error {
 	if l.Window == 0 {
 		return nil
 	}
 	request := l.request(h)
 	usable := l.Window - min(8192, l.Window/4)
-	if !force && estimate(request)*100 < usable*compactPercent {
+	before := estimate(request)
+	if !force && before*100 < usable*compactPercent {
 		return nil
 	}
 	keep := keepFrom(request.Messages, usable*keepPercent/100)
@@ -47,11 +51,13 @@ func (l *Loop) compact(ctx context.Context, h Host, force bool) error {
 	}
 	h.Activity("compacting")
 	old := request.Messages[:len(request.Messages)-keep]
+	start := time.Now()
 	response, err := l.Provider.Complete(ctx, llm.Request{
 		Session:      request.Session,
 		Instructions: summaryInstructions,
 		Messages:     []llm.Message{{Role: llm.User, Text: transcript(old)}},
 	}, nil)
+	usage.Add(response.Usage)
 	if err != nil {
 		return fmt.Errorf("compact: %w", err)
 	}
@@ -59,7 +65,16 @@ func (l *Loop) compact(ctx context.Context, h Host, force bool) error {
 	if summary == "" || len(response.Message.ToolCalls) != 0 {
 		return errors.New("compact: the model returned no summary")
 	}
-	return h.Compacted(summary, keep)
+	after := request
+	after.Messages = append(
+		[]llm.Message{{Role: llm.Assistant, Text: summary}},
+		request.Messages[len(request.Messages)-keep:]...)
+	return h.Compacted(event.Compact{
+		Summary:      summary,
+		Call:         event.NewModelCall(start, response),
+		BeforeTokens: before,
+		AfterTokens:  estimate(after),
+	}, keep)
 }
 
 // estimate approximates the tokens of a request at four bytes per token.

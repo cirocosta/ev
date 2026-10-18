@@ -157,13 +157,50 @@ type TurnStart struct {
 
 // Message is one conversation message. A user message names the input it
 // delivered. A tool message reports whether the tool failed, and may carry
-// facts about what the call did.
+// facts about what the call did. Call and Run time the model call of an
+// assistant message and the run of a tool call; older logs have neither.
 type Message struct {
 	llm.Message
-	Input       string `json:"input,omitzero"`
-	Failed      bool   `json:"failed,omitzero"`
-	Interrupted bool   `json:"interrupted,omitzero"`
-	Facts       *Facts `json:"facts,omitzero"`
+	Input       string     `json:"input,omitzero"`
+	Failed      bool       `json:"failed,omitzero"`
+	Interrupted bool       `json:"interrupted,omitzero"`
+	Facts       *Facts     `json:"facts,omitzero"`
+	Call        *ModelCall `json:"call,omitzero"`
+	Run         *Run       `json:"run,omitzero"`
+}
+
+// ModelCall describes one model call, for clients to show; the model
+// never sees it.
+type ModelCall struct {
+	Start      time.Time `json:"start"`
+	DurationMS int64     `json:"duration_ms"`
+	// FirstOutputMS is the time to the first streamed output, zero when
+	// none was streamed.
+	FirstOutputMS int64 `json:"first_output_ms,omitzero"`
+	// Retries counts requests after the first; RetryWaitMS is the time
+	// spent waiting between them.
+	Retries     int       `json:"retries,omitzero"`
+	RetryWaitMS int64     `json:"retry_wait_ms,omitzero"`
+	Usage       llm.Usage `json:"usage"`
+}
+
+// NewModelCall describes a call that started at start and ended now.
+func NewModelCall(start time.Time, response llm.Response) *ModelCall {
+	return &ModelCall{
+		Start:         start,
+		DurationMS:    time.Since(start).Milliseconds(),
+		FirstOutputMS: response.Stats.FirstOutput.Milliseconds(),
+		Retries:       response.Stats.Retries,
+		RetryWaitMS:   response.Stats.RetryWait.Milliseconds(),
+		Usage:         response.Usage,
+	}
+}
+
+// Run describes when a tool ran: after its approval and after the calls
+// before it, so a start later than the call's message is time it waited.
+type Run struct {
+	Start      time.Time `json:"start"`
+	DurationMS int64     `json:"duration_ms"`
 }
 
 // Facts describe what a tool call did, for clients to show; the model
@@ -347,10 +384,15 @@ type TurnEnd struct {
 }
 
 // Compact replaces the messages before Start with Summary in the model's
-// context. The messages stay in the log.
+// context. The messages stay in the log. Call times the summarizing model
+// call, and the token counts estimate the context before and after; older
+// logs have none of them.
 type Compact struct {
-	Summary string `json:"summary"`
-	Start   int    `json:"start"`
+	Summary      string     `json:"summary"`
+	Start        int        `json:"start"`
+	Call         *ModelCall `json:"call,omitzero"`
+	BeforeTokens int        `json:"before_tokens,omitzero"`
+	AfterTokens  int        `json:"after_tokens,omitzero"`
 }
 
 // Status describes what a running turn is doing.

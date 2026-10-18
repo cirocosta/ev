@@ -305,13 +305,11 @@ func (t *turn) withdrawQuestion(id string, answer chan []event.Reply) error {
 	}})
 }
 
-func (t *turn) Compacted(summary string, keep int) error {
+func (t *turn) Compacted(compact event.Compact, keep int) error {
 	t.s.mu.Lock()
 	defer t.s.mu.Unlock()
-	start := len(t.s.state.Messages) - keep
-	return t.s.appendLocked(event.Event{
-		Type: event.TypeCompact, Compact: &event.Compact{Summary: summary, Start: start},
-	})
+	compact.Start = len(t.s.state.Messages) - keep
+	return t.s.appendLocked(event.Event{Type: event.TypeCompact, Compact: &compact})
 }
 
 // childReporter cannot leak late callbacks into the next turn.

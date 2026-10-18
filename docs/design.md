@@ -65,6 +65,21 @@ and the `current` step. The instructions ask the model to plan any task
 of more than two steps; a turn that makes 8 tool calls while the session
 has no plan gets a one-line reminder after that result, once.
 
+Messages and compactions also record timing and usage, for clients to
+show; older logs have none, and the model never sees them:
+
+| Field | On | Fields |
+|---|---|---|
+| `call` | assistant messages, `compact` | `start`, `duration_ms`, `first_output_ms` (time to the first streamed output), `retries`, `retry_wait_ms`, `usage` |
+| `run` | tool results | `start` (after the approval and the calls before it), `duration_ms` |
+| `before_tokens`, `after_tokens` | `compact` | the estimated context before and after |
+
+`usage` counts `input_tokens` and `output_tokens`, with the
+`cached_input_tokens` and `reasoning_tokens` among them when the provider
+reports them. A turn's usage in `turn.end` adds up its calls, the
+compaction's included. A tool's wait is the time from its call's message,
+less any approval, to its `run.start`.
+
 `event.State.Apply` folds events into state. It is pure: no I/O, no clock.
 The server applies each event before it writes it, and replays the log
 through the same function when it loads a session. Clients apply the same

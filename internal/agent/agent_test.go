@@ -52,6 +52,7 @@ type host struct {
 	messages []llm.Message
 	records  []event.Message
 	summary  string
+	compacts []event.Compact
 }
 
 func (h *host) Text(string)                 {}
@@ -70,10 +71,11 @@ func (h *host) Record(
 
 func (h *host) Approve(context.Context, llm.ToolCall, string) (bool, error) { return true, nil }
 
-func (h *host) Compacted(summary string, keep int) error {
-	h.summary = summary
+func (h *host) Compacted(compact event.Compact, keep int) error {
+	h.summary = compact.Summary
+	h.compacts = append(h.compacts, compact)
 	h.messages = append(
-		[]llm.Message{{Role: llm.Assistant, Text: summary}},
+		[]llm.Message{{Role: llm.Assistant, Text: compact.Summary}},
 		h.messages[len(h.messages)-keep:]...)
 	return nil
 }
@@ -114,6 +116,48 @@ func TestContextLimitCompactsAndRetries(t *testing.T) {
 	}
 	if retried := provider.requests[2].Messages; retried[0].Text != "the summary" {
 		t.Fatalf("retried request starts with %+v", retried[0])
+	}
+	c := h.compacts[0]
+	if c.Call == nil || c.BeforeTokens <= c.AfterTokens || c.AfterTokens == 0 {
+		t.Fatalf("compaction = %+v", c)
+	}
+}
+
+func TestRecordsTimeTheirCallsAndRuns(t *testing.T) {
+	usage := llm.Usage{InputTokens: 100, OutputTokens: 7, CachedInputTokens: 60, ReasoningTokens: 3}
+	provider := &scripted{answers: []func(llm.Request) (llm.Response, error){
+		func(r llm.Request) (llm.Response, error) {
+			response, err := calls(tool.MachinesTool)(r)
+			response.Usage = usage
+			response.Stats = llm.Stats{FirstOutput: time.Millisecond, Retries: 1}
+			time.Sleep(5 * time.Millisecond)
+			return response, err
+		},
+		text("done"),
+	}}
+	l := withFakes(provider, fakeSubagents{machines: func(context.Context) string {
+		time.Sleep(5 * time.Millisecond)
+		return "xps"
+	}})
+	h := &host{}
+	before := time.Now()
+	total, err := l.Run(t.Context(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != usage {
+		t.Errorf("turn usage = %+v", total)
+	}
+	call, run := h.records[0].Call, h.records[1].Run
+	if call == nil || call.Usage != usage || call.Retries != 1 || call.FirstOutputMS != 1 ||
+		call.DurationMS < 5 || call.Start.Before(before) {
+		t.Fatalf("model call = %+v", call)
+	}
+	if run == nil || run.DurationMS < 5 || run.Start.Before(call.Start) {
+		t.Fatalf("run = %+v", run)
+	}
+	if h.records[2].Call == nil {
+		t.Fatalf("the answer has no call")
 	}
 }
 

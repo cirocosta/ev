@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 // Roles of a conversation message.
@@ -59,16 +60,40 @@ type Request struct {
 	Tools        []ToolSpec
 }
 
-// Usage counts the tokens of one response.
+// Usage counts the tokens of one response, or of several added up.
 type Usage struct {
 	InputTokens  int64 `json:"input_tokens"`
 	OutputTokens int64 `json:"output_tokens"`
+	// CachedInputTokens of InputTokens came from the provider's cache.
+	CachedInputTokens int64 `json:"cached_input_tokens,omitzero"`
+	// ReasoningTokens of OutputTokens were hidden reasoning.
+	ReasoningTokens int64 `json:"reasoning_tokens,omitzero"`
+}
+
+// Add adds the counts of other to u.
+func (u *Usage) Add(other Usage) {
+	u.InputTokens += other.InputTokens
+	u.OutputTokens += other.OutputTokens
+	u.CachedInputTokens += other.CachedInputTokens
+	u.ReasoningTokens += other.ReasoningTokens
 }
 
 // Response is the complete result of one model call.
 type Response struct {
 	Message Message
 	Usage   Usage
+	Stats   Stats
+}
+
+// Stats describe how a model call went, for clients to show.
+type Stats struct {
+	// FirstOutput is the time from the start of the call to its first
+	// streamed output, zero when none arrived.
+	FirstOutput time.Duration
+	// Retries counts the requests after the first one.
+	Retries int
+	// RetryWait is the time spent waiting between requests.
+	RetryWait time.Duration
 }
 
 // Stream receives live progress of a response. Implementations must be

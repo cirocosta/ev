@@ -95,17 +95,24 @@ func (c *Codex) Complete(ctx context.Context, request Request, stream Stream) (R
 		stream = nopStream{}
 	}
 	var refresh, refreshed bool
+	var stats Stats
+	start := time.Now()
 	for attempt := 1; ; attempt++ {
-		response, observed, err := c.attempt(ctx, request.Session, body, refresh, stream)
+		response, observed, err := c.attempt(ctx, start, request.Session, body, refresh, stream)
 		refresh = !refreshed && unauthorized(err)
 		refreshed = refreshed || refresh
 		delay, retry := retryDelay(attempt, err, refresh)
 		if observed || !retry {
+			stats.FirstOutput = response.Stats.FirstOutput
+			response.Stats = stats
 			return response, err
 		}
+		waited := time.Now()
 		if err := waitRetry(ctx, delay); err != nil {
 			return Response{}, err
 		}
+		stats.Retries++
+		stats.RetryWait += time.Since(waited)
 	}
 }
 
@@ -120,9 +127,11 @@ func (nopStream) Text(string) {}
 func (nopStream) Thinking()   {}
 
 // attempt posts body once and reads its stream; observed reports output
-// that makes a retry unsafe. refresh forces new credentials first.
+// that makes a retry unsafe. refresh forces new credentials first. start
+// is when the call started, which first output is measured from.
 func (c *Codex) attempt(
 	ctx context.Context,
+	start time.Time,
 	session string,
 	body []byte,
 	refresh bool,
@@ -168,6 +177,7 @@ func (c *Codex) attempt(
 		model:  c.model,
 		stream: stream,
 		items:  make(map[int]responseItem),
+		start:  start,
 	}
 	err = readSSE(response.Body, state.consume)
 	return state.response(), state.observed, err

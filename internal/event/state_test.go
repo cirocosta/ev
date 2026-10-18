@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -262,5 +263,22 @@ func TestFoldRejectsInconsistentAnswers(t *testing.T) {
 				t.Fatal("applied an inconsistent log")
 			}
 		})
+	}
+}
+
+func TestTimingIsLeftOutWhenUnknown(t *testing.T) {
+	data, err := json.Marshal(Message{Message: llm.Message{Role: llm.Assistant, Text: "a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); got != `{"role":"assistant","text":"a"}` {
+		t.Fatalf("message = %s", got)
+	}
+	data, err = json.Marshal(llm.Usage{InputTokens: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); got != `{"input_tokens":1,"output_tokens":0}` {
+		t.Fatalf("usage = %s", got)
 	}
 }
