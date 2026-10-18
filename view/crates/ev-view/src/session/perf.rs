@@ -96,6 +96,88 @@ fn streaming_markdown_fits_in_a_frame() {
     }
 }
 
+/// Parsing and laying out a long table, which a message does once, must
+/// fit in a frame with room to spare; it takes about 0.3 ms.
+const TABLE_BUDGET: Duration = Duration::from_millis(2);
+
+#[test]
+#[ignore = "timing; run in release with make view-perf"]
+fn tables_fit_in_a_frame() {
+    let answer = table_answer(40);
+    let once = (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            for _ in 0..20 {
+                let blocks = crate::markdown::parse(&answer);
+                black_box(table_columns(&blocks));
+            }
+            start.elapsed() / 20
+        })
+        .min()
+        .unwrap();
+    println!(
+        "perf table columns=6 rows=40 parse_layout_us={}",
+        once.as_micros()
+    );
+    assert!(once < TABLE_BUDGET, "a table took {once:?}");
+    let t = (0..3)
+        .map(|_| {
+            stream(&answer, |text, growing| {
+                growing.update(text);
+                for part in growing.parts() {
+                    black_box(table_columns(part));
+                }
+            })
+        })
+        .min_by_key(|t| t.p95)
+        .unwrap();
+    println!(
+        "perf stream table bytes={} frames={} p50_us={} p95_us={} max_us={}",
+        answer.len(),
+        answer.len().div_ceil(FRAME_BYTES),
+        t.p50.as_micros(),
+        t.p95.as_micros(),
+        t.max.as_micros()
+    );
+    assert!(t.p95 < STREAM_BUDGET, "a streamed table frame: {t:?}");
+}
+
+/// The column widths of each table in `blocks`, as a frame draws them.
+fn table_columns(blocks: &[crate::markdown::Block]) -> Vec<Vec<f32>> {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            crate::markdown::Block::Table {
+                head, rows, widths, ..
+            } => Some(widths.columns(head, rows)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A paragraph and a table of six columns and `rows` rows, with code,
+/// bold, links, and numbers in its cells.
+fn table_answer(rows: usize) -> String {
+    let mut answer = String::from(
+        "The runs compare as follows.\n\n\
+         | Machine | Command | Runs | p50 | Cost | Note |\n\
+         |---|---|---:|---:|---:|---|\n",
+    );
+    for i in 0..rows {
+        let _ = writeln!(
+            answer,
+            "| `xps-{i}` | `go test ./internal/...` | {} | {}.{} ms | ${},{:03} | **ok**, see [log](https://example.com/{i}) |",
+            i * 7,
+            i % 13,
+            i % 10,
+            i % 4,
+            i * 37 % 1000
+        );
+    }
+    answer.push_str("\nThe slowest runs were on the smallest machine.\n");
+    answer
+}
+
 /// Times `parse` on each prefix of `answer` that a text frame ends.
 fn stream(answer: &str, mut parse: impl FnMut(&str, &mut crate::markdown::Growing)) -> Timings {
     let mut growing = crate::markdown::Growing::default();
