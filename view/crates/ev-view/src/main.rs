@@ -1,7 +1,13 @@
+//! ev-view: a native viewer for ev sessions.
+
+mod dump;
+
 use gpui::{
     App, Application, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px,
     rgb, size,
 };
+
+const USAGE: &str = "usage: ev-view [dump FILE]";
 
 struct Hello;
 
@@ -12,13 +18,35 @@ impl Render for Hello {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(0x121418))
-            .text_color(rgb(0xe3e6ec))
+            .bg(rgb(0x0012_1418))
+            .text_color(rgb(0x00e3_e6ec))
             .child("ev-view")
     }
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [] => open_window(),
+        ["dump", path] => {
+            if let Err(err) = dump::run(path) {
+                eprintln!("ev-view: {err}");
+                std::process::exit(1);
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn open_window() {
     Application::new().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
         cx.open_window(
