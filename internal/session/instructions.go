@@ -30,6 +30,11 @@ const baseInstructions = `You are ev, a coding agent working in a user's project
   done, or say what is left and why.
 - Answer concisely. Report what you changed and how you verified it.`
 
+const askInstructions = `Questions: when a request is ambiguous or underspecified, or a choice
+would change its scope or risk, call ask with concrete options before
+acting. Prefer one round of up to 3 questions. Do not ask what you can
+find by reading the code; read first, then ask what only the user knows.`
+
 const subagentInstructions = `Subagents: the subagent tool runs a task in a child session and returns
 its final answer. Give it a self-contained task with the context it needs.
 Several subagent calls in one response run in parallel (at most 4).`
@@ -47,6 +52,9 @@ do not ask questions. End with a complete report of what you did and found.`
 // instructions returns the system instructions for session info.
 func (d *Deps) instructions(info event.Session) string {
 	text := baseInstructions + "\n\nWorking directory: " + info.Cwd
+	if info.Parent == nil {
+		text += "\n\n" + askInstructions
+	}
 	switch {
 	case info.Parent != nil:
 		text += "\n\n" + childInstructions

@@ -151,10 +151,10 @@ func TestInstructionsDependOnSubagentsAndPlacement(t *testing.T) {
 		info     event.Session
 		has, not []string
 	}{
-		"no runner": {&Deps{}, event.Session{Cwd: "/w"}, nil, []string{"Subagents:", "Placement:"}},
+		"no runner": {&Deps{}, event.Session{Cwd: "/w"}, []string{"Questions:"}, []string{"Subagents:", "Placement:"}},
 		"runner":    {runner, event.Session{Cwd: "/w"}, []string{"Subagents:"}, []string{"Placement:"}},
 		"tailnet":   {placed, event.Session{Cwd: "/w"}, []string{"Subagents:", "Placement:"}, nil},
-		"child":     {placed, child, []string{"You are a subagent"}, []string{"Subagents:", "Placement:"}},
+		"child":     {placed, child, []string{"You are a subagent"}, []string{"Subagents:", "Placement:", "Questions:"}},
 	} {
 		text := test.deps.instructions(test.info)
 		for _, s := range test.has {
