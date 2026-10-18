@@ -229,6 +229,14 @@ func (t *turn) Record(message event.Message) error {
 			message.Marks = mark.Find(message.Text, state.Messages[state.Compact.Start:])
 		}
 	}
+	// a file keeps its first version once, at its first change.
+	if f := message.Facts; f != nil && f.Edit != nil && t.s.state.Touched(f.Edit.Path) {
+		edit := *f.Edit
+		edit.Before = ""
+		facts := *f
+		facts.Edit = &edit
+		message.Facts = &facts
+	}
 	return t.s.appendLocked(event.Event{Type: event.TypeMessage, Message: &message})
 }
 

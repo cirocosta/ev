@@ -3,6 +3,8 @@ package tool
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,6 +110,7 @@ func (f files) write() Tool {
 			if err != nil && !created {
 				// what the file held is unknown, so no diff is true.
 				facts.Diff = nil
+				facts.Edit.BeforeHash = ""
 			}
 			return text, facts, nil
 		},
@@ -214,10 +217,35 @@ func editFacts(path, before, after string, created bool) *event.Facts {
 	old, lines := splitLines(before), splitLines(after)
 	script := editScript(old, lines)
 	added, removed := changes(script)
-	return &event.Facts{
-		Edit: &event.EditFacts{Path: path, Added: added, Removed: removed, Created: created},
-		Diff: diffFacts(path, old, lines, script),
+	edit := &event.EditFacts{
+		Path: path, Added: added, Removed: removed, Created: created,
+		BeforeHash: Hash(before), AfterHash: Hash(after),
 	}
+	// the session keeps the first version only at a file's first change.
+	if !created && len(before) <= event.MaxBefore {
+		edit.Before = before
+	}
+	return &event.Facts{Edit: edit, Diff: diffFacts(path, old, lines, script)}
+}
+
+// Hash names the content of a file, to tell its versions apart.
+func Hash(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:8])
+}
+
+// ReadText reads a UTF-8 text file of at most 16 MiB.
+func ReadText(path string) (string, error) {
+	return readText(path)
+}
+
+// Diff is the diff of a file from before to after, and the lines it adds
+// and removes.
+func Diff(path, before, after string) (diff *event.DiffFacts, added, removed int) {
+	old, lines := splitLines(before), splitLines(after)
+	script := editScript(old, lines)
+	added, removed = changes(script)
+	return diffFacts(path, old, lines, script), added, removed
 }
 
 // splitLines splits text after each newline; a last line without one

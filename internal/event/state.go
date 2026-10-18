@@ -38,6 +38,9 @@ type State struct {
 
 	queue []Input
 	seen  map[string]bool
+	// touched holds the files a tool changed, so that only the first
+	// change of a file keeps its first version.
+	touched map[string]bool
 }
 
 var appliers = map[string]func(*State, Event) error{
@@ -195,7 +198,18 @@ func (s *State) applyMessage(e Event) error {
 	if m.Role == llm.Tool && !m.Failed && m.Facts != nil && m.Facts.Plan != nil {
 		s.Plan = m.Facts.Plan
 	}
+	if m.Role == llm.Tool && m.Facts != nil && m.Facts.Edit != nil {
+		if s.touched == nil {
+			s.touched = make(map[string]bool)
+		}
+		s.touched[m.Facts.Edit.Path] = true
+	}
 	return nil
+}
+
+// Touched reports whether a tool of the session changed the file at path.
+func (s *State) Touched(path string) bool {
+	return s.touched[path]
 }
 
 func (s *State) applyApproval(e Event) error {

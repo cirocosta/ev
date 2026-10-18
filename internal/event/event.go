@@ -311,12 +311,36 @@ type TestTotals struct {
 	Skipped int `json:"skipped"`
 }
 
-// EditFacts describe a file that edit_file or write_file changed.
+// EditFacts describe a file that edit_file or write_file changed. The
+// hashes name the file's content before and after the change, so that a
+// change made elsewhere in between shows; Before is the content before
+// the session first changed the file, when it was text of at most
+// MaxBefore bytes.
 type EditFacts struct {
-	Path    string `json:"path"`
-	Added   int    `json:"added"`
-	Removed int    `json:"removed"`
-	Created bool   `json:"created,omitzero"`
+	Path       string `json:"path"`
+	Added      int    `json:"added"`
+	Removed    int    `json:"removed"`
+	Created    bool   `json:"created,omitzero"`
+	BeforeHash string `json:"before_hash,omitzero"`
+	AfterHash  string `json:"after_hash,omitzero"`
+	Before     string `json:"before,omitzero"`
+}
+
+// MaxBefore bounds the first version of a file that a log keeps.
+const MaxBefore = 256 << 10
+
+// FileChange is how a session changed one file, from before its first
+// change to what the file holds now: Net, its diff, when the first
+// version is known and the file is text, and Note, what a reader should
+// know, such as a change made outside the session.
+type FileChange struct {
+	Path    string     `json:"path"`
+	Edits   int        `json:"edits"`
+	Created bool       `json:"created,omitzero"`
+	Added   int        `json:"added"`
+	Removed int        `json:"removed"`
+	Net     *DiffFacts `json:"net,omitzero"`
+	Note    string     `json:"note,omitzero"`
 }
 
 // DiffFacts describe how a file changed, as unified hunks numbered as the

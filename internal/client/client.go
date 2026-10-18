@@ -162,6 +162,14 @@ func (c *Client) Models(ctx context.Context) (server.Models, error) {
 	return models, err
 }
 
+// Changes lists each file a session changed, from before its first
+// change to now.
+func (c *Client) Changes(ctx context.Context, id string) ([]event.FileChange, error) {
+	var changes server.Changes
+	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+id+"/changes", nil, &changes)
+	return changes.Files, err
+}
+
 // Claim takes control of a session.
 func (c *Client) Claim(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/claim", nil, nil)
