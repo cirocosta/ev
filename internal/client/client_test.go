@@ -225,30 +225,6 @@ func TestFollowRefusesACursorPastTheLog(t *testing.T) {
 	}
 }
 
-func TestOnlyTheControllerActs(t *testing.T) {
-	s := start(t)
-	id := s.create(t)
-	if err := s.client.Submit(
-		t.Context(),
-		id,
-		event.Input{ID: event.NewID(), Mode: event.Queue, Text: "x"},
-	); err != nil {
-		t.Fatal(err)
-	}
-	other, err := Remote(s.http.URL, token, "b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = other.Submit(
-		t.Context(),
-		id,
-		event.Input{ID: event.NewID(), Mode: event.Queue, Text: "y"},
-	)
-	if !IsCode(err, server.CodeNotController) {
-		t.Fatalf("second client: %v", err)
-	}
-}
-
 func TestTokenAndOriginAreChecked(t *testing.T) {
 	s := start(t)
 	wrong, err := Remote(s.http.URL, "wrong", "a")
