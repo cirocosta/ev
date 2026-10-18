@@ -137,6 +137,38 @@ pub struct SessionInfo {
     pub repo: String,
 }
 
+/// `GET /v1/activity`: what the sessions of a server did after `since`,
+/// by the server's clock.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Activity {
+    pub now: Time,
+    pub since: Time,
+    #[serde(default)]
+    pub sessions: Vec<SessionActivity>,
+}
+
+/// One session of an activity report.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionActivity {
+    #[serde(flatten)]
+    pub info: SessionInfo,
+    #[serde(default)]
+    pub spans: Vec<Span>,
+}
+
+/// A stretch of a session's time: a `turn`, a `tool` call, or an
+/// `approval`. `end` is `None` while it lasts.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Span {
+    pub kind: String,
+    pub start: Time,
+    #[serde(default)]
+    pub end: Option<Time>,
+    /// The tool of a tool span.
+    #[serde(default)]
+    pub name: String,
+}
+
 /// One entry of `GET /v1/machines`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Machine {
@@ -261,6 +293,16 @@ impl Client {
         Ok(list.unwrap_or_default())
     }
 
+    /// What the sessions did after `since`, a duration such as `1h` or an
+    /// RFC 3339 time. A server without the endpoint answers `None`.
+    pub fn activity(&self, since: &str) -> Result<Option<Activity>, Error> {
+        match self.get_json(&format!("/v1/activity?since={since}")) {
+            Ok(activity) => Ok(Some(activity)),
+            Err(Error::Refused { status: 404, .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
         let response = http::get(&self.endpoint, path, &self.id, HEAD_TIMEOUT, HEAD_TIMEOUT)?;
         let mut body = Vec::new();
@@ -368,6 +410,20 @@ mod tests {
             refusal(502, b"bad gateway\n").to_string(),
             "bad gateway (502)"
         );
+    }
+
+    #[test]
+    fn decodes_activity() {
+        let raw = r#"{"now":"2026-01-02T04:00:00Z","since":"2026-01-02T03:00:00Z","sessions":[{"id":"a","cwd":"/w","title":"t","status":"running","updated":"2026-01-02T03:59:00Z","parent":{"session":"p","call":"c"},"spans":[{"kind":"turn","start":"2026-01-02T03:10:00Z","end":"2026-01-02T03:20:00Z"},{"kind":"tool","start":"2026-01-02T03:50:00Z","name":"shell"}]}]}"#;
+        let activity: Activity = serde_json::from_str(raw).unwrap();
+        let s = &activity.sessions[0];
+        assert_eq!(s.info.status, "running");
+        assert_eq!(
+            s.info.parent.as_ref().map(|p| p.session.as_str()),
+            Some("p")
+        );
+        assert!(s.spans[0].end.is_some());
+        assert_eq!((s.spans[1].end, s.spans[1].name.as_str()), (None, "shell"));
     }
 
     #[test]
