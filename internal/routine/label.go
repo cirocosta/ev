@@ -51,6 +51,7 @@ Reply with only a JSON object, no prose and no code fence:
 - next: what is left to do, in one short sentence; empty when nothing is.
 Use the language of the session. Do not invent facts that the digest does not show.`
 
+// Name implements Routine.
 func (l *Label) Name() string { return LabelName }
 
 func (l *Label) now() time.Time {
@@ -194,9 +195,15 @@ func Digest(events []event.Event) string {
 			}
 			lines = append(lines, line)
 		case e.Approval != nil:
-			lines = append(lines, "asked approval: "+e.Approval.Tool+" "+clip(e.Approval.Effect, partBytes))
+			lines = append(
+				lines,
+				"asked approval: "+e.Approval.Tool+" "+clip(e.Approval.Effect, partBytes),
+			)
 		case e.Decision != nil:
-			lines = append(lines, fmt.Sprintf("approval answered: approved=%v", e.Decision.Approved))
+			lines = append(
+				lines,
+				fmt.Sprintf("approval answered: approved=%v", e.Decision.Approved),
+			)
 		case e.Discard != nil:
 			lines = append(lines, "dropped input: "+clip(e.Discard.Reason, partBytes))
 		case e.Message != nil:

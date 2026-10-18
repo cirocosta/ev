@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/tailnet"
 )
@@ -52,6 +53,9 @@ type Config struct {
 	Tailnet Tailnet
 	// Shutdown stops the server; only trusted clients may call it.
 	Shutdown func()
+	// Results holds what routines wrote, such as session labels; nil
+	// when routines are off.
+	Results *routine.Store
 }
 
 // Info describes a server.
@@ -240,7 +244,25 @@ func (h *handler) list(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	h.repos.fill(infos)
+	h.labels(infos)
 	reply(w, infos)
+}
+
+// labels fills each session's label from the label routine's results.
+func (h *handler) labels(infos []session.Info) {
+	if h.config.Results == nil {
+		return
+	}
+	for i := range infos {
+		result, err := h.config.Results.Get(routine.LabelName, infos[i].ID)
+		if err != nil || result == nil || len(result.Data) == 0 {
+			continue
+		}
+		var label event.Label
+		if json.Unmarshal(result.Data, &label) == nil {
+			infos[i].Label = &label
+		}
+	}
 }
 
 func (h *handler) input(w http.ResponseWriter, r *http.Request) {

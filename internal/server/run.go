@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cirocosta/ev/internal/fsutil"
+	"github.com/cirocosta/ev/internal/routine"
 )
 
 // ErrRunning reports that another server holds the state directory.
@@ -34,6 +35,8 @@ type Options struct {
 	// Ready is called once the listeners accept connections, with the
 	// tailnet address, which is empty when there is none.
 	Ready func(tailnet string)
+	// Routines, when set, runs in the background while the server does.
+	Routines *routine.Scheduler
 }
 
 // endpoint serves one listener with one handler.
@@ -83,6 +86,7 @@ func Run(ctx context.Context, o Options) error {
 	if o.Ready != nil {
 		o.Ready(address)
 	}
+	wg.Go(func() { background(ctx, o.Routines) })
 	<-ctx.Done()
 	stopCtx, stop := context.WithTimeout(context.Background(), stopTimeout)
 	defer stop()
@@ -91,6 +95,13 @@ func Run(ctx context.Context, o Options) error {
 	}
 	wg.Wait()
 	return errors.Join(err, o.Sessions.Shutdown())
+}
+
+// background runs the routines, if any, until ctx ends.
+func background(ctx context.Context, routines *routine.Scheduler) {
+	if routines != nil {
+		routines.Run(ctx)
+	}
 }
 
 // newServer serves handler with request contexts derived from ctx, so that

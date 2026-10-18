@@ -79,6 +79,35 @@ func (p paths) defaults(getenv func(string) string) event.Settings {
 	return settings
 }
 
+// routines are the settings of background routines, from the "routines"
+// object of ~/.ev/settings.json and EV_ROUTINES=off.
+type routines struct {
+	Off bool `json:"off"`
+	// Model runs routines; a cheap one does.
+	Model string `json:"model"`
+	// Budget limits the runs of all routines in an hour.
+	Budget int `json:"budget"`
+}
+
+const (
+	defaultRoutineModel  = "gpt-6-luna"
+	defaultRoutineBudget = 60
+)
+
+func (p paths) routines(getenv func(string) string) routines {
+	var file struct {
+		Routines routines `json:"routines"`
+	}
+	readJSON(filepath.Join(p.ConfigDir, "settings.json"), &file)
+	r := file.Routines
+	r.Off = r.Off || getenv("EV_ROUTINES") == "off"
+	r.Model = cmp.Or(getenv("EV_ROUTINE_MODEL"), r.Model, defaultRoutineModel)
+	if r.Budget <= 0 {
+		r.Budget = defaultRoutineBudget
+	}
+	return r
+}
+
 // tailscale reports whether the server serves the tailnet: true unless
 // ~/.ev/settings.json says "tailscale": false.
 func (p paths) tailscale() bool {

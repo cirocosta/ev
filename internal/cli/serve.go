@@ -8,11 +8,14 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/subagent"
@@ -41,9 +44,10 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		daemon = &tailnet.Daemon{}
 	}
 	defaults := a.paths.defaults(a.io.Getenv)
+	providers := a.providers()
 	manager, err := session.NewManager(session.Deps{
 		Dir:       a.paths.sessions(),
-		Provider:  a.providers(),
+		Provider:  providers,
 		Window:    a.paths.window,
 		UserHome:  a.paths.UserHome,
 		ConfigDir: a.paths.ConfigDir,
@@ -53,14 +57,17 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	results := routine.NewStore(filepath.Join(a.paths.State, "routines"))
 	options := server.Options{
 		Config: server.Config{
 			Sessions: manager, Defaults: defaults, Dir: dir, Build: a.build,
+			Results: results,
 		},
-		Lock:   a.paths.lock(),
-		Socket: a.paths.socket(),
-		Listen: listen,
-		Ready:  func(tailnet string) { a.announce(listen, tailnet) },
+		Routines: a.scheduler(results, providers),
+		Lock:     a.paths.lock(),
+		Socket:   a.paths.socket(),
+		Listen:   listen,
+		Ready:    func(tailnet string) { a.announce(listen, tailnet) },
 	}
 	if daemon != nil {
 		options.Tailnet = daemon
@@ -99,6 +106,35 @@ func (a *app) announce(listen, tailnet string) {
 		"ev: listening on %s; to connect from another machine, run there:\n"+
 			"  ssh %s cat %s | ev remote add %s --url http://%s --token-stdin\n",
 		listen, hostname, a.paths.token(), hostname, net.JoinHostPort(host, port))
+}
+
+// scheduler runs the background routines, or is nil when they are off.
+func (a *app) scheduler(
+	results *routine.Store,
+	providers func(event.Settings) (llm.Provider, error),
+) *routine.Scheduler {
+	settings := a.paths.routines(a.io.Getenv)
+	if settings.Off {
+		return nil
+	}
+	label := &routine.Label{
+		Dir: a.paths.sessions(),
+		Provider: func() (llm.Provider, error) {
+			return providers(event.Settings{Model: settings.Model, Effort: "low"})
+		},
+		Since: 24 * time.Hour,
+	}
+	return &routine.Scheduler{
+		Routines: []routine.Routine{label},
+		Store:    results,
+		Every:    30 * time.Second,
+		Wait:     2 * time.Minute,
+		Retry:    30 * time.Minute,
+		Budget:   settings.Budget,
+		Report: func(err error) {
+			_, _ = fmt.Fprintf(a.io.Err, "ev: %v\n", err)
+		},
+	}
 }
 
 // providers returns a factory of model providers, one per settings.

@@ -136,29 +136,38 @@ func (s *Scheduler) Run(ctx context.Context) {
 // the budget runs out or ctx ends.
 func (s *Scheduler) Tick(ctx context.Context) {
 	for _, r := range s.Routines {
-		targets, err := r.Targets(ctx)
-		if err != nil {
-			s.report(fmt.Errorf("routine %s: %w", r.Name(), err))
-			continue
-		}
-		for _, target := range targets {
-			if ctx.Err() != nil {
-				return
-			}
-			previous, err := s.Store.Get(r.Name(), target.ID)
-			if err != nil {
-				s.report(err)
-				continue
-			}
-			if !s.due(target, previous) {
-				continue
-			}
-			if !s.spend() {
-				return
-			}
-			s.run(ctx, r, target, previous)
+		if !s.tick(ctx, r) {
+			return
 		}
 	}
+}
+
+// tick runs r on its due targets and reports whether the scheduler may
+// go on, which it may not once the budget or ctx ends.
+func (s *Scheduler) tick(ctx context.Context, r Routine) bool {
+	targets, err := r.Targets(ctx)
+	if err != nil {
+		s.report(fmt.Errorf("routine %s: %w", r.Name(), err))
+		return true
+	}
+	for _, target := range targets {
+		if ctx.Err() != nil {
+			return false
+		}
+		previous, err := s.Store.Get(r.Name(), target.ID)
+		if err != nil {
+			s.report(err)
+			continue
+		}
+		if !s.due(target, previous) {
+			continue
+		}
+		if !s.spend() {
+			return false
+		}
+		s.run(ctx, r, target, previous)
+	}
+	return true
 }
 
 func (s *Scheduler) now() time.Time {

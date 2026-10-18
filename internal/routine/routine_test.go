@@ -148,15 +148,25 @@ func TestDigestKeepsTheFirstPromptAndTheEnd(t *testing.T) {
 	events := []event.Event{
 		{Session: &event.Session{ID: "s", Cwd: "/w/ev"}},
 		{TurnStart: &event.TurnStart{ID: "t1"}},
-		{Message: &event.Message{Message: llm.Message{Role: llm.User, Text: "fix the  tests\nplease"}}},
+		{
+			Message: &event.Message{
+				Message: llm.Message{Role: llm.User, Text: "fix the  tests\nplease"},
+			},
+		},
 	}
 	for range 200 {
 		events = append(events, event.Event{Message: &event.Message{Message: llm.Message{
-			Role: llm.Assistant, Text: strings.Repeat("x", 100),
-			ToolCalls: []llm.ToolCall{{Name: "shell", Arguments: json.RawMessage(`{"command":"go test"}`)}},
+			Role: llm.Assistant,
+			Text: strings.Repeat("x", 100),
+			ToolCalls: []llm.ToolCall{
+				{Name: "shell", Arguments: json.RawMessage(`{"command":"go test"}`)},
+			},
 		}}})
 	}
-	events = append(events, event.Event{TurnEnd: &event.TurnEnd{ID: "t1", Status: "failed", Error: "boom"}})
+	events = append(
+		events,
+		event.Event{TurnEnd: &event.TurnEnd{ID: "t1", Status: "failed", Error: "boom"}},
+	)
 	digest := Digest(events)
 	if len(digest) > digestBytes {
 		t.Fatalf("digest of %d bytes", len(digest))
@@ -195,13 +205,23 @@ func TestLabelReadsALogAndAsksTheModel(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(log), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m := &model{reply: `{"title":"Add a disk report","summary":"Started.","state":"working","next":"write it"}`}
-	l := &Label{Dir: dir, Provider: func() (llm.Provider, error) { return m, nil }, Since: time.Hour}
+	m := &model{
+		reply: `{"title":"Add a disk report","summary":"Started.","state":"working","next":"write it"}`,
+	}
+	l := &Label{
+		Dir:      dir,
+		Provider: func() (llm.Provider, error) { return m, nil },
+		Since:    time.Hour,
+	}
 	targets, err := l.Targets(context.Background())
 	if err != nil || len(targets) != 1 || targets[0].ID != id {
 		t.Fatalf("targets %+v, %v", targets, err)
 	}
-	data, err := l.Run(context.Background(), targets[0], &Result{Data: json.RawMessage(`{"title":"old"}`)})
+	data, err := l.Run(
+		context.Background(),
+		targets[0],
+		&Result{Data: json.RawMessage(`{"title":"old"}`)},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

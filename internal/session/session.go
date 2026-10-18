@@ -76,6 +76,9 @@ type Info struct {
 	// Repo names the origin remote of the checkout at Cwd, such as
 	// github.com/cirocosta/ev; the server fills it when listing.
 	Repo string `json:"repo,omitzero"`
+	// Label is what the label routine last wrote of the session; the
+	// server fills it when listing.
+	Label *event.Label `json:"label,omitzero"`
 }
 
 // Session statuses.
