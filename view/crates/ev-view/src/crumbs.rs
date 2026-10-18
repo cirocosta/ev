@@ -114,6 +114,9 @@ pub fn render(
                 ElementId::NamedInteger("crumb".into(), index as u64),
                 parent.label.clone(),
             )
+            // opened parents give way before the current title does.
+            .flex_shrink()
+            .min_w(px(48.))
             .on_click(move |_, _, cx| {
                 let open = open.clone();
                 view.update(cx, |_, cx| cx.emit(open));
@@ -123,7 +126,7 @@ pub fn render(
     }
     crumbs.push(
         div()
-            .min_w_0()
+            .min_w(px(96.))
             .truncate()
             .text_color(theme::text())
             .font_weight(FontWeight::MEDIUM)
@@ -161,11 +164,11 @@ pub fn separator() -> Div {
         .child(icons::icon(Icon::ChevronRight, 12., theme::faint()))
 }
 
-/// A crumb that clicks: muted until the pointer is over it.
+/// A crumb that clicks: muted until the pointer is over it. It keeps its
+/// width up to a cap, so the current session's title truncates first.
 pub fn link(id: impl Into<ElementId>, label: String) -> gpui::Stateful<Div> {
     clickable(id)
-        .flex_shrink()
-        .min_w(px(24.))
+        .flex_none()
         .max_w(px(CRUMB))
         .truncate()
         .text_color(theme::muted())
