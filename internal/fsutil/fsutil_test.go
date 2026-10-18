@@ -2,6 +2,7 @@ package fsutil
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -87,6 +88,23 @@ func TestLockIsExclusive(t *testing.T) {
 	again, err := Lock(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	_ = again.Close()
+}
+
+func TestTryLockFailsWhileHeld(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	held, err := TryLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TryLock(path); !errors.Is(err, ErrLocked) {
+		t.Fatalf("second lock = %v", err)
+	}
+	_ = held.Close()
+	again, err := TryLock(path)
+	if err != nil {
+		t.Fatalf("lock after release = %v", err)
 	}
 	_ = again.Close()
 }

@@ -66,7 +66,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		options.Tailnet = daemon
 	}
 	if listen != "" {
-		if options.Token, err = a.paths.serverToken(); err != nil {
+		if options.Token, err = a.paths.serverToken(ctx); err != nil {
 			return err
 		}
 	}

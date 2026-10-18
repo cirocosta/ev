@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cirocosta/ev/internal/client"
+	"github.com/cirocosta/ev/internal/fsutil"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
 )
@@ -155,12 +156,12 @@ func (a *app) stopLocal(ctx context.Context, c *client.Client) error {
 
 // lockFree reports whether no server holds the state directory's lock.
 func (a *app) lockFree() bool {
-	file, err := os.OpenFile(a.paths.lock(), os.O_RDWR|os.O_CREATE, 0o600)
+	file, err := fsutil.TryLock(a.paths.lock())
 	if err != nil {
 		return false
 	}
-	defer func() { _ = file.Close() }()
-	return syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil
+	_ = file.Close()
+	return true
 }
 
 func wait(ctx context.Context, done func() bool) error {

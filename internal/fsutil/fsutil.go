@@ -65,6 +65,28 @@ func Replace(ctx context.Context, path string, data []byte) error {
 	return errors.Join(handle.Sync(), handle.Close())
 }
 
+// ErrLocked reports that another process holds a lock.
+var ErrLocked = errors.New("the lock is held by another process")
+
+// TryLock takes an exclusive advisory lock on path without waiting,
+// creating the file with mode 0600, or fails with ErrLocked. closing the
+// returned file releases the lock.
+func TryLock(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err == nil {
+		return file, nil
+	}
+	_ = file.Close()
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, ErrLocked
+	}
+	return nil, err
+}
+
 // Lock waits for an exclusive advisory lock on path, creating the file
 // with mode 0600. closing the returned file releases the lock; the file
 // remains on disk. if ctx ends first, Lock returns its error and a
