@@ -392,7 +392,7 @@ impl Root {
             };
             let (projects, found) = self.projects(&all, &keys, project, now, cx);
             at = found.map(|i| i + out.len());
-            out.extend(projects);
+            out.extend(projects.into_iter().map(indented));
         }
         if place == Some(&Reveal::Cluster) {
             at = Some(out.len());
@@ -404,7 +404,11 @@ impl Root {
             |root| root.cluster_folded = !root.cluster_folded,
         ));
         if !self.cluster_folded {
-            out.extend(machines.iter().map(|m| self.machine(m, &keys, now, cx)));
+            out.extend(
+                machines
+                    .iter()
+                    .map(|m| indented(self.machine(m, &keys, now, cx))),
+            );
         }
         (out, at)
     }
@@ -446,7 +450,7 @@ impl Root {
             let rows = members
                 .iter()
                 .flat_map(|&entry| self.session_tree(entry, &children, hints, now, cx));
-            out.push(nested(ROW_INSET).children(rows).into_any_element());
+            out.push(nested(INDENT).children(rows).into_any_element());
         }
         (out, found)
     }
@@ -473,7 +477,7 @@ impl Root {
             Err(why) => {
                 return group
                     .child(
-                        nested(ROW_INSET)
+                        nested(INDENT)
                             .px_2()
                             .text_xs()
                             .text_color(theme::danger())
@@ -485,7 +489,7 @@ impl Root {
         let machine = m.server.machine.as_str();
         let mine: Vec<Entry> = sessions.iter().map(|s| (machine, s)).collect();
         let (top, children) = nest(&mine);
-        let mut body = nested(ROW_INSET);
+        let mut body = nested(INDENT);
         for (key, members) in by_project(&top, keys) {
             let key = (machine.to_string(), key);
             let open = self.opened.contains(&key);
@@ -502,7 +506,7 @@ impl Root {
                 let rows = members
                     .iter()
                     .flat_map(|&entry| self.session_tree(entry, &children, hints, now, cx));
-                body = body.child(nested(ROW_INSET).children(rows));
+                body = body.child(nested(INDENT).children(rows));
             }
         }
         group.child(body).into_any_element()
@@ -656,7 +660,7 @@ impl Root {
                 let hints = child_hints(entry, child, hints);
                 self.session_row(child, (0, false), hints, now, cx)
             });
-            // the rule lines up with the parent's title, past its status dot.
+            // subagents line up with the parent's title, past its status dot.
             rows.push(nested(ROW_INSET + 14.).children(kids).into_any_element());
         }
         rows
@@ -833,16 +837,17 @@ fn status_dot(s: &SessionInfo) -> Div {
 /// Where a row's text starts, past its padding.
 const ROW_INSET: f32 = 8.;
 
-/// A column of child rows, indented under a thin rule that lines up with
-/// the parent's text at `inset`.
+/// How far a group's rows sit in from their header's text.
+const INDENT: f32 = 16.;
+
+/// A column of child rows, indented by `inset` with no rule.
 fn nested(inset: f32) -> Div {
-    div()
-        .ml(px(inset))
-        .pl(px(5.))
-        .flex()
-        .flex_col()
-        .border_l_1()
-        .border_color(theme::border())
+    div().pl(px(inset)).flex().flex_col()
+}
+
+/// A section's row, indented under the section's header.
+fn indented(row: AnyElement) -> AnyElement {
+    div().pl(px(INDENT)).child(row).into_any_element()
 }
 
 fn toggle<T: Eq + Hash>(set: &mut HashSet<T>, key: T) {
