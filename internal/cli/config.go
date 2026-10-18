@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/fsutil"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/fsutil"
 )
 
 const (
@@ -23,12 +23,12 @@ const (
 	defaultWindow = 128000
 )
 
-// paths locates the files gx uses. gx owns State; it only reads GxDir,
-// which it shares with earlier gx versions, and CodexHome, except that the
-// Codex provider refreshes a token it saved in GxDir.
+// paths locates the files ev uses. ev owns State. It reads ConfigDir
+// (settings, models, AGENTS.md, and a Codex token ev saved there) and
+// CodexHome, the Codex CLI login, which it never writes.
 type paths struct {
 	State     string
-	GxDir     string
+	ConfigDir string
 	CodexHome string
 	UserHome  string
 }
@@ -39,16 +39,16 @@ func findPaths(getenv func(string) string) (paths, error) {
 		return paths{}, err
 	}
 	p := paths{
-		State:     getenv("GX_STATE"),
-		GxDir:     getenv("GX_HOME"),
+		State:     getenv("EV_STATE"),
+		ConfigDir: getenv("EV_HOME"),
 		CodexHome: getenv("CODEX_HOME"),
 		UserHome:  home,
 	}
 	if p.State == "" {
-		p.State = filepath.Join(home, ".local", "state", "gx")
+		p.State = filepath.Join(home, ".local", "state", "ev")
 	}
-	if p.GxDir == "" {
-		p.GxDir = filepath.Join(home, ".gx")
+	if p.ConfigDir == "" {
+		p.ConfigDir = filepath.Join(home, ".ev")
 	}
 	if p.CodexHome == "" {
 		p.CodexHome = filepath.Join(home, ".codex")
@@ -56,15 +56,15 @@ func findPaths(getenv func(string) string) (paths, error) {
 	return p, os.MkdirAll(p.State, 0o700)
 }
 
-func (p paths) socket() string   { return filepath.Join(p.State, "gx.sock") }
+func (p paths) socket() string   { return filepath.Join(p.State, "ev.sock") }
 func (p paths) lock() string     { return filepath.Join(p.State, "server.lock") }
 func (p paths) log() string      { return filepath.Join(p.State, "server.log") }
 func (p paths) token() string    { return filepath.Join(p.State, "server-token") }
 func (p paths) remotes() string  { return filepath.Join(p.State, "remotes.json") }
 func (p paths) sessions() string { return filepath.Join(p.State, "sessions") }
 
-// defaults returns the session settings from ~/.gx/settings.json and the
-// GX_MODEL and GX_EFFORT variables.
+// defaults returns the session settings from ~/.ev/settings.json and the
+// EV_MODEL and EV_EFFORT variables.
 func (p paths) defaults(getenv func(string) string) event.Settings {
 	settings := event.Settings{
 		Model: defaultModel, Effort: defaultEffort, Permissions: event.FullAccess,
@@ -73,21 +73,21 @@ func (p paths) defaults(getenv func(string) string) event.Settings {
 		Model  string `json:"model"`
 		Effort string `json:"effort"`
 	}
-	if data, err := os.ReadFile(filepath.Join(p.GxDir, "settings.json")); err == nil {
+	if data, err := os.ReadFile(filepath.Join(p.ConfigDir, "settings.json")); err == nil {
 		_ = json.Unmarshal(data, &file)
 	}
-	settings.Model = cmp.Or(getenv("GX_MODEL"), file.Model, settings.Model)
-	settings.Effort = cmp.Or(getenv("GX_EFFORT"), file.Effort, settings.Effort)
+	settings.Model = cmp.Or(getenv("EV_MODEL"), file.Model, settings.Model)
+	settings.Effort = cmp.Or(getenv("EV_EFFORT"), file.Effort, settings.Effort)
 	return settings
 }
 
-// window returns the context size of model from ~/.gx/models.json.
+// window returns the context size of model from ~/.ev/models.json.
 func (p paths) window(model string) int {
 	var models []struct {
 		ID            string `json:"id"`
 		ContextTokens int    `json:"context_tokens"`
 	}
-	if data, err := os.ReadFile(filepath.Join(p.GxDir, "models.json")); err == nil {
+	if data, err := os.ReadFile(filepath.Join(p.ConfigDir, "models.json")); err == nil {
 		_ = json.Unmarshal(data, &models)
 	}
 	for _, m := range models {

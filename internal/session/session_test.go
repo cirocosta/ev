@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/llm"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
 )
 
 // step is one scripted model response.
@@ -402,12 +402,12 @@ func (s *Session) snapshot() event.State {
 }
 
 func TestInstructionPathsStopAtHome(t *testing.T) {
-	got := instructionPaths("/home/u/src/app", "/home/u", "/home/u/.gx")
-	want := []string{"/home/u/.gx/AGENTS.md", "/home/u/src/AGENTS.md", "/home/u/src/app/AGENTS.md"}
+	got := instructionPaths("/home/u/src/app", "/home/u", "/home/u/.ev")
+	want := []string{"/home/u/.ev/AGENTS.md", "/home/u/src/AGENTS.md", "/home/u/src/app/AGENTS.md"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("paths = %v", got)
 	}
-	if got := instructionPaths("/srv/app", "/home/u", "/home/u/.gx"); len(got) != 4 ||
+	if got := instructionPaths("/srv/app", "/home/u", "/home/u/.ev"); len(got) != 4 ||
 		got[1] != "/AGENTS.md" {
 		t.Fatalf("outside home = %v", got)
 	}

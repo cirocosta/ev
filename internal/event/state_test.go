@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cirocosta/gx/internal/llm"
+	"github.com/cirocosta/ev/internal/llm"
 )
 
 // fold applies events with consecutive sequence numbers.

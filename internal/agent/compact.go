@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/cirocosta/gx/internal/llm"
+	"github.com/cirocosta/ev/internal/llm"
 )
 
 const (

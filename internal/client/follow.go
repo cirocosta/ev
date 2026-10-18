@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/cirocosta/gx/internal/event"
+	"github.com/cirocosta/ev/internal/event"
 )
 
 const (

@@ -21,11 +21,11 @@ type CodexConfig struct {
 	Model string
 	// Effort is the reasoning effort; empty or "auto" leaves it to the model.
 	Effort string
-	// Home is the gx state directory (~/.gx) holding codex-auth.json.
+	// Home is the ev configuration directory (~/.ev), which may hold codex-auth.json.
 	Home string
 	// CodexHome is the Codex CLI directory (~/.codex), read as a fallback.
 	CodexHome string
-	// Version is the gx version sent in the User-Agent header.
+	// Version is the ev version sent in the User-Agent header.
 	Version string
 }
 
@@ -56,7 +56,7 @@ func NewCodex(config CodexConfig) (*Codex, error) {
 	return &Codex{
 		model:  config.Model,
 		effort: config.Effort,
-		agent:  "cirocosta/gx/" + config.Version,
+		agent:  "cirocosta/ev/" + config.Version,
 		client: client,
 		auth: &codexAuth{
 			home:      config.Home,
@@ -148,7 +148,7 @@ func (c *Codex) attempt(
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("User-Agent", c.agent)
 	request.Header.Set("OpenAI-Beta", "responses=experimental")
-	request.Header.Set("originator", "gx")
+	request.Header.Set("originator", "ev")
 	request.Header.Set("chatgpt-account-id", creds.account)
 	request.Header.Set("session-id", session)
 	response, err := c.client.Do(request)

@@ -13,10 +13,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/cirocosta/gx/internal/client"
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/server"
-	"github.com/cirocosta/gx/internal/session"
+	"github.com/cirocosta/ev/internal/client"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/server"
+	"github.com/cirocosta/ev/internal/session"
 )
 
 // create starts a session on t as o describes.

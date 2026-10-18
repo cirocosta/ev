@@ -13,7 +13,7 @@ import (
 )
 
 // ErrRunning reports that another server holds the state directory.
-var ErrRunning = errors.New("a gx server is already running")
+var ErrRunning = errors.New("an ev server is already running")
 
 const stopTimeout = 10 * time.Second
 

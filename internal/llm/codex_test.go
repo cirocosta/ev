@@ -42,7 +42,7 @@ func writeOwned(t *testing.T, home string, token codexToken) {
 	}
 }
 
-// privateDir returns an owner-only temporary directory, as gx state requires.
+// privateDir returns an owner-only temporary directory, as ev state requires.
 func privateDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -178,9 +178,9 @@ func TestCodexRequestShape(t *testing.T) {
 		"Authorization":      "Bearer tok-1",
 		"Accept":             "text/event-stream",
 		"Content-Type":       "application/json",
-		"User-Agent":         "cirocosta/gx/1.2.3",
+		"User-Agent":         "cirocosta/ev/1.2.3",
 		"Openai-Beta":        "responses=experimental",
-		"Originator":         "gx",
+		"Originator":         "ev",
 		"Chatgpt-Account-Id": "acct-owned",
 		"Session-Id":         "sess-1",
 	} {

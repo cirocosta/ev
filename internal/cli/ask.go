@@ -7,10 +7,10 @@ import (
 	"io"
 	"strings"
 
-	"github.com/cirocosta/gx/internal/client"
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/llm"
-	"github.com/cirocosta/gx/internal/term"
+	"github.com/cirocosta/ev/internal/client"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/term"
 )
 
 // errTurnFailed ends ask after a turn that did not finish.
@@ -43,7 +43,7 @@ func (a *app) ask(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(a.io.Err, "gx: session %s\n", info.ID)
+	_, _ = fmt.Fprintf(a.io.Err, "ev: session %s\n", info.ID)
 	return a.runAsk(ctx, t.client, info.ID, prompt)
 }
 
@@ -79,7 +79,7 @@ func (a *app) askEvent(
 	case e.Type == event.TypeApproval:
 		// ask has no prompt; a session in ask mode is denied changes.
 		return c.Decide(ctx, id, event.Decision{
-			Approval: e.Approval.ID, Reason: "gx ask cannot ask for approval",
+			Approval: e.Approval.ID, Reason: "ev ask cannot ask for approval",
 		})
 	case e.Type == event.TypeDiscard && e.Discard.Input == input:
 		return fmt.Errorf("the input did not run: %s", e.Discard.Reason)

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/cirocosta/gx/internal/shell"
+	"github.com/cirocosta/ev/internal/shell"
 )
 
 const (

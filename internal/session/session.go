@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/shell"
-	"github.com/cirocosta/gx/internal/tool"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/shell"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 // subscriberBuffer is how many events a slow subscriber may fall behind

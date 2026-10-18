@@ -14,16 +14,16 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/session"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/session"
 )
 
 // API is the version of this HTTP API. Clients refuse a server with
 // another one.
-const API = 2
+const API = 3
 
 // HeaderClient names the client that makes a request.
-const HeaderClient = "X-Gx-Client"
+const HeaderClient = "X-Ev-Client"
 
 const (
 	maxBody       = 2 << 20

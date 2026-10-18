@@ -5,8 +5,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/term"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/term"
 )
 
 // attachment is the client side of one attached session: the fold of its
@@ -63,16 +63,16 @@ func (s *attachment) async(request func() error, then func(error)) {
 // report prints a failed request.
 func (s *attachment) report(err error) {
 	if err != nil {
-		s.ui.print("gx: %v\n", err)
+		s.ui.print("ev: %v\n", err)
 	}
 }
 
 // connection reports a lost or restored connection; Follow calls it on its
 // own goroutine.
 func (s *attachment) connection(up bool) {
-	text := "gx: connection to the %s lost; reconnecting...\n"
+	text := "ev: connection to the %s lost; reconnecting...\n"
 	if up {
-		text = "gx: reconnected to the %s\n"
+		text = "ev: reconnected to the %s\n"
 	}
 	select {
 	case s.results <- func() { s.ui.print(text, s.ui.target.label()) }:
@@ -142,7 +142,7 @@ func (s *attachment) goLive(live *event.Live) {
 
 func (s *attachment) header() {
 	settings := s.state.Session.Settings
-	s.ui.print("\x1b[90mgx session %s on %s | %s | %s %s | %s\x1b[0m\n",
+	s.ui.print("\x1b[90mev session %s on %s | %s | %s %s | %s\x1b[0m\n",
 		s.id[:12], cmp.Or(s.ui.target.name, "local"), s.state.Session.Cwd,
 		settings.Model, settings.Effort, settings.Permissions)
 }
@@ -260,7 +260,7 @@ func (s *attachment) answer(text string) {
 	case "", "n", "no":
 		s.decide(false)
 	default:
-		s.ui.print("gx: answer the approval with y or n; your draft is kept\n")
+		s.ui.print("ev: answer the approval with y or n; your draft is kept\n")
 		return
 	}
 	s.ui.editor.SetDraft("")
@@ -275,7 +275,7 @@ func (s *attachment) send(text, mode string) {
 	}, func(err error) {
 		delete(s.sending, input.ID)
 		if err != nil {
-			s.ui.print("gx: input not sent: %v\n", err)
+			s.ui.print("ev: input not sent: %v\n", err)
 			if s.ui.editor.Draft() == "" {
 				s.ui.editor.SetDraft(text)
 			}

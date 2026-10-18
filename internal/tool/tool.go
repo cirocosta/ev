@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/cirocosta/gx/internal/llm"
-	"github.com/cirocosta/gx/internal/shell"
+	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/shell"
 )
 
 // maxOutput bounds a tool result; longer results keep their head and tail.

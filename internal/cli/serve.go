@@ -11,10 +11,10 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/llm"
-	"github.com/cirocosta/gx/internal/server"
-	"github.com/cirocosta/gx/internal/session"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/server"
+	"github.com/cirocosta/ev/internal/session"
 )
 
 func (a *app) serve(ctx context.Context, args []string) error {
@@ -34,11 +34,11 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	}
 	defaults := a.paths.defaults(a.io.Getenv)
 	manager, err := session.NewManager(session.Deps{
-		Dir:      a.paths.sessions(),
-		Provider: a.providers(),
-		Window:   a.paths.window,
-		UserHome: a.paths.UserHome,
-		GxDir:    a.paths.GxDir,
+		Dir:       a.paths.sessions(),
+		Provider:  a.providers(),
+		Window:    a.paths.window,
+		UserHome:  a.paths.UserHome,
+		ConfigDir: a.paths.ConfigDir,
 	})
 	if err != nil {
 		return err
@@ -67,7 +67,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 
 // announce tells the user how to connect a client to this server.
 func (a *app) announce(listen string) {
-	_, _ = fmt.Fprintf(a.io.Err, "gx: serving on %s\n", a.paths.socket())
+	_, _ = fmt.Fprintf(a.io.Err, "ev: serving on %s\n", a.paths.socket())
 	if listen == "" {
 		return
 	}
@@ -80,8 +80,8 @@ func (a *app) announce(listen string) {
 		host = hostname
 	}
 	_, _ = fmt.Fprintf(a.io.Err,
-		"gx: listening on %s; to connect from another machine, run there:\n"+
-			"  ssh %s cat %s | gx remote add %s --url http://%s --token-stdin\n",
+		"ev: listening on %s; to connect from another machine, run there:\n"+
+			"  ssh %s cat %s | ev remote add %s --url http://%s --token-stdin\n",
 		listen, hostname, a.paths.token(), hostname, net.JoinHostPort(host, port))
 }
 
@@ -101,7 +101,7 @@ func (a *app) providers() func(event.Settings) (llm.Provider, error) {
 		p, err := llm.NewCodex(llm.CodexConfig{
 			Model:     settings.Model,
 			Effort:    settings.Effort,
-			Home:      a.paths.GxDir,
+			Home:      a.paths.ConfigDir,
 			CodexHome: a.paths.CodexHome,
 			Version:   a.version,
 		})
@@ -119,7 +119,7 @@ func (a *app) stop(ctx context.Context, args []string) error {
 	}
 	c := a.socketClient()
 	if _, err := c.Info(ctx); err != nil {
-		_, err = fmt.Fprintln(a.io.Err, "gx: no local server is running")
+		_, err = fmt.Fprintln(a.io.Err, "ev: no local server is running")
 		return err
 	}
 	return a.stopLocal(ctx, c)

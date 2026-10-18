@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/cirocosta/gx/internal/agent"
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/llm"
-	"github.com/cirocosta/gx/internal/tool"
+	"github.com/cirocosta/ev/internal/agent"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 // errRestarted ends the turns that a server stop or crash left open.

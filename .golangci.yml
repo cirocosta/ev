@@ -20,12 +20,12 @@ formatters:
 
   settings:
     gofumpt:
-      module-path: github.com/cirocosta/gx
+      module-path: github.com/cirocosta/ev
     gci:
       sections:
         - standard
         - default
-        - prefix(github.com/cirocosta/gx)
+        - prefix(github.com/cirocosta/ev)
         - blank
         - dot
       no-inline-comments: false

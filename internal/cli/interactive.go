@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cirocosta/gx/internal/client"
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/term"
+	"github.com/cirocosta/ev/internal/client"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/term"
 )
 
 const (
@@ -32,7 +32,7 @@ func (a *app) interactive(ctx context.Context, args []string) error {
 		if len(rest) > 0 {
 			return a.ask(ctx, args)
 		}
-		return errors.New("gx needs a terminal; use gx ask in scripts")
+		return errors.New("ev needs a terminal; use ev ask in scripts")
 	}
 	t, err := a.connect(ctx, &o)
 	if err != nil {
@@ -53,7 +53,7 @@ func (a *app) resume(ctx context.Context, args []string) error {
 		return err
 	}
 	if !a.terminal() {
-		return errors.New("gx resume needs a terminal")
+		return errors.New("ev resume needs a terminal")
 	}
 	t, err := a.connect(ctx, &o)
 	if err != nil {
@@ -118,7 +118,7 @@ type ui struct {
 func (u *ui) goodbye(id string) {
 	u.editor.Close()
 	if u.closed {
-		_, _ = fmt.Fprintf(u.out, "gx: session %s closed\r\n", id[:12])
+		_, _ = fmt.Fprintf(u.out, "ev: session %s closed\r\n", id[:12])
 		return
 	}
 	remote := ""
@@ -126,7 +126,7 @@ func (u *ui) goodbye(id string) {
 		remote = " --remote " + u.target.name
 	}
 	_, _ = fmt.Fprintf(u.out,
-		"gx: detached; the session keeps running. Resume with: gx resume%s %s\r\n", remote, id[:12])
+		"ev: detached; the session keeps running. Resume with: ev resume%s %s\r\n", remote, id[:12])
 }
 
 func (u *ui) print(format string, args ...any) {
@@ -170,7 +170,7 @@ func (u *ui) run(ctx context.Context, id, prompt string) (string, error) {
 		}
 	}
 	if n := len(s.sending); n > 0 {
-		u.print("gx: %d input(s) were still being sent and may not have reached the session\n", n)
+		u.print("ev: %d input(s) were still being sent and may not have reached the session\n", n)
 	}
 	return s.next, nil
 }

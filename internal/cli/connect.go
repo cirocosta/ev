@@ -10,12 +10,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cirocosta/gx/internal/client"
-	"github.com/cirocosta/gx/internal/server"
-	"github.com/cirocosta/gx/internal/session"
+	"github.com/cirocosta/ev/internal/client"
+	"github.com/cirocosta/ev/internal/server"
+	"github.com/cirocosta/ev/internal/session"
 )
 
-// serverTimeout bounds how long gx waits for the local server to start or
+// serverTimeout bounds how long ev waits for the local server to start or
 // stop; a stop waits for background commands to end.
 const serverTimeout = 15 * time.Second
 
@@ -50,7 +50,7 @@ func (a *app) connect(ctx context.Context, o *options) (target, error) {
 	r, ok := file.Remotes[name]
 	if !ok {
 		return target{}, fmt.Errorf(
-			"no remote %q; add one with: gx remote add NAME --url URL",
+			"no remote %q; add one with: ev remote add NAME --url URL",
 			o.remote,
 		)
 	}
@@ -80,7 +80,7 @@ func (a *app) local(ctx context.Context) (*client.Client, error) {
 	case err == nil && !a.replaceable(ctx, c):
 		if info.API != server.API {
 			return nil, errors.New(
-				"the local server runs an incompatible gx; stop it with: gx stop",
+				"the local server runs an incompatible ev; stop it with: ev stop",
 			)
 		}
 		return c, nil
@@ -154,7 +154,7 @@ func wait(ctx context.Context, done func() bool) error {
 	return nil
 }
 
-// spawn starts `gx serve` detached from this terminal.
+// spawn starts `ev serve` detached from this terminal.
 func (a *app) spawn() error {
 	exe, err := os.Executable()
 	if err != nil {

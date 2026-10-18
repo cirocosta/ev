@@ -180,7 +180,7 @@ func writeFile(path, content string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	temp, err := os.CreateTemp(dir, ".gx-write-*")
+	temp, err := os.CreateTemp(dir, ".ev-write-*")
 	if err != nil {
 		return err
 	}

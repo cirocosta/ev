@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cirocosta/gx/internal/llm"
-	"github.com/cirocosta/gx/internal/shell"
+	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/shell"
 )
 
 func newSet(t *testing.T) (*Set, string) {

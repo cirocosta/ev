@@ -1,4 +1,4 @@
-module github.com/cirocosta/gx
+module github.com/cirocosta/ev
 
 go 1.27.1
 

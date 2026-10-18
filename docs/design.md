@@ -1,6 +1,6 @@
 # Design
 
-gx has one primitive: a session on a server. A session is an append-only
+ev has one primitive: a session on a server. A session is an append-only
 log of events. Everything else is a view of that log: the model's
 conversation, the input queue, the waiting approval, and what a terminal
 shows. Local and remote use the same code path; locally the server
@@ -9,11 +9,11 @@ listens on a Unix socket and starts on demand.
 ```mermaid
 flowchart LR
     subgraph clients["Terminals"]
-        A["gx (local)"]
-        B["gx --remote xps"]
-        C["gx ask"]
+        A["ev (local)"]
+        B["ev --remote xps"]
+        C["ev ask"]
     end
-    subgraph server["gx serve"]
+    subgraph server["ev serve"]
         H["HTTP API<br/>JSON requests + event stream"]
         M["Manager"]
         S1["Session 1<br/>log + turn goroutine"]
@@ -129,7 +129,7 @@ One of them controls it: an interactive attach claims control, the last
 claim wins, and the others see "another terminal controls this session;
 press Enter to take over". Input, interrupts, decisions, and close from a
 client that does not control the session are refused; each request names
-its client in the `X-Gx-Client` header. A retry of input that was already
+its client in the `X-Ev-Client` header. A retry of input that was already
 accepted succeeds whoever controls the session. Control is kept in memory
 only.
 
@@ -141,7 +141,7 @@ model stops them, the session closes, or the server stops; stopping sends
 SIGTERM, then SIGKILL, to the whole group. After a server crash
 (`kill -9`) the groups keep running unowned. To stop everything reliably,
 run the server in a systemd scope:
-`systemd-run --user --scope -p Delegate=yes gx serve --listen ADDR`.
+`systemd-run --user --scope -p Delegate=yes ev serve --listen ADDR`.
 
 Sessions share one process, so no code may change process-wide state: a
 test fails on `os.Chdir`, `os.Setenv`, or `syscall.Umask` outside `main`.
@@ -151,8 +151,8 @@ server's. A panic in a turn ends that turn as an error.
 
 ## Local server
 
-`gx` dials `$GX_STATE/gx.sock`. When nothing listens, it starts
-`gx serve` in the background and waits for the socket. A non-blocking lock
+`ev` dials `$EV_STATE/ev.sock`. When nothing listens, it starts
+`ev serve` in the background and waits for the socket. A non-blocking lock
 on `server.lock` keeps one server per state directory. When the running
 server is another build and runs no turn and no background command, the
 client stops it, waits for its process to exit, and starts its own. The

@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/llm"
-	"github.com/cirocosta/gx/internal/server"
-	"github.com/cirocosta/gx/internal/session"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/server"
+	"github.com/cirocosta/ev/internal/session"
 )
 
 const token = "secret-token"
@@ -304,7 +304,7 @@ func TestRemoteRefusesRedirects(t *testing.T) {
 }
 
 func TestSocketClient(t *testing.T) {
-	dir, err := os.MkdirTemp("", "gx")
+	dir, err := os.MkdirTemp("", "ev")
 	if err != nil {
 		t.Fatal(err)
 	}

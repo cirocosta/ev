@@ -1,11 +1,11 @@
-// Command gx is a coding agent whose sessions live on a server.
+// Command ev is a coding agent whose sessions live on a server.
 package main
 
 import (
 	"context"
 	"os"
 
-	"github.com/cirocosta/gx/internal/cli"
+	"github.com/cirocosta/ev/internal/cli"
 )
 
 var version = "dev"

@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/llm"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
 )
 
 // Deps are what sessions need from their server.
@@ -28,8 +28,8 @@ type Deps struct {
 	// UserHome is the user's home directory, where the AGENTS.md lookup
 	// stops.
 	UserHome string
-	// GxDir holds the user's own AGENTS.md.
-	GxDir string
+	// ConfigDir holds the user's own AGENTS.md.
+	ConfigDir string
 }
 
 // Manager owns the sessions of a server. Sessions load from disk on first
@@ -76,7 +76,7 @@ func (m *Manager) Create(id, cwd string, env []string, settings event.Settings) 
 		ID:           id,
 		Cwd:          cwd,
 		Created:      time.Now(),
-		Instructions: projectInstructions(cwd, m.deps.UserHome, m.deps.GxDir),
+		Instructions: projectInstructions(cwd, m.deps.UserHome, m.deps.ConfigDir),
 		Settings:     settings,
 	}})
 	if err != nil {

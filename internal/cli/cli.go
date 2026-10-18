@@ -1,4 +1,4 @@
-// Package cli implements the gx command. Every command is a client of a gx
+// Package cli implements the ev command. Every command is a client of an ev
 // server: the local one, started on demand, or a remote one.
 package cli
 
@@ -10,28 +10,28 @@ import (
 	"io"
 	"os"
 
-	"github.com/cirocosta/gx/internal/event"
+	"github.com/cirocosta/ev/internal/event"
 )
 
-const usage = `gx: a coding agent whose sessions live on a server
+const usage = `ev: a coding agent whose sessions live on a server
 
 Usage:
-  gx [flags] [PROMPT]           start an interactive session
-  gx ask [flags] PROMPT         run one turn and print the answer
-  gx resume [flags] [ID|last]   attach to a session
-  gx sessions [--remote NAME]   list sessions
-  gx close [--remote NAME] ID   end a session
-  gx serve [--listen ADDR]      run the server in the foreground
-  gx stop                       stop the local server
-  gx remote add NAME --url URL [--token-stdin] [--default]
-  gx remote list | remove NAME
-  gx version
+  ev [flags] [PROMPT]           start an interactive session
+  ev ask [flags] PROMPT         run one turn and print the answer
+  ev resume [flags] [ID|last]   attach to a session
+  ev sessions [--remote NAME]   list sessions
+  ev close [--remote NAME] ID   end a session
+  ev serve [--listen ADDR]      run the server in the foreground
+  ev stop                       stop the local server
+  ev remote add NAME --url URL [--token-stdin] [--default]
+  ev remote list | remove NAME
+  ev version
 
 Flags:
   --remote NAME          use a remote server (default: the local one)
   --cwd DIR              session directory (default: current directory;
                          for a remote server, its start directory)
-  --model ID             model (default from ~/.gx/settings.json)
+  --model ID             model (default from ~/.ev/settings.json)
   --effort LEVEL         reasoning effort
   --permissions MODE     full-access (default) or ask
 `
@@ -44,7 +44,7 @@ type IO struct {
 	Getenv func(string) string
 }
 
-// app is one invocation of gx.
+// app is one invocation of ev.
 type app struct {
 	io      IO
 	paths   paths
@@ -81,7 +81,7 @@ func (o *options) validate() error {
 	return fmt.Errorf("--permissions must be %s or %s", event.FullAccess, event.Ask)
 }
 
-// Run runs gx with args and returns its exit code.
+// Run runs ev with args and returns its exit code.
 func Run(ctx context.Context, args []string, streams IO, version string) int {
 	p, err := findPaths(streams.Getenv)
 	if err == nil {
@@ -105,7 +105,7 @@ func Run(ctx context.Context, args []string, streams IO, version string) int {
 	case errors.Is(err, context.Canceled):
 		return 130
 	}
-	_, _ = fmt.Fprintln(streams.Err, "gx:", err)
+	_, _ = fmt.Fprintln(streams.Err, "ev:", err)
 	var exit exitError
 	if errors.As(err, &exit) {
 		return int(exit)
@@ -133,7 +133,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		"stop":     a.stop,
 		"remote":   a.remote,
 		"version": func(context.Context, []string) error {
-			_, err := fmt.Fprintln(a.io.Out, "gx", a.version)
+			_, err := fmt.Fprintln(a.io.Out, "ev", a.version)
 			return err
 		},
 		"help": func(context.Context, []string) error {
@@ -154,7 +154,7 @@ func (a *app) parse(
 	o *options,
 	extra func(*flag.FlagSet),
 ) ([]string, error) {
-	flags := flag.NewFlagSet("gx "+name, flag.ContinueOnError)
+	flags := flag.NewFlagSet("ev "+name, flag.ContinueOnError)
 	flags.SetOutput(a.io.Err)
 	flags.Usage = func() { _, _ = fmt.Fprint(a.io.Err, usage) }
 	if o != nil {
@@ -176,7 +176,7 @@ func (a *app) parse(
 }
 
 // parseInterleaved parses flags that may follow positional arguments, as
-// in "gx remote add NAME --url URL". After "--" every argument is
+// in "ev remote add NAME --url URL". After "--" every argument is
 // positional.
 func parseInterleaved(flags *flag.FlagSet, args []string) ([]string, error) {
 	var positional []string

@@ -6,7 +6,7 @@ package event
 import (
 	"time"
 
-	"github.com/cirocosta/gx/internal/llm"
+	"github.com/cirocosta/ev/internal/llm"
 )
 
 // Persisted event types.

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cirocosta/gx/internal/fsutil"
+	"github.com/cirocosta/ev/internal/fsutil"
 )
 
 const (
@@ -23,14 +23,14 @@ const (
 	maxAuthBytes  = 64 << 10
 )
 
-// useCodexLogin tells how to recover from unusable gx-owned credentials.
-// gx has no login command; without its file it reads the Codex CLI login.
+// useCodexLogin tells how to recover from unusable ev-owned credentials.
+// ev has no login command; without its file it reads the Codex CLI login.
 func useCodexLogin(path string) string {
 	return "delete " + path + " to use the Codex CLI login from codex login"
 }
 
-// codexAuth reads gx-owned credentials or a read-only Codex CLI fallback.
-// only gx-owned refresh tokens are rotated; the Codex CLI file is never written.
+// codexAuth reads ev-owned credentials or a read-only Codex CLI fallback.
+// only ev-owned refresh tokens are rotated; the Codex CLI file is never written.
 type codexAuth struct {
 	home      string
 	codexHome string
@@ -66,7 +66,7 @@ func (a *codexAuth) path() string {
 // or when force reports that the provider rejected them.
 func (a *codexAuth) credentials(ctx context.Context, force bool) (credentials, error) {
 	if a.home == "" {
-		return credentials{}, errors.New("missing gx home directory for Codex credentials")
+		return credentials{}, errors.New("missing ev home directory for Codex credentials")
 	}
 	token, err := a.loadOwned()
 	if errors.Is(err, os.ErrNotExist) {
@@ -89,19 +89,19 @@ func (a *codexAuth) loadOwned() (codexToken, error) {
 	}
 	var token codexToken
 	if err := json.Unmarshal(data, &token); err != nil {
-		return token, errors.New("invalid gx Codex credentials; " + useCodexLogin(path))
+		return token, errors.New("invalid ev Codex credentials; " + useCodexLogin(path))
 	}
 	if token.LoggedOut {
-		return token, errors.New("logged out of Codex in gx; " + useCodexLogin(path))
+		return token, errors.New("logged out of Codex in ev; " + useCodexLogin(path))
 	}
 	if token.AccessToken == "" || token.RefreshToken == "" || token.AccountID == "" ||
 		token.ExpiresAt.IsZero() {
-		return token, errors.New("incomplete gx Codex credentials; " + useCodexLogin(path))
+		return token, errors.New("incomplete ev Codex credentials; " + useCodexLogin(path))
 	}
 	return token, nil
 }
 
-// external reads the Codex CLI login, which gx must never rewrite.
+// external reads the Codex CLI login, which ev must never rewrite.
 func (a *codexAuth) external(force bool) (credentials, error) {
 	if a.codexHome == "" {
 		return credentials{}, errors.New("missing Codex credentials; run codex login")

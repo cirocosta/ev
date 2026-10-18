@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"strings"
 
-	"github.com/cirocosta/gx/internal/session"
+	"github.com/cirocosta/ev/internal/session"
 )
 
 const commandHelp = `Keys: Enter sends (and steers a running turn), Tab queues for a later
@@ -39,7 +39,7 @@ func (s *attachment) command(line string) {
 	case "/resume":
 		s.resumeSession(fields[1:])
 	default:
-		s.ui.print("gx: unknown command %s; /help lists them\n", fields[0])
+		s.ui.print("ev: unknown command %s; /help lists them\n", fields[0])
 	}
 }
 

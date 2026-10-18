@@ -8,9 +8,9 @@ import (
 	"context"
 	"errors"
 
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/llm"
-	"github.com/cirocosta/gx/internal/tool"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 // maxEmpty is how many responses with neither text nor tool calls are

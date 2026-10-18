@@ -1,4 +1,4 @@
-// Package client talks to a gx server: over the local socket, or over TCP
+// Package client talks to an ev server: over the local socket, or over TCP
 // with a token.
 package client
 
@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cirocosta/gx/internal/event"
-	"github.com/cirocosta/gx/internal/server"
-	"github.com/cirocosta/gx/internal/session"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/server"
+	"github.com/cirocosta/ev/internal/session"
 )
 
 const maxResponse = 16 << 20
@@ -50,7 +50,7 @@ func Socket(path, id string) *Client {
 			return dialer.DialContext(ctx, "unix", path)
 		},
 	}
-	return newClient("http://gx", "", id, transport)
+	return newClient("http://ev", "", id, transport)
 }
 
 // Remote returns a client of the server at rawURL that authenticates with
@@ -90,7 +90,7 @@ func (c *Client) Info(ctx context.Context) (server.Info, error) {
 func (c *Client) Check(ctx context.Context) (server.Info, error) {
 	info, err := c.Info(ctx)
 	if err == nil && info.API != server.API {
-		err = fmt.Errorf("the server speaks API %d, this gx speaks %d", info.API, server.API)
+		err = fmt.Errorf("the server speaks API %d, this ev speaks %d", info.API, server.API)
 	}
 	return info, err
 }
