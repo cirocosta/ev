@@ -97,7 +97,7 @@ func TestContextLimitCompactsAndRetries(t *testing.T) {
 		{Role: llm.User, Text: "question"},
 	}}
 	l := loop(provider)
-	l.Compactor = &Compactor{Provider: provider, Window: 1000}
+	l.Compactor = &Compactor{Provider: provider, Window: 2000}
 	if _, err := l.Run(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
