@@ -10,7 +10,6 @@ use gpui::{
 };
 
 use crate::icons::{self, Icon};
-use crate::markdown::{self, Block};
 use crate::session::{Key, SessionView};
 use crate::theme;
 use crate::tools::{self, Body, CaseStatus, Status, TestCase, TestFile, Tests, Tone};
@@ -231,11 +230,10 @@ pub fn user(
         .into_any_element()
 }
 
-pub fn assistant(row: usize, text: &str, blocks: &[Block], interrupted: bool) -> AnyElement {
-    let mut message = div()
-        .group("message")
-        .relative()
-        .child(markdown::render(blocks));
+/// An assistant message: its Markdown, drawn by the caller, and a copy
+/// button for its text.
+pub fn assistant(row: usize, text: &str, markdown: AnyElement, interrupted: bool) -> AnyElement {
+    let mut message = div().group("message").relative().child(markdown);
     if interrupted {
         message = message.child(
             div()
