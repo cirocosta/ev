@@ -810,8 +810,8 @@ impl Root {
             .text_xs()
             .text_color(theme::faint())
             .hover(|h| h.border_color(theme::border()).text_color(theme::muted()))
-            .on_click(cx.listener(move |root, _, _, cx| {
-                root.new_session(machine.clone(), cwd.clone(), cx);
+            .on_click(cx.listener(move |root, _, window, cx| {
+                root.new_session(machine.clone(), cwd.clone(), window, cx);
             }))
             .child(
                 div()
@@ -825,7 +825,13 @@ impl Root {
 
     /// Starts a session on a machine in a directory with the server's
     /// default settings, and opens it.
-    fn new_session(&mut self, machine: String, cwd: String, cx: &mut Context<Self>) {
+    fn new_session(
+        &mut self,
+        machine: String,
+        cwd: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(client) = self.client(&machine) else {
             return;
         };
@@ -834,20 +840,23 @@ impl Root {
             cwd,
             ..ev_client::Create::default()
         };
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let created = cx
                 .background_executor()
                 .spawn(async move { client.create(&request) })
                 .await;
-            let _ = this.update(cx, |root, cx| {
+            let _ = this.update_in(cx, |root, window, cx| {
                 match created {
-                    Ok(info) => root.open_new(
-                        &OpenSession {
+                    Ok(info) => {
+                        let request = OpenSession {
                             machine,
                             session: info.id,
-                        },
-                        cx,
-                    ),
+                        };
+                        root.open_new(&request, cx);
+                        if let Some(session) = &root.session {
+                            session.read(cx).focus_box(window, cx);
+                        }
+                    }
                     Err(err) => root.notice = Some(format!("Could not start a session: {err}")),
                 }
                 cx.notify();

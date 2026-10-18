@@ -295,6 +295,11 @@ struct ToolView {
 }
 
 impl SessionView {
+    /// Puts the cursor in the message box, for a session just started.
+    pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
+        gpui::Focusable::focus_handle(self.editor.read(cx), cx).focus(window);
+    }
+
     pub fn new(
         machine: String,
         id: String,
