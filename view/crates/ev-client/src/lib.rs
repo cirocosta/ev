@@ -1,5 +1,6 @@
 //! A blocking client of an ev server: the local socket, or a tailnet
-//! machine over TCP. It only reads; it never claims control of a session.
+//! machine over TCP. It reads sessions, and, only when asked, takes
+//! control of one to send input, interrupt a turn, or decide an approval.
 //!
 //! Calls block, so the viewer runs them on threads of their own.
 
@@ -11,9 +12,9 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ev_protocol::{Parent, Time};
-use serde::Deserialize;
+use ev_protocol::{Decision, Input, Parent, Time};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 pub use follow::Signal;
 pub use http::Endpoint;
@@ -165,6 +166,57 @@ impl Client {
         &self.endpoint
     }
 
+    /// The id this client sends as `X-Ev-Client`, which `control` frames
+    /// name when it controls a session.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Takes control of a session from whoever has it.
+    pub fn claim(&self, session: &str) -> Result<(), Error> {
+        self.post(&format!("/v1/sessions/{session}/claim"), b"")
+    }
+
+    /// Sends input. The server accepts an input id once, so a request
+    /// that failed in transit is sent again with the same id.
+    pub fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
+        let path = format!("/v1/sessions/{session}/input");
+        let body = encode(input)?;
+        let mut tries = 0;
+        loop {
+            match self.post(&path, &body) {
+                Err(Error::Io(_)) if tries < 2 => tries += 1,
+                result => return result,
+            }
+        }
+    }
+
+    /// Stops a turn, if it still runs.
+    pub fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            turn: &'a str,
+        }
+        let body = encode(&Body { turn })?;
+        self.post(&format!("/v1/sessions/{session}/interrupt"), &body)
+    }
+
+    /// Answers an approval, if it still waits.
+    pub fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
+        let body = encode(decision)?;
+        self.post(&format!("/v1/sessions/{session}/decide"), &body)
+    }
+
+    fn post(&self, path: &str, body: &[u8]) -> Result<(), Error> {
+        let response = http::post(&self.endpoint, path, &self.id, body, HEAD_TIMEOUT)?;
+        let mut answer = Vec::new();
+        response.body.take(MAX_RESPONSE).read_to_end(&mut answer)?;
+        if response.status != 200 {
+            return Err(refusal(response.status, &answer));
+        }
+        Ok(())
+    }
+
     pub fn info(&self) -> Result<Info, Error> {
         self.get_json("/v1/info")
     }
@@ -199,6 +251,10 @@ impl Client {
     }
 }
 
+fn encode(value: &impl Serialize) -> Result<Vec<u8>, Error> {
+    serde_json::to_vec(value).map_err(|err| Error::Decode(err.to_string()))
+}
+
 fn refusal(status: u16, body: &[u8]) -> Error {
     match serde_json::from_slice::<ErrorBody>(body) {
         Ok(e) => Error::Refused {
@@ -226,6 +282,26 @@ pub fn default_socket() -> PathBuf {
     home.join(".local/state/ev/ev.sock")
 }
 
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// A new input id: 32 lowercase hex characters, as the server requires.
+pub fn new_input_id() -> String {
+    let mut bytes = [0u8; 16];
+    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
+    if read.is_err() {
+        // no randomness: time and process still make a collision unlikely.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        bytes = (nanos ^ u128::from(std::process::id()) << 96).to_le_bytes();
+    }
+    bytes
+        .iter()
+        .flat_map(|b| [HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]])
+        .map(char::from)
+        .collect()
+}
+
 /// A client id for this process, so the server can tell viewers apart.
 pub fn new_client_id() -> String {
     let nanos = std::time::SystemTime::now()
@@ -244,6 +320,17 @@ mod tests {
         assert_eq!(c.endpoint(), &Endpoint::Tcp("100.70.24.49:7448".into()));
         assert!(Client::from_url("https://host:1", "x").is_err());
         assert!(Client::from_url("http://host:1/v1", "x").is_err());
+    }
+
+    #[test]
+    fn input_ids_are_32_hex() {
+        let (a, b) = (new_input_id(), new_input_id());
+        assert_eq!(a.len(), 32);
+        assert!(
+            a.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        assert_ne!(a, b);
     }
 
     #[test]

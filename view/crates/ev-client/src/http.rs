@@ -1,6 +1,6 @@
-//! Just enough HTTP/1.1 for the ev API: one GET per connection, a body
-//! framed by `Content-Length`, chunked encoding, or the end of the
-//! connection.
+//! Just enough HTTP/1.1 for the ev API: one request per connection, a
+//! response body framed by `Content-Length`, chunked encoding, or the end
+//! of the connection.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -49,6 +49,36 @@ pub fn get(
     head: Duration,
     idle: Duration,
 ) -> io::Result<Response> {
+    request(endpoint, "GET", path, client, None, (head, idle))
+}
+
+/// Sends a POST with a JSON body, which may be empty, and reads the
+/// response head.
+pub fn post(
+    endpoint: &Endpoint,
+    path: &str,
+    client: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> io::Result<Response> {
+    request(
+        endpoint,
+        "POST",
+        path,
+        client,
+        Some(body),
+        (timeout, timeout),
+    )
+}
+
+fn request(
+    endpoint: &Endpoint,
+    method: &str,
+    path: &str,
+    client: &str,
+    body: Option<&[u8]>,
+    (head, idle): (Duration, Duration),
+) -> io::Result<Response> {
     let mut conn: Box<dyn Conn> = match endpoint {
         Endpoint::Socket(path) => Box::new(UnixStream::connect(path)?),
         Endpoint::Tcp(addr) => {
@@ -64,8 +94,19 @@ pub fn get(
     conn.set_read_timeout(Some(head))?;
     write!(
         conn,
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nX-Ev-Client: {client}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Ev-Client: {client}\r\nAccept: application/json\r\nConnection: close\r\n"
     )?;
+    if let Some(body) = body {
+        write!(
+            conn,
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        )?;
+    }
+    conn.write_all(b"\r\n")?;
+    if let Some(body) = body {
+        conn.write_all(body)?;
+    }
     conn.flush()?;
 
     let mut reader = BufReader::new(TimeoutSwitch {
