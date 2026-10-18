@@ -23,7 +23,7 @@ ev began as a clean-slate rewrite of
 ev uses your Codex credentials. Log in once with the Codex CLI
 (`codex login`); ev reads `~/.codex/auth.json` and never writes it. A
 token saved in `~/.ev/codex-auth.json` is used first; ev keeps that one
-fresh.
+fresh. `CODEX_HOME` moves `~/.codex`, as it does for the Codex CLI.
 
 ```sh
 make build
@@ -48,7 +48,7 @@ In a session:
 | Esc | interrupt the turn, or deny an approval |
 | Up, Down | recall earlier input |
 | Ctrl-C | clear the draft; on an empty draft, detach |
-| Ctrl-D | detach; the session keeps running |
+| Ctrl-D | on an empty draft, detach; the session keeps running |
 | Ctrl-Z | suspend the terminal client |
 
 Commands: `/new`, `/resume [ID]`, `/close`, `/quit`, `/help`.
