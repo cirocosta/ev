@@ -275,46 +275,60 @@ fn render_block(block: &Block) -> AnyElement {
             }
             .into_any_element()
         }
-        Block::Code { text, .. } => div()
-            .bg(theme::code_bg())
-            .rounded_lg()
-            .px_4()
-            .py_3()
-            .font_family(theme::MONO)
-            .text_xs()
-            .text_color(theme::code())
-            .child(text.trim_end().to_string())
-            .into_any_element(),
-        Block::List { start, items } => div()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .children(items.iter().enumerate().map(|(index, item)| {
-                let marker = match start {
-                    Some(first) => format!("{}.", first + index as u64),
-                    None => "•".to_string(),
-                };
-                div()
-                    .flex()
-                    .child(
-                        div()
-                            .w(px(22.))
-                            .flex_none()
-                            .text_color(theme::faint())
-                            .child(marker),
-                    )
-                    .child(div().flex_1().min_w_0().child(render(item)))
-            }))
-            .into_any_element(),
-        Block::Quote(blocks) => div()
-            .pl_3()
-            .border_l_2()
-            .border_color(theme::border())
-            .text_color(theme::muted())
-            .child(render(blocks))
-            .into_any_element(),
+        // a code block fits its text instead of spanning the column.
+        Block::Code { text, .. } => div().flex().child(code_block(text)).into_any_element(),
         Block::Rule => div().h(px(1.)).bg(theme::border()).into_any_element(),
+        Block::List { start, items } => list(*start, items),
+        Block::Quote(blocks) => quote(blocks),
     }
+}
+
+fn code_block(text: &str) -> gpui::Div {
+    div()
+        .max_w_full()
+        .bg(theme::code_bg())
+        .rounded(px(8.))
+        .px_3()
+        .py_2()
+        .font_family(theme::MONO)
+        .text_xs()
+        .line_height(gpui::relative(1.5))
+        .text_color(theme::code())
+        .child(text.trim_end().to_string())
+}
+
+fn list(start: Option<u64>, items: &[Vec<Block>]) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .children(items.iter().enumerate().map(|(index, item)| {
+            let marker = match start {
+                Some(first) => format!("{}.", first + index as u64),
+                None => "•".to_string(),
+            };
+            div()
+                .flex()
+                .child(
+                    div()
+                        .w(px(22.))
+                        .flex_none()
+                        .text_color(theme::faint())
+                        .child(marker),
+                )
+                .child(div().flex_1().min_w_0().child(render(item)))
+        }))
+        .into_any_element()
+}
+
+fn quote(blocks: &[Block]) -> AnyElement {
+    div()
+        .pl_3()
+        .border_l_2()
+        .border_color(theme::border())
+        .text_color(theme::muted())
+        .child(render(blocks))
+        .into_any_element()
 }
 
 fn render_inline(inline: &Inline) -> AnyElement {

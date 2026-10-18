@@ -22,6 +22,7 @@ struct Palette {
     tool: u32,
     code: u32,
     code_bg: u32,
+    bubble: u32,
     added: u32,
     removed: u32,
     danger: u32,
@@ -43,6 +44,7 @@ const LIGHT: Palette = Palette {
     tool: 0x00dd_ab68,
     code: 0x0036_3430,
     code_bg: 0x00ec_eae4,
+    bubble: 0x00ec_ebe6,
     added: 0x002d_8a4e,
     removed: 0x00c0_4a3e,
     danger: 0x00c0_4a3e,
@@ -64,6 +66,7 @@ const DARK: Palette = Palette {
     tool: 0x00c9_9350,
     code: 0x00e2_ddd0,
     code_bg: 0x002c_2a28,
+    bubble: 0x002a_2927,
     added: 0x0086_c79a,
     removed: 0x00ee_8f86,
     danger: 0x00ee_8f86,
@@ -158,6 +161,11 @@ pub fn code() -> Rgba {
 
 pub fn code_bg() -> Rgba {
     pick(|p| p.code_bg)
+}
+
+/// The fill of the reader's own messages.
+pub fn bubble() -> Rgba {
+    pick(|p| p.bubble)
 }
 
 pub fn added() -> Rgba {

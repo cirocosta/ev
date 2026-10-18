@@ -1156,7 +1156,7 @@ impl Render for SessionView {
             view.read(cx).render_row(ix, &view)
         })
         .flex_1()
-        .text_size(px(15.))
+        .text_size(px(14.))
         .pb(Pixels::from(24.));
         let composer = Composer {
             editor: &self.editor,

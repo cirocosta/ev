@@ -184,13 +184,11 @@ pub fn user(
     };
     let mut bubble = div()
         .ml_2()
-        .max_w(relative(0.82))
-        .px_4()
-        .py_2p5()
-        .rounded_xl()
-        .bg(theme::raised())
-        .border_1()
-        .border_color(theme::border())
+        .max_w(relative(0.75))
+        .px(px(14.))
+        .py_2()
+        .rounded(px(18.))
+        .bg(theme::bubble())
         .child(shown);
     if long {
         let view = view.clone();
@@ -247,36 +245,69 @@ pub fn assistant(row: usize, text: &str, blocks: &[Block], interrupted: bool) ->
         .into_any_element()
 }
 
-/// A dot for a call that is still running or that failed; nothing for
-/// one that went well.
-fn status_dot(status: &Status) -> Div {
-    let color = match status {
-        Status::Running => Some(theme::accent()),
-        Status::Done | Status::Background(_) => None,
-        Status::Failed(_) => Some(theme::danger()),
+/// The width of the column that holds a call's mark, and where its rule
+/// hangs from.
+const MARK_WIDTH: f32 = 20.;
+const MARK_CENTER: f32 = 6.;
+
+/// A small mark before a call: a ring once it ran, a dot while it runs or
+/// when it failed.
+fn mark(status: &Status) -> Div {
+    let dot = div().size(px(7.)).rounded_full();
+    let dot = match status {
+        Status::Done | Status::Background(_) => dot.border_1().border_color(theme::faint()),
+        Status::Running => dot.bg(theme::accent()),
+        Status::Failed(_) => dot.bg(theme::danger()),
     };
-    let dot = div().w(px(12.)).flex_none().flex().items_center();
-    match color {
-        Some(color) => dot.child(div().size(px(6.)).rounded_full().bg(color)),
-        None => dot,
-    }
+    div()
+        .w(px(MARK_WIDTH))
+        .flex_none()
+        .flex()
+        .items_center()
+        .pl(px(MARK_CENTER - 3.5))
+        .child(dot)
 }
 
-/// The part of a line after its verb: a command in mono, other arguments
-/// in the text face.
-fn argument(name: &str, hint: String) -> Div {
-    let arg = div()
-        .child(hint)
+/// A disclosure mark after a line's text, as macOS lists show it.
+fn disclosure(open: bool) -> Div {
+    div()
         .ml_1p5()
-        .flex_1()
-        .min_w_0()
-        .truncate()
-        .text_color(theme::muted());
-    if name == "shell" {
+        .flex_none()
+        .text_xs()
+        .text_color(theme::faint())
+        .child(if open { "⌄" } else { "›" })
+}
+
+/// What a call did in words: the verb, then its argument, a command in
+/// mono and other arguments in the text face.
+fn call_text(name: &str, hint: String, color: gpui::Rgba) -> Div {
+    let arg = div().ml_1().min_w_0().truncate().child(hint);
+    let arg = if name == "shell" {
         arg.font_family(theme::MONO).text_xs()
     } else {
         arg
-    }
+    };
+    div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .text_color(color)
+        .child(div().flex_none().child(tools::verb(name).to_string()))
+        .child(arg)
+}
+
+/// A call's line: its mark, what it did, and the disclosure, with how it
+/// ended at the right when that is worth saying.
+fn call_line(id: ElementId) -> Stateful<Div> {
+    clickable(id)
+        .flex()
+        .items_center()
+        .h(px(28.))
+        .px_1()
+        .mx(px(-4.))
+        .rounded_md()
+        .text_sm()
+        .hover(|line| line.bg(theme::hover()))
 }
 
 /// What a reader opened of a call: its output, and all of it.
@@ -296,32 +327,16 @@ pub fn tool(
 ) -> AnyElement {
     let expanded = shown.expanded;
     let toggle = view.clone();
-    let mark = if expanded {
-        chevron(true)
-    } else {
-        // a closed call shows its mark only under the pointer.
-        chevron(false)
-            .text_color(gpui::transparent_black())
-            .group_hover("call", |c| c.text_color(theme::faint()))
+    let color = match status {
+        Status::Failed(_) => theme::danger(),
+        _ => theme::muted(),
     };
-    let mut line = clickable(ElementId::NamedInteger("tool".into(), row as u64))
-        .group("call")
-        .flex()
-        .items_center()
-        .h(px(28.))
-        .px_2()
-        .rounded_md()
-        .text_sm()
-        .hover(|line| line.bg(theme::hover()))
+    let mut line = call_line(ElementId::NamedInteger("tool".into(), row as u64))
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
-        .child(mark)
-        .child(
-            div()
-                .flex_none()
-                .text_color(theme::text())
-                .child(tools::verb(&tool.call.name).to_string()),
-        )
-        .child(argument(&tool.call.name, tools::hint(&tool.call)));
+        .child(mark(status))
+        .child(call_text(&tool.call.name, tools::hint(&tool.call), color))
+        .child(disclosure(expanded))
+        .child(div().flex_1());
     if let Some(child) = &tool.child {
         let machine = if child.machine.is_empty() {
             machine.to_string()
@@ -331,19 +346,13 @@ pub fn tool(
         line = line.child(child_link(row, view, machine, child.session.clone()));
     }
     let detail = match status {
-        Status::Failed(why) => div().text_color(theme::danger()).child(why.clone()),
-        Status::Running => div().text_color(theme::accent()).child("running"),
-        Status::Background(_) => div().text_color(theme::faint()).child(status.label()),
-        Status::Done => div().text_color(theme::faint()).child(
-            tool.result
-                .as_ref()
-                .map(|r| theme::duration((r.time - tool.time).num_milliseconds()))
-                .unwrap_or_default(),
-        ),
+        Status::Failed(why) => Some(div().text_color(theme::danger()).child(why.clone())),
+        Status::Background(_) => Some(div().text_color(theme::faint()).child(status.label())),
+        Status::Running | Status::Done => None,
     };
-    line = line
-        .child(div().ml_3().flex_none().text_xs().child(detail))
-        .child(status_dot(status).ml_2());
+    if let Some(detail) = detail {
+        line = line.child(div().ml_3().flex_none().text_xs().child(detail));
+    }
     let mut card = div().flex().flex_col().child(line);
     if expanded {
         let more = view.clone();
@@ -367,64 +376,40 @@ pub fn run(
     let failed = calls
         .iter()
         .any(|c| c.result.as_ref().is_some_and(|r| r.failed || r.interrupted));
-    let mut line = clickable(ElementId::NamedInteger(
+    let last = calls.last().filter(|_| running);
+    let status = match (last, failed) {
+        (Some(_), _) => Status::Running,
+        (None, true) => Status::Failed(String::new()),
+        (None, false) => Status::Done,
+    };
+    let line = call_line(ElementId::NamedInteger(
         "run".into(),
         (key.0 as u64) << 32 | key.1 as u64,
     ))
-    .flex()
-    .items_center()
-    .h(px(28.))
-    .px_2()
-    .rounded_md()
-    .text_sm()
-    .hover(|line| line.bg(theme::hover()))
     .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_run(key, cx)))
-    .child(chevron(open))
+    .child(mark(&status))
     .child(
         div()
             .flex_none()
             .text_color(theme::muted())
             .child(format!("{} tool calls", calls.len())),
     );
-    let last = calls.last().filter(|_| running);
-    line = match last {
-        Some(call) => line.child(
-            div()
-                .ml_3()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .size(px(6.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(theme::accent()),
-                )
-                .child(
-                    div()
-                        .ml_2()
-                        .flex_none()
-                        .text_color(theme::text())
-                        .child(tools::verb(&call.call.name).to_string()),
-                )
-                .child(argument(&call.call.name, tools::hint(&call.call))),
-        ),
+    let line = match last {
+        Some(call) => line.child(div().ml_2().min_w_0().child(call_text(
+            &call.call.name,
+            tools::hint(&call.call),
+            theme::faint(),
+        ))),
         None => line.child(
             div()
-                .ml_3()
-                .flex_1()
+                .ml_2()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
                 .child(tools::tally(calls.iter().map(|c| c.call.name.as_str()))),
         ),
     };
-    if failed && last.is_none() {
-        line = line.child(status_dot(&Status::Failed(String::new())).ml_2());
-    }
-    line.into_any_element()
+    line.child(disclosure(open)).into_any_element()
 }
 
 fn child_link(
@@ -455,10 +440,11 @@ fn child_link(
 
 fn output_block(text: String, color: gpui::Rgba) -> Div {
     div()
-        .px_4()
-        .py_3()
+        .px_3()
+        .py_2()
         .font_family(theme::MONO)
         .text_xs()
+        .line_height(relative(1.5))
         .text_color(color)
         .child(text)
 }
@@ -484,13 +470,19 @@ fn expanded_body(
     full: bool,
     show_all: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Div {
+    // output hangs from a thin rule under its mark, as a quote does.
     let panel = div()
-        .ml(px(22.))
-        .mt_1()
-        .mb_2()
+        .ml(px(MARK_CENTER))
+        .pl(px(MARK_WIDTH - MARK_CENTER + 4.))
+        .border_l_1()
+        .border_color(theme::border())
+        .py_1()
+        .mb_1();
+    let panel_box = div()
+        .max_w_full()
         .flex()
         .flex_col()
-        .rounded_lg()
+        .rounded(px(8.))
         .overflow_hidden()
         .bg(theme::code_bg());
     let empty = |text: &str| text.trim().is_empty();
@@ -514,27 +506,27 @@ fn expanded_body(
             ),
         )
     };
-    match body {
+    let content = match body {
         Body::Text(text) if empty(text) => {
-            panel.child(output_block("no output".into(), theme::faint()))
+            panel_box.child(output_block("no output".into(), theme::faint()))
         }
-        Body::Text(text) => panel.child(output(text, theme::code())),
+        Body::Text(text) => panel_box.child(output(text, theme::code())),
         Body::Command {
             command,
             output: out,
         } => {
-            let panel = panel.child(
+            let content = panel_box.child(
                 output_block(format!("$ {}", command.trim()), theme::text())
                     .border_b_1()
                     .border_color(theme::border()),
             );
             if empty(out) {
-                panel.child(output_block("no output".into(), theme::faint()))
+                content.child(output_block("no output".into(), theme::faint()))
             } else {
-                panel.child(output(out, theme::muted()))
+                content.child(output(out, theme::muted()))
             }
         }
-        Body::Diff { old, new, result } => panel
+        Body::Diff { old, new, result } => panel_box
             .child(diff_side(old, "- ", theme::removed()))
             .child(diff_side(new, "+ ", theme::added()))
             .child(
@@ -542,7 +534,9 @@ fn expanded_body(
                     .border_t_1()
                     .border_color(theme::border()),
             ),
-    }
+    };
+    // the box fits its output, as a code block in a message does.
+    panel.child(div().flex().child(content))
 }
 
 fn diff_side(text: &str, prefix: &str, color: gpui::Rgba) -> Div {
