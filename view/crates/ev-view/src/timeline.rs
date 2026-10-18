@@ -570,6 +570,7 @@ fn paint_chart(
                 if call.first_output_ms > 0 {
                     paint_streaming(b, row, (first.max(x0), x1), window);
                 }
+                paint_cached(b, row, (x0, x1), &call.usage, window);
             }
         }
     }
@@ -599,6 +600,35 @@ fn paint_streaming(b: Bounds<Pixels>, row: usize, (x0, x1): (f32, f32), window: 
         ..gpui::Corners::default()
     };
     window.paint_quad(quad);
+}
+
+/// Underlines a model call by the share of its input the provider had
+/// cached, from the left: a full line is a fully cached prompt.
+fn paint_cached(
+    b: Bounds<Pixels>,
+    row: usize,
+    (x0, x1): (f32, f32),
+    usage: &ev_protocol::Usage,
+    window: &mut Window,
+) {
+    if usage.cached_input_tokens <= 0 || usage.input_tokens <= 0 || x1 - x0 < 6. {
+        return;
+    }
+    #[allow(clippy::cast_precision_loss)] // a share of a few pixels
+    let share = usage.cached_input_tokens as f32 / usage.input_tokens as f32;
+    #[allow(clippy::cast_precision_loss)]
+    let y = row as f32 * ROW + ROW - 3.;
+    let width = (x1 - x0 - 5.) * share.min(1.);
+    window.paint_quad(fill(
+        Bounds::new(
+            b.origin + point(px(x0 + 2.), px(y)),
+            size(px(width), px(1.5)),
+        ),
+        Rgba {
+            a: 0.3,
+            ..theme::text()
+        },
+    ));
 }
 
 /// Marks folded idle time: two hairlines and how long it was.
