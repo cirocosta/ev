@@ -311,6 +311,16 @@ func TestOneControllerAtATime(t *testing.T) {
 	submit(t, s, "b", event.Queue, "second")
 }
 
+// TestSubmitNamesTheInputIDFormat keeps a client that sends a short id from
+// being told that the id is missing.
+func TestSubmitNamesTheInputIDFormat(t *testing.T) {
+	s := newHarness(t).create(event.FullAccess)
+	err := s.Submit("a", event.Input{ID: "0123456789abcdef", Mode: event.Queue, Text: "x"})
+	if err == nil || !strings.Contains(err.Error(), "32 lowercase hex") {
+		t.Fatalf("short id: %v", err)
+	}
+}
+
 func TestLoadRecoversAnUnfinishedTurn(t *testing.T) {
 	h := newHarness(t)
 	id := event.NewID()

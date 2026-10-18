@@ -201,7 +201,9 @@ func (s *Session) Submit(client string, input event.Input) error {
 		return err
 	}
 	if !event.ValidID(input.ID) || (input.Mode != event.Steer && input.Mode != event.Queue) {
-		return errors.New("input needs an id and a mode of steer or queue")
+		return errors.New(
+			"input needs an id of 32 lowercase hex characters and a mode of steer or queue",
+		)
 	}
 	if err := s.appendLocked(event.Event{Type: event.TypeInput, Input: &input}); err != nil {
 		return err
