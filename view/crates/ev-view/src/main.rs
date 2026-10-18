@@ -6,6 +6,7 @@ mod dump;
 mod feed;
 mod inspector;
 mod markdown;
+mod overview;
 mod root;
 mod session;
 mod summary;
@@ -14,10 +15,14 @@ mod timeline;
 mod tools;
 
 use gpui::{
-    App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
+    App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
+    WindowOptions, actions, prelude::*, px, size,
 };
 
-const USAGE: &str = "usage: ev-view [open SESSION | sessions | dump FILE | dump --live SESSION]";
+actions!(ev_view, [Quit]);
+
+const USAGE: &str =
+    "usage: ev-view [open SESSION | canvas | sessions | dump FILE | dump --live SESSION]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,8 +32,9 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => open_window(None),
-        ["open", session] => open_window(Some((*session).to_string())),
+        [] => open_window(None, false),
+        ["canvas"] => open_window(None, true),
+        ["open", session] => open_window(Some((*session).to_string()), false),
         ["sessions"] => exit_on_error(cli::sessions()),
         ["dump", "--live", session] => exit_on_error(cli::dump(session, true)),
         ["dump", path] => exit_on_error(cli::dump(path, false)),
@@ -46,8 +52,8 @@ fn exit_on_error(result: Result<(), String>) {
     }
 }
 
-fn open_window(open: Option<String>) {
-    Application::new().run(|cx: &mut App| {
+fn open_window(open: Option<String>, canvas: bool) {
+    Application::new().run(move |cx: &mut App| {
         let fonts = theme::FONTS
             .iter()
             .map(|font| std::borrow::Cow::Borrowed(*font))
@@ -55,6 +61,19 @@ fn open_window(open: Option<String>) {
         if let Err(err) = cx.text_system().add_fonts(fonts) {
             eprintln!("ev-view: fonts: {err}");
         }
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-1", root::ShowTranscript, None),
+            KeyBinding::new("cmd-2", root::ShowCanvas, None),
+            KeyBinding::new("cmd-0", root::FitCanvas, None),
+            KeyBinding::new("cmd-=", root::ZoomIn, None),
+            KeyBinding::new("cmd--", root::ZoomOut, None),
+        ]);
+        cx.set_menus(vec![Menu {
+            name: "ev-view".into(),
+            items: vec![MenuItem::action("Quit ev-view", Quit)],
+        }]);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         cx.open_window(
             WindowOptions {
@@ -65,7 +84,11 @@ fn open_window(open: Option<String>) {
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(|cx| root::Root::new(open, cx)),
+            |window, cx| {
+                let root = cx.new(|cx| root::Root::new(open, canvas, cx));
+                window.focus(&root.read(cx).focus);
+                root
+            },
         )
         .expect("open the window");
         cx.activate(true);

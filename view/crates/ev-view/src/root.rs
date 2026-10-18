@@ -3,15 +3,32 @@
 
 use ev_client::{Client, SessionInfo};
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Render, ScrollWheelEvent, Styled, Subscription, Task, Window,
+    actions, div, prelude::*, px,
 };
 
 use crate::feed::{self, MachineSessions};
+use crate::overview::{self, Viewport};
 use crate::session::{OpenSession, SessionView, short};
 use crate::theme;
 
+actions!(
+    ev_view,
+    [ShowTranscript, ShowCanvas, FitCanvas, ZoomIn, ZoomOut]
+);
+
+/// What the main area shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Transcript,
+    Canvas,
+}
+
 pub struct Root {
+    pub focus: FocusHandle,
+    mode: Mode,
+    viewport: Viewport,
     machines: Result<Vec<MachineSessions>, String>,
     selected: Option<(String, String)>,
     session: Option<Entity<SessionView>>,
@@ -25,7 +42,7 @@ pub struct Root {
 }
 
 impl Root {
-    pub fn new(open: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(open: Option<String>, canvas: bool, cx: &mut Context<Self>) -> Self {
         let rx = feed::machines();
         let task = cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
@@ -40,6 +57,13 @@ impl Root {
             }
         });
         Self {
+            focus: cx.focus_handle(),
+            mode: if canvas {
+                Mode::Canvas
+            } else {
+                Mode::Transcript
+            },
+            viewport: Viewport::default(),
             machines: Ok(Vec::new()),
             selected: None,
             session: None,
@@ -104,6 +128,137 @@ impl Root {
         cx.notify();
     }
 
+    /// Opens a session from its card on the canvas.
+    pub fn open_card(&mut self, machine: String, id: String, cx: &mut Context<Self>) {
+        let client = self.machines.as_ref().ok().and_then(|machines| {
+            let m = machines.iter().find(|m| m.server.machine == machine)?;
+            Some(m.server.client.clone())
+        });
+        if let Some(client) = client {
+            self.mode = Mode::Transcript;
+            self.select(machine, id, client, cx);
+        }
+    }
+
+    fn show(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        cx.notify();
+    }
+
+    fn layout(&self) -> overview::Layout {
+        self.machines
+            .as_ref()
+            .map(|m| overview::layout(m))
+            .unwrap_or_default()
+    }
+
+    fn modes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = |id: &'static str, name: &'static str, mode: Mode, cx: &mut Context<Self>| {
+            let active = self.mode == mode;
+            div()
+                .id(id)
+                .flex_1()
+                .py_1()
+                .flex()
+                .justify_center()
+                .rounded_md()
+                .text_sm()
+                .cursor_pointer()
+                .text_color(if active {
+                    theme::text()
+                } else {
+                    theme::muted()
+                })
+                .when(active, |t| t.bg(theme::selected()))
+                .on_click(cx.listener(move |root, _, _, cx| root.show(mode, cx)))
+                .child(name)
+        };
+        div()
+            .mx_3()
+            .mb_2()
+            .p_1()
+            .flex()
+            .rounded_md()
+            .border_1()
+            .border_color(theme::border())
+            .child(tab("mode-transcript", "Transcript", Mode::Transcript, cx))
+            .child(tab("mode-canvas", "Canvas", Mode::Canvas, cx))
+    }
+
+    fn canvas(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let layout = self.layout();
+        self.viewport.fit_once(&layout);
+        let button = |id: &'static str,
+                      label: &'static str,
+                      cx: &mut Context<Self>,
+                      act: fn(&mut Viewport, &overview::Layout)| {
+            let layout = layout.clone();
+            div()
+                .id(id)
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::panel())
+                .text_sm()
+                .cursor_pointer()
+                .hover(|b| b.bg(theme::raised()))
+                .on_click(cx.listener(move |root, _, _, cx| {
+                    act(&mut root.viewport, &layout);
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let controls = div()
+            .absolute()
+            .top_3()
+            .right_3()
+            .flex()
+            .gap_1()
+            .child(button("zoom-out", "-", cx, |v, _| v.zoom_center(0.8)))
+            .child(
+                div()
+                    .ml_1()
+                    .child(button("zoom-in", "+", cx, |v, _| v.zoom_center(1.25))),
+            )
+            .child(div().ml_1().child(button("fit", "Fit", cx, Viewport::fit)));
+        div()
+            .id("canvas")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .relative()
+            .on_scroll_wheel(cx.listener(|root, e: &ScrollWheelEvent, _, cx| {
+                root.viewport.scroll(e);
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, e: &MouseDownEvent, _, _| root.viewport.press(e.position)),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|root, _, _, _| root.viewport.release()),
+            )
+            .on_mouse_move(cx.listener(|root, e: &MouseMoveEvent, _, cx| {
+                if root
+                    .viewport
+                    .moved(e.position, e.pressed_button == Some(MouseButton::Left))
+                {
+                    cx.notify();
+                }
+            }))
+            .child(overview::render(
+                &layout,
+                &self.viewport,
+                self.selected.as_ref(),
+                cx,
+            ))
+            .child(controls)
+            .into_any_element()
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut column = div()
             .id("sidebar")
@@ -118,6 +273,7 @@ impl Root {
             .bg(theme::panel())
             .border_r_1()
             .border_color(theme::border())
+            .child(self.modes(cx))
             .child(
                 div()
                     .px_4()
@@ -319,24 +475,43 @@ fn project_name(cwd: &str) -> String {
 
 impl Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let main = match &self.session {
-            Some(session) => div()
+        let main = match (&self.mode, &self.session) {
+            (Mode::Canvas, _) => self.canvas(cx),
+            (Mode::Transcript, Some(session)) => div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .child(session.clone())
                 .into_any_element(),
-            None => div()
+            (Mode::Transcript, None) => div()
                 .flex_1()
                 .h_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_color(theme::muted())
-                .child("Select a session")
+                .child("Select a session, or open the canvas with Cmd-2")
                 .into_any_element(),
         };
         div()
+            .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|root, _: &ShowTranscript, _, cx| root.show(Mode::Transcript, cx)),
+            )
+            .on_action(cx.listener(|root, _: &ShowCanvas, _, cx| root.show(Mode::Canvas, cx)))
+            .on_action(cx.listener(|root, _: &FitCanvas, _, cx| {
+                let layout = root.layout();
+                root.viewport.fit(&layout);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|root, _: &ZoomIn, _, cx| {
+                root.viewport.zoom_center(1.25);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|root, _: &ZoomOut, _, cx| {
+                root.viewport.zoom_center(0.8);
+                cx.notify();
+            }))
             .size_full()
             .flex()
             .bg(theme::ground())
