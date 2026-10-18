@@ -14,8 +14,9 @@ const (
 )
 
 // Call describes the tool call being run and the session it runs in. The
-// session sets Session, Dir, Permissions, and Env on its turn's context; the
-// agent loop adds ID, Approve, and Activity for each call.
+// session sets Session, Dir, Permissions, Env, and ChildActivity on its
+// turn's context; the agent loop adds ID, Approve, and Activity for each
+// call.
 type Call struct {
 	ID            string
 	Session       string

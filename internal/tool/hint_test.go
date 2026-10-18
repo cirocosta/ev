@@ -1,4 +1,4 @@
-package term
+package tool
 
 import (
 	"testing"
@@ -6,7 +6,7 @@ import (
 	"github.com/cirocosta/ev/internal/llm"
 )
 
-func TestSubagentCallHint(t *testing.T) {
+func TestCallHint(t *testing.T) {
 	for args, want := range map[string]string{
 		`{"task":"run   make test","machine":"xps"}`: "xps: run make test",
 		`{"task":"count files"}`:                     "count files",
@@ -14,7 +14,7 @@ func TestSubagentCallHint(t *testing.T) {
 		`{"command":"ls"}`:                           "ls",
 		`{"command":"a\rb\u001b[31mc"}`:              "ab[31mc",
 	} {
-		if got := callHint(llm.ToolCall{Arguments: []byte(args)}); got != want {
+		if got := CallHint(llm.ToolCall{Arguments: []byte(args)}); got != want {
 			t.Errorf("hint(%s) = %q, want %q", args, got, want)
 		}
 	}

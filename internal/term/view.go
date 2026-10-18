@@ -142,7 +142,7 @@ func (v *View) toolResult(m *event.Message, at time.Time) error {
 	}
 	line := v.style(bold, Sanitize(call.Name)) + " " + v.style(color, "("+status) +
 		v.style(grey, elapsed) + v.style(color, ")")
-	if hint := callHint(call); hint != "" {
+	if hint := tool.CallHint(call); hint != "" {
 		line += " " + v.style(grey, Sanitize(hint))
 	}
 	if live, ok := v.out.(interface{ SetLatest(string) }); ok {
@@ -233,8 +233,6 @@ func toolStatus(call llm.ToolCall, m *event.Message) (string, string) {
 	return "exit 0", green
 }
 
-func callHint(call llm.ToolCall) string { return tool.CallHint(call) }
-
 func roundDuration(d time.Duration) string {
 	switch {
 	case d < time.Second:
@@ -288,7 +286,7 @@ func (v *View) showCalls(calls []llm.ToolCall) error {
 		if err := v.flush(); err != nil {
 			return err
 		}
-		v.pending = v.style(bold, Sanitize(call.Name)) + " " + Sanitize(callHint(call))
+		v.pending = v.style(bold, Sanitize(call.Name)) + " " + Sanitize(tool.CallHint(call))
 		v.pendingID = call.ID
 		live.SetLatest(v.pending + "\n" + resultText(llm.ToolCall{}, string(call.Arguments)))
 	}
