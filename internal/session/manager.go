@@ -2,6 +2,8 @@ package session
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -221,7 +223,9 @@ func (m *Manager) List() ([]Info, error) {
 			infos = append(infos, info)
 		}
 	}
-	slices.SortFunc(infos, func(a, b Info) int { return b.Updated.Compare(a.Updated) })
+	slices.SortFunc(infos, func(a, b Info) int {
+		return cmp.Or(b.Updated.Compare(a.Updated), strings.Compare(a.ID, b.ID))
+	})
 	return infos, nil
 }
 
@@ -281,9 +285,13 @@ func (m *Manager) peek(id string) (Info, error) {
 	}
 	defer func() { _ = file.Close() }()
 	info := Info{ID: id, Status: StatusIdle}
-	if stat, err := file.Stat(); err == nil {
-		info.Updated = stat.ModTime()
+	last, err := lastEvent(file)
+	if err != nil {
+		return Info{}, err
 	}
+	// the last event's time, as a loaded session reports: the file's
+	// time moves when nothing happened, and reordered listings.
+	info.Updated = last.Time
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(nil, maxLogBytes)
 	for scanner.Scan() && info.Title == "" {
@@ -299,26 +307,43 @@ func (m *Manager) peek(id string) (Info, error) {
 			info.Title = event.Title(e.Input.Text)
 		}
 	}
-	if closed(file) {
+	if last.Type == event.TypeClose {
 		info.Status = StatusClosed
 	}
 	return info, nil
 }
 
-// closed reports whether the last event of a log closed its session.
-func closed(file *os.File) bool {
+// lastEvent reads the last complete event of a log from its end, in
+// growing chunks, since one event may be long; a torn last line, from a
+// crash, is skipped as loading skips it.
+func lastEvent(file *os.File) (event.Event, error) {
 	stat, err := file.Stat()
 	if err != nil {
-		return false
+		return event.Event{}, err
 	}
-	const tail = 512
-	buffer := make([]byte, min(stat.Size(), tail))
-	if _, err := file.ReadAt(buffer, stat.Size()-int64(len(buffer))); err != nil {
-		return false
+	size := stat.Size()
+	for chunk := int64(4 << 10); ; chunk *= 4 {
+		start := max(size-chunk, 0)
+		buffer := make([]byte, size-start)
+		if _, err := file.ReadAt(buffer, start); err != nil {
+			return event.Event{}, err
+		}
+		lines := bytes.Split(bytes.TrimRight(buffer, "\n"), []byte("\n"))
+		// the first line of a chunk that starts mid-file may be cut.
+		whole := lines
+		if start > 0 {
+			whole = lines[1:]
+		}
+		for i := len(whole) - 1; i >= 0; i-- {
+			var e event.Event
+			if json.Unmarshal(whole[i], &e) == nil && !e.Time.IsZero() {
+				return e, nil
+			}
+		}
+		if start == 0 {
+			return event.Event{}, errors.New("the log holds no event")
+		}
 	}
-	lines := strings.Split(strings.TrimSpace(string(buffer)), "\n")
-	var last event.Event
-	return json.Unmarshal([]byte(lines[len(lines)-1]), &last) == nil && last.Type == event.TypeClose
 }
 
 // Shutdown stops every loaded session.
