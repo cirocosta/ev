@@ -47,6 +47,13 @@ u UU N... 100644 100644 100644 100644 a b c conflict.go
 	}
 }
 
+func TestGitErrorKeepsTheReason(t *testing.T) {
+	stderr := "fatal: not a git repository (or any of the parent directories): .git\n"
+	if got := gitError(stderr, nil).Error(); got != "not a git repository" {
+		t.Fatalf("error = %q", got)
+	}
+}
+
 func TestParseCPUTime(t *testing.T) {
 	for s, want := range map[string]time.Duration{
 		"0:00.03":     30 * time.Millisecond,

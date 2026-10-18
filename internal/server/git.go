@@ -33,6 +33,8 @@ func gitStatus(ctx context.Context, dir string, env []string) (*Git, error) {
 func gitError(stderr string, err error) error {
 	line, _, _ := strings.Cut(strings.TrimSpace(stderr), "\n")
 	line = strings.TrimPrefix(line, "fatal: ")
+	// "not a git repository (or any of the parent directories): .git"
+	line, _, _ = strings.Cut(line, " (")
 	if line == "" {
 		return fmt.Errorf("git status: %w", err)
 	}
