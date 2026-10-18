@@ -1,0 +1,57 @@
+   Compiling shop v0.1.0 (/home/dev/shop)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.89s
+     Running unittests src/lib.rs (/home/dev/shop/target/debug/deps/shop-5684501483176963)
+
+running 3 tests
+test tests::slow ... ignored
+test tests::adds ... ok
+test tests::totals ... FAILED
+
+failures:
+
+---- tests::totals stdout ----
+
+thread 'tests::totals' (43187049) panicked at src/lib.rs:14:19:
+assertion `left == right` failed: total is off
+  left: 3
+ right: 4
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::totals
+
+test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+     Running tests/pay.rs (/home/dev/shop/target/debug/deps/pay-6c85e2bd4dfe3f68)
+
+running 2 tests
+test charges ... ok
+test refunds ... FAILED
+
+failures:
+
+---- refunds stdout ----
+
+thread 'refunds' (43187091) panicked at tests/pay.rs:4:16:
+refund failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    refunds
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test pay`
+   Doc-tests shop
+
+running 1 test
+test src/lib.rs - add (line 3) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+error: 2 targets failed:
+    `--lib`
+    `--test pay`

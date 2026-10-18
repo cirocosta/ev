@@ -1,0 +1,36 @@
+
+ RUN  v3.2.7 /home/dev/shop
+
+ ✓ cart.test.js (3 tests | 1 skipped) 1ms
+ ❯ payment.test.js (2 tests | 1 failed) 5ms
+   ✓ payment > charges the card 1ms
+   × payment > refunds 4ms
+     → expected 1 to be 2 // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  payment.test.js > payment > refunds
+AssertionError: expected 1 to be 2 // Object.is equality
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- 2[39m
+[31m+ 1[39m
+
+ ❯ payment.test.js:5:15
+      3|   it('charges the card', () => { expect(2).toBe(2) })
+      4|   it('refunds', () => {
+      5|     expect(1).toBe(2)
+       |               ^
+      6|   })
+      7| })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 failed | 3 passed | 1 skipped (5)
+   Start at  22:43:37
+   Duration  302ms (transform 16ms, setup 0ms, collect 13ms, tests 6ms, environment 0ms, prepare 189ms)
+
