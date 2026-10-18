@@ -3,20 +3,24 @@
 
 use ev_client::{Client, SessionInfo};
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement, Render, Styled, Task, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
+    Window, div, prelude::*, px,
 };
 
 use crate::feed::{self, MachineSessions};
-use crate::session::{SessionView, short};
+use crate::session::{OpenSession, SessionView, short};
 use crate::theme;
 
 pub struct Root {
     machines: Result<Vec<MachineSessions>, String>,
     selected: Option<(String, String)>,
     session: Option<Entity<SessionView>>,
-    /// A session id prefix to open once a machine lists it.
-    open: Option<String>,
+    /// A session to open once a machine lists it: a machine name, or
+    /// empty for any, and an id prefix.
+    open: Option<(String, String)>,
+    /// Why the last request to open a session failed.
+    notice: Option<String>,
+    session_events: Option<Subscription>,
     _machines: Task<()>,
 }
 
@@ -39,29 +43,49 @@ impl Root {
             machines: Ok(Vec::new()),
             selected: None,
             session: None,
-            open,
+            open: open.map(|prefix| (String::new(), prefix)),
+            notice: None,
+            session_events: None,
             _machines: task,
         }
     }
 
     fn open_requested(&mut self, cx: &mut Context<Self>) {
-        let (Some(prefix), Ok(machines)) = (&self.open, &self.machines) else {
+        let (Some((machine, prefix)), Ok(machines)) = (&self.open, &self.machines) else {
             return;
         };
-        let found = machines.iter().find_map(|m| {
-            let sessions = m.sessions.as_ref().ok()?;
-            let s = sessions
-                .iter()
-                .find(|s| s.id.starts_with(prefix.as_str()))?;
-            Some((
-                m.server.machine.clone(),
-                s.id.clone(),
-                m.server.client.clone(),
-            ))
-        });
+        let found = machines
+            .iter()
+            .filter(|m| machine.is_empty() || m.server.machine == *machine)
+            .find_map(|m| {
+                let sessions = m.sessions.as_ref().ok()?;
+                let s = sessions
+                    .iter()
+                    .find(|s| s.id.starts_with(prefix.as_str()))?;
+                Some((
+                    m.server.machine.clone(),
+                    s.id.clone(),
+                    m.server.client.clone(),
+                ))
+            });
         if let Some((machine, id, client)) = found {
             self.open = None;
+            self.notice = None;
             self.select(machine, id, client, cx);
+        }
+    }
+
+    /// Opens a session another view points at, such as a subagent's child.
+    fn open_session(&mut self, request: &OpenSession, cx: &mut Context<Self>) {
+        self.open = Some((request.machine.clone(), request.session.clone()));
+        self.open_requested(cx);
+        if self.open.is_some() {
+            self.notice = Some(format!(
+                "{} is not listed on {} yet",
+                short(&request.session),
+                request.machine
+            ));
+            cx.notify();
         }
     }
 
@@ -70,7 +94,13 @@ impl Root {
             return;
         }
         self.selected = Some((machine.clone(), id.clone()));
-        self.session = Some(cx.new(|cx| SessionView::new(machine, id, client, cx)));
+        let session = cx.new(|cx| SessionView::new(machine, id, client, cx));
+        self.session_events = Some(
+            cx.subscribe(&session, |root, _, request: &OpenSession, cx| {
+                root.open_session(request, cx);
+            }),
+        );
+        self.session = Some(session);
         cx.notify();
     }
 
@@ -95,7 +125,15 @@ impl Root {
                     .text_xs()
                     .text_color(theme::muted())
                     .child("MACHINES"),
-            );
+            )
+            .children(self.notice.clone().map(|notice| {
+                div()
+                    .px_4()
+                    .pb_2()
+                    .text_xs()
+                    .text_color(theme::tool())
+                    .child(notice)
+            }));
         match &self.machines {
             Err(why) => {
                 column = column.child(

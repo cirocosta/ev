@@ -1,11 +1,14 @@
 //! ev-view: a native viewer for ev sessions.
 
+mod cards;
 mod cli;
 mod dump;
 mod feed;
+mod markdown;
 mod root;
 mod session;
 mod theme;
+mod tools;
 
 use gpui::{
     App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
@@ -42,6 +45,13 @@ fn exit_on_error(result: Result<(), String>) {
 
 fn open_window(open: Option<String>) {
     Application::new().run(|cx: &mut App| {
+        let fonts = theme::FONTS
+            .iter()
+            .map(|font| std::borrow::Cow::Borrowed(*font))
+            .collect();
+        if let Err(err) = cx.text_system().add_fonts(fonts) {
+            eprintln!("ev-view: fonts: {err}");
+        }
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         cx.open_window(
             WindowOptions {

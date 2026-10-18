@@ -1,17 +1,27 @@
 //! The transcript of one followed session.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ev_client::{Client, Signal};
-use ev_protocol::{Entry, Item, Note, TYPE_CONTROL, TYPE_LIVE, TYPE_STATUS, Transcript, Turn};
+use ev_protocol::{Entry, Item, TYPE_CONTROL, TYPE_LIVE, TYPE_STATUS, Transcript, Turn};
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ListAlignment, ListOffset, ListState, ParentElement,
-    Pixels, Render, SharedString, Styled, Task, Window, div, list, px,
+    AnyElement, Context, Entity, EventEmitter, IntoElement, ListAlignment, ListOffset, ListState,
+    ParentElement, Pixels, Render, Styled, Task, Window, div, list, px,
 };
 
+use crate::cards;
 use crate::feed::{self, Followed};
+use crate::markdown::{self, Block};
 use crate::theme;
+
+/// Asks the window to open another session, such as a subagent's.
+#[derive(Debug, Clone)]
+pub struct OpenSession {
+    pub machine: String,
+    pub session: String,
+}
 
 /// The state of the stream behind the view.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,8 +53,16 @@ pub struct SessionView {
     at_tail: Rc<Cell<bool>>,
     activity: String,
     connection: Connection,
+    /// Tool cards the user expanded, by entry and item.
+    expanded: HashSet<(usize, usize)>,
+    /// Assistant messages parsed once; a message never changes.
+    markdown: MarkdownCache,
     _follow: Task<()>,
 }
+
+impl EventEmitter<OpenSession> for SessionView {}
+
+type MarkdownCache = RefCell<HashMap<(usize, usize), Rc<Vec<Block>>>>;
 
 impl SessionView {
     pub fn new(machine: String, id: String, client: Client, cx: &mut Context<Self>) -> Self {
@@ -74,6 +92,8 @@ impl SessionView {
             at_tail,
             activity: String::new(),
             connection: Connection::Connecting,
+            expanded: HashSet::new(),
+            markdown: RefCell::new(HashMap::new()),
             _follow: task,
         }
     }
@@ -88,6 +108,8 @@ impl SessionView {
                 Followed::Signal(Signal::Lost(why)) => self.connection = Connection::Lost(why),
                 Followed::Signal(Signal::Reset) => {
                     self.transcript = Transcript::default();
+                    self.expanded.clear();
+                    self.markdown.borrow_mut().clear();
                     reset = true;
                 }
                 Followed::Signal(Signal::Event(e)) => match e.kind.as_str() {
@@ -119,6 +141,30 @@ impl SessionView {
             });
         }
         cx.notify();
+    }
+
+    /// Expands or collapses a tool card.
+    pub fn toggle(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+        }
+        if let Some(ix) = self
+            .rows
+            .iter()
+            .position(|row| *row == Row::Item(key.0, key.1))
+        {
+            // the card changes height, so the list measures it again.
+            self.list.splice(ix..ix + 1, 1);
+        }
+        cx.notify();
+    }
+
+    fn blocks(&self, key: (usize, usize), text: &str) -> Rc<Vec<Block>> {
+        self.markdown
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| Rc::new(markdown::parse(text)))
+            .clone()
     }
 
     fn status_line(&self) -> String {
@@ -153,34 +199,47 @@ impl SessionView {
         parts.join(" · ")
     }
 
-    fn render_row(&self, ix: usize) -> AnyElement {
-        let Some(row) = self.rows.get(ix) else {
-            return div().into_any_element();
+    fn render_row(&self, ix: usize, view: &Entity<Self>) -> AnyElement {
+        let empty = || div().into_any_element();
+        let Some(row) = self.rows.get(ix).copied() else {
+            return empty();
         };
-        let body = match *row {
-            Row::Turn(entry) => match &self.transcript.entries[entry] {
-                Entry::Turn(turn) => turn_header(turn, self.turn_number(entry)),
-                Entry::Note(_) => div().into_any_element(),
-            },
-            Row::Item(entry, item) => match &self.transcript.entries[entry] {
-                Entry::Turn(turn) => render_item(&turn.items[item]),
-                Entry::Note(_) => div().into_any_element(),
-            },
-            Row::TurnError(entry) => match &self.transcript.entries[entry] {
-                Entry::Turn(Turn {
+        let entries = &self.transcript.entries;
+        let body = match (row, entries.get(row_entry(row))) {
+            (Row::Turn(entry), Some(Entry::Turn(turn))) => {
+                cards::turn_header(turn, self.turn_number(entry))
+            }
+            (
+                Row::TurnError(_),
+                Some(Entry::Turn(Turn {
                     end: Some((_, end)),
                     ..
-                }) => div()
-                    .text_sm()
-                    .text_color(theme::danger())
-                    .child(format!("the turn failed: {}", end.error))
-                    .into_any_element(),
-                _ => div().into_any_element(),
+                })),
+            ) => cards::turn_error(&end.error),
+            (Row::Note(_), Some(Entry::Note(note))) => cards::note(note),
+            (Row::Item(entry, item), Some(Entry::Turn(turn))) => match turn.items.get(item) {
+                Some(Item::User { text, .. }) => cards::user(ix, text),
+                Some(Item::Assistant {
+                    text, interrupted, ..
+                }) => cards::assistant(ix, text, &self.blocks((entry, item), text), *interrupted),
+                Some(Item::Tool(tool)) => {
+                    let key = (entry, item);
+                    cards::tool(
+                        ix,
+                        key,
+                        tool,
+                        self.expanded.contains(&key),
+                        &self.machine,
+                        view,
+                    )
+                }
+                Some(Item::Approval {
+                    approval, decision, ..
+                }) => cards::approval(approval, decision.as_ref()),
+                Some(Item::Note(note)) => cards::note(note),
+                None => empty(),
             },
-            Row::Note(entry) => match &self.transcript.entries[entry] {
-                Entry::Note(note) => note_line(note),
-                Entry::Turn(_) => div().into_any_element(),
-            },
+            _ => empty(),
         };
         div().px_8().py_1().child(body).into_any_element()
     }
@@ -214,178 +273,19 @@ fn rows(t: &Transcript) -> Vec<Row> {
     rows
 }
 
-fn first_row_of_last_entry(rows: &[Row]) -> usize {
-    let entry_of = |row: &Row| match *row {
+fn row_entry(row: Row) -> usize {
+    match row {
         Row::Turn(e) | Row::Item(e, _) | Row::TurnError(e) | Row::Note(e) => e,
-    };
-    let Some(last) = rows.last().map(entry_of) else {
+    }
+}
+
+fn first_row_of_last_entry(rows: &[Row]) -> usize {
+    let Some(last) = rows.last().map(|row| row_entry(*row)) else {
         return 0;
     };
     rows.iter()
-        .position(|row| entry_of(row) == last)
+        .position(|row| row_entry(*row) == last)
         .unwrap_or(0)
-}
-
-fn label(text: &str) -> gpui::Div {
-    div()
-        .text_xs()
-        .text_color(theme::muted())
-        .child(SharedString::from(text.to_uppercase()))
-}
-
-fn turn_header(turn: &Turn, number: usize) -> AnyElement {
-    let now = chrono::Utc::now().fixed_offset();
-    let (status, usage) = match &turn.end {
-        Some((_, end)) => (
-            end.status.clone(),
-            format!(
-                "{} in / {} out",
-                end.usage.input_tokens, end.usage.output_tokens
-            ),
-        ),
-        None => ("running".to_string(), String::new()),
-    };
-    div()
-        .mt_4()
-        .pb_1()
-        .flex()
-        .gap_3()
-        .border_b_1()
-        .border_color(theme::border())
-        .text_sm()
-        .text_color(theme::muted())
-        .child(
-            div()
-                .text_color(theme::text())
-                .child(format!("Turn {number}")),
-        )
-        .child(
-            div()
-                .ml_3()
-                .child(turn.start.format("%H:%M:%S").to_string()),
-        )
-        .child(div().ml_3().child(status))
-        .child(
-            div()
-                .ml_3()
-                .child(format!("{}s", turn.duration(now).num_seconds())),
-        )
-        .child(div().ml_auto().font_family(theme::MONO).child(usage))
-        .into_any_element()
-}
-
-fn render_item(item: &Item) -> AnyElement {
-    match item {
-        Item::User { text, .. } => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(label("you"))
-            .child(
-                div()
-                    .bg(theme::raised())
-                    .rounded_md()
-                    .px_3()
-                    .py_2()
-                    .child(text.clone()),
-            )
-            .into_any_element(),
-        Item::Assistant {
-            text, interrupted, ..
-        } => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(label(if *interrupted {
-                "ev (interrupted)"
-            } else {
-                "ev"
-            }))
-            .child(div().child(text.clone()))
-            .into_any_element(),
-        Item::Tool(tool) => {
-            let result = tool.result.as_ref().map_or_else(
-                || ("running".to_string(), false),
-                |r| (truncate(&r.text, 600), r.failed),
-            );
-            div()
-                .border_1()
-                .border_color(theme::border())
-                .rounded_md()
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .bg(theme::raised())
-                        .font_family(theme::MONO)
-                        .text_sm()
-                        .child(
-                            div()
-                                .text_color(theme::tool())
-                                .child(tool.call.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme::muted())
-                                .truncate()
-                                .child(tool.call.arguments.to_string()),
-                        ),
-                )
-                .child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .font_family(theme::MONO)
-                        .text_sm()
-                        .text_color(if result.1 {
-                            theme::danger()
-                        } else {
-                            theme::muted()
-                        })
-                        .child(result.0),
-                )
-                .into_any_element()
-        }
-        Item::Approval {
-            approval, decision, ..
-        } => {
-            let answer = match decision {
-                Some(d) if d.approved => "approved",
-                Some(_) => "denied",
-                None => "waiting for a decision",
-            };
-            div()
-                .text_sm()
-                .text_color(theme::accent())
-                .child(format!("approval for {}: {answer}", approval.tool))
-                .into_any_element()
-        }
-        Item::Note(note) => note_line(note),
-    }
-}
-
-fn note_line(note: &Note) -> AnyElement {
-    let text = match note {
-        Note::Discard { text, reason, .. } => format!("discarded {text:?}: {reason}"),
-        Note::Compact { .. } => "earlier messages compacted for the model".into(),
-        Note::Close { .. } => "session closed".into(),
-        Note::Error(err) => format!("could not read {err}"),
-    };
-    div()
-        .text_sm()
-        .text_color(theme::muted())
-        .child(text)
-        .into_any_element()
-}
-
-fn truncate(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_string();
-    }
-    let cut: String = text.chars().take(limit).collect();
-    format!("{cut}...")
 }
 
 impl Render for SessionView {
@@ -424,7 +324,7 @@ impl Render for SessionView {
             )
             .child(
                 list(self.list.clone(), move |ix, _window, cx| {
-                    view.read(cx).render_row(ix)
+                    view.read(cx).render_row(ix, &view)
                 })
                 .flex_1()
                 .pb(Pixels::from(24.)),

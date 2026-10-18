@@ -38,9 +38,31 @@ pub fn tool() -> Rgba {
     rgb(0x00f2_a65a)
 }
 
+pub fn code() -> Rgba {
+    rgb(0x00c8_d3f5)
+}
+
+pub fn added() -> Rgba {
+    rgb(0x008b_d5a1)
+}
+
+pub fn removed() -> Rgba {
+    rgb(0x00f0_9a9a)
+}
+
 pub fn danger() -> Rgba {
     rgb(0x00ff_8a80)
 }
 
-pub const SANS: &str = "Helvetica Neue";
-pub const MONO: &str = "Menlo";
+pub const SANS: &str = "IBM Plex Sans";
+pub const MONO: &str = "IBM Plex Mono";
+
+/// The bundled fonts, so text looks the same on every machine.
+pub const FONTS: [&[u8]; 6] = [
+    include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSans-Medium.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSans-Italic.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexMono-Medium.ttf"),
+];

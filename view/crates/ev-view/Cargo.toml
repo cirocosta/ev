@@ -10,6 +10,8 @@ chrono.workspace = true
 ev-client.workspace = true
 ev-protocol.workspace = true
 gpui.workspace = true
+pulldown-cmark.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [lints]
