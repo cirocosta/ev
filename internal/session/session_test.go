@@ -310,40 +310,42 @@ func TestLoadRecoversAnUnfinishedTurn(t *testing.T) {
 	h := newHarness(t)
 	id := event.NewID()
 	path := filepath.Join(h.manager.deps.Dir, id+".jsonl")
-	j, err := createJournal(path)
+	writeLog(
+		t,
+		path,
+		event.Event{Type: event.TypeSession, Session: &event.Session{ID: id, Cwd: h.dir}},
+		event.Event{
+			Type:  event.TypeInput,
+			Input: &event.Input{ID: "i1", Mode: event.Queue, Text: "a"},
+		},
+		event.Event{
+			Type:  event.TypeInput,
+			Input: &event.Input{ID: "i2", Mode: event.Queue, Text: "b"},
+		},
+		event.Event{Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: "t1"}},
+		event.Event{Type: event.TypeMessage, Message: &event.Message{
+			Message: llm.Message{Role: llm.User, Text: "a"}, Input: "i1",
+		}},
+		event.Event{Type: event.TypeMessage, Message: &event.Message{Message: llm.Message{
+			Role: llm.Assistant, ToolCalls: []llm.ToolCall{
+				{ID: "c1", Name: "shell", Arguments: []byte(`{}`)},
+				{
+					ID:        "call_7",
+					Name:      tool.SubagentTool,
+					Arguments: []byte(`{"task":"x","machine":"xps"}`),
+				},
+			},
+		}}},
+	)
+	// a torn write at the end of the log.
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var state event.State
-	for _, e := range []event.Event{
-		{Type: event.TypeSession, Session: &event.Session{ID: id, Cwd: h.dir}},
-		{Type: event.TypeInput, Input: &event.Input{ID: "i1", Mode: event.Queue, Text: "a"}},
-		{Type: event.TypeInput, Input: &event.Input{ID: "i2", Mode: event.Queue, Text: "b"}},
-		{Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: "t1"}},
-		{Type: event.TypeMessage, Message: &event.Message{Message: llm.Message{Role: llm.User, Text: "a"}, Input: "i1"}},
-		{Type: event.TypeMessage, Message: &event.Message{Message: llm.Message{
-			Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "shell", Arguments: []byte(`{}`)}},
-		}}},
-	} {
-		e.Seq, e.Time = state.LastSeq+1, time.Now()
-		if err := state.Apply(e); err != nil {
-			t.Fatal(err)
-		}
-		data, err := encode(e)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := j.write(data, false); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// a torn write at the end of the log.
-	if _, err := j.file.WriteString(`{"seq":7,"ty`); err != nil {
+	if _, err := file.WriteString(`{"seq":7,"ty`); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.close(); err != nil {
-		t.Fatal(err)
-	}
+	_ = file.Close()
 	s, err := h.manager.Get(id)
 	if err != nil {
 		t.Fatal(err)
@@ -357,9 +359,15 @@ func TestLoadRecoversAnUnfinishedTurn(t *testing.T) {
 			got.OpenCalls(),
 		)
 	}
-	last := got.Messages[len(got.Messages)-1]
-	if last.Role != llm.Tool || !strings.Contains(last.Text, "server restarted") {
-		t.Fatalf("last message = %+v", last)
+	n := len(got.Messages)
+	if shell := got.Messages[n-2]; !strings.Contains(shell.Text, "server restarted") {
+		t.Fatalf("shell result = %+v", shell)
+	}
+	child := event.ChildID(id, "call_7")
+	want := "the server restarted before a result was recorded; subagent " + child[:12] +
+		" on xps may still run; call subagent with session=" + child + " and machine=xps to wait for it"
+	if last := got.Messages[n-1]; last.Text != want {
+		t.Fatalf("recovery text = %q", last.Text)
 	}
 }
 
@@ -640,16 +648,12 @@ func TestSubagentToolsNeedARunnerAndNoParent(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			h := newHarnessWith(t, c.subagents, say("done"))
+			h := newHarnessWith(t, c.subagents)
 			var parent *event.Parent
 			if c.child {
 				parent = &event.Parent{Session: event.NewID(), Call: "c1"}
 			}
-			s := h.createChild(event.FullAccess, parent)
-			sub := subscribe(t, s)
-			submit(t, s, "a", event.Queue, "hi")
-			await(t, sub, event.TypeTurnEnd)
-			names := toolNames(h.model.request(0).Tools)
+			names := toolNames(h.createChild(event.FullAccess, parent).tools.Specs())
 			if names[tool.SubagentTool] != c.want || names[tool.MachinesTool] != c.want {
 				t.Fatalf("tools = %v, want subagent tools %v", names, c.want)
 			}

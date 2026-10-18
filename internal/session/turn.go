@@ -80,7 +80,7 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		Tools:        s.tools,
 		Instructions: s.deps.instructions(info),
 		Session:      info.ID,
-		Compactor:    &agent.Compactor{Provider: provider, Window: s.deps.Window(settings.Model)},
+		Window:       s.deps.Window(settings.Model),
 	}
 	ctx = tool.WithCall(ctx, tool.Call{
 		Session:     info.ID,

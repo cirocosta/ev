@@ -26,26 +26,15 @@ Summarize the transcript you are given: the user's requests and constraints, dec
 files and commands involved, the current state of the work, open problems, and next steps.
 Keep exact names, paths, identifiers, and error messages. Answer with the summary only.`
 
-// Compactor summarizes old messages when the context nears the model's
-// window. A nil Compactor never compacts.
-type Compactor struct {
-	Provider llm.Provider
-	// Window is the model's context size in tokens.
-	Window int
-}
-
-// MaybeCompact compacts the conversation of request when its estimated size
-// reaches the threshold, or whenever force is set.
-func (c *Compactor) MaybeCompact(
-	ctx context.Context,
-	h Host,
-	request llm.Request,
-	force bool,
-) error {
-	if c == nil {
+// compact summarizes all but the recent messages when the estimated size
+// of the next request reaches the threshold, or whenever force is set. A
+// loop without a Window never compacts.
+func (l *Loop) compact(ctx context.Context, h Host, force bool) error {
+	if l.Window == 0 {
 		return nil
 	}
-	usable := c.Window - min(8192, c.Window/4)
+	request := l.request(h)
+	usable := l.Window - min(8192, l.Window/4)
 	if !force && estimate(request)*100 < usable*compactPercent {
 		return nil
 	}
@@ -58,7 +47,7 @@ func (c *Compactor) MaybeCompact(
 	}
 	h.Activity("compacting")
 	old := request.Messages[:len(request.Messages)-keep]
-	response, err := c.Provider.Complete(ctx, llm.Request{
+	response, err := l.Provider.Complete(ctx, llm.Request{
 		Session:      request.Session,
 		Instructions: summaryInstructions,
 		Messages:     []llm.Message{{Role: llm.User, Text: transcript(old)}},
