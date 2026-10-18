@@ -52,6 +52,9 @@ pub struct Root {
     opened: HashSet<(String, String)>,
     /// Sessions whose subagents show under them, by machine and id.
     unfolded: HashSet<(String, String)>,
+    /// Groups whose archived sessions or projects the reader asked to
+    /// see, by the key of their "archived" row.
+    archives: HashSet<String>,
     /// The sidebar's scroll, and the place a crumb asked it to show.
     sidebar_scroll: ScrollHandle,
     scroll_to: Option<Reveal>,
@@ -98,6 +101,7 @@ impl Root {
             opened_machines: HashSet::new(),
             opened: HashSet::new(),
             unfolded: HashSet::new(),
+            archives: HashSet::new(),
             sidebar_scroll: ScrollHandle::new(),
             scroll_to: None,
             _machines: task,
@@ -286,6 +290,42 @@ impl Root {
         Some(m.server.client.clone())
     }
 
+    /// Archives a session by closing it, and marks it closed at once so
+    /// the sidebar need not wait for the next listing.
+    fn archive(&mut self, machine: String, id: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client(&machine) else {
+            return;
+        };
+        let session = id.clone();
+        cx.spawn(async move |this, cx| {
+            let closed = cx
+                .background_executor()
+                .spawn(async move { client.close(&session) })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                match closed {
+                    Ok(()) => root.mark_closed(&machine, &id),
+                    Err(err) => root.notice = Some(format!("Could not archive the session: {err}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn mark_closed(&mut self, machine: &str, id: &str) {
+        let Ok(machines) = &mut self.machines else {
+            return;
+        };
+        let sessions = machines
+            .iter_mut()
+            .filter(|m| m.server.machine == machine)
+            .filter_map(|m| m.sessions.as_mut().ok());
+        for s in sessions.flatten().filter(|s| s.id == id) {
+            s.status = "closed".into();
+        }
+    }
+
     /// Opens the project and parent that hold a session, in both sections,
     /// so the sidebar shows it.
     fn reveal(&mut self, machine: &str, id: &str) {
@@ -303,8 +343,15 @@ impl Root {
         // a machine's own list nests only under a parent on that machine.
         let local = parent.filter(|(m, _)| *m == machine).unwrap_or(entry);
         let local = (machine.to_string(), keys.of(local.1));
+        let closed = archived(parent.map_or(entry.1, |p| p.1));
         let parent = parent.map(|(m, s)| (m.to_string(), s.id.clone()));
         self.unfolded.extend(parent);
+        if closed {
+            self.archives.insert("projects".into());
+            self.archives.insert(format!("p/{project}"));
+            self.archives.insert(format!("m/{machine}"));
+            self.archives.insert(format!("m/{machine}/{}", local.1));
+        }
         self.projects_folded = false;
         self.opened_projects.insert(project);
         self.opened.insert(local);
@@ -431,7 +478,16 @@ impl Root {
         let mut out = Vec::new();
         let mut found = None;
         let (top, children) = nest(all);
-        for (key, members) in by_project(&top, keys) {
+        let shown = self.archives.contains("projects");
+        for slot in slots(by_project(&top, keys), shown) {
+            let (key, members) = match slot {
+                Slot::Archived(n) => {
+                    let label = format!("{n} archived projects");
+                    out.push(Self::archived_row("projects", label, shown, cx));
+                    continue;
+                }
+                Slot::Project(key, members) => (key, members),
+            };
             if find == Some(key.as_str()) {
                 found = Some(out.len());
             }
@@ -441,20 +497,17 @@ impl Root {
             out.push(Self::project_header(
                 id,
                 &key,
-                members.len(),
+                live_count(&members),
                 open,
                 cx,
                 move |root| {
                     toggle(&mut root.opened_projects, toggled.clone());
                 },
             ));
-            if !open {
-                continue;
+            if open {
+                let rows = self.session_rows(&members, &children, &format!("p/{key}"), now, cx);
+                out.push(nested(INDENT).children(rows).into_any_element());
             }
-            let rows = members
-                .iter()
-                .flat_map(|&entry| self.session_tree(entry, &children, now, cx));
-            out.push(nested(INDENT).children(rows).into_any_element());
         }
         (out, found)
     }
@@ -493,19 +546,33 @@ impl Root {
         let machine = m.server.machine.as_str();
         let mine: Vec<Entry> = sessions.iter().map(|s| (machine, s)).collect();
         let (top, children) = nest(&mine);
+        let archive = format!("m/{machine}");
+        let shown = self.archives.contains(&archive);
         let mut body = nested(INDENT);
-        for (key, members) in by_project(&top, keys) {
+        for slot in slots(by_project(&top, keys), shown) {
+            let (key, members) = match slot {
+                Slot::Archived(n) => {
+                    let label = format!("{n} archived projects");
+                    body = body.child(Self::archived_row(&archive, label, shown, cx));
+                    continue;
+                }
+                Slot::Project(key, members) => (key, members),
+            };
+            let rows_key = format!("m/{machine}/{key}");
             let key = (machine.to_string(), key);
             let open = self.opened.contains(&key);
             let id = format!("project/{machine}/{}", key.1);
             let name = key.1.clone();
-            body = body.child(Self::project_header(id, &name, members.len(), open, cx, {
-                move |root| toggle(&mut root.opened, key.clone())
-            }));
+            body = body.child(Self::project_header(
+                id,
+                &name,
+                live_count(&members),
+                open,
+                cx,
+                move |root| toggle(&mut root.opened, key.clone()),
+            ));
             if open {
-                let rows = members
-                    .iter()
-                    .flat_map(|&entry| self.session_tree(entry, &children, now, cx));
+                let rows = self.session_rows(&members, &children, &rows_key, now, cx);
                 body = body.child(nested(INDENT).children(rows));
             }
         }
@@ -637,6 +704,70 @@ impl Root {
             .into_any_element()
     }
 
+    /// A project's sessions: the live ones, then a row that shows the
+    /// archived ones, which follow when the reader asked to see them.
+    fn session_rows(
+        &self,
+        members: &[Entry],
+        children: &[Entry],
+        archive: &str,
+        now: ev_protocol::Time,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let (live, gone): (Vec<Entry>, Vec<Entry>) =
+            members.iter().copied().partition(|e| !archived(e.1));
+        let mut rows: Vec<AnyElement> = live
+            .iter()
+            .flat_map(|&entry| self.session_tree(entry, children, now, cx))
+            .collect();
+        if gone.is_empty() {
+            return rows;
+        }
+        let shown = self.archives.contains(archive);
+        // a project whose sessions all closed shows them without asking.
+        if live.is_empty() {
+            rows.extend(
+                gone.iter()
+                    .flat_map(|&e| self.session_tree(e, children, now, cx)),
+            );
+            return rows;
+        }
+        rows.push(Self::archived_row(
+            archive,
+            format!("{} archived", gone.len()),
+            shown,
+            cx,
+        ));
+        if shown {
+            rows.extend(
+                gone.iter()
+                    .flat_map(|&e| self.session_tree(e, children, now, cx)),
+            );
+        }
+        rows
+    }
+
+    /// A faint row that shows or hides what was archived under it.
+    fn archived_row(key: &str, label: String, shown: bool, cx: &mut Context<Self>) -> AnyElement {
+        let toggled = key.to_string();
+        clickable(gpui::ElementId::Name(format!("archived/{key}").into()))
+            .flex()
+            .items_center()
+            .h(px(24.))
+            .px_2()
+            .rounded_md()
+            .text_xs()
+            .text_color(theme::faint())
+            .hover(|h| h.bg(theme::hover()).text_color(theme::muted()))
+            .on_click(cx.listener(move |root, _, _, cx| {
+                toggle(&mut root.archives, toggled.clone());
+                cx.notify();
+            }))
+            .child(label)
+            .child(div().ml_1().child(chevron(shown)))
+            .into_any_element()
+    }
+
     /// A session's row, followed by its subagents' rows when unfolded.
     fn session_tree(
         &self,
@@ -726,7 +857,30 @@ impl Root {
         };
         let kids = Self::subagents(entry, fold, cx);
         let mark = status_dot(s);
+        let archive = (!archived(s)).then(|| {
+            let (machine, id) = (machine.clone(), s.id.clone());
+            clickable(gpui::ElementId::Name(
+                format!("archive/{machine}/{id}").into(),
+            ))
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
+            .px_1()
+            .flex()
+            .items_center()
+            .rounded_sm()
+            .bg(theme::hover())
+            .invisible()
+            .group_hover("session-row", gpui::StyleRefinement::visible)
+            .on_click(cx.listener(move |root, _, _, cx| {
+                cx.stop_propagation();
+                root.archive(machine.clone(), id.clone(), cx);
+            }))
+            .child(icons::icon(Icon::Archive, 12., theme::muted()))
+        });
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
+            .group("session-row")
             .flex()
             .px_2()
             .py_1()
@@ -768,11 +922,13 @@ impl Root {
                     .children(kids)
                     .child(
                         div()
+                            .relative()
                             .ml_2()
                             .flex_none()
                             .text_xs()
                             .text_color(theme::faint())
-                            .child(theme::ago(s.updated, now)),
+                            .child(theme::ago(s.updated, now))
+                            .children(archive),
                     ),
             )
             .into_any_element()
@@ -889,6 +1045,44 @@ pub fn machine_projects<'a>(
 }
 
 /// Sessions grouped by project, in the order given.
+/// Whether a session is archived: closed sessions leave the sidebar
+/// until the reader asks to see them.
+fn archived(s: &SessionInfo) -> bool {
+    s.status == "closed"
+}
+
+/// A place in a list of projects: a project, or the row that shows the
+/// archived projects after it.
+enum Slot<'a> {
+    Project(String, Vec<Entry<'a>>),
+    Archived(usize),
+}
+
+/// Projects with a live session, then a row for those whose sessions
+/// all closed, and those projects when `shown`.
+fn slots(groups: Vec<(String, Vec<Entry<'_>>)>, shown: bool) -> Vec<Slot<'_>> {
+    let (live, gone): (Vec<_>, Vec<_>) = groups
+        .into_iter()
+        .partition(|(_, members)| members.iter().any(|e| !archived(e.1)));
+    let mut out: Vec<Slot> = live.into_iter().map(|(k, m)| Slot::Project(k, m)).collect();
+    if !gone.is_empty() {
+        out.push(Slot::Archived(gone.len()));
+    }
+    if shown {
+        out.extend(gone.into_iter().map(|(k, m)| Slot::Project(k, m)));
+    }
+    out
+}
+
+/// What a project's header counts: its live sessions, or all of them
+/// once every one closed.
+fn live_count(members: &[Entry]) -> usize {
+    match members.iter().filter(|e| !archived(e.1)).count() {
+        0 => members.len(),
+        n => n,
+    }
+}
+
 fn by_project<'a>(sessions: &[Entry<'a>], keys: &Keys) -> Vec<(String, Vec<Entry<'a>>)> {
     let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
     for &entry in sessions {
