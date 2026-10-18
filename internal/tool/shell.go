@@ -10,6 +10,7 @@ import (
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/shell"
+	"github.com/cirocosta/ev/internal/testrun"
 )
 
 const (
@@ -97,7 +98,11 @@ func runShell(
 		return "", nil, err
 	}
 	text, err := marshal(observation)
-	return text, shellFacts(observation, len(text) > maxOutput), err
+	facts := shellFacts(observation, len(text) > maxOutput)
+	if a.Action == "run" && !observation.Running && !observation.Truncated {
+		facts.Tests = testrun.Parse(a.Command, observation.Output)
+	}
+	return text, facts, err
 }
 
 // shellFacts describe an observation; capped reports that the result is

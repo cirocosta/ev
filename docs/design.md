@@ -47,16 +47,27 @@ Each event has a sequence number, a time, a type, and one payload.
 
 A tool result message may carry `facts`: what the call did, for clients
 to show without parsing the result text. The model never sees them, and
-older logs have none. A call sets at most one of:
+older logs have none. A call sets at most one of these, except that a
+shell run may add `tests`:
 
 | Facts | Tools | Fields |
 |---|---|---|
 | `shell` | `shell` run, poll, stop | `id`, `exit_code` (absent while running), `duration_ms`, `background`, `output_bytes`, `output_lines`, `truncated` |
+| `tests` | `shell` run | `runner` (`go`, `cargo`, `pytest`, `jest`, `vitest`), `files` (each `file`, `tests`, and `cases`: `name`, `status` `pass`, `fail`, or `skip`, `duration_ms`, `message`, `location`), `totals` (`tests`, `passed`, `failed`, `skipped`) |
 | `edit` | `edit_file`, `write_file` | `path`, `added` and `removed` lines, `created` |
 | `read` | `read_file` | `path`, `start` and `end` lines (from 1), `total` lines |
 | `search` | `glob_files`, `grep_files` | `matches`, `files`, `limited` |
 | `subagent` | `subagent` | `child` session, `machine`, the child's turn `status` |
 | `plan` | `plan` | `title`, `goal`, `steps` (each `text` and `status`: `pending`, `in_progress`, `done`) |
+
+A shell run that finished with all its output gets `tests` when its
+command runs a known test runner and the output confirms it: go test
+`-v` or `-json`, cargo test, pytest, and the default reporters of jest
+and vitest. The parser checks its counts against the runner's summary
+and records nothing when unsure; plain `go test` lists no passing tests,
+so it gets none. A file may count more `tests` than its `cases` when the
+runner does not list them, as vitest does for a file that passed.
+Failure messages keep at most 40 lines.
 
 The fold keeps the plan of the last successful `plan` call as the
 session's plan; each call replaces the whole plan. `GET /v1/sessions`

@@ -150,3 +150,29 @@ func TestSubagentFailureKeepsItsFacts(t *testing.T) {
 		t.Fatalf("result = %+v", r)
 	}
 }
+
+func TestTestFacts(t *testing.T) {
+	s, dir := newSet(t)
+	// a stand-in go that prints what go test -v prints
+	script := "#!/bin/sh\nprintf '=== RUN   TestA\\n--- PASS: TestA (0.00s)\\n" +
+		"=== RUN   TestB\\n    b_test.go:3: no\\n--- FAIL: TestB (0.01s)\\nFAIL\\n" +
+		"FAIL\\tx/a\\t0.1s\\n'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := result(t, s, "shell", `{"action":"run","command":"./go test -v ./..."}`)
+	if r.Facts == nil || r.Facts.Shell == nil || r.Facts.Tests == nil {
+		t.Fatalf("facts = %+v, text %s", r.Facts, r.Text)
+	}
+	f := r.Facts.Tests
+	if f.Runner != "go" || f.Totals != (event.TestTotals{Tests: 2, Passed: 1, Failed: 1}) ||
+		f.Files[0].Cases[1].Location != "b_test.go:3" {
+		t.Fatalf("tests = %+v", f)
+	}
+	if strings.Contains(r.Text, "cases") {
+		t.Fatalf("the model sees the facts: %s", r.Text)
+	}
+	if r := result(t, s, "shell", `{"action":"run","command":"./go vet"}`); r.Facts.Tests != nil {
+		t.Fatalf("go vet tests = %+v", r.Facts.Tests)
+	}
+}
