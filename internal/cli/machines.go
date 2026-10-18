@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"text/tabwriter"
 
@@ -67,37 +69,45 @@ func (a *app) machines(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("cannot list machines: %w", err)
 	}
-	w := tabwriter.NewWriter(a.io.Out, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "MACHINE\tOS\tEV")
+	found := make([]server.Machine, len(machines))
+	for i, m := range machines {
+		found[i] = m.Machine
+	}
+	return printMachines(a.io.Out, found)
+}
+
+// printMachines prints a row per machine from the facts discovery found,
+// with no request of its own. The local server describes this machine.
+func printMachines(out io.Writer, machines []server.Machine) error {
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(w, "MACHINE\tOS\tCPUS\tLOAD\tFREE\tRUNNING\tEV")
 	for _, m := range machines {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", m.Name, m.OS, a.describe(ctx, m))
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", m.Name, m.OS, hostColumns(m.Host), serves(m))
 	}
 	return w.Flush()
 }
 
-// describe says whether a machine runs ev, and how many sessions it has.
-func (a *app) describe(ctx context.Context, m machine) string {
-	c := m.client
+// hostColumns formats the CPUS, LOAD, FREE, and RUNNING columns, or
+// dashes when no ev server described the machine.
+func hostColumns(h *server.Host) string {
+	if h == nil {
+		return "-\t-\t-\t-"
+	}
+	free := "-"
+	if bytes := cmp.Or(h.MemAvailable, h.MemTotal); bytes > 0 {
+		free = fmt.Sprintf("%.1fG", float64(bytes)/(1<<30))
+	}
+	return fmt.Sprintf("%d\t%.1f\t%s\t%d", h.CPUs, h.Load1, free, h.Sessions.Running)
+}
+
+// serves says whether a machine runs ev.
+func serves(m server.Machine) string {
 	switch {
-	case m.Self:
-		c = a.socketClient()
+	case m.Self || m.URL != "":
+		return "yes"
 	case !m.Online:
 		return "offline"
-	case c == nil:
+	default:
 		return "-"
 	}
-	infos, err := c.List(ctx)
-	if err != nil {
-		return "-"
-	}
-	open := 0
-	for _, info := range infos {
-		if info.Status != "closed" {
-			open++
-		}
-	}
-	if open == 1 {
-		return "running, 1 open session"
-	}
-	return fmt.Sprintf("running, %d open sessions", open)
 }

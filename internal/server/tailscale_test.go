@@ -112,12 +112,13 @@ func TestDiscoveryFindsServersOfTheTailnet(t *testing.T) {
 	go func() { _ = server.Serve(e.listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	peers := &peerTailnet{fake}
-	machines, err := discover(t.Context(), peers)
+	machines, err := newDiscovery(peers).discover(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(machines) != 2 || !machines[0].Self ||
-		machines[1].URL != "http://"+e.listener.Addr().String() {
+		machines[1].URL != "http://"+e.listener.Addr().String() ||
+		machines[1].Host == nil || machines[1].Host.CPUs == 0 {
 		t.Fatalf("machines = %+v", machines)
 	}
 }

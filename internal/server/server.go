@@ -106,6 +106,9 @@ func Handler(config Config, trusted bool, token string) http.Handler {
 // the server and pass the client's environment to its sessions.
 func routes(config Config, trusted bool) http.Handler {
 	h := &handler{config: config, trusted: trusted}
+	if config.Tailnet != nil {
+		h.discovery = newDiscovery(config.Tailnet)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", h.info)
 	mux.HandleFunc("POST /v1/sessions", h.create)
@@ -142,6 +145,8 @@ func authenticate(next http.Handler, token string) http.Handler {
 type handler struct {
 	config  Config
 	trusted bool
+	// discovery remembers peers and recent results, for /v1/machines.
+	discovery *discovery
 }
 
 func (h *handler) info(w http.ResponseWriter, _ *http.Request) {

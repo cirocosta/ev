@@ -15,6 +15,7 @@ import (
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
+	"github.com/cirocosta/ev/internal/subagent"
 	"github.com/cirocosta/ev/internal/tailnet"
 )
 
@@ -42,6 +43,8 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		Window:    a.paths.window,
 		UserHome:  a.paths.UserHome,
 		ConfigDir: a.paths.ConfigDir,
+		Subagents: subagent.New(a.paths.socket()),
+		Tailnet:   reachable,
 	})
 	if err != nil {
 		return err
@@ -69,17 +72,13 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	return err
 }
 
-// openTailnet returns the local Tailscale daemon when the server should
-// serve the tailnet and Tailscale runs here.
+// openTailnet returns the local Tailscale daemon, opened on first use, when
+// the server should serve the tailnet.
 func openTailnet(reachable bool) server.Tailnet {
 	if !reachable {
 		return nil
 	}
-	daemon, err := tailnet.Open()
-	if err != nil {
-		return nil
-	}
-	return daemon
+	return &tailnet.Lazy{}
 }
 
 // announce tells the user how to connect a client to this server.

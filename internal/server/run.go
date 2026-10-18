@@ -41,7 +41,8 @@ type endpoint struct {
 }
 
 // Run serves until ctx ends or a trusted client stops the server, then
-// stops every session.
+// stops every session. The local socket serves first; the tailnet listener
+// joins once Tailscale answers, which can take seconds on macOS.
 func Run(ctx context.Context, o Options) error {
 	unlock, err := lock(o.Lock)
 	if err != nil {
@@ -51,16 +52,30 @@ func Run(ctx context.Context, o Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	o.Shutdown = cancel
-	endpoints, address, err := listen(ctx, o)
+	endpoints, err := listen(o)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(o.Socket) }()
-	servers := make([]*http.Server, len(endpoints))
-	var wg sync.WaitGroup
-	for i, e := range endpoints {
-		servers[i] = newServer(ctx, e.handler)
-		wg.Go(func() { _ = servers[i].Serve(e.listener) })
+	var (
+		wg      sync.WaitGroup
+		servers []*http.Server
+	)
+	serve := func(e endpoint) {
+		server := newServer(ctx, e.handler)
+		servers = append(servers, server)
+		wg.Go(func() { _ = server.Serve(e.listener) })
+	}
+	for _, e := range endpoints {
+		serve(e)
+	}
+	address := ""
+	if o.Tailnet != nil {
+		// a machine without Tailscale still serves locally.
+		if e, err := listenTailnet(ctx, o); err == nil {
+			serve(e)
+			address = e.listener.Addr().String()
+		}
 	}
 	if o.Ready != nil {
 		o.Ready(address)
@@ -85,41 +100,27 @@ func newServer(ctx context.Context, handler http.Handler) *http.Server {
 	}
 }
 
-// listen opens the local socket, the token listener when asked for, and
-// the tailnet listener when Tailscale runs. It returns the tailnet address.
-func listen(ctx context.Context, o Options) ([]endpoint, string, error) {
+// listen opens the local socket and, when asked for, the token listener.
+func listen(o Options) ([]endpoint, error) {
 	_ = os.Remove(o.Socket)
 	local, err := net.Listen("unix", o.Socket)
 	if err != nil {
-		return nil, "", fmt.Errorf("listen on %s: %w", o.Socket, err)
-	}
-	endpoints := []endpoint{{local, Handler(o.Config, true, "")}}
-	closeAll := func() {
-		for _, e := range endpoints {
-			_ = e.listener.Close()
-		}
+		return nil, fmt.Errorf("listen on %s: %w", o.Socket, err)
 	}
 	if err := os.Chmod(o.Socket, 0o600); err != nil {
-		closeAll()
-		return nil, "", err
+		_ = local.Close()
+		return nil, err
 	}
-	if o.Listen != "" {
-		remote, err := tokenListener(o)
-		if err != nil {
-			closeAll()
-			return nil, "", err
-		}
-		endpoints = append(endpoints, endpoint{remote, Handler(o.Config, false, o.Token)})
+	endpoints := []endpoint{{local, Handler(o.Config, true, "")}}
+	if o.Listen == "" {
+		return endpoints, nil
 	}
-	if o.Tailnet == nil {
-		return endpoints, "", nil
-	}
-	tailnet, err := listenTailnet(ctx, o)
+	remote, err := tokenListener(o)
 	if err != nil {
-		// a machine without Tailscale still serves locally.
-		return endpoints, "", nil
+		_ = local.Close()
+		return nil, err
 	}
-	return append(endpoints, tailnet), tailnet.listener.Addr().String(), nil
+	return append(endpoints, endpoint{remote, Handler(o.Config, false, o.Token)}), nil
 }
 
 func tokenListener(o Options) (net.Listener, error) {
