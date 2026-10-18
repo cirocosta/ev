@@ -60,6 +60,9 @@ pub const CASES: &[Case] = &[
     // after a fold.
     Case::new("diff.scroll", 8_333, diff_scroll),
     Case::new("diff.relayout", 4_000, diff_relayout),
+    // a comment card added to a diff line, or removed: the relayout,
+    // which measures only that row again, and the frame after it.
+    Case::new("comment.toggle", 8_333, comment_toggle),
 ];
 
 /// Copies of the recorded turns: 38001 events in 3000 turns, longer than
@@ -195,6 +198,28 @@ fn diff_relayout(cx: &mut App) -> Vec<Duration> {
             })
             .collect()
     })
+}
+
+/// Frames that add a comment card to a line of the first diff, then
+/// remove it.
+fn comment_toggle(cx: &mut App) -> Vec<Duration> {
+    let view = diff_view(cx);
+    let window = bench::window(cx, |_, _| view);
+    bench::draw(cx, window);
+    let frames = (0..120)
+        .map(|_| {
+            let start = Instant::now();
+            window
+                .update(cx, |view, _, _| {
+                    view.toggle_draft("diff:c0:5-5");
+                    view.relayout(false);
+                })
+                .unwrap();
+            start.elapsed() + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
 }
 
 /// The bytes a frame of streamed text adds; the server coalesces frames
