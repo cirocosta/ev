@@ -2457,6 +2457,21 @@ impl Render for SessionView {
 }
 
 impl SessionView {
+    /// The transcript's rows. The list lays them out apart from the rest
+    /// of the tree, so they inherit no text style: each row sets the
+    /// transcript's size itself.
+    fn transcript_list(&self, view: &Entity<Self>) -> gpui::List {
+        let rows_view = view.clone();
+        list(self.list.clone(), move |ix, _window, cx| {
+            div()
+                .text_size(px(theme::TEXT))
+                .child(rows_view.read(cx).render_row(ix, &rows_view))
+                .into_any_element()
+        })
+        .flex_1()
+        .pb(Pixels::from(24.))
+    }
+
     fn render_traced(
         &mut self,
         window: &mut Window,
@@ -2497,13 +2512,7 @@ impl SessionView {
         } else {
             None
         };
-        let rows_view = view.clone();
-        let transcript = list(self.list.clone(), move |ix, _window, cx| {
-            rows_view.read(cx).render_row(ix, &rows_view)
-        })
-        .flex_1()
-        .text_size(px(theme::TEXT))
-        .pb(Pixels::from(24.));
+        let transcript = self.transcript_list(&view);
         let (model, effort) = self.picked();
         let empty = self.editor.read(cx).text().trim().is_empty();
         let next = self.label.as_ref().map_or("", |l| l.next.trim());
