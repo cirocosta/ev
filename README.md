@@ -124,9 +124,10 @@ attached, and lets you take part in them.
 - **Transcript**: the sessions of each machine on the left, grouped
   by directory, with subagent sessions under their parent. The selected
   session follows new events live: Markdown answers, tool calls with their
-  results, shell exit codes, edit diffs, and approvals. Each turn folds
-  into one line, and each run of tool calls folds into a summary such as
-  "27 tool calls: ran 25 commands, changed 1 file"; click to open them.
+  results, shell exit codes, edit diffs, and approvals. Turns start
+  folded to one line each, and each run of tool calls to a summary such
+  as "27 tool calls: ran 25 commands, changed 1 file"; click to open
+  them. A turn that starts while you watch opens.
   Click a subagent call to open its session, on whatever machine it runs.
 - **Timeline**: above the transcript, one turn laid out in time, with a
   lane for the model, one for local tools, and one per machine that ran a
