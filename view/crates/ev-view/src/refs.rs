@@ -2,6 +2,8 @@
 //! runs behind them. This finds the run each names, for its hover card
 //! and for the click that opens it.
 
+use std::collections::HashMap;
+
 use ev_protocol::{Entry, Item, Mark, ToolCallItem, Transcript};
 use gpui::SharedString;
 
@@ -13,16 +15,25 @@ const EXCERPT_LINES: usize = 6;
 /// The longest output line a hover card shows.
 const LINE_CHARS: usize = 160;
 
-/// The run each `ev:` link of an answer names, by ordinal, or `None`
-/// when the marks do not match the text, as from a server that parses
-/// differently.
-pub fn tips(transcript: &Transcript, text: &str, marks: &[Mark]) -> Option<Vec<Option<RefTip>>> {
-    let links: Vec<&Mark> = marks.iter().filter(|m| m.is_ev()).collect();
-    if !links.iter().all(|m| matches_text(text, m)) {
-        return None;
-    }
-    let tips = links.iter().map(|m| ref_tip(transcript, m)).collect();
-    Some(tips)
+/// The run each ref of an answer names, by where its link starts in
+/// the text. A mark that does not match the text, as from a server that
+/// parses differently, names nothing.
+pub fn tips(transcript: &Transcript, text: &str, marks: &[Mark]) -> HashMap<usize, RefTip> {
+    marks
+        .iter()
+        .filter(|m| m.is_ev() && matches_text(text, m))
+        .filter_map(|m| Some((m.src[0], ref_tip(transcript, m)?)))
+        .collect()
+}
+
+/// The call a click on each valid ref opens, by where its link starts:
+/// the latest, which shows how the run ended.
+pub fn targets(text: &str, marks: &[Mark]) -> HashMap<usize, String> {
+    marks
+        .iter()
+        .filter(|m| m.is_ev() && matches_text(text, m))
+        .filter_map(|m| Some((m.src[0], m.call().and(m.calls.last())?.clone())))
+        .collect()
 }
 
 /// Whether a mark's source is an `ev:` link of its kind, and names its
@@ -158,12 +169,13 @@ mod tests {
             mark(text, "[failed](ev:ref/sh1)", "sh1", &["c1"]),
             mark(text, "[this](ev:ref/sh9)", "sh9", &[]),
         ];
-        let tips = tips(&t, text, &marks).expect("marks match");
-        let tip = tips[0].as_ref().expect("sh1 names a run");
+        let tips = tips(&t, text, &marks);
+        let tip = &tips[&marks[0].src[0]];
         assert_eq!(tip.command.as_ref(), "go test ./...");
         assert_eq!(tip.status.as_ref(), "exit 1 in 2.1s");
         assert_eq!(tip.excerpt, vec!["a", "b", "FAIL"]);
-        assert!(tips[1].is_none(), "an unresolved ref names nothing");
+        assert_eq!(tips.len(), 1, "an unresolved ref names nothing");
+        assert_eq!(targets(text, &marks)[&marks[0].src[0]], "c1");
     }
 
     const POLL: &str = r#"{"seq":5,"time":"2026-10-19T10:00:03Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"c2","name":"shell","arguments":{"action":"poll","id":"sh1"}}]}}"#;
@@ -174,11 +186,12 @@ mod tests {
         let t = transcript(&[SESSION, START, CALL, RESULT, POLL, POLLED]);
         let text = "It [passed](ev:ref/sh1).";
         let marks = [mark(text, "[passed](ev:ref/sh1)", "sh1", &["c1", "c2"])];
-        let tips = tips(&t, text, &marks).expect("marks match");
-        let tip = tips[0].as_ref().expect("a run");
+        let tips = tips(&t, text, &marks);
+        let tip = &tips[&marks[0].src[0]];
         assert_eq!(tip.command.as_ref(), "go test ./...");
         assert_eq!(tip.status.as_ref(), "exit 0 in 0.5s");
         assert_eq!(tip.excerpt, vec!["ok"]);
+        assert_eq!(targets(text, &marks)[&marks[0].src[0]], "c2");
     }
 
     #[test]
@@ -191,6 +204,6 @@ mod tests {
             &["c1"],
         );
         wrong.src = [0, 5];
-        assert!(tips(&t, "It [failed](ev:ref/sh1).", &[wrong]).is_none());
+        assert!(tips(&t, "It [failed](ev:ref/sh1).", &[wrong]).is_empty());
     }
 }

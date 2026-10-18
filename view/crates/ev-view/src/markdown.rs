@@ -5,7 +5,7 @@
 //! on a shell run of the session, which the reader can see and open.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -70,9 +70,9 @@ pub enum Span {
     Code,
     Link,
     Strike,
-    /// A ref, by its ordinal among the message's `ev:` links, which is
-    /// how the server's marks line up with them.
-    Ref(u16),
+    /// A ref, by where its link starts in the message text, which is how
+    /// the server's marks line up with it.
+    Ref(usize),
 }
 
 const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES);
@@ -83,7 +83,7 @@ const REF: &str = "ev:ref/";
 pub fn parse(source: &str) -> Vec<Block> {
     let mut builder = Builder::default();
     for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
-        builder.feed(event, &source[range]);
+        builder.feed(event, range.start, &source[range]);
     }
     builder.finish()
 }
@@ -173,19 +173,21 @@ fn adopt_widths(blocks: &mut [Block], old: &[Block]) {
 
 /// Shows an `ev:` link that is still streaming, `[words](ev:ref/sh`, as
 /// its words, so that its syntax does not flash in the last paragraph.
-/// Only the last paragraph changes, after any place `parse_tail` cuts.
+/// Only the last line changes, which lies after any place `parse_tail`
+/// cuts.
 fn hide_open_mark(tail: &str) -> Cow<'_, str> {
     let Some(at) = tail.rfind("](ev:") else {
         return Cow::Borrowed(tail);
     };
     let rest = &tail[at..];
-    if rest.contains(')') || rest.contains("\n\n") {
+    if rest.contains(')') || rest.contains('\n') {
         return Cow::Borrowed(tail);
     }
-    let paragraph = tail[..at].rfind("\n\n").map_or(0, |p| p + 2);
-    match tail[paragraph..at].rfind('[') {
+    // only the last line: a block may start on any line before it.
+    let line = tail[..at].rfind('\n').map_or(0, |p| p + 1);
+    match tail[line..at].rfind('[') {
         Some(open) => {
-            let open = paragraph + open;
+            let open = line + open;
             Cow::Owned(format!("{}{}", &tail[..open], &tail[open + 1..at]))
         }
         None => Cow::Borrowed(tail),
@@ -208,7 +210,7 @@ fn parse_tail(source: &str) -> (Vec<Block>, Option<(usize, usize)>) {
             Event::End(_) => depth = depth.saturating_sub(1),
             _ => {}
         }
-        builder.feed(event, &source[range]);
+        builder.feed(event, range.start, &source[range]);
     }
     // a cut at the start of the block before the last keeps the blocks
     // before it.
@@ -253,13 +255,14 @@ struct Builder {
     /// The span each open link closes, `None` for an `ev:` link drawn
     /// as plain words.
     links: Vec<Option<Span>>,
-    /// The `ev:` links so far.
-    ev_links: u16,
+    /// Where the event being fed starts in the source.
+    at: usize,
 }
 
 impl Builder {
     /// Takes an event and the source it spans.
-    fn feed(&mut self, event: Event<'_>, source: &str) {
+    fn feed(&mut self, event: Event<'_>, at: usize, source: &str) {
+        self.at = at;
         if let Event::End(TagEnd::CodeBlock) = event {
             self.fence_closed = fence_closed(source);
         }
@@ -435,9 +438,7 @@ impl Builder {
     /// only, or an ordinary link.
     fn open_link(&mut self, dest: &str) {
         let span = if dest.starts_with(EV) {
-            let ordinal = self.ev_links;
-            self.ev_links = self.ev_links.saturating_add(1);
-            dest.starts_with(REF).then_some(Span::Ref(ordinal))
+            dest.starts_with(REF).then_some(Span::Ref(self.at))
         } else {
             Some(Span::Link)
         };
@@ -532,15 +533,15 @@ pub struct Diagrams {
     pub refs: Option<Rc<Refs>>,
 }
 
-/// What the refs of a message name, by ordinal among its `ev:` links,
-/// and how to open one.
+/// What the refs of a message name, by where each link starts in the
+/// message text, and how to open one.
 pub struct Refs {
-    /// The run each ref names, `None` when it named none.
-    pub tips: Vec<Option<RefTip>>,
+    /// The run of each ref that names one.
+    pub tips: HashMap<usize, RefTip>,
     pub open: Open,
 }
 
-/// Opens a ref's run, by the ref's ordinal.
+/// Opens a ref's run, by where the ref's link starts.
 pub type Open = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// The shell run a ref names, as its hover card shows it.
@@ -834,13 +835,13 @@ fn flatten(styles: &[(Range<usize>, HighlightStyle)]) -> Vec<(Range<usize>, High
         .collect()
 }
 
-/// The refs of an inline that name a run: each range and its ordinal.
+/// The refs of an inline: each range and where its link starts.
 fn ref_ranges(inline: &Inline) -> Vec<(Range<usize>, usize)> {
     inline
         .spans
         .iter()
         .filter_map(|(range, span)| match span {
-            Span::Ref(ordinal) => Some((range.clone(), usize::from(*ordinal))),
+            Span::Ref(at) => Some((range.clone(), *at)),
             _ => None,
         })
         .collect()
@@ -855,17 +856,19 @@ fn interactive_refs(
 ) -> InteractiveText {
     let named: Vec<_> = ranges
         .into_iter()
-        .filter(|(_, ordinal)| matches!(refs.tips.get(*ordinal), Some(Some(_))))
+        .filter(|(_, at)| refs.tips.contains_key(at))
         .collect();
-    let id = ElementId::NamedInteger("refs".into(), diagram::hash(&inline.text));
-    let (clicks, ordinals): (Vec<_>, Vec<_>) = named.iter().cloned().unzip();
+    // the first link's place tells apart paragraphs with the same text.
+    let first = named.first().map_or(0, |(_, at)| *at as u64);
+    let id = ElementId::NamedInteger("refs".into(), diagram::hash(&inline.text) ^ first);
+    let (clicks, starts): (Vec<_>, Vec<_>) = named.iter().cloned().unzip();
     let open = refs.open.clone();
     let tips = refs.clone();
     InteractiveText::new(id, text)
-        .on_click(clicks, move |ix, window, cx| open(ordinals[ix], window, cx))
+        .on_click(clicks, move |ix, window, cx| open(starts[ix], window, cx))
         .tooltip(move |index, _, cx| {
-            let (_, ordinal) = named.iter().find(|(range, _)| range.contains(&index))?;
-            let tip = tips.tips.get(*ordinal)?.clone()?;
+            let (_, at) = named.iter().find(|(range, _)| range.contains(&index))?;
+            let tip = tips.tips.get(at)?.clone();
             Some(AnyView::from(cx.new(|_| RefCard(tip))))
         })
 }
@@ -906,7 +909,7 @@ mod tests {
     }
 
     #[test]
-    fn refs_count_every_ev_link() {
+    fn refs_know_where_their_links_start() {
         let blocks = parse(
             "It [failed](ev:ref/sh1), [maybe](ev:unsure \"x\") and [ran **twice**](ev:ref/sh2) \
              per [docs](https://x.dev).",
@@ -916,12 +919,23 @@ mod tests {
         assert_eq!(
             spans_of(inline),
             vec![
-                ("failed", Span::Ref(0)),
+                ("failed", Span::Ref(3)),
                 ("twice", Span::Strong),
-                ("ran twice", Span::Ref(2)),
+                ("ran twice", Span::Ref(52)),
                 ("docs", Span::Link)
             ]
         );
+    }
+
+    #[test]
+    fn hiding_a_streaming_ref_keeps_earlier_blocks() {
+        let mut growing = Growing::default();
+        growing.update("# A [x\n# B\nC ](ev:ref/s");
+        let done = "# A [x\n# B\nC ](ev:ref/sh1) and more.\n";
+        growing.update(done);
+        let [kept, tail] = growing.parts();
+        let blocks: Vec<_> = kept.iter().chain(tail).cloned().collect();
+        assert_eq!(blocks, parse(done));
     }
 
     #[test]
