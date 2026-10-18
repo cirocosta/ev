@@ -277,10 +277,18 @@ fn tool_results_keep_their_facts() {
             .all(|c| c.result.as_ref().is_none_or(|r| r.facts.is_none()))
     );
     let newer: ev_protocol::Message = serde_json::from_str(
-        r#"{"role":"tool","facts":{"edit":{"path":"a","added":1,"mode":"x"},"diff":{}}}"#,
+        r#"{"role":"tool","facts":{"edit":{"path":"a","added":1,"mode":"x"},"diff":{"hunks":[
+        {"old_start":2,"old_lines":1,"new_start":2,"new_lines":1,"lines":["-a","+b"],"x":1}]},
+        "blame":{}}}"#,
     )
     .unwrap();
-    assert_eq!(newer.facts.and_then(|f| f.edit).map(|e| e.added), Some(1));
+    let facts = newer.facts.unwrap();
+    assert_eq!(facts.edit.map(|e| e.added), Some(1));
+    let hunk = &facts.diff.unwrap().hunks[0];
+    assert_eq!((hunk.old_start, hunk.lines.len()), (2, 2));
+    let malformed: ev_protocol::Message =
+        serde_json::from_str(r#"{"role":"tool","facts":{"diff":{"hunks":3}}}"#).unwrap();
+    assert!(malformed.facts.unwrap().diff.is_none());
 }
 
 #[test]
