@@ -207,9 +207,10 @@ so their sessions do not offer `ask`.
 So that a client can answer from a list of sessions, `GET /v1/sessions`
 also carries, for loaded sessions, the waiting `approval` (with a
 one-line `hint` of its call's arguments) and `question`, the running
-turn's `activity` and `started` time, and the `model` and `effort`. Every
-session carries `ended`, how its last turn ended (`time`, `status`, and
-`error`), read from the tail of a log that is not loaded.
+turn's `turn` id, `activity`, and `started` time, and the `model` and
+`effort`. Every session carries `ended`, how its last turn ended
+(`time`, `status`, and `error`), read from the tail of a log that is not
+loaded.
 
 ## Control
 

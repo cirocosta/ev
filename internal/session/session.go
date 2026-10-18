@@ -91,8 +91,9 @@ type Info struct {
 	// Model and Effort are the settings of the next turn.
 	Model  string `json:"model,omitzero"`
 	Effort string `json:"effort,omitzero"`
-	// Activity says what the running turn does, and Started when it
-	// started.
+	// Turn is the running turn's id, which an interrupt names; Activity
+	// says what it does, and Started when it started.
+	Turn     string    `json:"turn,omitzero"`
 	Activity string    `json:"activity,omitzero"`
 	Started  time.Time `json:"started,omitzero"`
 	// Ended is how the last finished turn ended, nil before one ends.
@@ -189,7 +190,7 @@ func (s *Session) Info() Info {
 		Ended:  ended(s.state.Ended, s.state.EndTime),
 	}
 	if s.state.Turn != "" {
-		info.Activity, info.Started = s.activity, s.state.TurnStart
+		info.Turn, info.Activity, info.Started = s.state.Turn, s.activity, s.state.TurnStart
 	}
 	info.Approval = s.pendingApprovalLocked()
 	if q := s.state.Question; q != nil {
