@@ -312,3 +312,206 @@ fn suffix_ids(v: &mut Value, copy: usize) {
         _ => {}
     }
 }
+
+/// Laying out a diagram happens once per source, on the frame that first
+/// draws it, so it must fit in that frame. Text is measured at a fixed
+/// advance here, as the window's fonts are not at hand; shaping adds
+/// about as much again in the window. On an Apple M2 laptop the examples
+/// take 5 to 70 us.
+const DIAGRAM_BUDGET: Duration = Duration::from_millis(1);
+/// A diagram near the input limits may take a frame or two, once; the
+/// flowchart takes about 13 ms and the sequence diagram about 1 ms.
+const LARGE_DIAGRAM_BUDGET: Duration = Duration::from_millis(60);
+/// A frame that draws diagrams already laid out only tessellates their
+/// paths, about 0.15 ms for three; text shaping is cached from frame to
+/// frame.
+const DIAGRAM_FRAME_BUDGET: Duration = Duration::from_millis(1);
+
+/// The diagrams of edson's examples, and the two that Pele's site uses
+/// to show off groups.
+fn example_diagrams() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for kind in ["flowchart", "sequence"] {
+        let dir = format!(
+            "{}/../ev-mermaid/tests/edson/{kind}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut paths: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "mmd"))
+            .collect();
+        paths.sort();
+        for path in paths {
+            let name = format!("{kind}/{}", path.file_stem().unwrap().to_string_lossy());
+            out.push((name, std::fs::read_to_string(path).unwrap()));
+        }
+    }
+    out.push((
+        "pele/subgraphs".into(),
+        "flowchart LR\n  outside --> subgraph1\n  outside --> top2\n  subgraph subgraph1\n    top1[top] --> bottom1[bottom]\n  end\n  subgraph subgraph2\n    top2[top] --> bottom2[bottom]\n  end\n".into(),
+    ));
+    out.push((
+        "pele/services".into(),
+        "flowchart LR\n  subgraph Client\n    web[Web app] --> cache[(Local cache)]\n  end\n  subgraph Services\n    api[API gateway] --> orders[Order service]\n    api --> auth[Auth service]\n  end\n  subgraph Storage\n    db[(Orders DB)]\n  end\n  web --> api\n  orders --> db\n  auth -. token .-> web\n".into(),
+    ));
+    out
+}
+
+/// A flowchart near the limits: 500 nodes in 20 subgraphs and 1000
+/// edges, a tenth of them labeled.
+fn large_flowchart() -> String {
+    let mut state = 7u64;
+    let mut next = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % n
+    };
+    let mut s = String::from("flowchart TD\n");
+    for g in 0..20 {
+        let _ = writeln!(s, "  subgraph g{g} [Group {g}]");
+        for n in 0..20 {
+            let _ = writeln!(s, "    n{}[Node {}]", g * 20 + n, g * 20 + n);
+        }
+        s.push_str("  end\n");
+    }
+    for n in 400..500 {
+        let _ = writeln!(s, "  n{n}([Step {n}])");
+    }
+    for e in 0..1000 {
+        let a = next(500);
+        let b = (a + 1 + next(30)) % 500;
+        if e % 10 == 0 {
+            let _ = writeln!(s, "  n{a} -->|edge {e}| n{b}");
+        } else {
+            let _ = writeln!(s, "  n{a} --> n{b}");
+        }
+    }
+    s
+}
+
+/// A sequence diagram near the limits: 30 participants and 1000
+/// messages, in fragments.
+fn large_sequence() -> String {
+    let mut s = String::from("sequenceDiagram\n  autonumber\n");
+    for m in 0..1000 {
+        if m % 50 == 0 {
+            s.push_str("  loop Batch\n");
+        }
+        let (a, b) = (m % 30, (m * 7 + 3) % 30);
+        let _ = writeln!(s, "  P{a}->>P{b}: message {m}");
+        if m % 50 == 49 {
+            s.push_str("  end\n");
+        }
+    }
+    s
+}
+
+fn best_of(runs: usize, mut f: impl FnMut()) -> Duration {
+    (0..runs)
+        .map(|_| {
+            let start = Instant::now();
+            f();
+            start.elapsed()
+        })
+        .min()
+        .unwrap()
+}
+
+#[test]
+#[ignore = "timing; run in release with make view-perf"]
+fn diagram_layouts_fit_in_a_frame() {
+    let measure = ev_mermaid::FixedWidth(0.56);
+    for (name, source) in example_diagrams() {
+        let diagram = ev_mermaid::parse(&source).unwrap();
+        let took = best_of(20, || {
+            black_box(diagram.layout(&measure));
+        });
+        println!("perf diagram {name} layout_us={}", took.as_micros());
+        assert!(took < DIAGRAM_BUDGET, "laying out {name} took {took:?}");
+    }
+    for (name, source) in [
+        ("large/flowchart", large_flowchart()),
+        ("large/sequence", large_sequence()),
+    ] {
+        let diagram = ev_mermaid::parse(&source).unwrap();
+        let took = best_of(3, || {
+            black_box(diagram.layout(&measure));
+        });
+        println!(
+            "perf diagram {name} bytes={} layout_ms={:.1}",
+            source.len(),
+            took.as_secs_f64() * 1e3
+        );
+        assert!(
+            took < LARGE_DIAGRAM_BUDGET,
+            "laying out {name} took {took:?}"
+        );
+    }
+}
+
+/// Scrolls through an answer with every example diagram: each frame
+/// draws the two or three on screen. The first frame that shows one lays
+/// it out; after that no frame lays anything out, and a frame costs only
+/// the tessellation of the paths it paints.
+#[test]
+#[ignore = "timing; run in release with make view-perf"]
+fn scrolling_past_diagrams_lays_none_out_again() {
+    let measure = ev_mermaid::FixedWidth(0.56);
+    let answer = example_diagrams()
+        .iter()
+        .fold(String::new(), |mut answer, (name, source)| {
+            let _ = write!(answer, "The {name} diagram:\n\n```mermaid\n{source}```\n\n");
+            answer
+        });
+    let blocks = crate::markdown::parse(&answer);
+    let sources: Vec<&str> = blocks
+        .iter()
+        .filter_map(|b| match b {
+            crate::markdown::Block::Diagram {
+                source,
+                problem: None,
+                ..
+            } => Some(source.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sources.len(),
+        example_diagrams().len(),
+        "every example draws"
+    );
+    let before = crate::diagram::layouts();
+    let mut times = Vec::new();
+    // down and back up, three diagrams in view, a frame per step.
+    for pass in 0..6 {
+        for step in 0..sources.len() * 4 {
+            let first = (step / 4).min(sources.len() - 1);
+            let start = Instant::now();
+            for source in sources.iter().skip(first).take(3) {
+                let scene = crate::diagram::scene_of(source, &measure).unwrap();
+                black_box(crate::diagram::tessellate(&scene, 1.));
+            }
+            if pass > 0 {
+                times.push(start.elapsed());
+            }
+        }
+    }
+    let laid_out = crate::diagram::layouts() - before;
+    times.sort();
+    let t = Timings {
+        p50: times[times.len() / 2],
+        p95: times[times.len() * 95 / 100],
+        max: times[times.len() - 1],
+    };
+    println!(
+        "perf diagram scroll diagrams={} layouts={laid_out} p50_us={} p95_us={} max_us={}",
+        sources.len(),
+        t.p50.as_micros(),
+        t.p95.as_micros(),
+        t.max.as_micros()
+    );
+    assert_eq!(laid_out, sources.len(), "each diagram is laid out once");
+    assert!(t.p95 < DIAGRAM_FRAME_BUDGET, "a frame of diagrams: {t:?}");
+}

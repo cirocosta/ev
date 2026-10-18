@@ -305,7 +305,14 @@ fn paint_item(item: &Item, at: Place, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn paint_path(segs: &[Seg], mut builder: PathBuilder, at: Place, color: Hsla, window: &mut Window) {
+fn paint_path(segs: &[Seg], builder: PathBuilder, at: Place, color: Hsla, window: &mut Window) {
+    if let Some(path) = build_path(segs, builder, at) {
+        window.paint_path(path, color);
+    }
+}
+
+/// Tessellates a path of a scene where it is painted.
+fn build_path(segs: &[Seg], mut builder: PathBuilder, at: Place) -> Option<gpui::Path<Pixels>> {
     for seg in segs {
         match *seg {
             Seg::Move(p) => builder.move_to(at.point(p)),
@@ -314,7 +321,49 @@ fn paint_path(segs: &[Seg], mut builder: PathBuilder, at: Place, color: Hsla, wi
             Seg::Close => builder.close(),
         }
     }
-    if let Ok(path) = builder.build() {
-        window.paint_path(path, color);
+    builder.build().ok()
+}
+
+/// How many diagrams have been laid out, so that a test can tell that
+/// drawing them again lays none out.
+#[cfg(test)]
+pub fn layouts() -> usize {
+    LAYOUTS.with(Cell::get)
+}
+
+/// The scene of `source` as a frame finds it: checked, then laid out on
+/// first use.
+#[cfg(test)]
+pub fn scene_of(source: &str, measure: &dyn Measure) -> Option<Rc<Scene>> {
+    let hash = hash(source);
+    check(source, hash).ok()?;
+    scene(hash, measure)
+}
+
+/// Tessellates every path of a scene at `scale`, as painting does, and
+/// returns how many it built.
+#[cfg(test)]
+pub fn tessellate(scene: &Scene, scale: f32) -> usize {
+    let at = Place {
+        x: 0.,
+        y: 0.,
+        scale,
+    };
+    let mut built = 0;
+    for item in &scene.items {
+        let Item::Path { segs, fill, stroke } = item else {
+            continue;
+        };
+        if fill.is_some() {
+            built += usize::from(build_path(segs, PathBuilder::fill(), at).is_some());
+        }
+        if let Some(s) = stroke {
+            let mut builder = PathBuilder::stroke(at.width(*s));
+            if let Some((dash, gap)) = s.dash {
+                builder = builder.dash_array(&[px(dash * at.scale), px(gap * at.scale)]);
+            }
+            built += usize::from(build_path(segs, builder, at).is_some());
+        }
     }
+    built
 }
