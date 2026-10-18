@@ -85,7 +85,7 @@ func (a *app) local(ctx context.Context) (*client.Client, error) {
 		}
 		return c, nil
 	case err == nil:
-		if err := a.stopLocal(ctx, c, info.PID); err != nil {
+		if err := a.stopLocal(ctx, c); err != nil {
 			return nil, err
 		}
 	case !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ECONNREFUSED):
@@ -117,17 +117,26 @@ func (a *app) replaceable(ctx context.Context, c *client.Client) bool {
 	return true
 }
 
-// stopLocal stops the local server and waits until its process is gone,
-// so that its lock and socket are free.
-func (a *app) stopLocal(ctx context.Context, c *client.Client, pid int) error {
+// stopLocal stops the local server and waits until it releases its lock,
+// which it holds until its sessions have stopped.
+func (a *app) stopLocal(ctx context.Context, c *client.Client) error {
 	if err := c.Shutdown(ctx); err != nil {
 		return err
 	}
-	gone := func() bool { return syscall.Kill(pid, 0) != nil }
-	if err := wait(ctx, gone); err != nil {
+	if err := wait(ctx, a.lockFree); err != nil {
 		return errors.New("the local server did not stop")
 	}
 	return nil
+}
+
+// lockFree reports whether no server holds the state directory's lock.
+func (a *app) lockFree() bool {
+	file, err := os.OpenFile(a.paths.lock(), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	return syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil
 }
 
 func wait(ctx context.Context, done func() bool) error {
@@ -163,5 +172,7 @@ func (a *app) spawn() error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	return cmd.Process.Release()
+	// reap the server if it exits while this client runs.
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

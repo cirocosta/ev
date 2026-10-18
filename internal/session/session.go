@@ -51,10 +51,7 @@ type Session struct {
 	cancel     context.CancelFunc
 	decision   chan bool
 	closing    bool
-	// ending lets the events that close a turn or the session use the
-	// headroom above the log size limit.
-	ending bool
-	broken error
+	broken     error
 }
 
 // Info summarizes a session for listings.
@@ -122,6 +119,10 @@ func (s *Session) Info() Info {
 func (s *Session) Claim(client string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.claimLocked(client)
+}
+
+func (s *Session) claimLocked(client string) {
 	s.controller = client
 	s.broadcastLocked(event.Event{
 		Time: time.Now(), Type: event.TypeControl, Control: &event.Control{Client: client},
@@ -205,23 +206,23 @@ func (s *Session) actionLocked(client string) error {
 
 // Close ends the session for client: it interrupts the running turn,
 // drops queued input, stops the session's processes, and records the end.
+// A broken session can still be closed, which stops its processes.
 func (s *Session) Close(client string) error {
 	s.mu.Lock()
 	if s.state.Closed || s.closing {
 		s.mu.Unlock()
 		return nil
 	}
-	if err := s.actionLocked(client); err != nil {
+	if s.controller != "" && s.controller != client {
 		s.mu.Unlock()
-		return err
+		return ErrNotController
 	}
 	s.mu.Unlock()
 	s.stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.ending = true
 	err := s.discardLocked("the session was closed")
-	return errors.Join(err, s.appendLocked(event.Event{Type: event.TypeClose}))
+	return errors.Join(err, s.endLocked(event.Event{Type: event.TypeClose}))
 }
 
 // shutdown stops the session for a server stop. The log stays open for a
@@ -249,15 +250,11 @@ func (s *Session) stop() {
 	s.shells.Close()
 }
 
-// discardLocked drops queued input. Like the end of a turn, it may use
-// the log's headroom.
+// discardLocked drops queued input.
 func (s *Session) discardLocked(reason string) error {
-	ending := s.ending
-	s.ending = true
-	defer func() { s.ending = ending }()
 	var err error
 	for _, input := range s.state.Queue() {
-		err = errors.Join(err, s.appendLocked(event.Event{
+		err = errors.Join(err, s.endLocked(event.Event{
 			Type: event.TypeDiscard, Discard: &event.Discard{Input: input.ID, Reason: reason},
 		}))
 	}
@@ -268,6 +265,16 @@ func (s *Session) discardLocked(reason string) error {
 // event that would make the log too long, or that the fold rejects,
 // changes nothing. Events a client waits on are synced.
 func (s *Session) appendLocked(e event.Event) error {
+	return s.appendWithin(e, maxLogBytes)
+}
+
+// endLocked appends an event that ends a turn or the session. It may use
+// headroom above the size limit, so that a full log can still end.
+func (s *Session) endLocked(e event.Event) error {
+	return s.appendWithin(e, maxLogBytes+endingHeadroom)
+}
+
+func (s *Session) appendWithin(e event.Event, limit int64) error {
 	if s.broken != nil {
 		return s.broken
 	}
@@ -276,7 +283,7 @@ func (s *Session) appendLocked(e event.Event) error {
 	if err != nil {
 		return err
 	}
-	if err := s.journal.fits(len(data), s.ending); err != nil {
+	if err := s.journal.fits(len(data), limit); err != nil {
 		return err
 	}
 	if err := s.state.Apply(e); err != nil {
@@ -316,11 +323,16 @@ type Subscription struct {
 }
 
 // Subscribe returns the events after seq and keeps delivering new ones.
-func (s *Session) Subscribe(after uint64) (*Subscription, error) {
+// A non-empty claim makes that client the controller first, so that the
+// live state names it.
+func (s *Session) Subscribe(after uint64, claim string) (*Subscription, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if after > s.state.LastSeq {
 		return nil, ErrCursor
+	}
+	if claim != "" {
+		s.claimLocked(claim)
 	}
 	ch := make(chan event.Event, subscriberBuffer)
 	sub := &Subscription{

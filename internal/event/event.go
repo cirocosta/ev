@@ -12,7 +12,6 @@ import (
 // Persisted event types.
 const (
 	TypeSession   = "session"
-	TypeSettings  = "settings"
 	TypeInput     = "input"
 	TypeDiscard   = "discard"
 	TypeTurnStart = "turn.start"
@@ -62,7 +61,6 @@ type Event struct {
 	Type string    `json:"type"`
 
 	Session   *Session   `json:"session,omitzero"`
-	Settings  *Settings  `json:"settings,omitzero"`
 	Input     *Input     `json:"input,omitzero"`
 	Discard   *Discard   `json:"discard,omitzero"`
 	TurnStart *TurnStart `json:"turn_start,omitzero"`

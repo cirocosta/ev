@@ -141,7 +141,7 @@ func (s *attachment) goLive(live *event.Live) {
 }
 
 func (s *attachment) header() {
-	settings := s.state.Settings
+	settings := s.state.Session.Settings
 	s.ui.print("\x1b[90mgx session %s on %s | %s | %s %s | %s\x1b[0m\n",
 		s.id[:12], cmp.Or(s.ui.target.name, "local"), s.state.Session.Cwd,
 		settings.Model, settings.Effort, settings.Permissions)

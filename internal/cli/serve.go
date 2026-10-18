@@ -118,10 +118,9 @@ func (a *app) stop(ctx context.Context, args []string) error {
 		return err
 	}
 	c := a.socketClient()
-	info, err := c.Info(ctx)
-	if err != nil {
+	if _, err := c.Info(ctx); err != nil {
 		_, err = fmt.Fprintln(a.io.Err, "gx: no local server is running")
 		return err
 	}
-	return a.stopLocal(ctx, c, info.PID)
+	return a.stopLocal(ctx, c)
 }

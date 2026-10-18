@@ -31,12 +31,6 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Text }
 
-// IsCode reports whether err is a server error with code.
-func IsCode(err error, code string) bool {
-	var e *Error
-	return errors.As(err, &e) && e.Code == code
-}
-
 // Client is a connection to one server on behalf of one client id.
 type Client struct {
 	base  string

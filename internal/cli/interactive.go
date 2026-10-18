@@ -169,6 +169,9 @@ func (u *ui) run(ctx context.Context, id, prompt string) (string, error) {
 			return "", err
 		}
 	}
+	if n := len(s.sending); n > 0 {
+		u.print("gx: %d input(s) were still being sent and may not have reached the session\n", n)
+	}
 	return s.next, nil
 }
 

@@ -268,9 +268,11 @@ func (p *process) observe(ctx context.Context, yield time.Duration) Observation 
 	defer timer.Stop()
 	select {
 	case <-p.done:
-		p.drain()
 	case <-timer.C:
 	case <-ctx.Done():
+	}
+	if !p.running() {
+		p.drain()
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

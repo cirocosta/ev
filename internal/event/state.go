@@ -14,7 +14,6 @@ const titleRunes = 80
 // first event.
 type State struct {
 	Session  Session
-	Settings Settings
 	Title    string
 	Messages []Message
 	Compact  Compact
@@ -32,7 +31,6 @@ type State struct {
 
 var appliers = map[string]func(*State, Event) error{
 	TypeSession:   (*State).applySession,
-	TypeSettings:  (*State).applySettings,
 	TypeInput:     (*State).applyInput,
 	TypeDiscard:   (*State).applyDiscard,
 	TypeTurnStart: (*State).applyTurnStart,
@@ -114,16 +112,8 @@ func (s *State) applySession(e Event) error {
 	if e.Session == nil || e.Session.ID == "" {
 		return fmt.Errorf("missing session")
 	}
-	s.Session, s.Settings = *e.Session, e.Session.Settings
+	s.Session = *e.Session
 	s.seen = make(map[string]bool)
-	return nil
-}
-
-func (s *State) applySettings(e Event) error {
-	if e.Settings == nil {
-		return fmt.Errorf("missing settings")
-	}
-	s.Settings = *e.Settings
 	return nil
 }
 

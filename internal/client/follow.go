@@ -71,11 +71,15 @@ type follower struct {
 	options FollowOptions
 	handle  func(event.Event) error
 	lost    bool
-	failed  error
-	delay   time.Duration
+	// seen is set once a connection delivered anything; a connection that
+	// never came up was not lost.
+	seen   bool
+	failed error
+	delay  time.Duration
 }
 
 func (f *follower) deliver(e event.Event) error {
+	f.seen = true
 	f.notify(true)
 	f.delay = firstDelay
 	if e.Type == event.TypeLive {
@@ -87,7 +91,7 @@ func (f *follower) deliver(e event.Event) error {
 
 // notify reports a change of the connection once.
 func (f *follower) notify(up bool) {
-	if f.lost != up {
+	if f.lost != up || !f.seen {
 		return
 	}
 	f.lost = !up

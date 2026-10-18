@@ -93,13 +93,8 @@ func encode(e event.Event) ([]byte, error) {
 	return append(bytes.TrimSpace(data), '\n'), nil
 }
 
-// fits reports whether n more bytes fit in the log; ending events may use
-// the headroom.
-func (j *journal) fits(n int, ending bool) error {
-	limit := int64(maxLogBytes)
-	if ending {
-		limit += endingHeadroom
-	}
+// fits reports whether n more bytes keep the log within limit.
+func (j *journal) fits(n int, limit int64) error {
 	if j.size+int64(n) > limit {
 		return errLogFull
 	}

@@ -20,7 +20,7 @@ import (
 
 // API is the version of this HTTP API. Clients refuse a server with
 // another one.
-const API = 1
+const API = 2
 
 // HeaderClient names the client that makes a request.
 const HeaderClient = "X-Gx-Client"
@@ -48,7 +48,6 @@ type Config struct {
 type Info struct {
 	API   int    `json:"api"`
 	Build string `json:"build"`
-	PID   int    `json:"pid"`
 }
 
 // CreateRequest starts a session.
@@ -129,7 +128,7 @@ type handler struct {
 }
 
 func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
-	reply(w, Info{API: API, Build: h.config.Build, PID: os.Getpid()})
+	reply(w, Info{API: API, Build: h.config.Build})
 }
 
 func (h *handler) create(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +238,7 @@ func (h *handler) target(
 
 // events streams the log after the requested sequence, then a live frame,
 // then new events, one JSON object per line. With claim set, the client
-// first takes control of the session.
+// takes control of the session as the stream starts.
 func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 	s, client, ok := h.target(w, r, nil)
 	if !ok {
@@ -251,10 +250,11 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, CodeInvalid, errors.New("after must be a sequence number"))
 		return
 	}
+	claim := ""
 	if query.Get("claim") == "1" {
-		s.Claim(client)
+		claim = client
 	}
-	sub, err := s.Subscribe(after)
+	sub, err := s.Subscribe(after, claim)
 	if err != nil {
 		failWith(w, err)
 		return

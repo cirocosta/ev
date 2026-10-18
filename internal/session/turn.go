@@ -26,9 +26,12 @@ func (s *Session) startTurnLocked() {
 	err := s.appendLocked(
 		event.Event{Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: id}},
 	)
-	if err == nil {
-		err = s.deliverLocked(queue[0])
+	if err != nil {
+		// no turn can start, so queued input would wait forever.
+		_ = s.discardLocked("no turn could start: " + err.Error())
+		return
 	}
+	err = s.deliverLocked(queue[0])
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	s.turns.Add(1)
@@ -65,7 +68,8 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		}
 	}()
 	s.mu.Lock()
-	settings, info := s.state.Settings, s.state.Session
+	info := s.state.Session
+	settings := info.Settings
 	s.mu.Unlock()
 	provider, err := s.deps.Provider(settings)
 	if err != nil {
@@ -86,15 +90,13 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 // the turn ended. Recovery after a restart uses the same steps. These
 // events may use the log's headroom, so that a full log still ends.
 func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
-	s.ending = true
-	defer func() { s.ending = false }()
 	err := s.closeCallsLocked(cause)
 	if s.partial.Len() > 0 {
 		text := s.partial.String()
 		s.partial.Reset()
 		err = errors.Join(
 			err,
-			s.appendLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
+			s.endLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
 				Message:     llm.Message{Role: llm.Assistant, Text: tool.Cap(text)},
 				Interrupted: true,
 			}}),
@@ -103,7 +105,7 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 	if approval := s.state.Approval; approval != nil {
 		err = errors.Join(
 			err,
-			s.appendLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
+			s.endLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
 				Approval: approval.ID, Reason: "the turn ended before a decision",
 			}}),
 		)
@@ -116,7 +118,7 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 		end.Status, end.Error = event.Failed, cause.Error()
 	}
 	s.activity = ""
-	return errors.Join(err, s.appendLocked(event.Event{Type: event.TypeTurnEnd, TurnEnd: &end}))
+	return errors.Join(err, s.endLocked(event.Event{Type: event.TypeTurnEnd, TurnEnd: &end}))
 }
 
 func (s *Session) closeCallsLocked(cause error) error {
@@ -129,7 +131,7 @@ func (s *Session) closeCallsLocked(cause error) error {
 	for _, call := range s.state.OpenCalls() {
 		err = errors.Join(
 			err,
-			s.appendLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
+			s.endLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
 				Message: llm.Message{Role: llm.Tool, ToolCallID: call.ID, Text: text},
 				Failed:  true,
 			}}),
@@ -204,7 +206,7 @@ func (t *turn) Steer() (bool, error) {
 
 func (t *turn) Approve(ctx context.Context, call llm.ToolCall, effect string) (bool, error) {
 	t.s.mu.Lock()
-	if t.s.state.Settings.Permissions != event.Ask {
+	if t.s.state.Session.Settings.Permissions != event.Ask {
 		t.s.mu.Unlock()
 		return true, nil
 	}

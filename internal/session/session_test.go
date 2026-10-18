@@ -437,7 +437,7 @@ func TestManySessionsRunAtOnce(t *testing.T) {
 
 func subscribe(t *testing.T, s *Session) *Subscription {
 	t.Helper()
-	sub, err := s.Subscribe(0)
+	sub, err := s.Subscribe(0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +537,43 @@ func TestARetryIsAcceptedAfterATakeover(t *testing.T) {
 	if err := s.Close("a"); !errors.Is(err, ErrNotController) {
 		t.Fatalf("close from a client without control: %v", err)
 	}
-	if _, err := s.Subscribe(s.snapshot().LastSeq + 1); !errors.Is(err, ErrCursor) {
+	if _, err := s.Subscribe(s.snapshot().LastSeq+1, "b"); !errors.Is(err, ErrCursor) {
 		t.Fatalf("subscribe past the log: %v", err)
+	}
+}
+
+// TestAFullLogDiscardsInputThatCannotStartATurn fills the log so that an
+// input fits but its turn start does not: the input is discarded instead of
+// retried forever.
+func TestAFullLogDiscardsInputThatCannotStartATurn(t *testing.T) {
+	h := newHarness(t)
+	id := event.NewID()
+	writeLog(t, filepath.Join(h.manager.deps.Dir, id+".jsonl"),
+		event.Event{Type: event.TypeSession, Session: &event.Session{ID: id, Cwd: h.dir}},
+		event.Event{Type: event.TypeInput, Input: &event.Input{
+			ID: "i0", Mode: event.Queue, Text: strings.Repeat("x", maxLogBytes-700),
+		}},
+		event.Event{Type: event.TypeDiscard, Discard: &event.Discard{Input: "i0", Reason: "pad"}},
+	)
+	s, err := h.manager.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := s.Subscribe(s.snapshot().LastSeq, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Submit(
+		"a",
+		event.Input{ID: event.NewID(), Mode: event.Queue, Text: "hi"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	discard := await(t, sub, event.TypeDiscard)
+	if !strings.Contains(discard.Discard.Reason, "no turn could start") {
+		t.Fatalf("discard = %+v", discard.Discard)
+	}
+	if state := s.snapshot(); state.Turn != "" || len(state.Queue()) != 0 {
+		t.Fatalf("turn %q queue %v", state.Turn, state.Queue())
 	}
 }

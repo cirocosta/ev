@@ -84,18 +84,20 @@ func (d *Decoder) Feed(data []byte) []Key {
 	return keys
 }
 
-// Pending reports whether a lone escape waits for more input.
+// Pending reports whether an escape waits for the rest of a sequence.
 func (d *Decoder) Pending() bool {
-	return string(d.pending) == "\x1b"
+	return d.paste == nil && len(d.pending) > 0 && d.pending[0] == 0x1b
 }
 
-// Flush returns the pending lone escape as the Esc key.
+// Flush gives up on a pending sequence: the escape becomes the Esc key and
+// the bytes after it are decoded as typed.
 func (d *Decoder) Flush() []Key {
 	if !d.Pending() {
 		return nil
 	}
+	rest := d.pending[1:]
 	d.pending = nil
-	return []Key{{Kind: KeyEsc}}
+	return append([]Key{{Kind: KeyEsc}}, d.Feed(rest)...)
 }
 
 // next decodes one key from the start of pending. A size of zero means
