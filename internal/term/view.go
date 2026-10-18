@@ -38,6 +38,8 @@ type View struct {
 	pendingID string
 	calls     map[string]llm.ToolCall
 	lastTime  time.Time
+	// steps are the step texts of the plan last printed in full.
+	steps string
 }
 
 // ViewOptions configure a view.
@@ -91,6 +93,10 @@ func (v *View) message(m *event.Message, at time.Time) error {
 	case llm.Assistant:
 		return v.assistant(m)
 	case llm.Tool:
+		if m.Facts != nil && m.Facts.Plan != nil && !m.Failed {
+			delete(v.calls, m.ToolCallID)
+			return v.plan(m.Facts.Plan)
+		}
 		return v.toolResult(m, at)
 	}
 	return nil
@@ -162,6 +168,47 @@ func (v *View) toolResult(m *event.Message, at time.Time) error {
 		return v.preview(m.Text)
 	}
 	return nil
+}
+
+// plan prints a plan as a checklist when its steps change, and as one
+// line of progress when only their status does.
+func (v *View) plan(p *event.Plan) error {
+	if err := v.flush(); err != nil {
+		return err
+	}
+	done, total, current := p.Progress()
+	head := v.style(bold, "plan") + " " + oneLine(p.Title) +
+		v.style(grey, fmt.Sprintf(" (%d/%d)", done, total))
+	texts := make([]string, len(p.Steps))
+	for i, step := range p.Steps {
+		texts[i] = step.Text
+	}
+	if steps := strings.Join(texts, "\n"); steps != v.steps {
+		v.steps = steps
+		return v.checklist(head, p.Steps)
+	}
+	if done < total && current != "" {
+		head += v.style(grey, " now: "+oneLine(current))
+	}
+	_, err := fmt.Fprintln(v.out, head)
+	return err
+}
+
+func (v *View) checklist(head string, steps []event.Step) error {
+	var out strings.Builder
+	out.WriteString(head + "\n")
+	for _, step := range steps {
+		mark, color := "[ ]", grey
+		switch step.Status {
+		case event.StepDone:
+			mark, color = "[x]", green
+		case event.StepInProgress:
+			mark, color = "[>]", yellow
+		}
+		out.WriteString("  " + v.style(color, mark) + " " + oneLine(step.Text) + "\n")
+	}
+	_, err := io.WriteString(v.out, out.String())
+	return err
 }
 
 // preview prints the first lines of a failed result.
@@ -283,6 +330,9 @@ func (v *View) showCalls(calls []llm.ToolCall) error {
 		return nil
 	}
 	for _, call := range calls {
+		if call.Name == tool.PlanTool {
+			continue
+		}
 		if err := v.flush(); err != nil {
 			return err
 		}
