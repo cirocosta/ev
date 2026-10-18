@@ -342,10 +342,21 @@ fn frame(edge: Edge, body: impl IntoElement) -> Div {
         .child(inner)
 }
 
+/// What a line's row adds to the line: the button that opens a comment
+/// on it, whether it is in a commented range, and the cards under it.
+#[derive(Default)]
+pub struct Extra {
+    pub button: Option<gpui::Stateful<Div>>,
+    pub selected: bool,
+    pub below: Vec<AnyElement>,
+}
+
 /// Line `ix` of `diff` as a row of the transcript.
-pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge) -> AnyElement {
+pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge, extra: Extra) -> AnyElement {
     let body = match diff.lines.get(ix) {
-        Some(Line::Code(code)) => code_line(diff, code),
+        Some(Line::Code(code)) => code_line(diff, code).when(extra.selected, |line| {
+            line.bg(fade(theme::attention(), 0.12))
+        }),
         Some(Line::Hunk {
             header,
             section,
@@ -354,7 +365,17 @@ pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge) -> AnyElement 
         Some(Line::More(more)) => note_line(diff, format!("{more} more lines not recorded")),
         None => div(),
     };
-    frame(edge, scroller(diff, id, body)).into_any_element()
+    let line = div()
+        .group(crate::comments::GROUP)
+        .relative()
+        .child(scroller(diff, id, body))
+        .children(
+            extra
+                .button
+                .map(|b| div().absolute().top(px(1.)).left(px(4.)).child(b)),
+        );
+    let below = (!extra.below.is_empty()).then(|| div().px_2().children(extra.below));
+    frame(edge, div().child(line).children(below)).into_any_element()
 }
 
 /// The row that shows the lines a long diff hides.

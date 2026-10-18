@@ -614,7 +614,8 @@ pub fn render_parts(parts: &[&[Block]], diagrams: &Diagrams) -> AnyElement {
         .into_any_element()
 }
 
-fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
+/// Draws one block, as `render` draws it in its column.
+pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
     match block {
         Block::Paragraph(inline) => render_inline(inline, diagrams),
         Block::Heading(level, inline) => {
@@ -731,23 +732,31 @@ fn list(start: Option<u64>, items: &[Vec<Block>], diagrams: &Diagrams) -> AnyEle
         .flex()
         .flex_col()
         .gap_1p5()
-        .children(items.iter().enumerate().map(|(index, item)| {
-            let marker = match start {
-                Some(first) => format!("{}.", first + index as u64),
-                None => "•".to_string(),
-            };
-            div()
-                .flex()
-                .child(
-                    div()
-                        .w(px(22.))
-                        .flex_none()
-                        .text_color(theme::faint())
-                        .child(marker),
-                )
-                .child(div().flex_1().min_w_0().child(render(item, diagrams)))
-        }))
+        .children(
+            items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| list_item(start, index, render(item, diagrams))),
+        )
         .into_any_element()
+}
+
+/// Item `index` of a list that starts at `start`, with its marker.
+pub fn list_item(start: Option<u64>, index: usize, body: AnyElement) -> gpui::Div {
+    let marker = match start {
+        Some(first) => format!("{}.", first + index as u64),
+        None => "•".to_string(),
+    };
+    div()
+        .flex()
+        .child(
+            div()
+                .w(px(22.))
+                .flex_none()
+                .text_color(theme::faint())
+                .child(marker),
+        )
+        .child(div().flex_1().min_w_0().child(body))
 }
 
 fn quote(blocks: &[Block], diagrams: &Diagrams) -> AnyElement {

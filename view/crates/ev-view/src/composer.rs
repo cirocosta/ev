@@ -76,7 +76,12 @@ pub struct Choice<'a> {
 /// or else the session's next step to write.
 pub enum Chips<'a> {
     None,
-    Commands { items: &'a [Suggestion], at: usize },
+    /// Draft comments wait: how many, sent as a review.
+    Review(usize),
+    Commands {
+        items: &'a [Suggestion],
+        at: usize,
+    },
     Next(&'a str),
 }
 
@@ -170,6 +175,23 @@ fn chips(chips: &Chips, view: &Entity<SessionView>) -> Option<gpui::Div> {
     let row = div().flex().items_center().gap_1p5().overflow_hidden();
     let row = match *chips {
         Chips::None => return None,
+        Chips::Review(count) => {
+            let view = view.clone();
+            row.child(
+                chip("chip-review", true)
+                    .flex_none()
+                    .text_color(theme::text())
+                    .hover(|c| c.bg(theme::hover()))
+                    .on_click(move |_, _, cx| view.update(cx, |v, cx| v.send(false, false, cx)))
+                    .child(format!("{} . Send review", crate::review::count(count))),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child("Enter sends it, with what you type as its summary"),
+            )
+        }
         Chips::Next(text) => {
             let view = view.clone();
             let text = text.to_string();

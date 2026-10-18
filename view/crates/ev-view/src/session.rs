@@ -27,6 +27,7 @@ use crate::inspector;
 use crate::markdown::{self, Block, Growing};
 use crate::question::{self, Asking, Draft};
 use crate::refs;
+use crate::review;
 use crate::subagent::{Child, Clients};
 use crate::summary;
 use crate::theme;
@@ -295,6 +296,9 @@ pub struct SessionView {
     _worker: Task<()>,
     _editor: [Subscription; 2],
     _question: [Subscription; 2],
+    /// The reader's review: draft comments, where comments show, and
+    /// the comment being written.
+    reviewing: reviewing::Reviewing,
 }
 
 type Call = Box<dyn FnOnce(&Client, &str) -> Outcome + Send>;
@@ -370,21 +374,10 @@ impl SessionView {
         let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx));
         let asking = Asking::new(cx);
         let question_events = Self::question_events(&asking.editor, cx);
+        let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
         let (jobs, rx) = async_channel::unbounded();
         let worker = Self::worker(rx, client.clone(), id.clone(), cx);
-        let lister = client.clone();
-        cx.spawn(async move |this, cx| {
-            let models = cx
-                .background_executor()
-                .spawn(async move { lister.models().unwrap_or_default() })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.models = models;
-                view.suggest(cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        Self::fetch_models(client.clone(), cx);
         let events = [
             cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| match e {
                 _ if view.slash.is_some() => view.slash_key(*e, cx),
@@ -452,7 +445,24 @@ impl SessionView {
             _worker: worker,
             _editor: events,
             _question: question_events,
+            reviewing,
         }
+    }
+
+    /// Asks the server what models a session may switch to.
+    fn fetch_models(client: Client, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let models = cx
+                .background_executor()
+                .spawn(async move { client.models().unwrap_or_default() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.models = models;
+                view.suggest(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
@@ -483,6 +493,8 @@ impl SessionView {
                     self.tool_views.borrow_mut().clear();
                     self.children.clear();
                     self.panel = timeline::Panel::default();
+                    self.reviewing.placed_for = None;
+                    self.reviewing.composing = None;
                     reset = true;
                 }
                 Followed::Signal(Signal::Unreadable(seq, why)) => {
@@ -708,7 +720,9 @@ impl SessionView {
             return;
         }
         let text = self.editor.read(cx).text().trim().to_string();
-        if text.is_empty() {
+        // drafts go as a review, with the box as its summary.
+        let review = self.review(&text);
+        if text.is_empty() && review.is_none() {
             return;
         }
         if self.transcript.state.closed {
@@ -741,6 +755,7 @@ impl SessionView {
             id,
             text,
             mode: if queue { "queue" } else { "steer" }.into(),
+            review,
         };
         self.sending.push(input.clone());
         self.editor.update(cx, |editor, cx| editor.set_text("", cx));
@@ -759,6 +774,9 @@ impl SessionView {
             move |view, result, cx| {
                 if result.is_ok() {
                     view.choice = ev_protocol::Change::default();
+                    if let Some(review) = &input.review {
+                        view.reviewed(review, cx);
+                    }
                 }
                 view.sent(input, result, cx);
             },
@@ -1062,9 +1080,14 @@ impl SessionView {
     /// recorded by the server and not yet run.
     fn waiting(&self) -> Vec<Waiting> {
         let running = self.transcript.state.turn.is_some();
+        // a review reads as its count, not as the text the model reads.
+        let text = |input: &Input| match &input.review {
+            Some(r) => format!("Review: {}", review::count(r.comments.len())),
+            None => input.text.clone(),
+        };
         let mine = self.sending.iter().map(|input| Waiting {
             label: "Sending",
-            text: input.text.clone(),
+            text: text(input),
         });
         let queued = self.transcript.state.queue().iter().map(|input| Waiting {
             label: if running && input.mode == "steer" {
@@ -1072,7 +1095,7 @@ impl SessionView {
             } else {
                 "Queued"
             },
-            text: input.text.clone(),
+            text: text(input),
         });
         queued.chain(mine).collect()
     }
@@ -1081,6 +1104,7 @@ impl SessionView {
     /// changed: a splice moves a reader scrolled inside it to its start.
     fn relayout(&mut self, reset: bool) {
         let _trace = crate::perf::span("relayout");
+        self.place();
         let mut rows: Vec<(Row, u64)> = rows_with(
             &self.transcript,
             &self.folds,
@@ -1089,8 +1113,9 @@ impl SessionView {
         )
         .into_iter()
         .map(|row| {
-            let shape =
-                shape(&self.transcript, &self.folds, &self.children, row) ^ self.draft_shape(row);
+            let shape = shape(&self.transcript, &self.folds, &self.children, row)
+                ^ self.draft_shape(row)
+                ^ self.comment_shape(row);
             (row, shape)
         })
         .collect();
@@ -1733,7 +1758,12 @@ impl SessionView {
                 cards::test_case(ix, case, open, toggle)
             }
         };
-        let body = cards::hang(body);
+        let spot = review::Spot {
+            entry: row.entry,
+            item: row.item,
+            part: review::Part::Test(row.file, row.case),
+        };
+        let body = cards::hang(self.anchored(ix, spot, body, view));
         pad(if row.nested { nest(body) } else { body }, 0.)
     }
 
@@ -1748,7 +1778,10 @@ impl SessionView {
         };
         let id = ElementId::NamedInteger("diff".into(), ix as u64);
         let body = match row.line {
-            DiffLine::Line(line) => diff::row(diff, id, line, row.edge),
+            DiffLine::Line(line) => {
+                let extra = self.line_extra(ix, row, line, view);
+                diff::row(diff, id, line, row.edge, extra)
+            }
             DiffLine::ShowAll(hidden) => {
                 let view = view.clone();
                 let key = Key::top(row.entry, row.item);
@@ -1778,7 +1811,10 @@ impl SessionView {
     /// The plan of a turn, at its first plan call `key`.
     fn plan_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
         match turn.plan() {
-            Some(plan) => cards::plan(ix, key, plan, self.folds.plan_open(turn, key), view),
+            Some(plan) => {
+                let steps = self.plan_steps(ix, key, view);
+                cards::plan(ix, key, plan, self.folds.plan_open(turn, key), &steps, view)
+            }
             None => div().into_any_element(),
         }
     }
@@ -1792,9 +1828,22 @@ impl SessionView {
         item: Option<&Item>,
         view: &Entity<Self>,
     ) -> AnyElement {
+        let whole = review::Spot {
+            entry: key.entry,
+            item: key.item,
+            part: review::Part::Whole,
+        };
+        let top = key.call.is_none();
         match item {
-            Some(Item::User { text, .. }) => {
-                cards::user(ix, key, text, self.folds.full.contains(&key), view)
+            Some(Item::User { text, input, .. }) => {
+                let card = match self.review_of(input) {
+                    Some(review) => self.review_prompt(ix, key, review, text, view),
+                    None => cards::user(ix, key, text, self.folds.full.contains(&key), view),
+                };
+                if top {
+                    return self.anchored(ix, whole, card, view);
+                }
+                card
             }
             Some(Item::Assistant {
                 text,
@@ -1802,11 +1851,16 @@ impl SessionView {
                 marks,
                 ..
             }) => {
+                let blocks = self.blocks(key, text);
                 let mut diagrams = self.diagrams(key, view);
                 if key.call.is_none() && !marks.is_empty() {
                     diagrams.refs = self.refs(key, text, marks, view);
                 }
-                let markdown = markdown::render(&self.blocks(key, text), &diagrams);
+                let markdown = if top {
+                    self.answer_blocks(ix, key, &blocks, &diagrams, view)
+                } else {
+                    markdown::render(&blocks, &diagrams)
+                };
                 let card = cards::assistant(ix, text, markdown, *interrupted);
                 if key.call.is_none() {
                     return card;
@@ -1817,6 +1871,10 @@ impl SessionView {
                     .text_color(theme::muted())
                     .child(card)
                     .into_any_element()
+            }
+            Some(Item::Tool(tool)) if top => {
+                let card = self.tool_card(ix, key, tool, view);
+                self.anchored(ix, whole, card, view)
             }
             Some(Item::Tool(tool)) => self.tool_card(ix, key, tool, view),
             Some(Item::Approval {
@@ -1834,17 +1892,23 @@ impl SessionView {
             }
             Some(Item::Question {
                 question, answer, ..
-            }) => match answer {
-                Some(answer) => question::answered(
-                    ix,
-                    key,
-                    question,
-                    answer,
-                    self.folds.calls.contains(&key),
-                    view,
-                ),
-                None => question::waiting(question, self.question_form(key, question), view),
-            },
+            }) => {
+                let card = match answer {
+                    Some(answer) => question::answered(
+                        ix,
+                        key,
+                        question,
+                        answer,
+                        self.folds.calls.contains(&key),
+                        view,
+                    ),
+                    None => question::waiting(question, self.question_form(key, question), view),
+                };
+                if top {
+                    return self.anchored(ix, whole, card, view);
+                }
+                card
+            }
             Some(Item::Note(note)) => cards::note(note),
             None => div().into_any_element(),
         }
@@ -2029,6 +2093,21 @@ impl SessionView {
             }
         }
         calls
+    }
+
+    /// The chips over the box: the commands that match it, the draft
+    /// review, or the session's next step.
+    fn chips(&self, empty: bool) -> Chips<'_> {
+        let next = self.label.as_ref().map_or("", |l| l.next.trim());
+        match &self.slash {
+            Some(items) => Chips::Commands {
+                items,
+                at: self.slash_at,
+            },
+            None if self.draft_count() > 0 => Chips::Review(self.draft_count()),
+            None if empty && !next.is_empty() => Chips::Next(next),
+            None => Chips::None,
+        }
     }
 
     fn turn_number(&self, entry: usize) -> usize {
@@ -2724,16 +2803,8 @@ impl SessionView {
         };
         let transcript = self.transcript_list(&view);
         let (model, effort) = self.picked();
-        let empty = self.editor.read(cx).text().trim().is_empty();
-        let next = self.label.as_ref().map_or("", |l| l.next.trim());
-        let chips = match &self.slash {
-            Some(items) => Chips::Commands {
-                items,
-                at: self.slash_at,
-            },
-            None if empty && !next.is_empty() => Chips::Next(next),
-            None => Chips::None,
-        };
+        let empty = self.editor.read(cx).text().trim().is_empty() && self.draft_count() == 0;
+        let chips = self.chips(empty);
         let composer = Composer {
             editor: &self.editor,
             choice: Choice {
@@ -2803,6 +2874,14 @@ pub fn short(id: &str) -> &str {
 mod fixture;
 #[cfg(feature = "perf")]
 pub mod perf;
+mod reviewing;
+
+/// The events of a session that edits `edits` files, each a diff of
+/// `hunks` hunks, for tests.
+#[cfg(test)]
+pub fn diff_events(edits: usize, hunks: usize) -> Vec<ev_protocol::Event> {
+    fixture::diff_session(edits, hunks)
+}
 
 #[cfg(test)]
 mod tests {

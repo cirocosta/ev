@@ -641,6 +641,7 @@ pub fn plan(
     key: Key,
     plan: &Plan,
     open: bool,
+    steps: &dyn Fn(usize, Div) -> AnyElement,
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let view = view.clone();
@@ -686,7 +687,12 @@ pub fn plan(
                 .border_color(theme::border())
                 .flex()
                 .flex_col()
-                .children(plan.steps.iter().map(plan_step)),
+                .children(
+                    plan.steps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, step)| steps(i, plan_step(step))),
+                ),
         )
         .into_any_element()
 }
