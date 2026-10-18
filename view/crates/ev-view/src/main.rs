@@ -16,6 +16,7 @@ mod processes;
 mod projects;
 mod root;
 mod session;
+mod subagent;
 mod summary;
 mod theme;
 mod timeline;

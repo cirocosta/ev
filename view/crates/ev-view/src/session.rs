@@ -22,6 +22,7 @@ use crate::editor::{Editor, EditorEvent};
 use crate::feed::{self, Followed};
 use crate::inspector;
 use crate::markdown::{self, Block};
+use crate::subagent::{Child, Clients};
 use crate::summary;
 use crate::theme;
 use crate::timeline;
@@ -43,6 +44,45 @@ enum Connection {
     Ended(Option<String>),
 }
 
+/// Where an item is: in this session, or in the child session of one of
+/// its subagent calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Key {
+    /// The subagent call, by entry and item, whose child holds the item.
+    pub call: Option<(usize, usize)>,
+    pub entry: usize,
+    pub item: usize,
+}
+
+impl Key {
+    fn top(entry: usize, item: usize) -> Self {
+        Self {
+            call: None,
+            entry,
+            item,
+        }
+    }
+
+    fn child(call: (usize, usize), entry: usize, item: usize) -> Self {
+        Self {
+            call: Some(call),
+            entry,
+            item,
+        }
+    }
+}
+
+/// A row inside one turn: an item, a run of calls, or a call inside an
+/// open run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Step {
+    Item(usize, usize),
+    Run(usize, usize),
+    Nested(usize, usize),
+    /// What a child does while it has no steps to show.
+    Empty,
+}
+
 /// One row of the transcript list.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Row {
@@ -55,20 +95,22 @@ enum Row {
     /// How a finished turn went.
     TurnEnd(usize),
     Note(usize),
+    /// A step of the child of a subagent call, under that call.
+    Child((usize, usize), Step),
 }
 
 /// What a reader opened or folded.
 #[derive(Debug, Default)]
 struct Folds {
-    /// Tool calls whose output shows, by entry and item.
-    calls: HashSet<(usize, usize)>,
-    /// Runs of calls shown one per line, by entry and first item.
-    runs: HashSet<(usize, usize)>,
+    /// Tool calls whose output, or child, shows.
+    calls: HashSet<Key>,
+    /// Runs of calls shown one per line, by their first item.
+    runs: HashSet<Key>,
     /// Turns shown open, by entry; the others show as one line.
     open: HashSet<usize>,
     /// Prompts and open calls that show all of their text, not only its
     /// start.
-    full: HashSet<(usize, usize)>,
+    full: HashSet<Key>,
 }
 
 pub struct SessionView {
@@ -95,6 +137,10 @@ pub struct SessionView {
     timeline_turn: Option<usize>,
     timeline_open: bool,
     client: Client,
+    /// The clients of every listed machine, for children elsewhere.
+    clients: Clients,
+    /// The children of subagent calls the transcript follows, by call.
+    children: HashMap<(usize, usize), Child>,
     /// The client that controls the session, as the server last said.
     controller: String,
     editor: Entity<Editor>,
@@ -150,11 +196,17 @@ const UNKNOWN: &str = "?";
 impl EventEmitter<OpenSession> for SessionView {}
 impl EventEmitter<Reveal> for SessionView {}
 
-type MarkdownCache = RefCell<HashMap<(usize, usize), Rc<Vec<Block>>>>;
-type ToolCache = RefCell<HashMap<(usize, usize, bool), Rc<(tools::Status, tools::Body)>>>;
+type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
+type ToolCache = RefCell<HashMap<(Key, bool), Rc<(tools::Status, tools::Body)>>>;
 
 impl SessionView {
-    pub fn new(machine: String, id: String, client: Client, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        machine: String,
+        id: String,
+        client: Client,
+        clients: Clients,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let rx = feed::follow(client.clone(), id.clone());
         let task = cx.spawn(async move |this, cx| {
             while let Ok(first) = rx.recv().await {
@@ -207,6 +259,8 @@ impl SessionView {
             timeline_turn: None,
             timeline_open: false,
             client,
+            clients,
+            children: HashMap::new(),
             controller: String::new(),
             editor,
             sending: Vec::new(),
@@ -240,6 +294,7 @@ impl SessionView {
                     self.replayed = false;
                     self.markdown.borrow_mut().clear();
                     self.tool_views.borrow_mut().clear();
+                    self.children.clear();
                     self.timeline_turn = None;
                     reset = true;
                 }
@@ -300,6 +355,7 @@ impl SessionView {
         {
             self.deciding = None;
         }
+        self.sync_children(cx);
         self.relayout(reset);
         self.summary = summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset());
         let placeholder = if self.transcript.state.turn.is_some() {
@@ -309,6 +365,12 @@ impl SessionView {
         };
         self.editor
             .update(cx, |editor, _| editor.set_placeholder(placeholder));
+        self.keep_tail();
+        cx.notify();
+    }
+
+    /// Keeps the last row in view when it was.
+    fn keep_tail(&self) {
         if self.at_tail.get() {
             // past the end: the list clamps it to show the last rows, even
             // before it has measured them.
@@ -317,6 +379,59 @@ impl SessionView {
                 offset_in_item: px(0.),
             });
         }
+    }
+
+    /// Follows the children the transcript shows, folded while they run
+    /// or open, and stops following the others.
+    fn sync_children(&mut self, cx: &mut Context<Self>) {
+        let wanted = wanted_children(&self.transcript, &self.folds, self.replayed);
+        self.children
+            .retain(|call, _| wanted.iter().any(|(c, _)| c == call));
+        let shown = |key: &Key| key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c));
+        self.markdown.borrow_mut().retain(|key, _| shown(key));
+        self.tool_views
+            .borrow_mut()
+            .retain(|(key, _), _| shown(key));
+        for (call, link) in wanted {
+            let machine = if link.machine.is_empty() {
+                self.machine.clone()
+            } else {
+                link.machine
+            };
+            let client = if machine == self.machine {
+                Some(self.client.clone())
+            } else {
+                self.clients.borrow().get(&machine).cloned()
+            };
+            let child = self
+                .children
+                .entry(call)
+                .or_insert_with(|| Child::new(machine, link.session));
+            if let (true, Some(client)) = (child.waiting(), client) {
+                child.start(call, client, cx);
+            }
+        }
+    }
+
+    /// Takes what the follow of a child reported.
+    pub fn child_changed(
+        &mut self,
+        call: (usize, usize),
+        batch: Vec<Followed>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(child) = self.children.get_mut(&call) else {
+            return;
+        };
+        if child.apply(batch) {
+            let theirs = |key: &Key| key.call == Some(call);
+            self.markdown.borrow_mut().retain(|key, _| !theirs(key));
+            self.tool_views
+                .borrow_mut()
+                .retain(|(key, _), _| !theirs(key));
+        }
+        self.relayout(false);
+        self.keep_tail();
         cx.notify();
     }
 
@@ -587,9 +702,12 @@ impl SessionView {
     /// Lays the rows out again and has the list measure only those that
     /// changed: a splice moves a reader scrolled inside it to its start.
     fn relayout(&mut self, reset: bool) {
-        let rows: Vec<(Row, u64)> = rows(&self.transcript, &self.folds)
+        let rows: Vec<(Row, u64)> = rows(&self.transcript, &self.folds, &self.children)
             .into_iter()
-            .map(|row| (row, shape(&self.transcript, &self.folds, row)))
+            .map(|row| {
+                let shape = shape(&self.transcript, &self.folds, &self.children, row);
+                (row, shape)
+            })
             .collect();
         if reset {
             self.list.reset(rows.len());
@@ -619,22 +737,23 @@ impl SessionView {
         }
     }
 
-    /// Shows or hides a tool call's output.
-    pub fn toggle(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
+    /// Shows or hides a tool call's output, or a subagent's child.
+    pub fn toggle(&mut self, key: Key, cx: &mut Context<Self>) {
         Self::fold(&mut self.folds.calls, key);
+        self.sync_children(cx);
         self.relayout(false);
         cx.notify();
     }
 
     /// Shows all of a long prompt or of a call's output, or only its start.
-    pub fn toggle_full(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
+    pub fn toggle_full(&mut self, key: Key, cx: &mut Context<Self>) {
         Self::fold(&mut self.folds.full, key);
         self.relayout(false);
         cx.notify();
     }
 
     /// Opens a run of tool calls into one line per call, or closes it.
-    pub fn toggle_run(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
+    pub fn toggle_run(&mut self, key: Key, cx: &mut Context<Self>) {
         Self::fold(&mut self.folds.runs, key);
         self.relayout(false);
         cx.notify();
@@ -685,7 +804,7 @@ impl SessionView {
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
             && let Some((start, _)) = runs(turn).into_iter().find(|r| r.0 <= key.1 && key.1 < r.1)
         {
-            self.folds.runs.insert((key.0, start));
+            self.folds.runs.insert(Key::top(key.0, start));
         }
         self.relayout(false);
         if let Some(ix) = self.rows.iter().position(
@@ -731,13 +850,13 @@ impl SessionView {
 
     fn tool_view(
         &self,
-        key: (usize, usize),
+        key: Key,
         tool: &ev_protocol::ToolCallItem,
     ) -> Rc<(tools::Status, tools::Body)> {
         let result = tool.result.as_ref();
         self.tool_views
             .borrow_mut()
-            .entry((key.0, key.1, result.is_some()))
+            .entry((key, result.is_some()))
             .or_insert_with(|| {
                 Rc::new((
                     tools::status(&tool.call, result),
@@ -747,7 +866,7 @@ impl SessionView {
             .clone()
     }
 
-    fn blocks(&self, key: (usize, usize), text: &str) -> Rc<Vec<Block>> {
+    fn blocks(&self, key: Key, text: &str) -> Rc<Vec<Block>> {
         self.markdown
             .borrow_mut()
             .entry(key)
@@ -821,67 +940,154 @@ impl SessionView {
                 return pad(header, top);
             }
             Row::TurnEnd(_) => return pad(cards::turn_end(turn), 10.),
-            Row::Run(entry, start) => {
-                let end = runs(turn)
-                    .into_iter()
-                    .find(|r| r.0 == start)
-                    .map_or(start, |r| r.1);
-                let calls: Vec<_> = turn.items[start..end]
-                    .iter()
-                    .filter_map(|item| match item {
-                        Item::Tool(tool) => Some(tool),
-                        _ => None,
-                    })
-                    .collect();
-                let running = turn.end.is_none() && end == turn.items.len();
-                cards::run(
-                    (entry, start),
-                    &calls,
-                    self.folds.runs.contains(&(entry, start)),
-                    running,
-                    view,
-                )
+            Row::Child(call, step) => return self.render_step(ix, call, step, previous, view),
+            Row::Run(entry, start) => self.run_card(ix, turn, Key::top(entry, start), view),
+            Row::Item(entry, item) | Row::Nested(entry, item) => {
+                self.item_card(ix, Key::top(entry, item), turn.items.get(item), view)
             }
-            Row::Item(entry, item) | Row::Nested(entry, item) => match turn.items.get(item) {
-                Some(Item::User { text, .. }) => {
-                    let full = self.folds.full.contains(&(entry, item));
-                    cards::user(ix, (entry, item), text, full, view)
-                }
-                Some(Item::Assistant {
-                    text, interrupted, ..
-                }) => cards::assistant(ix, text, &self.blocks((entry, item), text), *interrupted),
-                Some(Item::Tool(tool)) => {
-                    let key = (entry, item);
-                    let shown = self.tool_view(key, tool);
-                    let (status, body) = &*shown;
-                    let shown = cards::Shown {
-                        expanded: self.folds.calls.contains(&key),
-                        full: self.folds.full.contains(&key),
-                    };
-                    cards::tool(ix, key, tool, (status, body, shown), &self.machine, view)
-                }
-                Some(Item::Approval {
-                    approval, decision, ..
-                }) => cards::approval(approval, decision.as_ref(), self.answer(approval), view),
-                Some(Item::Note(note)) => cards::note(note),
-                None => empty(),
-            },
             Row::Note(_) => empty(),
         };
         let top = self.spacing(row, previous);
         if let Row::Nested(..) = row {
-            // calls inside an open run hang from a rule under its chevron.
-            let nested = div()
-                .ml(px(14.))
-                .pl(px(8.))
-                .border_l_1()
-                .border_color(theme::border())
-                .pt(px(2.))
-                .child(body)
-                .into_any_element();
-            return pad(nested, top);
+            return pad(nest(body), top);
         }
         pad(body, top)
+    }
+
+    /// A run of calls that starts at `key`, as one line.
+    fn run_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
+        let end = run_end(turn, key.item);
+        let calls: Vec<_> = turn.items[key.item..end]
+            .iter()
+            .filter_map(|item| match item {
+                Item::Tool(tool) => Some(tool),
+                _ => None,
+            })
+            .collect();
+        let running = turn.end.is_none() && end == turn.items.len();
+        let open = self.folds.runs.contains(&key);
+        cards::run(ix, key, &calls, open, running, view)
+    }
+
+    /// One item, of this session or of a child; a child's messages are
+    /// muted and its approvals cannot be answered from here.
+    fn item_card(
+        &self,
+        ix: usize,
+        key: Key,
+        item: Option<&Item>,
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        match item {
+            Some(Item::User { text, .. }) => {
+                cards::user(ix, key, text, self.folds.full.contains(&key), view)
+            }
+            Some(Item::Assistant {
+                text, interrupted, ..
+            }) => {
+                let card = cards::assistant(ix, text, &self.blocks(key, text), *interrupted);
+                if key.call.is_none() {
+                    return card;
+                }
+                div()
+                    .text_color(theme::muted())
+                    .child(card)
+                    .into_any_element()
+            }
+            Some(Item::Tool(tool)) => self.tool_card(ix, key, tool, view),
+            Some(Item::Approval {
+                approval, decision, ..
+            }) => {
+                let answer = match key.call {
+                    None => self.answer(approval),
+                    Some(_) => cards::Answer {
+                        open: false,
+                        busy: false,
+                        takes: None,
+                    },
+                };
+                cards::approval(approval, decision.as_ref(), answer, view)
+            }
+            Some(Item::Note(note)) => cards::note(note),
+            None => div().into_any_element(),
+        }
+    }
+
+    fn tool_card(
+        &self,
+        ix: usize,
+        key: Key,
+        tool: &ev_protocol::ToolCallItem,
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        let shown = self.tool_view(key, tool);
+        let (status, body) = &*shown;
+        let expanded = self.folds.calls.contains(&key);
+        // only this session's calls show their children in place.
+        let child = match key.call {
+            None => self.children.get(&(key.entry, key.item)),
+            Some(_) => None,
+        };
+        let shown = cards::Shown {
+            expanded,
+            full: self.folds.full.contains(&key),
+            inline: expanded && child.is_some(),
+            live: child.filter(|_| !expanded).and_then(Child::live),
+        };
+        let machine = key
+            .call
+            .and_then(|call| self.children.get(&call))
+            .map_or(self.machine.as_str(), |c| c.machine.as_str());
+        cards::tool(ix, key, tool, (status, body, shown), machine, view)
+    }
+
+    /// A step of a child, hung from a rule under its subagent call's mark.
+    fn render_step(
+        &self,
+        ix: usize,
+        call: (usize, usize),
+        step: Step,
+        previous: Option<Row>,
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        let Some(child) = self.children.get(&call) else {
+            return div().into_any_element();
+        };
+        let turn = |entry: usize| match child.transcript.entries.get(entry) {
+            Some(Entry::Turn(turn)) => Some(turn),
+            _ => None,
+        };
+        let empty = || div().into_any_element();
+        let body = match step {
+            Step::Empty => cards::child_status(child.status()),
+            Step::Run(entry, start) => turn(entry).map_or_else(empty, |t| {
+                self.run_card(ix, t, Key::child(call, entry, start), view)
+            }),
+            Step::Item(entry, item) => turn(entry).map_or_else(empty, |t| {
+                self.item_card(ix, Key::child(call, entry, item), t.items.get(item), view)
+            }),
+            Step::Nested(entry, item) => turn(entry).map_or_else(empty, |t| {
+                nest(self.item_card(ix, Key::child(call, entry, item), t.items.get(item), view))
+            }),
+        };
+        let quiet = |r: Option<Row>| match r {
+            Some(Row::Child(c, s)) => step_quiet(&child.transcript, s) || c != call,
+            _ => true,
+        };
+        let top = if quiet(Some(Row::Child(call, step))) && quiet(previous) {
+            0.
+        } else {
+            6.
+        };
+        let hung = div()
+            .ml(px(cards::MARK_CENTER))
+            .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
+            .border_l_1()
+            .border_color(theme::border())
+            .pt(px(top))
+            .child(body)
+            .into_any_element();
+        pad(hung, 0.)
     }
 
     /// The space above a row: tight between tool calls, looser around
@@ -889,7 +1095,7 @@ impl SessionView {
     fn spacing(&self, row: Row, previous: Option<Row>) -> f32 {
         let entries = &self.transcript.entries;
         let quiet = |r: Option<Row>| match r {
-            Some(Row::Run(..) | Row::Nested(..)) => true,
+            Some(Row::Run(..) | Row::Nested(..) | Row::Child(..)) => true,
             Some(Row::Item(e, i)) => matches!(
                 entries.get(e),
                 Some(Entry::Turn(t)) if matches!(t.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
@@ -951,15 +1157,33 @@ fn prompt(turn: &Turn) -> &str {
         .unwrap_or_default()
 }
 
+/// Calls inside an open run hang from a rule under its chevron.
+fn nest(body: AnyElement) -> AnyElement {
+    div()
+        .ml(px(14.))
+        .pl(px(8.))
+        .border_l_1()
+        .border_color(theme::border())
+        .pt(px(2.))
+        .child(body)
+        .into_any_element()
+}
+
+/// Whether an item joins runs: a subagent call with a child stands on
+/// its own line, so that it can open in place.
+fn joins_runs(item: &Item) -> bool {
+    matches!(item, Item::Tool(tool) if tool.child.is_none())
+}
+
 /// Runs of two or more tool calls in a row, as item ranges.
 fn runs(turn: &Turn) -> Vec<(usize, usize)> {
     let mut runs = Vec::new();
     let mut start = None;
     for (index, item) in turn.items.iter().enumerate() {
-        match (item, start) {
-            (Item::Tool(_), None) => start = Some(index),
-            (Item::Tool(_), Some(_)) | (_, None) => {}
-            (_, Some(first)) => {
+        match (joins_runs(item), start) {
+            (true, None) => start = Some(index),
+            (true, Some(_)) | (false, None) => {}
+            (false, Some(first)) => {
                 if index - first > 1 {
                     runs.push((first, index));
                 }
@@ -975,7 +1199,53 @@ fn runs(turn: &Turn) -> Vec<(usize, usize)> {
     runs
 }
 
-fn rows(t: &Transcript, folds: &Folds) -> Vec<Row> {
+/// Where the run that starts at `start` ends.
+fn run_end(turn: &Turn, start: usize) -> usize {
+    runs(turn)
+        .into_iter()
+        .find(|r| r.0 == start)
+        .map_or(start, |r| r.1)
+}
+
+/// The steps of one turn: its items, with runs of calls as one step and,
+/// when `open` says a run is open, its calls under it.
+fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool) -> Vec<Step> {
+    let runs = runs(turn);
+    let mut steps = Vec::new();
+    let mut item = 0;
+    while item < turn.items.len() {
+        if let Some(&(start, end)) = runs.iter().find(|r| r.0 == item) {
+            steps.push(Step::Run(entry, start));
+            if open(start) {
+                steps.extend((start..end).map(|i| Step::Nested(entry, i)));
+            }
+            item = end;
+        } else {
+            steps.push(Step::Item(entry, item));
+            item += 1;
+        }
+    }
+    steps
+}
+
+/// The steps a child shows under its call: what it did and said, without
+/// the task it was given, which the call already shows.
+fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize)) -> Vec<Step> {
+    let mut all = Vec::new();
+    for (entry, e) in t.entries.iter().enumerate() {
+        let Entry::Turn(turn) = e else { continue };
+        let open = |start| folds.runs.contains(&Key::child(call, entry, start));
+        all.extend(steps(turn, entry, open).into_iter().filter(
+            |s| !matches!(s, Step::Item(_, i) if matches!(turn.items[*i], Item::User { .. })),
+        ));
+    }
+    if all.is_empty() {
+        all.push(Step::Empty);
+    }
+    all
+}
+
+fn rows(t: &Transcript, folds: &Folds, children: &HashMap<(usize, usize), Child>) -> Vec<Row> {
     let mut rows = Vec::new();
     for (entry, e) in t.entries.iter().enumerate() {
         let turn = match e {
@@ -989,18 +1259,20 @@ fn rows(t: &Transcript, folds: &Folds) -> Vec<Row> {
         if !folds.open.contains(&entry) {
             continue;
         }
-        let runs = runs(turn);
-        let mut item = 0;
-        while item < turn.items.len() {
-            if let Some(&(start, end)) = runs.iter().find(|r| r.0 == item) {
-                rows.push(Row::Run(entry, start));
-                if folds.runs.contains(&(entry, start)) {
-                    rows.extend((start..end).map(|i| Row::Nested(entry, i)));
+        let open = |start| folds.runs.contains(&Key::top(entry, start));
+        for step in steps(turn, entry, open) {
+            match step {
+                Step::Run(e, i) => rows.push(Row::Run(e, i)),
+                Step::Nested(e, i) => rows.push(Row::Nested(e, i)),
+                Step::Item(e, i) => {
+                    rows.push(Row::Item(e, i));
+                    let child = children.get(&(e, i));
+                    if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
+                        let steps = child_steps(&child.transcript, folds, (e, i));
+                        rows.extend(steps.into_iter().map(|s| Row::Child((e, i), s)));
+                    }
                 }
-                item = end;
-            } else {
-                rows.push(Row::Item(entry, item));
-                item += 1;
+                Step::Empty => {}
             }
         }
         if turn.end.is_some() {
@@ -1010,10 +1282,48 @@ fn rows(t: &Transcript, folds: &Folds) -> Vec<Row> {
     rows
 }
 
+/// The subagent calls whose children to follow: those the reader opened
+/// and, once the stream is live, those that run.
+fn wanted_children(
+    t: &Transcript,
+    folds: &Folds,
+    live: bool,
+) -> Vec<((usize, usize), ev_protocol::Child)> {
+    let mut wanted = Vec::new();
+    for (entry, e) in t.entries.iter().enumerate() {
+        let Entry::Turn(turn) = e else { continue };
+        for (item, i) in turn.items.iter().enumerate() {
+            let Item::Tool(tool) = i else { continue };
+            let Some(child) = &tool.child else { continue };
+            let running = live && turn.end.is_none() && tool.result.is_none();
+            if running || folds.calls.contains(&Key::top(entry, item)) {
+                wanted.push(((entry, item), child.clone()));
+            }
+        }
+    }
+    wanted
+}
+
+/// Whether a step of a child sits tight against the step before it.
+fn step_quiet(t: &Transcript, step: Step) -> bool {
+    match step {
+        Step::Item(e, i) => matches!(
+            t.entries.get(e),
+            Some(Entry::Turn(turn)) if matches!(turn.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
+        ),
+        Step::Run(..) | Step::Nested(..) | Step::Empty => true,
+    }
+}
+
 /// What can change in a row once it is shown: a turn ends or folds, a
 /// run grows or opens, a call gets its result or shows it, an approval
 /// gets its decision.
-fn shape(t: &Transcript, folds: &Folds, row: Row) -> u64 {
+fn shape(
+    t: &Transcript,
+    folds: &Folds,
+    children: &HashMap<(usize, usize), Child>,
+    row: Row,
+) -> u64 {
     let Some(Entry::Turn(turn)) = t.entries.get(row_entry(row)) else {
         return 0;
     };
@@ -1021,29 +1331,52 @@ fn shape(t: &Transcript, folds: &Folds, row: Row) -> u64 {
         Row::Turn(entry) => {
             u64::from(turn.end.is_some()) | u64::from(folds.open.contains(&entry)) << 1
         }
-        Row::Run(entry, start) => {
-            let end = runs(turn)
-                .into_iter()
-                .find(|r| r.0 == start)
-                .map_or(start, |r| r.1);
-            let done = turn.items[start..end]
-                .iter()
-                .filter(|i| matches!(i, Item::Tool(tool) if tool.result.is_some()))
-                .count();
-            let open = folds.runs.contains(&(entry, start));
-            (end as u64) << 32 | (done as u64) << 1 | u64::from(open)
+        Row::Run(entry, start) => run_shape(turn, folds, Key::top(entry, start)),
+        Row::Item(entry, item) | Row::Nested(entry, item) => {
+            item_shape(turn, folds, Key::top(entry, item))
         }
-        Row::Item(entry, item) | Row::Nested(entry, item) => match turn.items.get(item) {
-            Some(Item::Tool(tool)) => {
-                u64::from(tool.result.is_some())
-                    | u64::from(folds.calls.contains(&(entry, item))) << 1
-                    | u64::from(folds.full.contains(&(entry, item))) << 2
-            }
-            Some(Item::Approval { decision, .. }) => u64::from(decision.is_some()),
-            Some(Item::User { .. }) => u64::from(folds.full.contains(&(entry, item))),
-            _ => 0,
-        },
+        Row::Child(call, step) => children
+            .get(&call)
+            .map_or(0, |child| step_shape(&child.transcript, folds, call, step)),
         Row::TurnEnd(_) | Row::Note(_) => 0,
+    }
+}
+
+fn step_shape(t: &Transcript, folds: &Folds, call: (usize, usize), step: Step) -> u64 {
+    let (Step::Run(entry, item) | Step::Item(entry, item) | Step::Nested(entry, item)) = step
+    else {
+        return 0;
+    };
+    let Some(Entry::Turn(turn)) = t.entries.get(entry) else {
+        return 0;
+    };
+    let key = Key::child(call, entry, item);
+    match step {
+        Step::Run(..) => run_shape(turn, folds, key),
+        _ => item_shape(turn, folds, key),
+    }
+}
+
+fn run_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
+    let end = run_end(turn, key.item);
+    let done = turn.items[key.item..end]
+        .iter()
+        .filter(|i| matches!(i, Item::Tool(tool) if tool.result.is_some()))
+        .count();
+    let open = folds.runs.contains(&key);
+    (end as u64) << 32 | (done as u64) << 1 | u64::from(open)
+}
+
+fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
+    match turn.items.get(key.item) {
+        Some(Item::Tool(tool)) => {
+            u64::from(tool.result.is_some())
+                | u64::from(folds.calls.contains(&key)) << 1
+                | u64::from(folds.full.contains(&key)) << 2
+        }
+        Some(Item::Approval { decision, .. }) => u64::from(decision.is_some()),
+        Some(Item::User { .. }) => u64::from(folds.full.contains(&key)),
+        _ => 0,
     }
 }
 
@@ -1054,7 +1387,8 @@ fn row_entry(row: Row) -> usize {
         | Row::Run(e, _)
         | Row::Nested(e, _)
         | Row::TurnEnd(e)
-        | Row::Note(e) => e,
+        | Row::Note(e)
+        | Row::Child((e, _), _) => e,
     }
 }
 
@@ -1278,27 +1612,23 @@ mod tests {
     use super::*;
     use ev_protocol::Event;
 
-    fn transcript(name: &str) -> Transcript {
+    fn events(name: &str) -> Vec<Event> {
         let path = format!(
             "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
             env!("CARGO_MANIFEST_DIR")
         );
-        let events: Vec<Event> = std::fs::read_to_string(path)
+        std::fs::read_to_string(path)
             .unwrap()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        Transcript::from_events(&events)
+            .collect()
     }
 
-    #[test]
-    fn folds_hide_turns_and_runs() {
-        let t = transcript("subagent");
-        let mut folds = Folds::default();
-        assert!(
-            rows(&t, &folds).iter().all(|r| matches!(r, Row::Turn(_))),
-            "turns start folded"
-        );
+    fn transcript(name: &str) -> Transcript {
+        Transcript::from_events(&events(name))
+    }
+
+    fn open_all(t: &Transcript, folds: &mut Folds) {
         folds.open.extend(
             t.entries
                 .iter()
@@ -1306,7 +1636,41 @@ mod tests {
                 .filter(|(_, e)| matches!(e, Entry::Turn(_)))
                 .map(|(i, _)| i),
         );
-        let open = rows(&t, &folds);
+    }
+
+    /// The subagent call of the parent fixture, by entry and item.
+    fn subagent_call(t: &Transcript) -> (usize, usize) {
+        t.entries
+            .iter()
+            .enumerate()
+            .find_map(|(entry, e)| match e {
+                Entry::Turn(turn) => turn
+                    .items
+                    .iter()
+                    .position(|i| matches!(i, Item::Tool(tool) if tool.child.is_some()))
+                    .map(|item| (entry, item)),
+                Entry::Note(_) => None,
+            })
+            .expect("the fixture has a subagent call")
+    }
+
+    fn no_children() -> HashMap<(usize, usize), Child> {
+        HashMap::new()
+    }
+
+    #[test]
+    fn folds_hide_turns_and_runs() {
+        let t = transcript("child");
+        let kids = no_children();
+        let mut folds = Folds::default();
+        assert!(
+            rows(&t, &folds, &kids)
+                .iter()
+                .all(|r| matches!(r, Row::Turn(_))),
+            "turns start folded"
+        );
+        open_all(&t, &mut folds);
+        let open = rows(&t, &folds, &kids);
         let entry = match open[0] {
             Row::Turn(entry) => entry,
             other => panic!("first row: {other:?}"),
@@ -1323,26 +1687,169 @@ mod tests {
             "a run hides its calls"
         );
 
-        folds.runs.insert((entry, start));
-        let unfolded = rows(&t, &folds);
+        folds.runs.insert(Key::top(entry, start));
+        let unfolded = rows(&t, &folds, &kids);
         let nested = unfolded
             .iter()
             .filter(|r| matches!(r, Row::Nested(..)))
             .count();
         assert_eq!(nested, end - start);
         assert_ne!(
-            shape(&t, &folds, Row::Run(entry, start)),
-            shape(&t, &Folds::default(), Row::Run(entry, start)),
+            shape(&t, &folds, &kids, Row::Run(entry, start)),
+            shape(&t, &Folds::default(), &kids, Row::Run(entry, start)),
             "opening a run changes its shape, so the list measures it again"
         );
 
         folds.open.remove(&entry);
-        let folded = rows(&t, &folds);
+        let folded = rows(&t, &folds, &kids);
         assert!(
             !folded
                 .iter()
                 .any(|r| row_entry(*r) == entry && *r != Row::Turn(entry)),
             "a folded turn shows only its header"
         );
+    }
+
+    #[test]
+    fn subagent_calls_stand_alone() {
+        let t = transcript("subagent");
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let call = subagent_call(&t);
+        let rows = rows(&t, &folds, &no_children());
+        assert!(
+            rows.contains(&Row::Item(call.0, call.1)),
+            "a subagent call has its own line, not a place in a run"
+        );
+        assert!(!rows.iter().any(|r| matches!(r, Row::Run(..))));
+    }
+
+    #[test]
+    fn an_open_subagent_call_shows_its_child_under_it() {
+        let t = transcript("subagent");
+        let call = subagent_call(&t);
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let mut kids = no_children();
+        let mut child = Child::new("xps".into(), "5d78c9487205".into());
+        child.transcript = transcript("child");
+        kids.insert(call, child);
+
+        let folded = rows(&t, &folds, &kids);
+        assert!(
+            !folded.iter().any(|r| matches!(r, Row::Child(..))),
+            "a folded call hides its child"
+        );
+
+        folds.calls.insert(Key::top(call.0, call.1));
+        let open = rows(&t, &folds, &kids);
+        let at = open
+            .iter()
+            .position(|r| *r == Row::Item(call.0, call.1))
+            .unwrap();
+        let steps: Vec<Step> = open[at + 1..]
+            .iter()
+            .map_while(|r| match r {
+                Row::Child(c, s) if *c == call => Some(*s),
+                _ => None,
+            })
+            .collect();
+        let child = &kids[&call].transcript;
+        let Some(Entry::Turn(turn)) = child.entries.first() else {
+            panic!("the child fixture starts with a turn")
+        };
+        let (start, end) = runs(turn)[0];
+        assert_eq!(
+            steps,
+            vec![Step::Run(0, start), Step::Item(0, end)],
+            "the child's calls fold into a run, its answer follows, its task does not show"
+        );
+        assert_eq!(
+            open.len(),
+            folded.len() + steps.len(),
+            "the child's rows are the only new rows"
+        );
+
+        folds.runs.insert(Key::child(call, 0, start));
+        let nested = rows(&t, &folds, &kids)
+            .into_iter()
+            .filter(|r| matches!(r, Row::Child(_, Step::Nested(..))))
+            .count();
+        assert_eq!(
+            nested,
+            end - start,
+            "an open run in a child lists its calls"
+        );
+        assert_ne!(
+            shape(&t, &folds, &kids, Row::Child(call, Step::Run(0, start))),
+            shape(
+                &t,
+                &Folds::default(),
+                &kids,
+                Row::Child(call, Step::Run(0, start))
+            ),
+        );
+    }
+
+    #[test]
+    fn a_growing_child_changes_its_rows() {
+        let t = transcript("subagent");
+        let call = subagent_call(&t);
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        folds.calls.insert(Key::top(call.0, call.1));
+        let mut kids = no_children();
+        kids.insert(call, Child::new("xps".into(), "5d78c9487205".into()));
+        let empty = rows(&t, &folds, &kids);
+        assert!(
+            empty.contains(&Row::Child(call, Step::Empty)),
+            "a child with no steps says what it does"
+        );
+
+        // the child's calls arrive one at a time; the run that holds them
+        // grows, so its shape changes and the list measures it again.
+        let events = events("child");
+        let first_call = events
+            .iter()
+            .position(|e| e.message.as_ref().is_some_and(|m| m.role == "tool"))
+            .unwrap();
+        let second_call = first_call + 2;
+        let child = kids.get_mut(&call).unwrap();
+        child.transcript = Transcript::from_events(&events[..=second_call]);
+        let run = Row::Child(call, Step::Run(0, 1));
+        let before = shape(&t, &folds, &kids, run);
+        assert!(rows(&t, &folds, &kids).contains(&run));
+        kids.get_mut(&call).unwrap().transcript =
+            Transcript::from_events(&events[..=second_call + 2]);
+        assert_ne!(before, shape(&t, &folds, &kids, run));
+    }
+
+    #[test]
+    fn only_open_or_live_running_children_are_followed() {
+        let all = events("subagent");
+        // stop before the subagent's result: the call runs.
+        let result = all
+            .iter()
+            .rposition(|e| e.message.as_ref().is_some_and(|m| m.role == "tool"))
+            .unwrap();
+        let running = Transcript::from_events(&all[..result]);
+        let folds = Folds::default();
+        assert!(
+            wanted_children(&running, &folds, false).is_empty(),
+            "a replay does not load every child it passes"
+        );
+        assert_eq!(wanted_children(&running, &folds, true).len(), 1);
+
+        let done = transcript("subagent");
+        assert!(
+            wanted_children(&done, &folds, true).is_empty(),
+            "a finished child shows only when opened"
+        );
+        let mut folds = Folds::default();
+        let call = subagent_call(&done);
+        folds.calls.insert(Key::top(call.0, call.1));
+        let wanted = wanted_children(&done, &folds, false);
+        assert_eq!(wanted.len(), 1);
+        assert_eq!(wanted[0].1.machine, "xps");
     }
 }

@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::icons::{self, Icon};
 use crate::markdown::{self, Block};
-use crate::session::{SessionView, short};
+use crate::session::{Key, SessionView};
 use crate::theme;
 use crate::tools::{self, Body, Status, Tone};
 
@@ -171,7 +171,7 @@ const PROMPT_LINES: usize = 6;
 
 pub fn user(
     row: usize,
-    key: (usize, usize),
+    key: Key,
     text: &str,
     full: bool,
     view: &Entity<SessionView>,
@@ -252,8 +252,8 @@ pub fn assistant(row: usize, text: &str, blocks: &[Block], interrupted: bool) ->
 
 /// The width of the column that holds a call's mark, and where its rule
 /// hangs from.
-const MARK_WIDTH: f32 = 20.;
-const MARK_CENTER: f32 = 6.;
+pub const MARK_WIDTH: f32 = 20.;
+pub const MARK_CENTER: f32 = 6.;
 
 /// The icon of a tool: a terminal for commands, a file for reads and
 /// edits, and so on.
@@ -358,15 +358,21 @@ fn call_line(id: ElementId) -> Stateful<Div> {
 }
 
 /// What a reader opened of a call: its output, and all of it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Shown {
     pub expanded: bool,
     pub full: bool,
+    /// The call's child shows in place, in the rows under it, instead of
+    /// its output.
+    pub inline: bool,
+    /// What the call's running child does now, as a verb and its
+    /// argument, while the child is folded.
+    pub live: Option<(String, String)>,
 }
 
 pub fn tool(
     row: usize,
-    key: (usize, usize),
+    key: Key,
     tool: &ToolCallItem,
     (status, body, shown): (&Status, &Body, Shown),
     machine: &str,
@@ -388,9 +394,19 @@ pub fn tool(
             tools::hint(&tool.call),
             color,
         ))
-        .children(details(tools::details(&tool.call, result)))
-        .child(disclosure(expanded))
-        .child(div().flex_1());
+        .children(details(tools::details(&tool.call, result)));
+    if let Some((verb, hint)) = &shown.live {
+        line = line.child(
+            div()
+                .ml_2()
+                .flex_none()
+                .max_w(px(260.))
+                .truncate()
+                .text_color(theme::faint())
+                .child(format!("{verb} {hint}").trim_end().to_string()),
+        );
+    }
+    line = line.child(disclosure(expanded)).child(div().flex_1());
     if let Some(child) = &tool.child {
         let machine = if child.machine.is_empty() {
             machine.to_string()
@@ -408,7 +424,7 @@ pub fn tool(
         line = line.child(div().ml_3().flex_none().text_xs().child(detail));
     }
     let mut card = div().flex().flex_col().child(line);
-    if expanded {
+    if expanded && !shown.inline {
         let more = view.clone();
         let show_all = move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
             more.update(cx, |v, cx| v.toggle_full(key, cx));
@@ -420,7 +436,8 @@ pub fn tool(
 
 /// A run of calls between two messages, shown as one line until opened.
 pub fn run(
-    key: (usize, usize),
+    row: usize,
+    key: Key,
     calls: &[&ToolCallItem],
     open: bool,
     running: bool,
@@ -436,18 +453,15 @@ pub fn run(
         (None, true) => Status::Failed(String::new()),
         (None, false) => Status::Done,
     };
-    let line = call_line(ElementId::NamedInteger(
-        "run".into(),
-        (key.0 as u64) << 32 | key.1 as u64,
-    ))
-    .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_run(key, cx)))
-    .child(mark(&status, Icon::ListChecks))
-    .child(
-        div()
-            .flex_none()
-            .text_color(theme::muted())
-            .child(format!("{} tool calls", calls.len())),
-    );
+    let line = call_line(ElementId::NamedInteger("run".into(), row as u64))
+        .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_run(key, cx)))
+        .child(mark(&status, Icon::ListChecks))
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme::muted())
+                .child(format!("{} tool calls", calls.len())),
+        );
     let line = if let Some(call) = last {
         line.child(div().ml_2().min_w_0().child(call_text(
             &call.call.name,
@@ -486,11 +500,10 @@ fn child_link(
     session: String,
 ) -> impl IntoElement {
     let view = view.clone();
-    let text = format!("Open {} on {machine}", short(&session));
     clickable(ElementId::NamedInteger("child".into(), row as u64))
         .ml_3()
         .flex_none()
-        .px_2()
+        .px_1p5()
         .rounded_md()
         .text_xs()
         .text_color(theme::link())
@@ -502,7 +515,19 @@ fn child_link(
                 cx.emit(crate::session::OpenSession { machine, session });
             });
         })
+        .child("Open")
+}
+
+/// The line under a subagent call while its child has no steps to show.
+pub fn child_status(text: String) -> AnyElement {
+    div()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .text_sm()
+        .text_color(theme::faint())
         .child(text)
+        .into_any_element()
 }
 
 fn output_block(text: String, color: gpui::Rgba) -> Div {

@@ -15,6 +15,7 @@ use crate::crumbs::{Crumb, Reveal, Trail};
 use crate::feed::{self, MachineSessions};
 use crate::machine::MachineView;
 use crate::session::{OpenSession, SessionView, short};
+use crate::subagent::Clients;
 use crate::theme;
 
 /// A session and the name of the machine that lists it.
@@ -33,6 +34,9 @@ struct Hints {
 pub struct Root {
     pub focus: FocusHandle,
     machines: Result<Vec<MachineSessions>, String>,
+    /// The client of every machine the last listing named, shared with
+    /// the session view for the children of its subagents.
+    clients: Clients,
     selected: Option<(String, String)>,
     session: Option<Entity<SessionView>>,
     /// A session to open once a machine lists it: a machine name, or
@@ -69,6 +73,12 @@ impl Root {
         let task = cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
                 let applied = this.update(cx, |root, cx| {
+                    if let Ok(machines) = &update {
+                        *root.clients.borrow_mut() = machines
+                            .iter()
+                            .map(|m| (m.server.machine.clone(), m.server.client.clone()))
+                            .collect();
+                    }
                     root.machines = update;
                     root.sync_label(cx);
                     root.refresh_machine_page(cx);
@@ -83,6 +93,7 @@ impl Root {
         Self {
             focus: cx.focus_handle(),
             machines: Ok(Vec::new()),
+            clients: Clients::default(),
             selected: None,
             session: None,
             open: open.map(|prefix| (String::new(), prefix)),
@@ -152,7 +163,7 @@ impl Root {
         // a newer choice replaces a request still waiting for its session.
         self.open = None;
         self.notice = None;
-        let session = cx.new(|cx| SessionView::new(machine, id, client, cx));
+        let session = cx.new(|cx| SessionView::new(machine, id, client, self.clients.clone(), cx));
         self.session_events = vec![
             cx.subscribe(&session, |root, _, request: &OpenSession, cx| {
                 root.open_session(request, cx);
