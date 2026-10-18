@@ -50,7 +50,7 @@ func (s *Session) childHint(call llm.ToolCall) string {
 	}
 	return fmt.Sprintf(
 		"subagent %s on %s may still run; call subagent with session=%s%s to wait for it",
-		child[:12],
+		event.Short(child),
 		where,
 		child,
 		again,

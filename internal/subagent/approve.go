@@ -37,7 +37,7 @@ func (w *waiter) startRelay(approval event.Approval) *relay {
 	ctx, cancel := context.WithCancel(w.ctx)
 	r := &relay{id: approval.ID, cancel: cancel, done: make(chan struct{})}
 	effect := fmt.Sprintf("subagent on %s %s: %s",
-		w.target.machine, w.child[:8], approval.Effect)
+		w.target.machine, event.Short(w.child), approval.Effect)
 	go func() {
 		defer close(r.done)
 		approved, err := w.call.Approve(ctx, effect)

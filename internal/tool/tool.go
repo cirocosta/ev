@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/shell"
@@ -98,12 +99,24 @@ func (s *Set) find(name string) (Tool, bool) {
 
 // Cap keeps the head and tail of text longer than the output limit.
 func Cap(text string) string {
-	if len(text) <= maxOutput {
+	return CapAt(text, maxOutput)
+}
+
+// CapAt keeps the head and tail of text longer than limit, cut at rune
+// boundaries, so that the result fits in limit.
+func CapAt(text string, limit int) string {
+	if len(text) <= limit {
 		return text
 	}
-	half := maxOutput / 2
-	omitted := len(text) - 2*half
-	return fmt.Sprintf("%s\n[%d bytes omitted]\n%s", text[:half], omitted, text[len(text)-half:])
+	half := (limit - 64) / 2
+	head, tail := half, len(text)-half
+	for head > 0 && !utf8.RuneStart(text[head]) {
+		head--
+	}
+	for tail < len(text) && !utf8.RuneStart(text[tail]) {
+		tail++
+	}
+	return fmt.Sprintf("%s\n[%d bytes omitted]\n%s", text[:head], tail-head, text[tail:])
 }
 
 // decode strictly decodes tool arguments into v.

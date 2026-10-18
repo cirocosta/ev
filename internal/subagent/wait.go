@@ -210,16 +210,16 @@ func (w *waiter) result() (string, bool) {
 	case event.Failed:
 		outcome = "failed: " + t.err
 	}
-	text := fmt.Sprintf("%s: %s (ev resume %s)", w.name(), outcome, short(w.child))
+	text := fmt.Sprintf("%s: %s (ev resume %s)", w.name(), outcome, event.Short(w.child))
 	if t.text != "" {
-		text += "\n\n" + capAnswer(t.text)
+		text += "\n\n" + tool.CapAt(t.text, maxAnswer)
 	}
 	return text, failed
 }
 
 // name names the child and its machine at the start of a result.
 func (w *waiter) name() string {
-	return fmt.Sprintf("subagent %s on %s", short(w.child), w.target.machine)
+	return fmt.Sprintf("subagent %s on %s", event.Short(w.child), w.target.machine)
 }
 
 // report shows the wait in the parent's status row until the returned

@@ -44,3 +44,8 @@ func derive(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:16])
 }
+
+// Short returns the prefix of a session id that people see.
+func Short(id string) string {
+	return id[:min(12, len(id))]
+}

@@ -111,10 +111,8 @@ func (s *Session) Info() Info {
 		Title:      s.state.Title,
 		Status:     StatusIdle,
 		Controller: s.controller,
-	}
-	if parent := s.state.Session.Parent; parent != nil {
-		link := *parent
-		info.Parent = &link
+		// the parent link never changes once the session starts.
+		Parent: s.state.Session.Parent,
 	}
 	if n := len(s.events); n > 0 {
 		info.Updated = s.events[n-1].Time

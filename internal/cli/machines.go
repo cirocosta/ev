@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"strings"
 	"text/tabwriter"
 
 	"github.com/cirocosta/ev/internal/client"
@@ -43,7 +42,7 @@ func (a *app) discover(ctx context.Context) ([]machine, error) {
 // byName finds the machine called name.
 func byName(machines []machine, name string) (machine, bool) {
 	for _, m := range machines {
-		if strings.EqualFold(m.Name, name) || strings.EqualFold(m.DNS, name) {
+		if m.Named(name) {
 			return m, true
 		}
 	}
@@ -65,15 +64,15 @@ func (a *app) machines(ctx context.Context, args []string) error {
 	if _, err := a.parse("machines", args, nil, nil); err != nil {
 		return err
 	}
-	machines, err := a.discover(ctx)
+	local, err := a.local(ctx)
+	var machines []server.Machine
+	if err == nil {
+		machines, err = local.Machines(ctx)
+	}
 	if err != nil {
 		return fmt.Errorf("cannot list machines: %w", err)
 	}
-	found := make([]server.Machine, len(machines))
-	for i, m := range machines {
-		found[i] = m.Machine
-	}
-	return printMachines(a.io.Out, found)
+	return printMachines(a.io.Out, machines)
 }
 
 // printMachines prints a row per machine from the facts discovery found,

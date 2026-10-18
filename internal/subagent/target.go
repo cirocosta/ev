@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/cirocosta/ev/internal/client"
@@ -47,14 +48,14 @@ func (r *Runner) target(
 	if err != nil {
 		return nil, fmt.Errorf("cannot list machines: %w", err)
 	}
-	m, ok := byName(machines, request.Machine)
+	i := slices.IndexFunc(machines, func(m server.Machine) bool { return m.Named(request.Machine) })
 	switch {
-	case !ok:
+	case i < 0:
 		return nil, fmt.Errorf("no machine %q; the machines tool lists them", request.Machine)
-	case m.Self:
-		return localTarget(local, m.Name, call, request.Cwd), nil
+	case machines[i].Self:
+		return localTarget(local, machines[i].Name, call, request.Cwd), nil
 	}
-	return remoteTarget(m, info.Name, id, request.Cwd)
+	return remoteTarget(machines[i], info.Name, id, request.Cwd)
 }
 
 // localTarget runs the child on this machine, in the parent's directory
@@ -91,17 +92,6 @@ func remoteTarget(m server.Machine, self, id, cwd string) (*target, error) {
 	return &target{client: c, machine: m.Name, self: self, remote: true, cwd: cwd}, nil
 }
 
-// byName finds a machine by its name or DNS name, ignoring case.
-func byName(machines []server.Machine, name string) (server.Machine, bool) {
-	for _, m := range machines {
-		if strings.EqualFold(m.Name, name) ||
-			strings.EqualFold(strings.TrimSuffix(m.DNS, "."), strings.TrimSuffix(name, ".")) {
-			return m, true
-		}
-	}
-	return server.Machine{}, false
-}
-
 // start creates the child and submits its task. Both are idempotent: a
 // retried call finds the same child, whose server accepts the task once.
 // An interrupt does not cut them short, so that the child either has its
@@ -123,7 +113,7 @@ func (t *target) start(ctx context.Context, call tool.Call, task, child string) 
 	if err := t.client.Submit(ctx, child, input); err != nil {
 		return fmt.Errorf(
 			"cannot give subagent %s on %s its task: %w",
-			short(child),
+			event.Short(child),
 			t.machine,
 			err,
 		)

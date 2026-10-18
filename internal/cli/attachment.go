@@ -148,9 +148,9 @@ func (s *attachment) header() {
 // header describes a session: where it runs, the parent that started it,
 // its directory, and its settings.
 func header(id, machine string, info event.Session) string {
-	text := fmt.Sprintf("ev session %s on %s | ", short(id), cmp.Or(machine, "local"))
+	text := fmt.Sprintf("ev session %s on %s | ", event.Short(id), cmp.Or(machine, "local"))
 	if p := info.Parent; p != nil {
-		text += "subagent of " + short(p.Session)
+		text += "subagent of " + event.Short(p.Session)
 		if p.Machine != "" {
 			text += " on " + p.Machine
 		}

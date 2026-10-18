@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -134,27 +135,35 @@ func TestNilCompactorNeverCompacts(t *testing.T) {
 	}
 }
 
-// fakeTools runs the named fake tools and every other call through a real
-// tool set.
-type fakeTools struct {
-	*tool.Set
-	fakes map[string]func(ctx context.Context, call llm.ToolCall) string
+// fakeSubagents answers the subagent and machines tools of a real tool
+// set.
+type fakeSubagents struct {
+	run      func(ctx context.Context, call tool.Call) string
+	machines func(ctx context.Context) string
 }
 
-func (f fakeTools) Run(ctx context.Context, call llm.ToolCall) (string, bool) {
-	if fake, ok := f.fakes[call.Name]; ok {
-		return fake(ctx, call), false
-	}
-	return f.Set.Run(ctx, call)
+func (f fakeSubagents) Run(
+	ctx context.Context,
+	call tool.Call,
+	_ tool.SubagentRequest,
+) (string, bool) {
+	return f.run(ctx, call), false
 }
 
-func withFakes(
-	provider llm.Provider,
-	fakes map[string]func(context.Context, llm.ToolCall) string,
-) *Loop {
+func (f fakeSubagents) Machines(ctx context.Context) (string, error) {
+	return f.machines(ctx), nil
+}
+
+func withFakes(provider llm.Provider, fake fakeSubagents) *Loop {
 	l := loop(provider)
-	l.Tools = fakeTools{Set: tool.New(os.TempDir(), shell.New(os.Environ()), nil), fakes: fakes}
+	l.Tools = tool.New(os.TempDir(), shell.New(os.Environ()), fake)
 	return l
+}
+
+// args are valid arguments of the fake tools.
+var args = map[string]json.RawMessage{
+	tool.SubagentTool: json.RawMessage(`{"task":"t"}`),
+	tool.MachinesTool: json.RawMessage(`{}`),
 }
 
 // calls answers with one tool call per name, ids c0, c1, ...
@@ -164,7 +173,7 @@ func calls(names ...string) func(llm.Request) (llm.Response, error) {
 		for i, name := range names {
 			message.ToolCalls = append(
 				message.ToolCalls,
-				llm.ToolCall{ID: fmt.Sprint("c", i), Name: name},
+				llm.ToolCall{ID: fmt.Sprint("c", i), Name: name, Arguments: args[name]},
 			)
 		}
 		return llm.Response{Message: message}, nil
@@ -187,13 +196,11 @@ func TestSubagentCallsRunConcurrentlyAndRecordInOrder(t *testing.T) {
 		calls(tool.SubagentTool, tool.SubagentTool, tool.SubagentTool), text("done"),
 	}}
 	// later calls finish first, so the record order cannot follow completion.
-	l := withFakes(provider, map[string]func(context.Context, llm.ToolCall) string{
-		tool.SubagentTool: func(_ context.Context, call llm.ToolCall) string {
-			n := int(call.ID[1] - '0')
-			time.Sleep(time.Second - time.Duration(n)*200*time.Millisecond)
-			return "ok"
-		},
-	})
+	l := withFakes(provider, fakeSubagents{run: func(_ context.Context, call tool.Call) string {
+		n := int(call.ID[1] - '0')
+		time.Sleep(time.Second - time.Duration(n)*200*time.Millisecond)
+		return "ok"
+	}})
 	h := &host{}
 	start := time.Now()
 	if _, err := l.Run(t.Context(), h); err != nil {
@@ -212,12 +219,10 @@ func TestFifthSubagentCallFailsAtOnce(t *testing.T) {
 		calls(slices.Repeat([]string{tool.SubagentTool}, 5)...), text("done"),
 	}}
 	var ran sync.Map
-	l := withFakes(provider, map[string]func(context.Context, llm.ToolCall) string{
-		tool.SubagentTool: func(_ context.Context, call llm.ToolCall) string {
-			ran.Store(call.ID, true)
-			return "ok"
-		},
-	})
+	l := withFakes(provider, fakeSubagents{run: func(_ context.Context, call tool.Call) string {
+		ran.Store(call.ID, true)
+		return "ok"
+	}})
 	h := &host{}
 	if _, err := l.Run(t.Context(), h); err != nil {
 		t.Fatal(err)
@@ -236,7 +241,7 @@ func TestFifthSubagentCallFailsAtOnce(t *testing.T) {
 
 func TestShellCallSplitsSubagentBatches(t *testing.T) {
 	provider := &scripted{answers: []func(llm.Request) (llm.Response, error){
-		calls(tool.SubagentTool, "shell", tool.SubagentTool), text("done"),
+		calls(tool.SubagentTool, tool.MachinesTool, tool.SubagentTool), text("done"),
 	}}
 	var mu sync.Mutex
 	var log []string
@@ -245,22 +250,22 @@ func TestShellCallSplitsSubagentBatches(t *testing.T) {
 		defer mu.Unlock()
 		log = append(log, s)
 	}
-	l := withFakes(provider, map[string]func(context.Context, llm.ToolCall) string{
-		tool.SubagentTool: func(_ context.Context, call llm.ToolCall) string {
+	l := withFakes(provider, fakeSubagents{
+		run: func(_ context.Context, call tool.Call) string {
 			note("start " + call.ID)
 			time.Sleep(50 * time.Millisecond)
 			note("end " + call.ID)
 			return "ok"
 		},
-		"shell": func(_ context.Context, call llm.ToolCall) string {
-			note("shell " + call.ID)
+		machines: func(ctx context.Context) string {
+			note("machines " + tool.CallFrom(ctx).ID)
 			return "ok"
 		},
 	})
 	if _, err := l.Run(t.Context(), &host{}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"start c0", "end c0", "shell c1", "start c2", "end c2"}
+	want := []string{"start c0", "end c0", "machines c1", "start c2", "end c2"}
 	if !slices.Equal(log, want) {
 		t.Fatalf("log = %q, want %q", log, want)
 	}
@@ -285,15 +290,13 @@ func TestToolCallContextCarriesTheCall(t *testing.T) {
 		calls(tool.SubagentTool), text("done"),
 	}}
 	var got tool.Call
-	l := withFakes(provider, map[string]func(context.Context, llm.ToolCall) string{
-		tool.SubagentTool: func(ctx context.Context, _ llm.ToolCall) string {
-			got = tool.CallFrom(ctx)
-			if _, err := got.Approve(ctx, "start a task"); err != nil {
-				return err.Error()
-			}
-			return "ok"
-		},
-	})
+	l := withFakes(provider, fakeSubagents{run: func(ctx context.Context, call tool.Call) string {
+		got = call
+		if _, err := got.Approve(ctx, "start a task"); err != nil {
+			return err.Error()
+		}
+		return "ok"
+	}})
 	h := &approvals{}
 	ctx := tool.WithCall(t.Context(), tool.Call{Session: "s1", Dir: "/work"})
 	if _, err := l.Run(ctx, h); err != nil {
@@ -314,13 +317,11 @@ func TestInterruptedBatchRecordsArrivedResults(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	var started sync.WaitGroup
 	started.Add(2)
-	l := withFakes(provider, map[string]func(context.Context, llm.ToolCall) string{
-		tool.SubagentTool: func(ctx context.Context, _ llm.ToolCall) string {
-			started.Done()
-			<-ctx.Done()
-			return "stopped"
-		},
-	})
+	l := withFakes(provider, fakeSubagents{run: func(ctx context.Context, _ tool.Call) string {
+		started.Done()
+		<-ctx.Done()
+		return "stopped"
+	}})
 	go func() {
 		started.Wait()
 		cancel()

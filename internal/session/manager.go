@@ -253,8 +253,8 @@ func (m *Manager) List() ([]Info, error) {
 	return infos, nil
 }
 
-// Loaded describes the loaded sessions, most recently updated first. It
-// never opens a log.
+// Loaded describes the loaded sessions, in no order. It never opens a
+// log.
 func (m *Manager) Loaded() []Info {
 	m.mu.Lock()
 	sessions := make([]*Session, 0, len(m.sessions))
@@ -266,7 +266,6 @@ func (m *Manager) Loaded() []Info {
 	for _, s := range sessions {
 		infos = append(infos, s.Info())
 	}
-	slices.SortFunc(infos, func(a, b Info) int { return b.Updated.Compare(a.Updated) })
 	return infos
 }
 

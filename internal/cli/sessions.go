@@ -190,17 +190,12 @@ func writeSessions(out io.Writer, rows []row) error {
 	for _, r := range rows {
 		parent := "-"
 		if r.Parent != nil {
-			parent = short(r.Parent.Session)
+			parent = event.Short(r.Parent.Session)
 		}
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			r.ID[:12], r.machine, parent, r.Status, ago(r.Updated), r.Cwd, r.Title)
+			event.Short(r.ID), r.machine, parent, r.Status, ago(r.Updated), r.Cwd, r.Title)
 	}
 	return w.Flush()
-}
-
-// short returns the first 12 characters of a session id.
-func short(id string) string {
-	return id[:min(len(id), 12)]
 }
 
 func ago(t time.Time) string {
