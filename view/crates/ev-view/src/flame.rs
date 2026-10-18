@@ -5,7 +5,9 @@
 
 use std::collections::HashMap;
 
-use ev_protocol::{Entry, Item, ModelCall, Step, StepKind, Time, ToolCallItem, Transcript, Turn};
+use ev_protocol::{
+    Entry, Item, ModelCall, StepKind, Time, ToolCallItem, Transcript, Turn, TurnStep as Step,
+};
 
 use crate::theme;
 use crate::tools;
