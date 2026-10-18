@@ -124,6 +124,10 @@ fn edge_cases_are_shown_and_do_not_stop_the_view() {
     );
 
     let turn = only_turn(&t);
+    assert!(
+        matches!(&turn.items[0], ev_protocol::Item::User { input, .. } if input == "in1"),
+        "a user message names the input it delivers"
+    );
     let calls = tools(turn);
     assert!(calls[0].result.as_ref().is_some_and(|r| r.failed));
     // a call that names a session and no task continues that child.
@@ -157,7 +161,7 @@ fn edge_cases_are_shown_and_do_not_stop_the_view() {
         })
         .collect();
     assert!(
-        matches!(notes[0], Note::Discard { text, reason, .. } if text == "second task" && reason == "the server restarted")
+        matches!(notes[0], Note::Discard { text, reason, input, .. } if text == "second task" && reason == "the server restarted" && input == "in2")
     );
     assert!(
         matches!(notes[1], Note::Error(err) if err.seq == 13 && err.message.contains("widget"))

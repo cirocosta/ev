@@ -46,6 +46,8 @@ pub enum Item {
     User {
         time: Time,
         text: String,
+        /// The input this message delivers, empty for one from the server.
+        input: String,
     },
     Assistant {
         time: Time,
@@ -92,6 +94,8 @@ pub enum Note {
         time: Time,
         text: String,
         reason: String,
+        /// The id of the input that will not run.
+        input: String,
     },
     Compact {
         time: Time,
@@ -146,6 +150,7 @@ impl Transcript {
                     time: e.time,
                     text: discarded.unwrap_or_default(),
                     reason: d.reason,
+                    input: d.input,
                 });
             }
             TYPE_COMPACT => self.note(Note::Compact {
@@ -207,6 +212,7 @@ impl Transcript {
             ROLE_USER => turn.items.push(Item::User {
                 time: e.time,
                 text: m.text.clone(),
+                input: m.input.clone(),
             }),
             ROLE_TOOL => attach_result(turn, e.time, m),
             ROLE_ASSISTANT => {
