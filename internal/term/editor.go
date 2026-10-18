@@ -84,17 +84,20 @@ func (e *Editor) SetWidth(width int) {
 // Width returns the terminal width.
 func (e *Editor) Width() int { return e.width }
 
+// The setters below change what the live region shows from the next
+// Draw on, so that a caller changing several of them draws once.
+
 // SetStatus shows text on the status row; empty hides it.
-func (e *Editor) SetStatus(text string) { e.status = text; e.Draw() }
+func (e *Editor) SetStatus(text string) { e.status = text }
 
 // SetQueued shows input that waits to run.
-func (e *Editor) SetQueued(lines []string) { e.queued = lines; e.Draw() }
+func (e *Editor) SetQueued(lines []string) { e.queued = lines }
 
 // SetNotice shows one line above the composer; empty hides it.
-func (e *Editor) SetNotice(text string) { e.notice = text; e.Draw() }
+func (e *Editor) SetNotice(text string) { e.notice = text }
 
 // SetPrompt changes the composer prompt, for example to ask a question.
-func (e *Editor) SetPrompt(prompt string) { e.prompt = prompt; e.Draw() }
+func (e *Editor) SetPrompt(prompt string) { e.prompt = prompt }
 
 // Draft returns the composer text.
 func (e *Editor) Draft() string { return string(e.draft) }

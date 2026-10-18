@@ -162,6 +162,7 @@ func (s *attachment) refresh() {
 	s.drawStatus()
 }
 
+// drawStatus updates the status row and redraws the live region.
 func (s *attachment) drawStatus() {
 	status := ""
 	switch {
@@ -172,6 +173,7 @@ func (s *attachment) drawStatus() {
 		status = or(s.activity, "working") + strings.Repeat(".", s.dots) + "  (Esc to interrupt)"
 	}
 	s.editor.SetStatus(status)
+	s.editor.Draw()
 }
 
 func (s *attachment) bell() {
