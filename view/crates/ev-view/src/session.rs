@@ -165,6 +165,8 @@ pub struct SessionView {
     label: Option<ev_client::Label>,
     /// Titles of the sessions the servers list, by id, for links.
     titles: HashMap<String, String>,
+    /// Tools whose calls the inspector lists, by name.
+    open_tools: HashSet<String>,
     /// Where the session sits: its project and the sessions that led to
     /// it, as the window last found them.
     trail: Trail,
@@ -274,6 +276,7 @@ impl SessionView {
             replayed: false,
             label: None,
             titles: HashMap::new(),
+            open_tools: HashSet::new(),
             trail: Trail::default(),
             crumbs_open: None,
             _follow: task,
@@ -817,6 +820,20 @@ impl SessionView {
             });
             cx.notify();
         }
+    }
+
+    /// Jumps to a call from the inspector: reveals it and opens its
+    /// output.
+    pub fn jump(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
+        self.folds.calls.insert(Key::top(key.0, key.1));
+        self.sync_children(cx);
+        self.reveal(key, cx);
+    }
+
+    /// Lists a tool's calls in the inspector, or folds them again.
+    pub fn toggle_tool(&mut self, name: String, cx: &mut Context<Self>) {
+        Self::fold(&mut self.open_tools, name);
+        cx.notify();
     }
 
     fn toggle_timeline(&mut self, cx: &mut Context<Self>) {
@@ -1534,6 +1551,7 @@ impl Render for SessionView {
                 label: self.label.as_ref(),
                 machine: &self.machine,
                 titles: &self.titles,
+                open_tools: &self.open_tools,
                 closed: &self.closed_sections,
             },
             &view,

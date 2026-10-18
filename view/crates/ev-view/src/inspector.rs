@@ -106,6 +106,8 @@ pub struct Details<'a> {
     pub machine: &'a str,
     /// Session titles by id, for linked sessions.
     pub titles: &'a HashMap<String, String>,
+    /// Tools whose calls show, by name.
+    pub open_tools: &'a HashSet<String>,
     pub closed: &'a HashSet<&'static str>,
 }
 
@@ -131,7 +133,7 @@ pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
         body = body.child(section.make("Linked sessions", Some(n), rows));
     }
     if !summary.tools.is_empty() {
-        body = body.child(section.make("Tools", Some(summary.tools.len()), tools(summary)));
+        body = body.child(section.make("Tools", Some(summary.tools.len()), tools(d, view)));
     }
     if !summary.files.is_empty() {
         body = body.child(section.make(
@@ -324,19 +326,112 @@ fn link(
         .into_any_element()
 }
 
-fn tools(summary: &Summary) -> Vec<AnyElement> {
-    summary
-        .tools
-        .iter()
-        .map(|(name, count)| {
-            div()
+/// Each tool with how often it ran; a click lists its calls, and a call
+/// jumps to its place in the transcript.
+fn tools(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
+    let mut rows = Vec::new();
+    for (name, count) in &d.summary.tools {
+        let open = d.open_tools.contains(name);
+        let toggle = view.clone();
+        let tool = name.clone();
+        rows.push(
+            clickable(ElementId::Name(format!("tool-{name}").into()))
                 .flex()
-                .justify_between()
+                .items_center()
+                .h(px(24.))
+                .px_2()
+                .mx(px(-8.))
+                .rounded_md()
+                .hover(|r| r.bg(theme::hover()))
+                .on_click(move |_, _, cx| {
+                    let tool = tool.clone();
+                    toggle.update(cx, |v, cx| v.toggle_tool(tool, cx));
+                })
                 .child(div().text_color(theme::muted()).child(name.clone()))
-                .child(div().text_color(theme::faint()).child(count.to_string()))
-                .into_any_element()
-        })
-        .collect()
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .mr_1p5()
+                        .text_color(theme::faint())
+                        .child(count.to_string()),
+                )
+                .child(icons::icon(
+                    if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    12.,
+                    theme::faint(),
+                ))
+                .into_any_element(),
+        );
+        if open {
+            rows.push(calls(d, view, name));
+        }
+    }
+    rows
+}
+
+/// The calls of one tool, in order, each a jump into the transcript.
+fn calls(d: &Details, view: &Entity<SessionView>, name: &str) -> AnyElement {
+    let mut list = div()
+        .ml(px(2.))
+        .pl(px(10.))
+        .border_l_1()
+        .border_color(theme::border())
+        .flex()
+        .flex_col();
+    for (entry, e) in d.transcript.entries.iter().enumerate() {
+        let ev_protocol::Entry::Turn(turn) = e else {
+            continue;
+        };
+        for (item, it) in turn.items.iter().enumerate() {
+            let ev_protocol::Item::Tool(tool) = it else {
+                continue;
+            };
+            if tool.call.name != name {
+                continue;
+            }
+            let failed = tool.result.as_ref().is_some_and(|r| r.failed);
+            let view = view.clone();
+            list = list.child(
+                clickable(ElementId::Name(format!("call-{entry}-{item}").into()))
+                    .flex()
+                    .items_center()
+                    .h(px(22.))
+                    .px_2()
+                    .mx(px(-8.))
+                    .rounded_md()
+                    .text_xs()
+                    .hover(|r| r.bg(theme::hover()))
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |v, cx| v.jump((entry, item), cx));
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(name == "shell", |t| t.font_family(theme::MONO))
+                            .text_color(if failed {
+                                theme::danger()
+                            } else {
+                                theme::muted()
+                            })
+                            .child(crate::tools::hint(&tool.call)),
+                    )
+                    .child(
+                        div()
+                            .ml_2()
+                            .flex_none()
+                            .text_color(theme::faint())
+                            .child(theme::local(tool.time, "%H:%M")),
+                    ),
+            );
+        }
+    }
+    list.into_any_element()
 }
 
 /// Each file as its directory, faint, then its name, so that the name
