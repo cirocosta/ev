@@ -53,6 +53,8 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		ConfigDir: a.paths.ConfigDir,
 		Subagents: subagent.New(a.paths.socket()),
 		Tailnet:   daemon.Available,
+
+		Annotations: a.paths.annotations(a.io.Getenv),
 	})
 	if err != nil {
 		return err

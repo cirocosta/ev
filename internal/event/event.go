@@ -169,6 +169,38 @@ type Message struct {
 	Facts       *Facts     `json:"facts,omitzero"`
 	Call        *ModelCall `json:"call,omitzero"`
 	Run         *Run       `json:"run,omitzero"`
+	// Marks are the refs and file links of an answer, for clients to
+	// draw; set only when the server's annotations are on.
+	Marks []Mark `json:"marks,omitzero"`
+}
+
+// Mark kinds. An ev: link of another kind is recorded as invalid, so that
+// clients count ev: links the same way.
+const (
+	MarkRef  = "ref"
+	MarkFile = "file"
+)
+
+// Mark is one link of an assistant message that clients draw: a claim
+// linked to a tool result of the session, [words](ev:ref/sh3), or a file,
+// [parse.go:12](parse.go#L12). Src spans the whole link and Text its
+// words, as UTF-8 byte offsets into the message text, which keeps what
+// the model wrote. The model never sees marks; older logs have none.
+type Mark struct {
+	Kind string `json:"kind"`
+	Src  [2]int `json:"src"`
+	Text [2]int `json:"text"`
+	// Ref is the shell id a ref names, and Calls the tool calls it
+	// resolved to: the run, then its later polls.
+	Ref   string   `json:"ref,omitzero"`
+	Calls []string `json:"calls,omitzero"`
+	// Path is a file link's path, relative to the session directory, with
+	// the lines its fragment names (#L12 or #L12-L20).
+	Path    string `json:"path,omitzero"`
+	Line    int    `json:"line,omitzero"`
+	EndLine int    `json:"end_line,omitzero"`
+	// Invalid says why a link is drawn as plain words.
+	Invalid string `json:"invalid,omitzero"`
 }
 
 // ModelCall describes one model call, for clients to show; the model

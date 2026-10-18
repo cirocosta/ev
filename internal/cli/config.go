@@ -126,6 +126,16 @@ func (p paths) tailscale() bool {
 	return file.Tailscale == nil || *file.Tailscale
 }
 
+// annotations reports whether answers carry marks: off unless
+// ~/.ev/settings.json says "annotations": true or EV_ANNOTATIONS=on.
+func (p paths) annotations(getenv func(string) string) bool {
+	var file struct {
+		Annotations bool `json:"annotations"`
+	}
+	readJSON(filepath.Join(p.ConfigDir, "settings.json"), &file)
+	return file.Annotations || getenv("EV_ANNOTATIONS") == "on"
+}
+
 // readJSON decodes an optional config file into v; a missing or invalid
 // file leaves v as it is.
 func readJSON(path string, v any) {
