@@ -273,8 +273,9 @@ pub struct Server {
 }
 
 /// The local server and every tailnet machine that runs one. The local
-/// server answers for the tailnet; without one, it is the only server.
-/// The viewer never starts a server.
+/// server answers for the tailnet; without one, or when the tailnet
+/// cannot be listed, it is the only server. The viewer never starts a
+/// server.
 pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
     let info = local.info()?;
     if !APIS.contains(&info.api) {
@@ -293,10 +294,9 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
         local: true,
         host: info.host.clone(),
     };
-    let machines = match local.machines() {
-        Ok(machines) => machines,
-        Err(err) if err.code() == Some("not_found") => return Ok(vec![only_local()]),
-        Err(err) => return Err(err),
+    // a tailnet that fails to list must not hide the local sessions.
+    let Ok(machines) = local.machines() else {
+        return Ok(vec![only_local()]);
     };
     let mut servers = Vec::new();
     for m in machines {
@@ -310,8 +310,9 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
                     host: m.host,
                 },
             );
-        } else if !m.url.is_empty() {
-            let client = Client::from_url(&m.url, local.id.clone())?;
+        } else if let Ok(client) = Client::from_url(&m.url, local.id.clone()) {
+            // a machine without a server, or with an address this client
+            // cannot use, is left out.
             servers.push(Server {
                 machine: m.name,
                 client,

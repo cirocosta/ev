@@ -78,7 +78,7 @@ pub struct ToolResult {
     pub interrupted: bool,
 }
 
-/// A subagent session. `session` is a full id, or the short id a call
+/// A subagent session. `session` is a full id, or the id prefix a call
 /// named when it continued an earlier child.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Child {
@@ -128,11 +128,9 @@ impl Transcript {
             Some(input.text.clone())
         });
         if let Err(err) = self.state.apply(e) {
-            // step over an event in sequence that the fold refused, such
-            // as a type from a newer server, so the rest still shows.
-            if e.seq == self.state.last_seq + 1 {
-                self.state.last_seq = e.seq;
-            }
+            // step over an event that the fold refused, such as a type from
+            // a newer server, so the rest still shows.
+            self.state.skip(e.seq);
             self.note(Note::Error(err));
             return;
         }
@@ -157,6 +155,12 @@ impl Transcript {
             TYPE_CLOSE => self.note(Note::Close { time: e.time }),
             _ => {}
         }
+    }
+
+    /// Records an event that could not even be decoded, and steps over it.
+    pub fn unreadable(&mut self, seq: u64, message: String) {
+        self.state.skip(seq);
+        self.note(Note::Error(FoldError { seq, message }));
     }
 
     /// The turns, oldest first.
@@ -300,10 +304,12 @@ fn child(parent: &str, call: &ToolCall) -> Option<Child> {
             .to_string()
     };
     let named = argument("session");
-    let session = if !named.is_empty() && argument("task").is_empty() {
-        named
-    } else {
+    // a call that names a session waits on that child again, as
+    // subagent.Run does, whatever its task says.
+    let session = if named.is_empty() {
         child_id(parent, &call.id)
+    } else {
+        named
     };
     Some(Child {
         session,

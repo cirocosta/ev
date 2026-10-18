@@ -24,6 +24,9 @@ pub enum Signal {
     Reset,
     /// A persisted event or a live frame other than a keep-alive.
     Event(Box<Event>),
+    /// A persisted event that could not be decoded, with why; the follow
+    /// moves past it.
+    Unreadable(u64, String),
 }
 
 enum End {
@@ -96,8 +99,22 @@ impl Client {
             if line.trim().is_empty() {
                 continue;
             }
-            let e: Event =
-                serde_json::from_str(&line).map_err(|err| Error::Decode(err.to_string()))?;
+            let e: Event = match serde_json::from_str(&line) {
+                Ok(e) => e,
+                Err(err) => {
+                    // the next event of the log, in a shape this viewer
+                    // cannot read: report it and move past it, since
+                    // reconnecting would only replay it.
+                    let seq = unreadable_seq(&line)
+                        .filter(|seq| *seq == *after + 1)
+                        .ok_or_else(|| Error::Decode(err.to_string()))?;
+                    *after = seq;
+                    if handle(Signal::Unreadable(seq, err.to_string())).is_break() {
+                        return Ok(End::Stop);
+                    }
+                    continue;
+                }
+            };
             if e.kind == TYPE_PING {
                 continue;
             }
@@ -116,5 +133,26 @@ impl Client {
             std::io::ErrorKind::UnexpectedEof,
             "the event stream ended",
         )))
+    }
+}
+
+/// The sequence number of a line that is JSON but not a readable event.
+fn unreadable_seq(line: &str) -> Option<u64> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    value.get("seq")?.as_u64().filter(|seq| *seq > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unreadable_seq;
+
+    #[test]
+    fn finds_the_sequence_of_an_unreadable_event() {
+        assert_eq!(
+            unreadable_seq(r#"{"seq":7,"type":"compact","compact":{"start":-1}}"#),
+            Some(7)
+        );
+        assert_eq!(unreadable_seq(r#"{"type":"status"}"#), None);
+        assert_eq!(unreadable_seq("not json"), None);
     }
 }

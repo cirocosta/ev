@@ -200,3 +200,32 @@ fn titles_and_child_ids_match_go() {
         "c3a1ab727d7818f46ffd0f3433f2227b"
     );
 }
+
+#[test]
+fn a_named_session_wins_over_a_task() {
+    let lines = [
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"c3a1ab727d7818f46ffd0f3433f2227b","cwd":"/"}}"#,
+        r#"{"seq":2,"time":"2026-10-18T10:00:01Z","type":"input","input":{"id":"i","text":"go","mode":"queue"}}"#,
+        r#"{"seq":3,"time":"2026-10-18T10:00:01Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+        r#"{"seq":4,"time":"2026-10-18T10:00:02Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"c","name":"subagent","arguments":{"machine":"xps","session":"5d78c948","task":"and also this"}}]}}"#,
+    ];
+    let events: Vec<Event> = lines
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let t = Transcript::from_events(&events);
+    let turn = only_turn(&t);
+    assert_eq!(
+        tools(turn)[0].child.as_ref().map(|c| c.session.as_str()),
+        Some("5d78c948")
+    );
+}
+
+#[test]
+fn an_undecodable_event_is_noted_and_stepped_over() {
+    let mut t = Transcript::from_events(&load("subagent")[..3]);
+    t.unreadable(4, "missing field `role`".into());
+    assert_eq!(t.state.last_seq, 4);
+    let turn = only_turn(&t);
+    assert!(matches!(&turn.items[0], Item::Note(Note::Error(err)) if err.seq == 4));
+}

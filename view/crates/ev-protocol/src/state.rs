@@ -24,6 +24,7 @@ pub struct State {
     pub approval: Option<Approval>,
     pub closed: bool,
     pub usage: Usage,
+    /// Changed only by `apply` and `skip`.
     pub last_seq: u64,
 
     queue: Vec<Input>,
@@ -83,6 +84,17 @@ impl State {
         Ok(())
     }
 
+    /// Steps over the next event without folding it, for a viewer that
+    /// keeps showing a log after an event it cannot read. It reports
+    /// whether `seq` was the next sequence number.
+    pub fn skip(&mut self, seq: u64) -> bool {
+        if seq != self.last_seq + 1 {
+            return false;
+        }
+        self.last_seq = seq;
+        true
+    }
+
     /// The input that is accepted but not yet delivered.
     pub fn queue(&self) -> &[Input] {
         &self.queue
@@ -129,7 +141,8 @@ impl State {
     fn apply_turn_start(&mut self, e: &Event) -> Result<(), String> {
         match &e.turn_start {
             Some(start) if self.turn.is_none() => {
-                self.turn = Some(start.id.clone());
+                // an empty id leaves the session idle, as in go.
+                self.turn = (!start.id.is_empty()).then(|| start.id.clone());
                 Ok(())
             }
             _ => Err("turn start while a turn is open".into()),
