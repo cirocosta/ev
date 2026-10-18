@@ -13,7 +13,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ev_protocol::{Answer, Change, Decision, Input, Parent, Time};
+use ev_protocol::{Answer, Change, Decision, Input, Parent, Question, Time};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -143,6 +143,54 @@ pub struct SessionInfo {
     /// it.
     #[serde(default)]
     pub plan: Option<PlanProgress>,
+    /// The model and effort of the next turn, from servers that list them.
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    /// What the running turn does, such as `responding`.
+    #[serde(default)]
+    pub activity: String,
+    /// When the running turn started.
+    #[serde(default)]
+    pub started: Option<Time>,
+    /// How the last finished turn ended.
+    #[serde(default)]
+    pub ended: Option<Ended>,
+    /// The approval that waits for the reader.
+    #[serde(default)]
+    pub approval: Option<PendingApproval>,
+    /// The question that waits for the reader.
+    #[serde(default)]
+    pub question: Option<Question>,
+}
+
+impl SessionInfo {
+    /// Whether the last turn failed.
+    pub fn failed(&self) -> bool {
+        self.ended.as_ref().is_some_and(|e| e.status == "failed")
+    }
+}
+
+/// How a turn ended: `done`, `interrupted`, or `failed` with its error.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Ended {
+    pub time: Time,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub error: String,
+}
+
+/// A waiting approval as a listing shows it: the tool, what it would
+/// change, and its call's arguments in one line.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct PendingApproval {
+    pub id: String,
+    pub tool: String,
+    pub effect: String,
+    pub hint: String,
 }
 
 /// How far a session's plan has come: the done and total steps, and the
@@ -606,6 +654,21 @@ mod tests {
             refusal(502, b"bad gateway\n").to_string(),
             "bad gateway (502)"
         );
+    }
+
+    #[test]
+    fn decodes_what_waits_in_listings() {
+        let raw = r#"[{"id":"a","cwd":"/w","status":"approval","updated":"2026-10-18T10:00:00Z","model":"m","started":"2026-10-18T09:58:00Z","activity":"running shell","approval":{"id":"p","call_id":"c","tool":"shell","effect":"run make in /w","hint":"make"},"ended":{"time":"2026-10-18T09:00:00Z","status":"failed","error":"boom"}},{"id":"b","cwd":"/w","status":"question","updated":"2026-10-18T10:00:00Z","question":{"id":"q","call_id":"c","questions":[{"question":"Which?","options":[{"title":"x"}]}]}},{"id":"c","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}]"#;
+        let infos: Vec<SessionInfo> = serde_json::from_str(raw).unwrap();
+        let approval = infos[0].approval.as_ref().unwrap();
+        assert_eq!(
+            (approval.id.as_str(), approval.hint.as_str()),
+            ("p", "make")
+        );
+        assert!(infos[0].failed() && infos[0].started.is_some());
+        let question = infos[1].question.as_ref().unwrap();
+        assert_eq!(question.questions[0].options[0].title, "x");
+        assert!(infos[2].approval.is_none() && infos[2].ended.is_none() && !infos[2].failed());
     }
 
     #[test]

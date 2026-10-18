@@ -1426,6 +1426,13 @@ mod tests {
             repo: repo.into(),
             label: None,
             plan: None,
+            model: String::new(),
+            effort: String::new(),
+            activity: String::new(),
+            started: None,
+            ended: None,
+            approval: None,
+            question: None,
         }
     }
 
