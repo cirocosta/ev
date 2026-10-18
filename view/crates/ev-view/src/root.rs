@@ -25,8 +25,11 @@ pub struct Root {
     /// Why the last request to open a session failed.
     notice: Option<String>,
     session_events: Option<Subscription>,
-    /// Project groups the reader folded, by machine and directory.
-    folded: HashSet<(String, String)>,
+    /// Machines the reader folded, by name.
+    folded_machines: HashSet<String>,
+    /// Project groups the reader opened, by machine and directory; they
+    /// start folded.
+    opened: HashSet<(String, String)>,
     /// Sessions whose subagents show under them, by machine and id.
     unfolded: HashSet<(String, String)>,
     _machines: Task<()>,
@@ -55,7 +58,8 @@ impl Root {
             open: open.map(|prefix| (String::new(), prefix)),
             notice: None,
             session_events: None,
-            folded: HashSet::new(),
+            folded_machines: HashSet::new(),
+            opened: HashSet::new(),
             unfolded: HashSet::new(),
             _machines: task,
         }
@@ -105,6 +109,7 @@ impl Root {
             return;
         }
         self.selected = Some((machine.clone(), id.clone()));
+        self.reveal(&machine, &id);
         // a newer choice replaces a request still waiting for its session.
         self.open = None;
         self.notice = None;
@@ -183,6 +188,37 @@ impl Root {
             .into_any_element()
     }
 
+    /// Opens the machine, project, and parent that hold a session, so the
+    /// sidebar shows it.
+    fn reveal(&mut self, machine: &str, id: &str) {
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        let Some(sessions) = machines
+            .iter()
+            .find(|m| m.server.machine == machine)
+            .and_then(|m| m.sessions.as_ref().ok())
+        else {
+            return;
+        };
+        let Some(mut s) = sessions.iter().find(|s| s.id == id) else {
+            return;
+        };
+        // a nested subagent shows under its parent, in the parent's project.
+        if let Some(parent) = s
+            .parent
+            .as_ref()
+            .and_then(|p| sessions.iter().find(|o| o.id == p.session))
+        {
+            self.unfolded
+                .insert((machine.to_string(), parent.id.clone()));
+            s = parent;
+        }
+        self.folded_machines.remove(machine);
+        self.opened
+            .insert((machine.to_string(), project_key(&s.cwd)));
+    }
+
     fn machine(
         &self,
         m: &MachineSessions,
@@ -195,27 +231,46 @@ impl Root {
             .as_ref()
             .map(|h| format!("{} CPU", h.cpus))
             .unwrap_or_default();
+        let name = m.server.machine.clone();
+        let open = !self.folded_machines.contains(&name);
         let mut group = div().flex().flex_col().pt_2().child(
-            div()
+            clickable(gpui::ElementId::Name(format!("machine/{name}").into()))
+                .h(px(28.))
                 .px_2()
-                .pb_1()
                 .flex()
                 .items_center()
+                .rounded_md()
                 .text_xs()
-                .child(div().size(px(6.)).rounded_full().bg(if m.sessions.is_ok() {
-                    theme::added()
-                } else {
-                    theme::faint()
+                .hover(|h| h.bg(theme::hover()))
+                .on_click(cx.listener(move |root, _, _, cx| {
+                    if !root.folded_machines.remove(&name) {
+                        root.folded_machines.insert(name.clone());
+                    }
+                    cx.notify();
                 }))
+                .child(chevron(open))
                 .child(
                     div()
-                        .ml_2()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme::muted())
                         .child(m.server.machine.clone()),
                 )
+                .child(
+                    div()
+                        .ml_2()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(if m.sessions.is_ok() {
+                            theme::added()
+                        } else {
+                            theme::faint()
+                        }),
+                )
                 .child(div().ml_auto().text_color(theme::faint()).child(cpus)),
         );
+        if !open {
+            return group.into_any_element();
+        }
         let sessions = match &m.sessions {
             Ok(sessions) => sessions,
             Err(why) => {
@@ -234,7 +289,7 @@ impl Root {
         let (top, children) = nest(sessions);
         for (cwd, members) in by_project(&top) {
             let key = (machine.clone(), cwd.clone());
-            let open = !self.folded.contains(&key);
+            let open = self.opened.contains(&key);
             group = group.child(self.project_header(key, members.len(), cx));
             if !open {
                 continue;
@@ -245,10 +300,7 @@ impl Root {
                     .filter(|c| c.parent.as_ref().is_some_and(|p| p.session == s.id))
                     .collect();
                 let key = (machine.clone(), s.id.clone());
-                let selected_child = mine
-                    .iter()
-                    .any(|c| self.selected.as_ref() == Some(&(machine.clone(), c.id.clone())));
-                let unfolded = selected_child || self.unfolded.contains(&key);
+                let unfolded = self.unfolded.contains(&key);
                 group = group.child(self.session_row(m, s, mine.len(), unfolded, now, cx));
                 if unfolded {
                     for child in mine {
@@ -274,7 +326,7 @@ impl Root {
         count: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = !self.folded.contains(&key);
+        let open = self.opened.contains(&key);
         let (machine, cwd) = key.clone();
         clickable(gpui::ElementId::Name(
             format!("project/{machine}/{cwd}").into(),
@@ -288,8 +340,8 @@ impl Root {
         .text_xs()
         .hover(|h| h.bg(theme::hover()))
         .on_click(cx.listener(move |root, _, _, cx| {
-            if !root.folded.remove(&key) {
-                root.folded.insert(key.clone());
+            if !root.opened.remove(&key) {
+                root.opened.insert(key.clone());
             }
             cx.notify();
         }))
@@ -458,12 +510,28 @@ fn nest(sessions: &[SessionInfo]) -> (Vec<&SessionInfo>, Vec<&SessionInfo>) {
 fn by_project<'a>(sessions: &[&'a SessionInfo]) -> Vec<(String, Vec<&'a SessionInfo>)> {
     let mut groups: Vec<(String, Vec<&SessionInfo>)> = Vec::new();
     for &s in sessions {
-        match groups.iter_mut().find(|(cwd, _)| *cwd == s.cwd) {
+        let key = project_key(&s.cwd);
+        match groups.iter_mut().find(|(cwd, _)| *cwd == key) {
             Some((_, members)) => members.push(s),
-            None => groups.push((s.cwd.clone(), vec![s])),
+            None => groups.push((key, vec![s])),
         }
     }
     groups
+}
+
+/// A directory as the sidebar groups it: on macOS `/tmp` and `/var` are
+/// links into `/private`, so both spellings name one project.
+fn project_key(cwd: &str) -> String {
+    match cwd.strip_prefix("/private") {
+        Some(rest)
+            if ["/tmp", "/var"]
+                .iter()
+                .any(|d| rest == *d || rest.starts_with(&format!("{d}/"))) =>
+        {
+            rest.to_string()
+        }
+        _ => cwd.to_string(),
+    }
 }
 
 /// A directory by its last two parts, such as `cirocosta/ev`.
@@ -507,5 +575,18 @@ impl Render for Root {
             .text_base()
             .child(self.sidebar(cx))
             .child(main)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_tmp_is_tmp() {
+        assert_eq!(project_key("/private/tmp/ev-live"), "/tmp/ev-live");
+        assert_eq!(project_key("/private/var"), "/var");
+        assert_eq!(project_key("/private/tmpfoo"), "/private/tmpfoo");
+        assert_eq!(project_key("/Users/x/ev"), "/Users/x/ev");
     }
 }
