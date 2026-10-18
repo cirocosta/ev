@@ -3,8 +3,11 @@ package subagent
 import (
 	"context"
 	"fmt"
+	"time"
 
+	"github.com/cirocosta/ev/internal/client"
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/server"
 )
 
 // relay asks the parent session to answer one approval of the child.
@@ -50,12 +53,40 @@ func (w *waiter) startRelay(approval event.Approval) *relay {
 		if !decision.Approved {
 			decision.Reason = "denied in the parent session"
 		}
-		// Decide retries until the answer arrives or ctx ends; a refusal,
-		// such as a user who took control of the child, is final.
-		_ = w.target.client.Decide(ctx, w.child, decision)
+		w.decide(ctx, decision)
 	}()
 	return r
 }
+
+// decide sends the user's answer until it arrives, until the approval no
+// longer waits, which cancels ctx, or until the child can never take it.
+// Other refusals clear on their own: a tailnet owner check while Tailscale
+// restarts, or a proxy error.
+func (w *waiter) decide(ctx context.Context, decision event.Decision) {
+	for {
+		err := w.target.client.Decide(ctx, w.child, decision)
+		if err == nil || final(err) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(decideRetry):
+		}
+	}
+}
+
+// final reports a refusal that sending again cannot change: a user took
+// control of the child, or the child is gone.
+func final(err error) bool {
+	return client.IsCode(err, server.CodeNotController) ||
+		client.IsCode(err, server.CodeClosed) ||
+		client.IsCode(err, server.CodeNotFound)
+}
+
+// decideRetry is the pause before a decision is sent again; a variable so
+// that tests can shorten it.
+var decideRetry = time.Second
 
 // stopRelay withdraws the relayed approval, if any, and waits until the
 // parent session no longer asks.

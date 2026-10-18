@@ -79,7 +79,8 @@ type world struct {
 	// cursor refuses the next resumed event stream of the other machine.
 	cursor  atomic.Bool
 	streams atomic.Int32
-	// decideFails fails this many of the other machine's next decisions.
+	// decideFails fails this many of the other machine's next decisions,
+	// in turn with a refusal that clears, a proxy error, and a drop.
 	decideFails atomic.Int32
 	runner      *Runner
 }
@@ -99,8 +100,11 @@ func newWorld(t *testing.T) *world {
 		if strings.HasSuffix(r.URL.Path, "/events") {
 			w.streams.Add(1)
 		}
-		if strings.HasSuffix(r.URL.Path, "/decide") && w.decideFails.Add(-1) >= 0 {
-			panic(http.ErrAbortHandler) // the decision is lost in transit.
+		if strings.HasSuffix(r.URL.Path, "/decide") {
+			if n := w.decideFails.Add(-1); n >= 0 {
+				failDecision(rw, n)
+				return
+			}
 		}
 		if r.URL.Query().Get("after") > "0" && w.cursor.CompareAndSwap(true, false) {
 			rw.WriteHeader(http.StatusConflict)
@@ -438,10 +442,16 @@ func TestInterruptLeavesAUserControlledChild(t *testing.T) {
 }
 
 func TestApprovalRelay(t *testing.T) {
-	for _, approve := range []bool{true, false} {
+	defer func(old time.Duration) { decideRetry = old }(decideRetry)
+	decideRetry = 10 * time.Millisecond
+	// on xps, decisions that fail are sent again; the user is asked once.
+	for _, test := range []struct {
+		machine string
+		approve bool
+	}{{"mac", true}, {"xps", true}, {"xps", false}} {
+		approve := test.approve
 		w := newWorld(t)
-		// lost decisions are sent again; the user is asked once.
-		w.decideFails.Store(2)
+		w.decideFails.Store(3)
 		call := newCall(t, "c")
 		call.Permissions = event.Ask
 		var effects []string
@@ -449,9 +459,9 @@ func TestApprovalRelay(t *testing.T) {
 			effects = append(effects, effect)
 			return approve, nil
 		}
-		result, failed := w.run(t, call, tool.SubagentRequest{Task: "shell", Machine: "xps"})
+		result, failed := w.run(t, call, tool.SubagentRequest{Task: "shell", Machine: test.machine})
 		child := event.ChildID(call.Session, call.ID)
-		prefix := "subagent on xps " + event.Short(child) + ": run echo hi in "
+		prefix := "subagent on " + test.machine + " " + event.Short(child) + ": run echo hi in "
 		if len(effects) != 1 || !strings.HasPrefix(effects[0], prefix) {
 			t.Fatalf("effects = %q", effects)
 		}
@@ -460,7 +470,7 @@ func TestApprovalRelay(t *testing.T) {
 			want = "after: the user denied this action"
 		}
 		if failed || !strings.Contains(result, want) {
-			t.Fatalf("approve %v: result = %q, failed %v", approve, result, failed)
+			t.Fatalf("%+v: result = %q, failed %v", test, result, failed)
 		}
 	}
 }
@@ -692,5 +702,21 @@ func TestStatusCountsWaitingCalls(t *testing.T) {
 		case <-deadline:
 			t.Fatal("no row counts two waiting calls")
 		}
+	}
+}
+
+// failDecision fails a decision as a server or proxy may: a JSON refusal
+// that clears later, a bare proxy error, or a dropped connection.
+func failDecision(rw http.ResponseWriter, n int32) {
+	switch n % 3 {
+	case 2:
+		rw.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(rw).Encode(server.ErrorBody{
+			Error: "cannot tell who is calling", Code: server.CodeUnauthorized,
+		})
+	case 1:
+		rw.WriteHeader(http.StatusBadGateway)
+	default:
+		panic(http.ErrAbortHandler)
 	}
 }
