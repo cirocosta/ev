@@ -108,6 +108,10 @@ pub struct SessionInfo {
     pub shells: u32,
     #[serde(default)]
     pub parent: Option<Parent>,
+    /// The origin remote of the checkout at `cwd`, such as
+    /// `github.com/cirocosta/ev`; empty from older servers.
+    #[serde(default)]
+    pub repo: String,
 }
 
 /// One entry of `GET /v1/machines`.
