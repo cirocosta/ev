@@ -77,6 +77,8 @@ impl Composer<'_> {
         let waiting = self.waiting.iter().map(waiting_row);
         let footer = footer(&self.control, self.empty, send);
         let field = div()
+            .flex()
+            .flex_col()
             .px_4()
             .pt_3()
             .pb_2()
@@ -167,12 +169,14 @@ fn footer(control: &Control, empty: bool, send: OnClick) -> gpui::Div {
         })
         .child(label);
     div()
+        .w_full()
         .mt_2()
         .flex()
         .items_center()
         .text_xs()
         .child(
             div()
+                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
@@ -180,7 +184,6 @@ fn footer(control: &Control, empty: bool, send: OnClick) -> gpui::Div {
         )
         .child(
             div()
-                .ml_auto()
                 .pl_3()
                 .flex_none()
                 .text_color(theme::faint())
