@@ -407,3 +407,25 @@ func TestInstructionPathsStopAtHome(t *testing.T) {
 		t.Fatalf("outside home = %v", got)
 	}
 }
+
+func TestManySessionsRunAtOnce(t *testing.T) {
+	const n = 50
+	steps := make([]step, 0, 2*n)
+	for range n {
+		steps = append(steps, call("shell", `{"action":"run","command":"echo hi"}`), say("ok"))
+	}
+	h := newHarness(t, steps...)
+	var wg sync.WaitGroup
+	for range n {
+		wg.Go(func() {
+			s := h.create(event.FullAccess)
+			sub := s.Subscribe(0)
+			defer sub.Close()
+			submit(t, s, "a", event.Queue, "go")
+			if end := await(t, sub, event.TypeTurnEnd); end.TurnEnd.Status != event.Done {
+				t.Errorf("turn end = %+v", end.TurnEnd)
+			}
+		})
+	}
+	wg.Wait()
+}
