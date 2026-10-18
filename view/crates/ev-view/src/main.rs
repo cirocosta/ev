@@ -4,9 +4,11 @@ mod cards;
 mod cli;
 mod dump;
 mod feed;
+mod inspector;
 mod markdown;
 mod root;
 mod session;
+mod summary;
 mod theme;
 mod tools;
 

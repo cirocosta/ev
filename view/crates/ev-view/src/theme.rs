@@ -34,6 +34,10 @@ pub fn accent() -> Rgba {
     rgb(0x007f_b0ff)
 }
 
+pub fn model() -> Rgba {
+    rgb(0x004b_5d80)
+}
+
 pub fn tool() -> Rgba {
     rgb(0x00f2_a65a)
 }

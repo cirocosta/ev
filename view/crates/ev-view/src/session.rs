@@ -13,7 +13,9 @@ use gpui::{
 
 use crate::cards;
 use crate::feed::{self, Followed};
+use crate::inspector;
 use crate::markdown::{self, Block};
+use crate::summary;
 use crate::theme;
 
 /// Asks the window to open another session, such as a subagent's.
@@ -169,7 +171,7 @@ impl SessionView {
 
     fn status_line(&self) -> String {
         let s = &self.transcript.state;
-        let mut parts = vec![
+        [
             format!("{} {}", s.session.settings.model, s.session.settings.effort),
             s.session.settings.permissions.clone(),
             format!("{} turns", self.transcript.turns().count()),
@@ -177,26 +179,26 @@ impl SessionView {
                 "{} in / {} out",
                 s.usage.input_tokens, s.usage.output_tokens
             ),
-        ];
+            self.status(),
+        ]
+        .join(" · ")
+    }
+
+    /// What the session is doing, or why the view lost it.
+    fn status(&self) -> String {
+        let s = &self.transcript.state;
         match &self.connection {
-            Connection::Connecting => parts.push("connecting".into()),
-            Connection::Live if s.turn.is_some() => {
-                parts.push(if self.activity.is_empty() {
-                    "running".into()
-                } else {
-                    self.activity.clone()
-                });
+            Connection::Connecting => "connecting".into(),
+            Connection::Live if s.turn.is_some() && !self.activity.is_empty() => {
+                self.activity.clone()
             }
-            Connection::Live => parts.push(if s.closed {
-                "closed".into()
-            } else {
-                "idle".into()
-            }),
-            Connection::Lost(why) => parts.push(format!("reconnecting: {why}")),
-            Connection::Ended(None) => parts.push("closed".into()),
-            Connection::Ended(Some(why)) => parts.push(format!("stopped: {why}")),
+            Connection::Live if s.turn.is_some() => "running".into(),
+            Connection::Live if s.closed => "closed".into(),
+            Connection::Live => "idle".into(),
+            Connection::Lost(why) => format!("reconnecting: {why}"),
+            Connection::Ended(None) => "closed".into(),
+            Connection::Ended(Some(why)) => format!("stopped: {why}"),
         }
-        parts.join(" · ")
     }
 
     fn render_row(&self, ix: usize, view: &Entity<Self>) -> AnyElement {
@@ -296,39 +298,53 @@ impl Render for SessionView {
         } else {
             self.transcript.state.title.clone()
         };
-        div()
+        let summary = summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset());
+        let inspector = inspector::render(
+            &self.transcript,
+            &summary,
+            &self.machine,
+            &self.status(),
+            &view,
+        );
+        let header = div()
+            .px_8()
+            .pt_6()
+            .pb_3()
             .flex()
             .flex_col()
+            .gap_1()
+            .child(div().text_xl().child(title))
+            .child(
+                div()
+                    .font_family(theme::MONO)
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child(format!(
+                        "{} · {} · {}",
+                        self.machine,
+                        short(&self.id),
+                        self.status_line()
+                    )),
+            );
+        let transcript = list(self.list.clone(), move |ix, _window, cx| {
+            view.read(cx).render_row(ix, &view)
+        })
+        .flex_1()
+        .pb(Pixels::from(24.));
+        div()
+            .flex()
             .size_full()
             .child(
                 div()
-                    .px_8()
-                    .pt_6()
-                    .pb_3()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .child(div().text_xl().child(title))
-                    .child(
-                        div()
-                            .font_family(theme::MONO)
-                            .text_xs()
-                            .text_color(theme::muted())
-                            .child(format!(
-                                "{} · {} · {}",
-                                self.machine,
-                                short(&self.id),
-                                self.status_line()
-                            )),
-                    ),
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(header)
+                    .child(transcript),
             )
-            .child(
-                list(self.list.clone(), move |ix, _window, cx| {
-                    view.read(cx).render_row(ix, &view)
-                })
-                .flex_1()
-                .pb(Pixels::from(24.)),
-            )
+            .child(inspector)
     }
 }
 
