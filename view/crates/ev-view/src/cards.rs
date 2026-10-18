@@ -13,7 +13,7 @@ use crate::icons::{self, Icon};
 use crate::markdown::{self, Block};
 use crate::session::{Key, SessionView};
 use crate::theme;
-use crate::tools::{self, Body, Status, Tone};
+use crate::tools::{self, Body, CaseStatus, Status, TestCase, TestFile, Tests, Tone};
 
 /// The most text an expanded call lays out, so one huge result cannot
 /// stall the window.
@@ -436,6 +436,205 @@ pub fn tool(
     card.into_any_element()
 }
 
+/// A shell call that ran tests: a flask, red when any failed, and how
+/// many ran; its files show in the rows under it while `open`.
+pub fn tests(
+    row: usize,
+    key: Key,
+    tool: &ToolCallItem,
+    tests: &Tests,
+    open: bool,
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    let toggle = view.clone();
+    let failed = tests.failed > 0;
+    let color = if failed {
+        theme::danger()
+    } else {
+        theme::faint()
+    };
+    let ran = format!("Ran {}", tools::count_tests(tests.total, 0));
+    call_line(ElementId::NamedInteger("tool".into(), row as u64))
+        .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
+        .child(
+            div()
+                .w(px(MARK_WIDTH))
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(icons::icon(Icon::FlaskConical, 14., color)),
+        )
+        .child(div().flex_none().text_color(theme::muted()).child(ran))
+        .when(failed, |line| {
+            line.child(
+                div()
+                    .flex_none()
+                    .text_color(theme::danger())
+                    .child(format!(", {} failed", tests.failed)),
+            )
+        })
+        .child(
+            div()
+                .ml_2()
+                .min_w_0()
+                .truncate()
+                .font_family(theme::MONO)
+                .text_xs()
+                .text_color(theme::faint())
+                .child(tools::hint(&tool.call)),
+        )
+        .children(details(tools::details(&tool.call, tool.result.as_ref())))
+        .child(disclosure(open))
+        .into_any_element()
+}
+
+/// A row under a call, hung from a thin rule under its mark.
+pub fn hang(body: impl IntoElement) -> AnyElement {
+    div()
+        .ml(px(MARK_CENTER))
+        .pl(px(MARK_WIDTH - MARK_CENTER - 1.))
+        .border_l_1()
+        .border_color(theme::border())
+        .child(body)
+        .into_any_element()
+}
+
+/// The width of the column that holds a test row's icon.
+const TEST_MARK: f32 = 18.;
+
+type Toggle = Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static>;
+
+/// A line of a test run that opens and folds.
+fn test_line(id: ElementId, toggle: Option<Toggle>) -> Stateful<Div> {
+    let line = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(22.))
+        .px_1()
+        .mx(px(-4.))
+        .rounded_md()
+        .text_sm();
+    match toggle {
+        Some(toggle) => line
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .hover(|line| line.bg(theme::hover()))
+            .on_click(toggle),
+        None => line,
+    }
+}
+
+fn test_mark(icon: Icon, color: gpui::Rgba) -> Div {
+    div()
+        .w(px(TEST_MARK))
+        .flex_none()
+        .flex()
+        .items_center()
+        .child(icons::icon(icon, 13., color))
+}
+
+/// A file of a test run and how many of its tests ran and failed: faint
+/// when all passed, red when any failed.
+pub fn test_file(
+    row: usize,
+    file: &TestFile,
+    open: bool,
+    toggle: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let color = if file.failed {
+        theme::danger()
+    } else {
+        theme::faint()
+    };
+    let opens = !file.cases.is_empty();
+    let mut line = test_line(
+        ElementId::NamedInteger("test".into(), row as u64),
+        opens.then(|| Box::new(toggle) as Toggle),
+    )
+    .text_color(color)
+    .child(test_mark(Icon::FileCode, color))
+    .child(div().min_w_0().truncate().child(file.name.clone()))
+    .child(div().flex_none().child(format!(", {}", file.summary)));
+    if opens {
+        line = line.child(disclosure(open));
+    }
+    line.into_any_element()
+}
+
+/// A case of a test run: a faint check when it passed, a red cross when
+/// it failed; open, it shows why.
+pub fn test_case(
+    row: usize,
+    case: &TestCase,
+    open: bool,
+    toggle: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    let (icon, icon_color, color) = match case.status {
+        CaseStatus::Pass => (Icon::Check, theme::faint(), theme::muted()),
+        CaseStatus::Fail => (Icon::X, theme::danger(), theme::danger()),
+        CaseStatus::Skip => (Icon::Circle, theme::faint(), theme::faint()),
+    };
+    let mut line = test_line(
+        ElementId::NamedInteger("test".into(), row as u64),
+        case.opens().then(|| Box::new(toggle) as Toggle),
+    )
+    .child(test_mark(icon, icon_color))
+    .child(
+        div()
+            .min_w_0()
+            .truncate()
+            .text_color(color)
+            .child(case.name.clone()),
+    );
+    if case.status == CaseStatus::Skip {
+        line = line.child(
+            div()
+                .ml_2()
+                .flex_none()
+                .text_xs()
+                .text_color(theme::faint())
+                .child("skipped"),
+        );
+    }
+    if let Some(duration) = &case.duration {
+        line = line.child(
+            div()
+                .ml_2()
+                .flex_none()
+                .text_xs()
+                .text_color(theme::faint())
+                .child(duration.clone()),
+        );
+    }
+    if case.opens() {
+        line = line.child(disclosure(open));
+    }
+    let card = div().pl(px(TEST_MARK)).flex().flex_col().child(line);
+    if !open {
+        return card.into_any_element();
+    }
+    let mut block = div()
+        .max_w_full()
+        .flex()
+        .flex_col()
+        .rounded(px(8.))
+        .overflow_hidden()
+        .bg(theme::code_bg());
+    if !case.message.is_empty() {
+        block = block.child(output_block(cap(&case.message), theme::code()));
+    }
+    if !case.location.is_empty() {
+        let location = output_block(case.location.clone(), theme::faint())
+            .when(!case.message.is_empty(), |b| {
+                b.border_t_1().border_color(theme::border())
+            });
+        block = block.child(location);
+    }
+    card.child(div().pl(px(TEST_MARK)).pt_0p5().pb_1().flex().child(block))
+        .into_any_element()
+}
+
 /// The plan of a turn: a line with its title and progress and, when
 /// open, its goal and its steps under a thin rule.
 pub fn plan(
@@ -567,9 +766,31 @@ pub fn run(
                 .text_color(theme::faint())
                 .child(tools::tally(calls.iter().map(|c| c.call.name.as_str()))),
         )
+        .children(tests_tally(calls))
         .children(details(sums(calls)))
     };
     line.child(disclosure(open)).into_any_element()
+}
+
+/// The tests a run ran, such as `, ran 40 tests, 2 failed`, with the
+/// failures in red.
+fn tests_tally(calls: &[&ToolCallItem]) -> Option<Div> {
+    let (tests, failed) = tools::run_tests(calls)?;
+    let ran = format!(", ran {}", tools::count_tests(tests, 0));
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .text_color(theme::faint())
+            .child(ran)
+            .when(failed > 0, |d| {
+                d.child(
+                    div()
+                        .text_color(theme::danger())
+                        .child(format!(", {failed} failed")),
+                )
+            }),
+    )
 }
 
 /// The lines a run added and removed, as diff colors show them.
