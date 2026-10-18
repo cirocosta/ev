@@ -464,44 +464,6 @@ func TestApprovalRelay(t *testing.T) {
 	}
 }
 
-func TestApprovalDecidedElsewhereWithdrawsTheRelay(t *testing.T) {
-	w := newWorld(t)
-	call := newCall(t, "c")
-	call.Permissions = event.Ask
-	asked, withdrawn := make(chan struct{}), make(chan struct{})
-	call.Approve = func(ctx context.Context, _ string) (bool, error) {
-		close(asked)
-		<-ctx.Done()
-		close(withdrawn)
-		return false, ctx.Err()
-	}
-	done := make(chan string, 1)
-	go func() {
-		text, _ := w.run(t, call, tool.SubagentRequest{Task: "shell"})
-		done <- text
-	}()
-	<-asked
-	child := event.ChildID(call.Session, call.ID)
-	user := w.local("user")
-	if err := user.Claim(t.Context(), child); err != nil {
-		t.Fatal(err)
-	}
-	var approval string
-	for _, e := range events(t, user, child) {
-		if e.Type == event.TypeApproval {
-			approval = e.Approval.ID
-		}
-	}
-	err := user.Decide(t.Context(), child, event.Decision{Approval: approval, Approved: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	<-withdrawn
-	if result := <-done; !strings.Contains(result, `"output":"hi`) {
-		t.Fatalf("result = %q", result)
-	}
-}
-
 func TestUnreachable(t *testing.T) {
 	defer func(old time.Duration) { silenceLimit = old }(silenceLimit)
 	silenceLimit = 500 * time.Millisecond

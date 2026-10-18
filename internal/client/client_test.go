@@ -38,7 +38,6 @@ func (echo) Complete(
 type testServer struct {
 	http   *httptest.Server
 	client *Client
-	dir    string
 }
 
 func start(t *testing.T) *testServer {
@@ -67,33 +66,16 @@ func start(t *testing.T) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &testServer{http: ts, client: c, dir: config.Dir}
+	return &testServer{http: ts, client: c}
 }
 
 func (s *testServer) create(t *testing.T) string {
 	t.Helper()
-	id := randomID()
+	id := event.NewID()
 	if _, err := s.client.Create(t.Context(), server.CreateRequest{ID: id}); err != nil {
 		t.Fatal(err)
 	}
 	return id
-}
-
-var (
-	idMu sync.Mutex
-	ids  int
-)
-
-func randomID() string {
-	idMu.Lock()
-	defer idMu.Unlock()
-	ids++
-	const hex = "0123456789abcdef"
-	b := []byte("00000000000000000000000000000000")
-	for i, n := len(b)-1, ids; n > 0; i, n = i-1, n/16 {
-		b[i] = hex[n%16]
-	}
-	return string(b)
 }
 
 // collect follows a session until stop returns true for an event.
@@ -119,7 +101,7 @@ func collect(t *testing.T, c *Client, o FollowOptions, stop func(event.Event) bo
 func TestAskFlowOverHTTP(t *testing.T) {
 	s := start(t)
 	id := s.create(t)
-	input := event.Input{ID: randomID(), Mode: event.Queue, Text: "hello"}
+	input := event.Input{ID: event.NewID(), Mode: event.Queue, Text: "hello"}
 	submitted := false
 	events := collect(t, s.client, FollowOptions{Session: id, Claim: true},
 		func(e event.Event) bool {
@@ -156,7 +138,7 @@ func TestFollowResumesAfterTheLastEvent(t *testing.T) {
 	if err := s.client.Submit(
 		t.Context(),
 		id,
-		event.Input{ID: randomID(), Mode: event.Queue, Text: "one"},
+		event.Input{ID: event.NewID(), Mode: event.Queue, Text: "one"},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +148,7 @@ func TestFollowResumesAfterTheLastEvent(t *testing.T) {
 	if err := s.client.Submit(
 		t.Context(),
 		id,
-		event.Input{ID: randomID(), Mode: event.Queue, Text: "two"},
+		event.Input{ID: event.NewID(), Mode: event.Queue, Text: "two"},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +201,7 @@ func TestReconnectionDoesNotTakeControlBack(t *testing.T) {
 		}
 		return lives == 2
 	})
-	input := event.Input{ID: randomID(), Mode: event.Queue, Text: "x"}
+	input := event.Input{ID: event.NewID(), Mode: event.Queue, Text: "x"}
 	if err := s.client.Submit(t.Context(), id, input); !IsCode(err, server.CodeNotController) {
 		t.Fatalf("a reconnected client took control back: %v", err)
 	}
@@ -249,7 +231,7 @@ func TestOnlyTheControllerActs(t *testing.T) {
 	if err := s.client.Submit(
 		t.Context(),
 		id,
-		event.Input{ID: randomID(), Mode: event.Queue, Text: "x"},
+		event.Input{ID: event.NewID(), Mode: event.Queue, Text: "x"},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +239,11 @@ func TestOnlyTheControllerActs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = other.Submit(t.Context(), id, event.Input{ID: randomID(), Mode: event.Queue, Text: "y"})
+	err = other.Submit(
+		t.Context(),
+		id,
+		event.Input{ID: event.NewID(), Mode: event.Queue, Text: "y"},
+	)
 	if !IsCode(err, server.CodeNotController) {
 		t.Fatalf("second client: %v", err)
 	}
@@ -323,11 +309,6 @@ func TestSocketClient(t *testing.T) {
 	}
 }
 
-func IsCode(err error, code string) bool {
-	var e *Error
-	return errors.As(err, &e) && e.Code == code
-}
-
 func TestStreamFailsWhenHeadersDoNotArrive(t *testing.T) {
 	defer func(old time.Duration) { headerTimeout = old }(headerTimeout)
 	headerTimeout = 100 * time.Millisecond
@@ -343,7 +324,7 @@ func TestStreamFailsWhenHeadersDoNotArrive(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	o := FollowOptions{Session: randomID()}
+	o := FollowOptions{Session: event.NewID()}
 	err = c.follow(ctx, &o, func(event.Event) error { return nil })
 	if err == nil || ctx.Err() != nil {
 		t.Fatalf("follow of a frozen server = %v, context %v", err, ctx.Err())

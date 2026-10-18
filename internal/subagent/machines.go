@@ -15,9 +15,9 @@ import (
 // machine, from the local server's discovery. Without a tailnet it
 // describes this machine alone.
 func (r *Runner) Machines(ctx context.Context) (string, error) {
-	local := client.Socket(r.socket, "subagent-"+tool.CallFrom(ctx).Session)
+	local := client.Socket(r.socket, clientID(tool.CallFrom(ctx)))
 	machines, err := local.Machines(ctx)
-	if refused(err, server.CodeNotFound) {
+	if client.IsCode(err, server.CodeNotFound) {
 		info, err := local.Check(ctx)
 		if err != nil {
 			return "", err
@@ -49,8 +49,10 @@ func facts(m server.Machine) string {
 		return "offline"
 	case h == nil && (m.Self || m.URL != ""):
 		return "no host facts"
+	case h == nil && m.OS == "":
+		return "no ev server of this version"
 	case h == nil:
-		return strings.TrimPrefix(m.OS+", no ev server of this version", ", ")
+		return m.OS + ", no ev server of this version"
 	}
 	return fmt.Sprintf("%s/%s, %s, load %.1f, %s, %s, dir %s",
 		h.OS, h.Arch, plural(h.CPUs, "CPU"), h.Load1, memory(h),

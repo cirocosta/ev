@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cirocosta/ev/internal/client"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/server"
 )
@@ -63,7 +64,7 @@ func (w *waiter) startRelay(approval event.Approval) *relay {
 func (w *waiter) decide(ctx context.Context, decision event.Decision) {
 	for {
 		err := w.target.client.Decide(ctx, w.child, decision)
-		if err == nil || refused(err, server.CodeNotController) {
+		if err == nil || client.IsCode(err, server.CodeNotController) {
 			return
 		}
 		select {
@@ -75,7 +76,7 @@ func (w *waiter) decide(ctx context.Context, decision event.Decision) {
 }
 
 // decideRetry is the pause before a decision is sent again.
-var decideRetry = time.Second
+const decideRetry = time.Second
 
 // stopRelay withdraws the relayed approval, if any, and waits until the
 // parent session no longer asks.

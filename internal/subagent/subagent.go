@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cirocosta/ev/internal/client"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/tool"
 )
@@ -23,12 +22,13 @@ var (
 	silenceLimit = 2 * time.Minute
 	// callLimit is how long one call waits for the child.
 	callLimit = 30 * time.Minute
-	// interruptWait is how long an interrupted call waits for the child's
-	// turn to end.
-	interruptWait = 5 * time.Second
 	// statusEvery is how often the parent's status row is updated.
 	statusEvery = 5 * time.Second
 )
+
+// interruptWait is how long an interrupted call waits for the child's turn
+// to end.
+const interruptWait = 5 * time.Second
 
 // maxAnswer bounds the child's answer in a result; longer answers keep
 // their head and tail.
@@ -78,15 +78,12 @@ func (r *Runner) Run(
 		if ctx.Err() != nil {
 			return "the subagent did not start: the turn was interrupted", true
 		}
-		w.child = event.ChildID(call.Session, call.ID)
+		w.child, w.text = event.ChildID(call.Session, call.ID), request.Task
 		if err := t.start(ctx, call, request.Task, w.child); err != nil {
 			return err.Error(), true
 		}
 	}
 	w.task = event.TaskInputID(w.child)
-	if !w.again {
-		w.text = request.Task
-	}
 	return w.run(ctx)
 }
 
@@ -113,9 +110,3 @@ var (
 	errUnreachable = errors.New("unreachable")
 	errTimeout     = errors.New("timeout")
 )
-
-// refused reports whether the server refused a request with code.
-func refused(err error, code string) bool {
-	var e *client.Error
-	return errors.As(err, &e) && e.Code == code
-}

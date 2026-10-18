@@ -29,12 +29,17 @@ var headerTimeout = 30 * time.Second
 
 // Error is a request the server refused.
 type Error struct {
-	Status int
-	Code   string
-	Text   string
+	Code string
+	Text string
 }
 
 func (e *Error) Error() string { return e.Text }
+
+// IsCode reports whether the server refused a request with code.
+func IsCode(err error, code string) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == code
+}
 
 // Client is a connection to one server on behalf of one client id.
 type Client struct {
@@ -90,7 +95,8 @@ func newClient(base, token, id string, transport *http.Transport) *Client {
 // Info describes the server.
 func (c *Client) Info(ctx context.Context) (server.Info, error) {
 	var info server.Info
-	return info, c.call(ctx, http.MethodGet, "/v1/info", nil, &info)
+	err := c.call(ctx, http.MethodGet, "/v1/info", nil, &info)
+	return info, err
 }
 
 // Check describes the server and fails when it speaks another API.
@@ -105,13 +111,15 @@ func (c *Client) Check(ctx context.Context) (server.Info, error) {
 // Create starts a session, or returns it when request.ID exists.
 func (c *Client) Create(ctx context.Context, request server.CreateRequest) (session.Info, error) {
 	var info session.Info
-	return info, c.call(ctx, http.MethodPost, "/v1/sessions", request, &info)
+	err := c.call(ctx, http.MethodPost, "/v1/sessions", request, &info)
+	return info, err
 }
 
 // List describes the server's sessions, most recent first.
 func (c *Client) List(ctx context.Context) ([]session.Info, error) {
 	var infos []session.Info
-	return infos, c.call(ctx, http.MethodGet, "/v1/sessions", nil, &infos)
+	err := c.call(ctx, http.MethodGet, "/v1/sessions", nil, &infos)
+	return infos, err
 }
 
 // Submit sends input, retrying with the same id until the server answers.
@@ -149,7 +157,8 @@ func (c *Client) Close(ctx context.Context, id string) error {
 // local server finds them.
 func (c *Client) Machines(ctx context.Context) ([]server.Machine, error) {
 	var machines []server.Machine
-	return machines, c.call(ctx, http.MethodGet, "/v1/machines", nil, &machines)
+	err := c.call(ctx, http.MethodGet, "/v1/machines", nil, &machines)
+	return machines, err
 }
 
 // Shutdown stops a local server.
@@ -212,7 +221,7 @@ func responseError(status int, data []byte) error {
 	if json.Unmarshal(data, &body) != nil || body.Error == "" {
 		body.Error = fmt.Sprintf("server answered %d", status)
 	}
-	return &Error{Status: status, Code: body.Code, Text: body.Error}
+	return &Error{Code: body.Code, Text: body.Error}
 }
 
 // retry repeats a request that failed in transit, with a growing delay,

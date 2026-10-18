@@ -77,7 +77,7 @@ func (w *waiter) run(ctx context.Context) (string, bool) {
 	case errors.Is(err, errTimeout):
 		return fmt.Sprintf("%s still running after %s. %s",
 			w.name(), span(callLimit), w.target.hint(w.child)), true
-	case refused(err, server.CodeNotFound):
+	case client.IsCode(err, server.CodeNotFound):
 		return fmt.Sprintf("no session %s on %s", w.child, w.target.machine), true
 	}
 	return err.Error(), true
@@ -94,7 +94,7 @@ func (w *waiter) follow(ctx context.Context) error {
 	w.ctx = ctx
 	defer w.stopRelay()
 	err := w.stream(ctx, silent)
-	for refused(err, server.CodeCursor) {
+	for client.IsCode(err, server.CodeCursor) {
 		w.stopRelay()
 		w.view = view{}
 		err = w.stream(ctx, silent)
