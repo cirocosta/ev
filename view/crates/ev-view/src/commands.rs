@@ -99,9 +99,9 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
         .map(|option| Suggestion {
             label: option.to_string(),
             detail: if option == current {
-                "In use".into()
+                "In use now".into()
             } else {
-                String::new()
+                format!("Use {option} from the next message")
             },
             pick: Pick::With(*command, option.to_string()),
             current: option == current,

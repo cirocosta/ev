@@ -177,7 +177,7 @@ fn chips(chips: &Chips, view: &Entity<SessionView>) -> Option<gpui::Div> {
                 chip("chip-next", false)
                     .min_w_0()
                     .text_color(theme::faint())
-                    .hover(|c| c.text_color(theme::muted()))
+                    .hover(|c| c.bg(theme::hover()).text_color(theme::muted()))
                     .on_click(move |_, _, cx| {
                         let text = text.clone();
                         view.update(cx, |v, cx| v.use_next(&text, cx));
@@ -205,7 +205,7 @@ fn chips(chips: &Chips, view: &Entity<SessionView>) -> Option<gpui::Div> {
                     } else {
                         theme::muted()
                     })
-                    .hover(|c| c.text_color(theme::text()))
+                    .hover(|c| c.bg(theme::hover()).text_color(theme::text()))
                     .on_click(move |_, _, cx| view.update(cx, |v, cx| v.pick_slash(ix, cx)))
                     .child(s.label.clone())
                     .when(s.current, |c| {
@@ -249,7 +249,6 @@ fn chip(id: impl Into<ElementId>, highlighted: bool) -> gpui::Stateful<gpui::Div
         .border_color(theme::border())
         .text_size(px(12.5))
         .when(highlighted, |c| c.bg(theme::hover()))
-        .hover(|c| c.bg(theme::hover()))
 }
 
 /// A line for input on its way or waiting to run.

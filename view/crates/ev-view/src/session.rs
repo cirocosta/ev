@@ -563,6 +563,20 @@ impl SessionView {
     /// one, or queued for the next turn. When another client has control,
     /// the reader confirms first, by `take` or by a second Enter.
     pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
+        // a command runs instead; the button that takes control
+        // confirms it as a second Enter would.
+        if let Some(slash) = &self.slash {
+            if let Some(Suggestion {
+                pick: Pick::Run(command),
+                ..
+            }) = slash.get(self.slash_at)
+                && take
+            {
+                self.confirming = Some(*command);
+            }
+            self.slash_key(EditorEvent::Send, cx);
+            return;
+        }
         let text = self.editor.read(cx).text().trim().to_string();
         if text.is_empty() {
             return;
