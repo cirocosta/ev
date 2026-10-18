@@ -1,0 +1,173 @@
+// Package event defines the events of a session and the fold that turns a
+// log of them into state. A session is its log: the server and every
+// client apply the same events with the same fold.
+package event
+
+import (
+	"time"
+
+	"github.com/cirocosta/gx/internal/llm"
+)
+
+// Persisted event types.
+const (
+	TypeSession   = "session"
+	TypeSettings  = "settings"
+	TypeInput     = "input"
+	TypeDiscard   = "discard"
+	TypeTurnStart = "turn.start"
+	TypeMessage   = "message"
+	TypeApproval  = "approval"
+	TypeDecision  = "decision"
+	TypeTurnEnd   = "turn.end"
+	TypeCompact   = "compact"
+	TypeClose     = "close"
+)
+
+// Live-only frame types. They have no sequence number and are never
+// persisted; a client may miss them.
+const (
+	TypeDelta   = "delta"
+	TypeStatus  = "status"
+	TypeLive    = "live"
+	TypeControl = "control"
+)
+
+// Input delivery modes.
+const (
+	// Steer delivers input to the running turn at its next step.
+	Steer = "steer"
+	// Queue delivers input as a later turn.
+	Queue = "queue"
+)
+
+// Turn end statuses.
+const (
+	Done        = "done"
+	Interrupted = "interrupted"
+	Failed      = "error"
+)
+
+// Permission modes.
+const (
+	FullAccess = "full-access"
+	Ask        = "ask"
+)
+
+// Event is one entry of a session log, or a live frame when Seq is zero.
+// Exactly one payload field is set, matching Type.
+type Event struct {
+	Seq  uint64    `json:"seq,omitzero"`
+	Time time.Time `json:"time"`
+	Type string    `json:"type"`
+
+	Session   *Session   `json:"session,omitzero"`
+	Settings  *Settings  `json:"settings,omitzero"`
+	Input     *Input     `json:"input,omitzero"`
+	Discard   *Discard   `json:"discard,omitzero"`
+	TurnStart *TurnStart `json:"turn_start,omitzero"`
+	Message   *Message   `json:"message,omitzero"`
+	Approval  *Approval  `json:"approval,omitzero"`
+	Decision  *Decision  `json:"decision,omitzero"`
+	TurnEnd   *TurnEnd   `json:"turn_end,omitzero"`
+	Compact   *Compact   `json:"compact,omitzero"`
+
+	Delta   string   `json:"delta,omitzero"`
+	Status  *Status  `json:"status,omitzero"`
+	Live    *Live    `json:"live,omitzero"`
+	Control *Control `json:"control,omitzero"`
+}
+
+// Session starts a log.
+type Session struct {
+	ID      string    `json:"id"`
+	Cwd     string    `json:"cwd"`
+	Created time.Time `json:"created"`
+	// Instructions are the project instructions read when the session
+	// started, so that a resumed session sees the same ones.
+	Instructions string   `json:"instructions,omitzero"`
+	Settings     Settings `json:"settings"`
+}
+
+// Settings selects the model and how tools are approved.
+type Settings struct {
+	Model       string `json:"model"`
+	Effort      string `json:"effort,omitzero"`
+	Permissions string `json:"permissions"`
+}
+
+// Input is text a client submitted. ID is chosen by the client, so that a
+// retried submission is recognized.
+type Input struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+	Mode string `json:"mode"`
+}
+
+// Discard drops queued input that will not run.
+type Discard struct {
+	Input  string `json:"input"`
+	Reason string `json:"reason"`
+}
+
+// TurnStart opens a turn.
+type TurnStart struct {
+	ID string `json:"id"`
+}
+
+// Message is one conversation message. A user message names the input it
+// delivered. A tool message reports whether the tool failed.
+type Message struct {
+	llm.Message
+	Input       string `json:"input,omitzero"`
+	Failed      bool   `json:"failed,omitzero"`
+	Interrupted bool   `json:"interrupted,omitzero"`
+}
+
+// Approval asks for a decision on one tool call.
+type Approval struct {
+	ID     string `json:"id"`
+	CallID string `json:"call_id"`
+	Tool   string `json:"tool"`
+	Effect string `json:"effect"`
+}
+
+// Decision answers an approval.
+type Decision struct {
+	Approval string `json:"approval"`
+	Approved bool   `json:"approved"`
+	Reason   string `json:"reason,omitzero"`
+}
+
+// TurnEnd closes a turn.
+type TurnEnd struct {
+	ID     string    `json:"id"`
+	Status string    `json:"status"`
+	Error  string    `json:"error,omitzero"`
+	Usage  llm.Usage `json:"usage"`
+}
+
+// Compact replaces the messages before Start with Summary in the model's
+// context. The messages stay in the log.
+type Compact struct {
+	Summary string `json:"summary"`
+	Start   int    `json:"start"`
+}
+
+// Status describes what a running turn is doing.
+type Status struct {
+	Activity string `json:"activity"`
+}
+
+// Live ends the replay of an attach and carries the in-memory state that
+// no persisted event holds yet.
+type Live struct {
+	Status     Status `json:"status"`
+	Partial    string `json:"partial,omitzero"`
+	Controller string `json:"controller,omitzero"`
+}
+
+// Control names the client that controls the session.
+type Control struct {
+	Client string `json:"client"`
+}

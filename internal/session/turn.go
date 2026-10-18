@@ -1,0 +1,224 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/cirocosta/gx/internal/agent"
+	"github.com/cirocosta/gx/internal/event"
+	"github.com/cirocosta/gx/internal/llm"
+)
+
+// errRestarted ends the turns that a server stop or crash left open.
+var errRestarted = errors.New("the server restarted during this turn")
+
+// startTurnLocked opens a turn that delivers the first queued input. The
+// turn runs on its own goroutine.
+func (s *Session) startTurnLocked() {
+	queue := s.state.Queue()
+	if s.closing || s.broken != nil || len(queue) == 0 {
+		return
+	}
+	id := newID()
+	err := s.appendLocked(
+		event.Event{Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: id}},
+	)
+	if err == nil {
+		err = s.deliverLocked(queue[0])
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	s.turns.Add(1)
+	go s.runTurn(ctx, id, err)
+}
+
+func (s *Session) deliverLocked(input event.Input) error {
+	return s.appendLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
+		Message: llm.Message{Role: llm.User, Text: input.Text},
+		Input:   input.ID,
+	}})
+}
+
+func (s *Session) runTurn(ctx context.Context, id string, err error) {
+	defer s.turns.Done()
+	var usage llm.Usage
+	if err == nil {
+		usage, err = s.loop(ctx)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancel = nil
+	// a failed append marks the session broken; nothing more can be recorded.
+	_ = s.endTurnLocked(id, usage, err)
+	s.startTurnLocked()
+}
+
+// loop runs the agent loop and turns a panic into an error, so that one
+// session cannot take the server down.
+func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("internal error: %v", r)
+		}
+	}()
+	s.mu.Lock()
+	settings, info := s.state.Settings, s.state.Session
+	s.mu.Unlock()
+	provider, err := s.deps.Provider(settings)
+	if err != nil {
+		return usage, err
+	}
+	loop := agent.Loop{
+		Provider:     provider,
+		Tools:        s.tools,
+		Instructions: s.deps.instructions(info),
+		Session:      info.ID,
+		Compactor:    &agent.Compactor{Provider: provider, Window: s.deps.Window},
+	}
+	return loop.Run(ctx, &turn{s: s})
+}
+
+// endTurnLocked closes turn id: it saves interrupted text, answers tool
+// calls that have no result, withdraws a waiting approval, and records how
+// the turn ended. Recovery after a restart uses the same steps.
+func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
+	err := s.closeCallsLocked(cause)
+	if s.partial.Len() > 0 {
+		err = errors.Join(
+			err,
+			s.appendLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
+				Message:     llm.Message{Role: llm.Assistant, Text: s.partial.String()},
+				Interrupted: true,
+			}}),
+		)
+		s.partial.Reset()
+	}
+	if approval := s.state.Approval; approval != nil {
+		err = errors.Join(
+			err,
+			s.appendLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
+				Approval: approval.ID, Reason: "the turn ended before a decision",
+			}}),
+		)
+	}
+	end := event.TurnEnd{ID: id, Status: event.Done, Usage: usage}
+	switch {
+	case errors.Is(cause, context.Canceled):
+		end.Status = event.Interrupted
+	case cause != nil:
+		end.Status, end.Error = event.Failed, cause.Error()
+	}
+	if errors.Is(cause, errRestarted) {
+		end.Status = event.Interrupted
+	}
+	s.activity = ""
+	return errors.Join(err, s.appendLocked(event.Event{Type: event.TypeTurnEnd, TurnEnd: &end}))
+}
+
+func (s *Session) closeCallsLocked(cause error) error {
+	text := "interrupted before a result was recorded; the outcome is unknown, check the state"
+	if errors.Is(cause, errRestarted) {
+		text = "the server restarted before a result was recorded; the outcome is unknown, check the state"
+	}
+	var err error
+	for _, call := range s.state.OpenCalls() {
+		err = errors.Join(
+			err,
+			s.appendLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
+				Message: llm.Message{Role: llm.Tool, ToolCallID: call.ID, Text: text},
+				Failed:  true,
+			}}),
+		)
+	}
+	return err
+}
+
+// turn is the agent host of a running turn.
+type turn struct {
+	s *Session
+}
+
+func (t *turn) Text(delta string) {
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	t.s.partial.WriteString(delta)
+	t.s.broadcastLocked(event.Event{Time: time.Now(), Type: event.TypeDelta, Delta: delta})
+}
+
+func (t *turn) Thinking() {
+	t.Activity("thinking")
+}
+
+func (t *turn) Activity(text string) {
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	t.s.activity = text
+	t.s.broadcastLocked(event.Event{
+		Time: time.Now(), Type: event.TypeStatus, Status: &event.Status{Activity: text},
+	})
+}
+
+func (t *turn) Conversation() []llm.Message {
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	return t.s.state.Conversation()
+}
+
+func (t *turn) Record(message event.Message) error {
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	if message.Role == llm.Assistant {
+		t.s.partial.Reset()
+	}
+	return t.s.appendLocked(event.Event{Type: event.TypeMessage, Message: &message})
+}
+
+func (t *turn) Steer() (bool, error) {
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	delivered := false
+	for _, input := range t.s.state.Queue() {
+		if input.Mode != event.Steer {
+			continue
+		}
+		if err := t.s.deliverLocked(input); err != nil {
+			return delivered, err
+		}
+		delivered = true
+	}
+	return delivered, nil
+}
+
+func (t *turn) Approve(ctx context.Context, call llm.ToolCall, effect string) (bool, error) {
+	t.s.mu.Lock()
+	if t.s.state.Settings.Permissions != event.Ask {
+		t.s.mu.Unlock()
+		return true, nil
+	}
+	decision := make(chan bool, 1)
+	t.s.decision = decision
+	err := t.s.appendLocked(event.Event{Type: event.TypeApproval, Approval: &event.Approval{
+		ID: newID(), CallID: call.ID, Tool: call.Name, Effect: effect,
+	}})
+	t.s.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	select {
+	case approved := <-decision:
+		return approved, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+func (t *turn) Compacted(summary string, keep int) error {
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	start := len(t.s.state.Messages) - keep
+	return t.s.appendLocked(event.Event{
+		Type: event.TypeCompact, Compact: &event.Compact{Summary: summary, Start: start},
+	})
+}

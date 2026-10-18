@@ -1,0 +1,233 @@
+package event
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/cirocosta/gx/internal/llm"
+)
+
+const titleRunes = 80
+
+// State is the fold of a session log. Its zero value is ready for the
+// first event.
+type State struct {
+	Session  Session
+	Settings Settings
+	Title    string
+	Messages []Message
+	Compact  Compact
+	// Turn is the open turn, empty when the session is idle.
+	Turn string
+	// Approval waits for a decision, nil when none does.
+	Approval *Approval
+	Closed   bool
+	Usage    llm.Usage
+	LastSeq  uint64
+
+	queue []Input
+	seen  map[string]bool
+}
+
+var appliers = map[string]func(*State, Event) error{
+	TypeSession:   (*State).applySession,
+	TypeSettings:  (*State).applySettings,
+	TypeInput:     (*State).applyInput,
+	TypeDiscard:   (*State).applyDiscard,
+	TypeTurnStart: (*State).applyTurnStart,
+	TypeMessage:   (*State).applyMessage,
+	TypeApproval:  (*State).applyApproval,
+	TypeDecision:  (*State).applyDecision,
+	TypeTurnEnd:   (*State).applyTurnEnd,
+	TypeCompact:   (*State).applyCompact,
+	TypeClose:     (*State).applyClose,
+}
+
+// Apply folds the next persisted event into the state. Events must arrive
+// in sequence; an inconsistent event leaves the state unchanged.
+func (s *State) Apply(e Event) error {
+	if e.Seq != s.LastSeq+1 {
+		return fmt.Errorf("event %d after %d", e.Seq, s.LastSeq)
+	}
+	if (e.Type == TypeSession) != (s.LastSeq == 0) {
+		return fmt.Errorf("a log starts with exactly one session event, got %s", e.Type)
+	}
+	apply, ok := appliers[e.Type]
+	if !ok {
+		return fmt.Errorf("unknown event type %q", e.Type)
+	}
+	if err := apply(s, e); err != nil {
+		return fmt.Errorf("event %d (%s): %w", e.Seq, e.Type, err)
+	}
+	s.LastSeq = e.Seq
+	return nil
+}
+
+// Queue returns the input that is accepted but not yet delivered.
+func (s *State) Queue() []Input {
+	return slices.Clone(s.queue)
+}
+
+// Seen reports whether an input with this id was accepted.
+func (s *State) Seen(id string) bool {
+	return s.seen[id]
+}
+
+// Conversation returns the messages the model sees: the compaction summary,
+// then the messages after it.
+func (s *State) Conversation() []llm.Message {
+	messages := make([]llm.Message, 0, len(s.Messages)-s.Compact.Start+1)
+	if s.Compact.Summary != "" {
+		messages = append(messages, llm.Message{
+			Role: llm.Assistant,
+			Text: "Summary of the earlier conversation:\n" + s.Compact.Summary,
+		})
+	}
+	for _, m := range s.Messages[s.Compact.Start:] {
+		messages = append(messages, m.Message)
+	}
+	return messages
+}
+
+// OpenCalls returns the tool calls of the last assistant message that have
+// no result yet.
+func (s *State) OpenCalls() []llm.ToolCall {
+	answered := make(map[string]bool)
+	for i := len(s.Messages) - 1; i >= 0; i-- {
+		m := s.Messages[i]
+		switch m.Role {
+		case llm.Tool:
+			answered[m.ToolCallID] = true
+		case llm.Assistant:
+			return slices.DeleteFunc(slices.Clone(m.ToolCalls), func(c llm.ToolCall) bool {
+				return answered[c.ID]
+			})
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *State) applySession(e Event) error {
+	if e.Session == nil || e.Session.ID == "" {
+		return fmt.Errorf("missing session")
+	}
+	s.Session, s.Settings = *e.Session, e.Session.Settings
+	s.seen = make(map[string]bool)
+	return nil
+}
+
+func (s *State) applySettings(e Event) error {
+	if e.Settings == nil {
+		return fmt.Errorf("missing settings")
+	}
+	s.Settings = *e.Settings
+	return nil
+}
+
+func (s *State) applyInput(e Event) error {
+	input := e.Input
+	switch {
+	case input == nil || input.ID == "":
+		return fmt.Errorf("missing input")
+	case s.seen[input.ID]:
+		return fmt.Errorf("duplicate input %s", input.ID)
+	case input.Mode != Steer && input.Mode != Queue:
+		return fmt.Errorf("unknown input mode %q", input.Mode)
+	}
+	s.seen[input.ID] = true
+	s.queue = append(s.queue, *input)
+	if s.Title == "" {
+		s.Title = Title(input.Text)
+	}
+	return nil
+}
+
+func (s *State) applyDiscard(e Event) error {
+	if e.Discard == nil || !s.dequeue(e.Discard.Input) {
+		return fmt.Errorf("discard of an input that is not queued")
+	}
+	return nil
+}
+
+func (s *State) applyTurnStart(e Event) error {
+	if e.TurnStart == nil || s.Turn != "" {
+		return fmt.Errorf("turn start while a turn is open")
+	}
+	s.Turn = e.TurnStart.ID
+	return nil
+}
+
+func (s *State) applyMessage(e Event) error {
+	m := e.Message
+	switch {
+	case m == nil:
+		return fmt.Errorf("missing message")
+	case s.Turn == "":
+		return fmt.Errorf("message outside a turn")
+	case m.Input != "" && !s.dequeue(m.Input):
+		return fmt.Errorf("message delivers input %s that is not queued", m.Input)
+	}
+	s.Messages = append(s.Messages, *m)
+	return nil
+}
+
+func (s *State) applyApproval(e Event) error {
+	if e.Approval == nil || s.Turn == "" || s.Approval != nil {
+		return fmt.Errorf("approval outside a turn or while another waits")
+	}
+	approval := *e.Approval
+	s.Approval = &approval
+	return nil
+}
+
+func (s *State) applyDecision(e Event) error {
+	if e.Decision == nil || s.Approval == nil || s.Approval.ID != e.Decision.Approval {
+		return fmt.Errorf("decision for an approval that does not wait")
+	}
+	s.Approval = nil
+	return nil
+}
+
+func (s *State) applyTurnEnd(e Event) error {
+	if e.TurnEnd == nil || s.Turn == "" || s.Turn != e.TurnEnd.ID {
+		return fmt.Errorf("end of a turn that is not open")
+	}
+	s.Turn, s.Approval = "", nil
+	s.Usage.InputTokens += e.TurnEnd.Usage.InputTokens
+	s.Usage.OutputTokens += e.TurnEnd.Usage.OutputTokens
+	return nil
+}
+
+func (s *State) applyCompact(e Event) error {
+	if e.Compact == nil || e.Compact.Start < s.Compact.Start || e.Compact.Start > len(s.Messages) {
+		return fmt.Errorf("compaction outside the conversation")
+	}
+	s.Compact = *e.Compact
+	return nil
+}
+
+func (s *State) applyClose(Event) error {
+	s.Closed = true
+	return nil
+}
+
+func (s *State) dequeue(id string) bool {
+	index := slices.IndexFunc(s.queue, func(input Input) bool { return input.ID == id })
+	if index < 0 {
+		return false
+	}
+	s.queue = slices.Delete(s.queue, index, index+1)
+	return true
+}
+
+// Title returns a one-line title of at most 80 characters for text.
+func Title(text string) string {
+	title := []rune(strings.Join(strings.Fields(text), " "))
+	if len(title) > titleRunes {
+		title = title[:titleRunes]
+	}
+	return string(title)
+}

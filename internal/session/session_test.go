@@ -1,0 +1,409 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cirocosta/gx/internal/event"
+	"github.com/cirocosta/gx/internal/llm"
+)
+
+// step is one scripted model response.
+type step func(ctx context.Context, request llm.Request, stream llm.Stream) (llm.Response, error)
+
+// fake is a provider that plays scripted steps and records requests.
+type fake struct {
+	mu       sync.Mutex
+	steps    []step
+	requests []llm.Request
+}
+
+func (f *fake) Model() string { return "fake" }
+
+func (f *fake) Complete(
+	ctx context.Context,
+	request llm.Request,
+	stream llm.Stream,
+) (llm.Response, error) {
+	f.mu.Lock()
+	f.requests = append(f.requests, request)
+	if len(f.steps) == 0 {
+		f.mu.Unlock()
+		return llm.Response{}, errors.New("no scripted response")
+	}
+	next := f.steps[0]
+	f.steps = f.steps[1:]
+	f.mu.Unlock()
+	return next(ctx, request, stream)
+}
+
+func (f *fake) request(i int) llm.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.requests[i]
+}
+
+func say(text string) step {
+	return func(_ context.Context, _ llm.Request, stream llm.Stream) (llm.Response, error) {
+		stream.Text(text)
+		return llm.Response{Message: llm.Message{Role: llm.Assistant, Text: text}}, nil
+	}
+}
+
+func call(name, args string) step {
+	return func(context.Context, llm.Request, llm.Stream) (llm.Response, error) {
+		return llm.Response{Message: llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{
+			ID: "c-" + name, Name: name, Arguments: json.RawMessage(args),
+		}}}}, nil
+	}
+}
+
+// hold streams text, then signals started and waits until release or the
+// turn is canceled.
+func hold(text string, started chan<- struct{}, release <-chan struct{}) step {
+	return func(ctx context.Context, _ llm.Request, stream llm.Stream) (llm.Response, error) {
+		stream.Text(text)
+		close(started)
+		select {
+		case <-release:
+			return llm.Response{Message: llm.Message{Role: llm.Assistant, Text: text}}, nil
+		case <-ctx.Done():
+			return llm.Response{}, ctx.Err()
+		}
+	}
+}
+
+type harness struct {
+	t       *testing.T
+	manager *Manager
+	model   *fake
+	dir     string
+}
+
+func newHarness(t *testing.T, steps ...step) *harness {
+	t.Helper()
+	model := &fake{steps: steps}
+	manager, err := NewManager(Deps{
+		Dir:      filepath.Join(t.TempDir(), "sessions"),
+		Provider: func(event.Settings) (llm.Provider, error) { return model, nil },
+		Window:   100000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = manager.Shutdown() })
+	return &harness{t: t, manager: manager, model: model, dir: t.TempDir()}
+}
+
+func (h *harness) create(permissions string) *Session {
+	h.t.Helper()
+	s, err := h.manager.Create(newID(), h.dir, os.Environ(), event.Settings{
+		Model: "fake", Permissions: permissions,
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return s
+}
+
+func submit(t *testing.T, s *Session, client, mode, text string) string {
+	t.Helper()
+	id := newID()
+	if err := s.Submit(client, event.Input{ID: id, Mode: mode, Text: text}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// await returns the next event of kind from sub, failing after a timeout.
+func await(t *testing.T, sub *Subscription, kind string) event.Event {
+	t.Helper()
+	for _, e := range sub.Replay {
+		if e.Type == kind {
+			sub.Replay = nil
+			return e
+		}
+	}
+	sub.Replay = nil
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case e, ok := <-sub.C:
+			if !ok {
+				t.Fatalf("subscription ended waiting for %s", kind)
+			}
+			if e.Type == kind {
+				return e
+			}
+		case <-timeout:
+			t.Fatalf("timed out waiting for %s", kind)
+		}
+	}
+}
+
+func TestTurnRunsToolsAndEnds(t *testing.T) {
+	h := newHarness(t, call("shell", `{"action":"run","command":"echo hello"}`), say("done"))
+	s := h.create(event.FullAccess)
+	sub := s.Subscribe(0)
+	submit(t, s, "a", event.Queue, "say hello")
+	end := await(t, sub, event.TypeTurnEnd)
+	if end.TurnEnd.Status != event.Done {
+		t.Fatalf("turn end = %+v", end.TurnEnd)
+	}
+	messages := s.Info()
+	if messages.Status != StatusIdle || messages.Title != "say hello" {
+		t.Fatalf("info = %+v", messages)
+	}
+	second := h.model.request(1).Messages
+	if len(second) != 3 || !strings.Contains(second[2].Text, `"output":"hello\n"`) {
+		t.Fatalf("second request = %+v", second)
+	}
+}
+
+func TestSteeringJoinsTheRunningTurn(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	h := newHarness(t, hold("working", started, release), say("ok, also done"))
+	s := h.create(event.FullAccess)
+	sub := s.Subscribe(0)
+	submit(t, s, "a", event.Queue, "first")
+	<-started
+	submit(t, s, "a", event.Steer, "and this too")
+	close(release)
+	await(t, sub, event.TypeTurnEnd)
+	second := h.model.request(1).Messages
+	if last := second[len(second)-1]; last.Role != llm.User || last.Text != "and this too" {
+		t.Fatalf("second request ends with %+v", last)
+	}
+	if n := countType(s, event.TypeTurnStart); n != 1 {
+		t.Fatalf("%d turns, want 1", n)
+	}
+}
+
+func TestQueuedInputRunsAsTheNextTurn(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	h := newHarness(t, hold("one", started, release), say("two"))
+	s := h.create(event.FullAccess)
+	sub := s.Subscribe(0)
+	submit(t, s, "a", event.Queue, "first")
+	<-started
+	submit(t, s, "a", event.Queue, "second")
+	close(release)
+	await(t, sub, event.TypeTurnEnd)
+	await(t, sub, event.TypeTurnEnd)
+	if n := countType(s, event.TypeTurnStart); n != 2 {
+		t.Fatalf("%d turns, want 2", n)
+	}
+}
+
+func TestInterruptKeepsPartialText(t *testing.T) {
+	started := make(chan struct{})
+	h := newHarness(t, hold("half an ans", started, nil))
+	s := h.create(event.FullAccess)
+	sub := s.Subscribe(0)
+	submit(t, s, "a", event.Queue, "go")
+	<-started
+	turnID := s.snapshot().Turn
+	if err := s.Interrupt("a", turnID); err != nil {
+		t.Fatal(err)
+	}
+	end := await(t, sub, event.TypeTurnEnd)
+	if end.TurnEnd.Status != event.Interrupted {
+		t.Fatalf("turn end = %+v", end.TurnEnd)
+	}
+	state := s.snapshot()
+	last := state.Messages[len(state.Messages)-1]
+	if !last.Interrupted || last.Text != "half an ans" {
+		t.Fatalf("last message = %+v", last)
+	}
+}
+
+func TestAskModeWaitsForADecision(t *testing.T) {
+	h := newHarness(t,
+		call("write_file", `{"path":"a.txt","content":"x"}`),
+		call("write_file", `{"path":"b.txt","content":"y"}`),
+		say("done"))
+	s := h.create(event.Ask)
+	sub := s.Subscribe(0)
+	submit(t, s, "a", event.Queue, "write")
+	approval := await(t, sub, event.TypeApproval).Approval
+	if !strings.Contains(approval.Effect, "a.txt") {
+		t.Fatalf("approval = %+v", approval)
+	}
+	if err := s.Decide(
+		"b",
+		event.Decision{Approval: approval.ID, Approved: true},
+	); !errors.Is(
+		err,
+		ErrNotController,
+	) {
+		t.Fatalf("decision from another client: %v", err)
+	}
+	if err := s.Decide("a", event.Decision{Approval: approval.ID, Approved: true}); err != nil {
+		t.Fatal(err)
+	}
+	denied := await(t, sub, event.TypeApproval).Approval
+	if err := s.Decide("a", event.Decision{Approval: denied.ID}); err != nil {
+		t.Fatal(err)
+	}
+	await(t, sub, event.TypeTurnEnd)
+	if _, err := os.Stat(filepath.Join(h.dir, "a.txt")); err != nil {
+		t.Fatal("approved write did not happen")
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "b.txt")); err == nil {
+		t.Fatal("denied write happened")
+	}
+}
+
+func TestRetriedInputIsAcceptedOnce(t *testing.T) {
+	h := newHarness(t, say("once"))
+	s := h.create(event.FullAccess)
+	sub := s.Subscribe(0)
+	input := event.Input{ID: newID(), Mode: event.Queue, Text: "hi"}
+	for range 3 {
+		if err := s.Submit("a", input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	await(t, sub, event.TypeTurnEnd)
+	if n := countType(s, event.TypeInput); n != 1 {
+		t.Fatalf("%d inputs, want 1", n)
+	}
+}
+
+func TestOneControllerAtATime(t *testing.T) {
+	h := newHarness(t, say("a"), say("b"))
+	s := h.create(event.FullAccess)
+	submit(t, s, "a", event.Queue, "first")
+	err := s.Submit("b", event.Input{ID: newID(), Mode: event.Queue, Text: "x"})
+	if !errors.Is(err, ErrNotController) {
+		t.Fatalf("second client: %v", err)
+	}
+	sub := s.Subscribe(0)
+	s.Claim("b")
+	if control := await(t, sub, event.TypeControl).Control; control.Client != "b" {
+		t.Fatalf("control = %+v", control)
+	}
+	submit(t, s, "b", event.Queue, "second")
+}
+
+func TestLoadRecoversAnUnfinishedTurn(t *testing.T) {
+	h := newHarness(t)
+	id := newID()
+	path := filepath.Join(h.manager.deps.Dir, id+".jsonl")
+	j, err := createJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state event.State
+	for _, e := range []event.Event{
+		{Type: event.TypeSession, Session: &event.Session{ID: id, Cwd: h.dir}},
+		{Type: event.TypeInput, Input: &event.Input{ID: "i1", Mode: event.Queue, Text: "a"}},
+		{Type: event.TypeInput, Input: &event.Input{ID: "i2", Mode: event.Queue, Text: "b"}},
+		{Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: "t1"}},
+		{Type: event.TypeMessage, Message: &event.Message{Message: llm.Message{Role: llm.User, Text: "a"}, Input: "i1"}},
+		{Type: event.TypeMessage, Message: &event.Message{Message: llm.Message{
+			Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "shell", Arguments: []byte(`{}`)}},
+		}}},
+	} {
+		e.Seq, e.Time = state.LastSeq+1, time.Now()
+		if err := state.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+		if err := j.append(e, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a torn write at the end of the log.
+	if _, err := j.file.WriteString(`{"seq":7,"ty`); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := h.manager.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := s.snapshot()
+	if got.Turn != "" || len(got.Queue()) != 0 || len(got.OpenCalls()) != 0 {
+		t.Fatalf(
+			"recovered state: turn %q queue %v open %v",
+			got.Turn,
+			got.Queue(),
+			got.OpenCalls(),
+		)
+	}
+	last := got.Messages[len(got.Messages)-1]
+	if last.Role != llm.Tool || !strings.Contains(last.Text, "server restarted") {
+		t.Fatalf("last message = %+v", last)
+	}
+}
+
+func TestListDescribesLoadedAndStoredSessions(t *testing.T) {
+	h := newHarness(t, say("hi"))
+	s := h.create(event.FullAccess)
+	sub := s.Subscribe(0)
+	submit(t, s, "a", event.Queue, "list me")
+	await(t, sub, event.TypeTurnEnd)
+	other := newHarness(t)
+	other.manager.deps.Dir = h.manager.deps.Dir
+	infos, err := other.manager.List()
+	if err != nil || len(infos) != 1 || infos[0].Title != "list me" || infos[0].Cwd != h.dir {
+		t.Fatalf("list = %+v, %v", infos, err)
+	}
+}
+
+func TestCloseStopsTheTurnAndRejectsInput(t *testing.T) {
+	started := make(chan struct{})
+	h := newHarness(t, hold("x", started, nil))
+	s := h.create(event.FullAccess)
+	submit(t, s, "a", event.Queue, "go")
+	<-started
+	submit(t, s, "a", event.Queue, "never runs")
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !s.snapshot().Closed || countType(s, event.TypeDiscard) != 1 {
+		t.Fatal("close did not end the session cleanly")
+	}
+	err := s.Submit("a", event.Input{ID: newID(), Mode: event.Queue, Text: "x"})
+	if !errors.Is(err, ErrClosed) {
+		t.Fatalf("input after close: %v", err)
+	}
+}
+
+func countType(s *Session, kind string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, e := range s.events {
+		if e.Type == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Session) snapshot() event.State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state
+}
+
+func TestInstructionPathsStopAtHome(t *testing.T) {
+	got := instructionPaths("/home/u/src/app", "/home/u")
+	want := []string{"/home/u/.gx/AGENTS.md", "/home/u/src/AGENTS.md", "/home/u/src/app/AGENTS.md"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("paths = %v", got)
+	}
+	if got := instructionPaths("/srv/app", "/home/u"); len(got) != 4 || got[1] != "/AGENTS.md" {
+		t.Fatalf("outside home = %v", got)
+	}
+}
