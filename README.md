@@ -14,9 +14,7 @@ other machines.
 
 ![ev-view: a session with its timeline, transcript, and details](docs/images/ev-view-transcript.png)
 
-ev began as a clean-slate rewrite of
-[gx](https://github.com/cirocosta/gx) built around that idea. See
-[docs/design.md](docs/design.md) for how it works.
+See [docs/design.md](docs/design.md) for how it works.
 
 ## Get started
 
