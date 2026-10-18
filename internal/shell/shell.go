@@ -21,6 +21,9 @@ const (
 	maxRetained = 32
 	maxBuffered = 1 << 20
 	stopGrace   = 2 * time.Second
+	// drainWait bounds how long an observation of an exited process waits
+	// for output still in the pipe.
+	drainWait = 100 * time.Millisecond
 )
 
 // Observation is the output of a process since the previous observation.
@@ -61,6 +64,9 @@ type process struct {
 	info Info
 	pgid int
 	done chan struct{}
+	// drained is closed when all output was read: a background job that
+	// keeps the pipe open can delay it past the exit.
+	drained chan struct{}
 
 	mu        sync.Mutex
 	output    []byte
@@ -201,9 +207,10 @@ func spawn(id, command, dir string, env []string) (*process, error) {
 		return nil, err
 	}
 	p := &process{
-		info: Info{ID: id, Command: command, Dir: dir},
-		pgid: cmd.Process.Pid,
-		done: make(chan struct{}),
+		info:    Info{ID: id, Command: command, Dir: dir},
+		pgid:    cmd.Process.Pid,
+		done:    make(chan struct{}),
+		drained: make(chan struct{}),
 	}
 	go p.read(reader)
 	go p.wait(cmd)
@@ -211,6 +218,7 @@ func spawn(id, command, dir string, env []string) (*process, error) {
 }
 
 func (p *process) read(reader *os.File) {
+	defer close(p.drained)
 	defer func() { _ = reader.Close() }()
 	buffer := make([]byte, 32<<10)
 	for {
@@ -260,6 +268,7 @@ func (p *process) observe(ctx context.Context, yield time.Duration) Observation 
 	defer timer.Stop()
 	select {
 	case <-p.done:
+		p.drain()
 	case <-timer.C:
 	case <-ctx.Done():
 	}
@@ -274,6 +283,14 @@ func (p *process) observe(ctx context.Context, yield time.Duration) Observation 
 	}
 	p.output, p.truncated = nil, false
 	return observation
+}
+
+// drain waits briefly for the output of an exited process.
+func (p *process) drain() {
+	select {
+	case <-p.drained:
+	case <-time.After(drainWait):
+	}
 }
 
 func (p *process) stop(force bool) {

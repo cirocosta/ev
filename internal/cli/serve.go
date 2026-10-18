@@ -36,8 +36,9 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	manager, err := session.NewManager(session.Deps{
 		Dir:      a.paths.sessions(),
 		Provider: a.providers(),
-		Window:   a.paths.window(defaults.Model),
-		Home:     a.paths.UserHome,
+		Window:   a.paths.window,
+		UserHome: a.paths.UserHome,
+		GxDir:    a.paths.GxDir,
 	})
 	if err != nil {
 		return err
@@ -100,7 +101,7 @@ func (a *app) providers() func(event.Settings) (llm.Provider, error) {
 		p, err := llm.NewCodex(llm.CodexConfig{
 			Model:     settings.Model,
 			Effort:    settings.Effort,
-			Home:      a.paths.Home,
+			Home:      a.paths.GxDir,
 			CodexHome: a.paths.CodexHome,
 			Version:   a.version,
 		})
@@ -117,9 +118,10 @@ func (a *app) stop(ctx context.Context, args []string) error {
 		return err
 	}
 	c := a.socketClient()
-	if _, err := c.Info(ctx); err != nil {
+	info, err := c.Info(ctx)
+	if err != nil {
 		_, err = fmt.Fprintln(a.io.Err, "gx: no local server is running")
 		return err
 	}
-	return a.stopLocal(ctx, c)
+	return a.stopLocal(ctx, c, info.PID)
 }

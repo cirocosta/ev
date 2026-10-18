@@ -5,15 +5,12 @@ package session
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/cirocosta/gx/internal/agent"
 	"github.com/cirocosta/gx/internal/event"
 	"github.com/cirocosta/gx/internal/shell"
 	"github.com/cirocosta/gx/internal/tool"
@@ -31,6 +28,9 @@ var (
 	ErrClosed = errors.New("the session is closed")
 	// ErrNotFound reports an unknown session.
 	ErrNotFound = errors.New("no such session")
+	// ErrCursor rejects a subscription after an event the log does not
+	// have, for example because the server lost events in a crash.
+	ErrCursor = errors.New("the session log is shorter than the client's; attach again")
 )
 
 // Session is one live session. Its methods are safe for concurrent use.
@@ -51,7 +51,10 @@ type Session struct {
 	cancel     context.CancelFunc
 	decision   chan bool
 	closing    bool
-	broken     error
+	// ending lets the events that close a turn or the session use the
+	// headroom above the log size limit.
+	ending bool
+	broken error
 }
 
 // Info summarizes a session for listings.
@@ -62,6 +65,8 @@ type Info struct {
 	Status     string    `json:"status"`
 	Updated    time.Time `json:"updated"`
 	Controller string    `json:"controller,omitzero"`
+	// Shells counts running background commands.
+	Shells int `json:"shells,omitzero"`
 }
 
 // Session statuses.
@@ -87,10 +92,6 @@ func newSession(deps *Deps, j *journal, cwd string, env []string) *Session {
 func (s *Session) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.infoLocked()
-}
-
-func (s *Session) infoLocked() Info {
 	info := Info{
 		ID:         s.state.Session.ID,
 		Cwd:        s.state.Session.Cwd,
@@ -100,6 +101,11 @@ func (s *Session) infoLocked() Info {
 	}
 	if n := len(s.events); n > 0 {
 		info.Updated = s.events[n-1].Time
+	}
+	for _, p := range s.shells.List() {
+		if p.Running {
+			info.Shells++
+		}
 	}
 	switch {
 	case s.state.Closed:
@@ -123,17 +129,18 @@ func (s *Session) Claim(client string) {
 }
 
 // Submit accepts input from client. A retried input with a known id is
-// accepted again without effect. An idle session starts a turn.
+// accepted again without effect, even from a client that lost control
+// since. An idle session starts a turn.
 func (s *Session) Submit(client string, input event.Input) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.actionLocked(client); err != nil {
-		return err
-	}
 	if s.state.Seen(input.ID) {
 		return nil
 	}
-	if input.ID == "" || (input.Mode != event.Steer && input.Mode != event.Queue) {
+	if err := s.actionLocked(client); err != nil {
+		return err
+	}
+	if !event.ValidID(input.ID) || (input.Mode != event.Steer && input.Mode != event.Queue) {
 		return errors.New("input needs an id and a mode of steer or queue")
 	}
 	if err := s.appendLocked(event.Event{Type: event.TypeInput, Input: &input}); err != nil {
@@ -196,23 +203,23 @@ func (s *Session) actionLocked(client string) error {
 	return nil
 }
 
-// Close ends the session: it interrupts the running turn, drops queued
-// input, stops the session's processes, and records the end.
-func (s *Session) Close() error {
+// Close ends the session for client: it interrupts the running turn,
+// drops queued input, stops the session's processes, and records the end.
+func (s *Session) Close(client string) error {
 	s.mu.Lock()
-	if s.closing || s.state.Closed {
+	if s.state.Closed || s.closing {
 		s.mu.Unlock()
 		return nil
 	}
-	s.closing = true
-	if s.cancel != nil {
-		s.cancel()
+	if err := s.actionLocked(client); err != nil {
+		s.mu.Unlock()
+		return err
 	}
 	s.mu.Unlock()
-	s.turns.Wait()
-	s.shells.Close()
+	s.stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ending = true
 	err := s.discardLocked("the session was closed")
 	return errors.Join(err, s.appendLocked(event.Event{Type: event.TypeClose}))
 }
@@ -220,14 +227,7 @@ func (s *Session) Close() error {
 // shutdown stops the session for a server stop. The log stays open for a
 // later load, which recovers anything left unfinished.
 func (s *Session) shutdown() error {
-	s.mu.Lock()
-	s.closing = true
-	if s.cancel != nil {
-		s.cancel()
-	}
-	s.mu.Unlock()
-	s.turns.Wait()
-	s.shells.Close()
+	s.stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for sub := range s.subs {
@@ -236,7 +236,25 @@ func (s *Session) shutdown() error {
 	return s.journal.close()
 }
 
+// stop refuses new turns, ends the running one, and stops the session's
+// processes.
+func (s *Session) stop() {
+	s.mu.Lock()
+	s.closing = true
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.mu.Unlock()
+	s.turns.Wait()
+	s.shells.Close()
+}
+
+// discardLocked drops queued input. Like the end of a turn, it may use
+// the log's headroom.
 func (s *Session) discardLocked(reason string) error {
+	ending := s.ending
+	s.ending = true
+	defer func() { s.ending = ending }()
 	var err error
 	for _, input := range s.state.Queue() {
 		err = errors.Join(err, s.appendLocked(event.Event{
@@ -246,29 +264,30 @@ func (s *Session) discardLocked(reason string) error {
 	return err
 }
 
-// appendLocked persists e, folds it into the state, and delivers it.
-// Events a client waits on are synced before they are acknowledged.
+// appendLocked persists e, folds it into the state, and delivers it. An
+// event that would make the log too long, or that the fold rejects,
+// changes nothing. Events a client waits on are synced.
 func (s *Session) appendLocked(e event.Event) error {
 	if s.broken != nil {
 		return s.broken
 	}
 	e.Seq, e.Time = s.state.LastSeq+1, time.Now()
-	if err := s.applyLocked(e); err != nil {
+	data, err := encode(e)
+	if err != nil {
 		return err
 	}
-	if err := s.journal.append(e, durable(e.Type)); err != nil {
-		s.broken = err
+	if err := s.journal.fits(len(data), s.ending); err != nil {
 		return err
 	}
-	s.broadcastLocked(e)
-	return nil
-}
-
-func (s *Session) applyLocked(e event.Event) error {
 	if err := s.state.Apply(e); err != nil {
 		return err
 	}
 	s.events = append(s.events, e)
+	if err := s.journal.write(data, durable(e.Type)); err != nil {
+		s.broken = err
+		return err
+	}
+	s.broadcastLocked(e)
 	return nil
 }
 
@@ -297,15 +316,17 @@ type Subscription struct {
 }
 
 // Subscribe returns the events after seq and keeps delivering new ones.
-func (s *Session) Subscribe(after uint64) *Subscription {
+func (s *Session) Subscribe(after uint64) (*Subscription, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if after > s.state.LastSeq {
+		return nil, ErrCursor
+	}
 	ch := make(chan event.Event, subscriberBuffer)
 	sub := &Subscription{
-		Replay: slices.Clone(s.events[min(after, uint64(len(s.events))):]),
+		Replay: slices.Clone(s.events[after:]),
 		Live: event.Live{
 			Status:     event.Status{Activity: s.activity},
-			Partial:    s.partial.String(),
 			Controller: s.controller,
 		},
 		C:  ch,
@@ -313,7 +334,7 @@ func (s *Session) Subscribe(after uint64) *Subscription {
 		s:  s,
 	}
 	s.subs[sub] = struct{}{}
-	return sub
+	return sub, nil
 }
 
 // Close ends the subscription.
@@ -344,21 +365,3 @@ func (s *Session) broadcastLocked(e event.Event) {
 		}
 	}
 }
-
-func newID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
-}
-
-// ValidID reports whether id is a session or input id: 32 lowercase hex
-// characters.
-func ValidID(id string) bool {
-	if len(id) != 32 {
-		return false
-	}
-	_, err := hex.DecodeString(id)
-	return err == nil && strings.ToLower(id) == id
-}
-
-var _ agent.Host = (*turn)(nil)

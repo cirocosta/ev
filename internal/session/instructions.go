@@ -35,11 +35,11 @@ func (d *Deps) instructions(info event.Session) string {
 	return text
 }
 
-// projectInstructions reads AGENTS.md from ~/.gx and from cwd and its
+// projectInstructions reads AGENTS.md from gxDir and from cwd and its
 // ancestors below home, broadest first.
-func projectInstructions(cwd, home string) string {
+func projectInstructions(cwd, home, gxDir string) string {
 	var out strings.Builder
-	for _, path := range instructionPaths(cwd, home) {
+	for _, path := range instructionPaths(cwd, home, gxDir) {
 		data, err := os.ReadFile(path)
 		if err != nil || len(data) == 0 || len(data) > maxInstructionFile {
 			continue
@@ -52,9 +52,9 @@ func projectInstructions(cwd, home string) string {
 	return strings.TrimSpace(out.String())
 }
 
-// instructionPaths lists ~/.gx/AGENTS.md, then AGENTS.md in each directory
-// from just below home down to cwd.
-func instructionPaths(cwd, home string) []string {
+// instructionPaths lists gxDir/AGENTS.md, then AGENTS.md in each
+// directory from just below home down to cwd.
+func instructionPaths(cwd, home, gxDir string) []string {
 	var paths []string
 	for dir := cwd; dir != home; dir = filepath.Dir(dir) {
 		paths = append(paths, filepath.Join(dir, "AGENTS.md"))
@@ -62,8 +62,8 @@ func instructionPaths(cwd, home string) []string {
 			break
 		}
 	}
-	if home != "" {
-		paths = append(paths, filepath.Join(home, ".gx", "AGENTS.md"))
+	if gxDir != "" {
+		paths = append(paths, filepath.Join(gxDir, "AGENTS.md"))
 	}
 	slices.Reverse(paths)
 	return paths

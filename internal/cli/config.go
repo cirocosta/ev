@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/cirocosta/gx/internal/event"
+	"github.com/cirocosta/gx/internal/fsutil"
 )
 
 const (
@@ -20,11 +23,12 @@ const (
 	defaultWindow = 128000
 )
 
-// paths locates the files gx uses. gx owns State; it only reads Home,
-// which it shares with earlier gx versions, and CodexHome.
+// paths locates the files gx uses. gx owns State; it only reads GxDir,
+// which it shares with earlier gx versions, and CodexHome, except that the
+// Codex provider refreshes a token it saved in GxDir.
 type paths struct {
 	State     string
-	Home      string
+	GxDir     string
 	CodexHome string
 	UserHome  string
 }
@@ -36,15 +40,15 @@ func findPaths(getenv func(string) string) (paths, error) {
 	}
 	p := paths{
 		State:     getenv("GX_STATE"),
-		Home:      getenv("GX_HOME"),
+		GxDir:     getenv("GX_HOME"),
 		CodexHome: getenv("CODEX_HOME"),
 		UserHome:  home,
 	}
 	if p.State == "" {
 		p.State = filepath.Join(home, ".local", "state", "gx")
 	}
-	if p.Home == "" {
-		p.Home = filepath.Join(home, ".gx")
+	if p.GxDir == "" {
+		p.GxDir = filepath.Join(home, ".gx")
 	}
 	if p.CodexHome == "" {
 		p.CodexHome = filepath.Join(home, ".codex")
@@ -69,11 +73,11 @@ func (p paths) defaults(getenv func(string) string) event.Settings {
 		Model  string `json:"model"`
 		Effort string `json:"effort"`
 	}
-	if data, err := os.ReadFile(filepath.Join(p.Home, "settings.json")); err == nil {
+	if data, err := os.ReadFile(filepath.Join(p.GxDir, "settings.json")); err == nil {
 		_ = json.Unmarshal(data, &file)
 	}
-	settings.Model = first(getenv("GX_MODEL"), file.Model, settings.Model)
-	settings.Effort = first(getenv("GX_EFFORT"), file.Effort, settings.Effort)
+	settings.Model = cmp.Or(getenv("GX_MODEL"), file.Model, settings.Model)
+	settings.Effort = cmp.Or(getenv("GX_EFFORT"), file.Effort, settings.Effort)
 	return settings
 }
 
@@ -83,7 +87,7 @@ func (p paths) window(model string) int {
 		ID            string `json:"id"`
 		ContextTokens int    `json:"context_tokens"`
 	}
-	if data, err := os.ReadFile(filepath.Join(p.Home, "models.json")); err == nil {
+	if data, err := os.ReadFile(filepath.Join(p.GxDir, "models.json")); err == nil {
 		_ = json.Unmarshal(data, &models)
 	}
 	for _, m := range models {
@@ -141,24 +145,11 @@ func (p paths) saveRemotes(file remoteFile) error {
 	if err != nil {
 		return err
 	}
-	temp := p.remotes() + ".tmp"
-	if err := os.WriteFile(temp, append(data, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(temp, p.remotes())
+	return fsutil.Replace(context.Background(), p.remotes(), append(data, '\n'))
 }
 
 func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-func first(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

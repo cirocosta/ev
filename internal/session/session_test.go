@@ -93,7 +93,7 @@ func newHarness(t *testing.T, steps ...step) *harness {
 	manager, err := NewManager(Deps{
 		Dir:      filepath.Join(t.TempDir(), "sessions"),
 		Provider: func(event.Settings) (llm.Provider, error) { return model, nil },
-		Window:   100000,
+		Window:   func(string) int { return 100000 },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func newHarness(t *testing.T, steps ...step) *harness {
 
 func (h *harness) create(permissions string) *Session {
 	h.t.Helper()
-	s, err := h.manager.Create(newID(), h.dir, os.Environ(), event.Settings{
+	s, err := h.manager.Create(event.NewID(), h.dir, os.Environ(), event.Settings{
 		Model: "fake", Permissions: permissions,
 	})
 	if err != nil {
@@ -115,7 +115,7 @@ func (h *harness) create(permissions string) *Session {
 
 func submit(t *testing.T, s *Session, client, mode, text string) string {
 	t.Helper()
-	id := newID()
+	id := event.NewID()
 	if err := s.Submit(client, event.Input{ID: id, Mode: mode, Text: text}); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func await(t *testing.T, sub *Subscription, kind string) event.Event {
 func TestTurnRunsToolsAndEnds(t *testing.T) {
 	h := newHarness(t, call("shell", `{"action":"run","command":"echo hello"}`), say("done"))
 	s := h.create(event.FullAccess)
-	sub := s.Subscribe(0)
+	sub := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "say hello")
 	end := await(t, sub, event.TypeTurnEnd)
 	if end.TurnEnd.Status != event.Done {
@@ -171,7 +171,7 @@ func TestSteeringJoinsTheRunningTurn(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	h := newHarness(t, hold("working", started, release), say("ok, also done"))
 	s := h.create(event.FullAccess)
-	sub := s.Subscribe(0)
+	sub := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "first")
 	<-started
 	submit(t, s, "a", event.Steer, "and this too")
@@ -190,7 +190,7 @@ func TestQueuedInputRunsAsTheNextTurn(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	h := newHarness(t, hold("one", started, release), say("two"))
 	s := h.create(event.FullAccess)
-	sub := s.Subscribe(0)
+	sub := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "first")
 	<-started
 	submit(t, s, "a", event.Queue, "second")
@@ -206,7 +206,7 @@ func TestInterruptKeepsPartialText(t *testing.T) {
 	started := make(chan struct{})
 	h := newHarness(t, hold("half an ans", started, nil))
 	s := h.create(event.FullAccess)
-	sub := s.Subscribe(0)
+	sub := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "go")
 	<-started
 	turnID := s.snapshot().Turn
@@ -230,7 +230,7 @@ func TestAskModeWaitsForADecision(t *testing.T) {
 		call("write_file", `{"path":"b.txt","content":"y"}`),
 		say("done"))
 	s := h.create(event.Ask)
-	sub := s.Subscribe(0)
+	sub := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "write")
 	approval := await(t, sub, event.TypeApproval).Approval
 	if !strings.Contains(approval.Effect, "a.txt") {
@@ -264,8 +264,8 @@ func TestAskModeWaitsForADecision(t *testing.T) {
 func TestRetriedInputIsAcceptedOnce(t *testing.T) {
 	h := newHarness(t, say("once"))
 	s := h.create(event.FullAccess)
-	sub := s.Subscribe(0)
-	input := event.Input{ID: newID(), Mode: event.Queue, Text: "hi"}
+	sub := subscribe(t, s)
+	input := event.Input{ID: event.NewID(), Mode: event.Queue, Text: "hi"}
 	for range 3 {
 		if err := s.Submit("a", input); err != nil {
 			t.Fatal(err)
@@ -281,11 +281,11 @@ func TestOneControllerAtATime(t *testing.T) {
 	h := newHarness(t, say("a"), say("b"))
 	s := h.create(event.FullAccess)
 	submit(t, s, "a", event.Queue, "first")
-	err := s.Submit("b", event.Input{ID: newID(), Mode: event.Queue, Text: "x"})
+	err := s.Submit("b", event.Input{ID: event.NewID(), Mode: event.Queue, Text: "x"})
 	if !errors.Is(err, ErrNotController) {
 		t.Fatalf("second client: %v", err)
 	}
-	sub := s.Subscribe(0)
+	sub := subscribe(t, s)
 	s.Claim("b")
 	if control := await(t, sub, event.TypeControl).Control; control.Client != "b" {
 		t.Fatalf("control = %+v", control)
@@ -295,7 +295,7 @@ func TestOneControllerAtATime(t *testing.T) {
 
 func TestLoadRecoversAnUnfinishedTurn(t *testing.T) {
 	h := newHarness(t)
-	id := newID()
+	id := event.NewID()
 	path := filepath.Join(h.manager.deps.Dir, id+".jsonl")
 	j, err := createJournal(path)
 	if err != nil {
@@ -316,7 +316,11 @@ func TestLoadRecoversAnUnfinishedTurn(t *testing.T) {
 		if err := state.Apply(e); err != nil {
 			t.Fatal(err)
 		}
-		if err := j.append(e, false); err != nil {
+		data, err := encode(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.write(data, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -349,7 +353,7 @@ func TestLoadRecoversAnUnfinishedTurn(t *testing.T) {
 func TestListDescribesLoadedAndStoredSessions(t *testing.T) {
 	h := newHarness(t, say("hi"))
 	s := h.create(event.FullAccess)
-	sub := s.Subscribe(0)
+	sub := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "list me")
 	await(t, sub, event.TypeTurnEnd)
 	other := newHarness(t)
@@ -367,13 +371,13 @@ func TestCloseStopsTheTurnAndRejectsInput(t *testing.T) {
 	submit(t, s, "a", event.Queue, "go")
 	<-started
 	submit(t, s, "a", event.Queue, "never runs")
-	if err := s.Close(); err != nil {
+	if err := s.Close("a"); err != nil {
 		t.Fatal(err)
 	}
 	if !s.snapshot().Closed || countType(s, event.TypeDiscard) != 1 {
 		t.Fatal("close did not end the session cleanly")
 	}
-	err := s.Submit("a", event.Input{ID: newID(), Mode: event.Queue, Text: "x"})
+	err := s.Submit("a", event.Input{ID: event.NewID(), Mode: event.Queue, Text: "x"})
 	if !errors.Is(err, ErrClosed) {
 		t.Fatalf("input after close: %v", err)
 	}
@@ -398,12 +402,13 @@ func (s *Session) snapshot() event.State {
 }
 
 func TestInstructionPathsStopAtHome(t *testing.T) {
-	got := instructionPaths("/home/u/src/app", "/home/u")
+	got := instructionPaths("/home/u/src/app", "/home/u", "/home/u/.gx")
 	want := []string{"/home/u/.gx/AGENTS.md", "/home/u/src/AGENTS.md", "/home/u/src/app/AGENTS.md"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("paths = %v", got)
 	}
-	if got := instructionPaths("/srv/app", "/home/u"); len(got) != 4 || got[1] != "/AGENTS.md" {
+	if got := instructionPaths("/srv/app", "/home/u", "/home/u/.gx"); len(got) != 4 ||
+		got[1] != "/AGENTS.md" {
 		t.Fatalf("outside home = %v", got)
 	}
 }
@@ -419,7 +424,7 @@ func TestManySessionsRunAtOnce(t *testing.T) {
 	for range n {
 		wg.Go(func() {
 			s := h.create(event.FullAccess)
-			sub := s.Subscribe(0)
+			sub := subscribe(t, s)
 			defer sub.Close()
 			submit(t, s, "a", event.Queue, "go")
 			if end := await(t, sub, event.TypeTurnEnd); end.TurnEnd.Status != event.Done {
@@ -428,4 +433,111 @@ func TestManySessionsRunAtOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func subscribe(t *testing.T, s *Session) *Subscription {
+	t.Helper()
+	sub, err := s.Subscribe(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sub
+}
+
+// writeLog writes events as a session log with consecutive sequence
+// numbers, padded with a large input when pad is set.
+func writeLog(t *testing.T, path string, events ...event.Event) {
+	t.Helper()
+	j, err := createJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range events {
+		e.Seq, e.Time = uint64(i+1), time.Now()
+		data, err := encode(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.write(data, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAFullLogStillEndsItsTurn(t *testing.T) {
+	h := newHarness(t)
+	id := event.NewID()
+	writeLog(t, filepath.Join(h.manager.deps.Dir, id+".jsonl"),
+		event.Event{Type: event.TypeSession, Session: &event.Session{ID: id, Cwd: h.dir}},
+		event.Event{Type: event.TypeInput, Input: &event.Input{
+			ID: "i1", Mode: event.Queue, Text: strings.Repeat("x", maxLogBytes-600),
+		}},
+		event.Event{Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: "t1"}},
+		event.Event{Type: event.TypeMessage, Message: &event.Message{Message: llm.Message{
+			Role:      llm.Assistant,
+			ToolCalls: []llm.ToolCall{{ID: "c1", Name: "shell", Arguments: []byte(`{}`)}},
+		}}},
+	)
+	s, err := h.manager.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := s.snapshot(); state.Turn != "" || len(state.OpenCalls()) != 0 {
+		t.Fatalf("turn %q open calls %v", state.Turn, state.OpenCalls())
+	}
+	// new input does not fit, and the refusal changes nothing.
+	before := s.snapshot().LastSeq
+	err = s.Submit(
+		"a",
+		event.Input{ID: event.NewID(), Mode: event.Queue, Text: strings.Repeat("y", 4096)},
+	)
+	if !errors.Is(err, errLogFull) || s.snapshot().LastSeq != before ||
+		countType(s, event.TypeInput) != 1 {
+		t.Fatalf("input into a full log: %v", err)
+	}
+}
+
+func TestAnEmptyLogIsNotASession(t *testing.T) {
+	h := newHarness(t)
+	id := event.NewID()
+	path := filepath.Join(h.manager.deps.Dir, id+".jsonl")
+	writeLog(t, path)
+	if _, err := h.manager.Get(id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("get: %v", err)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("the empty log was kept")
+	}
+	if _, err := h.manager.Create(
+		id,
+		h.dir,
+		nil,
+		event.Settings{Permissions: event.FullAccess},
+	); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestARetryIsAcceptedAfterATakeover(t *testing.T) {
+	h := newHarness(t, say("one"))
+	s := h.create(event.FullAccess)
+	sub := subscribe(t, s)
+	input := event.Input{ID: event.NewID(), Mode: event.Queue, Text: "hi"}
+	if err := s.Submit("a", input); err != nil {
+		t.Fatal(err)
+	}
+	await(t, sub, event.TypeTurnEnd)
+	s.Claim("b")
+	if err := s.Submit("a", input); err != nil {
+		t.Fatalf("retry after a takeover: %v", err)
+	}
+	if err := s.Close("a"); !errors.Is(err, ErrNotController) {
+		t.Fatalf("close from a client without control: %v", err)
+	}
+	if _, err := s.Subscribe(s.snapshot().LastSeq + 1); !errors.Is(err, ErrCursor) {
+		t.Fatalf("subscribe past the log: %v", err)
+	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/cirocosta/gx/internal/event"
 	"github.com/cirocosta/gx/internal/llm"
+	"github.com/cirocosta/gx/internal/shell"
 )
 
 // SGR styles.
@@ -27,23 +28,17 @@ const (
 // events take the same path, so a replayed session looks like one watched
 // live.
 type View struct {
-	out   io.Writer
-	color bool
-	// stream writes assistant text as it arrives; otherwise text is shown
-	// when its message is complete, rendered as Markdown.
-	stream   bool
+	out      io.Writer
+	color    bool
 	markdown func(string) string
 
 	calls    map[string]llm.ToolCall
 	lastTime time.Time
-	streamed bool
 }
 
 // ViewOptions configure a view.
 type ViewOptions struct {
 	Color bool
-	// Stream writes assistant text as it arrives.
-	Stream bool
 	// Markdown renders a complete assistant message; nil prints it as is.
 	Markdown func(string) string
 }
@@ -53,7 +48,6 @@ func NewView(out io.Writer, o ViewOptions) *View {
 	return &View{
 		out:      out,
 		color:    o.Color,
-		stream:   o.Stream,
 		markdown: o.Markdown,
 		calls:    make(map[string]llm.ToolCall),
 	}
@@ -63,8 +57,6 @@ func NewView(out io.Writer, o ViewOptions) *View {
 func (v *View) Apply(e event.Event) error {
 	var err error
 	switch e.Type {
-	case event.TypeDelta:
-		err = v.delta(e.Delta)
 	case event.TypeMessage:
 		err = v.message(e.Message, e.Time)
 	case event.TypeApproval:
@@ -83,15 +75,6 @@ func (v *View) Apply(e event.Event) error {
 	if e.Seq != 0 {
 		v.lastTime = e.Time
 	}
-	return err
-}
-
-func (v *View) delta(text string) error {
-	if !v.stream {
-		return nil
-	}
-	v.streamed = true
-	_, err := io.WriteString(v.out, Sanitize(text))
 	return err
 }
 
@@ -117,11 +100,6 @@ func (v *View) assistant(m *event.Message) error {
 		v.calls[call.ID] = call
 	}
 	text := strings.TrimSpace(m.Text)
-	if v.streamed {
-		v.streamed = false
-		_, err := io.WriteString(v.out, "\n")
-		return err
-	}
 	if text == "" {
 		return nil
 	}
@@ -214,11 +192,7 @@ func toolStatus(call llm.ToolCall, m *event.Message) (string, string) {
 	if call.Name != "shell" {
 		return "done", green
 	}
-	var observation struct {
-		ID       string `json:"id"`
-		Running  bool   `json:"running"`
-		ExitCode *int   `json:"exit_code"`
-	}
+	var observation shell.Observation
 	if json.Unmarshal([]byte(m.Text), &observation) != nil || observation.ID == "" {
 		return "done", green
 	}

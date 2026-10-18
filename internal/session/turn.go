@@ -9,6 +9,7 @@ import (
 	"github.com/cirocosta/gx/internal/agent"
 	"github.com/cirocosta/gx/internal/event"
 	"github.com/cirocosta/gx/internal/llm"
+	"github.com/cirocosta/gx/internal/tool"
 )
 
 // errRestarted ends the turns that a server stop or crash left open.
@@ -21,7 +22,7 @@ func (s *Session) startTurnLocked() {
 	if s.closing || s.broken != nil || len(queue) == 0 {
 		return
 	}
-	id := newID()
+	id := event.NewID()
 	err := s.appendLocked(
 		event.Event{Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: id}},
 	)
@@ -75,25 +76,29 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		Tools:        s.tools,
 		Instructions: s.deps.instructions(info),
 		Session:      info.ID,
-		Compactor:    &agent.Compactor{Provider: provider, Window: s.deps.Window},
+		Compactor:    &agent.Compactor{Provider: provider, Window: s.deps.Window(settings.Model)},
 	}
 	return loop.Run(ctx, &turn{s: s})
 }
 
 // endTurnLocked closes turn id: it saves interrupted text, answers tool
 // calls that have no result, withdraws a waiting approval, and records how
-// the turn ended. Recovery after a restart uses the same steps.
+// the turn ended. Recovery after a restart uses the same steps. These
+// events may use the log's headroom, so that a full log still ends.
 func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
+	s.ending = true
+	defer func() { s.ending = false }()
 	err := s.closeCallsLocked(cause)
 	if s.partial.Len() > 0 {
+		text := s.partial.String()
+		s.partial.Reset()
 		err = errors.Join(
 			err,
 			s.appendLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
-				Message:     llm.Message{Role: llm.Assistant, Text: s.partial.String()},
+				Message:     llm.Message{Role: llm.Assistant, Text: tool.Cap(text)},
 				Interrupted: true,
 			}}),
 		)
-		s.partial.Reset()
 	}
 	if approval := s.state.Approval; approval != nil {
 		err = errors.Join(
@@ -105,23 +110,21 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 	}
 	end := event.TurnEnd{ID: id, Status: event.Done, Usage: usage}
 	switch {
-	case errors.Is(cause, context.Canceled):
+	case errors.Is(cause, errRestarted), errors.Is(cause, context.Canceled):
 		end.Status = event.Interrupted
 	case cause != nil:
 		end.Status, end.Error = event.Failed, cause.Error()
-	}
-	if errors.Is(cause, errRestarted) {
-		end.Status = event.Interrupted
 	}
 	s.activity = ""
 	return errors.Join(err, s.appendLocked(event.Event{Type: event.TypeTurnEnd, TurnEnd: &end}))
 }
 
 func (s *Session) closeCallsLocked(cause error) error {
-	text := "interrupted before a result was recorded; the outcome is unknown, check the state"
+	when := "the turn was interrupted"
 	if errors.Is(cause, errRestarted) {
-		text = "the server restarted before a result was recorded; the outcome is unknown, check the state"
+		when = "the server restarted"
 	}
+	text := when + " before a result was recorded; the outcome is unknown, check the state"
 	var err error
 	for _, call := range s.state.OpenCalls() {
 		err = errors.Join(
@@ -135,16 +138,24 @@ func (s *Session) closeCallsLocked(cause error) error {
 	return err
 }
 
+var _ agent.Host = (*turn)(nil)
+
 // turn is the agent host of a running turn.
 type turn struct {
 	s *Session
 }
 
+// Text keeps streamed text, which an interrupted turn saves, and reports
+// that the model responds. Clients see the text when its message is
+// recorded.
 func (t *turn) Text(delta string) {
 	t.s.mu.Lock()
-	defer t.s.mu.Unlock()
 	t.s.partial.WriteString(delta)
-	t.s.broadcastLocked(event.Event{Time: time.Now(), Type: event.TypeDelta, Delta: delta})
+	responding := t.s.activity == "responding"
+	t.s.mu.Unlock()
+	if !responding {
+		t.Activity("responding")
+	}
 }
 
 func (t *turn) Thinking() {
@@ -200,7 +211,7 @@ func (t *turn) Approve(ctx context.Context, call llm.ToolCall, effect string) (b
 	decision := make(chan bool, 1)
 	t.s.decision = decision
 	err := t.s.appendLocked(event.Event{Type: event.TypeApproval, Approval: &event.Approval{
-		ID: newID(), CallID: call.ID, Tool: call.Name, Effect: effect,
+		ID: event.NewID(), CallID: call.ID, Tool: call.Name, Effect: effect,
 	}})
 	t.s.mu.Unlock()
 	if err != nil {

@@ -15,7 +15,9 @@ import (
 	"github.com/cirocosta/gx/internal/session"
 )
 
-const startTimeout = 10 * time.Second
+// serverTimeout bounds how long gx waits for the local server to start or
+// stop; a stop waits for background commands to end.
+const serverTimeout = 15 * time.Second
 
 // target is a connected server.
 type target struct {
@@ -52,27 +54,23 @@ func (a *app) connect(ctx context.Context, o *options) (target, error) {
 			o.remote,
 		)
 	}
-	c, err := client.Remote(r.URL, r.Token)
+	c, err := client.Remote(r.URL, r.Token, a.clientID)
 	if err != nil {
 		return target{}, err
 	}
-	info, err := c.Info(ctx)
-	if err != nil {
+	if _, err := c.Check(ctx); err != nil {
 		return target{}, fmt.Errorf("remote %s: %w", name, err)
-	}
-	if info.API != server.API {
-		return target{}, fmt.Errorf(
-			"remote %s speaks API %d, this gx speaks %d",
-			name,
-			info.API,
-			server.API,
-		)
 	}
 	return target{client: c, name: name}, nil
 }
 
-// local returns a client of the local server, starting it when none runs,
-// and replacing one that runs another build while it has no running turn.
+func (a *app) socketClient() *client.Client {
+	return client.Socket(a.paths.socket(), a.clientID)
+}
+
+// local returns a client of the local server, starting it when none runs.
+// A server of another build is replaced while it runs no turn and no
+// background command, so that an upgrade interrupts nothing.
 func (a *app) local(ctx context.Context) (*client.Client, error) {
 	c := a.socketClient()
 	info, err := c.Info(ctx)
@@ -87,7 +85,7 @@ func (a *app) local(ctx context.Context) (*client.Client, error) {
 		}
 		return c, nil
 	case err == nil:
-		if err := a.stopLocal(ctx, c); err != nil {
+		if err := a.stopLocal(ctx, c, info.PID); err != nil {
 			return nil, err
 		}
 	case !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ECONNREFUSED):
@@ -96,36 +94,55 @@ func (a *app) local(ctx context.Context) (*client.Client, error) {
 	if err := a.spawn(); err != nil {
 		return nil, err
 	}
-	return c, a.waitLocal(ctx, c)
+	started := func() bool { _, err := c.Info(ctx); return err == nil }
+	if err := wait(ctx, started); err != nil {
+		return nil, fmt.Errorf("the local server did not start; see %s", a.paths.log())
+	}
+	return c, nil
 }
 
-// replaceable reports whether the local server runs no turn, so that
-// restarting it interrupts nothing.
+// replaceable reports whether the local server runs no turn and no
+// background command.
 func (a *app) replaceable(ctx context.Context, c *client.Client) bool {
 	infos, err := c.List(ctx)
 	if err != nil {
 		return false
 	}
 	for _, info := range infos {
-		if info.Status == session.StatusRunning || info.Status == session.StatusApproval {
+		busy := info.Status == session.StatusRunning || info.Status == session.StatusApproval
+		if busy || info.Shells > 0 {
 			return false
 		}
 	}
 	return true
 }
 
-func (a *app) stopLocal(ctx context.Context, c *client.Client) error {
+// stopLocal stops the local server and waits until its process is gone,
+// so that its lock and socket are free.
+func (a *app) stopLocal(ctx context.Context, c *client.Client, pid int) error {
 	if err := c.Shutdown(ctx); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(startTimeout)
-	for time.Now().Before(deadline) {
-		if _, err := c.Info(ctx); err != nil {
-			return nil
-		}
-		time.Sleep(50 * time.Millisecond)
+	gone := func() bool { return syscall.Kill(pid, 0) != nil }
+	if err := wait(ctx, gone); err != nil {
+		return errors.New("the local server did not stop")
 	}
-	return errors.New("the local server did not stop")
+	return nil
+}
+
+func wait(ctx context.Context, done func() bool) error {
+	deadline := time.Now().Add(serverTimeout)
+	for !done() {
+		if time.Now().After(deadline) {
+			return context.DeadlineExceeded
+		}
+		select {
+		case <-time.After(50 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // spawn starts `gx serve` detached from this terminal.
@@ -147,22 +164,4 @@ func (a *app) spawn() error {
 		return err
 	}
 	return cmd.Process.Release()
-}
-
-func (a *app) waitLocal(ctx context.Context, c *client.Client) error {
-	deadline := time.Now().Add(startTimeout)
-	for {
-		_, err := c.Info(ctx)
-		if err == nil {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("the local server did not start; see %s: %w", a.paths.log(), err)
-		}
-		select {
-		case <-time.After(50 * time.Millisecond):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
 }

@@ -10,15 +10,12 @@ import (
 	"syscall"
 	"time"
 
-	xterm "golang.org/x/term"
-
 	"github.com/cirocosta/gx/internal/client"
 	"github.com/cirocosta/gx/internal/event"
 	"github.com/cirocosta/gx/internal/term"
 )
 
 const (
-	escTimeout   = 50 * time.Millisecond
 	tickInterval = 400 * time.Millisecond
 	// shownTurns is how many recent turns an attach prints.
 	shownTurns = 3
@@ -71,38 +68,26 @@ func (a *app) resume(ctx context.Context, args []string) error {
 
 func (a *app) terminal() bool {
 	out, ok := a.io.Out.(*os.File)
-	return ok && isTerminal(a.io.In) && isTerminal(out) && a.io.Getenv("TERM") != "dumb"
-}
-
-func isTerminal(f *os.File) bool {
-	return f != nil && xterm.IsTerminal(int(f.Fd()))
-}
-
-func (a *app) socketClient() *client.Client {
-	return client.Socket(a.paths.socket())
+	return ok && term.IsTerminal(a.io.In) && term.IsTerminal(out) && a.io.Getenv("TERM") != "dumb"
 }
 
 // attach runs the terminal client on session id until the user leaves,
 // switching sessions on /new and /resume.
 func (a *app) attach(ctx context.Context, t target, o *options, id, prompt string) error {
 	out, _ := a.io.Out.(*os.File)
-	restore, err := rawMode(a.io.In, out)
+	terminal, err := term.Open(a.io.In, out)
 	if err != nil {
 		return err
 	}
-	width, _, _ := xterm.GetSize(int(out.Fd()))
+	defer terminal.Close()
 	u := &ui{
-		restore: restore,
-		app:     a,
-		target:  t,
-		opts:    o,
-		in:      a.io.In,
-		out:     out,
-		editor:  term.NewEditor(out, width),
-		keys:    readKeys(a.io.In),
-		client:  randomHex(16),
+		app:      a,
+		target:   t,
+		opts:     o,
+		out:      out,
+		terminal: terminal,
+		editor:   term.NewEditor(out, terminal.Width()),
 	}
-	defer func() { u.restore() }()
 	last := id
 	for id != "" {
 		last = id
@@ -116,55 +101,15 @@ func (a *app) attach(ctx context.Context, t target, o *options, id, prompt strin
 	return nil
 }
 
-// rawMode puts the terminal in raw mode with bracketed paste and returns
-// the function that restores it.
-func rawMode(in, out *os.File) (func(), error) {
-	state, err := xterm.MakeRaw(int(in.Fd()))
-	if err != nil {
-		return nil, err
-	}
-	_, _ = out.WriteString("\x1b[?2004h")
-	return func() {
-		_, _ = out.WriteString("\x1b[?2004l")
-		_ = xterm.Restore(int(in.Fd()), state)
-	}, nil
-}
-
-// readKeys forwards terminal input until it ends.
-func readKeys(in *os.File) <-chan []byte {
-	keys := make(chan []byte, 64)
-	go func() {
-		defer close(keys)
-		buffer := make([]byte, 4096)
-		for {
-			n, err := in.Read(buffer)
-			if n > 0 {
-				keys <- append([]byte(nil), buffer[:n]...)
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	return keys
-}
-
 // ui is the terminal client. One goroutine runs it; network calls report
-// back through results so that typing never waits on the network.
+// back through the attachment's results so typing never waits on them.
 type ui struct {
-	// restore returns the terminal to the state before raw mode.
-	restore func()
-	app     *app
-	target  target
-	opts    *options
-	in      *os.File
-	out     *os.File
-	editor  *term.Editor
-	keys    <-chan []byte
-	client  string
-
-	decoder term.Decoder
-	escape  *time.Timer
+	app      *app
+	target   target
+	opts     *options
+	out      *os.File
+	terminal *term.Terminal
+	editor   *term.Editor
 	// closed is set when the session ended.
 	closed bool
 }
@@ -188,14 +133,9 @@ func (u *ui) print(format string, args ...any) {
 	_, _ = fmt.Fprintf(u.editor, format, args...)
 }
 
-// suspend stops the client like Ctrl-Z does in a shell.
 func (u *ui) suspend() {
 	u.editor.Close()
-	u.restore()
-	_ = syscall.Kill(0, syscall.SIGTSTP)
-	if restore, err := rawMode(u.in, u.out); err == nil {
-		u.restore = restore
-	}
+	u.terminal.Suspend()
 	u.editor.Draw()
 }
 
@@ -204,12 +144,12 @@ func (u *ui) suspend() {
 func (u *ui) run(ctx context.Context, id, prompt string) (string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s := newAttachment(u, id, prompt)
+	s := newAttachment(ctx, u, id, prompt)
 	events := make(chan event.Event, 256)
 	ended := make(chan error, 1)
 	go func() {
 		ended <- u.target.client.Follow(ctx, client.FollowOptions{
-			Session: id, Client: u.client, Claim: true,
+			Session: id, Claim: true, OnConnection: s.connection,
 		}, func(e event.Event) error {
 			select {
 			case events <- e:
@@ -225,7 +165,7 @@ func (u *ui) run(ctx context.Context, id, prompt string) (string, error) {
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 	for !s.done {
-		if err := u.step(ctx, s, events, ended, winch, ticker.C); err != nil {
+		if err := u.step(s, events, ended, winch, ticker.C); err != nil {
 			return "", err
 		}
 	}
@@ -233,7 +173,6 @@ func (u *ui) run(ctx context.Context, id, prompt string) (string, error) {
 }
 
 func (u *ui) step(
-	ctx context.Context,
 	s *attachment,
 	events <-chan event.Event,
 	ended <-chan error,
@@ -243,37 +182,20 @@ func (u *ui) step(
 	select {
 	case e := <-events:
 		return s.onEvent(e)
-	case data, ok := <-u.keys:
+	case k, ok := <-u.terminal.Keys():
 		if !ok {
 			s.done = true
 			return nil
 		}
-		return s.onKeys(ctx, u.decoder.Feed(data))
-	case <-u.escapeC():
-		return s.onKeys(ctx, u.decoder.Flush())
+		s.onKey(k)
 	case f := <-s.results:
-		return f()
+		f()
 	case <-ticks:
 		s.drawStatus()
 	case <-winch:
-		width, _, _ := xterm.GetSize(int(u.out.Fd()))
-		u.editor.SetWidth(width)
+		u.editor.SetWidth(u.terminal.Width())
 	case err := <-ended:
 		return fmt.Errorf("session %s: %w", s.id[:12], err)
 	}
 	return nil
-}
-
-// escapeC fires when a lone escape byte was not followed by more input,
-// which makes it the Esc key.
-func (u *ui) escapeC() <-chan time.Time {
-	if !u.decoder.Pending() {
-		return nil
-	}
-	if u.escape == nil {
-		u.escape = time.NewTimer(escTimeout)
-	} else {
-		u.escape.Reset(escTimeout)
-	}
-	return u.escape.C
 }

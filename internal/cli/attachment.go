@@ -1,18 +1,21 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"strings"
 
-	"github.com/cirocosta/gx/internal/client"
 	"github.com/cirocosta/gx/internal/event"
 	"github.com/cirocosta/gx/internal/term"
 )
 
 // attachment is the client side of one attached session: the fold of its
 // log, the view that renders it, and the input on its way to the server.
+// It runs on the terminal goroutine; requests run on their own and report
+// back through results.
 type attachment struct {
-	*ui
+	ui     *ui
+	ctx    context.Context
 	id     string
 	prompt string
 
@@ -25,23 +28,55 @@ type attachment struct {
 	dots       int
 	// sending holds input posted but not yet in the log, by id.
 	sending map[string]string
-	results chan func() error
+	results chan func()
 
 	done bool
 	next string
 }
 
-func newAttachment(u *ui, id, prompt string) *attachment {
+func newAttachment(ctx context.Context, u *ui, id, prompt string) *attachment {
 	return &attachment{
 		ui:     u,
+		ctx:    ctx,
 		id:     id,
 		prompt: prompt,
-		view: term.NewView(
-			u.editor,
-			term.ViewOptions{Color: true, Markdown: markdown(u.editor)},
-		),
+		view: term.NewView(u.editor, term.ViewOptions{
+			Color: true, Markdown: term.Markdown(u.editor.Width),
+		}),
 		sending: make(map[string]string),
-		results: make(chan func() error, 64),
+		results: make(chan func(), 64),
+	}
+}
+
+// async runs request off the terminal goroutine and then calls then on it
+// with the result, unless the attachment ended meanwhile.
+func (s *attachment) async(request func() error, then func(error)) {
+	go func() {
+		err := request()
+		select {
+		case s.results <- func() { then(err) }:
+		case <-s.ctx.Done():
+		}
+	}()
+}
+
+// report prints a failed request.
+func (s *attachment) report(err error) {
+	if err != nil {
+		s.ui.print("gx: %v\n", err)
+	}
+}
+
+// connection reports a lost or restored connection; Follow calls it on its
+// own goroutine.
+func (s *attachment) connection(up bool) {
+	text := "gx: connection to the %s lost; reconnecting...\n"
+	if up {
+		text = "gx: reconnected to the %s\n"
+	}
+	select {
+	case s.results <- func() { s.ui.print(text, s.ui.target.label()) }:
+	case <-s.ctx.Done():
 	}
 }
 
@@ -74,14 +109,10 @@ func (s *attachment) onLiveEvent(e event.Event) error {
 		s.activity = e.Status.Activity
 	case event.TypeLive:
 		s.controller, s.activity = e.Live.Controller, e.Live.Status.Activity
-	case client.TypeLost:
-		s.print("gx: connection to the %s lost; reconnecting...\n", s.target.label())
-	case client.TypeRestored:
-		s.print("gx: reconnected to the %s\n", s.target.label())
 	case event.TypeApproval, event.TypeTurnEnd:
 		s.bell()
 	case event.TypeClose:
-		s.closed, s.done = true, true
+		s.ui.closed, s.done = true, true
 	}
 	return s.view.Apply(e)
 }
@@ -93,14 +124,14 @@ func (s *attachment) goLive(live *event.Live) {
 	s.header()
 	start := recentTurns(s.replay, shownTurns)
 	if start > 0 {
-		s.print("\x1b[90m[%d earlier events not shown]\x1b[0m\n", start)
+		s.ui.print("\x1b[90m[%d earlier events not shown]\x1b[0m\n", start)
 	}
 	for _, e := range s.replay[start:] {
 		_ = s.view.Apply(e)
 	}
 	s.replay = nil
 	if s.state.Closed {
-		s.closed, s.done = true, true
+		s.ui.closed, s.done = true, true
 		return
 	}
 	s.refresh()
@@ -110,20 +141,10 @@ func (s *attachment) goLive(live *event.Live) {
 }
 
 func (s *attachment) header() {
-	where := "local"
-	if s.target.name != "" {
-		where = s.target.name
-	}
 	settings := s.state.Settings
-	s.print(
-		"\x1b[90mgx session %s on %s | %s | %s %s | %s\x1b[0m\n",
-		s.id[:12],
-		where,
-		s.state.Session.Cwd,
-		settings.Model,
-		settings.Effort,
-		settings.Permissions,
-	)
+	s.ui.print("\x1b[90mgx session %s on %s | %s | %s %s | %s\x1b[0m\n",
+		s.id[:12], cmp.Or(s.ui.target.name, "local"), s.state.Session.Cwd,
+		settings.Model, settings.Effort, settings.Permissions)
 }
 
 // recentTurns returns the index of the n-th last turn start in events.
@@ -149,17 +170,22 @@ func (s *attachment) refresh() {
 			queued = append(queued, text+" (sending)")
 		}
 	}
-	s.editor.SetQueued(queued)
+	editor := s.ui.editor
+	editor.SetQueued(queued)
 	prompt, notice := "> ", ""
 	switch {
-	case s.controller != "" && s.controller != s.client:
+	case !s.controls():
 		notice = "another terminal controls this session; press Enter to take over"
 	case s.state.Approval != nil:
 		prompt = "approve " + term.Sanitize(s.state.Approval.Effect) + "? [y/N] "
 	}
-	s.editor.SetNotice(notice)
-	s.editor.SetPrompt(prompt)
+	editor.SetNotice(notice)
+	editor.SetPrompt(prompt)
 	s.drawStatus()
+}
+
+func (s *attachment) controls() bool {
+	return s.controller == "" || s.controller == s.ui.app.clientID
 }
 
 // drawStatus updates the status row and redraws the live region.
@@ -170,118 +196,106 @@ func (s *attachment) drawStatus() {
 		status = "waiting for approval"
 	case s.state.Turn != "":
 		s.dots = s.dots%3 + 1
-		status = or(s.activity, "working") + strings.Repeat(".", s.dots) + "  (Esc to interrupt)"
+		status = cmp.Or(
+			s.activity,
+			"working",
+		) + strings.Repeat(
+			".",
+			s.dots,
+		) + "  (Esc to interrupt)"
 	}
-	s.editor.SetStatus(status)
-	s.editor.Draw()
+	s.ui.editor.SetStatus(status)
+	s.ui.editor.Draw()
 }
 
 func (s *attachment) bell() {
-	_, _ = s.out.WriteString("\a")
+	_, _ = s.ui.out.WriteString("\a")
 }
 
-func (s *attachment) onKeys(ctx context.Context, keys []term.Key) error {
-	for _, k := range keys {
-		if err := s.onKey(ctx, k); err != nil || s.done {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *attachment) onKey(ctx context.Context, k term.Key) error {
-	switch s.editor.Handle(k) {
+func (s *attachment) onKey(k term.Key) {
+	switch s.ui.editor.Handle(k) {
 	case term.Submit:
-		return s.submit(ctx, event.Steer)
+		s.submit(event.Steer)
 	case term.Queue:
-		return s.submit(ctx, event.Queue)
+		s.submit(event.Queue)
 	case term.Interrupt:
-		s.interrupt(ctx)
+		s.interrupt()
 	case term.Leave:
 		s.done = true
 	case term.Suspend:
-		s.suspend()
+		s.ui.suspend()
 	}
-	return nil
 }
 
 // submit acts on the draft: it takes control back, answers the approval
 // prompt, runs a command, or sends input.
-func (s *attachment) submit(ctx context.Context, mode string) error {
-	text := strings.TrimSpace(s.editor.Draft())
-	if s.controller != "" && s.controller != s.client {
-		s.async(func() error { return s.target.client.Claim(ctx, s.id, s.client) })
-		return nil
+func (s *attachment) submit(mode string) {
+	text := strings.TrimSpace(s.ui.editor.Draft())
+	switch {
+	case !s.controls():
+		s.async(func() error { return s.ui.target.client.Claim(s.ctx, s.id) }, s.report)
+	case s.state.Approval != nil:
+		s.answer(text)
+	case text == "":
+	case strings.HasPrefix(text, "/"):
+		s.ui.editor.Remember(text)
+		s.ui.editor.SetDraft("")
+		s.command(text)
+	default:
+		s.ui.editor.Remember(text)
+		s.ui.editor.SetDraft("")
+		if s.state.Turn == "" {
+			mode = event.Queue
+		}
+		s.send(text, mode)
 	}
-	if s.state.Approval != nil {
-		s.editor.SetDraft("")
-		s.decide(ctx, text == "y" || text == "yes")
-		return nil
+}
+
+// answer decides the waiting approval from the draft. A draft that is not
+// an answer stays, so that typing is not lost when an approval appears.
+func (s *attachment) answer(text string) {
+	switch strings.ToLower(text) {
+	case "y", "yes":
+		s.decide(true)
+	case "", "n", "no":
+		s.decide(false)
+	default:
+		s.ui.print("gx: answer the approval with y or n; your draft is kept\n")
+		return
 	}
-	if text == "" {
-		return nil
-	}
-	s.editor.Remember(text)
-	s.editor.SetDraft("")
-	if strings.HasPrefix(text, "/") {
-		return s.command(ctx, text)
-	}
-	if s.state.Turn == "" {
-		mode = event.Queue
-	}
-	s.send(text, mode)
-	return nil
+	s.ui.editor.SetDraft("")
 }
 
 func (s *attachment) send(text, mode string) {
-	input := event.Input{ID: randomHex(16), Mode: mode, Text: text}
+	input := event.Input{ID: event.NewID(), Mode: mode, Text: text}
 	s.sending[input.ID] = text
 	s.refresh()
-	go func() {
-		err := s.target.client.Submit(context.Background(), s.id, s.client, input)
-		s.results <- func() error {
-			delete(s.sending, input.ID)
-			if err != nil {
-				s.print("gx: input not sent: %v\n", err)
-				if s.editor.Draft() == "" {
-					s.editor.SetDraft(text)
-				}
-			}
-			s.refresh()
-			return nil
-		}
-	}()
-}
-
-func (s *attachment) decide(ctx context.Context, approved bool) {
-	approval := s.state.Approval.ID
 	s.async(func() error {
-		return s.target.client.Decide(ctx, s.id, s.client, event.Decision{
-			Approval: approval, Approved: approved,
-		})
+		return s.ui.target.client.Submit(s.ctx, s.id, input)
+	}, func(err error) {
+		delete(s.sending, input.ID)
+		if err != nil {
+			s.ui.print("gx: input not sent: %v\n", err)
+			if s.ui.editor.Draft() == "" {
+				s.ui.editor.SetDraft(text)
+			}
+		}
+		s.refresh()
 	})
 }
 
-// interrupt cancels the approval prompt, or stops the running turn.
-func (s *attachment) interrupt(ctx context.Context) {
-	switch {
-	case s.state.Approval != nil:
-		s.decide(ctx, false)
-	case s.state.Turn != "":
-		turn := s.state.Turn
-		s.async(func() error { return s.target.client.Interrupt(ctx, s.id, s.client, turn) })
-	}
+func (s *attachment) decide(approved bool) {
+	decision := event.Decision{Approval: s.state.Approval.ID, Approved: approved}
+	s.async(func() error { return s.ui.target.client.Decide(s.ctx, s.id, decision) }, s.report)
 }
 
-// async runs a request off the terminal goroutine and reports a failure.
-func (s *attachment) async(request func() error) {
-	go func() {
-		err := request()
-		s.results <- func() error {
-			if err != nil {
-				s.print("gx: %v\n", err)
-			}
-			return nil
-		}
-	}()
+// interrupt denies the waiting approval, or stops the running turn.
+func (s *attachment) interrupt() {
+	switch {
+	case s.state.Approval != nil:
+		s.decide(false)
+	case s.state.Turn != "":
+		turn := s.state.Turn
+		s.async(func() error { return s.ui.target.client.Interrupt(s.ctx, s.id, turn) }, s.report)
+	}
 }

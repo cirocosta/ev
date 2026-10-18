@@ -23,10 +23,13 @@ type Deps struct {
 	Dir string
 	// Provider returns the model provider for settings.
 	Provider func(event.Settings) (llm.Provider, error)
-	// Window is the model's context size in tokens.
-	Window int
-	// Home is the user's home directory, where AGENTS.md lookup stops.
-	Home string
+	// Window returns the context size of a model in tokens.
+	Window func(model string) int
+	// UserHome is the user's home directory, where the AGENTS.md lookup
+	// stops.
+	UserHome string
+	// GxDir holds the user's own AGENTS.md.
+	GxDir string
 }
 
 // Manager owns the sessions of a server. Sessions load from disk on first
@@ -51,7 +54,7 @@ func NewManager(deps Deps) (*Manager, error) {
 // existing id returns that session, so a retried request has no effect.
 // Commands of the session run with env.
 func (m *Manager) Create(id, cwd string, env []string, settings event.Settings) (*Session, error) {
-	if !ValidID(id) {
+	if !event.ValidID(id) {
 		return nil, errors.New("session ids are 32 lowercase hex characters")
 	}
 	if info, err := os.Stat(cwd); err != nil || !info.IsDir() || !filepath.IsAbs(cwd) {
@@ -73,7 +76,7 @@ func (m *Manager) Create(id, cwd string, env []string, settings event.Settings) 
 		ID:           id,
 		Cwd:          cwd,
 		Created:      time.Now(),
-		Instructions: projectInstructions(cwd, m.deps.Home),
+		Instructions: projectInstructions(cwd, m.deps.UserHome, m.deps.GxDir),
 		Settings:     settings,
 	}})
 	if err != nil {
@@ -99,7 +102,7 @@ func (m *Manager) getLocked(id string) (*Session, error) {
 	if s, ok := m.sessions[id]; ok {
 		return s, nil
 	}
-	if !ValidID(id) {
+	if !event.ValidID(id) {
 		return nil, ErrNotFound
 	}
 	s, err := m.load(id)
@@ -120,6 +123,12 @@ func (m *Manager) load(id string) (*Session, error) {
 	j, events, err := openJournal(m.path(id))
 	if err != nil {
 		return nil, err
+	}
+	if len(events) == 0 {
+		// a crash before the first event was written left an empty log.
+		_ = j.close()
+		_ = os.Remove(m.path(id))
+		return nil, fs.ErrNotExist
 	}
 	var state event.State
 	for _, e := range events {
@@ -143,20 +152,6 @@ func (m *Manager) load(id string) (*Session, error) {
 	return s, nil
 }
 
-// Latest returns the most recently updated session in cwd.
-func (m *Manager) Latest(cwd string) (*Session, error) {
-	infos, err := m.List()
-	if err != nil {
-		return nil, err
-	}
-	for _, info := range infos {
-		if info.Cwd == cwd && info.Status != StatusClosed {
-			return m.Get(info.ID)
-		}
-	}
-	return nil, ErrNotFound
-}
-
 // List describes all sessions, most recently updated first. Sessions that
 // are not loaded are described from the start of their log.
 func (m *Manager) List() ([]Info, error) {
@@ -173,7 +168,7 @@ func (m *Manager) List() ([]Info, error) {
 	var infos []Info
 	for _, entry := range entries {
 		id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
-		if !ok || !ValidID(id) {
+		if !ok || !event.ValidID(id) {
 			continue
 		}
 		if s, ok := loaded[id]; ok {

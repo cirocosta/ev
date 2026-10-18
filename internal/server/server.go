@@ -1,14 +1,14 @@
 // Package server exposes sessions over HTTP: JSON requests change a
-// session, and a server-sent event stream delivers its log.
+// session, and a stream of newline-delimited JSON delivers its log.
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -21,6 +21,9 @@ import (
 // API is the version of this HTTP API. Clients refuse a server with
 // another one.
 const API = 1
+
+// HeaderClient names the client that makes a request.
+const HeaderClient = "X-Gx-Client"
 
 const (
 	maxBody       = 2 << 20
@@ -58,27 +61,9 @@ type CreateRequest struct {
 	Permissions string   `json:"permissions,omitzero"`
 }
 
-// InputRequest submits input.
-type InputRequest struct {
-	Client string      `json:"client"`
-	Input  event.Input `json:"input"`
-}
-
 // InterruptRequest interrupts a turn.
 type InterruptRequest struct {
-	Client string `json:"client"`
-	Turn   string `json:"turn"`
-}
-
-// ClaimRequest takes control of a session.
-type ClaimRequest struct {
-	Client string `json:"client"`
-}
-
-// DecideRequest answers an approval.
-type DecideRequest struct {
-	Client   string         `json:"client"`
-	Decision event.Decision `json:"decision"`
+	Turn string `json:"turn"`
 }
 
 // ErrorBody is the body of a failed request.
@@ -93,6 +78,7 @@ const (
 	CodeNotFound      = "not_found"
 	CodeNotController = "not_controller"
 	CodeClosed        = "closed"
+	CodeCursor        = "cursor"
 	CodeUnauthorized  = "unauthorized"
 	CodeForbidden     = "forbidden"
 )
@@ -152,9 +138,9 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings := h.config.Defaults
-	settings.Model = or(request.Model, settings.Model)
-	settings.Effort = or(request.Effort, settings.Effort)
-	settings.Permissions = or(request.Permissions, settings.Permissions)
+	settings.Model = cmp.Or(request.Model, settings.Model)
+	settings.Effort = cmp.Or(request.Effort, settings.Effort)
+	settings.Permissions = cmp.Or(request.Permissions, settings.Permissions)
 	if settings.Permissions != event.FullAccess && settings.Permissions != event.Ask {
 		fail(
 			w,
@@ -168,7 +154,7 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	if h.trusted && len(request.Env) > 0 {
 		env = request.Env
 	}
-	s, err := h.config.Sessions.Create(request.ID, or(request.Cwd, h.config.Dir), env, settings)
+	s, err := h.config.Sessions.Create(request.ID, cmp.Or(request.Cwd, h.config.Dir), env, settings)
 	if err != nil {
 		failWith(w, err)
 		return
@@ -186,37 +172,36 @@ func (h *handler) list(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *handler) input(w http.ResponseWriter, r *http.Request) {
-	var request InputRequest
-	if s, ok := h.target(w, r, &request); ok {
-		done(w, s.Submit(request.Client, request.Input))
+	var input event.Input
+	if s, client, ok := h.target(w, r, &input); ok {
+		done(w, s.Submit(client, input))
 	}
 }
 
 func (h *handler) interrupt(w http.ResponseWriter, r *http.Request) {
 	var request InterruptRequest
-	if s, ok := h.target(w, r, &request); ok {
-		done(w, s.Interrupt(request.Client, request.Turn))
+	if s, client, ok := h.target(w, r, &request); ok {
+		done(w, s.Interrupt(client, request.Turn))
 	}
 }
 
 func (h *handler) decide(w http.ResponseWriter, r *http.Request) {
-	var request DecideRequest
-	if s, ok := h.target(w, r, &request); ok {
-		done(w, s.Decide(request.Client, request.Decision))
+	var decision event.Decision
+	if s, client, ok := h.target(w, r, &decision); ok {
+		done(w, s.Decide(client, decision))
 	}
 }
 
 func (h *handler) claim(w http.ResponseWriter, r *http.Request) {
-	var request ClaimRequest
-	if s, ok := h.target(w, r, &request); ok {
-		s.Claim(request.Client)
+	if s, client, ok := h.target(w, r, nil); ok {
+		s.Claim(client)
 		reply(w, struct{}{})
 	}
 }
 
 func (h *handler) close(w http.ResponseWriter, r *http.Request) {
-	if s, ok := h.target(w, r, nil); ok {
-		done(w, s.Close())
+	if s, client, ok := h.target(w, r, nil); ok {
+		done(w, s.Close(client))
 	}
 }
 
@@ -229,47 +214,58 @@ func (h *handler) shutdown(w http.ResponseWriter, _ *http.Request) {
 	go h.config.Shutdown()
 }
 
-// target decodes the request body into v, when v is not nil, and finds the
-// session of the path.
-func (h *handler) target(w http.ResponseWriter, r *http.Request, v any) (*session.Session, bool) {
+// target decodes the request body into v, when v is not nil, and returns
+// the session of the path and the client that asks.
+func (h *handler) target(
+	w http.ResponseWriter,
+	r *http.Request,
+	v any,
+) (*session.Session, string, bool) {
+	client := r.Header.Get(HeaderClient)
+	if client == "" {
+		fail(w, http.StatusBadRequest, CodeInvalid, errors.New("missing client header"))
+		return nil, "", false
+	}
 	if v != nil && !decode(w, r, v) {
-		return nil, false
+		return nil, "", false
 	}
 	s, err := h.config.Sessions.Get(r.PathValue("id"))
 	if err != nil {
 		failWith(w, err)
-		return nil, false
+		return nil, "", false
 	}
-	return s, true
+	return s, client, true
 }
 
 // events streams the log after the requested sequence, then a live frame,
-// then new events. With claim set, the client first takes control of the
-// session.
+// then new events, one JSON object per line. With claim set, the client
+// first takes control of the session.
 func (h *handler) events(w http.ResponseWriter, r *http.Request) {
-	s, ok := h.target(w, r, nil)
+	s, client, ok := h.target(w, r, nil)
 	if !ok {
 		return
 	}
 	query := r.URL.Query()
-	after, err := strconv.ParseUint(or(query.Get("after"), "0"), 10, 64)
+	after, err := strconv.ParseUint(cmp.Or(query.Get("after"), "0"), 10, 64)
 	if err != nil {
 		fail(w, http.StatusBadRequest, CodeInvalid, errors.New("after must be a sequence number"))
 		return
 	}
-	// a claim before the subscription makes its live frame name this
-	// client as the controller.
-	if client := query.Get("client"); query.Get("claim") == "1" && client != "" {
+	if query.Get("claim") == "1" {
 		s.Claim(client)
 	}
-	sub := s.Subscribe(after)
+	sub, err := s.Subscribe(after)
+	if err != nil {
+		failWith(w, err)
+		return
+	}
 	defer sub.Close()
-	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", "no-store")
 	stream(r.Context(), newWriter(w), sub)
 }
 
-func stream(ctx context.Context, w *sseWriter, sub *session.Subscription) {
+func stream(ctx context.Context, w *eventWriter, sub *session.Subscription) {
 	for _, e := range sub.Replay {
 		if w.send(e) != nil {
 			return
@@ -289,7 +285,7 @@ func stream(ctx context.Context, w *sseWriter, sub *session.Subscription) {
 // goes on.
 func pump(
 	ctx context.Context,
-	w *sseWriter,
+	w *eventWriter,
 	events <-chan event.Event,
 	ticks <-chan time.Time,
 ) bool {
@@ -297,44 +293,29 @@ func pump(
 	case e, ok := <-events:
 		return ok && w.send(e) == nil
 	case <-ticks:
-		return w.ping() == nil
+		return w.send(event.Event{Time: time.Now(), Type: event.TypePing}) == nil
 	case <-ctx.Done():
 		return false
 	}
 }
 
-// sseWriter writes server-sent events, each with a write deadline so that
-// a client that stops reading cannot hold the stream forever.
-type sseWriter struct {
-	w          io.Writer
+// eventWriter writes events, each with a write deadline so that a client
+// that stops reading cannot hold the stream forever.
+type eventWriter struct {
+	encoder    *json.Encoder
 	controller *http.ResponseController
 }
 
-func newWriter(w http.ResponseWriter) *sseWriter {
-	return &sseWriter{w: w, controller: http.NewResponseController(w)}
+func newWriter(w http.ResponseWriter) *eventWriter {
+	return &eventWriter{encoder: json.NewEncoder(w), controller: http.NewResponseController(w)}
 }
 
-func (s *sseWriter) send(e event.Event) error {
-	data, err := json.Marshal(e)
-	if err != nil {
+func (w *eventWriter) send(e event.Event) error {
+	_ = w.controller.SetWriteDeadline(time.Now().Add(writeDeadline))
+	if err := w.encoder.Encode(e); err != nil {
 		return err
 	}
-	if e.Seq != 0 {
-		return s.write(fmt.Sprintf("id: %d\ndata: %s\n\n", e.Seq, data))
-	}
-	return s.write(fmt.Sprintf("data: %s\n\n", data))
-}
-
-func (s *sseWriter) ping() error {
-	return s.write(": ping\n\n")
-}
-
-func (s *sseWriter) write(text string) error {
-	_ = s.controller.SetWriteDeadline(time.Now().Add(writeDeadline))
-	if _, err := io.WriteString(s.w, text); err != nil {
-		return err
-	}
-	return s.controller.Flush()
+	return w.controller.Flush()
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -368,6 +349,8 @@ func failWith(w http.ResponseWriter, err error) {
 		fail(w, http.StatusConflict, CodeNotController, err)
 	case errors.Is(err, session.ErrClosed):
 		fail(w, http.StatusGone, CodeClosed, err)
+	case errors.Is(err, session.ErrCursor):
+		fail(w, http.StatusConflict, CodeCursor, err)
 	default:
 		fail(w, http.StatusBadRequest, CodeInvalid, err)
 	}
@@ -377,11 +360,4 @@ func fail(w http.ResponseWriter, status int, code string, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(ErrorBody{Error: err.Error(), Code: code})
-}
-
-func or(value, fallback string) string {
-	if value == "" {
-		return fallback
-	}
-	return value
 }

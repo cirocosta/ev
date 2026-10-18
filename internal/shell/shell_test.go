@@ -19,17 +19,8 @@ func TestRunObservesOutputAndExit(t *testing.T) {
 	if got.Running || got.ExitCode == nil || *got.ExitCode != 3 {
 		t.Fatalf("observation = %+v", got)
 	}
-	// the reader can lag behind the exit; poll collects the rest.
-	output := got.Output
-	if !strings.Contains(output, "err") {
-		next, err := m.Poll(t.Context(), got.ID, 100*time.Millisecond)
-		if err != nil {
-			t.Fatal(err)
-		}
-		output += next.Output
-	}
-	if output != "hi\nerr\n" {
-		t.Fatalf("output = %q", output)
+	if got.Output != "hi\nerr\n" {
+		t.Fatalf("output = %q", got.Output)
 	}
 }
 

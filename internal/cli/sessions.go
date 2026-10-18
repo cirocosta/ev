@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cirocosta/gx/internal/client"
+	"github.com/cirocosta/gx/internal/event"
 	"github.com/cirocosta/gx/internal/server"
 	"github.com/cirocosta/gx/internal/session"
 )
@@ -20,7 +22,7 @@ import (
 // create starts a session on t as o describes.
 func (a *app) create(ctx context.Context, t target, o *options) (session.Info, error) {
 	request := server.CreateRequest{
-		ID:          randomHex(16),
+		ID:          event.NewID(),
 		Model:       o.model,
 		Effort:      o.effort,
 		Permissions: o.permissions,
@@ -95,7 +97,7 @@ func (a *app) findLast(t target, o *options, infos []session.Info) (session.Info
 	}
 	return session.Info{}, fmt.Errorf(
 		"no open session in %s on the %s",
-		or(cwd, "its directory"),
+		cmp.Or(cwd, "its directory"),
 		t.label(),
 	)
 }
@@ -159,6 +161,10 @@ func (a *app) close(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// closing from the command line is a deliberate act: take control.
+	if err := t.client.Claim(ctx, info.ID); err != nil {
+		return err
+	}
 	return t.client.Close(ctx, info.ID)
 }
 
@@ -193,7 +199,7 @@ func (a *app) remoteAdd(args []string) error {
 	if len(rest) != 1 || rawURL == "" {
 		return errUsage
 	}
-	if _, err := client.Remote(rawURL, ""); err != nil {
+	if _, err := client.Remote(rawURL, "", ""); err != nil {
 		return err
 	}
 	if token, err = a.readToken(stdin); err != nil {
@@ -253,11 +259,4 @@ func (a *app) remoteRemove(args []string) error {
 		file.Default = ""
 	}
 	return a.paths.saveRemotes(file)
-}
-
-func or(value, fallback string) string {
-	if value == "" {
-		return fallback
-	}
-	return value
 }

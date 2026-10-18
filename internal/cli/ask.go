@@ -9,6 +9,7 @@ import (
 
 	"github.com/cirocosta/gx/internal/client"
 	"github.com/cirocosta/gx/internal/event"
+	"github.com/cirocosta/gx/internal/llm"
 	"github.com/cirocosta/gx/internal/term"
 )
 
@@ -24,7 +25,7 @@ func (a *app) ask(ctx context.Context, args []string) error {
 		return err
 	}
 	prompt := strings.Join(rest, " ")
-	if prompt == "" && !isTerminal(a.io.In) {
+	if prompt == "" && !term.IsTerminal(a.io.In) {
 		data, err := io.ReadAll(a.io.In)
 		if err != nil {
 			return err
@@ -47,18 +48,16 @@ func (a *app) ask(ctx context.Context, args []string) error {
 }
 
 func (a *app) runAsk(ctx context.Context, c *client.Client, id, prompt string) error {
-	clientID := randomHex(16)
-	input := event.Input{ID: randomHex(16), Mode: event.Queue, Text: prompt}
+	input := event.Input{ID: event.NewID(), Mode: event.Queue, Text: prompt}
 	view := term.NewView(a.io.Err, term.ViewOptions{})
 	submitted := false
-	err := c.Follow(ctx, client.FollowOptions{Session: id, Client: clientID, Claim: true},
-		func(e event.Event) error {
-			if e.Type == event.TypeLive && !submitted {
-				submitted = true
-				return c.Submit(ctx, id, clientID, input)
-			}
-			return a.askEvent(ctx, c, id, clientID, view, e)
-		})
+	err := c.Follow(ctx, client.FollowOptions{Session: id, Claim: true}, func(e event.Event) error {
+		if e.Type == event.TypeLive && !submitted {
+			submitted = true
+			return c.Submit(ctx, id, input)
+		}
+		return a.askEvent(ctx, c, id, input.ID, view, e)
+	})
 	if errors.Is(err, errAnswered) {
 		return nil
 	}
@@ -68,26 +67,28 @@ func (a *app) runAsk(ctx context.Context, c *client.Client, id, prompt string) e
 var errAnswered = errors.New("answered")
 
 // askEvent prints the answer to stdout and everything else to stderr, and
-// ends the stream when the turn ends.
+// ends the stream when the turn ends or the input is dropped.
 func (a *app) askEvent(
 	ctx context.Context,
 	c *client.Client,
-	id, clientID string,
+	id, input string,
 	view *term.View,
 	e event.Event,
 ) error {
 	switch {
 	case e.Type == event.TypeApproval:
 		// ask has no prompt; a session in ask mode is denied changes.
-		return c.Decide(ctx, id, clientID, event.Decision{
+		return c.Decide(ctx, id, event.Decision{
 			Approval: e.Approval.ID, Reason: "gx ask cannot ask for approval",
 		})
-	case e.Type == event.TypeMessage && e.Message.Role == "assistant" && e.Message.Text != "":
+	case e.Type == event.TypeDiscard && e.Discard.Input == input:
+		return fmt.Errorf("the input did not run: %s", e.Discard.Reason)
+	case e.Type == event.TypeMessage && e.Message.Role == llm.Assistant && e.Message.Text != "":
 		if len(e.Message.ToolCalls) == 0 {
 			_, err := fmt.Fprintln(a.io.Out, strings.TrimSpace(e.Message.Text))
 			return err
 		}
-	case e.Type == event.TypeMessage && e.Message.Role == "user":
+	case e.Type == event.TypeMessage && e.Message.Role == llm.User:
 		return nil
 	case e.Type == event.TypeTurnEnd:
 		if err := view.Apply(e); err != nil {

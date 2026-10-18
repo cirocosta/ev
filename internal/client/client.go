@@ -37,43 +37,46 @@ func IsCode(err error, code string) bool {
 	return errors.As(err, &e) && e.Code == code
 }
 
-// Client is a connection to one server.
+// Client is a connection to one server on behalf of one client id.
 type Client struct {
 	base  string
 	token string
+	id    string
 	http  *http.Client
 	// stream has no timeout, for event streams.
 	stream *http.Client
 }
 
-// Socket returns a client of the server on the local socket at path.
-func Socket(path string) *Client {
+// Socket returns a client of the server on the local socket at path,
+// acting as client id.
+func Socket(path, id string) *Client {
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
 			return dialer.DialContext(ctx, "unix", path)
 		},
 	}
-	return newClient("http://gx", "", transport)
+	return newClient("http://gx", "", id, transport)
 }
 
 // Remote returns a client of the server at rawURL that authenticates with
-// token. It never uses a proxy or follows a redirect, so the token goes
-// only to that server.
-func Remote(rawURL, token string) (*Client, error) {
+// token and acts as client id. It never uses a proxy or follows a
+// redirect, so the token goes only to that server.
+func Remote(rawURL, token, id string) (*Client, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return nil, fmt.Errorf("invalid server URL %q", rawURL)
 	}
 	transport := &http.Transport{Proxy: nil, ForceAttemptHTTP2: true}
-	return newClient(strings.TrimSuffix(rawURL, "/"), token, transport), nil
+	return newClient(strings.TrimSuffix(rawURL, "/"), token, id, transport), nil
 }
 
-func newClient(base, token string, transport *http.Transport) *Client {
+func newClient(base, token, id string, transport *http.Transport) *Client {
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
 		base:  base,
 		token: token,
+		id:    id,
 		http: &http.Client{
 			Transport:     transport,
 			Timeout:       30 * time.Second,
@@ -87,6 +90,15 @@ func newClient(base, token string, transport *http.Transport) *Client {
 func (c *Client) Info(ctx context.Context) (server.Info, error) {
 	var info server.Info
 	return info, c.call(ctx, http.MethodGet, "/v1/info", nil, &info)
+}
+
+// Check describes the server and fails when it speaks another API.
+func (c *Client) Check(ctx context.Context) (server.Info, error) {
+	info, err := c.Info(ctx)
+	if err == nil && info.API != server.API {
+		err = fmt.Errorf("the server speaks API %d, this gx speaks %d", info.API, server.API)
+	}
+	return info, err
 }
 
 // Create starts a session, or returns it when request.ID exists.
@@ -103,36 +115,33 @@ func (c *Client) List(ctx context.Context) ([]session.Info, error) {
 
 // Submit sends input, retrying with the same id until the server answers.
 // The server accepts an id once, so a retry cannot run input twice.
-func (c *Client) Submit(ctx context.Context, id, client string, input event.Input) error {
-	request := server.InputRequest{Client: client, Input: input}
+func (c *Client) Submit(ctx context.Context, id string, input event.Input) error {
 	return retry(ctx, func() error {
-		return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/input", request, nil)
+		return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/input", input, nil)
 	})
 }
 
 // Interrupt interrupts turn if it still runs.
-func (c *Client) Interrupt(ctx context.Context, id, client, turn string) error {
-	request := server.InterruptRequest{Client: client, Turn: turn}
+func (c *Client) Interrupt(ctx context.Context, id, turn string) error {
+	request := server.InterruptRequest{Turn: turn}
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/interrupt", request, nil)
 }
 
 // Decide answers an approval; only the first answer counts.
-func (c *Client) Decide(ctx context.Context, id, client string, decision event.Decision) error {
-	request := server.DecideRequest{Client: client, Decision: decision}
+func (c *Client) Decide(ctx context.Context, id string, decision event.Decision) error {
 	return retry(ctx, func() error {
-		return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/decide", request, nil)
+		return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/decide", decision, nil)
 	})
 }
 
 // Claim takes control of a session.
-func (c *Client) Claim(ctx context.Context, id, client string) error {
-	request := server.ClaimRequest{Client: client}
-	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/claim", request, nil)
+func (c *Client) Claim(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/claim", nil, nil)
 }
 
 // Close ends a session.
 func (c *Client) Close(ctx context.Context, id string) error {
-	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/close", struct{}{}, nil)
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/close", nil, nil)
 }
 
 // Shutdown stops a local server.
@@ -186,6 +195,7 @@ func (c *Client) request(
 	if c.token != "" {
 		request.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	request.Header.Set(server.HeaderClient, c.id)
 	return request, nil
 }
 

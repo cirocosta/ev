@@ -46,7 +46,7 @@ func start(t *testing.T) *testServer {
 	manager, err := session.NewManager(session.Deps{
 		Dir:      filepath.Join(t.TempDir(), "sessions"),
 		Provider: func(event.Settings) (llm.Provider, error) { return echo{}, nil },
-		Window:   100000,
+		Window:   func(string) int { return 100000 },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func start(t *testing.T) *testServer {
 		ts.Close()
 		_ = manager.Shutdown()
 	})
-	c, err := Remote(ts.URL, token)
+	c, err := Remote(ts.URL, token, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,11 +121,11 @@ func TestAskFlowOverHTTP(t *testing.T) {
 	id := s.create(t)
 	input := event.Input{ID: randomID(), Mode: event.Queue, Text: "hello"}
 	submitted := false
-	events := collect(t, s.client, FollowOptions{Session: id, Client: "a", Claim: true},
+	events := collect(t, s.client, FollowOptions{Session: id, Claim: true},
 		func(e event.Event) bool {
 			if e.Type == event.TypeLive && !submitted {
 				submitted = true
-				if err := s.client.Submit(t.Context(), id, "a", input); err != nil {
+				if err := s.client.Submit(t.Context(), id, input); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -141,7 +141,7 @@ func TestAskFlowOverHTTP(t *testing.T) {
 		t.Fatalf("answer = %q", answer)
 	}
 	// a retry of the same input is accepted without effect.
-	if err := s.client.Submit(t.Context(), id, "a", input); err != nil {
+	if err := s.client.Submit(t.Context(), id, input); err != nil {
 		t.Fatal(err)
 	}
 	infos, err := s.client.List(t.Context())
@@ -156,23 +156,21 @@ func TestFollowResumesAfterTheLastEvent(t *testing.T) {
 	if err := s.client.Submit(
 		t.Context(),
 		id,
-		"a",
 		event.Input{ID: randomID(), Mode: event.Queue, Text: "one"},
 	); err != nil {
 		t.Fatal(err)
 	}
-	first := collect(t, s.client, FollowOptions{Session: id, Client: "a"},
+	first := collect(t, s.client, FollowOptions{Session: id},
 		func(e event.Event) bool { return e.Type == event.TypeTurnEnd })
 	last := first[len(first)-1].Seq
 	if err := s.client.Submit(
 		t.Context(),
 		id,
-		"a",
 		event.Input{ID: randomID(), Mode: event.Queue, Text: "two"},
 	); err != nil {
 		t.Fatal(err)
 	}
-	second := collect(t, s.client, FollowOptions{Session: id, Client: "a", After: last},
+	second := collect(t, s.client, FollowOptions{Session: id, After: last},
 		func(e event.Event) bool { return e.Type == event.TypeTurnEnd })
 	if second[0].Seq != last+1 {
 		t.Fatalf("resumed at %d after %d", second[0].Seq, last)
@@ -182,21 +180,66 @@ func TestFollowResumesAfterTheLastEvent(t *testing.T) {
 func TestFollowReportsALostConnection(t *testing.T) {
 	s := start(t)
 	id := s.create(t)
-	var once sync.Once
-	sawLost := false
-	collect(t, s.client, FollowOptions{Session: id, Client: "a"}, func(e event.Event) bool {
-		switch e.Type {
-		case event.TypeLive:
+	var (
+		once    sync.Once
+		changes []bool
+	)
+	o := FollowOptions{Session: id, OnConnection: func(up bool) { changes = append(changes, up) }}
+	lives := 0
+	collect(t, s.client, o, func(e event.Event) bool {
+		if e.Type == event.TypeLive {
+			lives++
 			once.Do(s.http.CloseClientConnections)
-		case TypeLost:
-			sawLost = true
-		case TypeRestored:
-			return true
 		}
-		return false
+		return lives == 2
 	})
-	if !sawLost {
-		t.Fatal("no lost notice before the restore")
+	if len(changes) != 2 || changes[0] || !changes[1] {
+		t.Fatalf("connection changes = %v", changes)
+	}
+}
+
+func TestReconnectionDoesNotTakeControlBack(t *testing.T) {
+	s := start(t)
+	id := s.create(t)
+	b, err := Remote(s.http.URL, token, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	lives := 0
+	collect(t, s.client, FollowOptions{Session: id, Claim: true}, func(e event.Event) bool {
+		if e.Type == event.TypeLive {
+			lives++
+			once.Do(func() {
+				if err := b.Claim(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+				s.http.CloseClientConnections()
+			})
+		}
+		return lives == 2
+	})
+	input := event.Input{ID: randomID(), Mode: event.Queue, Text: "x"}
+	if err := s.client.Submit(t.Context(), id, input); !IsCode(err, server.CodeNotController) {
+		t.Fatalf("a reconnected client took control back: %v", err)
+	}
+	if err := s.client.Close(t.Context(), id); !IsCode(err, server.CodeNotController) {
+		t.Fatalf("a client without control closed the session: %v", err)
+	}
+}
+
+func TestFollowRefusesACursorPastTheLog(t *testing.T) {
+	s := start(t)
+	id := s.create(t)
+	err := s.client.Follow(
+		t.Context(),
+		FollowOptions{Session: id, After: 99},
+		func(event.Event) error {
+			return nil
+		},
+	)
+	if !IsCode(err, server.CodeCursor) {
+		t.Fatalf("follow: %v", err)
 	}
 }
 
@@ -206,17 +249,15 @@ func TestOnlyTheControllerActs(t *testing.T) {
 	if err := s.client.Submit(
 		t.Context(),
 		id,
-		"a",
 		event.Input{ID: randomID(), Mode: event.Queue, Text: "x"},
 	); err != nil {
 		t.Fatal(err)
 	}
-	err := s.client.Submit(
-		t.Context(),
-		id,
-		"b",
-		event.Input{ID: randomID(), Mode: event.Queue, Text: "y"},
-	)
+	other, err := Remote(s.http.URL, token, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = other.Submit(t.Context(), id, event.Input{ID: randomID(), Mode: event.Queue, Text: "y"})
 	if !IsCode(err, server.CodeNotController) {
 		t.Fatalf("second client: %v", err)
 	}
@@ -224,7 +265,7 @@ func TestOnlyTheControllerActs(t *testing.T) {
 
 func TestTokenAndOriginAreChecked(t *testing.T) {
 	s := start(t)
-	wrong, err := Remote(s.http.URL, "wrong")
+	wrong, err := Remote(s.http.URL, "wrong", "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +294,7 @@ func TestRemoteRefusesRedirects(t *testing.T) {
 		http.RedirectHandler(target.http.URL+"/v1/sessions", http.StatusFound),
 	)
 	t.Cleanup(redirect.Close)
-	c, err := Remote(redirect.URL, token)
+	c, err := Remote(redirect.URL, token, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +317,7 @@ func TestSocketClient(t *testing.T) {
 	ts := &http.Server{Handler: server.Handler(server.Config{Build: "b"}, true, "")}
 	go func() { _ = ts.Serve(listener) }()
 	t.Cleanup(func() { _ = ts.Close() })
-	info, err := Socket(path).Info(t.Context())
+	info, err := Socket(path, "a").Info(t.Context())
 	if err != nil || info.API != server.API || info.Build != "b" {
 		t.Fatalf("info = %+v, %v", info, err)
 	}

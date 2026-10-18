@@ -51,6 +51,9 @@ type app struct {
 	version string
 	// build identifies this binary, so a client notices an older server.
 	build string
+	// clientID identifies this process to servers, which give control
+	// of a session to one client at a time.
+	clientID string
 }
 
 // options are the flags shared by session commands.
@@ -82,7 +85,13 @@ func (o *options) validate() error {
 func Run(ctx context.Context, args []string, streams IO, version string) int {
 	p, err := findPaths(streams.Getenv)
 	if err == nil {
-		a := &app{io: streams, paths: p, version: version, build: buildID(version)}
+		a := &app{
+			io:       streams,
+			paths:    p,
+			version:  version,
+			build:    buildID(version),
+			clientID: event.NewID(),
+		}
 		err = a.dispatch(ctx, args)
 	}
 	switch {

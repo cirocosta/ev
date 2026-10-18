@@ -12,8 +12,15 @@ import (
 	"github.com/cirocosta/gx/internal/event"
 )
 
-// maxLogBytes bounds one session log.
-const maxLogBytes = 64 << 20
+const (
+	// maxLogBytes bounds one session log.
+	maxLogBytes = 64 << 20
+	// endingHeadroom is the room above maxLogBytes for the events that
+	// close a turn or the session, so that a full log can still end.
+	endingHeadroom = 1 << 20
+)
+
+var errLogFull = errors.New("the session log reached its size limit; start a new session")
 
 // journal is the append-only file of a session log: one JSON event per
 // line.
@@ -77,16 +84,31 @@ func readEvents(r io.Reader) ([]event.Event, int64, error) {
 	}
 }
 
-// append writes one event. sync makes it durable before returning.
-func (j *journal) append(e event.Event, sync bool) error {
+// encode returns the log line of e.
+func encode(e event.Event) ([]byte, error) {
 	data, err := json.Marshal(e)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	data = append(bytes.TrimSpace(data), '\n')
-	if j.size+int64(len(data)) > maxLogBytes {
-		return errors.New("the session log reached its size limit")
+	return append(bytes.TrimSpace(data), '\n'), nil
+}
+
+// fits reports whether n more bytes fit in the log; ending events may use
+// the headroom.
+func (j *journal) fits(n int, ending bool) error {
+	limit := int64(maxLogBytes)
+	if ending {
+		limit += endingHeadroom
 	}
+	if j.size+int64(n) > limit {
+		return errLogFull
+	}
+	return nil
+}
+
+// write appends one encoded event. sync makes it durable before
+// returning.
+func (j *journal) write(data []byte, sync bool) error {
 	if _, err := j.file.Write(data); err != nil {
 		return err
 	}

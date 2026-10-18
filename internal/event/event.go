@@ -27,10 +27,10 @@ const (
 // Live-only frame types. They have no sequence number and are never
 // persisted; a client may miss them.
 const (
-	TypeDelta   = "delta"
 	TypeStatus  = "status"
 	TypeLive    = "live"
 	TypeControl = "control"
+	TypePing    = "ping"
 )
 
 // Input delivery modes.
@@ -72,7 +72,6 @@ type Event struct {
 	TurnEnd   *TurnEnd   `json:"turn_end,omitzero"`
 	Compact   *Compact   `json:"compact,omitzero"`
 
-	Delta   string   `json:"delta,omitzero"`
 	Status  *Status  `json:"status,omitzero"`
 	Live    *Live    `json:"live,omitzero"`
 	Control *Control `json:"control,omitzero"`
@@ -160,10 +159,9 @@ type Status struct {
 }
 
 // Live ends the replay of an attach and carries the in-memory state that
-// no persisted event holds yet.
+// no persisted event holds.
 type Live struct {
 	Status     Status `json:"status"`
-	Partial    string `json:"partial,omitzero"`
 	Controller string `json:"controller,omitzero"`
 }
 
