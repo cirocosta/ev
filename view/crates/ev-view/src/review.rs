@@ -97,8 +97,38 @@ fn sub(text: &str) -> Option<(usize, Option<usize>)> {
     }
 }
 
+/// The entry of spots on a file's net diff, which the Changes view shows
+/// rather than the transcript.
+pub const NET: usize = usize::MAX;
+
+/// The item of a file's net diff spots, from its path.
+pub fn path_key(path: &str) -> usize {
+    let mut hasher = std::hash::DefaultHasher::new();
+    path.hash(&mut hasher);
+    #[allow(clippy::cast_possible_truncation)] // a key, not a count
+    let key = hasher.finish() as usize;
+    key
+}
+
+/// The path and range of an anchor on a file's net diff,
+/// `net:PATH:3-5`.
+pub fn net_anchor(anchor: &str) -> Option<(&str, usize, usize)> {
+    let rest = anchor.strip_prefix("net:")?;
+    let (path, range) = rest.rsplit_once(':')?;
+    let (a, b) = range.split_once('-').unwrap_or((range, range));
+    Some((path, number(a)?, number(b)?))
+}
+
 /// Where an anchor shows, and the first line of a diff range.
 pub fn resolve(index: &Index, anchor: &str) -> Option<(Spot, Option<usize>)> {
+    if let Some((path, a, b)) = net_anchor(anchor) {
+        let spot = Spot {
+            entry: NET,
+            item: path_key(path),
+            part: Part::Line(b),
+        };
+        return Some((spot, Some(a)));
+    }
     let mut parts = anchor.splitn(4, ':');
     let kind = parts.next()?;
     let id = parts.next()?;
@@ -439,6 +469,12 @@ mod tests {
             assert_eq!(resolve(&index, &anchor), Some((spot, from)), "{anchor}");
         }
         assert_eq!(resolve(&index, "diff:missing:1-2"), None);
+        let net = resolve(&index, "net:/w/a:b.rs:2-4").unwrap();
+        assert_eq!(net.0.entry, NET);
+        assert_eq!(
+            (net.0.item, net.0.part, net.1),
+            (path_key("/w/a:b.rs"), Part::Line(4), Some(2))
+        );
         assert_eq!(resolve(&index, "nonsense"), None);
     }
 

@@ -63,6 +63,11 @@ pub const CASES: &[Case] = &[
     // a comment card added to a diff line, or removed: the relayout,
     // which measures only that row again, and the frame after it.
     Case::new("comment.toggle", 8_333, comment_toggle),
+    // the Changes view of a session and 3 subagents that changed 200
+    // files: opening it, which builds the changeset, and a frame as the
+    // reader moves through the files.
+    Case::new("changes.open", 30_000, changes_open),
+    Case::new("changes.step", 8_333, changes_step),
 ];
 
 /// Copies of the recorded turns: 38001 events in 3000 turns, longer than
@@ -213,6 +218,65 @@ fn comment_toggle(cx: &mut App) -> Vec<Duration> {
                 .update(cx, |view, _, _| {
                     view.toggle_draft("diff:c0:5-5");
                     view.relayout(false);
+                })
+                .unwrap();
+            start.elapsed() + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Files each of the session and its 3 children change.
+const CHANGED: usize = 50;
+
+/// A window of a session whose 3 children each change their own files,
+/// with the Changes view open on its steps.
+fn changes_window(cx: &mut App) -> WindowHandle<SessionView> {
+    let view = session_view(cx, &super::fixture::diff_session_in(CHANGED, 2, "root"));
+    view.update(cx, |view, _| {
+        for kid in 0..3 {
+            let mut child = Child::new("perf".into(), format!("kid{kid}"));
+            let dir = format!("kid{kid}");
+            child.transcript =
+                Transcript::from_events(&super::fixture::diff_session_in(CHANGED, 2, &dir));
+            view.children.insert((0, 1000 + kid), child);
+        }
+        view.changing.open = true;
+        view.changing.steps = true;
+    });
+    bench::window(cx, |_, _| view)
+}
+
+/// Frames that open the Changes view, each building the changeset.
+fn changes_open(cx: &mut App) -> Vec<Duration> {
+    let window = changes_window(cx);
+    let frames = (0..FIRST_FRAMES)
+        .map(|_| {
+            let start = Instant::now();
+            window
+                .update(cx, |view, _, _| {
+                    view.changing.forget();
+                    view.relayout_pane();
+                })
+                .unwrap();
+            start.elapsed() + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames as the reader moves down the files and back up.
+fn changes_step(cx: &mut App) -> Vec<Duration> {
+    let window = changes_window(cx);
+    bench::draw(cx, window);
+    let frames = (0..120)
+        .map(|i| {
+            let start = Instant::now();
+            window
+                .update(cx, |view, _, cx| {
+                    view.pick_file(None, if i < 60 { 1 } else { -1 }, cx);
                 })
                 .unwrap();
             start.elapsed() + bench::draw(cx, window)
@@ -499,7 +563,7 @@ fn updates(mode: Mode) -> Vec<Duration> {
         }
         let start = Instant::now();
         let timeline = mode == Mode::Timeline;
-        black_box(wanted_children(&t, &folds, true, timeline));
+        black_box(wanted_children(&t, &folds, true, timeline, false));
         let rows = layout(&t, &folds, &children, &views);
         black_box(changed(&shown, &rows));
         shown = rows;

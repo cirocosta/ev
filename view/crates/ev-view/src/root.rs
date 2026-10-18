@@ -1600,6 +1600,14 @@ impl Render for Root {
             .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
                 root.next_needing_you(cx);
             }))
+            // the session view takes it while it holds the focus.
+            .on_action(
+                cx.listener(|root, _: &crate::session::ToggleChanges, window, cx| {
+                    if let Some(session) = &root.session {
+                        session.update(cx, |v, cx| v.toggle_changes(window, cx));
+                    }
+                }),
+            )
             .size_full()
             .flex()
             .bg(theme::ground())

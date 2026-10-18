@@ -32,6 +32,8 @@ pub struct Composing {
     pub quote: String,
     /// What the editor holds that changes its height.
     pub shape: u64,
+    /// The file of a spot on a net diff.
+    pub net_path: Option<String>,
 }
 
 /// The reader's review of a session.
@@ -154,6 +156,19 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.compose_at(spot, None, extend, window, cx);
+    }
+
+    /// Opens the composer at `spot`, which is on the net diff of `path`
+    /// when one is given.
+    pub fn compose_at(
+        &mut self,
+        spot: Spot,
+        path: Option<String>,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (spot, from) = match (&self.reviewing.composing, spot.part) {
             (Some(c), Part::Line(line)) if extend && same_item(c.spot, spot) => {
                 let Part::Line(end) = c.spot.part else {
@@ -177,7 +192,7 @@ impl SessionView {
             .as_ref()
             .filter(|c| c.editing.is_none());
         let text = keep.map(|_| self.reviewing.comment_editor.read(cx).text().to_string());
-        let Some(composing) = self.describe(spot, from) else {
+        let Some(composing) = self.describe(spot, from, path) else {
             return;
         };
         self.reviewing.composing = Some(composing);
@@ -199,7 +214,8 @@ impl SessionView {
         let Some((spot, from)) = review::resolve(&index_of, &comment.anchor) else {
             return;
         };
-        let Some(mut composing) = self.describe(spot, from) else {
+        let path = review::net_anchor(&comment.anchor).map(|(p, _, _)| p.to_string());
+        let Some(mut composing) = self.describe(spot, from, path) else {
             return;
         };
         composing.editing = Some(index);
@@ -242,7 +258,14 @@ impl SessionView {
             cx.notify();
             return;
         }
-        let Some(anchor) = review::locator(&self.transcript, composing.spot, composing.from) else {
+        let anchor = match (&composing.net_path, composing.spot.part) {
+            (Some(path), Part::Line(end)) => Some(format!(
+                "net:{path}:{}-{end}",
+                composing.from.unwrap_or(end)
+            )),
+            _ => review::locator(&self.transcript, composing.spot, composing.from),
+        };
+        let Some(anchor) = anchor else {
             return;
         };
         let draft = Comment {
@@ -383,7 +406,21 @@ impl SessionView {
 
     /// What a comment at `spot` is about, for the model: its kind, where
     /// it is, and the words or lines it quotes.
-    fn describe(&self, spot: Spot, from: Option<usize>) -> Option<Composing> {
+    fn describe(&self, spot: Spot, from: Option<usize>, path: Option<String>) -> Option<Composing> {
+        if let (Some(path), Part::Line(end)) = (path, spot.part) {
+            let diff = self.net_diff_of(&path)?;
+            let (location, quote) = self.quote_lines(&diff, &path, from, end)?;
+            return Some(Composing {
+                spot,
+                from,
+                editing: None,
+                kind: ev_protocol::COMMENT_DIFF,
+                location,
+                quote,
+                shape: 0,
+                net_path: Some(path),
+            });
+        }
         let Some(Entry::Turn(turn)) = self.transcript.entries.get(spot.entry) else {
             return None;
         };
@@ -450,6 +487,7 @@ impl SessionView {
             location,
             quote,
             shape: 0,
+            net_path: None,
         })
     }
 
@@ -463,6 +501,24 @@ impl SessionView {
         end: usize,
     ) -> Option<(String, String)> {
         let diff = self.diff_at(spot.entry, spot.item)?;
+        let path = tool
+            .call
+            .arguments
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        self.quote_lines(&diff, path, from, end)
+    }
+
+    /// Lines `from` to `end` of `diff` of the file at `path`: where they
+    /// are, as `path:12-14`, and the lines with their markers.
+    fn quote_lines(
+        &self,
+        diff: &diff::Diff,
+        path: &str,
+        from: Option<usize>,
+        end: usize,
+    ) -> Option<(String, String)> {
         let mut numbers = Vec::new();
         let mut quote = Vec::new();
         for ix in from.unwrap_or(end)..=end {
@@ -482,12 +538,6 @@ impl SessionView {
         if quote.is_empty() {
             return None;
         }
-        let path = tool
-            .call
-            .arguments
-            .get("path")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
         let path = relative(path, &self.transcript.state.session.cwd);
         let location = match (numbers.first(), numbers.last()) {
             (Some(a), Some(b)) if a == b => format!("{path}:{a}"),

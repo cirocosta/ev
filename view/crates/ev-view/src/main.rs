@@ -5,6 +5,7 @@ mod attention;
 #[cfg(feature = "perf")]
 mod bench;
 mod cards;
+mod changes;
 mod cli;
 mod commands;
 mod comments;
@@ -102,6 +103,7 @@ fn open_window(open: Option<String>) {
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-j", root::NextNeedingYou, None),
+                KeyBinding::new("cmd-shift-c", session::ToggleChanges, None),
             ]);
             cx.bind_keys(editor::bindings());
             cx.set_menus(vec![

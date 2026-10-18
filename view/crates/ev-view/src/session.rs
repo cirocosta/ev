@@ -34,6 +34,8 @@ use crate::theme;
 use crate::timeline;
 use crate::tools;
 
+gpui::actions!(ev_view, [ToggleChanges]);
+
 /// Asks the window to open another session, such as a subagent's.
 #[derive(Debug, Clone)]
 pub struct OpenSession {
@@ -299,6 +301,8 @@ pub struct SessionView {
     /// The reader's review: draft comments, where comments show, and
     /// the comment being written.
     reviewing: reviewing::Reviewing,
+    /// The Changes view: the files the session and its children changed.
+    changing: changing::Changing,
 }
 
 type Call = Box<dyn FnOnce(&Client, &str) -> Outcome + Send>;
@@ -375,6 +379,7 @@ impl SessionView {
         let asking = Asking::new(cx);
         let question_events = Self::question_events(&asking.editor, cx);
         let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
+        let changing = changing::Changing::new(cx);
         let (jobs, rx) = async_channel::unbounded();
         let worker = Self::worker(rx, client.clone(), id.clone(), cx);
         Self::fetch_models(client.clone(), cx);
@@ -446,6 +451,7 @@ impl SessionView {
             _editor: events,
             _question: question_events,
             reviewing,
+            changing,
         }
     }
 
@@ -494,6 +500,7 @@ impl SessionView {
                     self.children.clear();
                     self.panel = timeline::Panel::default();
                     self.reviewing.placed_for = None;
+                    self.changing.forget();
                     self.reviewing.composing = None;
                     reset = true;
                 }
@@ -612,6 +619,7 @@ impl SessionView {
             &self.folds,
             self.replayed,
             self.timeline_open,
+            self.changing.open,
         );
         self.children
             .retain(|call, _| wanted.iter().any(|(c, _)| c == call));
@@ -1142,6 +1150,10 @@ impl SessionView {
             }
         }
         self.rows = rows;
+        if self.changing.open {
+            self.changing.forget();
+            self.relayout_pane();
+        }
     }
 
     /// Has the list measure the rows in `range` again, now `count` rows
@@ -2435,6 +2447,7 @@ fn wanted_children(
     folds: &Folds,
     live: bool,
     timeline: bool,
+    changes: bool,
 ) -> Vec<((usize, usize), ev_protocol::Child)> {
     let mut wanted = Vec::new();
     let mut extra = 0;
@@ -2444,7 +2457,8 @@ fn wanted_children(
             let Item::Tool(tool) = i else { continue };
             let Some(child) = &tool.child else { continue };
             let running = live && turn.end.is_none() && tool.result.is_none();
-            if running || folds.calls.contains(&Key::top(entry, item)) {
+            // the Changes view shows what every child changed.
+            if running || changes || folds.calls.contains(&Key::top(entry, item)) {
                 wanted.push(((entry, item), child.clone()));
             } else if timeline && extra < TIMELINE_CHILDREN {
                 // the timeline shows what every child did.
@@ -2666,6 +2680,15 @@ impl SessionView {
             )
             .child(
                 div().ml_1().flex_none().child(
+                    bar_button("changes-toggle", self.changing.open)
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.toggle_changes(window, cx)),
+                        )
+                        .child("Changes"),
+                ),
+            )
+            .child(
+                div().ml_1().flex_none().child(
                     bar_button("timeline-toggle", self.timeline_open)
                         .on_click(cx.listener(|view, _, _, cx| view.toggle_timeline(cx)))
                         .child("Timeline"),
@@ -2801,7 +2824,11 @@ impl SessionView {
         } else {
             None
         };
-        let transcript = self.transcript_list(&view);
+        let transcript = if self.changing.open {
+            self.render_changes(&view)
+        } else {
+            self.transcript_list(&view).into_any_element()
+        };
         let (model, effort) = self.picked();
         let empty = self.editor.read(cx).text().trim().is_empty() && self.draft_count() == 0;
         let chips = self.chips(empty);
@@ -2828,6 +2855,9 @@ impl SessionView {
         div()
             .flex()
             .size_full()
+            .on_action(cx.listener(|view, _: &ToggleChanges, window, cx| {
+                view.toggle_changes(window, cx);
+            }))
             .child(
                 div()
                     .flex()
@@ -2870,6 +2900,7 @@ pub fn short(id: &str) -> &str {
     id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
 }
 
+mod changing;
 #[cfg(any(test, feature = "perf"))]
 mod fixture;
 #[cfg(feature = "perf")]
@@ -3250,25 +3281,28 @@ mod tests {
         let running = Transcript::from_events(&all[..result]);
         let folds = Folds::default();
         assert!(
-            wanted_children(&running, &folds, false, false).is_empty(),
+            wanted_children(&running, &folds, false, false, false).is_empty(),
             "a replay does not load every child it passes"
         );
-        assert_eq!(wanted_children(&running, &folds, true, false).len(), 1);
+        assert_eq!(
+            wanted_children(&running, &folds, true, false, false).len(),
+            1
+        );
 
         let done = transcript("subagent");
         assert!(
-            wanted_children(&done, &folds, true, false).is_empty(),
+            wanted_children(&done, &folds, true, false, false).is_empty(),
             "a finished child shows only when opened"
         );
         assert_eq!(
-            wanted_children(&done, &folds, false, true).len(),
+            wanted_children(&done, &folds, false, true, false).len(),
             1,
             "the open timeline follows every child"
         );
         let mut folds = Folds::default();
         let call = subagent_call(&done);
         folds.calls.insert(Key::top(call.0, call.1));
-        let wanted = wanted_children(&done, &folds, false, false);
+        let wanted = wanted_children(&done, &folds, false, false, false);
         assert_eq!(wanted.len(), 1);
         assert_eq!(wanted[0].1.machine, "xps");
     }
