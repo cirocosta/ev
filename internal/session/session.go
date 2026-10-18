@@ -40,6 +40,9 @@ type Session struct {
 	shells  *shell.Manager
 	tools   *tool.Set
 	turns   sync.WaitGroup
+	// approving serializes approvals, which wait one at a time. It is
+	// taken before mu.
+	approving sync.Mutex
 
 	mu         sync.Mutex
 	state      event.State
@@ -64,6 +67,8 @@ type Info struct {
 	Controller string    `json:"controller,omitzero"`
 	// Shells counts running background commands.
 	Shells int `json:"shells,omitzero"`
+	// Parent links a subagent's session to the session that started it.
+	Parent *event.Parent `json:"parent,omitzero"`
 }
 
 // Session statuses.
@@ -74,7 +79,9 @@ const (
 	StatusClosed   = "closed"
 )
 
-func newSession(deps *Deps, j *journal, cwd string, env []string) *Session {
+// newSession returns a session of deps whose log is j. parent is the
+// session's parent link, nil for a session that is not a subagent.
+func newSession(deps *Deps, j *journal, cwd string, env []string, _ *event.Parent) *Session {
 	shells := shell.New(env)
 	return &Session{
 		deps:    deps,
@@ -95,6 +102,10 @@ func (s *Session) Info() Info {
 		Title:      s.state.Title,
 		Status:     StatusIdle,
 		Controller: s.controller,
+	}
+	if parent := s.state.Session.Parent; parent != nil {
+		link := *parent
+		info.Parent = &link
 	}
 	if n := len(s.events); n > 0 {
 		info.Updated = s.events[n-1].Time

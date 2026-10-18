@@ -84,6 +84,19 @@ type Session struct {
 	// started, so that a resumed session sees the same ones.
 	Instructions string   `json:"instructions,omitzero"`
 	Settings     Settings `json:"settings"`
+	// Parent links a subagent's session to the session that started it.
+	Parent *Parent `json:"parent,omitzero"`
+}
+
+// Parent links a child session to the session and tool call that started
+// it.
+type Parent struct {
+	// Session is the parent's session id.
+	Session string `json:"session"`
+	// Machine is the parent's tailnet machine, empty when unknown.
+	Machine string `json:"machine,omitzero"`
+	// Call is the id of the parent's tool call.
+	Call string `json:"call"`
 }
 
 // Settings selects the model and how tools are approved.
