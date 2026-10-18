@@ -194,8 +194,12 @@ func (t *turn) Steer() (bool, error) {
 // Approve asks for a decision on call in ask mode. Concurrent calls wait
 // one after the other, since only one approval waits at a time.
 func (t *turn) Approve(ctx context.Context, call llm.ToolCall, effect string) (bool, error) {
-	t.s.approving.Lock()
-	defer t.s.approving.Unlock()
+	select {
+	case t.s.approving <- struct{}{}:
+		defer func() { <-t.s.approving }()
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
 	t.s.mu.Lock()
 	if t.s.state.Session.Settings.Permissions != event.Ask {
 		t.s.mu.Unlock()

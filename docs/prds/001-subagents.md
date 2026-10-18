@@ -304,8 +304,8 @@ gcp-tokyo-01
 ```
 
 **Interfaces:** `tool.Subagents` with
-`Run(ctx, call SubagentCall) (string, bool)` and
-`Machines(ctx) (string, error)`; `tool.CallID(ctx) string`.
+`Run(ctx, call tool.Call, request tool.SubagentRequest) (string, bool)`
+and `Machines(ctx) (string, error)`; `tool.CallFrom(ctx) tool.Call`.
 
 ## 9. Security
 
@@ -460,7 +460,7 @@ two tool specs so that sessions can offer subagents without an import cycle.
 **Outcome:** a session with a runner offers `subagent` and `machines`; the
 call id reaches the tool through the context.
 
-**Scope:** `tool.Subagents`, `tool.CallID`, specs, `session.Deps.Subagents`,
+**Scope:** `tool.Subagents`, `tool.CallFrom`, specs, `session.Deps.Subagents`,
 the session keeps its environment for children it starts.
 
 **Out of Scope:** the runner itself.
@@ -827,7 +827,7 @@ flowchart TD
 
 **Read scope:** internal/agent/agent.go
 
-**Handoff context:** `tool.Subagents`, `tool.CallID`, specs, `Deps.Subagents`; no tool for sessions with a parent.
+**Handoff context:** `tool.Subagents`, `tool.CallFrom`, specs, `Deps.Subagents`; no tool for sessions with a parent.
 
 **Acceptance Criteria:**
 - [ ] Specs include `subagent` and `machines` only with a runner and no parent.

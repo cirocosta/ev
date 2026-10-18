@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -156,5 +158,57 @@ func TestMachinesWithoutTailscaleIsNotFound(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/machines", nil))
 	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), CodeNotFound) {
 		t.Fatalf("machines = %d %s", w.Code, w.Body)
+	}
+}
+
+// the local socket names this machine once the tailnet listener starts, so
+// that children learn their parent's machine.
+func TestRunNamesTheMachineOnTheSocket(t *testing.T) {
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := free.Addr().(*net.TCPAddr).Port
+	_ = free.Close()
+	ports := Ports
+	Ports = []int{port}
+	t.Cleanup(func() { Ports = ports })
+	dir, err := os.MkdirTemp("", "ev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	manager, _ := newManager(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{
+			Config: Config{Sessions: manager, Dir: dir, Tailnet: &fakeTailnet{}},
+			Lock:   filepath.Join(dir, "lock"),
+			Socket: filepath.Join(dir, "s"),
+			Ready:  func(string) { close(ready) },
+		})
+	}()
+	<-ready
+	local := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", filepath.Join(dir, "s"))
+		},
+	}}
+	response, err := local.Get("http://ev/v1/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info Info
+	err = json.NewDecoder(response.Body).Decode(&info)
+	_ = response.Body.Close()
+	if err != nil || info.Name != "here" {
+		t.Fatalf("info = %+v, %v", info, err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

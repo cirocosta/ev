@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/cirocosta/ev/internal/event"
@@ -41,8 +42,10 @@ type Config struct {
 	Dir string
 	// Build identifies the server binary.
 	Build string
-	// Name is the machine's tailnet name, empty without Tailscale.
-	Name string
+	// Name is the machine's tailnet name, empty without Tailscale. Run
+	// learns it once the tailnet listener starts, after the handlers exist.
+	Name    string
+	learned *atomic.Pointer[string]
 	// Tailnet, when set, makes the server reachable on this machine's
 	// Tailscale address by the devices of its owner, and lets local
 	// clients discover the other machines.
@@ -107,7 +110,8 @@ func Handler(config Config, trusted bool, token string) http.Handler {
 // the server and pass the client's environment to its sessions.
 func routes(config Config, trusted bool) http.Handler {
 	h := &handler{config: config, trusted: trusted}
-	if config.Tailnet != nil {
+	// only trusted clients list machines.
+	if config.Tailnet != nil && trusted {
 		h.discovery = newDiscovery(config.Tailnet)
 	}
 	mux := http.NewServeMux()
@@ -151,7 +155,13 @@ type handler struct {
 }
 
 func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
-	reply(w, Info{API: API, Build: h.config.Build, Name: h.config.Name, Host: h.host()})
+	name := h.config.Name
+	if h.config.learned != nil {
+		if learned := h.config.learned.Load(); learned != nil {
+			name = *learned
+		}
+	}
+	reply(w, Info{API: API, Build: h.config.Build, Name: name, Host: h.host()})
 }
 
 // host reports the machine and its loaded sessions; it never opens logs.

@@ -43,9 +43,10 @@ type Session struct {
 	env   []string
 	tools *tool.Set
 	turns sync.WaitGroup
-	// approving serializes approvals, which wait one at a time. It is
-	// taken before mu.
-	approving sync.Mutex
+	// approving holds a token while an approval waits, so that approvals
+	// wait one at a time and a canceled one stops waiting for its turn. It
+	// is taken before mu.
+	approving chan struct{}
 
 	mu         sync.Mutex
 	state      event.State
@@ -98,6 +99,8 @@ func newSession(deps *Deps, j *journal, cwd string, env []string, parent *event.
 		env:     env,
 		tools:   tool.New(cwd, shells, subagents),
 		subs:    make(map[*Subscription]struct{}),
+
+		approving: make(chan struct{}, 1),
 	}
 }
 
