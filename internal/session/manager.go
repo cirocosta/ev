@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
@@ -43,6 +44,9 @@ type Deps struct {
 // use and stay loaded until shutdown.
 type Manager struct {
 	deps *Deps
+	// started is when the manager started; recovery writes after it.
+	started time.Time
+	cache   activityCache
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -54,7 +58,11 @@ func NewManager(deps Deps) (*Manager, error) {
 	if err := os.MkdirAll(deps.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Manager{deps: &deps, sessions: make(map[string]*Session)}, nil
+	return &Manager{
+		deps:     &deps,
+		started:  time.Now(),
+		sessions: make(map[string]*Session),
+	}, nil
 }
 
 // ErrNested rejects a child of a session that is itself a child.

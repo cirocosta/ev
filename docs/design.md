@@ -215,6 +215,19 @@ server remembers where each machine answered and reuses a list for 5
 seconds, so the call stays cheap. The instructions recommend other
 machines only for work that needs no local state.
 
+## Activity
+
+`GET /v1/activity?since=1h` (a duration before now, or an RFC 3339 time;
+by default an hour) reports what each session did since then: its listing
+fields and spans of `turn`, `tool` (with the tool's name), and `approval`,
+each with a start and, once closed, an end. Sessions without a span in
+that time are left out. Loaded sessions answer from memory. Other logs are
+only read, never loaded, since a load writes recovery events; the spans
+of a log are cached by its size and modification time, and logs older
+than `since` are skipped. A turn that recovery ended closes at its last
+event before the stop, not at the restart. The viewer draws these spans
+as one lane per session on a machine's page.
+
 ## Packages
 
 | Package | Role |

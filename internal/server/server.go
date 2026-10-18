@@ -74,6 +74,16 @@ type CreateRequest struct {
 	Parent *event.Parent `json:"parent,omitzero"`
 }
 
+// ActivityReply is what the sessions of a server did after Since.
+type ActivityReply struct {
+	Now      time.Time          `json:"now"`
+	Since    time.Time          `json:"since"`
+	Sessions []session.Activity `json:"sessions"`
+}
+
+// activityWindow is how far back an activity request without since looks.
+const activityWindow = time.Hour
+
 // InterruptRequest interrupts a turn.
 type InterruptRequest struct {
 	Turn string `json:"turn"`
@@ -126,6 +136,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/close", h.close)
 	mux.HandleFunc("POST /v1/shutdown", h.shutdown)
 	mux.HandleFunc("GET /v1/machines", h.machines)
+	mux.HandleFunc("GET /v1/activity", h.activity)
 	return mux
 }
 
@@ -282,9 +293,8 @@ func (h *handler) target(
 	r *http.Request,
 	v any,
 ) (*session.Session, string, bool) {
-	client := r.Header.Get(HeaderClient)
-	if client == "" {
-		fail(w, http.StatusBadRequest, CodeInvalid, errors.New("missing client header"))
+	client, ok := clientOf(w, r)
+	if !ok {
 		return nil, "", false
 	}
 	if v != nil && !decode(w, r, v) {
@@ -296,6 +306,56 @@ func (h *handler) target(
 		return nil, "", false
 	}
 	return s, client, true
+}
+
+// clientOf returns the client that asks, which every request but info
+// must name.
+func clientOf(w http.ResponseWriter, r *http.Request) (string, bool) {
+	client := r.Header.Get(HeaderClient)
+	if client == "" {
+		fail(w, http.StatusBadRequest, CodeInvalid, errors.New("missing client header"))
+		return "", false
+	}
+	return client, true
+}
+
+// activity reports the turns, tool calls, and approvals of every session
+// after since: a time (RFC 3339) or a duration before now, by default an
+// hour. It never loads a session.
+func (h *handler) activity(w http.ResponseWriter, r *http.Request) {
+	if _, ok := clientOf(w, r); !ok {
+		return
+	}
+	now := time.Now()
+	since, err := parseSince(r.URL.Query().Get("since"), now)
+	if err != nil {
+		fail(w, http.StatusBadRequest, CodeInvalid, err)
+		return
+	}
+	sessions, err := h.config.Sessions.Activity(since)
+	if err != nil {
+		failWith(w, err)
+		return
+	}
+	if sessions == nil {
+		sessions = []session.Activity{}
+	}
+	reply(w, ActivityReply{Now: now, Since: since, Sessions: sessions})
+}
+
+func parseSince(value string, now time.Time) (time.Time, error) {
+	if value == "" {
+		return now.Add(-activityWindow), nil
+	}
+	if d, err := time.ParseDuration(value); err == nil && d > 0 {
+		return now.Add(-d), nil
+	}
+	if t, err := time.Parse(time.RFC3339, value); err == nil {
+		return t, nil
+	}
+	return time.Time{}, errors.New(
+		"since must be a time such as 2026-01-02T15:04:05Z or a duration such as 1h",
+	)
 }
 
 // events streams the log after the requested sequence, then a live frame,

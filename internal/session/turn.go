@@ -114,7 +114,7 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 		err = errors.Join(
 			err,
 			s.endLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
-				Approval: approval.ID, Reason: "the turn ended before a decision",
+				Approval: approval.ID, Reason: undecidedText,
 			}}),
 		)
 	}

@@ -16,7 +16,7 @@ import (
 func (s *Session) closeCallsLocked(cause error) error {
 	when := "the turn was interrupted"
 	if errors.Is(cause, errRestarted) {
-		when = "the server restarted"
+		when = restartedText
 	}
 	var err error
 	for _, call := range s.state.OpenCalls() {
