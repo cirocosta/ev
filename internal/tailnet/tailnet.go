@@ -54,7 +54,6 @@ func (m Machine) Addr() netip.Addr {
 // Caller identifies the device behind a connection.
 type Caller struct {
 	User    int64
-	Login   string
 	Machine string
 }
 
@@ -193,8 +192,7 @@ func (d *Daemon) WhoIs(ctx context.Context, remote string) (Caller, error) {
 	var who struct {
 		Node        *node
 		UserProfile *struct {
-			ID        int64
-			LoginName string
+			ID int64
 		}
 	}
 	if err := d.get(ctx, "/localapi/v0/whois?addr="+url.QueryEscape(remote), &who); err != nil {
@@ -205,7 +203,7 @@ func (d *Daemon) WhoIs(ctx context.Context, remote string) (Caller, error) {
 	}
 	caller := Caller{Machine: who.Node.machine().Name}
 	if who.UserProfile != nil {
-		caller.User, caller.Login = who.UserProfile.ID, who.UserProfile.LoginName
+		caller.User = who.UserProfile.ID
 	}
 	return caller, nil
 }
@@ -213,7 +211,6 @@ func (d *Daemon) WhoIs(ctx context.Context, remote string) (Caller, error) {
 // node is the part of a Tailscale node description that ev uses. The
 // status and whois answers name the same fields differently.
 type node struct {
-	HostName     string
 	DNSName      string
 	Name         string
 	OS           string

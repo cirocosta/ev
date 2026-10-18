@@ -53,6 +53,11 @@ const (
 	Ask        = "ask"
 )
 
+// ValidPermissions reports whether p names a permission mode.
+func ValidPermissions(p string) bool {
+	return p == FullAccess || p == Ask
+}
+
 // Event is one entry of a session log, or a live frame when Seq is zero.
 // Exactly one payload field is set, matching Type.
 type Event struct {

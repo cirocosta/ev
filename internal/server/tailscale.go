@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net"
@@ -69,15 +68,15 @@ type owners struct {
 
 func (o *owners) admit(next http.Handler, token string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Origin") != "" {
-			fail(w, http.StatusForbidden, CodeForbidden, errors.New("browser requests are refused"))
+		if refuseBrowser(w, r) {
 			return
 		}
-		bearer := []byte(r.Header.Get("Authorization"))
-		withToken := token != "" && subtle.ConstantTimeCompare(bearer, []byte("Bearer "+token)) == 1
-		if err := o.check(r); err != nil && !withToken {
-			fail(w, http.StatusUnauthorized, CodeUnauthorized, err)
-			return
+		// the token admits any device; others must belong to the owner.
+		if !hasToken(r, token) {
+			if err := o.check(r); err != nil {
+				fail(w, http.StatusUnauthorized, CodeUnauthorized, err)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
