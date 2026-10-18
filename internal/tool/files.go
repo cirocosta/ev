@@ -165,7 +165,12 @@ func editFile(path, old, replacement string) (string, *event.Facts, error) {
 	if old == "" {
 		return "", nil, errors.New("old_string must not be empty")
 	}
-	text, err := readText(path)
+	// replace the target, not the symlink used to reach it.
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", nil, err
+	}
+	text, err := readText(target)
 	if err != nil {
 		return "", nil, err
 	}
@@ -177,7 +182,7 @@ func editFile(path, old, replacement string) (string, *event.Facts, error) {
 		return "", nil, fmt.Errorf("old_string occurs %d times; include more context", n)
 	}
 	edited := strings.Replace(text, old, replacement, 1)
-	if err := writeFile(path, edited); err != nil {
+	if err := writeFile(target, edited); err != nil {
 		return "", nil, err
 	}
 	return "edited " + path, editFacts(path, text, edited, false), nil
