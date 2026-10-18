@@ -256,7 +256,8 @@ pub fn render(blocks: &[Block]) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(px(10.))
+        .line_height(gpui::relative(1.5))
         .children(blocks.iter().map(render_block))
         .into_any_element()
 }
@@ -269,8 +270,8 @@ fn render_block(block: &Block) -> AnyElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(render_inline(inline));
             match level {
-                1 => heading.mt_2().text_lg(),
-                2 => heading.mt_2().text_base(),
+                1 => heading.mt_2().text_size(px(15.)),
+                2 => heading.mt_1().text_size(px(14.)),
                 _ => heading,
             }
             .into_any_element()

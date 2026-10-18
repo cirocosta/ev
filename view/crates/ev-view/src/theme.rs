@@ -190,7 +190,7 @@ pub const BAR: f32 = 46.;
 /// The transcript's type scale, by depth: the model's words read
 /// largest, the reader's prompts and the steps under them a step down,
 /// and meta and code smallest.
-pub const TEXT: f32 = 14.;
+pub const TEXT: f32 = 13.5;
 pub const SMALL: f32 = 13.;
 
 /// The widest a column of text grows, so lines stay easy to read.
