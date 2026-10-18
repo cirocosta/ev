@@ -160,6 +160,9 @@ ev view dump --live 3f2a   # print a session as text
 `ev view` starts the local server when none runs, then opens ev-view
 detached from the terminal. The local server lists the machines of your
 tailnet, and each machine's server answers for its own sessions.
+The sidebar lists projects first: the checkouts of one repository, on
+any machine, form one project, named by their `origin` remote. Below the
+projects, the cluster lists each machine with its own sessions.
 
 ev-view follows the system's light or dark appearance. Set
 `EV_VIEW_THEME=light` or `EV_VIEW_THEME=dark` to choose one.
