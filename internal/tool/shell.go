@@ -27,23 +27,24 @@ type shellArgs struct {
 func shellTool(dir string, shells *shell.Manager) Tool {
 	return Tool{
 		Spec: spec("shell",
-			"Run a bash command as a background process. action=run starts command "+
-				"and waits up to yield_ms (default 10000, max 30000) for it to finish; "+
+			fmt.Sprintf("Run a bash command as a background process. action=run starts "+
+				"command and waits up to yield_ms (default %d, max %d) for it to finish; "+
 				"a command still running keeps going and returns its id. action=poll "+
 				"waits again for id and returns only new output. action=stop ends id "+
 				"and its process group. action=list shows processes. Prefer short "+
 				"commands; poll long ones at growing intervals.",
-			`{"action":{"type":"string","enum":["run","poll","stop","list"]},`+
+				defaultYield.Milliseconds(), maxYield.Milliseconds()),
+			fmt.Sprintf(`{"action":{"type":"string","enum":["run","poll","stop","list"]},`+
 				`"command":{"type":"string"},"cwd":{"type":"string"},"id":{"type":"string"},`+
-				`"yield_ms":{"type":"integer","minimum":0,"maximum":30000},`+
-				`"force":{"type":"boolean"}}`,
+				`"yield_ms":{"type":"integer","minimum":0,"maximum":%d},`+
+				`"force":{"type":"boolean"}}`, maxYield.Milliseconds()),
 			"action"),
 		Effect: func(args json.RawMessage) string {
 			var a shellArgs
 			_ = json.Unmarshal(args, &a)
 			switch a.Action {
 			case "run":
-				return "run " + a.Command + " in " + resolve(dir, a.Cwd)
+				return "run " + a.Command + " in " + Resolve(dir, a.Cwd)
 			case "stop":
 				return "stop " + a.ID
 			default:
@@ -55,7 +56,7 @@ func shellTool(dir string, shells *shell.Manager) Tool {
 			if err := decode(args, &a); err != nil {
 				return "", err
 			}
-			return runShell(ctx, shells, resolve(dir, a.Cwd), a)
+			return runShell(ctx, shells, Resolve(dir, a.Cwd), a)
 		},
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/shell"
@@ -152,5 +153,33 @@ func TestCapKeepsHeadAndTail(t *testing.T) {
 	got := Cap(text)
 	if len(got) > maxOutput+64 || !strings.HasPrefix(got, "aaa") || !strings.HasSuffix(got, "bbb") {
 		t.Fatalf("cap kept %d bytes", len(got))
+	}
+}
+
+// without a limit, grep stops at the default even within one file, and
+// long lines are cut at a rune boundary.
+func TestGrepDefaultLimitAndLongLines(t *testing.T) {
+	s, dir := newSet(t)
+	many := strings.Repeat("hit\n", defaultMatches+50)
+	long := "hit" + strings.Repeat("é", maxLineText) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(long+many), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := run(t, s, "grep_files", `{"query":"hit"}`)
+	lines := strings.Split(out, "\n")
+	if len(lines) != defaultMatches+1 ||
+		!strings.HasSuffix(out, "[limit reached; narrow the search]") {
+		t.Fatalf("%d lines, ends %q", len(lines), lines[len(lines)-1])
+	}
+	if !utf8.ValidString(lines[0]) || !strings.HasSuffix(lines[0], "...") {
+		t.Fatalf("long line = %q", lines[0])
+	}
+}
+
+func TestEditEffectNamesThePath(t *testing.T) {
+	s, dir := newSet(t)
+	call := llm.ToolCall{Name: "edit_file", Arguments: json.RawMessage(`{"path":"a.go"}`)}
+	if got := s.Effect(call); got != "edit "+filepath.Join(dir, "a.go") {
+		t.Fatalf("effect = %q", got)
 	}
 }

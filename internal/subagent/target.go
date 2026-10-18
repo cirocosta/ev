@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -61,17 +60,11 @@ func (r *Runner) target(
 // localTarget runs the child on this machine, in the parent's directory
 // and environment unless cwd says otherwise.
 func localTarget(c *client.Client, self string, call tool.Call, cwd string) *target {
-	switch {
-	case cwd == "":
-		cwd = call.Dir
-	case !filepath.IsAbs(cwd) && call.Dir != "":
-		cwd = filepath.Join(call.Dir, cwd)
-	}
 	return &target{
 		client:  c,
 		machine: cmp.Or(self, "this machine"),
 		self:    self,
-		cwd:     cwd,
+		cwd:     tool.Resolve(call.Dir, cwd),
 		env:     call.Env,
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -126,10 +127,7 @@ func (m *Manager) List() []Info {
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true
-	procs := make([]*process, 0, len(m.procs))
-	for _, p := range m.procs {
-		procs = append(procs, p)
-	}
+	procs := slices.Collect(maps.Values(m.procs))
 	m.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, p := range procs {
@@ -182,6 +180,8 @@ func (m *Manager) makeRoom() error {
 	}
 	for len(m.order) >= maxRetained {
 		index := slices.IndexFunc(m.order, func(id string) bool { return !m.procs[id].running() })
+		// unreachable while maxActive < maxRetained, since most retained
+		// processes then have exited; kept so that a change there cannot panic.
 		if index < 0 {
 			break
 		}

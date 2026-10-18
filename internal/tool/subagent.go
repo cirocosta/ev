@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 )
 
 // maxTask bounds the task text of one subagent call.
 const maxTask = 32768
+
+// MaxSubagents is how many consecutive subagent calls run at once.
+const MaxSubagents = 4
 
 // SubagentRequest is the input of one subagent tool call.
 type SubagentRequest struct {
@@ -32,13 +36,14 @@ func (f failure) Error() string { return string(f) }
 func subagentTool(subagents Subagents) Tool {
 	return Tool{
 		Spec: spec(SubagentTool,
-			"Run a task in a child session and wait for its final answer. The child "+
-				"starts with no context: make the task self-contained. Omit machine to "+
-				"stay on this machine; give a tailnet machine name (see the machines "+
+			fmt.Sprintf("Run a task in a child session and wait for its final answer. The "+
+				"child starts with no context: make the task self-contained. Omit machine "+
+				"to stay on this machine; give a tailnet machine name (see the machines "+
 				"tool) for self-contained work there. Several subagent calls in one "+
-				"response run in parallel, at most 4. Pass session, without a task, to "+
+				"response run in parallel, at most %d. Pass session, without a task, to "+
 				"wait again on an earlier child that was unreachable or timed out.",
-			`{"task":{"type":"string","maxLength":32768},`+
+				MaxSubagents),
+			`{"task":{"type":"string","maxLength":`+strconv.Itoa(maxTask)+`},`+
 				`"machine":{"type":"string","description":"tailnet machine name; omit to stay on this machine"},`+
 				`"cwd":{"type":"string","description":"absolute on another machine; default: that server's directory"},`+
 				`"session":{"type":"string","description":"id of an earlier child of this session to wait on"}}`),

@@ -146,8 +146,9 @@ func quoteAll(names []string) string {
 	return strings.Join(quoted, ",")
 }
 
-// resolve returns path made absolute against dir.
-func resolve(dir, path string) string {
+// Resolve returns path made absolute against dir and cleaned; an empty
+// path is dir.
+func Resolve(dir, path string) string {
 	if path == "" {
 		return dir
 	}
