@@ -3,14 +3,15 @@
 
 use ev_client::{Client, SessionInfo};
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, IntoElement, ParentElement, Render, Styled,
-    Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, FocusHandle, IntoElement, ParentElement, Render,
+    ScrollHandle, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use crate::cards::{chevron, clickable, drag_region};
+use crate::crumbs::{Crumb, Reveal, Trail};
 use crate::feed::{self, MachineSessions};
 use crate::machine::MachineView;
 use crate::session::{OpenSession, SessionView, short};
@@ -39,10 +40,10 @@ pub struct Root {
     open: Option<(String, String)>,
     /// Why the last request to open a session failed.
     notice: Option<String>,
-    session_events: Option<Subscription>,
+    session_events: Vec<Subscription>,
     /// The machine page, shown instead of a session.
     machine_page: Option<Entity<MachineView>>,
-    machine_events: Option<Subscription>,
+    machine_events: Vec<Subscription>,
     /// Whether the reader folded the projects or the cluster section.
     projects_folded: bool,
     cluster_folded: bool,
@@ -56,6 +57,9 @@ pub struct Root {
     opened: HashSet<(String, String)>,
     /// Sessions whose subagents show under them, by machine and id.
     unfolded: HashSet<(String, String)>,
+    /// The sidebar's scroll, and the place a crumb asked it to show.
+    sidebar_scroll: ScrollHandle,
+    scroll_to: Option<Reveal>,
     _machines: Task<()>,
 }
 
@@ -83,15 +87,17 @@ impl Root {
             session: None,
             open: open.map(|prefix| (String::new(), prefix)),
             notice: None,
-            session_events: None,
+            session_events: Vec::new(),
             machine_page: None,
-            machine_events: None,
+            machine_events: Vec::new(),
             projects_folded: false,
             cluster_folded: false,
             opened_projects: HashSet::new(),
             opened_machines: HashSet::new(),
             opened: HashSet::new(),
             unfolded: HashSet::new(),
+            sidebar_scroll: ScrollHandle::new(),
+            scroll_to: None,
             _machines: task,
         }
     }
@@ -140,24 +146,28 @@ impl Root {
             return;
         }
         self.machine_page = None;
-        self.machine_events = None;
+        self.machine_events.clear();
         self.selected = Some((machine.clone(), id.clone()));
         self.reveal(&machine, &id);
         // a newer choice replaces a request still waiting for its session.
         self.open = None;
         self.notice = None;
         let session = cx.new(|cx| SessionView::new(machine, id, client, cx));
-        self.session_events = Some(
+        self.session_events = vec![
             cx.subscribe(&session, |root, _, request: &OpenSession, cx| {
                 root.open_session(request, cx);
             }),
-        );
+            cx.subscribe(&session, |root, _, reveal: &Reveal, cx| {
+                root.reveal_place(reveal.clone(), cx);
+            }),
+        ];
         self.session = Some(session);
         self.sync_label(cx);
         cx.notify();
     }
 
-    /// Gives the open session the label its server last listed.
+    /// Gives the open session the label its server last listed, and
+    /// where it sits among the sessions of every machine.
     fn sync_label(&mut self, cx: &mut Context<Self>) {
         let (Some((machine, id)), Some(view), Ok(machines)) =
             (&self.selected, &self.session, &self.machines)
@@ -185,7 +195,29 @@ impl Root {
                 (s.id.clone(), title)
             })
             .collect();
-        view.update(cx, |view, cx| view.set_label(label, titles, cx));
+        let all = entries(machines);
+        let local = machines
+            .iter()
+            .find(|m| m.server.local)
+            .map(|m| m.server.machine.as_str());
+        let trail = trail(&all, &Keys::new(&all), (machine, id), local);
+        view.update(cx, |view, cx| {
+            view.set_label(label, titles, cx);
+            view.set_trail(trail, cx);
+        });
+    }
+
+    /// Unfolds a project or the cluster, and scrolls the sidebar there.
+    fn reveal_place(&mut self, place: Reveal, cx: &mut Context<Self>) {
+        match &place {
+            Reveal::Project(key) => {
+                self.projects_folded = false;
+                self.opened_projects.insert(key.clone());
+            }
+            Reveal::Cluster => self.cluster_folded = false,
+        }
+        self.scroll_to = Some(place);
+        cx.notify();
     }
 
     /// Shows a machine's page in place of the selected session.
@@ -198,13 +230,18 @@ impl Root {
         };
         let page =
             cx.new(|cx| MachineView::new(&m.server, m.sessions.clone(), m.activity.clone(), cx));
-        self.machine_events = Some(cx.subscribe(&page, |root, _, request: &OpenSession, cx| {
-            root.open_session(request, cx);
-        }));
+        self.machine_events = vec![
+            cx.subscribe(&page, |root, _, request: &OpenSession, cx| {
+                root.open_session(request, cx);
+            }),
+            cx.subscribe(&page, |root, _, reveal: &Reveal, cx| {
+                root.reveal_place(reveal.clone(), cx);
+            }),
+        ];
         self.machine_page = Some(page);
         self.selected = None;
         self.session = None;
-        self.session_events = None;
+        self.session_events.clear();
         self.notice = None;
         cx.notify();
     }
@@ -256,7 +293,7 @@ impl Root {
         self.opened.insert(local);
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn sidebar(&self, scroll_to: Option<&Reveal>, cx: &mut Context<Self>) -> AnyElement {
         let bar = drag_region("sidebar-bar").h(px(theme::BAR)).flex_none();
         let mut list = div()
             .id("sidebar")
@@ -267,6 +304,7 @@ impl Root {
             .px_2()
             .pb_4()
             .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
             .children(self.notice.clone().map(|notice| {
                 div()
                     .px_2()
@@ -294,7 +332,14 @@ impl Root {
                         .child("Looking for ev servers"),
                 );
             }
-            Ok(machines) => list = list.children(self.sections(machines, cx)),
+            Ok(machines) => {
+                let (sections, at) = self.sections(machines, scroll_to, cx);
+                if let Some(at) = at {
+                    let notice = usize::from(self.notice.is_some());
+                    self.sidebar_scroll.scroll_to_top_of_item(notice + at);
+                }
+                list = list.children(sections);
+            }
         }
         div()
             .w(px(272.))
@@ -311,8 +356,13 @@ impl Root {
     }
 
     /// The projects across machines, then the cluster of machines, each
-    /// under a header that folds it.
-    fn sections(&self, machines: &[MachineSessions], cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// under a header that folds it; and where `place` is among them.
+    fn sections(
+        &self,
+        machines: &[MachineSessions],
+        place: Option<&Reveal>,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Option<usize>) {
         let now = chrono::Utc::now().fixed_offset();
         let all = entries(machines);
         let keys = Keys::new(&all);
@@ -322,8 +372,18 @@ impl Root {
             cx,
             |root| root.projects_folded = !root.projects_folded,
         )];
+        let mut at = None;
         if !self.projects_folded {
-            out.extend(self.projects(&all, &keys, now, cx));
+            let project = match place {
+                Some(Reveal::Project(key)) => Some(key.as_str()),
+                _ => None,
+            };
+            let (projects, found) = self.projects(&all, &keys, project, now, cx);
+            at = found.map(|i| i + out.len());
+            out.extend(projects);
+        }
+        if place == Some(&Reveal::Cluster) {
+            at = Some(out.len());
         }
         out.push(Self::section_header(
             "Cluster",
@@ -334,20 +394,26 @@ impl Root {
         if !self.cluster_folded {
             out.extend(machines.iter().map(|m| self.machine(m, &keys, now, cx)));
         }
-        out
+        (out, at)
     }
 
-    /// Every project across machines, most recently updated first.
+    /// Every project across machines, most recently updated first, and
+    /// where the header of the project keyed `find` is among them.
     fn projects(
         &self,
         all: &[Entry],
         keys: &Keys,
+        find: Option<&str>,
         now: ev_protocol::Time,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> (Vec<AnyElement>, Option<usize>) {
         let mut out = Vec::new();
+        let mut found = None;
         let (top, children) = nest(all);
         for (key, members) in by_project(&top, keys) {
+            if find == Some(key.as_str()) {
+                found = Some(out.len());
+            }
             let open = self.opened_projects.contains(&key);
             let id = format!("project/{key}");
             let toggled = key.clone();
@@ -370,7 +436,7 @@ impl Root {
                 .flat_map(|&entry| self.session_tree(entry, &children, hints, now, cx));
             out.push(nested(ROW_INSET).children(rows).into_any_element());
         }
-        out
+        (out, found)
     }
 
     /// A machine's row, which unfolds its sessions grouped by project.
@@ -887,6 +953,69 @@ impl Keys {
     }
 }
 
+/// Where the session `(machine, id)` sits: the project of its outermost
+/// listed parent, as the sidebar files it there, and each parent by its
+/// label, title, or id. A parent that no machine lists ends the path.
+fn trail(all: &[Entry], keys: &Keys, (machine, id): (&str, &str), local: Option<&str>) -> Trail {
+    let current = all
+        .iter()
+        .copied()
+        .find(|(m, s)| *m == machine && s.id == id);
+    let mut parents = Vec::new();
+    let mut top = current;
+    let mut seen = HashSet::from([id.to_string()]);
+    while let Some((child_machine, child)) = top {
+        let Some(link) = &child.parent else { break };
+        // a cycle of links would never end.
+        if !seen.insert(link.session.clone()) {
+            break;
+        }
+        let Some(parent) = all.iter().copied().find(|(_, s)| s.id == link.session) else {
+            let machine = if link.machine.is_empty() {
+                child_machine
+            } else {
+                &link.machine
+            };
+            parents.push(Crumb {
+                machine: machine.to_string(),
+                id: link.session.clone(),
+                label: short(&link.session).to_string(),
+            });
+            break;
+        };
+        parents.push(Crumb {
+            machine: parent.0.to_string(),
+            id: parent.1.id.clone(),
+            label: crumb_label(parent.1),
+        });
+        top = Some(parent);
+    }
+    parents.reverse();
+    Trail {
+        project: top.map(|(_, s)| {
+            let key = keys.of(s);
+            let name = project_name(&key);
+            (key, name)
+        }),
+        parents,
+        machine: local
+            .filter(|local| *local != machine)
+            .map(|_| machine.to_string()),
+    }
+}
+
+/// A session as a crumb names it: by its label, its first line, or its
+/// id.
+fn crumb_label(s: &SessionInfo) -> String {
+    match s.label.as_ref().filter(|l| !l.title.is_empty()) {
+        Some(label) => label.title.clone(),
+        None => match s.title.lines().next() {
+            Some(line) if !line.trim().is_empty() => line.to_string(),
+            _ => short(&s.id).to_string(),
+        },
+    }
+}
+
 /// A directory as the sidebar groups it, the same on every machine: the
 /// home directory is `~` on macOS and Linux, and on macOS `/tmp` and
 /// `/var` are links into `/private`, so both spellings name one project.
@@ -941,6 +1070,7 @@ fn checkout_name(cwd: &str) -> String {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::set_appearance(window.appearance());
+        let scroll_to = self.scroll_to.take();
         let main = match (&self.machine_page, &self.session) {
             (Some(page), _) => div()
                 .flex_1()
@@ -973,7 +1103,7 @@ impl Render for Root {
             .text_color(theme::text())
             .font_family(theme::SANS)
             .text_base()
-            .child(self.sidebar(cx))
+            .child(self.sidebar(scroll_to.as_ref(), cx))
             .child(main)
     }
 }
@@ -1074,5 +1204,74 @@ mod tests {
         assert!(!here.machine && !here.checkout && here.nested);
         let away = child_hints(top[0], children[1], base);
         assert!(away.machine && !away.checkout);
+    }
+
+    #[test]
+    fn trails_climb_parents_across_machines() {
+        let mut root = session("r", "/Users/x/ev", "github.com/c/ev", None);
+        root.title = "Implement planned feature\nmore".into();
+        let mut mid = session("m", "/home/x/ev", "", Some(("mac", "r")));
+        mid.label = Some(ev_client::Label {
+            title: "Review design".into(),
+            ..Default::default()
+        });
+        let leaf = session("l", "/home/x/other", "", Some(("", "m")));
+        let all = [("xps", &leaf), ("xps", &mid), ("mac", &root)];
+        let keys = Keys::new(&all);
+        let t = trail(&all, &keys, ("xps", "l"), Some("mac"));
+        assert_eq!(
+            t.project,
+            Some(("github.com/c/ev".into(), "c/ev".into())),
+            "the outermost parent names the project"
+        );
+        let labels: Vec<(&str, &str)> = t
+            .parents
+            .iter()
+            .map(|p| (p.machine.as_str(), p.label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("mac", "Implement planned feature"),
+                ("xps", "Review design")
+            ]
+        );
+        assert_eq!(t.machine.as_deref(), Some("xps"));
+        let top = trail(&all, &keys, ("mac", "r"), Some("mac"));
+        assert!(top.parents.is_empty() && top.machine.is_none());
+    }
+
+    #[test]
+    fn trails_stop_at_missing_parents() {
+        let lost = session(
+            "abcdef0123456789",
+            "/w/ev",
+            "",
+            Some(("gcp", "fedcba9876543210")),
+        );
+        let all = [("mac", &lost)];
+        let t = trail(&all, &Keys::new(&all), ("mac", "abcdef0123456789"), None);
+        assert_eq!(
+            t.parents,
+            [Crumb {
+                machine: "gcp".into(),
+                id: "fedcba9876543210".into(),
+                label: "fedcba987654".into(),
+            }]
+        );
+        assert_eq!(t.project.map(|p| p.1).as_deref(), Some("w/ev"));
+        assert!(t.machine.is_none(), "no local machine, no tag");
+
+        // a session no machine lists has no path yet.
+        assert_eq!(
+            trail(&all, &Keys::new(&all), ("mac", "x"), None),
+            Trail::default()
+        );
+
+        let a = session("a", "/w", "", Some(("", "b")));
+        let b = session("b", "/w", "", Some(("", "a")));
+        let all = [("mac", &a), ("mac", &b)];
+        let t = trail(&all, &Keys::new(&all), ("mac", "a"), None);
+        assert_eq!(t.parents.len(), 1, "a cycle of links ends");
     }
 }

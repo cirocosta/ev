@@ -10,13 +10,14 @@ use ev_protocol::{
     Transcript, Turn,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ListAlignment,
-    ListOffset, ListState, ParentElement, Pixels, Render, Stateful, Styled, Subscription, Task,
-    Window, div, list, prelude::*, px,
+    AnyElement, Context, Div, Entity, EventEmitter, IntoElement, ListAlignment, ListOffset,
+    ListState, ParentElement, Pixels, Render, Stateful, Styled, Subscription, Task, Window, div,
+    list, prelude::*, px,
 };
 
 use crate::cards;
 use crate::composer::{self, Composer, Control, Waiting};
+use crate::crumbs::{self, Reveal, Trail};
 use crate::editor::{Editor, EditorEvent};
 use crate::feed::{self, Followed};
 use crate::inspector;
@@ -118,6 +119,12 @@ pub struct SessionView {
     label: Option<ev_client::Label>,
     /// Titles of the sessions the servers list, by id, for links.
     titles: HashMap<String, String>,
+    /// Where the session sits: its project and the sessions that led to
+    /// it, as the window last found them.
+    trail: Trail,
+    /// The parents whose folded crumbs the reader opened, by id; another
+    /// path folds again.
+    crumbs_open: Option<Vec<String>>,
     /// The stream has replayed the log and now sends events as they
     /// happen; a turn that starts from then on opens.
     replayed: bool,
@@ -141,6 +148,7 @@ struct Job {
 const UNKNOWN: &str = "?";
 
 impl EventEmitter<OpenSession> for SessionView {}
+impl EventEmitter<Reveal> for SessionView {}
 
 type MarkdownCache = RefCell<HashMap<(usize, usize), Rc<Vec<Block>>>>;
 type ToolCache = RefCell<HashMap<(usize, usize, bool), Rc<(tools::Status, tools::Body)>>>;
@@ -212,6 +220,8 @@ impl SessionView {
             replayed: false,
             label: None,
             titles: HashMap::new(),
+            trail: Trail::default(),
+            crumbs_open: None,
             _follow: task,
             _worker: worker,
             _editor: events,
@@ -323,6 +333,24 @@ impl SessionView {
             self.titles = titles;
             cx.notify();
         }
+    }
+
+    /// Shows where the session sits, as the window's listing says.
+    pub fn set_trail(&mut self, trail: Trail, cx: &mut Context<Self>) {
+        if self.trail != trail {
+            self.trail = trail;
+            cx.notify();
+        }
+    }
+
+    /// Shows the crumbs that the bar folded into "...".
+    pub fn expand_crumbs(&mut self, cx: &mut Context<Self>) {
+        self.crumbs_open = Some(self.parent_ids());
+        cx.notify();
+    }
+
+    fn parent_ids(&self) -> Vec<String> {
+        self.trail.parents.iter().map(|p| p.id.clone()).collect()
     }
 
     fn control(&self) -> Control {
@@ -1047,10 +1075,11 @@ fn bar_button(id: &'static str, active: bool) -> Stateful<Div> {
 }
 
 impl SessionView {
-    /// The bar along the top: the title, what the session is doing, and
-    /// the view's controls.
-    fn bar(&self, title: String, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The bar along the top: where the session sits, what it is doing,
+    /// and the view's controls, in a window `width` wide.
+    fn bar(&self, title: String, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let running = self.transcript.state.turn.is_some();
+        let crumbs = self.crumbs(title, width, &cx.entity());
         let status = self.status();
         let all_folded = {
             let turns = self.turn_entries();
@@ -1062,15 +1091,7 @@ impl SessionView {
             .flex()
             .items_center()
             .px_6()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(title),
-            )
+            .child(crumbs)
             .child(
                 div()
                     .ml_4()
@@ -1109,6 +1130,36 @@ impl SessionView {
 }
 
 impl SessionView {
+    /// The crumbs from the project to `title`, with the middle ones
+    /// folded when the path is long or the bar has no room for it.
+    fn crumbs(&self, title: String, width: f32, view: &Entity<Self>) -> Div {
+        let trail = &self.trail;
+        let mut labels: Vec<&str> = trail
+            .project
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect();
+        labels.extend(trail.parents.iter().map(|p| p.label.as_str()));
+        labels.push(&title);
+        let open = self.crumbs_open.as_ref() == Some(&self.parent_ids());
+        let narrow = !crumbs::fits(&labels, width - CHROME - self.controls_width());
+        let folded = crumbs::hidden(trail.parents.len(), open, narrow);
+        crumbs::render(trail, title, &folded, view)
+    }
+
+    /// About how much of the bar its status and buttons take.
+    fn controls_width(&self) -> f32 {
+        let stop = if self.transcript.state.turn.is_some() {
+            90.
+        } else {
+            0.
+        };
+        // the status truncates at 220 pixels.
+        #[allow(clippy::cast_precision_loss)]
+        let status = (self.status().chars().count() as f32 * 6.5).min(220.);
+        status + 200. + stop
+    }
+
     /// Stops the running turn; it names the take-over when another client
     /// has control.
     fn stop_button(&self, cx: &mut Context<Self>) -> Div {
@@ -1130,8 +1181,9 @@ impl SessionView {
 }
 
 impl Render for SessionView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view: Entity<Self> = cx.entity();
+        let width = f32::from(window.viewport_size().width);
         let title = match &self.label {
             Some(label) if !label.title.is_empty() => label.title.clone(),
             _ if self.transcript.state.title.is_empty() => short(&self.id).to_string(),
@@ -1148,7 +1200,7 @@ impl Render for SessionView {
             },
             &view,
         );
-        let bar = self.bar(title, cx);
+        let bar = self.bar(title, width, cx);
         let meta = div().px_6().pb_1().flex().child(
             div()
                 .w_full()
@@ -1211,6 +1263,10 @@ impl Render for SessionView {
 }
 
 const PLACEHOLDER: &str = "Send a message";
+
+/// What the window takes beside the bar's crumbs: the sidebar, the
+/// inspector, and the bar's padding.
+const CHROME: f32 = 272. + 300. + 48.;
 
 /// The first 12 characters of an id, as ev shows them.
 pub fn short(id: &str) -> &str {
