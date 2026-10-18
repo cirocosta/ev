@@ -1,0 +1,498 @@
+//! Tables: columns as wide as their text, up to a share of the column of
+//! text, with hairline rules between rows and no box around them. Widths
+//! are measured once per table, from the bundled fonts, and kept with
+//! its blocks.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, ElementId, FontId, FontStyle, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement, StatefulInteractiveElement as _, Styled, TextSystem, div, px,
+};
+use pulldown_cmark::Alignment;
+
+use super::{Block, Inline, Span, render_inline};
+use crate::theme;
+
+/// How a table column sets its cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// The space between two columns, half on each side.
+const GAP: f32 = 16.;
+/// The height of a row is its line and this above and below it.
+const ROW_PAD: f32 = 8.;
+/// The widest a column grows; a longer cell wraps.
+const MAX_COLUMN: f32 = 420.;
+/// The narrowest a column shrinks to so that others fit.
+const MIN_COLUMN: f32 = 72.;
+
+/// A table being filled, row by row.
+#[derive(Default)]
+pub(super) struct TableBuild {
+    pub(super) aligns: Vec<Alignment>,
+    pub(super) head: Vec<Inline>,
+    pub(super) rows: Vec<Vec<Inline>>,
+    pub(super) row: Vec<Inline>,
+}
+
+impl TableBuild {
+    /// The table, with a cell for every column in every row, and the
+    /// columns without an alignment of their own set left, or right when
+    /// they hold numbers.
+    pub(super) fn finish(mut self) -> Block {
+        if !self.row.is_empty() {
+            let row = std::mem::take(&mut self.row);
+            if self.head.is_empty() {
+                self.head = row;
+            } else {
+                self.rows.push(row);
+            }
+        }
+        let columns = self.head.len();
+        for row in &mut self.rows {
+            row.resize(columns, Inline::default());
+        }
+        let aligns = (0..columns)
+            .map(|c| match self.aligns.get(c) {
+                Some(Alignment::Center) => Align::Center,
+                Some(Alignment::Right) => Align::Right,
+                Some(Alignment::None) | None if numeric_column(&self.rows, c) => Align::Right,
+                Some(Alignment::Left | Alignment::None) | None => Align::Left,
+            })
+            .collect();
+        Block::Table {
+            aligns,
+            head: self.head,
+            rows: self.rows,
+            widths: Widths::default(),
+        }
+    }
+}
+
+/// Whether every cell of column `c` holds a number, an amount, or a
+/// percentage, or nothing, and one does.
+fn numeric_column(rows: &[Vec<Inline>], c: usize) -> bool {
+    let mut any = false;
+    for row in rows {
+        let text = row.get(c).map_or("", |cell| cell.text.trim());
+        if matches!(text, "" | "-" | "\u{2013}" | "\u{2014}" | "n/a" | "N/A") {
+            continue;
+        }
+        if !numeric(text) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// `12`, `-3.5`, `1,024`, `$40`, `12%`, `2.5x`, `340 ms`, `1.2GB`.
+fn numeric(text: &str) -> bool {
+    let text = text.trim_start_matches(['+', '-', '\u{2212}', '~', '\u{2248}']);
+    let text = text.trim_start_matches(['$', '\u{20ac}', '\u{a3}', '\u{a5}']);
+    let end = text
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, ',' | '.' | '_')))
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(end);
+    let unit = unit.trim_start();
+    number.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && number.contains(|c: char| c.is_ascii_digit())
+        && (unit == "%"
+            || unit == "\u{d7}"
+            || (unit.len() <= 3 && unit.chars().all(|c| c.is_ascii_alphabetic())))
+}
+
+/// The widths of a table's columns, measured once and kept with its
+/// blocks; a table that grows as it streams measures only its new rows.
+/// Every `Widths` equals every other, so blocks compare by their text.
+#[derive(Clone, Default)]
+pub struct Widths(Rc<RefCell<Measured>>);
+
+#[derive(Default)]
+struct Measured {
+    head: Vec<f32>,
+    /// The width of each cell of each row on one line, with the length of
+    /// the row's text when it was measured.
+    rows: Vec<(usize, Vec<f32>)>,
+    /// The column widths, for the number of rows and the length of the
+    /// last row they fit.
+    columns: Option<(usize, usize, Vec<f32>)>,
+}
+
+impl PartialEq for Widths {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Widths {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Widths")
+    }
+}
+
+impl Widths {
+    /// The width of each column, with the gaps between them: each as wide
+    /// as its widest cell, up to `MAX_COLUMN`, and narrower when the
+    /// columns do not fit in the column of text. Only rows that are new
+    /// or grew since the last call are measured.
+    pub fn columns(&self, head: &[Inline], rows: &[Vec<Inline>]) -> Vec<f32> {
+        let mut m = self.0.borrow_mut();
+        let row_len = |row: &[Inline]| row.iter().map(|cell| cell.text.len()).sum::<usize>();
+        let last = rows.last().map_or(0, |row| row_len(row));
+        if let Some((count, len, columns)) = &m.columns
+            && *count == rows.len()
+            && *len == last
+            && columns.len() == head.len()
+        {
+            return columns.clone();
+        }
+        if m.head.len() != head.len() {
+            m.head = head
+                .iter()
+                .map(|cell| measure(cell, Face::Medium))
+                .collect();
+            m.rows.clear();
+        }
+        m.rows.truncate(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let len = row_len(row);
+            if m.rows.get(i).is_some_and(|(measured, _)| *measured == len) {
+                continue;
+            }
+            let widths = (len, row.iter().map(|c| measure(c, Face::Regular)).collect());
+            if i < m.rows.len() {
+                m.rows[i] = widths;
+            } else {
+                m.rows.push(widths);
+            }
+        }
+        let count = head.len();
+        let natural: Vec<f32> = (0..count)
+            .map(|c| {
+                let widest = m
+                    .rows
+                    .iter()
+                    .filter_map(|(_, widths)| widths.get(c).copied())
+                    .fold(m.head[c], f32::max);
+                widest.ceil() + 1. + padding(c, count)
+            })
+            .collect();
+        let columns = fit(&natural, theme::MEASURE);
+        m.columns = Some((rows.len(), last, columns.clone()));
+        columns
+    }
+}
+
+/// The gap a column holds on each side that has a neighbor.
+fn padding(c: usize, count: usize) -> f32 {
+    let mut pad = 0.;
+    if c > 0 {
+        pad += GAP / 2.;
+    }
+    if c + 1 < count {
+        pad += GAP / 2.;
+    }
+    pad
+}
+
+/// Fits columns of `natural` widths in `room`: the narrow ones keep their
+/// width and the wide ones share the rest evenly, down to `MIN_COLUMN`.
+/// Columns that do not fit even so overflow, and the table scrolls.
+fn fit(natural: &[f32], room: f32) -> Vec<f32> {
+    let mut widths: Vec<f32> = natural.iter().map(|w| w.min(MAX_COLUMN)).collect();
+    if widths.iter().sum::<f32>() <= room {
+        return widths;
+    }
+    let mut order: Vec<usize> = (0..widths.len()).collect();
+    order.sort_by(|&a, &b| widths[a].total_cmp(&widths[b]));
+    let mut left = room;
+    for (done, &c) in order.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)] // a handful of columns
+        let share = left / (order.len() - done) as f32;
+        widths[c] = widths[c].min(share.max(MIN_COLUMN)).floor();
+        left -= widths[c];
+    }
+    widths
+}
+
+/// The faces of the bundled sans that tables set text in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Face {
+    Regular,
+    Italic,
+    Medium,
+    SemiBold,
+}
+
+impl Face {
+    fn font(self) -> gpui::Font {
+        let (weight, style) = match self {
+            Face::Regular => (FontWeight::NORMAL, FontStyle::Normal),
+            Face::Italic => (FontWeight::NORMAL, FontStyle::Italic),
+            Face::Medium => (FontWeight::MEDIUM, FontStyle::Normal),
+            Face::SemiBold => (FontWeight::SEMIBOLD, FontStyle::Normal),
+        };
+        gpui::Font {
+            weight,
+            style,
+            ..gpui::font(theme::SANS)
+        }
+    }
+
+    /// The advance of an average character in ems, for when no text
+    /// system measures, as in tests.
+    fn average(self) -> f32 {
+        match self {
+            Face::Regular | Face::Italic => 0.56,
+            Face::Medium | Face::SemiBold => 0.6,
+        }
+    }
+}
+
+/// The window's text system and the advances it measured, in ems.
+#[derive(Default)]
+struct Text {
+    system: Option<Arc<TextSystem>>,
+    fonts: HashMap<Face, FontId>,
+    advances: HashMap<(Face, char), f32>,
+}
+
+thread_local! {
+    static TEXT: RefCell<Text> = RefCell::new(Text::default());
+}
+
+/// Measures tables with `system`, which holds the bundled fonts; views
+/// draw on the main thread, where this is called once at start.
+pub fn use_text_system(system: Arc<TextSystem>) {
+    TEXT.with(|t| {
+        *t.borrow_mut() = Text {
+            system: Some(system),
+            ..Text::default()
+        }
+    });
+}
+
+/// The width of `cell` on one line, in the transcript's text size.
+fn measure(cell: &Inline, base: Face) -> f32 {
+    TEXT.with(|t| {
+        let Text {
+            system,
+            fonts,
+            advances,
+        } = &mut *t.borrow_mut();
+        let ems: f32 = cell
+            .text
+            .char_indices()
+            .map(|(at, ch)| {
+                let face = face_at(cell, at, base);
+                *advances.entry((face, ch)).or_insert_with(|| {
+                    let Some(system) = system else {
+                        return face.average();
+                    };
+                    let id = *fonts
+                        .entry(face)
+                        .or_insert_with(|| system.resolve_font(&face.font()));
+                    system
+                        .advance(id, px(1.), ch)
+                        .map_or(face.average(), |size| f32::from(size.width))
+                })
+            })
+            .sum();
+        ems * theme::TEXT
+    })
+}
+
+/// The face of the character of `cell` at byte `at`.
+fn face_at(cell: &Inline, at: usize, base: Face) -> Face {
+    let styled = |span| {
+        cell.spans
+            .iter()
+            .any(|(range, s)| *s == span && range.contains(&at))
+    };
+    if styled(Span::Strong) {
+        Face::SemiBold
+    } else if styled(Span::Emphasis) {
+        Face::Italic
+    } else {
+        base
+    }
+}
+
+/// Draws a table: a medium-weight head, rows of the body under hairline
+/// rules, and columns of measured widths that scroll sideways when they
+/// do not fit.
+pub(super) fn render(
+    aligns: &[Align],
+    head: &[Inline],
+    rows: &[Vec<Inline>],
+    widths: &Widths,
+) -> AnyElement {
+    let columns = widths.columns(head, rows);
+    let count = columns.len();
+    let row = |cells: &[Inline], header: bool, rule: bool| {
+        div()
+            .flex()
+            .when(rule, |d| d.border_b_1().border_color(theme::border()))
+            .when(header, |d| d.font_weight(FontWeight::MEDIUM))
+            .children(
+                cells
+                    .iter()
+                    .zip(&columns)
+                    .enumerate()
+                    .map(|(c, (cell, w))| {
+                        let cell_div = div()
+                            .flex_none()
+                            .w(px(*w))
+                            .py(px(ROW_PAD))
+                            .when(c > 0, |d| d.pl(px(GAP / 2.)))
+                            .when(c + 1 < count, |d| d.pr(px(GAP / 2.)));
+                        match aligns.get(c) {
+                            Some(Align::Center) => cell_div.text_center(),
+                            Some(Align::Right) => cell_div.text_right(),
+                            _ => cell_div,
+                        }
+                        .child(render_inline(cell))
+                    }),
+            )
+    };
+    let mut hasher = DefaultHasher::new();
+    for cell in head {
+        cell.text.hash(&mut hasher);
+    }
+    let mut scroller = div()
+        .id(ElementId::NamedInteger("table".into(), hasher.finish()))
+        .max_w_full()
+        .overflow_x_scroll();
+    // a vertical scroll over the table moves the transcript, not the table.
+    scroller.style().restrict_scroll_to_axis = Some(true);
+    scroller
+        .child(
+            div()
+                .flex_none()
+                .w(px(columns.iter().sum()))
+                .flex()
+                .flex_col()
+                .child(row(head, true, true))
+                .children(
+                    rows.iter()
+                        .enumerate()
+                        .map(|(i, cells)| row(cells, false, i + 1 < rows.len())),
+                ),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::parse;
+
+    fn table(source: &str) -> (Vec<Align>, Vec<Inline>, Vec<Vec<Inline>>, Widths) {
+        match parse(source).remove(0) {
+            Block::Table {
+                aligns,
+                head,
+                rows,
+                widths,
+            } => (aligns, head, rows, widths),
+            other => panic!("not a table: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_cells_and_alignment() {
+        let (aligns, head, rows, _) = table(
+            "| Name | Cost | Note | Mid |\n|---|---|:--|:-:|\n| **ev** | $1,200 | uses `go` | a |\n| [x](http://x) | 12% | | b |\n| short |\n",
+        );
+        assert_eq!(
+            aligns,
+            [Align::Left, Align::Right, Align::Left, Align::Center]
+        );
+        assert_eq!(head[1].text, "Cost");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0][0].spans, [(0..2, Span::Strong)]);
+        assert_eq!(rows[0][2].text, "uses go");
+        assert_eq!(rows[0][2].spans, [(5..7, Span::Code)]);
+        assert_eq!(rows[1][0].spans, [(0..1, Span::Link)]);
+        assert_eq!(rows[2].len(), 4, "short rows are filled");
+    }
+
+    #[test]
+    fn right_aligns_only_numbers() {
+        for yes in [
+            "12", "-3.5", "1,024", "$40", "12%", "2.5x", "340 ms", "1.2GB",
+        ] {
+            assert!(numeric(yes), "{yes}");
+        }
+        for no in ["v1", "abc", "12 apples", "-", "", "1.2.3a b"] {
+            assert!(!numeric(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn fits_columns_in_the_room() {
+        assert_eq!(fit(&[50., 100.], 860.), [50., 100.]);
+        assert_eq!(fit(&[50., 900.], 860.), [50., MAX_COLUMN]);
+        // the narrow column keeps its width; the wide ones share the rest.
+        assert_eq!(
+            fit(&[100., 400., 400., 400.], 760.),
+            [100., 220., 220., 220.]
+        );
+        let many = fit(&[200.; 20], 860.);
+        assert!(many.iter().all(|&w| w == MIN_COLUMN), "{many:?}");
+    }
+
+    #[test]
+    fn measures_only_new_rows() {
+        let source = "| a | b |\n|---|---|\n| one | two |\n| three | four |\n";
+        let (_, head, rows, widths) = table(source);
+        let first = widths.columns(&head, &rows);
+        assert_eq!(widths.0.borrow().rows.len(), 2);
+        let mut grown = rows.clone();
+        grown.push(vec![
+            Inline {
+                text: "a much longer cell".into(),
+                spans: Vec::new(),
+            },
+            Inline::default(),
+        ]);
+        let wider = widths.columns(&head, &grown);
+        assert!(wider[0] > first[0]);
+        assert_eq!(wider[1], first[1]);
+    }
+
+    /// A table that streams keeps the widths measured in earlier frames.
+    #[test]
+    fn a_streaming_table_keeps_its_widths() {
+        let doc = "Intro.\n\n| a | b |\n|---|---|\n| one | two |\n| three | four |\n";
+        let mut growing = crate::markdown::Growing::default();
+        let mut seen: Option<Widths> = None;
+        for end in doc.find("| one").unwrap()..=doc.len() {
+            growing.update(&doc[..end]);
+            for block in growing.parts().into_iter().flatten() {
+                if let Block::Table {
+                    head, rows, widths, ..
+                } = block
+                {
+                    widths.columns(head, rows);
+                    if let Some(seen) = &seen {
+                        assert!(Rc::ptr_eq(&seen.0, &widths.0), "prefix {end}");
+                    }
+                    seen = Some(widths.clone());
+                }
+            }
+        }
+        assert_eq!(seen.unwrap().0.borrow().rows.len(), 2);
+    }
+}

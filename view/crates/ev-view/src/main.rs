@@ -75,6 +75,7 @@ fn open_window(open: Option<String>) {
             if let Err(err) = cx.text_system().add_fonts(fonts) {
                 eprintln!("ev-view: fonts: {err}");
             }
+            markdown::use_text_system(cx.text_system().clone());
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
