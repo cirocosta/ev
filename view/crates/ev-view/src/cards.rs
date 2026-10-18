@@ -733,15 +733,8 @@ pub fn run(
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let view = view.clone();
-    let failed = calls
-        .iter()
-        .any(|c| c.result.as_ref().is_some_and(|r| r.failed || r.interrupted));
+    let status = run_status(calls, running);
     let last = calls.last().filter(|_| running);
-    let status = match (last, failed) {
-        (Some(_), _) => Status::Running,
-        (None, true) => Status::Failed(String::new()),
-        (None, false) => Status::Done,
-    };
     let line = call_line(ElementId::NamedInteger("run".into(), row as u64))
         .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_run(key, cx)))
         .child(mark(&status, Icon::ListChecks))
@@ -792,6 +785,18 @@ fn tests_tally(calls: &[&ToolCallItem]) -> Option<Div> {
                 )
             }),
     )
+}
+
+fn run_status(calls: &[&ToolCallItem], running: bool) -> Status {
+    let failed = calls
+        .iter()
+        .any(|c| matches!(tools::status(&c.call, c.result.as_ref()), Status::Failed(_)));
+    let last = calls.last().filter(|_| running);
+    match (last, failed) {
+        (Some(_), _) => Status::Running,
+        (None, true) => Status::Failed(String::new()),
+        (None, false) => Status::Done,
+    }
 }
 
 /// The lines a run added and removed, as diff colors show them.
@@ -919,7 +924,7 @@ fn expanded_body(
             output: out,
         } => {
             let content = panel_box.child(
-                output_block(format!("$ {}", command.trim()), theme::text())
+                output_block(command_text(command), theme::text())
                     .border_b_1()
                     .border_color(theme::border()),
             );
@@ -940,6 +945,10 @@ fn expanded_body(
     };
     // the box fits its output, as a code block in a message does.
     panel.child(div().flex().child(content))
+}
+
+fn command_text(command: &str) -> String {
+    format!("$ {}", cap(command.trim()))
 }
 
 fn diff_side(text: &str, prefix: &str, color: gpui::Rgba) -> Div {
@@ -1088,4 +1097,42 @@ pub fn note(note: &Note) -> AnyElement {
         .child(div().mx_2().child(text))
         .child(div().flex_1().h(px(1.)).bg(theme::border()))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_protocol::{ToolCall, ToolResult};
+    use serde_json::json;
+
+    #[test]
+    fn collapsed_run_marks_nonzero_shell_exit_as_failed() {
+        let time = chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap();
+        let call = ToolCallItem {
+            time,
+            call: ToolCall {
+                id: "c".into(),
+                name: "shell".into(),
+                arguments: json!({"command": "exit 1"}),
+            },
+            result: Some(ToolResult {
+                time,
+                text: json!({"id": "sh1", "exit_code": 1}).to_string(),
+                failed: false,
+                interrupted: false,
+                facts: None,
+                run: None,
+            }),
+            child: None,
+        };
+        assert!(matches!(run_status(&[&call], false), Status::Failed(_)));
+        assert_eq!(run_status(&[&call], true), Status::Running);
+    }
+
+    #[test]
+    fn expanded_command_caps_large_unicode_text() {
+        let command = "界".repeat(EXPANDED_CHARS);
+        assert_eq!(command_text(&command), format!("$ {}", cap(&command)));
+        assert_eq!(command_text("  echo ok\n"), "$ echo ok");
+    }
 }
