@@ -193,7 +193,7 @@ impl SessionView {
             summary: summary::Summary::default(),
             tool_views: RefCell::new(HashMap::new()),
             timeline_turn: None,
-            timeline_open: true,
+            timeline_open: false,
             client,
             controller: String::new(),
             editor,
