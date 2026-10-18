@@ -26,9 +26,31 @@ const baseInstructions = `You are ev, a coding agent working in a user's project
 - Never claim an effect without evidence from a tool result.
 - Answer concisely. Report what you changed and how you verified it.`
 
+const subagentInstructions = `Subagents: the subagent tool runs a task in a child session and returns
+its final answer. Give it a self-contained task with the context it needs.
+Several subagent calls in one response run in parallel (at most 4).`
+
+const placementInstructions = `Placement: the other machines of your tailnet can run subagents; the
+machines tool lists them with their load and capacity. Use another machine
+for self-contained work that needs no local state (uncommitted edits, local
+services, files only here): tests on another OS or architecture, CPU-heavy
+builds, research. Prefer idle machines: load well below their CPUs, free
+memory, few running sessions. Keep work that edits this checkout here.`
+
+const childInstructions = `You are a subagent: another session gave you a task. Work on your own and
+do not ask questions. End with a complete report of what you did and found.`
+
 // instructions returns the system instructions for session info.
 func (d *Deps) instructions(info event.Session) string {
 	text := baseInstructions + "\n\nWorking directory: " + info.Cwd
+	switch {
+	case info.Parent != nil:
+		text += "\n\n" + childInstructions
+	case d.Subagents != nil && d.Tailnet:
+		text += "\n\n" + subagentInstructions + "\n\n" + placementInstructions
+	case d.Subagents != nil:
+		text += "\n\n" + subagentInstructions
+	}
 	if info.Instructions != "" {
 		text += "\n\n" + info.Instructions
 	}

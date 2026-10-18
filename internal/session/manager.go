@@ -15,6 +15,7 @@ import (
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 // Deps are what sessions need from their server.
@@ -30,6 +31,11 @@ type Deps struct {
 	UserHome string
 	// ConfigDir holds the user's own AGENTS.md.
 	ConfigDir string
+	// Subagents runs the subagent and machines tools. When nil, sessions
+	// offer neither tool.
+	Subagents tool.Subagents
+	// Tailnet tells sessions that other machines can run their subagents.
+	Tailnet bool
 }
 
 // Manager owns the sessions of a server. Sessions load from disk on first

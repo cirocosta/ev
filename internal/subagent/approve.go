@@ -1,0 +1,65 @@
+package subagent
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/cirocosta/ev/internal/event"
+)
+
+// relay asks the parent session to answer one approval of the child.
+type relay struct {
+	id     string
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// syncRelay relays the approval that waits in the awaited turn, once the
+// replay ended, and withdraws a relayed one that was decided elsewhere or
+// ended with its turn.
+func (w *waiter) syncRelay() {
+	v := &w.view
+	var waiting *event.Approval
+	if v.live && !w.quiet && v.turn != "" && v.state.Turn == v.turn {
+		waiting = v.state.Approval
+	}
+	if w.relay != nil && (waiting == nil || waiting.ID != w.relay.id) {
+		w.stopRelay()
+	}
+	if waiting != nil && w.relay == nil && w.call.Approve != nil {
+		w.relay = w.startRelay(*waiting)
+	}
+}
+
+// startRelay asks the parent's user about approval and sends the answer
+// to the child. The parent session asks one approval at a time.
+func (w *waiter) startRelay(approval event.Approval) *relay {
+	ctx, cancel := context.WithCancel(w.ctx)
+	r := &relay{id: approval.ID, cancel: cancel, done: make(chan struct{})}
+	effect := fmt.Sprintf("subagent on %s %s: %s",
+		w.target.machine, w.child[:8], approval.Effect)
+	go func() {
+		defer close(r.done)
+		approved, err := w.call.Approve(ctx, effect)
+		if ctx.Err() != nil {
+			return
+		}
+		decision := event.Decision{Approval: approval.ID, Approved: approved && err == nil}
+		if !decision.Approved {
+			decision.Reason = "denied in the parent session"
+		}
+		_ = w.target.client.Decide(ctx, w.child, decision)
+	}()
+	return r
+}
+
+// stopRelay withdraws the relayed approval, if any, and waits until the
+// parent session no longer asks.
+func (w *waiter) stopRelay() {
+	if w.relay == nil {
+		return
+	}
+	w.relay.cancel()
+	<-w.relay.done
+	w.relay = nil
+}

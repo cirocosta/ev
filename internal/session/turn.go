@@ -82,6 +82,12 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		Session:      info.ID,
 		Compactor:    &agent.Compactor{Provider: provider, Window: s.deps.Window(settings.Model)},
 	}
+	ctx = tool.WithCall(ctx, tool.Call{
+		Session:     info.ID,
+		Dir:         info.Cwd,
+		Permissions: settings.Permissions,
+		Env:         s.env,
+	})
 	return loop.Run(ctx, &turn{s: s})
 }
 
@@ -119,25 +125,6 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 	}
 	s.activity = ""
 	return errors.Join(err, s.endLocked(event.Event{Type: event.TypeTurnEnd, TurnEnd: &end}))
-}
-
-func (s *Session) closeCallsLocked(cause error) error {
-	when := "the turn was interrupted"
-	if errors.Is(cause, errRestarted) {
-		when = "the server restarted"
-	}
-	text := when + " before a result was recorded; the outcome is unknown, check the state"
-	var err error
-	for _, call := range s.state.OpenCalls() {
-		err = errors.Join(
-			err,
-			s.endLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
-				Message: llm.Message{Role: llm.Tool, ToolCallID: call.ID, Text: text},
-				Failed:  true,
-			}}),
-		)
-	}
-	return err
 }
 
 var _ agent.Host = (*turn)(nil)

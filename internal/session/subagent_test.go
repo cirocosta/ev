@@ -3,11 +3,14 @@ package session
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 func TestCreateStoresTheParent(t *testing.T) {
@@ -140,5 +143,71 @@ func TestACanceledApprovalIsWithdrawn(t *testing.T) {
 	}
 	if err := <-result; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRecoveryNamesTheChildOfAnOpenSubagentCall(t *testing.T) {
+	h := newHarness(t)
+	id := event.NewID()
+	writeLog(
+		t,
+		filepath.Join(h.manager.deps.Dir, id+".jsonl"),
+		event.Event{Type: event.TypeSession, Session: &event.Session{ID: id, Cwd: h.dir}},
+		event.Event{
+			Type:  event.TypeInput,
+			Input: &event.Input{ID: "i1", Mode: event.Queue, Text: "a"},
+		},
+		event.Event{Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: "t1"}},
+		event.Event{Type: event.TypeMessage, Message: &event.Message{
+			Message: llm.Message{Role: llm.User, Text: "a"}, Input: "i1",
+		}},
+		event.Event{Type: event.TypeMessage, Message: &event.Message{Message: llm.Message{
+			Role: llm.Assistant, ToolCalls: []llm.ToolCall{
+				{
+					ID:        "call_7",
+					Name:      tool.SubagentTool,
+					Arguments: []byte(`{"task":"x","machine":"xps"}`),
+				},
+			},
+		}}},
+	)
+	s, err := h.manager.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := event.ChildID(id, "call_7")
+	last := s.snapshot().Messages[len(s.snapshot().Messages)-1]
+	want := "the server restarted before a result was recorded; subagent " + child[:12] +
+		" on xps may still run; call subagent with session=" + child + " and machine=xps to wait for it"
+	if last.Text != want {
+		t.Fatalf("recovery text = %q", last.Text)
+	}
+}
+
+func TestInstructionsDependOnSubagentsAndPlacement(t *testing.T) {
+	runner := &Deps{Subagents: &fakeSubagents{}}
+	placed := &Deps{Subagents: &fakeSubagents{}, Tailnet: true}
+	child := event.Session{Cwd: "/w", Parent: &event.Parent{Session: event.NewID(), Call: "c"}}
+	for name, test := range map[string]struct {
+		deps     *Deps
+		info     event.Session
+		has, not []string
+	}{
+		"no runner": {&Deps{}, event.Session{Cwd: "/w"}, nil, []string{"Subagents:", "Placement:"}},
+		"runner":    {runner, event.Session{Cwd: "/w"}, []string{"Subagents:"}, []string{"Placement:"}},
+		"tailnet":   {placed, event.Session{Cwd: "/w"}, []string{"Subagents:", "Placement:"}, nil},
+		"child":     {placed, child, []string{"You are a subagent"}, []string{"Subagents:", "Placement:"}},
+	} {
+		text := test.deps.instructions(test.info)
+		for _, s := range test.has {
+			if !strings.Contains(text, s) {
+				t.Errorf("%s: instructions lack %q", name, s)
+			}
+		}
+		for _, s := range test.not {
+			if strings.Contains(text, s) {
+				t.Errorf("%s: instructions have %q", name, s)
+			}
+		}
 	}
 }

@@ -327,3 +327,25 @@ func IsCode(err error, code string) bool {
 	var e *Error
 	return errors.As(err, &e) && e.Code == code
 }
+
+func TestStreamFailsWhenHeadersDoNotArrive(t *testing.T) {
+	defer func(old time.Duration) { headerTimeout = old }(headerTimeout)
+	headerTimeout = 100 * time.Millisecond
+	release := make(chan struct{})
+	frozen := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
+	}))
+	defer frozen.Close()
+	defer close(release)
+	c, err := Remote(frozen.URL, token, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	o := FollowOptions{Session: randomID()}
+	err = c.follow(ctx, &o, func(event.Event) error { return nil })
+	if err == nil || ctx.Err() != nil {
+		t.Fatalf("follow of a frozen server = %v, context %v", err, ctx.Err())
+	}
+}

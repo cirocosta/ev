@@ -38,8 +38,11 @@ type Session struct {
 	deps    *Deps
 	journal *journal
 	shells  *shell.Manager
-	tools   *tool.Set
-	turns   sync.WaitGroup
+	// env is the environment the session was created with; its tool calls
+	// and the children it starts use it.
+	env   []string
+	tools *tool.Set
+	turns sync.WaitGroup
 	// approving serializes approvals, which wait one at a time. It is
 	// taken before mu.
 	approving sync.Mutex
@@ -81,13 +84,19 @@ const (
 
 // newSession returns a session of deps whose log is j. parent is the
 // session's parent link, nil for a session that is not a subagent.
-func newSession(deps *Deps, j *journal, cwd string, env []string, _ *event.Parent) *Session {
+func newSession(deps *Deps, j *journal, cwd string, env []string, parent *event.Parent) *Session {
 	shells := shell.New(env)
+	// a child session never starts subagents of its own
+	var subagents tool.Subagents
+	if deps.Subagents != nil && parent == nil {
+		subagents = deps.Subagents
+	}
 	return &Session{
 		deps:    deps,
 		journal: j,
 		shells:  shells,
-		tools:   tool.New(cwd, shells),
+		env:     env,
+		tools:   tool.New(cwd, shells, subagents),
 		subs:    make(map[*Subscription]struct{}),
 	}
 }
