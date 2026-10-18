@@ -202,7 +202,6 @@ type Control struct {
 type ChildActivity struct {
 	Child   string `json:"child"`
 	Machine string `json:"machine"`
-	Call    string `json:"call"`
 	Tool    string `json:"tool"`
 	Hint    string `json:"hint,omitzero"`
 	Failed  bool   `json:"failed,omitzero"`
