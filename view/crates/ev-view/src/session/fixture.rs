@@ -7,6 +7,11 @@ use serde_json::{Value, json};
 /// `hunks` hunks of 23 lines, some of them long, as the server records
 /// them.
 pub fn diff_session(edits: usize, hunks: usize) -> Vec<Event> {
+    diff_session_in(edits, hunks, "src")
+}
+
+/// `diff_session` with the files in `/w/DIR`.
+pub fn diff_session_in(edits: usize, hunks: usize, dir: &str) -> Vec<Event> {
     let time = "2026-10-18T21:41:58Z";
     let mut values = vec![
         json!({"type": "session", "session": {"id": "d1ff", "cwd": "/w",
@@ -16,7 +21,7 @@ pub fn diff_session(edits: usize, hunks: usize) -> Vec<Event> {
         json!({"type": "message", "message": {"role": "user", "text": "Edit", "input": "i"}}),
     ];
     for edit in 0..edits {
-        let path = format!("/w/src/file{edit}.rs");
+        let path = format!("/w/{dir}/file{edit}.rs");
         let hunks: Vec<Value> = (0..hunks).map(hunk).collect();
         let call = format!("c{edit}");
         values.push(json!({"type": "message", "message": {"role": "assistant",

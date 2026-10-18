@@ -1,0 +1,766 @@
+//! The Changes view of a session: the files it and its subagents changed,
+//! and the net diff or the steps of the file the reader picks.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use ev_protocol::{Entry, Item, Transcript};
+use gpui::{
+    AnyElement, Context, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ListAlignment, ListState, ParentElement, ScrollStrategy, Styled,
+    UniformListScrollHandle, Window, div, list, prelude::*, px, uniform_list,
+};
+
+use super::{Key, SessionView};
+use crate::cards;
+use crate::changes::{self, Changes, Net, Row};
+use crate::diff::{self, Diff};
+use crate::review::{self, Part, Spot};
+use crate::theme;
+use crate::tools;
+
+/// A row of the diff pane: a line of the net diff, or the header and a
+/// line of one step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PaneRow {
+    Net(usize),
+    StepHead(usize),
+    StepLine(usize, usize),
+}
+
+/// What the Changes view keeps.
+pub struct Changing {
+    pub open: bool,
+    /// The changeset, built when it shows and dropped when a transcript
+    /// changes.
+    model: RefCell<Option<Rc<Changes>>>,
+    /// The file the pane shows, by its place in the changeset.
+    pub selected: usize,
+    /// Whether the pane shows the steps rather than the net diff.
+    pub steps: bool,
+    /// What each session's server said of its files.
+    pub nets: HashMap<(String, String), Net>,
+    /// Net diffs laid out once, by machine, session, and path.
+    net_diffs: RefCell<HashMap<(String, String, String), Rc<Diff>>>,
+    pub pane: ListState,
+    pub pane_rows: Vec<(PaneRow, u64)>,
+    pub scroll: UniformListScrollHandle,
+    pub focus: FocusHandle,
+}
+
+impl Changing {
+    pub fn new(cx: &mut Context<SessionView>) -> Self {
+        Self {
+            open: false,
+            model: RefCell::new(None),
+            selected: 0,
+            steps: false,
+            nets: HashMap::new(),
+            net_diffs: RefCell::default(),
+            pane: ListState::new(0, ListAlignment::Top, px(400.)),
+            pane_rows: Vec::new(),
+            scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// Drops the changeset, for the next frame to build it again.
+    pub fn forget(&self) {
+        self.model.replace(None);
+    }
+}
+
+/// The height of a row of the file list.
+const FILE_ROW: f32 = 26.;
+
+impl SessionView {
+    /// Shows or hides the Changes view; showing it asks every session's
+    /// server for its net changes.
+    pub fn toggle_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.changing.open = !self.changing.open;
+        self.changing.forget();
+        self.sync_children(cx);
+        if self.changing.open {
+            self.fetch_nets(cx);
+            self.changing.focus.focus(window);
+        }
+        self.relayout_pane();
+        cx.notify();
+    }
+
+    /// The changeset, built from the session and the children it follows.
+    pub(super) fn changes_model(&self) -> Rc<Changes> {
+        if let Some(model) = self.changing.model.borrow().as_ref() {
+            return Rc::clone(model);
+        }
+        let _trace = crate::perf::span("changes");
+        let mut sources = vec![changes::Source {
+            machine: self.machine.clone(),
+            session: self.id.clone(),
+            call: None,
+            label: "this session".into(),
+            cwd: self.transcript.state.session.cwd.clone(),
+        }];
+        let mut transcripts: Vec<&Transcript> = vec![&self.transcript];
+        let mut calls: Vec<_> = self.children.keys().copied().collect();
+        calls.sort_unstable();
+        for call in calls {
+            let child = &self.children[&call];
+            sources.push(changes::Source {
+                machine: child.machine.clone(),
+                session: child.session.clone(),
+                call: Some(call),
+                label: self.child_label(call, &child.transcript),
+                cwd: child.transcript.state.session.cwd.clone(),
+            });
+            transcripts.push(&child.transcript);
+        }
+        let model = Rc::new(changes::build(sources, &transcripts));
+        self.changing.model.replace(Some(Rc::clone(&model)));
+        model
+    }
+
+    /// A child's name in the view: its title, else its task.
+    fn child_label(&self, call: (usize, usize), t: &Transcript) -> String {
+        if !t.state.title.is_empty() {
+            return review::short(&t.state.title, 40);
+        }
+        match self.item(call.0, call.1) {
+            Some(Item::Tool(tool)) => review::short(&tools::hint(&tool.call), 40),
+            _ => "a subagent".into(),
+        }
+    }
+
+    fn item(&self, entry: usize, item: usize) -> Option<&Item> {
+        match self.transcript.entries.get(entry)? {
+            Entry::Turn(turn) => turn.items.get(item),
+            Entry::Note(_) => None,
+        }
+    }
+
+    /// Asks each session's server for its net changes, in the background.
+    pub(super) fn fetch_nets(&mut self, cx: &mut Context<Self>) {
+        let model = self.changes_model();
+        for source in &model.sources {
+            let key = (source.machine.clone(), source.session.clone());
+            let client = if source.machine == self.machine {
+                Some(self.client.clone())
+            } else {
+                self.clients.borrow().get(&source.machine).cloned()
+            };
+            let Some(client) = client else {
+                self.changing.nets.insert(
+                    key,
+                    Net::Failed(format!("{} is not listed", source.machine)),
+                );
+                continue;
+            };
+            self.changing.nets.insert(key.clone(), Net::Loading);
+            let session = source.session.clone();
+            cx.spawn(async move |this, cx| {
+                let answer = cx
+                    .background_executor()
+                    .spawn(async move { client.changes(&session) })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    let net = match answer {
+                        Ok(files) => Net::Ready(files),
+                        Err(err) => Net::Failed(err.to_string()),
+                    };
+                    view.changing.net_diffs.borrow_mut().clear();
+                    view.changing.nets.insert(key, net);
+                    view.relayout_pane();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Picks a file, or moves by `delta` files; the list keeps it in view.
+    pub fn pick_file(&mut self, file: Option<usize>, delta: isize, cx: &mut Context<Self>) {
+        let model = self.changes_model();
+        let next = file.unwrap_or_else(|| model.step(self.changing.selected, delta));
+        if next != self.changing.selected {
+            self.changing.selected = next;
+            if let Some(row) = model.row_of(next) {
+                self.changing
+                    .scroll
+                    .scroll_to_item(row, ScrollStrategy::Center);
+            }
+            self.changing.pane.reset(0);
+            self.changing.pane_rows.clear();
+            self.relayout_pane();
+            cx.notify();
+        }
+    }
+
+    pub fn set_steps(&mut self, steps: bool, cx: &mut Context<Self>) {
+        if self.changing.steps != steps {
+            self.changing.steps = steps;
+            self.changing.pane.reset(0);
+            self.changing.pane_rows.clear();
+            self.relayout_pane();
+            cx.notify();
+        }
+    }
+
+    /// j and k move through the files, Enter switches between the net
+    /// diff and the steps, and Esc goes back to the transcript.
+    pub(super) fn changes_key(
+        &mut self,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if e.keystroke.modifiers.modified() {
+            return;
+        }
+        // the typed character, so that letters follow the layout.
+        let key = &e.keystroke;
+        let typed = match key.key.as_str() {
+            "down" | "up" | "enter" | "escape" => key.key.as_str(),
+            other => key.key_char.as_deref().unwrap_or(other),
+        };
+        match typed {
+            "j" | "down" => self.pick_file(None, 1, cx),
+            "k" | "up" => self.pick_file(None, -1, cx),
+            "enter" => self.set_steps(!self.changing.steps, cx),
+            "escape" => self.toggle_changes(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// The net diff of the picked file, laid out once.
+    fn net_diff(&self, model: &Changes) -> Result<Option<(Rc<Diff>, String)>, String> {
+        self.net_diff_for(model, self.changing.selected)
+    }
+
+    /// The net diff of the file at `path`, when the server sent one.
+    pub(super) fn net_diff_of(&self, path: &str) -> Option<Rc<Diff>> {
+        let model = self.changes_model();
+        let file = model.files.iter().position(|f| f.path == path)?;
+        Some(self.net_diff_for(&model, file).ok()??.0)
+    }
+
+    fn net_diff_for(
+        &self,
+        model: &Changes,
+        file: usize,
+    ) -> Result<Option<(Rc<Diff>, String)>, String> {
+        let Some(file) = model.files.get(file) else {
+            return Ok(None);
+        };
+        let Some(change) = changes::net_of(&self.changing.nets, model, file)? else {
+            return Ok(None);
+        };
+        let Some(net) = &change.net else {
+            return Ok(None);
+        };
+        let source = &model.sources[file.sources[0]];
+        let key = (
+            source.machine.clone(),
+            source.session.clone(),
+            file.path.clone(),
+        );
+        let diff = self
+            .changing
+            .net_diffs
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| Rc::new(diff::from_facts(net)))
+            .clone();
+        Ok(Some((diff, change.note.clone())))
+    }
+
+    /// The diff of a step: a call of the session or of a child.
+    fn step_diff(&self, model: &Changes, step: changes::Step) -> Option<Rc<Diff>> {
+        let source = model.sources.get(step.source)?;
+        let (t, key) = match source.call {
+            None => (&self.transcript, Key::top(step.entry, step.item)),
+            Some(call) => (
+                &self.children.get(&call)?.transcript,
+                Key::child(call, step.entry, step.item),
+            ),
+        };
+        let Some(Entry::Turn(turn)) = t.entries.get(step.entry) else {
+            return None;
+        };
+        let Some(Item::Tool(tool)) = turn.items.get(step.item) else {
+            return None;
+        };
+        match &self.tool_view(key, tool).body {
+            tools::Body::Diff(diff) => Some(Rc::clone(diff)),
+            _ => None,
+        }
+    }
+
+    /// Lays the pane's rows out again and measures only those that
+    /// changed, as the transcript does.
+    pub(super) fn relayout_pane(&mut self) {
+        if !self.changing.open {
+            return;
+        }
+        let model = self.changes_model();
+        let mut rows = Vec::new();
+        if let Some(file) = model.files.get(self.changing.selected) {
+            if self.changing.steps {
+                for (ix, step) in file.steps.iter().enumerate() {
+                    rows.push(PaneRow::StepHead(ix));
+                    let lines = self.step_diff(&model, *step).map_or(0, |d| d.lines.len());
+                    rows.extend((0..lines).map(|line| PaneRow::StepLine(ix, line)));
+                }
+            } else if let Ok(Some((diff, _))) = self.net_diff(&model) {
+                rows.extend((0..diff.lines.len()).map(PaneRow::Net));
+            }
+        }
+        let rows: Vec<(PaneRow, u64)> = rows
+            .into_iter()
+            .map(|row| (row, self.pane_shape(&model, row)))
+            .collect();
+        let old = &self.changing.pane_rows;
+        let prefix = old.iter().zip(&rows).take_while(|(a, b)| a == b).count();
+        let room = old.len().min(rows.len()) - prefix;
+        let suffix = old
+            .iter()
+            .rev()
+            .zip(rows.iter().rev())
+            .take(room)
+            .take_while(|(a, b)| a == b)
+            .count();
+        if prefix + suffix != old.len() || old.len() != rows.len() {
+            self.changing
+                .pane
+                .splice(prefix..old.len() - suffix, rows.len() - prefix - suffix);
+        }
+        self.changing.pane_rows = rows;
+    }
+
+    /// The spot of a pane row's line, where its comments show.
+    fn pane_spot(&self, model: &Changes, row: PaneRow) -> Option<(Spot, Option<String>)> {
+        let file = model.files.get(self.changing.selected)?;
+        match row {
+            PaneRow::Net(line) => Some((
+                Spot {
+                    entry: review::NET,
+                    item: review::path_key(&file.path),
+                    part: Part::Line(line),
+                },
+                Some(file.path.clone()),
+            )),
+            PaneRow::StepLine(step, line) => {
+                let step = file.steps.get(step)?;
+                // only this session's calls take comments; a child's are
+                // its own session's.
+                model.sources.get(step.source)?.call.is_none().then_some((
+                    Spot {
+                        entry: step.entry,
+                        item: step.item,
+                        part: Part::Line(line),
+                    },
+                    None,
+                ))
+            }
+            PaneRow::StepHead(_) => None,
+        }
+    }
+
+    fn pane_shape(&self, model: &Changes, row: PaneRow) -> u64 {
+        let Some((spot, _)) = self.pane_spot(model, row) else {
+            return 0;
+        };
+        let composing = self
+            .reviewing
+            .composing
+            .as_ref()
+            .filter(|c| c.spot == spot)
+            .map_or(0, |c| c.shape.rotate_left(17) | 1);
+        self.reviewing.placement.row_shape(spot.row()) ^ composing
+    }
+
+    /// The Changes view: the file list and the pane of the picked file.
+    pub(super) fn render_changes(&self, view: &Entity<Self>) -> AnyElement {
+        let model = self.changes_model();
+        let key_view = view.clone();
+        div()
+            .id("changes")
+            .track_focus(&self.changing.focus)
+            .on_key_down(move |e, window, cx| {
+                key_view.update(cx, |v, cx| v.changes_key(e, window, cx));
+            })
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(self.file_list(&model, view))
+            .child(self.pane(&model, view))
+            .into_any_element()
+    }
+
+    fn file_list(&self, model: &Rc<Changes>, view: &Entity<Self>) -> AnyElement {
+        if model.files.is_empty() {
+            return div()
+                .w(px(300.))
+                .p_4()
+                .text_xs()
+                .text_color(theme::faint())
+                .child("No file changed yet")
+                .into_any_element();
+        }
+        let rows_model = Rc::clone(model);
+        let view = view.clone();
+        let selected = self.changing.selected;
+        uniform_list("changed-files", model.rows.len(), move |range, _, _| {
+            range
+                .map(|ix| file_row(&rows_model, ix, selected, &view))
+                .collect::<Vec<_>>()
+        })
+        .track_scroll(self.changing.scroll.clone())
+        .w(px(300.))
+        .flex_none()
+        .h_full()
+        .border_r_1()
+        .border_color(theme::border())
+        .into_any_element()
+    }
+
+    fn pane(&self, model: &Rc<Changes>, view: &Entity<Self>) -> AnyElement {
+        let Some(file) = model.files.get(self.changing.selected) else {
+            return div().flex_1().into_any_element();
+        };
+        let mut notes = Vec::new();
+        if !self.changing.steps {
+            match self.net_diff(model) {
+                Err(why) => notes.push(format!("No net diff: {why}")),
+                Ok(Some((_, note))) if !note.is_empty() => notes.push(note),
+                Ok(Some(_)) => {}
+                Ok(None) => notes.push(self.missing_net(model, file)),
+            }
+        }
+        let rows_view = view.clone();
+        let pane = list(self.changing.pane.clone(), move |ix, _, cx| {
+            rows_view.read(cx).pane_row(ix, &rows_view)
+        })
+        .flex_1();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(self.pane_head(model, file, view))
+            .children(notes.into_iter().map(|note| {
+                div()
+                    .px_6()
+                    .pb_2()
+                    .text_xs()
+                    .text_color(theme::accent())
+                    .child(note)
+            }))
+            .child(pane)
+            .into_any_element()
+    }
+
+    /// Why a file shows no net diff yet.
+    fn missing_net(&self, model: &Changes, file: &changes::File) -> String {
+        match changes::net_of(&self.changing.nets, model, file) {
+            Ok(Some(change)) if !change.note.is_empty() => change.note.clone(),
+            Ok(Some(_)) => "No net change".into(),
+            Ok(None) => {
+                let source = &model.sources[file.sources[0]];
+                match self
+                    .changing
+                    .nets
+                    .get(&(source.machine.clone(), source.session.clone()))
+                {
+                    Some(Net::Ready(_)) => "The server does not list this file".into(),
+                    _ => "Asking the server".into(),
+                }
+            }
+            Err(why) => why,
+        }
+    }
+
+    fn pane_head(&self, model: &Changes, file: &changes::File, view: &Entity<Self>) -> AnyElement {
+        let tab = |id: &'static str, label: &'static str, steps: bool| {
+            let view = view.clone();
+            let active = self.changing.steps == steps;
+            cards::clickable(id)
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .text_xs()
+                .when(active, |b| {
+                    b.bg(theme::selected()).text_color(theme::text())
+                })
+                .when(!active, |b| {
+                    b.text_color(theme::muted()).hover(|b| b.bg(theme::hover()))
+                })
+                .on_click(move |_, _, cx| view.update(cx, |v, cx| v.set_steps(steps, cx)))
+                .child(label)
+        };
+        let who: Vec<&str> = file
+            .sources
+            .iter()
+            .filter_map(|s| model.sources.get(*s).map(|s| s.label.as_str()))
+            .collect();
+        div()
+            .px_6()
+            .py_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme::MONO)
+                    .text_xs()
+                    .text_color(theme::text())
+                    .child(file.short.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(format!("by {}", who.join(", "))),
+            )
+            .child(div().flex_1())
+            .child(tab("tab-net", "Net", false))
+            .child(tab("tab-steps", "Steps", true))
+            .into_any_element()
+    }
+
+    fn pane_row(&self, ix: usize, view: &Entity<Self>) -> AnyElement {
+        let model = self.changes_model();
+        let Some(&(row, _)) = self.changing.pane_rows.get(ix) else {
+            return div().into_any_element();
+        };
+        let Some(file) = model.files.get(self.changing.selected) else {
+            return div().into_any_element();
+        };
+        let (diff, line, first, last) = match row {
+            PaneRow::StepHead(step) => return self.step_head(&model, file, step, view),
+            PaneRow::Net(line) => match self.net_diff(&model) {
+                Ok(Some((diff, _))) => {
+                    let n = diff.lines.len();
+                    (diff, line, line == 0, line + 1 == n)
+                }
+                _ => return div().into_any_element(),
+            },
+            PaneRow::StepLine(step, line) => {
+                let Some(diff) = file
+                    .steps
+                    .get(step)
+                    .and_then(|s| self.step_diff(&model, *s))
+                else {
+                    return div().into_any_element();
+                };
+                let n = diff.lines.len();
+                (diff, line, line == 0, line + 1 == n)
+            }
+        };
+        let extra = match self.pane_spot(&model, row) {
+            Some((spot, path)) => self.pane_extra(ix, spot, path, view),
+            None => diff::Extra::default(),
+        };
+        let id = ElementId::NamedInteger("pane".into(), ix as u64);
+        div()
+            .px_6()
+            .child(diff::row(
+                &diff,
+                id,
+                line,
+                diff::Edge { first, last },
+                extra,
+            ))
+            .into_any_element()
+    }
+
+    fn pane_extra(
+        &self,
+        ix: usize,
+        spot: Spot,
+        path: Option<String>,
+        view: &Entity<Self>,
+    ) -> diff::Extra {
+        let Part::Line(line) = spot.part else {
+            return diff::Extra::default();
+        };
+        let composing = self.reviewing.composing.as_ref().is_some_and(|c| {
+            c.spot.entry == spot.entry
+                && c.spot.item == spot.item
+                && matches!(c.spot.part, Part::Line(end) if (c.from.unwrap_or(end)..=end).contains(&line))
+        });
+        let id = ElementId::NamedInteger("pane-comment".into(), ix as u64);
+        let button = {
+            let view = view.clone();
+            crate::comments::button(
+                id,
+                Box::new(move |e, window, cx| {
+                    let extend = e.modifiers().shift;
+                    let path = path.clone();
+                    view.update(cx, |v, cx| v.compose_at(spot, path, extend, window, cx));
+                }),
+            )
+        };
+        diff::Extra {
+            button: Some(button),
+            selected: composing
+                || self
+                    .reviewing
+                    .placement
+                    .in_range(spot.entry, spot.item, line),
+            below: self.below(ix + 1_000_000, spot, view),
+        }
+    }
+
+    fn step_head(
+        &self,
+        model: &Changes,
+        file: &changes::File,
+        step: usize,
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        let Some(s) = file.steps.get(step) else {
+            return div().into_any_element();
+        };
+        let who = model.sources.get(s.source);
+        let label = who.map_or("", |w| w.label.as_str());
+        let turn = match who.and_then(|w| w.call) {
+            None => format!("turn {}", self.turn_number(s.entry)),
+            Some(_) => "its subagent".into(),
+        };
+        let jump = {
+            let view = view.clone();
+            let (source_call, entry, item) = (who.and_then(|w| w.call), s.entry, s.item);
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
+                view.update(cx, |v, cx| {
+                    v.toggle_changes(window, cx);
+                    match source_call {
+                        None => v.jump((entry, item), cx),
+                        Some(call) => v.jump(call, cx),
+                    }
+                });
+            }
+        };
+        div()
+            .px_6()
+            .pt(px(if step == 0 { 4. } else { 14. }))
+            .pb_1()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .child(
+                div()
+                    .text_color(theme::muted())
+                    .child(format!("Step {}: {label} in {turn}", step + 1)),
+            )
+            .child(
+                div()
+                    .text_color(theme::added())
+                    .child(format!("+{}", s.added)),
+            )
+            .child(
+                div()
+                    .text_color(theme::removed())
+                    .child(format!("-{}", s.removed)),
+            )
+            .child(div().flex_1())
+            .child(
+                cards::clickable(ElementId::NamedInteger("step-jump".into(), step as u64))
+                    .px_1()
+                    .rounded_sm()
+                    .text_color(theme::link())
+                    .hover(|b| b.bg(theme::hover()))
+                    .on_click(jump)
+                    .child("Show in transcript"),
+            )
+            .into_any_element()
+    }
+}
+
+/// A row of the file list: a group's machine and directory, or a file
+/// with its line counts.
+fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<SessionView>) -> AnyElement {
+    let base = div()
+        .w_full()
+        .h(px(FILE_ROW))
+        .px_3()
+        .flex()
+        .items_center()
+        .gap_2();
+    match model.rows.get(ix) {
+        Some(Row::Group(g)) => {
+            let group = &model.groups[*g];
+            base.pt_1()
+                .text_xs()
+                .text_color(theme::faint())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("{}  {}", group.machine, group.dir)),
+                )
+                .into_any_element()
+        }
+        Some(Row::File(f)) => {
+            let file = &model.files[*f];
+            let view = view.clone();
+            let f = *f;
+            let name = file
+                .short
+                .rsplit('/')
+                .next()
+                .unwrap_or(&file.short)
+                .to_string();
+            let dir = file
+                .short
+                .strip_suffix(name.as_str())
+                .unwrap_or_default()
+                .to_string();
+            cards::clickable(ElementId::NamedInteger("file".into(), ix as u64))
+                .w_full()
+                .h(px(FILE_ROW))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_xs()
+                .when(f == selected, |b| b.bg(theme::selected()))
+                .when(f != selected, |b| b.hover(|b| b.bg(theme::hover())))
+                .on_click(move |_, _, cx| view.update(cx, |v, cx| v.pick_file(Some(f), 0, cx)))
+                .child(div().flex_1().min_w_0().truncate().child(
+                    gpui::StyledText::new(format!("{dir}{name}")).with_highlights([(
+                        0..dir.len(),
+                        gpui::HighlightStyle {
+                            color: Some(theme::faint().into()),
+                            ..Default::default()
+                        },
+                    )]),
+                ))
+                .children((file.sources.len() > 1).then(|| {
+                    div()
+                        .flex_none()
+                        .text_color(theme::faint())
+                        .child(format!("{} sessions", file.sources.len()))
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme::added())
+                        .child(format!("+{}", file.added)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme::removed())
+                        .child(format!("-{}", file.removed)),
+                )
+                .into_any_element()
+        }
+        None => base.into_any_element(),
+    }
+}
