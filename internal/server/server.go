@@ -133,18 +133,31 @@ func routes(config Config, trusted bool) http.Handler {
 // could otherwise be used to reach the server from a web page.
 func authenticate(next http.Handler, token string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Origin") != "" {
-			fail(w, http.StatusForbidden, CodeForbidden, errors.New("browser requests are refused"))
+		if refuseBrowser(w, r) {
 			return
 		}
-		given := []byte(r.Header.Get("Authorization"))
-		want := []byte("Bearer " + token)
-		if token == "" || subtle.ConstantTimeCompare(given, want) != 1 {
+		if !hasToken(r, token) {
 			fail(w, http.StatusUnauthorized, CodeUnauthorized, errors.New("missing or wrong token"))
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// refuseBrowser answers a request that a web page sent, and reports
+// whether it did.
+func refuseBrowser(w http.ResponseWriter, r *http.Request) bool {
+	if r.Header.Get("Origin") == "" {
+		return false
+	}
+	fail(w, http.StatusForbidden, CodeForbidden, errors.New("browser requests are refused"))
+	return true
+}
+
+// hasToken reports whether r carries token, which must not be empty.
+func hasToken(r *http.Request, token string) bool {
+	given := []byte(r.Header.Get("Authorization"))
+	return token != "" && subtle.ConstantTimeCompare(given, []byte("Bearer "+token)) == 1
 }
 
 type handler struct {
@@ -182,7 +195,7 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	settings.Model = cmp.Or(request.Model, settings.Model)
 	settings.Effort = cmp.Or(request.Effort, settings.Effort)
 	settings.Permissions = cmp.Or(request.Permissions, settings.Permissions)
-	if settings.Permissions != event.FullAccess && settings.Permissions != event.Ask {
+	if !event.ValidPermissions(settings.Permissions) {
 		fail(
 			w,
 			http.StatusBadRequest,
@@ -310,7 +323,10 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 	defer sub.Close()
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", "no-store")
-	stream(r.Context(), newWriter(w), sub)
+	stream(r.Context(), &eventWriter{
+		encoder:    json.NewEncoder(w),
+		controller: http.NewResponseController(w),
+	}, sub)
 }
 
 func stream(ctx context.Context, w *eventWriter, sub *session.Subscription) {
@@ -352,10 +368,6 @@ func pump(
 type eventWriter struct {
 	encoder    *json.Encoder
 	controller *http.ResponseController
-}
-
-func newWriter(w http.ResponseWriter) *eventWriter {
-	return &eventWriter{encoder: json.NewEncoder(w), controller: http.NewResponseController(w)}
 }
 
 func (w *eventWriter) send(e event.Event) error {

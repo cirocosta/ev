@@ -76,8 +76,7 @@ func (o *options) register(flags *flag.FlagSet) {
 }
 
 func (o *options) validate() error {
-	switch o.permissions {
-	case "", event.FullAccess, event.Ask:
+	if o.permissions == "" || event.ValidPermissions(o.permissions) {
 		return nil
 	}
 	return fmt.Errorf("--permissions must be %s or %s", event.FullAccess, event.Ask)

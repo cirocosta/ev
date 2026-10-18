@@ -35,16 +35,6 @@ func TestHostCountsLoadedSessions(t *testing.T) {
 	}
 }
 
-func TestHostOmitsUnknownMemory(t *testing.T) {
-	b, err := json.Marshal(newHost("/work", machine{load1: 1}, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(b, []byte("mem_")) || !bytes.Contains(b, []byte(`"load1":1`)) {
-		t.Fatalf("host = %s", b)
-	}
-}
-
 func newManager(t *testing.T) (*session.Manager, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "sessions")

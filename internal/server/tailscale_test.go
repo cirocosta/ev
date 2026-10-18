@@ -75,21 +75,25 @@ func TestOnlyTheOwnersDevicesGetIn(t *testing.T) {
 	}
 }
 
-// TestTheTailnetEndpointNeedsNoToken serves the API on the fake tailnet
-// address: the owner's device reaches it without a token.
-func TestTheTailnetEndpointNeedsNoToken(t *testing.T) {
-	fake := &fakeTailnet{owners: map[string]int64{"127.0.0.1": 7}}
-	e, err := listenTailnet(
-		t.Context(),
-		Options{Config: Config{Build: "b", Tailnet: fake}, Token: "secret"},
-	)
+// serveTailnet serves o on its tailnet listener and returns its address.
+func serveTailnet(t *testing.T, o Options) string {
+	t.Helper()
+	e, err := listenTailnet(t.Context(), o)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := &http.Server{Handler: e.handler}
 	go func() { _ = server.Serve(e.listener) }()
 	t.Cleanup(func() { _ = server.Close() })
-	response, err := http.Get("http://" + e.listener.Addr().String() + "/v1/info")
+	return e.listener.Addr().String()
+}
+
+// TestTheTailnetEndpointNeedsNoToken serves the API on the fake tailnet
+// address: the owner's device reaches it without a token.
+func TestTheTailnetEndpointNeedsNoToken(t *testing.T) {
+	fake := &fakeTailnet{owners: map[string]int64{"127.0.0.1": 7}}
+	address := serveTailnet(t, Options{Config: Config{Build: "b", Tailnet: fake}, Token: "secret"})
+	response, err := http.Get("http://" + address + "/v1/info")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,20 +111,14 @@ func TestTheTailnetEndpointNeedsNoToken(t *testing.T) {
 // machine whose ev server listens on a port of the range.
 func TestDiscoveryFindsServersOfTheTailnet(t *testing.T) {
 	fake := &fakeTailnet{owners: map[string]int64{"127.0.0.1": 7}}
-	e, err := listenTailnet(t.Context(), Options{Config: Config{Build: "b", Tailnet: fake}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &http.Server{Handler: e.handler}
-	go func() { _ = server.Serve(e.listener) }()
-	t.Cleanup(func() { _ = server.Close() })
+	address := serveTailnet(t, Options{Config: Config{Build: "b", Tailnet: fake}})
 	peers := &peerTailnet{fake}
 	machines, err := newDiscovery(peers).discover(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(machines) != 2 || !machines[0].Self ||
-		machines[1].URL != "http://"+e.listener.Addr().String() ||
+		machines[1].URL != "http://"+address ||
 		machines[1].Host == nil || machines[1].Host.CPUs == 0 {
 		t.Fatalf("machines = %+v", machines)
 	}
