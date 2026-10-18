@@ -4,6 +4,7 @@
 //! so it is tested here and cached by the view.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use ev_protocol::{
     Entry, Item, ModelCall, StepKind, Time, ToolCallItem, Transcript, Turn, TurnStep as Step,
@@ -45,9 +46,9 @@ pub struct Span {
     pub start: f64,
     pub end: f64,
     pub kind: Kind,
-    pub label: String,
+    pub label: Rc<str>,
     /// What the line under the chart says while the pointer is over it.
-    pub detail: String,
+    pub detail: Rc<str>,
     /// The call in this session's transcript that it stands for.
     pub target: Option<(usize, usize)>,
     pub call: Option<ModelCall>,
@@ -89,22 +90,114 @@ pub struct Model {
     pub summary: String,
 }
 
+/// Builds the chart and the graph both.
+#[cfg(test)]
 pub fn build(t: &Transcript, children: &Children, now: Time) -> Model {
-    let turns = turn_nodes(t, Some(children), now);
-    let axis = Axis::new(&turns);
+    let memo = &mut Memo::default();
+    let graph = build_with(t, children, now, memo, true).graph;
+    Model {
+        graph,
+        ..build_with(t, children, now, memo, false)
+    }
+}
+
+/// What `build_with` keeps of finished turns between builds. A finished
+/// turn never changes, so its steps are laid out once; it is laid out
+/// again only when the children the view follows under it change. Start
+/// a new memo when the transcript starts over.
+#[derive(Default)]
+pub struct Memo {
+    turns: HashMap<usize, (u64, Rc<Laid>)>,
+}
+
+/// A turn laid out for the chart, the graph and the busy times.
+struct Laid {
+    node: Node,
+    frame: Frame,
+    /// Turns never overlap, so the session's busy time is the sum of its
+    /// turns'.
+    busy: Busy,
+}
+
+/// Builds the model, reusing the finished turns that `memo` holds, so
+/// that an event costs the turns that run, not the whole session. It
+/// builds the flame graph when `graph` is set and the chart otherwise,
+/// since the panel shows one of them.
+pub fn build_with(
+    t: &Transcript,
+    children: &Children,
+    now: Time,
+    memo: &mut Memo,
+    graph: bool,
+) -> Model {
+    let stamps = stamps(children);
+    let mut turns = Vec::new();
+    for (entry, e) in t.entries.iter().enumerate() {
+        let Entry::Turn(turn) = e else { continue };
+        let stamp = stamps.get(&entry).copied().unwrap_or(0);
+        let laid = match memo.turns.get(&entry) {
+            Some((s, laid)) if turn.end.is_some() && *s == stamp => Rc::clone(laid),
+            _ => {
+                let laid = Rc::new(lay(turn, entry, turns.len() + 1, children, now));
+                if turn.end.is_some() {
+                    memo.turns.insert(entry, (stamp, Rc::clone(&laid)));
+                }
+                laid
+            }
+        };
+        turns.push(laid);
+    }
+    let summary = summary(t, &turns);
+    if graph {
+        return Model {
+            chart: Chart::default(),
+            graph: graph_of(&turns),
+            summary,
+        };
+    }
+    let axis = Axis::new(turns.iter().map(|laid| &laid.node));
     let mut chart = Chart {
         length: axis.length,
         breaks: axis.breaks(),
         ..Chart::default()
     };
     let mut frontier = Vec::new();
-    for node in &turns {
-        place(&mut chart, &mut frontier, &axis, node, 0);
+    for laid in &turns {
+        place(&mut chart, &mut frontier, &axis, &laid.node, 0);
     }
     Model {
         chart,
-        graph: graph(t, children, now),
-        summary: summary(t, now),
+        graph: Frame::new("session", Kind::Session),
+        summary,
+    }
+}
+
+/// Changes whenever a child the view follows under a turn changes, by the
+/// entry of the turn. A sum, since the map has no order.
+fn stamps(children: &Children) -> HashMap<usize, u64> {
+    let mut stamps = HashMap::new();
+    for (&(entry, item), child) in children {
+        let one = (item as u64 + 1) << 40 ^ child.state.last_seq << 8 ^ child.entries.len() as u64;
+        let stamp: &mut u64 = stamps.entry(entry).or_default();
+        *stamp = stamp.wrapping_add(one);
+    }
+    stamps
+}
+
+/// Lays a turn out from one pass over its steps.
+fn lay(turn: &Turn, entry: usize, number: usize, children: &Children, now: Time) -> Laid {
+    let steps = turn.steps(now);
+    let mut frame = Frame::new(&prompt(turn), Kind::Turn);
+    add_steps_of(&mut frame, turn, entry, &steps, Some(children), now);
+    let busy = busy_of(
+        steps
+            .iter()
+            .filter_map(|step| busy_kind(turn, step).map(|kind| (kind, step.start, step.end))),
+    );
+    Laid {
+        node: turn_node(turn, entry, number, &steps, Some(children), now),
+        frame,
+        busy,
     }
 }
 
@@ -114,8 +207,8 @@ struct Node {
     start: Time,
     end: Time,
     kind: Kind,
-    label: String,
-    detail: String,
+    label: Rc<str>,
+    detail: Rc<str>,
     target: Option<(usize, usize)>,
     call: Option<ModelCall>,
     children: Vec<Node>,
@@ -124,42 +217,55 @@ struct Node {
 /// The turns of `t` with their steps. `children`, given for the top
 /// session only, holds the child sessions of its subagent calls.
 fn turn_nodes(t: &Transcript, children: Option<&Children>, now: Time) -> Vec<Node> {
-    let mut nodes = Vec::new();
-    let mut number = 0;
-    for (entry, e) in t.entries.iter().enumerate() {
-        let Entry::Turn(turn) = e else { continue };
-        number += 1;
-        let steps = turn
-            .steps(now)
+    t.entries
+        .iter()
+        .enumerate()
+        .filter_map(|(entry, e)| match e {
+            Entry::Turn(turn) => Some((entry, turn)),
+            Entry::Note(_) => None,
+        })
+        .enumerate()
+        .map(|(i, (entry, turn))| turn_node(turn, entry, i + 1, &turn.steps(now), children, now))
+        .collect()
+}
+
+/// The node of turn `number`, over its steps.
+fn turn_node(
+    turn: &Turn,
+    entry: usize,
+    number: usize,
+    steps: &[Step],
+    children: Option<&Children>,
+    now: Time,
+) -> Node {
+    let end = turn.end_time(now);
+    let prompt = prompt(turn);
+    let status = turn
+        .end
+        .as_ref()
+        .map_or("running", |(_, end)| end.status.as_str());
+    let tokens = turn
+        .end
+        .as_ref()
+        .map(|(_, end)| format!(" · {} tokens", theme::tokens(end.usage.total())))
+        .unwrap_or_default();
+    Node {
+        start: turn.start,
+        end,
+        kind: Kind::Turn,
+        detail: format!(
+            "Turn {number} · {} · {status}{tokens} · {prompt}",
+            theme::duration((end - turn.start).num_milliseconds())
+        )
+        .into(),
+        label: prompt.into(),
+        target: None,
+        call: None,
+        children: steps
             .iter()
             .map(|step| step_node(turn, entry, step, children, now))
-            .collect();
-        let end = turn.end_time(now);
-        let prompt = prompt(turn);
-        let status = turn
-            .end
-            .as_ref()
-            .map_or("running", |(_, end)| end.status.as_str());
-        let tokens = turn
-            .end
-            .as_ref()
-            .map(|(_, end)| format!(" · {} tokens", theme::tokens(end.usage.total())))
-            .unwrap_or_default();
-        nodes.push(Node {
-            start: turn.start,
-            end,
-            kind: Kind::Turn,
-            detail: format!(
-                "Turn {number} · {} · {status}{tokens} · {prompt}",
-                theme::duration((end - turn.start).num_milliseconds())
-            ),
-            label: prompt,
-            target: None,
-            call: None,
-            children: steps,
-        });
+            .collect(),
     }
-    nodes
 }
 
 fn prompt(turn: &Turn) -> String {
@@ -192,8 +298,8 @@ fn step_node(
         start: step.start,
         end: step.end,
         kind: Kind::Model,
-        label: String::new(),
-        detail: String::new(),
+        label: "".into(),
+        detail: "".into(),
         target: None,
         call: step.call,
         children: Vec::new(),
@@ -201,17 +307,17 @@ fn step_node(
     match step.kind {
         StepKind::Model => {
             node.label = "model".into();
-            node.detail = model_detail("model", ms, step.call.as_ref());
+            node.detail = model_detail("model", ms, step.call.as_ref()).into();
         }
         StepKind::Compact => {
             node.kind = Kind::Compact;
             node.label = "compaction".into();
-            node.detail = compact_detail(turn, step, ms);
+            node.detail = compact_detail(turn, step, ms).into();
         }
         StepKind::Approval => {
             node.kind = Kind::Approval;
             node.label = "approval".into();
-            node.detail = approval_detail(turn, step, ms);
+            node.detail = approval_detail(turn, step, ms).into();
         }
         StepKind::Queued | StepKind::Tool => {
             let Some(tool) = tool_at(turn, step.item) else {
@@ -219,14 +325,15 @@ fn step_node(
             };
             let target = step.item.map(|item| (entry, item));
             node.target = children.and(target);
-            node.label = format!("{} {}", tool.call.name, tools::hint(&tool.call));
+            node.label = format!("{} {}", tool.call.name, tools::hint(&tool.call)).into();
             if step.kind == StepKind::Queued {
                 node.kind = Kind::Queued;
                 node.detail = format!(
                     "queued · {} · {} behind the calls before it",
                     node.label,
                     theme::duration(ms)
-                );
+                )
+                .into();
                 return node;
             }
             node.kind = if tool.child.is_some() {
@@ -234,7 +341,7 @@ fn step_node(
             } else {
                 Kind::Tool
             };
-            node.detail = tool_detail(tool, ms);
+            node.detail = tool_detail(tool, ms).into();
             if let (Some(children), Some(target)) = (children, target)
                 && let Some(child) = children.get(&target)
             {
@@ -370,7 +477,7 @@ struct Axis {
 }
 
 impl Axis {
-    fn new(turns: &[Node]) -> Self {
+    fn new<'a>(turns: impl IntoIterator<Item = &'a Node>) -> Self {
         let mut busy: Vec<(i64, i64)> = Vec::new();
         for node in turns {
             let (from, to) = (ms(node.start), ms(node.end).max(ms(node.start) + 1));
@@ -416,14 +523,14 @@ impl Axis {
         if t <= first.0 {
             return 0.;
         }
-        for &(from, to, start, scale) in &self.pieces {
-            if t <= to {
-                #[allow(clippy::cast_precision_loss)]
-                let into = (t - from) as f64;
-                return start + into * scale;
-            }
-        }
-        self.length
+        // pieces are in time order: find the first that ends at or after t.
+        let i = self.pieces.partition_point(|&(_, to, _, _)| to < t);
+        let Some(&(from, _, start, scale)) = self.pieces.get(i) else {
+            return self.length;
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let into = (t - from) as f64;
+        start + into * scale
     }
 
     fn breaks(&self) -> Vec<Break> {
@@ -482,14 +589,25 @@ fn place(chart: &mut Chart, frontier: &mut Vec<f64>, axis: &Axis, node: &Node, r
     }
 }
 
-/// The flame graph: session, turn, kind of work, then what ran.
-fn graph(t: &Transcript, children: &Children, now: Time) -> Frame {
+/// The flame graph: session, turn, kind of work, then what ran. Turns of
+/// the same prompt merge; an index finds them, since a session may have
+/// thousands of turns.
+fn graph_of(turns: &[Rc<Laid>]) -> Frame {
     let mut root = Frame::new("session", Kind::Session);
-    for (entry, e) in t.entries.iter().enumerate() {
-        let Entry::Turn(turn) = e else { continue };
-        let mut frame = Frame::new(&prompt(turn), Kind::Turn);
-        add_steps(&mut frame, turn, entry, Some(children), now);
-        root.merge(frame);
+    let mut index: HashMap<(&str, Kind), usize> = HashMap::new();
+    for laid in turns {
+        let frame = &laid.frame;
+        let key = (frame.label.as_str(), frame.kind);
+        if let Some(&i) = index.get(&key) {
+            let same = &mut root.children[i];
+            same.ms += frame.ms;
+            for child in &frame.children {
+                same.merge(child.clone());
+            }
+        } else {
+            index.insert(key, root.children.len());
+            root.children.push(frame.clone());
+        }
     }
     root.settle();
     root
@@ -497,9 +615,20 @@ fn graph(t: &Transcript, children: &Children, now: Time) -> Frame {
 
 /// Adds the steps of a turn under `frame`, by kind and then by what ran.
 fn add_steps(frame: &mut Frame, turn: &Turn, entry: usize, children: Option<&Children>, now: Time) {
-    for step in turn.steps(now) {
+    add_steps_of(frame, turn, entry, &turn.steps(now), children, now);
+}
+
+fn add_steps_of(
+    frame: &mut Frame,
+    turn: &Turn,
+    entry: usize,
+    steps: &[Step],
+    children: Option<&Children>,
+    now: Time,
+) {
+    for step in steps {
         let tool = tool_at(turn, step.item);
-        let (kind, group, name) = classify(&step, tool);
+        let (kind, group, name) = classify(step, tool);
         let mut leaf = Frame::new(&name, kind);
         leaf.ms = step.ms();
         if let (Some(children), Some(item)) = (children, step.item)
@@ -595,22 +724,24 @@ pub struct Busy {
     pub subagents: i64,
 }
 
-pub fn busy(t: &Transcript, now: Time) -> Busy {
-    let mut by: HashMap<&'static str, Vec<(Time, Time)>> = HashMap::new();
-    for turn in t.turns() {
-        for step in turn.steps(now) {
-            let kind = match step.kind {
-                StepKind::Model | StepKind::Compact => "model",
-                StepKind::Approval => "waiting",
-                StepKind::Queued => continue,
-                StepKind::Tool if tool_at(turn, step.item).is_some_and(|t| t.child.is_some()) => {
-                    "subagents"
-                }
-                StepKind::Tool => "tools",
-            };
-            by.entry(kind).or_default().push((step.start, step.end));
-            by.entry("all").or_default().push((step.start, step.end));
+/// What a step keeps busy, or nothing for time spent queued.
+fn busy_kind(turn: &Turn, step: &Step) -> Option<&'static str> {
+    Some(match step.kind {
+        StepKind::Model | StepKind::Compact => "model",
+        StepKind::Approval => "waiting",
+        StepKind::Queued => return None,
+        StepKind::Tool if tool_at(turn, step.item).is_some_and(|t| t.child.is_some()) => {
+            "subagents"
         }
+        StepKind::Tool => "tools",
+    })
+}
+
+fn busy_of(steps: impl Iterator<Item = (&'static str, Time, Time)>) -> Busy {
+    let mut by: HashMap<&'static str, Vec<(Time, Time)>> = HashMap::new();
+    for (kind, start, end) in steps {
+        by.entry(kind).or_default().push((start, end));
+        by.entry("all").or_default().push((start, end));
     }
     let mut union = |kind| by.get_mut(kind).map_or(0, |spans| union_ms(spans));
     Busy {
@@ -637,8 +768,15 @@ fn union_ms(spans: &mut [(Time, Time)]) -> i64 {
 }
 
 /// The line above the chart: busy time by kind, and the tokens.
-fn summary(t: &Transcript, now: Time) -> String {
-    let b = busy(t, now);
+fn summary(t: &Transcript, turns: &[Rc<Laid>]) -> String {
+    let mut b = Busy::default();
+    for laid in turns {
+        b.all += laid.busy.all;
+        b.model += laid.busy.model;
+        b.tools += laid.busy.tools;
+        b.waiting += laid.busy.waiting;
+        b.subagents += laid.busy.subagents;
+    }
     let mut parts = vec![format!("Busy {}", theme::duration(b.all))];
     for (label, ms) in [
         ("model", b.model),
@@ -690,7 +828,7 @@ mod tests {
     fn row(chart: &Chart, row: usize) -> Vec<(Kind, &str)> {
         chart.rows[row]
             .iter()
-            .map(|&i| (chart.spans[i].kind, chart.spans[i].label.as_str()))
+            .map(|&i| (chart.spans[i].kind, &*chart.spans[i].label))
             .collect()
     }
 
@@ -724,7 +862,7 @@ mod tests {
             ]
         );
         let tool = chart.spans.iter().find(|s| s.kind == Kind::Tool).unwrap();
-        assert_eq!(tool.label, "shell make test");
+        assert_eq!(&*tool.label, "shell make test");
         assert_eq!(tool.target, Some((0, 1)));
         assert!(tool.detail.contains("exit 0"), "{}", tool.detail);
     }
@@ -847,8 +985,8 @@ mod tests {
             start: at(from),
             end: at(to),
             kind: Kind::Subagent,
-            label: String::new(),
-            detail: String::new(),
+            label: "".into(),
+            detail: "".into(),
             target: None,
             call: None,
             children,
@@ -874,6 +1012,51 @@ mod tests {
             rows,
             [0, 1, 2, 3],
             "the second call goes below the first's child"
+        );
+    }
+
+    /// A memo must build what a fresh build does, after every event of a
+    /// session, and again once the view follows a child under a turn that
+    /// already ended.
+    #[test]
+    fn a_memo_builds_what_a_fresh_build_does() {
+        for name in ["timed", "multiturn", "subagent", "approval", "plan", "edge"] {
+            let path = format!(
+                "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let events: Vec<Event> = std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let (mut t, mut memo) = (Transcript::default(), Memo::default());
+            for e in &events {
+                t.push(e);
+                let none = Children::new();
+                for graph in [false, true] {
+                    assert_eq!(
+                        build_with(&t, &none, now(), &mut memo, graph),
+                        build_with(&t, &none, now(), &mut Memo::default(), graph),
+                        "{name} after event {}",
+                        e.seq
+                    );
+                }
+            }
+        }
+
+        let parent = transcript("timed");
+        let child = transcript("timed-child");
+        let mut items = parent.turns().next().unwrap().items.iter();
+        let call = items
+            .position(|i| matches!(i, Item::Tool(t) if t.child.is_some()))
+            .unwrap();
+        let mut memo = Memo::default();
+        build_with(&parent, &Children::new(), now(), &mut memo, false);
+        let children = Children::from([((0, call), &child)]);
+        assert_eq!(
+            build_with(&parent, &children, now(), &mut memo, false),
+            build_with(&parent, &children, now(), &mut Memo::default(), false)
         );
     }
 }

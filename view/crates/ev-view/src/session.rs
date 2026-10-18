@@ -192,7 +192,10 @@ pub struct SessionView {
     pub panel: timeline::Panel,
     /// What the timeline panel draws, built when it shows and dropped
     /// when the transcript or a child changes.
-    flame: RefCell<Option<Rc<flame::Model>>>,
+    /// The model holds the chart or the graph, as the panel showed.
+    flame: RefCell<Option<(bool, Rc<flame::Model>)>>,
+    /// The finished turns the timeline laid out, kept across rebuilds.
+    flame_memo: RefCell<flame::Memo>,
     client: Client,
     /// The clients of every listed machine, for children elsewhere.
     clients: Clients,
@@ -360,6 +363,7 @@ impl SessionView {
             timeline_open: false,
             panel: timeline::Panel::default(),
             flame: RefCell::new(None),
+            flame_memo: RefCell::default(),
             client,
             clients,
             children: HashMap::new(),
@@ -403,6 +407,7 @@ impl SessionView {
                 Followed::Signal(Signal::Lost(why)) => self.connection = Connection::Lost(why),
                 Followed::Signal(Signal::Reset) => {
                     self.transcript = Transcript::default();
+                    self.flame_memo.take();
                     self.folds = Folds::default();
                     self.replayed = false;
                     self.markdown.borrow_mut().clear();
@@ -1385,7 +1390,8 @@ impl SessionView {
             return None;
         }
         let mut cache = self.flame.borrow_mut();
-        if cache.is_none() {
+        let graph = self.panel.graph;
+        if cache.as_ref().is_none_or(|(built, _)| *built != graph) {
             let children: flame::Children = self
                 .children
                 .iter()
@@ -1393,9 +1399,11 @@ impl SessionView {
                 .collect();
             let now = chrono::Utc::now().fixed_offset();
             let _trace = crate::perf::span("flame build");
-            *cache = Some(Rc::new(flame::build(&self.transcript, &children, now)));
+            let memo = &mut self.flame_memo.borrow_mut();
+            let model = flame::build_with(&self.transcript, &children, now, memo, graph);
+            *cache = Some((graph, Rc::new(model)));
         }
-        cache.clone()
+        cache.as_ref().map(|(_, model)| Rc::clone(model))
     }
 
     fn timeline(&self, view: &Entity<Self>) -> Option<AnyElement> {

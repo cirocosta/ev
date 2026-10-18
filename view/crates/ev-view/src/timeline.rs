@@ -70,7 +70,7 @@ impl Panel {
         let start = (span.start - room).max(0.);
         let end = (span.end + room).min(chart.length).max(start + MIN_WINDOW);
         if self.window(chart) != (start, end) {
-            self.zoom.push((start, end, span.label.clone()));
+            self.zoom.push((start, end, span.label.to_string()));
         }
     }
 
@@ -132,7 +132,7 @@ impl Panel {
     /// What the line under the panel says.
     fn detail(&self, model: &Model) -> Option<String> {
         match self.hover? {
-            Hover::Span(i) => model.chart.spans.get(i).map(|s| s.detail.clone()),
+            Hover::Span(i) => model.chart.spans.get(i).map(|s| s.detail.to_string()),
             Hover::Break(i) => model
                 .chart
                 .breaks
