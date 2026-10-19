@@ -9,6 +9,10 @@ import (
 // levelInterval spaces level reports: at most 20 a second.
 const levelInterval = 50 * time.Millisecond
 
+// silenceFloor is the loudness below which a level counts as silence,
+// about -60 dBFS: the service streams faint noise between replies.
+const silenceFloor = 1e-3
+
 // level keeps the loudest frame since the last report, as float64 bits.
 type level struct{ bits atomic.Uint64 }
 
@@ -41,6 +45,13 @@ func rms(pcm []byte) float64 {
 	return min(math.Sqrt(sum/float64(n)), 1)
 }
 
+func quiet0(v float64) float64 {
+	if v < silenceFloor {
+		return 0
+	}
+	return v
+}
+
 // meter reports levels while sound plays or was just heard; silence is
 // reported once, so that a meter can settle.
 func (s *Session) meter() {
@@ -56,7 +67,7 @@ func (s *Session) meter() {
 			return
 		case <-ticker.C:
 		}
-		mic, out := s.mic.take(), s.out.take()
+		mic, out := quiet0(s.mic.take()), quiet0(s.out.take())
 		if mic == 0 && out == 0 && quiet {
 			continue
 		}

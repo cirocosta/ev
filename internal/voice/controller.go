@@ -56,6 +56,11 @@ type Config struct {
 	Level func(mic, out float64)
 	// Audio selects the devices: native ones, or test sources.
 	Audio audio.Config
+	// UserAgent names the client to the voice service.
+	UserAgent string
+	// BaseURL and SidebandURL replace the service's endpoints with
+	// loopback test servers; empty for the service.
+	BaseURL, SidebandURL string
 }
 
 type call interface {
