@@ -140,42 +140,45 @@ func (h *Handle) Read() (File, error) {
 	return read(f, h.path)
 }
 
-// Save returns committed once rename succeeds, even when directory sync fails.
-// External writers are not locked; revalidation narrows but cannot remove their race.
-func (h *Handle) Save(want File) (saved File, committed bool, err error) {
+// Save replaces the file with want's content when want's version is
+// still current, and returns the file it replaced and the one it saved.
+// It reports committed once rename succeeds, even when directory sync
+// fails. External writers are not locked; revalidation narrows but
+// cannot remove their race.
+func (h *Handle) Save(want File) (before, saved File, committed bool, err error) {
 	if len(want.Content) > MaxSize || !utf8.ValidString(want.Content) {
-		return saved, false, errors.New("save UTF-8 content of at most 1 MiB")
+		return before, saved, false, errors.New("save UTF-8 content of at most 1 MiB")
 	}
 	original, err := h.open()
 	if err != nil {
-		return saved, false, err
+		return before, saved, false, err
 	}
 	defer func() { _ = original.Close() }()
-	before, err := read(original, h.path)
+	before, err = read(original, h.path)
 	if err != nil {
-		return saved, false, err
+		return before, saved, false, err
 	}
 	if before.Version != want.Version {
-		return saved, false, ErrConflict
+		return before, saved, false, ErrConflict
 	}
 	temp, name, err := h.temporary(original, want.Content)
 	if err != nil {
-		return saved, false, err
+		return before, saved, false, err
 	}
 	defer func() { _ = temp.Close() }()
 	defer func() { _ = unix.Unlinkat(int(h.parent.Fd()), name, 0) }()
 	saved, err = read(temp, h.path)
 	if err != nil {
-		return File{}, false, err
+		return before, File{}, false, err
 	}
 	now, err := h.Read()
 	if err != nil || now.Version != want.Version {
-		return File{}, false, ErrConflict
+		return before, File{}, false, ErrConflict
 	}
 	if err = unix.Renameat(int(h.parent.Fd()), name, int(h.parent.Fd()), h.name); err != nil {
-		return File{}, false, err
+		return before, File{}, false, err
 	}
-	return saved, true, h.parent.Sync()
+	return before, saved, true, h.parent.Sync()
 }
 
 func (h *Handle) temporary(original *os.File, content string) (*os.File, string, error) {

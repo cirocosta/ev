@@ -21,6 +21,6 @@ func (*Handle) Read() (File, error) {
 }
 
 // Save refuses unsupported platforms without writing.
-func (*Handle) Save(File) (File, bool, error) {
-	return File{}, false, errors.New("native file editing requires macOS or Linux")
+func (*Handle) Save(File) (File, File, bool, error) {
+	return File{}, File{}, false, errors.New("native file editing requires macOS or Linux")
 }

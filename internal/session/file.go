@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"unicode/utf8"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/nativefile"
@@ -50,9 +49,6 @@ func (s *Session) ReadFile(path string) (File, error) {
 // turns that would start meanwhile wait for it. Shutdown drains saves
 // before closing logs.
 func (s *Session) SaveFile(client string, file File) (File, error) {
-	if len(file.Content) > nativefile.MaxSize || !utf8.ValidString(file.Content) {
-		return File{}, errors.New("save UTF-8 content of at most 1 MiB")
-	}
 	if err := s.verifyWorkspace(); err != nil {
 		return File{}, err
 	}
@@ -66,14 +62,7 @@ func (s *Session) SaveFile(client string, file File) (File, error) {
 		return File{}, err
 	}
 	defer h.Close()
-	before, err := h.Read()
-	if err != nil {
-		return File{}, err
-	}
-	if before.Version != file.Version {
-		return File{}, ErrConflict
-	}
-	saved, committed, saveErr := h.Save(file)
+	before, saved, committed, saveErr := h.Save(file)
 	if !committed {
 		return File{}, saveErr
 	}

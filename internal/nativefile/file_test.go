@@ -41,9 +41,12 @@ func TestAtomicSavePinsParentAndReturnsCommittedVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Content = "new\r\n"
-	saved, committed, err := h.Save(f)
+	before, saved, committed, err := h.Save(f)
 	if err != nil || !committed {
 		t.Fatalf("commit %v: %v", committed, err)
+	}
+	if before.Content != "old\r\n" {
+		t.Fatalf("replaced %q", before.Content)
 	}
 	now, err := h.Read()
 	if err != nil || now != saved {
@@ -68,7 +71,7 @@ func TestConflictIncludesFileIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Content = "overwrite"
-	if _, committed, err := h.Save(f); !errors.Is(err, ErrConflict) || committed {
+	if _, _, committed, err := h.Save(f); !errors.Is(err, ErrConflict) || committed {
 		t.Fatalf("commit %v: %v", committed, err)
 	}
 }
@@ -117,7 +120,7 @@ func TestRejectUnsupportedContentAndLinks(t *testing.T) {
 		t.Fatal("fifo accepted")
 	}
 	f.Content = strings.Repeat("a", MaxSize+1)
-	if _, committed, err := h.Save(f); err == nil || committed {
+	if _, _, committed, err := h.Save(f); err == nil || committed {
 		t.Fatal("oversize save committed")
 	}
 }
@@ -132,3 +135,4 @@ func TestRejectMetadataRatherThanDiscardIt(t *testing.T) {
 		t.Fatal("extended metadata would be lost")
 	}
 }
+
