@@ -1,6 +1,8 @@
 //! Facts about a session that the inspector shows: where its time went,
 //! which tools it used, which files it touched, and its linked sessions.
 
+use std::cell::OnceCell;
+
 use ev_protocol::{Item, Time, Transcript};
 
 /// A stretch of a turn spent waiting on the model or running tools.
@@ -15,6 +17,9 @@ pub struct Summary {
     /// Consecutive stretches of all turns, in milliseconds; time between
     /// turns is left out.
     pub activity: Vec<(Activity, i64)>,
+    /// `activity` as the inspector draws it, worked out by the first
+    /// frame that needs it rather than by every frame.
+    bar: OnceCell<Bar>,
     /// Tool names with how often each ran, most used first.
     pub tools: Vec<(String, usize)>,
     /// Files in the order first touched, with what happened to them.
@@ -74,6 +79,82 @@ pub fn summarize_with(t: &Transcript, now: Time, memo: &mut Memo) -> Summary {
         .tools
         .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     summary
+}
+
+/// The activity bar of a summary: its segments, and the time spent on
+/// each kind.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Bar {
+    pub segments: Vec<(Activity, f32)>,
+    pub model_ms: i64,
+    pub tools_ms: i64,
+}
+
+impl Summary {
+    pub fn bar(&self) -> &Bar {
+        self.bar.get_or_init(|| {
+            let time = |kind| {
+                let stretches = self.activity.iter().filter(|(k, _)| *k == kind);
+                stretches.map(|(_, ms)| ms).sum()
+            };
+            Bar {
+                segments: segments(&self.activity, SEGMENTS),
+                model_ms: time(Activity::Model),
+                tools_ms: time(Activity::Tools),
+            }
+        })
+    }
+}
+
+/// The most segments the activity bar draws; a long session has
+/// thousands of stretches, far more than the bar has pixels.
+const SEGMENTS: usize = 120;
+
+/// Stretches of time folded into at most `n` equal slices of the whole,
+/// each the kind that took most of it, with neighbors of one kind joined:
+/// shares of the bar that add up to one.
+fn segments(stretches: &[(Activity, i64)], n: usize) -> Vec<(Activity, f32)> {
+    let total: i64 = stretches.iter().map(|(_, ms)| *ms).sum();
+    if total <= 0 || n == 0 {
+        return Vec::new();
+    }
+    #[allow(clippy::cast_precision_loss)] // shares of a bar need no precision
+    let slice = total as f64 / n as f64;
+    let mut out: Vec<(Activity, f32)> = Vec::new();
+    let (mut stretch, mut used) = (0, 0.0_f64);
+    for _ in 0..n {
+        // time of each kind within this slice.
+        let (mut model, mut tools, mut left) = (0.0_f64, 0.0_f64, slice);
+        while left > 1e-9 && stretch < stretches.len() {
+            let (kind, ms) = stretches[stretch];
+            #[allow(clippy::cast_precision_loss)]
+            let rest = ms as f64 - used;
+            let take = rest.min(left);
+            match kind {
+                Activity::Model => model += take,
+                Activity::Tools => tools += take,
+            }
+            left -= take;
+            used += take;
+            #[allow(clippy::cast_precision_loss)]
+            if used >= ms as f64 - 1e-9 {
+                stretch += 1;
+                used = 0.0;
+            }
+        }
+        let kind = if tools > model {
+            Activity::Tools
+        } else {
+            Activity::Model
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let share = 1.0 / n as f32;
+        match out.last_mut() {
+            Some((last, part)) if *last == kind => *part += share,
+            _ => out.push((kind, share)),
+        }
+    }
+    out
 }
 
 fn add(summary: &mut Summary, turn: &ev_protocol::Turn, now: Time) {
@@ -258,5 +339,31 @@ mod tests {
             files,
             [("a.go".into(), Touch::Edited), ("b.go".into(), Touch::Read)]
         );
+    }
+
+    #[test]
+    fn thousands_of_stretches_draw_as_a_few_segments() {
+        let stretches: Vec<_> = (0..8000)
+            .map(|i| {
+                if i % 2 == 0 {
+                    (Activity::Model, 900)
+                } else {
+                    (Activity::Tools, 100)
+                }
+            })
+            .collect();
+        let bar = segments(&stretches, 120);
+        assert!(bar.len() <= 120);
+        let sum: f32 = bar.iter().map(|(_, p)| p).sum();
+        assert!((sum - 1.0).abs() < 1e-3, "shares add up to {sum}");
+        // one long tool stretch in the middle keeps its place and size.
+        let mixed = [
+            (Activity::Model, 500),
+            (Activity::Tools, 1000),
+            (Activity::Model, 500),
+        ];
+        let bar = segments(&mixed, 100);
+        assert_eq!(bar.len(), 3);
+        assert!((bar[1].1 - 0.5).abs() < 0.02);
     }
 }
