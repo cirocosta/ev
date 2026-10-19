@@ -221,6 +221,12 @@ impl SessionView {
         cx.notify();
     }
 
+    pub fn toggle_setup(&mut self, entry: usize, cx: &mut Context<Self>) {
+        flip(&mut self.folds.setup, entry);
+        self.relayout(false);
+        cx.notify();
+    }
+
     /// Opens a run of tool calls into one line per call, or closes it.
     pub fn toggle_run(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.runs, key);

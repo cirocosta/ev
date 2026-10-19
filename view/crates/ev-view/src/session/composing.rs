@@ -407,7 +407,7 @@ impl SessionView {
             repository: session
                 .workspace
                 .as_ref()
-                .and_then(|w| w["repository"].as_str())
+                .map(|w| w.repository.as_str())
                 .map(str::to_string),
             machine: self.machine.clone(),
             request,

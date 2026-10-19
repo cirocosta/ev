@@ -70,7 +70,7 @@ impl SessionView {
                     .iter()
                     .position(|i| matches!(i, Item::User { input: id, .. } if id == input))
                     .map(|item| (entry, item)),
-                Entry::Note(_) => None,
+                Entry::Note(_) | Entry::Setup(_) => None,
             })
     }
 

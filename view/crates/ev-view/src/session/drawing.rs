@@ -52,6 +52,13 @@ impl SessionView {
             .map(|r| r.0);
         let Some(Entry::Turn(turn)) = entries.get(row_entry(row)) else {
             return match (row, entries.get(row_entry(row))) {
+                (Row::Setup(entry), Some(Entry::Setup(setup))) => pad(
+                    cards::setup(ix, entry, setup, self.folds.setup.contains(&entry), view),
+                    14.,
+                ),
+                (Row::SetupDetails(_), Some(Entry::Setup(setup))) => {
+                    pad(nest(cards::setup_details(setup)), 0.)
+                }
                 (Row::Note(_), Some(Entry::Note(note))) => {
                     let top = if self.spoken_row(previous) && spoken(note) {
                         6.
@@ -103,7 +110,7 @@ impl SessionView {
                 self.item_card(ix, Key::top(entry, item), turn.items.get(item), view)
             }
             Row::Stream(_, part) => self.stream_card(ix, part, view),
-            Row::Note(_) | Row::Voice(..) => empty(),
+            Row::Setup(_) | Row::SetupDetails(_) | Row::Note(_) | Row::Voice(..) => empty(),
         };
         let top = self.spacing(row, previous);
         if let Row::Nested(..) = row {

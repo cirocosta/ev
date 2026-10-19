@@ -47,7 +47,17 @@ impl SessionView {
                 || !self.transcript.state.delegations.is_empty()
                     && matches!(e.kind.as_str(), ev_protocol::TYPE_APPROVAL | ev_protocol::TYPE_DECISION))
         });
-        let from = if lifecycle {
+        // workspace lifecycle events update the first entry, even when
+        // unreadable events have added notes after it.
+        let setup_changed = batch.iter().any(|message| {
+            matches!(message, Followed::Signal(Signal::Event(e)) if matches!(
+                e.kind.as_str(),
+                ev_protocol::TYPE_WORKSPACE_BASE
+                    | ev_protocol::TYPE_WORKSPACE_READY
+                    | ev_protocol::TYPE_WORKSPACE_ERROR
+            ))
+        });
+        let from = if lifecycle || setup_changed {
             0
         } else {
             self.transcript.entries.len().saturating_sub(1)

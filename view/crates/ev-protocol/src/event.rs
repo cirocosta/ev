@@ -7,6 +7,9 @@ pub type Time = DateTime<FixedOffset>;
 // persisted event types, in the order a log uses them.
 pub const TYPE_DELEGATION: &str = "delegation";
 pub const TYPE_SESSION: &str = "session";
+pub const TYPE_WORKSPACE_BASE: &str = "workspace_base";
+pub const TYPE_WORKSPACE_READY: &str = "workspace_ready";
+pub const TYPE_WORKSPACE_ERROR: &str = "workspace_error";
 pub const TYPE_INPUT: &str = "input";
 pub const TYPE_DISCARD: &str = "discard";
 pub const TYPE_TURN_START: &str = "turn.start";
@@ -72,6 +75,12 @@ pub struct Event {
     #[serde(default)]
     pub file_edit: Option<Box<FileEdit>>,
     #[serde(default)]
+    pub workspace_base: Option<WorkspaceBase>,
+    #[serde(default)]
+    pub workspace_ready: Option<WorkspaceReady>,
+    #[serde(default)]
+    pub workspace_error: Option<WorkspaceError>,
+    #[serde(default)]
     pub input: Option<Input>,
     #[serde(default)]
     pub discard: Option<Discard>,
@@ -128,7 +137,7 @@ impl Event {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<serde_json::Value>,
+    pub workspace: Option<WorkspaceIntent>,
     pub id: String,
     pub cwd: String,
     pub created: Option<Time>,
@@ -1082,4 +1091,44 @@ pub struct FileContent {
     pub path: String,
     pub content: String,
     pub version: String,
+}
+
+/// The immutable managed-workspace target recorded before provisioning.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct WorkspaceIntent {
+    #[serde(default)]
+    pub materialization: String,
+    pub alias: String,
+    pub endpoint: String,
+    pub endpoint_hash: String,
+    pub repository: String,
+    pub request_hash: String,
+    pub base_ref: String,
+    pub id: String,
+    pub path: String,
+    pub branch: String,
+}
+
+/// The source commit pinned before materialization.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct WorkspaceBase {
+    #[serde(default)]
+    pub recipe_key: String,
+    pub commit: String,
+}
+
+/// The completed workspace binding. Discovery context is not viewer content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct WorkspaceReady {
+    pub id: String,
+    pub path: String,
+    pub branch: String,
+    pub commit: String,
+}
+
+/// A safe provisioning failure recorded by the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct WorkspaceError {
+    pub phase: String,
+    pub message: String,
 }

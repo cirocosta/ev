@@ -8,7 +8,7 @@ use crate::event::{
     Message, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Recall, Review, Run,
     TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT,
     TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, TYPE_VOICE, Time,
-    ToolCall, TurnEnd, VOICE_END, VOICE_START, VOICE_UTTERANCE, Voice, VoiceInput,
+    ToolCall, TurnEnd, VOICE_END, VOICE_START, VOICE_UTTERANCE, Voice, VoiceInput, WorkspaceError,
 };
 use crate::state::{FoldError, State};
 
@@ -64,9 +64,26 @@ impl MemoryUse {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
+    /// Managed workspace provisioning before the conversation.
+    Setup(Box<Setup>),
     Turn(Turn),
     /// Something that happened between turns.
     Note(Note),
+}
+
+/// The session's workspace setup, derived only from persisted events.
+/// An end without failure means ready; an absent end means pending.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Setup {
+    pub start: Time,
+    pub end: Option<Time>,
+    pub repository: String,
+    pub base_ref: String,
+    pub path: String,
+    pub branch: String,
+    pub commit: String,
+    pub failed: bool,
+    pub error: Option<WorkspaceError>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -294,6 +311,10 @@ impl Transcript {
                     });
                 }
             }
+            crate::TYPE_SESSION => self.start_setup(e),
+            crate::TYPE_WORKSPACE_BASE
+            | crate::TYPE_WORKSPACE_READY
+            | crate::TYPE_WORKSPACE_ERROR => self.update_setup(e),
             TYPE_INPUT => {
                 if let Some(input) = &e.input {
                     if let Some(review) = &input.review {
@@ -485,6 +506,7 @@ impl Transcript {
         };
         for entry in self.entries.iter_mut().rev() {
             let found = match entry {
+                Entry::Setup(_) => false,
                 Entry::Note(note) => confirm(note),
                 Entry::Turn(turn) => turn.items.iter_mut().rev().any(|item| match item {
                     Item::Note(note) => confirm(note),
@@ -508,7 +530,7 @@ impl Transcript {
     pub fn turns(&self) -> impl Iterator<Item = &Turn> {
         self.entries.iter().filter_map(|entry| match entry {
             Entry::Turn(turn) => Some(turn),
-            Entry::Note(_) => None,
+            Entry::Setup(_) | Entry::Note(_) => None,
         })
     }
 
@@ -520,6 +542,53 @@ impl Transcript {
         match self.open_turn() {
             Some(turn) => turn.items.push(Item::Note(note)),
             None => self.entries.push(Entry::Note(note)),
+        }
+    }
+
+    fn start_setup(&mut self, e: &Event) {
+        let Some(workspace) = e.session.as_ref().and_then(|s| s.workspace.as_ref()) else {
+            return;
+        };
+        self.entries.push(Entry::Setup(Box::new(Setup {
+            start: e.time,
+            end: None,
+            repository: workspace.repository.clone(),
+            base_ref: workspace.base_ref.clone(),
+            path: workspace.path.clone(),
+            branch: workspace.branch.clone(),
+            commit: String::new(),
+            failed: false,
+            error: None,
+        })));
+    }
+
+    fn update_setup(&mut self, e: &Event) {
+        let Some(Entry::Setup(setup)) = self.entries.first_mut() else {
+            return;
+        };
+        match e.kind.as_str() {
+            crate::TYPE_WORKSPACE_BASE => {
+                if let Some(base) = &e.workspace_base {
+                    setup.commit.clone_from(&base.commit);
+                    setup.end = None;
+                    setup.failed = false;
+                    setup.error = None;
+                }
+            }
+            crate::TYPE_WORKSPACE_READY => {
+                if let Some(ready) = &e.workspace_ready {
+                    setup.commit.clone_from(&ready.commit);
+                    setup.end = Some(e.time);
+                    setup.failed = false;
+                    setup.error = None;
+                }
+            }
+            crate::TYPE_WORKSPACE_ERROR if e.workspace_error.is_some() => {
+                setup.end = Some(e.time);
+                setup.failed = true;
+                setup.error.clone_from(&e.workspace_error);
+            }
+            _ => {}
         }
     }
 
@@ -672,7 +741,7 @@ impl Transcript {
         };
         if let Some(turn) = self.entries.iter_mut().rev().find_map(|e| match e {
             Entry::Turn(t) => Some(t),
-            Entry::Note(_) => None,
+            Entry::Note(_) | Entry::Setup(_) => None,
         }) {
             turn.items.push(Item::Approval {
                 time: e.time,
@@ -693,7 +762,7 @@ impl Transcript {
             .rev()
             .filter_map(|e| match e {
                 Entry::Turn(t) => Some(t),
-                Entry::Note(_) => None,
+                Entry::Note(_) | Entry::Setup(_) => None,
             })
             .flat_map(|t| t.items.iter_mut().rev())
         {

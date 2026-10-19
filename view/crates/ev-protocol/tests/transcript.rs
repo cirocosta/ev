@@ -203,7 +203,7 @@ fn edge_cases_are_shown_and_do_not_stop_the_view() {
         .iter()
         .filter_map(|entry| match entry {
             Entry::Note(note) => Some(note),
-            Entry::Turn(_) => None,
+            Entry::Setup(_) | Entry::Turn(_) => None,
         })
         .collect();
     assert!(

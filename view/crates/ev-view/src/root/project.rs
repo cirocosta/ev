@@ -269,20 +269,8 @@ impl Root {
                 match outcome {
                     Ok(info) => {
                         let (machine, client) = (a.machine.clone(), a.client.clone());
-                        let binding = format!(
-                            "Ready {label}: {} (branch {}, commit {})",
-                            info.cwd,
-                            info.workspace
-                                .as_ref()
-                                .and_then(|w| w["branch"].as_str())
-                                .unwrap_or(""),
-                            info.provisioning
-                                .as_ref()
-                                .and_then(|p| p["commit"].as_str())
-                                .unwrap_or("")
-                        );
                         root.select(machine, info.id, client, cx);
-                        root.notice = Some(binding);
+                        root.notice = None;
                         root.project_attempt = None;
                     }
                     Err(e) => {
@@ -367,6 +355,130 @@ mod tests {
             requests
         });
         (client, task)
+    }
+
+    fn successful_project_server() -> (Client, std::thread::JoinHandle<()>) {
+        use std::io::{BufRead, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let task = std::thread::spawn(move || {
+            let result = serde_json::json!({
+                "type": "result", "result": {
+                    "id": "created", "cwd": "/w", "status": "idle",
+                    "updated": "2026-10-19T00:00:00Z",
+                    "workspace": {"id": "created", "path": "/w", "branch": "ev/created",
+                        "repository": "host/repo", "endpoint_hash": "pin"},
+                    "provisioning": {"ready": true, "commit": "abc"}
+                }
+            });
+            // queue progress immediately before completion so it can reach the UI late.
+            let stream = format!(
+                "{}{}\n",
+                "{\"type\":\"progress\",\"message\":\"setting up\"}\n".repeat(8),
+                result
+            );
+            for (path, body) in [
+                (
+                    "GET /v1/info HTTP/1.1",
+                    r#"{"api":4,"capabilities":["projects"]}"#,
+                ),
+                ("POST /v1/project-sessions HTTP/1.1", stream.as_str()),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line.trim(), path);
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                if length != 0 {
+                    let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(request["id"], "created");
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        (client, task)
+    }
+
+    #[gpui::test(iterations = 20)]
+    fn creation_success_selects_session_and_clears_notice(cx: &mut TestAppContext) {
+        for already_selected in [false, true] {
+            let (client, task) = successful_project_server();
+            let (tx, rx) = async_channel::bounded(1);
+            drop(tx);
+            let (root, cx) = cx.add_window_view(|_, cx| {
+                let mut root = Root::with_feed(
+                    None,
+                    rx,
+                    super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                    cx,
+                );
+                if already_selected {
+                    root.selected = Some(("mac".into(), "created".into()));
+                }
+                root.project_attempt = Some(Attempt {
+                    machine: "mac".into(),
+                    target: "host/repo on mac".into(),
+                    client,
+                    request: ProjectCreate {
+                        id: "created".into(),
+                        alias: "a".into(),
+                        repository: "host/repo".into(),
+                        endpoint_hash: "pin".into(),
+                        settings: ev_protocol::Settings::default(),
+                    },
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    running: false,
+                });
+                root
+            });
+            cx.update(|window, cx| {
+                root.update(cx, |root, cx| {
+                    root.retry_project(window, cx);
+                    assert!(root.project_attempt.as_ref().unwrap().running);
+                    assert!(root.notice.as_ref().unwrap().contains("Provisioning"));
+                });
+            });
+            cx.run_until_parked();
+            task.join().unwrap();
+            root.update(cx, |root, _| {
+                assert_eq!(root.selected, Some(("mac".into(), "created".into())));
+                assert!(root.project_attempt.is_none());
+                assert!(
+                    root.notice.is_none(),
+                    "success must clear notice: {:?}",
+                    root.notice
+                );
+            });
+            // drain any remaining progress updates after the successful selection.
+            cx.run_until_parked();
+            root.update(cx, |root, _| {
+                assert!(root.notice.is_none(), "late progress restored the notice");
+            });
+        }
     }
 
     #[gpui::test]
