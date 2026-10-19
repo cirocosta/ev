@@ -9,13 +9,17 @@ use std::rc::Rc;
 
 use ev_protocol::DiffFacts;
 use gpui::{
-    AnyElement, Div, ElementId, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, StyledText, div, prelude::FluentBuilder, px,
+    AnyElement, Div, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 
 use crate::border;
 use crate::cards;
 use crate::theme;
+
+mod code_line;
+
+use code_line::CodeLine;
 
 /// How a line of a diff changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +51,7 @@ pub struct Code {
     pub kind: Kind,
     pub old: Option<u64>,
     pub new: Option<u64>,
-    pub text: String,
+    pub text: SharedString,
     pub marks: Vec<Range<usize>>,
 }
 
@@ -155,7 +159,7 @@ fn code(kind: Kind, old: Option<u64>, new: Option<u64>, text: &str) -> Line {
         old,
         new,
         // tabs as four spaces, so columns line up in the mono font.
-        text: text.replace('\t', "    "),
+        text: text.replace('\t', "    ").into(),
         marks: Vec::new(),
     })
 }
@@ -355,13 +359,7 @@ pub struct Extra {
 
 /// Line `ix` of `diff` as a row of the transcript.
 pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge, extra: Extra) -> AnyElement {
-    let body = match diff.lines.get(ix) {
-        Some(line @ Line::Code(_)) => line_body(diff, line).when(extra.selected, |line| {
-            line.bg(theme::fade(theme::attention(), 0.12))
-        }),
-        Some(line) => line_body(diff, line),
-        None => div(),
-    };
+    let body = line_body(diff, ix, extra.selected);
     // the line takes the wheel itself: its body needs no id of its own.
     let line = div()
         .id(ElementId::NamedChild(Box::new(id), "line".into()))
@@ -382,16 +380,25 @@ pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge, extra: Extra) 
     frame(edge, div().child(line).child(below)).into_any_element()
 }
 
-/// One line of a diff as it reads, without its row's frame.
-fn line_body(diff: &Diff, line: &Line) -> Div {
-    match line {
-        Line::Code(code) => code_line(diff, code),
-        Line::Hunk {
+/// Line `ix` of a diff as it reads, without its row's frame; a line of
+/// code takes the selection's fill when `selected`.
+fn line_body(diff: &Rc<Diff>, ix: usize, selected: bool) -> AnyElement {
+    match diff.lines.get(ix) {
+        Some(Line::Code(_)) => CodeLine {
+            diff: Rc::clone(diff),
+            ix,
+            selected,
+        }
+        .into_any_element(),
+        Some(Line::Hunk {
             header,
             section,
             folded,
-        } => hunk_line(diff, header, section, *folded),
-        Line::More(more) => note_line(diff, format!("{more} more lines not recorded")),
+        }) => hunk_line(diff, header, section, *folded).into_any_element(),
+        Some(Line::More(more)) => {
+            note_line(diff, format!("{more} more lines not recorded")).into_any_element()
+        }
+        None => div().into_any_element(),
     }
 }
 
@@ -423,11 +430,10 @@ pub fn show_all(
 pub fn block(diff: &Rc<Diff>, id: &str, full: bool) -> Div {
     let (count, _) = shown(diff, full);
     let lines = (0..count).map(|ix| {
-        scroller(
-            diff,
-            ElementId::NamedInteger(id.to_string().into(), ix as u64),
-            line_body(diff, &diff.lines[ix]),
-        )
+        div()
+            .id(ElementId::NamedInteger(id.to_string().into(), ix as u64))
+            .on_scroll_wheel(sideways(diff))
+            .child(line_body(diff, ix, false))
     });
     div()
         .flex()
@@ -439,12 +445,6 @@ pub fn block(diff: &Rc<Diff>, id: &str, full: bool) -> Div {
         .bg(theme::raised())
         .overflow_hidden()
         .children(lines)
-}
-
-/// Scrolls the code of every row of a diff sideways together, on a
-/// sideways swipe or Shift with the wheel.
-fn scroller(diff: &Rc<Diff>, id: ElementId, body: Div) -> impl IntoElement {
-    body.id(id).on_scroll_wheel(sideways(diff))
 }
 
 /// What a wheel does over a line of `diff`: a sideways swipe, or Shift
@@ -486,84 +486,6 @@ fn line_base() -> Div {
         .h(px(LINE))
         .font_family(theme::MONO)
         .text_size(px(CODE_SIZE))
-}
-
-fn number(diff: &Diff, n: Option<u64>) -> Div {
-    div()
-        .w(px(gutter(diff)))
-        .flex_none()
-        .pr(px(8.))
-        .flex()
-        .justify_end()
-        .text_color(theme::faint())
-        .children(n.map(|n| n.to_string()))
-}
-
-/// The bar at the left of a changed line: solid when added, dashed when
-/// removed.
-fn bar(kind: Kind) -> AnyElement {
-    let bar = div().w(px(3.)).h_full().flex_none();
-    match kind {
-        Kind::Added => bar.bg(theme::added()).into_any_element(),
-        Kind::Removed => border::single(
-            bar.border_l_2()
-                .border_dashed()
-                .border_color(theme::removed()),
-        )
-        .into_any_element(),
-        Kind::Context => bar.into_any_element(),
-    }
-}
-
-fn code_line(diff: &Diff, code: &Code) -> Div {
-    let (marker, color) = match code.kind {
-        Kind::Added => ("+", Some(theme::added())),
-        Kind::Removed => ("-", Some(theme::removed())),
-        Kind::Context => (" ", None),
-    };
-    let highlights = code.marks.iter().filter_map(|range| {
-        Some((
-            range.clone(),
-            HighlightStyle {
-                background_color: Some(theme::fade(color?, 0.25).into()),
-                ..HighlightStyle::default()
-            },
-        ))
-    });
-    let text = StyledText::new(code.text.clone()).with_highlights(highlights);
-    line_base()
-        .when_some(color, |line, color| line.bg(theme::fade(color, 0.09)))
-        .child(bar(code.kind))
-        .when(diff.digits > 0, |line| {
-            line.child(number(diff, code.old))
-                .child(number(diff, code.new))
-        })
-        .child(
-            div()
-                .w(px(MARKER))
-                .pl(px(4.))
-                .flex_none()
-                .text_color(color.unwrap_or_else(theme::faint))
-                .child(marker),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .flex_none()
-                        .ml(px(-diff.scroll.get()))
-                        .pr_3()
-                        .whitespace_nowrap()
-                        .text_color(theme::code())
-                        .child(text),
-                ),
-        )
 }
 
 /// The left edge of code, past the bar, the numbers, and the marker.
