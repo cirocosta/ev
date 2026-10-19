@@ -84,14 +84,7 @@ pub fn post(
         bytes: body,
         progress: &mut |_| {},
     };
-    request(
-        endpoint,
-        "POST",
-        path,
-        client,
-        Some(body),
-        (timeout, timeout),
-    )
+    upload(endpoint, path, client, body, timeout)
 }
 
 /// Sends a POST with any body, reporting how much of it was written,
@@ -121,17 +114,13 @@ fn request(
     body: Option<Body>,
     (head, idle): (Duration, Duration),
 ) -> io::Result<Response> {
-    let mut conn: Box<dyn Conn> = match endpoint {
-        Endpoint::Socket(path) => Box::new(UnixStream::connect(path)?),
+    let (mut conn, host): (Box<dyn Conn>, &str) = match endpoint {
+        Endpoint::Socket(path) => (Box::new(UnixStream::connect(path)?), "ev"),
         Endpoint::Tcp(addr) => {
             let stream = connect(addr)?;
             stream.set_nodelay(true)?;
-            Box::new(stream)
+            (Box::new(stream), addr)
         }
-    };
-    let host = match endpoint {
-        Endpoint::Socket(_) => "ev",
-        Endpoint::Tcp(addr) => addr.as_str(),
     };
     conn.set_read_timeout(Some(head))?;
     // a peer that stops reading fails a request instead of holding it,
@@ -160,14 +149,13 @@ fn request(
     }
     conn.flush()?;
 
-    let mut reader = BufReader::new(TimeoutSwitch {
-        conn,
-        idle: Some(idle),
-        switched: false,
-    });
+    let mut reader = BufReader::new(conn);
     let status = read_status(&mut reader)?;
     let framing = read_headers(&mut reader)?;
-    reader.get_mut().switch();
+    // macos refuses the change with EINVAL once the peer has closed, which
+    // a short response with Connection: close often has; the rest of the
+    // body is then already buffered by the kernel.
+    let _ = reader.get_ref().set_read_timeout(Some(idle));
     let body: Box<dyn BufRead + Send> = match framing {
         Framing::Chunked => Box::new(BufReader::new(Chunked::new(reader))),
         Framing::Length(n) => Box::new(BufReader::new(reader.take(n))),
@@ -186,32 +174,6 @@ fn connect(addr: &str) -> io::Result<TcpStream> {
         }
     }
     Err(last.unwrap_or_else(|| invalid(&format!("no address for {addr}"))))
-}
-
-/// Moves the connection from the head timeout to the idle timeout once
-/// the head is read.
-struct TimeoutSwitch {
-    conn: Box<dyn Conn>,
-    idle: Option<Duration>,
-    switched: bool,
-}
-
-impl TimeoutSwitch {
-    fn switch(&mut self) {
-        if !self.switched {
-            self.switched = true;
-            // macos refuses the change with EINVAL once the peer has closed,
-            // which a short response with Connection: close often has; the
-            // rest of the body is then already buffered by the kernel.
-            let _ = self.conn.set_read_timeout(self.idle);
-        }
-    }
-}
-
-impl Read for TimeoutSwitch {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.conn.read(buf)
-    }
 }
 
 enum Framing {
