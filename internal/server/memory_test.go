@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
-	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/memory"
 	"github.com/cirocosta/ev/internal/session"
 )
@@ -23,10 +23,11 @@ func newMemoryHandler(t *testing.T) (http.Handler, *memory.Store) {
 		t.Fatal(err)
 	}
 	manager, err := session.NewManager(session.Deps{
-		Dir:      filepath.Join(t.TempDir(), "sessions"),
-		Provider: func(event.Settings) (llm.Provider, error) { return nil, os.ErrInvalid },
-		Window:   func(string) int { return 100000 },
-		Memory:   store,
+		Dir: filepath.Join(t.TempDir(), "sessions"),
+		Runtime: func(event.Settings) (agent.Runtime, error) {
+			return nil, os.ErrInvalid
+		},
+		Memory: store,
 	})
 	if err != nil {
 		t.Fatal(err)

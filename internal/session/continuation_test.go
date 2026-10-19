@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/cirocosta/ev/internal/event"
-	"github.com/cirocosta/ev/internal/llm"
 )
 
 // a turn that queued input starts after another turn checks the managed
@@ -16,8 +15,7 @@ func TestContinuationTurnChecksTheWorkspace(t *testing.T) {
 	m, _, request, _ := managedManager(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	model := &fake{steps: []step{hold("first", started, release), say("second")}}
-	m.deps.Provider = func(event.Settings) (llm.Provider, error) { return model, nil }
-	m.deps.Window = func(string) int { return 100000 }
+	m.deps.Runtime = native(model, 100000)
 	s, err := m.CreateProject(context.Background(), request, os.Environ())
 	if err != nil {
 		t.Fatal(err)

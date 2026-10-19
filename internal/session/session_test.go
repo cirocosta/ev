@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/tool"
@@ -81,6 +82,13 @@ func hold(text string, started chan<- struct{}, release <-chan struct{}) step {
 	}
 }
 
+// native runs every session with ev's own loop against provider.
+func native(provider llm.Provider, window int) func(event.Settings) (agent.Runtime, error) {
+	return func(event.Settings) (agent.Runtime, error) {
+		return agent.Native{Provider: provider, Window: window}, nil
+	}
+}
+
 type harness struct {
 	t       *testing.T
 	manager *Manager
@@ -99,8 +107,7 @@ func newHarnessWith(t *testing.T, subagents tool.AsyncSubagents, steps ...step) 
 	model := &fake{steps: steps}
 	manager, err := NewManager(Deps{
 		Dir:       filepath.Join(t.TempDir(), "sessions"),
-		Provider:  func(event.Settings) (llm.Provider, error) { return model, nil },
-		Window:    func(string) int { return 100000 },
+		Runtime:   native(model, 100000),
 		Subagents: subagents,
 	})
 	if err != nil {

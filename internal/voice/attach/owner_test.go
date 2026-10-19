@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
-	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/voice"
@@ -76,9 +76,10 @@ type rig struct {
 func newRig(t *testing.T, connect error) *rig {
 	t.Helper()
 	manager, err := session.NewManager(session.Deps{
-		Dir:      filepath.Join(t.TempDir(), "sessions"),
-		Provider: func(event.Settings) (llm.Provider, error) { return answer("done it"), nil },
-		Window:   func(string) int { return 100000 },
+		Dir: filepath.Join(t.TempDir(), "sessions"),
+		Runtime: func(event.Settings) (agent.Runtime, error) {
+			return agent.Native{Provider: answer("done it"), Window: 100000}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

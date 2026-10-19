@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
-	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/memory"
 	"github.com/cirocosta/ev/internal/project"
 	"github.com/cirocosta/ev/internal/shell"
@@ -31,10 +31,9 @@ type Deps struct {
 	work            *workGate
 	// Dir holds one log file per session.
 	Dir string
-	// Provider returns the model provider for settings.
-	Provider func(event.Settings) (llm.Provider, error)
-	// Window returns the context size of a model in tokens.
-	Window func(model string) int
+	// Runtime returns what runs the turns of a session with settings:
+	// ev's own loop with a model provider, or an external agent.
+	Runtime func(event.Settings) (agent.Runtime, error)
 	// UserHome is the user's home directory, where the AGENTS.md lookup
 	// stops.
 	UserHome string

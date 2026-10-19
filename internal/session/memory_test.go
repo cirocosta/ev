@@ -25,10 +25,9 @@ func newMemoryHarness(t *testing.T, steps ...step) (*harness, *memory.Store) {
 	}
 	model := &fake{steps: steps}
 	manager, err := NewManager(Deps{
-		Dir:      filepath.Join(t.TempDir(), "sessions"),
-		Provider: func(event.Settings) (llm.Provider, error) { return model, nil },
-		Window:   func(string) int { return 100000 },
-		Memory:   store,
+		Dir:     filepath.Join(t.TempDir(), "sessions"),
+		Runtime: native(model, 100000),
+		Memory:  store,
 	})
 	if err != nil {
 		t.Fatal(err)

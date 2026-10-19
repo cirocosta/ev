@@ -86,7 +86,7 @@ func TestRequestedSkillSurvivesCompactionAndSourceDeletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !forced {
-				h.manager.deps.Window = func(string) int { return 16000 }
+				h.manager.deps.Runtime = native(h.model, 16000)
 			}
 			h.model.steps = append(h.model.steps, call("read_file", `{"path":"large"}`))
 			if forced {

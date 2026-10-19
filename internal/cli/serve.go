@@ -204,8 +204,7 @@ func (a *app) manager(
 	manager, err := session.NewManager(session.Deps{
 		Projects: provisioner, ProjectSettings: filepath.Join(a.paths.ConfigDir, "settings.json"),
 		Dir:       a.paths.sessions(),
-		Provider:  providers,
-		Window:    a.paths.window,
+		Runtime:   a.runtimes(providers),
 		UserHome:  a.paths.UserHome,
 		ConfigDir: a.paths.ConfigDir,
 		Subagents: subagent.New(a.paths.socket()),

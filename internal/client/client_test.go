@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/server"
@@ -43,9 +44,10 @@ type testServer struct {
 func start(t *testing.T) *testServer {
 	t.Helper()
 	manager, err := session.NewManager(session.Deps{
-		Dir:      filepath.Join(t.TempDir(), "sessions"),
-		Provider: func(event.Settings) (llm.Provider, error) { return echo{}, nil },
-		Window:   func(string) int { return 100000 },
+		Dir: filepath.Join(t.TempDir(), "sessions"),
+		Runtime: func(event.Settings) (agent.Runtime, error) {
+			return agent.Native{Provider: echo{}, Window: 100000}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
