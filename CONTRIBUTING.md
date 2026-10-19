@@ -77,7 +77,9 @@ body. The command:
 - waits up to 30 s when the 1-minute load (`sysctl vm.loadavg`) is over
   3, then only warns about regressions and budgets, as it does when the
   load rises over 4 during the run: other builds make the numbers
-  meaningless;
+  meaningless. Such a run ends with an `UNVERIFIED` footer that names
+  the cases that only warned and the command that reruns them; rerun
+  them on a quiet machine before you merge;
 - only warns about baseline p95/max regressions for entries marked
   `provisional`: those were recorded on a busy machine. Absolute budgets
   still fail on a quiet machine;

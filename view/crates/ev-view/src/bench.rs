@@ -269,6 +269,12 @@ fn run(cx: &mut App, write: bool, force: bool, provisional: bool, only: &[&str])
         results.len(),
         start.elapsed().as_secs_f64()
     );
+    if let Some(load) = loaded {
+        let footer = unverified(&table, load);
+        if !footer.is_empty() {
+            println!("{footer}");
+        }
+    }
     if write {
         let old_note = old.as_ref().map(|b| b.note.clone());
         let mut cases = old.map(|b| b.cases).unwrap_or_default();
@@ -406,6 +412,27 @@ fn report(
         let _ = write!(table, "baseline: {}", b.note);
     }
     (table, failures)
+}
+
+/// What a run at high load leaves unchecked, loud enough not to miss:
+/// the cases whose regressions only warned, and how to check them.
+fn unverified(table: &str, load: f64) -> String {
+    let slower: Vec<&str> = table
+        .lines()
+        .filter(|line| line.ends_with("(load)"))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    if slower.is_empty() {
+        return String::new();
+    }
+    let rule = "*".repeat(72);
+    format!(
+        "\n{rule}\nUNVERIFIED: {} {} slower at load {load:.2}: {}\nrerun quietly: ./view/target/release/ev-view perf {}\n{rule}",
+        slower.len(),
+        if slower.len() == 1 { "case" } else { "cases" },
+        slower.join(", "),
+        slower.join(" "),
+    )
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -546,4 +573,47 @@ pub fn offline_client() -> ev_client::Client {
         ev_client::Endpoint::Socket("/nonexistent/ev-view-perf.sock".into()),
         "ev-view-perf",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn none(_: &mut App) -> Vec<Duration> {
+        Vec::new()
+    }
+
+    /// A regression at high load only warns, so the run ends by naming
+    /// the cases it could not check.
+    #[test]
+    fn a_busy_run_names_what_it_left_unverified() {
+        let slow = Case::new("a.slow", 10_000, none);
+        let fine = Case::new("b.fine", 10_000, none);
+        let at = |p95_us| Timings {
+            p50_us: p95_us,
+            p95_us,
+            max_us: p95_us,
+            samples: 5,
+            provisional: false,
+        };
+        let baseline = Baseline {
+            note: String::new(),
+            cases: [
+                ("a.slow".to_string(), at(1000)),
+                ("b.fine".to_string(), at(1000)),
+            ]
+            .into(),
+        };
+        let results = [(&slow, at(2000)), (&fine, at(1000))];
+        let (table, failures) = report(&results, Some(&baseline), true);
+        assert!(failures.is_empty(), "a busy run fails nothing");
+        let footer = unverified(&table, 7.5);
+        assert!(
+            footer.contains("UNVERIFIED: 1 case slower at load 7.50: a.slow"),
+            "{footer}"
+        );
+        assert!(footer.contains("perf a.slow"), "{footer}");
+        let (quiet, _) = report(&results, Some(&baseline), false);
+        assert_eq!(unverified(&quiet, 1.0), "", "a quiet run fails instead");
+    }
 }
