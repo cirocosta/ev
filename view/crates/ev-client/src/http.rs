@@ -106,7 +106,7 @@ pub fn upload(
     )
 }
 
-fn request(
+pub(crate) fn request(
     endpoint: &Endpoint,
     method: &str,
     path: &str,

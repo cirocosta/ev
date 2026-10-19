@@ -128,10 +128,14 @@ pub(super) enum Slot<'a> {
 
 /// Projects with a live session, then a row for those whose sessions
 /// all closed, and those projects when `shown`.
-pub(super) fn slots(groups: Vec<(String, Vec<Entry<'_>>)>, shown: bool) -> Vec<Slot<'_>> {
-    let (live, gone): (Vec<_>, Vec<_>) = groups
-        .into_iter()
-        .partition(|(_, members)| members.iter().any(|e| !archived(e.1)));
+pub(super) fn project_slots<'a>(
+    groups: Vec<(String, Vec<Entry<'a>>)>,
+    shown: bool,
+    configured: &HashSet<String>,
+) -> Vec<Slot<'a>> {
+    let (live, gone): (Vec<_>, Vec<_>) = groups.into_iter().partition(|(key, members)| {
+        configured.contains(key) || members.is_empty() || members.iter().any(|e| !archived(e.1))
+    });
     let mut out: Vec<Slot> = live.into_iter().map(|(k, m)| Slot::Project(k, m)).collect();
     if !gone.is_empty() {
         out.push(Slot::Archived(gone.len()));
@@ -174,6 +178,34 @@ pub(super) fn by_project<'a>(sessions: &[Entry<'a>], keys: &Keys) -> Vec<(String
     groups
 }
 
+/// Catalog keys supplement real sessions; no synthetic session stands for a project.
+pub(super) fn configured_groups<'a>(
+    sessions: &[Entry<'a>],
+    keys: &Keys,
+    machines: &[MachineSessions],
+    machine: Option<&str>,
+) -> (Vec<(String, Vec<Entry<'a>>)>, HashSet<String>) {
+    let mut groups = by_project(sessions, keys);
+    let configured: HashSet<String> = machines
+        .iter()
+        .filter(|m| machine.is_none_or(|name| name == m.server.machine))
+        .flat_map(|m| {
+            m.projects
+                .iter()
+                .flatten()
+                .map(|p| p.repository_key.clone())
+        })
+        .collect();
+    let mut missing: Vec<_> = configured
+        .iter()
+        .filter(|key| !groups.iter().any(|(k, _)| k == *key))
+        .cloned()
+        .collect();
+    missing.sort();
+    groups.extend(missing.into_iter().map(|key| (key, Vec::new())));
+    (groups, configured)
+}
+
 /// The project a session belongs to: its repository's origin remote, or,
 /// from servers that do not report one, the repository another session
 /// in the same directory reports, or that directory.
@@ -191,6 +223,9 @@ impl Keys {
     }
 
     pub(crate) fn of(&self, s: &SessionInfo) -> String {
+        if let Some(repository) = s.workspace.as_ref().and_then(|w| w["repository"].as_str()) {
+            return repository.to_string();
+        }
         if !s.repo.is_empty() {
             return s.repo.clone();
         }
@@ -314,6 +349,8 @@ mod tests {
 
     fn session(id: &str, cwd: &str, repo: &str, parent: Option<(&str, &str)>) -> SessionInfo {
         SessionInfo {
+            workspace: None,
+            provisioning: None,
             id: id.into(),
             cwd: cwd.into(),
             title: String::new(),
@@ -342,6 +379,43 @@ mod tests {
             routine: None,
             goal: None,
         }
+    }
+
+    #[test]
+    fn configured_empty_and_closed_groups_are_not_archived() {
+        let mut machines = crate::root::fixture::listing(std::iter::empty());
+        let target = |alias: &str, repo: &str| ev_client::ConfiguredProject {
+            alias: alias.into(),
+            repository: format!("https://{repo}"),
+            base_branch: "main".into(),
+            repository_key: repo.into(),
+            endpoint_hash: "hash".into(),
+        };
+        machines[0].projects = Ok(vec![target("one", "host/repo"), target("two", "host/repo")]);
+        let mut other = machines[0].clone();
+        other.server.machine = "other".into();
+        other.projects = Ok(vec![
+            target("remote", "host/repo"),
+            target("one", "host/different"),
+        ]);
+        machines.push(other);
+        let all = entries(&machines);
+        let (groups, configured) = configured_groups(&all, &Keys::new(&all), &machines, None);
+        assert_eq!(groups.len(), 2, "aliases never define repository identity");
+        let slots = project_slots(groups, false, &configured);
+        assert_eq!(slots.len(), 2);
+        assert!(
+            slots
+                .iter()
+                .all(|s| matches!(s, Slot::Project(_, members) if members.is_empty()))
+        );
+        let mut closed = session("closed", "/w", "host/repo", None);
+        closed.status = "closed".into();
+        let groups = vec![("host/repo".into(), vec![("mac", &closed)])];
+        assert!(matches!(
+            &project_slots(groups, false, &configured)[0],
+            Slot::Project(_, _)
+        ));
     }
 
     #[test]

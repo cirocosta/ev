@@ -13,11 +13,29 @@ impl Root {
     /// The newest live project whose Auto choice can start a session, as
     /// its key, machine and directory.
     pub(super) fn start_of(&self, all: &[Entry], keys: &Keys) -> Option<(String, String, String)> {
-        all.iter().filter(|e| !archived(e.1)).find_map(|e| {
-            let key = keys.of(e.1);
-            let choice = self.placements.projects.get(&key)?.auto()?;
-            Some((key, choice.machine.clone(), choice.cwd.clone()?))
-        })
+        all.iter()
+            .filter(|e| !archived(e.1))
+            .find_map(|e| {
+                let key = keys.of(e.1);
+                let choice = self.placements.projects.get(&key)?.auto()?;
+                Some((
+                    key,
+                    choice.machine.clone(),
+                    choice.cwd.clone().unwrap_or_default(),
+                ))
+            })
+            .or_else(|| {
+                let mut keys: Vec<_> = self.placements.projects.keys().collect();
+                keys.sort();
+                keys.into_iter().find_map(|key| {
+                    let c = self.placements.projects.get(key)?.auto()?;
+                    Some((
+                        key.clone(),
+                        c.machine.clone(),
+                        c.cwd.clone().unwrap_or_default(),
+                    ))
+                })
+            })
     }
 
     /// The main pane with no session open: what to do next, in a calm
@@ -62,7 +80,7 @@ impl Root {
             actions = actions.child(
                 empty_button("empty-new", true)
                     .on_click(cx.listener(move |root, _, window, cx| {
-                        root.new_session(machine.clone(), cwd.clone(), window, cx);
+                        root.start_project(&key, Some(&machine), cwd.clone(), window, cx);
                     }))
                     .child(icons::icon(Icon::Plus, 13., theme::ground()))
                     .child("New session"),

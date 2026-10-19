@@ -70,6 +70,8 @@ pub fn listing(sessions: impl Iterator<Item = SessionInfo>) -> Vec<MachineSessio
             build: String::new(),
         },
         sessions: Ok(sessions.collect()),
+        projects: Ok(Vec::new()),
+        project_error: None,
         activity: None,
         routines: Vec::new(),
         stale: None,

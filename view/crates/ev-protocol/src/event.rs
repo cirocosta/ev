@@ -121,6 +121,8 @@ impl Event {
 /// The first event of a log.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Session {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<serde_json::Value>,
     pub id: String,
     pub cwd: String,
     pub created: Option<Time>,

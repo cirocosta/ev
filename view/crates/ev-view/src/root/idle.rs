@@ -82,6 +82,30 @@ fn frame(root: &gpui::Entity<Root>, cx: &mut VisualTestContext) -> Duration {
 }
 
 #[gpui::test]
+fn configured_project_without_sessions_renders_and_can_start(cx: &mut TestAppContext) {
+    let mut machines = listing(std::iter::empty());
+    machines[0].projects = Ok(vec![ev_client::ConfiguredProject {
+        alias: "fixture".into(),
+        repository: "https://host/repo".into(),
+        base_branch: "main".into(),
+        repository_key: "host/repo".into(),
+        endpoint_hash: "hash".into(),
+    }]);
+    let (root, cx) = window(cx, machines, false);
+    root.update(cx, |root, cx| {
+        root.replace();
+        root.opened.insert(Group::project("host/repo".into()));
+        let (rows, _) = root.side_rows(None);
+        assert!(rows.iter().any(|r| matches!(&r.side, super::sidebar::Side::Project { group, count: (0, 0), .. } if group.key == "host/repo")));
+        assert!(rows.iter().any(|r| matches!(&r.side, super::sidebar::Side::New { auto: Some(_), .. })));
+        assert_eq!(root.start_of(&[], &super::Keys::new(&[])).unwrap().0, "host/repo");
+        cx.notify();
+    });
+    frame(&root, cx);
+    assert_eq!(idle(cx).frames, 0);
+}
+
+#[gpui::test]
 fn an_idle_window_draws_no_frames(cx: &mut TestAppContext) {
     let quiet = (0..SESSIONS)
         .map(session)

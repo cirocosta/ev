@@ -52,6 +52,7 @@ pub struct Choice {
     /// The directory a session there starts in; `None` without a
     /// checkout.
     pub cwd: Option<String>,
+    pub project: Option<ev_client::ConfiguredProject>,
     pub online: bool,
     /// The load per CPU, when the machine reports it.
     pub load: Option<f64>,
@@ -64,7 +65,7 @@ pub struct Choice {
 impl Choice {
     /// Whether a session can start there.
     pub fn usable(&self) -> bool {
-        self.online && self.cwd.is_some()
+        self.online && (self.cwd.is_some() || self.project.is_some())
     }
 }
 
@@ -104,6 +105,7 @@ pub fn place(sites: &[Site], checkouts: &[(&str, &str)], preferred: Option<&str>
         let load = site.host.and_then(load_per_cpu);
         let mut choice = Choice {
             machine: site.name.to_string(),
+            project: None,
             cwd: found.map(|i| checkouts[i].1.to_string()),
             online: site.online,
             load,
@@ -246,6 +248,66 @@ pub fn all(machines: &[MachineSessions], preferred: &HashMap<String, String>) ->
             }
         }
     }
+    // configured repositories never borrow a personal checkout, even when
+    // their catalog is stale or a matching alias is absent on another host.
+    let mut configured: Vec<String> = machines
+        .iter()
+        .flat_map(|m| {
+            m.projects
+                .iter()
+                .flatten()
+                .map(|p| p.repository_key.clone())
+        })
+        .collect();
+    configured.extend(
+        all.iter()
+            .filter(|(_, s)| s.workspace.is_some())
+            .map(|(_, s)| keys.of(s)),
+    );
+    configured.sort();
+    configured.dedup();
+    for key in configured {
+        let mut targets = HashMap::new();
+        for m in machines {
+            if m.project_error.is_some() {
+                continue;
+            }
+            if let Ok(catalog) = &m.projects
+                && let Some(p) = catalog
+                    .iter()
+                    .filter(|p| p.repository_key == key)
+                    .min_by_key(|p| &p.alias)
+            {
+                targets.insert(m.server.machine.as_str(), p.clone());
+                let mine = out.checkouts.entry(m.server.machine.clone()).or_default();
+                if !mine.iter().any(|(k, _)| *k == key) {
+                    mine.push((key.clone(), String::new()));
+                }
+            }
+        }
+        let mut dirs: Vec<(&str, &str)> = targets.keys().map(|m| (*m, "")).collect();
+        dirs.sort_by_key(|(m, _)| {
+            (
+                all.iter()
+                    .position(|(host, s)| host == m && keys.of(s) == key)
+                    .unwrap_or(usize::MAX),
+                *m,
+            )
+        });
+        let mut eligible = sites.clone();
+        for s in &mut eligible {
+            s.online &= targets.contains_key(s.name);
+        }
+        let mut placement = place(&eligible, &dirs, preferred.get(&key).map(String::as_str));
+        for c in &mut placement.choices {
+            c.cwd = None;
+            c.project = targets.get(c.machine.as_str()).cloned();
+            if c.project.is_none() {
+                c.why = "project unavailable; refresh or upgrade server";
+            }
+        }
+        out.projects.insert(key, placement);
+    }
     out
 }
 
@@ -375,6 +437,72 @@ mod tests {
             .iter()
             .map(|c| (c.machine.as_str(), c.why))
             .collect()
+    }
+
+    #[test]
+    fn configured_targets_need_no_checkout_and_never_downgrade() {
+        let mut machines = crate::root::fixture::listing(std::iter::empty());
+        let target = |alias: &str| ev_client::ConfiguredProject {
+            alias: alias.into(),
+            repository: "ssh://host/repo".into(),
+            base_branch: "main".into(),
+            repository_key: "host/repo".into(),
+            endpoint_hash: "pinned".into(),
+        };
+        machines[0].projects = Ok(vec![target("z"), target("a")]);
+        let mut remote = machines[0].clone();
+        remote.server.machine = "remote".into();
+        remote.projects = Ok(vec![target("other")]);
+        machines.push(remote);
+        let p = all(&machines, &HashMap::new());
+        let choice = p.projects["host/repo"].auto().unwrap();
+        assert!(choice.cwd.is_none());
+        assert_eq!(choice.project.as_ref().unwrap().alias, "a");
+        assert_eq!(choice.project.as_ref().unwrap().endpoint_hash, "pinned");
+        let p = all(
+            &machines,
+            &HashMap::from([("host/repo".into(), "remote".into())]),
+        );
+        assert_eq!(
+            p.projects["host/repo"]
+                .auto()
+                .unwrap()
+                .project
+                .as_ref()
+                .unwrap()
+                .alias,
+            "other"
+        );
+        machines[0].project_error = Some("server lost capability".into());
+        machines[1].stale = Some("offline".into());
+        let p = all(&machines, &HashMap::new());
+        assert!(p.projects["host/repo"].auto().is_none());
+        assert!(
+            p.projects["host/repo"]
+                .choices
+                .iter()
+                .all(|c| c.cwd.is_none())
+        );
+    }
+
+    #[test]
+    fn persisted_managed_binding_never_becomes_a_legacy_checkout() {
+        let mut session = crate::root::fixture::session(0);
+        session.repo = "wrong/discovery".into();
+        session.workspace = Some(serde_json::json!({"repository":"host/repo"}));
+        let mut machines = crate::root::fixture::listing(std::iter::once(session));
+        for m in &mut machines {
+            m.projects = Err("old server".into());
+        }
+        let placed = all(&machines, &HashMap::new());
+        assert!(placed.projects["host/repo"].auto().is_none());
+        assert!(!placed.projects.contains_key("wrong/discovery"));
+        assert!(
+            placed.projects["host/repo"]
+                .choices
+                .iter()
+                .all(|c| c.cwd.is_none())
+        );
     }
 
     #[test]

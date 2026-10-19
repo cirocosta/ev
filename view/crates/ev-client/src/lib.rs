@@ -9,8 +9,10 @@ mod follow;
 mod http;
 mod memory;
 mod notify;
+mod projects;
 mod routines;
 mod voice;
+pub use projects::{ConfiguredProject, ProjectCreate, ProjectFrame};
 
 use std::fmt;
 use std::io::{BufRead, Read};
@@ -87,6 +89,10 @@ impl Error {
 /// `GET /v1/info`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Info {
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub defaults: ev_protocol::Settings,
     pub api: u32,
     #[serde(default)]
     pub build: String,
@@ -160,6 +166,10 @@ pub const LABEL_BLOCKED: &str = "blocked";
 /// One entry of `GET /v1/sessions`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInfo {
+    #[serde(default)]
+    pub workspace: Option<serde_json::Value>,
+    #[serde(default)]
+    pub provisioning: Option<serde_json::Value>,
     pub id: String,
     pub cwd: String,
     #[serde(default)]

@@ -11,9 +11,7 @@ use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, pr
 
 use super::Root;
 use super::empty::Facts;
-use super::listing::{
-    Entry, Keys, Slot, archived, by_project, entries, is_child, live_count, nest, newest, slots,
-};
+use super::listing::{Entry, Keys, Slot, archived, entries, is_child, live_count, nest, newest};
 use crate::attention::{self, Mark};
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
@@ -282,7 +280,13 @@ impl Root {
         let shown = self.archives.contains(&list);
         let (top, children) = nest(all);
         let mut found = None;
-        for slot in slots(by_project(&top, keys), shown) {
+        let (groups, registered) = super::listing::configured_groups(
+            &top,
+            keys,
+            self.machines.as_deref().unwrap_or_default(),
+            machine,
+        );
+        for slot in super::listing::project_slots(groups, shown, &registered) {
             let (key, members) = match slot {
                 Slot::Archived(n) => {
                     let label = archived_projects(n);
@@ -326,7 +330,11 @@ impl Root {
                 .map(|c| (c.machine.clone(), c.cwd.clone().unwrap_or_default()));
             let new = Side::New {
                 group: group.clone(),
-                at: at.of(newest(&members)),
+                at: if members.is_empty() {
+                    (usize::MAX, 0)
+                } else {
+                    at.of(newest(&members))
+                },
                 auto,
             };
             out.push(SideRow::new(indent + INDENT, new));

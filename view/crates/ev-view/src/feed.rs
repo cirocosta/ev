@@ -25,6 +25,8 @@ const ACTIVITY_WINDOW: &str = "1h";
 pub struct MachineSessions {
     pub server: Server,
     pub sessions: Result<Vec<SessionInfo>, String>,
+    pub projects: Result<Vec<ev_client::ConfiguredProject>, String>,
+    pub project_error: Option<String>,
     /// What its sessions did in the last hour; `None` from a server
     /// that does not say, or that failed to.
     pub activity: Option<Activity>,
@@ -93,6 +95,8 @@ fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
                 handle.join().unwrap_or_else(|_| MachineSessions {
                     server: server.clone(),
                     sessions: Err("listing panicked".into()),
+                    projects: Err("listing panicked".into()),
+                    project_error: Some("listing panicked".into()),
                     activity: None,
                     routines: Vec::new(),
                     stale: None,
@@ -118,6 +122,8 @@ fn list_one(server: &Server) -> MachineSessions {
     MachineSessions {
         server: server.clone(),
         sessions,
+        projects: server.client.projects().map_err(|e| e.to_string()),
+        project_error: None,
         activity,
         routines,
         stale: None,
@@ -138,6 +144,12 @@ fn remember(
         let last = known
             .iter()
             .position(|k| k.server.machine == m.server.machine);
+        if let Err(why) = &m.projects {
+            m.project_error = Some(why.clone());
+            if let Some(i) = last {
+                m.projects.clone_from(&known[i].projects);
+            }
+        }
         match (&m.sessions, last) {
             (Ok(_), Some(i)) => known[i] = m.clone(),
             (Ok(_), None) => known.push(m.clone()),
@@ -389,6 +401,8 @@ mod tests {
             sessions: sessions
                 .map(|ids| ids.iter().map(info).collect())
                 .map_err(String::from),
+            projects: Ok(Vec::new()),
+            project_error: None,
             activity: None,
             routines: Vec::new(),
             stale: None,

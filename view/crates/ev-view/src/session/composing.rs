@@ -5,8 +5,8 @@ use ev_client::Client;
 use ev_protocol::{Input, QUEUE, STEER};
 use gpui::{AnyElement, Context, Entity, Subscription};
 
+use super::SessionView;
 use super::steering::{Outcome, has_control};
-use super::{NewSession, OpenSession, SessionView};
 use crate::commands::{self, Command, Pick, Suggestion};
 use crate::composer::{self, Chips, Choice, Composer, Picker, Waiting};
 use crate::editor::{Editor, EditorEvent};
@@ -375,24 +375,15 @@ impl SessionView {
             effort,
             permissions: session.settings.permissions.clone(),
         };
-        let (client, machine) = (self.client.clone(), self.machine.clone());
-        cx.spawn(async move |this, cx| {
-            let created = cx
-                .background_executor()
-                .spawn(async move { client.create(&request) })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                match created {
-                    Ok(info) => cx.emit(NewSession(OpenSession {
-                        machine,
-                        session: info.id,
-                    })),
-                    Err(err) => view.failed("start a session", &err),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        cx.emit(super::RequestNew {
+            repository: session
+                .workspace
+                .as_ref()
+                .and_then(|w| w["repository"].as_str())
+                .map(str::to_string),
+            machine: self.machine.clone(),
+            request,
+        });
     }
 
     /// Opens a menu of the message box, or closes it.
