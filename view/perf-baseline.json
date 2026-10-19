@@ -21,6 +21,13 @@
       "max_us": 2826,
       "samples": 120
     },
+    "diagram.large_class": {
+      "p50_us": 5449,
+      "p95_us": 5480,
+      "max_us": 5480,
+      "samples": 3,
+      "provisional": true
+    },
     "diagram.large_er": {
       "p50_us": 7936,
       "p95_us": 7969,
