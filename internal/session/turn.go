@@ -80,6 +80,11 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 			err = fmt.Errorf("internal error: %v", r)
 		}
 	}()
+	// every turn checks the workspace, not only one that input started: a
+	// queued input or a subagent result may start it long after.
+	if err := s.verifyWorkspace(); err != nil {
+		return usage, err
+	}
 	s.mu.Lock()
 	id := s.state.Turn
 	info := s.state.Session
