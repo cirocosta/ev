@@ -7,6 +7,7 @@
 
 mod follow;
 mod http;
+mod notify;
 
 use std::fmt;
 use std::io::Read;
@@ -19,6 +20,9 @@ use serde::{Deserialize, Serialize};
 
 pub use follow::Signal;
 pub use http::Endpoint;
+pub use notify::{
+    Action, Notification, NotifySignal, Target, Verdict, VerdictEvidence, VerdictUsage,
+};
 
 /// The API versions whose read endpoints this client understands.
 pub const APIS: [u32; 2] = [3, 4];
@@ -182,6 +186,9 @@ pub struct SessionInfo {
     /// The question that waits for the reader.
     #[serde(default)]
     pub question: Option<Question>,
+    /// Jev's verdict on the last turn, or `checking` while one is due.
+    #[serde(default)]
+    pub jev: Option<Verdict>,
 }
 
 impl SessionInfo {
@@ -213,6 +220,9 @@ impl SessionInfo {
 /// How a turn ended: `done`, `interrupted`, or `failed` with its error.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Ended {
+    /// The turn that ended, from servers that name it.
+    #[serde(default)]
+    pub turn: String,
     pub time: Time,
     #[serde(default)]
     pub status: String,
