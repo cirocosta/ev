@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use ev_client::{Client, SESSION_CLOSED, SESSION_IDLE, SESSION_RUNNING, SessionInfo};
 use gpui::{
-    AnyElement, Context, Corner, Div, FontWeight, MouseButton, Pixels, Point, SharedString,
-    Stateful, anchored, deferred, div, prelude::*, px,
+    AnyElement, App, Context, Corner, Div, Font, FontWeight, LineFragment, MouseButton, Pixels,
+    Point, SharedString, Stateful, anchored, deferred, div, prelude::*, px,
 };
 
 use super::listing::{archived, entries, is_child, path_key};
@@ -315,7 +315,7 @@ impl Root {
         let client = self.client(&key.0)?;
         let now = chrono::Utc::now().fixed_offset();
         let card = Self::card_panel("hover-card", cx)
-            .child(heading(s, now))
+            .child(heading(s, now, cx))
             .children(self.decision(key, s, &client, cx))
             .children(self.notification(key, s, cx))
             .child(self.meta(&key.0, s))
@@ -841,16 +841,18 @@ fn menu_row(id: String) -> Stateful<Div> {
 
 /// The card's title, what the session does in words, and its label's
 /// summary.
-fn heading(s: &SessionInfo, now: ev_protocol::Time) -> Div {
+fn heading(s: &SessionInfo, now: ev_protocol::Time, cx: &App) -> Div {
     let title = match s.display_title() {
-        "" => "No input yet".to_string(),
-        title => title.to_string(),
+        "" => "No input yet",
+        title => title,
     };
+    let title = clamp(title, FontWeight::SEMIBOLD, 13., 2, cx);
     let summary = s
         .label
         .as_ref()
-        .map(|l| l.summary.clone())
-        .filter(|t| !t.is_empty());
+        .map(|l| l.summary.as_str())
+        .filter(|t| !t.is_empty())
+        .map(|t| clamp(t, FontWeight::NORMAL, META, 3, cx));
     div()
         .flex()
         .flex_col()
@@ -859,7 +861,6 @@ fn heading(s: &SessionInfo, now: ev_protocol::Time) -> Div {
             div()
                 .debug_selector(|| "card-title".into())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_ellipsis()
                 .line_clamp(2)
                 .child(title),
         )
@@ -872,10 +873,44 @@ fn heading(s: &SessionInfo, now: ev_protocol::Time) -> Div {
                 .debug_selector(|| "card-summary".into())
                 .text_size(px(META))
                 .text_color(theme::muted())
-                .text_ellipsis()
                 .line_clamp(3)
                 .child(t)
         }))
+}
+
+/// `text` as it fits in `lines` wrapped lines of the card, its last line
+/// cut with an ellipsis when it runs over. GPUI's own ellipsis budgets
+/// `lines` full widths, which word wrapping never fills, so the clamp
+/// would hide it.
+fn clamp(text: &str, weight: FontWeight, size: f32, lines: usize, cx: &App) -> SharedString {
+    // the panel's padding and border on both sides.
+    let width = px(CARD_WIDTH - 26.);
+    if text.contains('\n') {
+        return SharedString::from(text.to_string());
+    }
+    let font = Font {
+        weight,
+        ..gpui::font(theme::SANS)
+    };
+    let mut wrapper = cx.text_system().line_wrapper(font, px(size));
+    let fragments = [LineFragment::text(text)];
+    let starts: Vec<usize> = wrapper
+        .wrap_line(&fragments, width)
+        .take(lines)
+        .map(|b| b.ix)
+        .collect();
+    if starts.len() < lines {
+        return SharedString::from(text.to_string());
+    }
+    let last = lines.checked_sub(2).map_or(0, |i| starts[i]);
+    let tail = wrapper.truncate_line(
+        SharedString::from(text[last..].to_string()),
+        width,
+        "\u{2026}",
+        &mut Vec::new(),
+    );
+    let tail = tail.strip_suffix('\u{2026}').unwrap_or(&tail).trim_end();
+    SharedString::from(format!("{}{tail}\u{2026}", &text[..last]))
 }
 
 fn faint(text: String) -> Div {
@@ -1020,6 +1055,26 @@ mod tests {
                 controls.push(bounds);
             }
         }
+    }
+
+    #[gpui::test]
+    fn clamp_marks_where_long_text_was_cut(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let short = "Short text";
+            assert_eq!(
+                clamp(short, FontWeight::NORMAL, META, 3, cx).as_ref(),
+                short
+            );
+            for long in [
+                "A long title and summary with many words ".repeat(20),
+                "unbroken".repeat(100),
+            ] {
+                let cut = clamp(&long, FontWeight::SEMIBOLD, 13., 2, cx);
+                assert!(cut.ends_with('\u{2026}'), "{cut}");
+                assert!(cut.len() < long.len(), "{cut}");
+                assert!(!cut.contains(" \u{2026}"), "{cut}");
+            }
+        });
     }
 
     #[gpui::test]
