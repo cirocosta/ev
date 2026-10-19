@@ -333,14 +333,38 @@ func configureWorkspace(
 	if _, err := fixedGit(ctx, path, "update-ref", "-d", "refs/heads/ev-seed"); err != nil {
 		return err
 	}
+	// agents rebase on and diff against origin/<base> as in any clone.
+	base := "refs/remotes/origin/" + strings.TrimPrefix(w.BaseRef, "refs/heads/")
+	if _, err := fixedGit(ctx, path, "update-ref", base, commit); err != nil {
+		return err
+	}
 	return writeConfig(path, w.Endpoint)
 }
 
+// writeConfig gives the workspace the configuration of an ordinary
+// clone: a fetch refspec, reflogs, the repository's own hooks, and the
+// case sensitivity of its filesystem.
 func writeConfig(path, endpoint string) error {
 	// endpoint validation excludes controls; escape the two Git quote metacharacters.
 	url := "\"" + strings.NewReplacer("\\", "\\\\", "\"", "\\\"").Replace(endpoint) + "\""
-	config := "[core]\n repositoryformatversion = 0\n filemode = true\n bare = false\n logallrefupdates = false\n symlinks = true\n ignorecase = false\n autocrlf = false\n attributesfile = /dev/null\n hooksPath = /dev/null\n fsmonitor = false\n[gc]\n auto = 0\n[maintenance]\n auto = false\n[remote \"origin\"]\n url = " + url + "\n"
+	ignorecase, err := caseInsensitive(filepath.Join(path, ".git"))
+	if err != nil {
+		return err
+	}
+	config := "[core]\n repositoryformatversion = 0\n filemode = true\n bare = false\n logallrefupdates = true\n symlinks = true\n ignorecase = " + strconv.FormatBool(ignorecase) + "\n autocrlf = false\n attributesfile = /dev/null\n fsmonitor = false\n[gc]\n auto = 0\n[maintenance]\n auto = false\n[remote \"origin\"]\n url = " + url + "\n fetch = +refs/heads/*:refs/remotes/origin/*\n"
 	return os.WriteFile(filepath.Join(path, ".git", "config"), []byte(config), 0o600)
+}
+
+// caseInsensitive says whether dir's filesystem folds case, as git init
+// probes it.
+func caseInsensitive(dir string) (bool, error) {
+	probe := filepath.Join(dir, "CaseProbe")
+	if err := os.WriteFile(probe, nil, 0o600); err != nil {
+		return false, err
+	}
+	defer func() { _ = os.Remove(probe) }()
+	_, err := os.Lstat(filepath.Join(dir, "caseprobe"))
+	return err == nil, nil
 }
 
 func finishStage(ctx context.Context, o volumeOwner, path string) error {
