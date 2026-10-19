@@ -586,3 +586,30 @@ func TestProjectProgressNeverBlocksOwner(t *testing.T) {
 		t.Fatal("progress consumer blocked journal owner")
 	}
 }
+
+func TestReadyProjectPeekStatusAfterRestart(t *testing.T) {
+	m, deps, request, _ := managedManager(t)
+	s, err := m.CreateProject(context.Background(), request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.Info()
+	if err := m.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := NewManager(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = restarted.Shutdown() }()
+	for range 2 {
+		info, err := restarted.Describe(request.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Status != before.Status || info.Status != StatusIdle ||
+			info.Provisioning == nil || !info.Provisioning.Ready {
+			t.Fatalf("ready stored session differs from loaded status %q: %+v", before.Status, info)
+		}
+	}
+}
