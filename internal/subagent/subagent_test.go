@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/client"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
@@ -145,9 +146,10 @@ func newWorld(t *testing.T) *world {
 func (w *world) handler(t *testing.T, name string) http.Handler {
 	t.Helper()
 	manager, err := session.NewManager(session.Deps{
-		Dir:      filepath.Join(t.TempDir(), "sessions"),
-		Provider: func(event.Settings) (llm.Provider, error) { return fake{w.started}, nil },
-		Window:   func(string) int { return 100000 },
+		Dir: filepath.Join(t.TempDir(), "sessions"),
+		Runtime: func(event.Settings) (agent.Runtime, error) {
+			return agent.Native{Provider: fake{w.started}, Window: 100000}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

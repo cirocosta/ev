@@ -72,8 +72,9 @@ func (s *Session) runTurn(ctx context.Context, id string, err error) {
 	s.afterTurnLocked()
 }
 
-// loop runs the agent loop and turns a panic into an error, so that one
-// session cannot take the server down.
+// loop runs the turn with the runtime of the session's settings and
+// turns a panic into an error, so that one session cannot take the
+// server down.
 func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -90,20 +91,11 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 	info := s.state.Session
 	settings := info.Settings
 	s.mu.Unlock()
-	provider, err := s.deps.Provider(settings)
+	runtime, err := s.deps.Runtime(settings)
 	if err != nil {
 		return usage, err
 	}
 	host := &turn{s: s}
-	loop := agent.Loop{
-		Provider:      provider,
-		Tools:         s.tools.WithSkills(info.Skills),
-		Instructions:  s.deps.instructions(info),
-		Session:       info.ID,
-		Window:        s.deps.Window(settings.Model),
-		Blob:          s.blobs.get,
-		BeforeRequest: host.loadSkills,
-	}
 	call := tool.Call{
 		Session:       info.ID,
 		Turn:          id,
@@ -118,7 +110,15 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 	if s.deps.Memory != nil {
 		call.SessionFacts, call.Project = s.sessionFacts, s.project
 	}
-	return loop.Run(tool.WithCall(ctx, call), host)
+	return runtime.Run(tool.WithCall(ctx, call), agent.Turn{
+		Host:         host,
+		Session:      info,
+		Env:          s.env,
+		Blob:         s.blobs.get,
+		Prepare:      host.loadSkills,
+		Tools:        s.tools.WithSkills(info.Skills),
+		Instructions: s.deps.instructions(info),
+	})
 }
 
 // endTurnLocked closes turn id: it saves interrupted text, answers tool

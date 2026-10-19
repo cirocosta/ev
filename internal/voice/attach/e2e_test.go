@@ -19,6 +19,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 
+	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/server"
@@ -206,9 +207,10 @@ func silence(t *testing.T) string {
 // clients see the request's statuses, and the log keeps the transcript.
 func TestVoiceDelegatesToASessionAndSpeaksItsResult(t *testing.T) {
 	manager, err := session.NewManager(session.Deps{
-		Dir:      filepath.Join(t.TempDir(), "sessions"),
-		Provider: func(event.Settings) (llm.Provider, error) { return answer("all 12 tests pass"), nil },
-		Window:   func(string) int { return 100000 },
+		Dir: filepath.Join(t.TempDir(), "sessions"),
+		Runtime: func(event.Settings) (agent.Runtime, error) {
+			return agent.Native{Provider: answer("all 12 tests pass"), Window: 100000}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

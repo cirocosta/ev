@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
-	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/session"
 )
 
@@ -57,9 +57,10 @@ func newManager(t *testing.T) (*session.Manager, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "sessions")
 	manager, err := session.NewManager(session.Deps{
-		Dir:      dir,
-		Provider: func(event.Settings) (llm.Provider, error) { return nil, os.ErrInvalid },
-		Window:   func(string) int { return 100000 },
+		Dir: dir,
+		Runtime: func(event.Settings) (agent.Runtime, error) {
+			return nil, os.ErrInvalid
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

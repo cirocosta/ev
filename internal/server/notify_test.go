@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/notify"
@@ -48,10 +49,11 @@ func notifying(t *testing.T, responses ...llm.Message) (http.Handler, *notify.Ce
 	}
 	provider := &script{responses: responses}
 	manager, err := session.NewManager(session.Deps{
-		Dir:      filepath.Join(t.TempDir(), "sessions"),
-		Provider: func(event.Settings) (llm.Provider, error) { return provider, nil },
-		Window:   func(string) int { return 100000 },
-		Changed:  func(id, _ string) { center.Changed(id) },
+		Dir: filepath.Join(t.TempDir(), "sessions"),
+		Runtime: func(event.Settings) (agent.Runtime, error) {
+			return agent.Native{Provider: provider, Window: 100000}, nil
+		},
+		Changed: func(id, _ string) { center.Changed(id) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -302,10 +304,11 @@ func TestRoutinesRunAsSessions(t *testing.T) {
 	}
 	provider := &script{}
 	manager, err := session.NewManager(session.Deps{
-		Dir:      filepath.Join(t.TempDir(), "sessions"),
-		Provider: func(event.Settings) (llm.Provider, error) { return provider, nil },
-		Window:   func(string) int { return 100000 },
-		Changed:  func(id, _ string) { center.Changed(id) },
+		Dir: filepath.Join(t.TempDir(), "sessions"),
+		Runtime: func(event.Settings) (agent.Runtime, error) {
+			return agent.Native{Provider: provider, Window: 100000}, nil
+		},
+		Changed: func(id, _ string) { center.Changed(id) },
 	})
 	if err != nil {
 		t.Fatal(err)
