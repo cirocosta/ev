@@ -53,6 +53,8 @@ pub struct Buffer {
     text: String,
     /// the offset each line starts at, the first always 0.
     lines: Vec<usize>,
+    /// what Enter inserts: the file's own line ending.
+    newline: &'static str,
     /// counts changes to the text.
     revision: u64,
     pub cursor: usize,
@@ -76,9 +78,11 @@ impl Buffer {
         let lines = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(i, _)| i + 1))
             .collect();
+        let crlf = text.find('\n').is_some_and(|i| text[..i].ends_with('\r'));
         Self {
             text,
             lines,
+            newline: if crlf { "\r\n" } else { "\n" },
             revision: 0,
             cursor: 0,
             insert: false,
@@ -98,6 +102,10 @@ impl Buffer {
         self.revision
     }
 
+    pub fn newline(&self) -> &'static str {
+        self.newline
+    }
+
     /// how many lines the text has; an empty text has one.
     pub fn rows(&self) -> usize {
         self.lines.len()
@@ -112,11 +120,17 @@ impl Buffer {
         self.lines[row]
     }
 
-    /// where a line's text ends, before its "\n".
+    /// where a line's text ends, before its "\n" or "\r\n".
     pub fn row_end(&self, row: usize) -> usize {
-        self.lines
-            .get(row + 1)
-            .map_or(self.text.len(), |next| next - 1)
+        let Some(&next) = self.lines.get(row + 1) else {
+            return self.text.len();
+        };
+        let newline = next - 1;
+        if newline > self.lines[row] && self.text.as_bytes()[newline - 1] == b'\r' {
+            newline - 1
+        } else {
+            newline
+        }
     }
 
     pub fn line_start(&self, offset: usize) -> usize {
@@ -392,8 +406,12 @@ impl Buffer {
             "o" | "O" => {
                 self.enter();
                 let at = if key == "o" { self.end() } else { self.start() };
-                self.splice(at..at, "\n");
-                self.cursor = at + usize::from(key == "o");
+                self.splice(at..at, self.newline);
+                self.cursor = if key == "o" {
+                    at + self.newline.len()
+                } else {
+                    at
+                };
             }
             "x" => self.change(|b| {
                 let end = b.next().min(b.end());
@@ -637,5 +655,28 @@ mod history_tests {
         assert_eq!(b.cursor, 0);
         b.command("ctrl-r");
         assert_eq!((b.text.as_str(), b.cursor), ("one\nwo", 4));
+    }
+
+    #[test]
+    fn crlf_lines_end_before_the_carriage_return() {
+        let mut b = Buffer::new("ab\r\ncd\r\n".into());
+        assert_eq!(b.newline(), "\r\n");
+        assert_eq!((b.row_end(0), b.row_end(1), b.row_end(2)), (2, 6, 8));
+        b.command("$");
+        assert_eq!(b.cursor, 1);
+        b.command("j");
+        assert_eq!(b.cursor, 5);
+        b.command("o");
+        b.splice(b.cursor..b.cursor, "ef");
+        b.escape();
+        assert_eq!(b.text, "ab\r\ncd\r\nef\r\n");
+        b.command("d");
+        b.command("d");
+        assert_eq!(b.text, "ab\r\ncd\r\n");
+        b.command("G");
+        b.command("d");
+        b.command("d");
+        assert_eq!(b.text, "ab\r\ncd");
+        assert_eq!(Buffer::new("a\nb\r\n".into()).newline(), "\n");
     }
 }
