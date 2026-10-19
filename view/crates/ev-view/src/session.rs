@@ -150,7 +150,7 @@ pub struct SessionView {
     naming: Option<naming::Naming>,
     /// A field to edit once the replay is in, so that the editor starts
     /// from the session's own title rather than an empty log's.
-    pending_naming: Option<naming::Field>,
+    pending_naming: Option<(naming::Field, bool)>,
     /// The title and description people set, as last told to the window.
     named: ev_protocol::Meta,
     /// Titles of the sessions the servers list, by id, for links.
@@ -375,8 +375,12 @@ impl SessionView {
             transcript: &self.transcript,
             summary: &self.summary,
             status: &self.state_line(),
+            title: Described {
+                text: self.title(),
+                edited: self.set_by_person(Field::Title),
+            },
             description: self.description(),
-            describing: self.naming_of(Field::Description),
+            naming: self.naming.as_ref(),
             label: self.label.as_ref(),
             machine: &self.machine,
             titles: &self.titles,
