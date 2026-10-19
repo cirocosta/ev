@@ -87,6 +87,11 @@ func TestConsolidateTidiesAProject(t *testing.T) {
 	if gone, _ := store.Get(ids[1]); !gone.Forgotten {
 		t.Fatalf("the duplicate stays: %+v", gone)
 	}
+	tidy := store.Tidied([]string{ids[0], ids[2]})
+	if len(tidy[ids[0]].Merged) != 1 || tidy[ids[0]].Merged[0] != ids[1] ||
+		tidy[ids[2]].Reason != "unclear" {
+		t.Fatalf("tidied = %+v", tidy)
+	}
 	if p := store.Proposals(); len(p) != 1 || p[0].Kind != memory.ProposeForget ||
 		p[0].Fact != ids[3] {
 		t.Fatalf("proposals = %+v", p)

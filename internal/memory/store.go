@@ -448,20 +448,38 @@ func Sort(facts []event.Fact) {
 	})
 }
 
-// Tidied returns, for each fact whose newest version a routine wrote,
-// the routine's reason, so that a client can show the change and offer
-// to undo it.
-func (s *Store) Tidied() map[string]string {
+// Tidy is a routine's last change of a fact: why, and the facts it
+// forgot by merging them into this one, which an undo brings back.
+type Tidy struct {
+	Reason string   `json:"reason"`
+	Merged []string `json:"merged,omitzero"`
+}
+
+// Tidied returns, for each fact of ids whose newest version a routine
+// wrote, that change, so that a client can show it and undo it.
+func (s *Store) Tidied(ids []string) map[string]Tidy {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make(map[string]string)
+	out := make(map[string]Tidy)
+	for _, id := range ids {
+		i, ok := s.latest[id]
+		if v := s.versions[i]; ok && v.By.Routine != "" && !v.Forgotten {
+			out[id] = Tidy{Reason: cmp.Or(v.Reason, v.Change)}
+		}
+	}
 	for id, i := range s.latest {
-		if v := s.versions[i]; v.By.Routine != "" && !v.Forgotten {
-			out[id] = cmp.Or(v.Reason, v.Change)
+		v := s.versions[i]
+		into, merged := strings.CutPrefix(v.Reason, MergedInto)
+		if t, ok := out[into]; ok && merged && v.Forgotten && v.By.Routine != "" {
+			t.Merged = append(t.Merged, id)
+			out[into] = t
 		}
 	}
 	return out
 }
+
+// MergedInto starts the reason of a fact that a merge forgot.
+const MergedInto = "merged into "
 
 // History returns every version of the fact with id, oldest first.
 func (s *Store) History(id string) []event.Version {
