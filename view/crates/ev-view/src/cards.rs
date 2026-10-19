@@ -2,7 +2,8 @@
 //! calls and runs of them, approvals, and notes.
 
 use ev_protocol::{
-    Approval, Decision, Note, Plan, STEP_DONE, STEP_IN_PROGRESS, Step, ToolCallItem, Turn,
+    Approval, Decision, Note, Plan, STEP_DONE, STEP_IN_PROGRESS, Step, TURN_DONE, ToolCallItem,
+    Turn,
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontWeight, IntoElement, MouseButton,
@@ -140,7 +141,7 @@ pub fn turn_header(
     let view = view.clone();
     let state = match &turn.end {
         None => Some(("running", theme::accent())),
-        Some((_, end)) if end.status == "done" || end.status.is_empty() => None,
+        Some((_, end)) if end.status == TURN_DONE || end.status.is_empty() => None,
         Some((_, end)) if ev_protocol::turn_failed(&end.status) => {
             Some(("failed", theme::danger()))
         }

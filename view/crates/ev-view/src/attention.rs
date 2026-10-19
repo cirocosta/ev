@@ -9,8 +9,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use ev_client::SessionInfo;
-use ev_protocol::Time;
+use ev_client::{
+    LABEL_BLOCKED, SESSION_APPROVAL, SESSION_CLOSED, SESSION_QUESTION, SESSION_RUNNING, SessionInfo,
+};
+use ev_protocol::{TURN_INTERRUPTED, Time};
 use gpui::{
     Bounds, Context, Div, IntoElement, Pixels, Render, Rgba, Styled, Window, canvas, div,
     prelude::*, px,
@@ -51,12 +53,12 @@ impl Mark {
 /// The mark of session `s` on `machine`; without `seen`, nothing is
 /// unread.
 pub fn mark(machine: &str, s: &SessionInfo, seen: Option<&Seen>) -> Mark {
-    let blocked = s.label.as_ref().is_some_and(|l| l.state == "blocked");
+    let blocked = s.label.as_ref().is_some_and(|l| l.state == LABEL_BLOCKED);
     match s.status.as_str() {
-        "closed" => Mark::Quiet,
-        "approval" => Mark::Approval,
-        "question" => Mark::Question,
-        "running" => Mark::Running,
+        SESSION_CLOSED => Mark::Quiet,
+        SESSION_APPROVAL => Mark::Approval,
+        SESSION_QUESTION => Mark::Question,
+        SESSION_RUNNING => Mark::Running,
         _ if s.failed() || blocked => Mark::Failed,
         _ if seen.is_some_and(|seen| seen.unread(machine, s)) => Mark::Unread,
         _ => Mark::Quiet,
@@ -283,7 +285,7 @@ impl<'a> Facts<'a> {
             blocked: s
                 .label
                 .as_ref()
-                .filter(|l| l.state == "blocked")
+                .filter(|l| l.state == LABEL_BLOCKED)
                 .map(|l| l.next.as_str()),
         }
     }
@@ -294,10 +296,14 @@ pub fn status(f: &Facts, now: Time) -> Status {
     let first = |text: &str| text.lines().next().unwrap_or_default().trim().to_string();
     let line = |tone, word, detail| Status { tone, word, detail };
     match f.status {
-        "approval" => return line(Tone::Waiting, "Waiting for your approval", first(f.waiting)),
-        "question" => return line(Tone::Waiting, "Waiting for your answer", first(f.waiting)),
-        "closed" => return line(Tone::Closed, "Archived", String::new()),
-        "running" => {
+        SESSION_APPROVAL => {
+            return line(Tone::Waiting, "Waiting for your approval", first(f.waiting));
+        }
+        SESSION_QUESTION => {
+            return line(Tone::Waiting, "Waiting for your answer", first(f.waiting));
+        }
+        SESSION_CLOSED => return line(Tone::Closed, "Archived", String::new()),
+        SESSION_RUNNING => {
             let what = if f.activity.is_empty() {
                 "working"
             } else {
@@ -324,7 +330,7 @@ pub fn status(f: &Facts, now: Time) -> Status {
         return line(Tone::Blocked, "Idle", detail);
     }
     let detail = match f.ended {
-        Some((time, "interrupted", _)) => format!("stopped {}", since(time, now)),
+        Some((time, TURN_INTERRUPTED, _)) => format!("stopped {}", since(time, now)),
         Some((time, _, _)) => format!("since {}", since(time, now)),
         None => "no turns yet".to_string(),
     };

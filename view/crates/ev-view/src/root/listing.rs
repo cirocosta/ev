@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ev_client::SessionInfo;
+use ev_client::{SESSION_CLOSED, SESSION_RUNNING, SessionInfo};
 
 use super::Key;
 use crate::crumbs::{Crumb, Trail};
@@ -69,7 +69,10 @@ pub(super) fn nest<'a>(entries: &[Entry<'a>]) -> (Vec<Entry<'a>>, Vec<Entry<'a>>
 /// `2 running, 1 shell`; empty when nothing runs or keeps a shell. What
 /// waits shows as a blue count beside it.
 pub(super) fn activity(sessions: &[SessionInfo]) -> String {
-    let running = sessions.iter().filter(|s| s.status == "running").count();
+    let running = sessions
+        .iter()
+        .filter(|s| s.status == SESSION_RUNNING)
+        .count();
     let shells = open_shells(sessions);
     [(running, "running"), (shells, shells_noun(shells))]
         .into_iter()
@@ -113,7 +116,7 @@ pub fn machine_projects<'a>(
 /// Whether a session is archived: closed sessions leave the sidebar
 /// until the reader asks to see them.
 pub(crate) fn archived(s: &SessionInfo) -> bool {
-    s.status == "closed"
+    s.status == SESSION_CLOSED
 }
 
 /// A place in a list of projects: a project, or the row that shows the

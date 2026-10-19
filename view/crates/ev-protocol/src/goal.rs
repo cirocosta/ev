@@ -31,6 +31,7 @@ pub const GOAL_AUDITING: &str = "auditing";
 // unavailable when Jev could not audit the turn.
 pub const VERDICT_VERIFIED: &str = "verified";
 pub const VERDICT_NOT_DONE: &str = "not_done";
+pub const VERDICT_UNCERTAIN: &str = "uncertain";
 pub const VERDICT_CHECKING: &str = "checking";
 pub const VERDICT_UNAVAILABLE: &str = "unavailable";
 

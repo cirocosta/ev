@@ -4,7 +4,10 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use ev_client::{Activity, Counts, Host, MachineReport, Project, Server, SessionInfo};
+use ev_client::{
+    Activity, Counts, Host, MachineReport, Project, SESSION_APPROVAL, SESSION_IDLE,
+    SESSION_QUESTION, SESSION_RUNNING, Server, SessionInfo,
+};
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, IntoElement,
     ParentElement, Render, Styled, Subscription, Task, Window, div, prelude::*, px, relative,
@@ -520,9 +523,9 @@ fn tally(sessions: &[SessionInfo]) -> Counts {
     let mut c = Counts::default();
     for s in sessions {
         match s.status.as_str() {
-            "running" => c.running += 1,
-            "approval" | "question" => c.approval += 1,
-            "idle" => c.idle += 1,
+            SESSION_RUNNING => c.running += 1,
+            SESSION_APPROVAL | SESSION_QUESTION => c.approval += 1,
+            SESSION_IDLE => c.idle += 1,
             _ => {}
         }
     }

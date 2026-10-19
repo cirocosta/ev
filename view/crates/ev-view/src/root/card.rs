@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ev_client::{Client, SessionInfo};
+use ev_client::{Client, SESSION_CLOSED, SESSION_IDLE, SESSION_RUNNING, SessionInfo};
 use gpui::{
     AnyElement, Context, Corner, Div, FontWeight, MouseButton, Pixels, Point, SharedString,
     Stateful, anchored, deferred, div, prelude::*, px,
@@ -164,7 +164,8 @@ impl Root {
         // it asks first, as taking control does.
         let stops = act == Act::Archive
             && self.archive_tree(&key).iter().any(|(k, s)| {
-                s.status == "running" || self.client(&k.0).is_some_and(|c| takes(s, &c).is_some())
+                s.status == SESSION_RUNNING
+                    || self.client(&k.0).is_some_and(|c| takes(s, &c).is_some())
             });
         if (claim || stops) && !self.is_armed(&key, &act) {
             self.armed = Some((key, act));
@@ -504,7 +505,10 @@ impl Root {
             let all = entries(machines);
             let kids: Vec<_> = all.iter().filter(|&&c| is_child(c, (machine, s))).collect();
             if !kids.is_empty() {
-                let running = kids.iter().filter(|(_, k)| k.status == "running").count();
+                let running = kids
+                    .iter()
+                    .filter(|(_, k)| k.status == SESSION_RUNNING)
+                    .count();
                 let noun = if kids.len() == 1 {
                     "subagent"
                 } else {
@@ -535,10 +539,10 @@ impl Root {
             .gap_1()
             .child(self.ghost(key, Act::Open, Icon::ArrowUpRight, "Open", cx))
             .child(self.ghost(key, Act::Rename, Icon::Pencil, "Rename", cx));
-        if s.status != "closed" && !s.turn.is_empty() && s.status != "idle" {
+        if s.status != SESSION_CLOSED && !s.turn.is_empty() && s.status != SESSION_IDLE {
             row = row.child(self.ghost(key, Act::Stop(s.turn.clone()), Icon::Square, "Stop", cx));
         }
-        if s.status != "closed" {
+        if s.status != SESSION_CLOSED {
             row = row.child(self.ghost(key, Act::Archive, Icon::Archive, "Archive", cx));
         }
         row.child(
@@ -676,7 +680,7 @@ impl Root {
             }
         }
         items.push(None);
-        if s.status != "closed" && !s.turn.is_empty() && s.status != "idle" {
+        if s.status != SESSION_CLOSED && !s.turn.is_empty() && s.status != SESSION_IDLE {
             items.push(Some((
                 Act::Stop(s.turn.clone()),
                 Icon::Square,
@@ -699,7 +703,7 @@ impl Root {
                 "",
             )));
         }
-        if s.status != "closed" {
+        if s.status != SESSION_CLOSED {
             items.push(Some((Act::Archive, Icon::Archive, "Archive".into(), "")));
         }
         let menu = div()
