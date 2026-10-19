@@ -85,42 +85,61 @@ impl Client {
         if handle(Signal::Connected).is_break() {
             return Ok(End::Stop);
         }
-        for line in body.lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let e: Event = match serde_json::from_str(&line) {
-                Ok(e) => e,
-                Err(err) => {
-                    // the next event of the log, in a shape this viewer
-                    // cannot read: report it and move past it, since
-                    // reconnecting would only replay it.
-                    let seq = unreadable_seq(&line)
-                        .filter(|seq| *seq == *after + 1)
-                        .ok_or_else(|| Error::Decode(err.to_string()))?;
-                    *after = seq;
-                    if handle(Signal::Unreadable(seq, err.to_string())).is_break() {
-                        return Ok(End::Stop);
-                    }
-                    continue;
-                }
-            };
-            if e.kind == TYPE_PING {
-                continue;
-            }
-            if e.persisted() {
-                if e.seq != *after + 1 {
-                    return Err(Error::Decode(format!("event {} after {}", e.seq, after)));
-                }
-                *after = e.seq;
-            }
-            let closed = e.persisted() && e.kind == TYPE_CLOSE;
-            if handle(Signal::Event(Box::new(e))).is_break() || closed {
-                return Ok(End::Stop);
-            }
+        if read_events(body, after, handle)? {
+            Ok(End::Stop)
+        } else {
+            Err(ended("event stream"))
         }
-        Err(ended("event stream"))
+    }
+}
+
+/// Hands each event of an NDJSON stream after `after` to `handle`,
+/// moving `after` past each persisted one. Returns whether it stopped,
+/// because the handler broke or the session closed, before the stream
+/// ended.
+pub fn read_events(
+    mut body: impl BufRead,
+    after: &mut u64,
+    mut handle: impl FnMut(Signal) -> ControlFlow<()>,
+) -> Result<bool, Error> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if body.read_until(b'\n', &mut line)? == 0 {
+            return Ok(false);
+        }
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        let e: Box<Event> = match serde_json::from_slice(&line) {
+            Ok(e) => e,
+            Err(err) => {
+                // the next event of the log, in a shape this viewer
+                // cannot read: report it and move past it, since
+                // reconnecting would only replay it.
+                let seq = unreadable_seq(&line)
+                    .filter(|seq| *seq == *after + 1)
+                    .ok_or_else(|| Error::Decode(err.to_string()))?;
+                *after = seq;
+                if handle(Signal::Unreadable(seq, err.to_string())).is_break() {
+                    return Ok(true);
+                }
+                continue;
+            }
+        };
+        if e.kind == TYPE_PING {
+            continue;
+        }
+        if e.persisted() {
+            if e.seq != *after + 1 {
+                return Err(Error::Decode(format!("event {} after {}", e.seq, after)));
+            }
+            *after = e.seq;
+        }
+        let closed = e.persisted() && e.kind == TYPE_CLOSE;
+        if handle(Signal::Event(e)).is_break() || closed {
+            return Ok(true);
+        }
     }
 }
 
@@ -186,8 +205,8 @@ fn lines<S>(
 }
 
 /// The sequence number of a line that is JSON but not a readable event.
-fn unreadable_seq(line: &str) -> Option<u64> {
-    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+fn unreadable_seq(line: &[u8]) -> Option<u64> {
+    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
     value.get("seq")?.as_u64().filter(|seq| *seq > 0)
 }
 
@@ -198,10 +217,10 @@ mod tests {
     #[test]
     fn finds_the_sequence_of_an_unreadable_event() {
         assert_eq!(
-            unreadable_seq(r#"{"seq":7,"type":"compact","compact":{"start":-1}}"#),
+            unreadable_seq(br#"{"seq":7,"type":"compact","compact":{"start":-1}}"#),
             Some(7)
         );
-        assert_eq!(unreadable_seq(r#"{"type":"status"}"#), None);
-        assert_eq!(unreadable_seq("not json"), None);
+        assert_eq!(unreadable_seq(br#"{"type":"status"}"#), None);
+        assert_eq!(unreadable_seq(b"not json"), None);
     }
 }

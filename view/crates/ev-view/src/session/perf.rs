@@ -26,6 +26,8 @@ pub const CASES: &[Case] = &[
     Case::new("model.load", 150_000, load),
     // the replay that opening it feeds the view: fold, rows and summary.
     Case::new("session.open", 150_000, session_open),
+    // the replay's NDJSON decoded into events, as a follow reads it.
+    Case::new("session.decode", 150_000, session_decode),
     // half a frame at 120 Hz, leaving the rest to layout and paint.
     Case::new("model.update.live", 4_000, |_| updates(Mode::Live)),
     Case::new("model.update.open", 4_000, |_| updates(Mode::Open)),
@@ -110,11 +112,31 @@ const SCROLL_FRAMES: usize = 200;
 const SCROLL_STEP: f32 = 90.;
 
 thread_local! {
-    static LONG: Rc<Vec<Event>> = Rc::new(long_session(REPEATS));
+    static LONG_LOG: Rc<String> = Rc::new(long_log(REPEATS));
+    static LONG: Rc<Vec<Event>> = Rc::new(parse_log(&LONG_LOG.with(Rc::clone)));
 }
 
 pub(crate) fn long() -> Rc<Vec<Event>> {
     LONG.with(Rc::clone)
+}
+
+/// Decodes the long session's log as a follow reads it from the server.
+fn session_decode(_: &mut App) -> Vec<Duration> {
+    let log = LONG_LOG.with(Rc::clone);
+    (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            let mut events = Vec::new();
+            ev_client::read_events(log.as_bytes(), &mut 0, |e| {
+                events.push(e);
+                std::ops::ControlFlow::Continue(())
+            })
+            .unwrap();
+            let took = start.elapsed();
+            black_box(events);
+            took
+        })
+        .collect()
 }
 
 fn load(_: &mut App) -> Vec<Duration> {
@@ -1097,6 +1119,17 @@ fn changed(old: &[(Row, u64)], new: &[(Row, u64)]) -> (usize, usize) {
 /// unique and each copy later than the one before, after an idle gap, so
 /// that it folds and lays out in time like one long session.
 fn long_session(repeats: usize) -> Vec<Event> {
+    parse_log(&long_log(repeats))
+}
+
+fn parse_log(log: &str) -> Vec<Event> {
+    log.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// The NDJSON log of `long_session`, as a server sends it.
+fn long_log(repeats: usize) -> String {
     let path = format!(
         "{}/../ev-protocol/tests/fixtures/multiturn.jsonl",
         env!("CARGO_MANIFEST_DIR")
@@ -1135,14 +1168,13 @@ fn long_session(repeats: usize) -> Vec<Event> {
             values.push(e);
         }
     }
-    values
-        .into_iter()
-        .enumerate()
-        .map(|(i, mut v)| {
-            v["seq"] = (i as u64 + 1).into();
-            serde_json::from_value(v).unwrap()
-        })
-        .collect()
+    let mut log = String::new();
+    for (i, mut v) in values.into_iter().enumerate() {
+        v["seq"] = (i as u64 + 1).into();
+        log.push_str(&v.to_string());
+        log.push('\n');
+    }
+    log
 }
 
 /// Makes the ids of inputs, turns and tool calls unique to one

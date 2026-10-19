@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69",
   "cases": {
     "changes.open": {
       "p50_us": 2731,
@@ -238,6 +238,12 @@
       "samples": 60,
       "provisional": true
     },
+    "session.decode": {
+      "p50_us": 44909,
+      "p95_us": 46484,
+      "max_us": 46484,
+      "samples": 5
+    },
     "session.open": {
       "p50_us": 9859,
       "p95_us": 10119,
@@ -386,6 +392,12 @@
       "p95_us": 1335,
       "max_us": 1485,
       "samples": 100
+    },
+    "window.switch": {
+      "p50_us": 4276,
+      "p95_us": 7708,
+      "max_us": 7708,
+      "samples": 10
     }
   }
 }
