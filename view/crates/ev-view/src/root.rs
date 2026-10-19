@@ -114,10 +114,10 @@ pub struct Root {
     /// The project whose placement menu shows, and where.
     placing: Option<(String, Point<Pixels>)>,
     /// An action that takes control from another client, armed by a
-    /// first click, by machine, session, and action.
-    armed: Option<String>,
-    /// Actions on their way, named as `armed` names them.
-    sending: HashSet<String>,
+    /// first click.
+    armed: Option<(Key, card::Act)>,
+    /// Actions on their way.
+    sending: HashSet<(Key, card::Act)>,
     /// The fastest frame interval the dots drawn last asked for, and the
     /// timer that redraws them; none when no drawn dot moves.
     frames: Cell<Option<Duration>>,
