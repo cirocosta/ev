@@ -6,12 +6,9 @@
     clippy::many_single_char_names,
     clippy::similar_names,
     clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
     clippy::items_after_statements,
-    clippy::too_many_lines,
-    clippy::needless_range_loop
+    clippy::too_many_lines
 )] // a numeric port of typed-array code
 
 use std::collections::{BTreeMap, HashSet};

@@ -9,11 +9,7 @@
     clippy::needless_range_loop
 )] // a port of typed-array code
 
-use super::layered::{Graph, Kind, Options, half_room};
-
-fn is_dummy(kind: Kind) -> bool {
-    matches!(kind, Kind::Dummy | Kind::Label)
-}
+use super::layered::{Graph, Options, half_room, is_dummy};
 
 /// Marks the edges between real nodes that would cross a dummy-to-dummy
 /// segment.
