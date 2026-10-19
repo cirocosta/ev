@@ -106,12 +106,19 @@ func (c *Client) follow(
 	o *FollowOptions,
 	handle func(event.Event) error,
 ) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	path := fmt.Sprintf("/v1/sessions/%s/events?after=%d", o.Session, o.After)
 	if o.Claim {
 		path += "&claim=1"
 	}
+	return stream(ctx, c, path, func(e event.Event) error { return next(o, e, handle) })
+}
+
+// stream decodes the JSON values of one NDJSON stream into handle until
+// the stream ends, ctx ends, handle fails, or nothing, keep-alives
+// included, arrives for silence.
+func stream[T any](ctx context.Context, c *Client, path string, handle func(T) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	request, err := c.request(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return err
@@ -129,12 +136,12 @@ func (c *Client) follow(
 	defer watchdog.Stop()
 	decoder := json.NewDecoder(response.Body)
 	for {
-		var e event.Event
-		if err := decoder.Decode(&e); err != nil {
+		var v T
+		if err := decoder.Decode(&v); err != nil {
 			return err
 		}
 		watchdog.Reset(silence)
-		if err := next(o, e, handle); err != nil {
+		if err := handle(v); err != nil {
 			return err
 		}
 	}

@@ -2,10 +2,7 @@ package client
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"net/http"
-	"time"
 
 	"github.com/cirocosta/ev/internal/voice"
 )
@@ -29,35 +26,10 @@ func (c *Client) ControlVoice(ctx context.Context, control voice.Control) (voice
 // the state first, until ctx ends, the stream breaks, or handle fails. It
 // does not reconnect.
 func (c *Client) FollowVoice(ctx context.Context, handle func(voice.Frame) error) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	request, err := c.request(ctx, http.MethodGet, "/v1/voice/events", nil)
-	if err != nil {
-		return err
-	}
-	response, err := c.stream.Do(request)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		data, _ := io.ReadAll(io.LimitReader(response.Body, maxResponse))
-		return responseError(response.StatusCode, data)
-	}
-	watchdog := time.AfterFunc(silence, cancel)
-	defer watchdog.Stop()
-	decoder := json.NewDecoder(response.Body)
-	for {
-		var f voice.Frame
-		if err := decoder.Decode(&f); err != nil {
-			return err
-		}
-		watchdog.Reset(silence)
+	return stream(ctx, c, "/v1/voice/events", func(f voice.Frame) error {
 		if f.Type == voice.FramePing {
-			continue
+			return nil
 		}
-		if err := handle(f); err != nil {
-			return err
-		}
-	}
+		return handle(f)
+	})
 }
