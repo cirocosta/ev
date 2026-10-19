@@ -26,6 +26,29 @@ pub mod perf;
 /// page of 200 facts would take tens of milliseconds a frame.
 const SHOWN: usize = 40;
 
+/// A fact in a session's panel shows about three lines of the
+/// inspector, cut at a word, until the reader asks for more.
+const CLAMP_CHARS: usize = 90;
+
+/// The start of inline text, cut at the last space before `max`
+/// characters, with an ellipsis; spans past the cut end there.
+pub fn cut(inline: &crate::markdown::Inline, max: usize) -> crate::markdown::Inline {
+    let Some((limit, _)) = inline.text.char_indices().nth(max) else {
+        return inline.clone();
+    };
+    let at = inline.text[..limit].rfind(' ').unwrap_or(limit);
+    let spans = inline
+        .spans
+        .iter()
+        .filter(|(r, _)| r.start < at)
+        .map(|(r, span)| (r.start..r.end.min(at), *span))
+        .collect();
+    crate::markdown::Inline {
+        text: format!("{}\u{2026}", inline.text[..at].trim_end()),
+        spans,
+    }
+}
+
 /// How long a forgotten fact can be brought back with Undo.
 const UNDO_FOR: Duration = Duration::from_secs(10);
 
@@ -74,9 +97,54 @@ pub struct Shown {
     pub written: Option<((usize, usize), String)>,
     /// Where a memory message or search first showed it.
     pub recalled: Option<(usize, usize)>,
-    /// The server no longer keeps it: a person or consolidation forgot
-    /// or merged it since.
-    pub gone: bool,
+    /// Whether the server still keeps it.
+    pub gone: Gone,
+    /// Its text as inline Markdown, parsed once.
+    pub inline: crate::markdown::Inline,
+}
+
+impl Shown {
+    fn new(fact: Fact, gone: Gone) -> Self {
+        let inline = crate::markdown::inline(&fact.text);
+        Self {
+            fact,
+            written: None,
+            recalled: None,
+            gone,
+            inline,
+        }
+    }
+}
+
+/// What became of a fact the session met.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gone {
+    /// The server keeps it.
+    No,
+    /// A person or the model forgot it since.
+    Forgotten,
+    /// Consolidation merged it into the fact with this id.
+    Replaced(String),
+}
+
+/// The second line of a session's row in words: a link to where the
+/// session met the fact, and what became of the fact since, if anything.
+pub fn provenance(row: &Shown) -> (Option<&'static str>, Option<&'static str>) {
+    let action = row.written.as_ref().map(|(_, a)| a.as_str());
+    let link = match action {
+        Some("update") => Some("Updated in this session"),
+        Some("forget") => Some("Forgotten in this session"),
+        Some(_) => Some("Added in this session"),
+        None => row.recalled.map(|_| "Recalled in this session"),
+    };
+    let state = match &row.gone {
+        Gone::No => None,
+        Gone::Replaced(_) => Some("Replaced by consolidation"),
+        // the link already says it when the session forgot it.
+        Gone::Forgotten if action == Some("forget") => None,
+        Gone::Forgotten => Some("Forgotten since"),
+    };
+    (link, state)
 }
 
 /// The fact being edited, or the new one being written.
@@ -108,6 +176,10 @@ pub struct MemoryPanel {
     uses: Vec<MemoryUse>,
     /// Facts whose latest change consolidation made, with why.
     tidied: HashMap<String, Tidy>,
+    /// Forgotten facts consolidation merged into another, by that one.
+    replaced: HashMap<String, String>,
+    /// Long facts the reader opened in full, in a session's panel.
+    expanded: HashSet<String>,
     /// The rows to draw, built when the facts change, not per frame.
     rows: Vec<Shown>,
     proposals: Vec<Proposal>,
@@ -159,6 +231,8 @@ impl MemoryPanel {
             order: Vec::new(),
             uses: Vec::new(),
             tidied: HashMap::new(),
+            replaced: HashMap::new(),
+            expanded: HashSet::new(),
             rows: Vec::new(),
             proposals: Vec::new(),
             project: String::new(),
@@ -197,7 +271,11 @@ impl MemoryPanel {
 
     /// Holds a listing, as if the server had answered it.
     pub fn set_list(&mut self, mut list: MemoryList, proposals: Vec<Proposal>) {
-        let facts = std::mem::take(&mut list.facts);
+        // a session's listing holds forgotten facts, to tell what became
+        // of those it met; only kept facts show as kept.
+        let mut facts = std::mem::take(&mut list.facts);
+        facts.retain(|f| !f.forgotten);
+        self.replaced = std::mem::take(&mut list.replaced);
         self.order = facts.iter().map(|f| f.id.clone()).collect();
         self.current = Some(facts.into_iter().map(|f| (f.id.clone(), f)).collect());
         if !list.project.is_empty() {
@@ -308,19 +386,18 @@ impl MemoryPanel {
         let empty = HashMap::new();
         let current = self.current.as_ref().unwrap_or(&empty);
         match &self.scope {
-            Scope::Session(id) => {
-                session_rows(&self.uses, current, &self.order, id, self.current.is_some())
-            }
+            Scope::Session(id) => session_rows(
+                &self.uses,
+                current,
+                &self.order,
+                id,
+                self.current.is_some().then_some(&self.replaced),
+            ),
             _ => self
                 .order
                 .iter()
                 .filter_map(|id| current.get(id))
-                .map(|f| Shown {
-                    fact: f.clone(),
-                    written: None,
-                    recalled: None,
-                    gone: false,
-                })
+                .map(|f| Shown::new(f.clone(), Gone::No))
                 .collect(),
         }
     }
@@ -451,6 +528,13 @@ impl MemoryPanel {
             fact,
             _expire: expire,
         });
+    }
+
+    /// Brings back a fact the session met that was forgotten since.
+    fn restore(&mut self, id: &str, cx: &mut Context<Self>) {
+        let mut change = self.change_of(id);
+        change.forgotten = Some(false);
+        self.change(id.to_string(), change, cx);
     }
 
     fn undo_forget(&mut self, cx: &mut Context<Self>) {
@@ -636,31 +720,30 @@ pub fn session_rows(
     current: &HashMap<String, Fact>,
     order: &[String],
     session: &str,
-    listed: bool,
+    replaced: Option<&HashMap<String, String>>,
 ) -> Vec<Shown> {
     let mut rows: Vec<Shown> = Vec::new();
     let met: HashSet<&str> = uses.iter().map(|u| u.fact.id.as_str()).collect();
     for u in uses {
-        let (fact, gone) = match current.get(&u.fact.id) {
-            Some(f) => (f.clone(), false),
-            None => (u.fact.clone(), listed || u.fact.forgotten),
+        let (fact, gone) = match (current.get(&u.fact.id), replaced) {
+            (Some(f), _) => (f.clone(), Gone::No),
+            (None, Some(replaced)) => match replaced.get(&u.fact.id) {
+                Some(into) => (u.fact.clone(), Gone::Replaced(into.clone())),
+                None => (u.fact.clone(), Gone::Forgotten),
+            },
+            // before the server answers, the log's version shows.
+            (None, None) if u.fact.forgotten => (u.fact.clone(), Gone::Forgotten),
+            (None, None) => (u.fact.clone(), Gone::No),
         };
-        rows.push(Shown {
-            fact,
-            written: u.written.map(|at| (at, u.action.clone())),
-            recalled: u.recalled,
-            gone,
-        });
+        let mut row = Shown::new(fact, gone);
+        row.written = u.written.map(|at| (at, u.action.clone()));
+        row.recalled = u.recalled;
+        rows.push(row);
     }
     for id in order {
         let Some(f) = current.get(id) else { continue };
         if f.level == LEVEL_SESSION && f.scope == session && !met.contains(id.as_str()) {
-            rows.push(Shown {
-                fact: f.clone(),
-                written: None,
-                recalled: None,
-                gone: false,
-            });
+            rows.push(Shown::new(f.clone(), Gone::No));
         }
     }
     rows
@@ -718,32 +801,10 @@ impl MemoryPanel {
         let editing = self.editing.as_ref().filter(|e| e.id == f.id);
         let busy = self.busy.contains(&f.id);
         let group = format!("fact-{}", f.id);
+        let gone = row.gone != Gone::No;
         let text: AnyElement = match editing {
             Some(e) => editor_box(&e.editor, e.saving).into_any_element(),
-            None if row.gone => div()
-                .flex_1()
-                .min_w_0()
-                .text_color(theme::faint())
-                .child(f.text.clone())
-                .into_any_element(),
-            None => {
-                let (view, id, seed) = (view.clone(), f.id.clone(), f.text.clone());
-                clickable(ElementId::Name(format!("fact-text-{}", f.id).into()))
-                    .flex_1()
-                    .min_w_0()
-                    .px_1()
-                    .mx(px(-4.))
-                    .rounded(px(4.))
-                    .cursor_text()
-                    .text_color(theme::text())
-                    .hover(|t| t.bg(theme::hover()))
-                    .on_click(move |_, _, cx| {
-                        let (id, seed) = (id.clone(), seed.clone());
-                        view.update(cx, |p, cx| p.start_edit(id, &seed, cx));
-                    })
-                    .child(f.text.clone())
-                    .into_any_element()
-            }
+            None => self.text(row, gone, view),
         };
         let head = div()
             .flex()
@@ -751,16 +812,22 @@ impl MemoryPanel {
             .gap_2()
             .child(cards::level_chip(&f.level).mt(px(2.)))
             .child(text);
+        // the actions follow the words, so they stay near the text on a
+        // wide page.
         let meta = div()
+            .min_w_0()
             .flex()
+            .flex_wrap()
             .items_center()
             .min_h(px(20.))
-            .child(div().flex_1().min_w_0().child(self.meta(row, now, view)))
-            .when(editing.is_none() && !row.gone, |d| {
-                d.child(Self::actions(f, &group, view))
+            .child(self.meta(row, now, view))
+            .when(editing.is_none() && !gone, |d| {
+                d.child(Self::actions(f, &group, view).ml_1p5())
             });
         let mut row_el = div()
             .group(group)
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_0p5()
@@ -772,6 +839,57 @@ impl MemoryPanel {
             row_el = row_el.child(self.move_choices(f, view));
         }
         row_el.into_any_element()
+    }
+
+    /// A fact's words as inline Markdown: faint once gone, a click to edit
+    /// otherwise; in a session's panel, a long fact shows three lines
+    /// until the reader asks for more.
+    fn text(&self, row: &Shown, gone: bool, view: &Entity<Self>) -> AnyElement {
+        let f = &row.fact;
+        let clamp = matches!(self.scope, Scope::Session(_))
+            && f.text.chars().count() > CLAMP_CHARS
+            && !self.expanded.contains(&f.id);
+        let shown = if clamp {
+            cut(&row.inline, CLAMP_CHARS)
+        } else {
+            row.inline.clone()
+        };
+        let words = div().w_full().child(crate::markdown::render_text(&shown));
+        let body: AnyElement = if gone {
+            div()
+                .text_color(theme::faint())
+                .child(words)
+                .into_any_element()
+        } else {
+            let (view, id, seed) = (view.clone(), f.id.clone(), f.text.clone());
+            clickable(ElementId::Name(format!("fact-text-{}", f.id).into()))
+                .px_1()
+                .mx(px(-4.))
+                .rounded(px(4.))
+                .cursor_text()
+                .text_color(theme::text())
+                .hover(|t| t.bg(theme::hover()))
+                .on_click(move |_, _, cx| {
+                    let (id, seed) = (id.clone(), seed.clone());
+                    view.update(cx, |p, cx| p.start_edit(id, &seed, cx));
+                })
+                .child(words)
+                .into_any_element()
+        };
+        let mut column = div().flex_1().min_w_0().flex().flex_col().child(body);
+        if clamp {
+            let (view, id) = (view.clone(), f.id.clone());
+            column = column.child(link(format!("more-{}", f.id), "more").text_xs().on_click(
+                move |_, _, cx| {
+                    let id = id.clone();
+                    view.update(cx, |p, cx| {
+                        p.expanded.insert(id);
+                        cx.notify();
+                    });
+                },
+            ));
+        }
+        column.into_any_element()
     }
 
     /// Pin, move, and forget: quiet icons that show under the pointer,
@@ -831,32 +949,29 @@ impl MemoryPanel {
         let f = &row.fact;
         let mut parts = div()
             .pl(px(LEVEL_INDENT))
+            .min_w_0()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap_1p5()
+            .gap_x_1p5()
             .text_xs()
             .text_color(theme::faint());
-        let jump = row.written.as_ref().map(|(at, action)| {
-            let verb = match action.as_str() {
-                "update" => "Updated here",
-                "forget" => "Forgotten here",
-                _ => "Added here",
-            };
-            (*at, verb)
-        });
-        let jump = jump.or(row.recalled.map(|at| (at, "Recalled")));
-        if let Some(((entry, item), verb)) = jump {
+        let (words, state) = provenance(row);
+        let at = row.written.as_ref().map(|(at, _)| *at).or(row.recalled);
+        if let (Some(words), Some((entry, item))) = (words, at) {
             let view = view.clone();
             parts = parts.child(
-                link(format!("jump-{}", f.id), verb).on_click(move |_, _, cx| {
+                link(format!("jump-{}", f.id), words).on_click(move |_, _, cx| {
                     view.update(cx, |_, cx| cx.emit(JumpTo(entry, item)));
                 }),
             );
         } else if let Some(source) = self.source(f, view) {
             parts = parts.child(source);
         }
-        if row.gone {
-            return parts.child(div().child("No longer kept"));
+        if let Some(state) = state {
+            return parts
+                .child(div().child(state))
+                .children(self.recover(row, view));
         }
         if let Some(updated) = f.updated {
             parts = parts.child(div().child(theme::ago(updated, now)));
@@ -876,6 +991,28 @@ impl MemoryPanel {
                 );
         }
         parts
+    }
+
+    /// The way back for a fact the session met that is gone: Undo of the
+    /// merge that replaced it, or Restore of a forgotten one.
+    fn recover(&self, row: &Shown, view: &Entity<Self>) -> Option<AnyElement> {
+        let (view, id) = (view.clone(), row.fact.id.clone());
+        match &row.gone {
+            Gone::Replaced(into) if self.tidied.contains_key(into) => {
+                let into = into.clone();
+                Some(
+                    link(format!("unmerge-{id}"), "Undo")
+                        .on_click(move |_, _, cx| view.update(cx, |p, cx| p.undo_tidy(&into, cx)))
+                        .into_any_element(),
+                )
+            }
+            Gone::Forgotten => Some(
+                link(format!("restore-{id}"), "Restore")
+                    .on_click(move |_, _, cx| view.update(cx, |p, cx| p.restore(&id, cx)))
+                    .into_any_element(),
+            ),
+            _ => None,
+        }
     }
 
     /// Who added a fact, a link to the session when a model did.
@@ -977,7 +1114,13 @@ impl MemoryPanel {
                     .font_weight(FontWeight::MEDIUM)
                     .child(format!("Suggested: {what}")),
             )
-            .child(div().text_color(theme::text()).child(p.text.clone()))
+            .child(
+                div()
+                    .text_color(theme::text())
+                    .child(crate::markdown::render_text(&crate::markdown::inline(
+                        &p.text,
+                    ))),
+            )
             .child(
                 div()
                     .text_xs()
@@ -1211,27 +1354,27 @@ mod tests {
         }
     }
 
+    fn used(id: &str, level: &str, text: &str, recalled: bool, action: &str) -> MemoryUse {
+        MemoryUse {
+            fact: fact(id, level, text),
+            recalled: recalled.then_some((0, 1)),
+            written: (!action.is_empty()).then_some((0, 4)),
+            action: action.into(),
+        }
+    }
+
     #[test]
     fn a_session_shows_what_it_met_as_it_is_now_then_its_own() {
         let uses = vec![
-            MemoryUse {
-                fact: fact("m1", LEVEL_PROJECT, "old text"),
-                recalled: Some((0, 1)),
-                written: None,
-                action: String::new(),
-            },
-            MemoryUse {
-                fact: fact("m2", LEVEL_MACHINE, "forgotten since"),
-                recalled: None,
-                written: Some((0, 4)),
-                action: "add".into(),
-            },
+            used("m1", LEVEL_PROJECT, "old text", true, ""),
+            used("m2", LEVEL_MACHINE, "forgotten since", false, "add"),
+            used("m5", LEVEL_PROJECT, "merged away", true, ""),
         ];
-        // before the server answers, the log's versions show.
-        let rows = session_rows(&uses, &HashMap::new(), &[], "s", false);
-        assert_eq!(rows.len(), 2);
+        // before the server answers, the log's versions show as kept.
+        let rows = session_rows(&uses, &HashMap::new(), &[], "s", None);
+        assert!(rows.iter().all(|r| r.gone == Gone::No));
         let current: HashMap<_, _> = [
-            ("m1".to_string(), fact("m1", LEVEL_PROJECT, "new text")),
+            ("m1".to_string(), fact("m1", LEVEL_PROJECT, "new `text`")),
             (
                 "m3".to_string(),
                 fact("m3", LEVEL_SESSION, "added by a person"),
@@ -1240,10 +1383,78 @@ mod tests {
         ]
         .into();
         let order = ["m4", "m3", "m1"].map(String::from);
-        let rows = session_rows(&uses, &current, &order, "s", true);
-        let texts: Vec<_> = rows.iter().map(|r| r.fact.text.as_str()).collect();
-        assert_eq!(texts, ["new text", "forgotten since", "added by a person"]);
-        assert!(rows[1].gone && !rows[0].gone);
-        assert_eq!(rows[0].recalled, Some((0, 1)));
+        let replaced: HashMap<_, _> = [("m5".to_string(), "m1".to_string())].into();
+        let rows = session_rows(&uses, &current, &order, "s", Some(&replaced));
+        let texts: Vec<_> = rows.iter().map(|r| r.inline.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "new text",
+                "forgotten since",
+                "merged away",
+                "added by a person"
+            ]
+        );
+        let gone: Vec<_> = rows.iter().map(|r| r.gone.clone()).collect();
+        assert_eq!(
+            gone,
+            [
+                Gone::No,
+                Gone::Forgotten,
+                Gone::Replaced("m1".into()),
+                Gone::No
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_fact_is_cut_at_a_word_with_its_code() {
+        let fact = crate::markdown::inline("Run `TZ=UTC make test` before every commit please");
+        let short = cut(&fact, 24);
+        assert_eq!(short.text, "Run TZ=UTC make test\u{2026}");
+        assert_eq!(short.spans.len(), 1);
+        assert_eq!(cut(&fact, 500), fact);
+    }
+
+    #[test]
+    fn provenance_says_where_the_session_met_a_fact_and_what_became_of_it() {
+        let row = |action: &str, recalled: bool, gone: Gone| {
+            let mut row = Shown::new(fact("m1", LEVEL_PROJECT, "x"), gone);
+            row.written = (!action.is_empty()).then(|| ((0, 4), action.to_string()));
+            row.recalled = recalled.then_some((0, 1));
+            row
+        };
+        for (shown, want) in [
+            (
+                row("add", false, Gone::No),
+                (Some("Added in this session"), None),
+            ),
+            (
+                row("update", true, Gone::No),
+                (Some("Updated in this session"), None),
+            ),
+            (
+                row("", true, Gone::No),
+                (Some("Recalled in this session"), None),
+            ),
+            (row("", false, Gone::No), (None, None)),
+            (
+                row("add", false, Gone::Replaced("m2".into())),
+                (
+                    Some("Added in this session"),
+                    Some("Replaced by consolidation"),
+                ),
+            ),
+            (
+                row("", true, Gone::Forgotten),
+                (Some("Recalled in this session"), Some("Forgotten since")),
+            ),
+            (
+                row("forget", false, Gone::Forgotten),
+                (Some("Forgotten in this session"), None),
+            ),
+        ] {
+            assert_eq!(provenance(&shown), want, "{shown:?}");
+        }
     }
 }

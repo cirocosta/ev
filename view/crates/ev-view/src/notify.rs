@@ -32,6 +32,9 @@ pub enum InboxEvent {
     Raised(Key),
     /// The reader opened a notification's session.
     Open { machine: String, session: String },
+    /// The reader opened memory's proposals: the project's page, by its
+    /// key, or else the machine's.
+    OpenMemory { machine: String, repo: String },
     /// Something the hover card of a session may show changed.
     Changed { machine: String, session: String },
 }
@@ -353,9 +356,15 @@ impl Inbox {
             return;
         };
         let session = n.target.session.clone();
+        let memory = (n.kind == "memory").then(|| n.target.repo.clone());
         self.read(std::slice::from_ref(key), cx);
         self.open = false;
-        if !session.is_empty() {
+        if let Some(repo) = memory.filter(|_| session.is_empty()) {
+            cx.emit(InboxEvent::OpenMemory {
+                machine: key.0.clone(),
+                repo,
+            });
+        } else if !session.is_empty() {
             cx.emit(InboxEvent::Open {
                 machine: key.0.clone(),
                 session,
