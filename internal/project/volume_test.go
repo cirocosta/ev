@@ -292,28 +292,56 @@ func TestUnsupportedHistoricalLayoutUntouched(t *testing.T) {
 	}
 }
 
-func TestMaterializationRejectsConversionsAndGitlinks(t *testing.T) {
-	for _, attr := range []string{"text", "eol=crlf", "ident", "working-tree-encoding=UTF-16", "filter=lfs"} {
-		t.Run(attr, func(t *testing.T) {
-			p, w, _ := fixture(t)
-			if err := os.WriteFile(
-				filepath.Join(w.Endpoint, ".gitattributes"),
-				[]byte("file "+attr+"\n"),
-				0o600,
-			); err != nil {
-				t.Fatal(err)
-			}
-			// Add only the attributes file: conversion must not run in the test source.
-			fixtureGit(t, w.Endpoint, "add", ".gitattributes")
-			fixtureGit(t, w.Endpoint, "commit", "-m", "unsupported attributes")
-			base, err := p.Select(context.Background(), w)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := p.Checkout(context.Background(), w, base, RecipeKey(w, base)); err == nil {
-				t.Fatal("conversion accepted")
-			}
-		})
+// TestCheckoutLikeAClone checks out what a clone without external
+// filters would: built-in conversions apply, LFS files stay pointers and
+// submodules stay empty directories.
+func TestCheckoutLikeAClone(t *testing.T) {
+	p, w, _ := fixture(t)
+	attrs := "file text eol=crlf\n*.bin filter=lfs diff=lfs merge=lfs -text\n"
+	if err := os.WriteFile(
+		filepath.Join(w.Endpoint, ".gitattributes"),
+		[]byte(attrs),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Endpoint, "file"), []byte("a\nb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pointer := "version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 1\n"
+	if err := os.WriteFile(
+		filepath.Join(w.Endpoint, "large.bin"),
+		[]byte(pointer),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, w.Endpoint, "add", ".gitattributes", "file", "large.bin")
+	commit := fixtureGit(t, w.Endpoint, "rev-parse", "HEAD")
+	fixtureGit(t, w.Endpoint, "update-index", "--add", "--cacheinfo", "160000,"+commit+",module")
+	fixtureGit(t, w.Endpoint, "commit", "-m", "attributes and a submodule")
+	ctx := context.Background()
+	base, err := p.Select(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"file": "a\r\nb\r\n", "large.bin": pointer} {
+		data, err := os.ReadFile(filepath.Join(w.Path, name))
+		if err != nil || string(data) != want {
+			t.Fatalf("%s = %q (%v), want %q", name, data, err, want)
+		}
+	}
+	if entries, err := os.ReadDir(
+		filepath.Join(w.Path, "module"),
+	); err != nil ||
+		len(entries) != 0 {
+		t.Fatalf("submodule directory: %v %v", entries, err)
+	}
+	if status := fixtureGit(t, w.Path, "status", "--porcelain"); status != "" {
+		t.Fatalf("status = %q", status)
 	}
 }
 
@@ -601,4 +629,41 @@ func TestVerifyAcceptsOlderOwnerRecords(t *testing.T) {
 	if err := p.Verify(w, recipe); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestCheckoutRefusesGitAliasPaths(t *testing.T) {
+	for _, alias := range []string{".git", ".GIT", ".git.", "git~1"} {
+		t.Run(alias, func(t *testing.T) {
+			p, w, _ := fixture(t)
+			blob := fixtureGitInput(t, w.Endpoint, "[core]\n", "hash-object", "-w", "--stdin")
+			inner := fixtureGitInput(t, w.Endpoint, "100644 blob "+blob+"\tconfig\n", "mktree")
+			outer := fixtureGitInput(t, w.Endpoint, "040000 tree "+inner+"\t"+alias+"\n", "mktree")
+			commit := fixtureGit(t, w.Endpoint, "commit-tree", "-m", "alias", outer)
+			fixtureGit(t, w.Endpoint, "update-ref", "refs/heads/main", commit)
+			ctx := context.Background()
+			base, err := p.Select(ctx, w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err == nil {
+				t.Fatal("checked out a .git alias")
+			}
+			if _, err := os.Lstat(w.Path); !os.IsNotExist(err) {
+				t.Fatal("published a workspace with a .git alias")
+			}
+		})
+	}
+}
+
+func fixtureGitInput(t *testing.T, dir, input string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	cmd.Stdin = strings.NewReader(input)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return strings.TrimSpace(string(out))
 }

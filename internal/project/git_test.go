@@ -206,8 +206,13 @@ func TestProvisionDisablesFiltersAndHooks(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Select(context.Background(), w); err == nil {
-		t.Fatal("required filter accepted")
+	// a required filter, as git-lfs installs, does not block projects:
+	// bare caches and workspace checkouts never run configured filters.
+	if _, err := p.Select(context.Background(), w); err != nil {
+		t.Fatalf("required filter refused: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("required filter executed")
 	}
 }
 

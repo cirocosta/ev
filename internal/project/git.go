@@ -192,9 +192,9 @@ func (p *Provisioner) ensureRepository(ctx context.Context, path, endpoint strin
 	return validateRepository(ctx, path, endpoint)
 }
 
-// git keeps authentication/routing config but strips repository/config injection.
-// Empty overrides disable every configured external checkout filter. Required
-// filters are rejected rather than silently yielding an incomplete checkout.
+// git runs a command on a bare cache: it keeps the user's
+// authentication and routing configuration but strips repository and
+// environment injection. Bare repositories never run checkout filters.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	prefix := []string{
 		"-c",
@@ -216,12 +216,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 		"-c",
 		"gc.auto=0", "-c", "maintenance.auto=false",
 	}
-	env := gitEnvironment()
-	filters, err := filterOverrides(ctx, dir, env, prefix)
-	if err != nil {
-		return "", err
-	}
-	return runGit(ctx, dir, env, append(append(prefix, filters...), args...))
+	return runGit(ctx, dir, gitEnvironment(), append(prefix, args...))
 }
 
 func gitEnvironment() []string {
@@ -234,38 +229,6 @@ func gitEnvironment() []string {
 	return append(env, "GIT_TERMINAL_PROMPT=0")
 }
 
-func filterOverrides(ctx context.Context, dir string, env, prefix []string) ([]string, error) {
-	out, err := runGit(
-		ctx,
-		dir,
-		env,
-		append(
-			prefix,
-			"config",
-			"--name-only",
-			"--get-regexp",
-			`^filter\..*\.(clean|smudge|process|required)$`,
-		),
-	)
-	if err != nil && out == "" { // git config exits 1 for no matching keys.
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-			return nil, err
-		}
-	}
-	var overrides []string
-	for key := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-		if key == "" {
-			continue
-		}
-		if err := checkFilter(ctx, dir, env, prefix, key); err != nil {
-			return nil, err
-		}
-		overrides = append(overrides, "-c", key+"=")
-	}
-	return overrides, nil
-}
-
 type boundedOutput struct{ bytes.Buffer }
 
 func (b *boundedOutput) Write(data []byte) (int, error) {
@@ -275,19 +238,14 @@ func (b *boundedOutput) Write(data []byte) (int, error) {
 	return b.Buffer.Write(data)
 }
 
-// command runs git in its own process group, so that cancellation also
+// runGit runs git in its own process group, so that cancellation also
 // ends the helpers it starts.
-func command(ctx context.Context, dir string, env, args []string) *exec.Cmd {
+func runGit(ctx context.Context, dir string, env, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir, cmd.Env = dir, env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
-	return cmd
-}
-
-func runGit(ctx context.Context, dir string, env, args []string) (string, error) {
-	cmd := command(ctx, dir, env, args)
 	var out boundedOutput
 	cmd.Stdout = &out
 	// Never expose stderr, which can contain credentials from helpers.
@@ -345,18 +303,6 @@ func (p *Provisioner) Boundary(cwd string) (string, string, error) {
 		return "", "", err
 	}
 	return id, path, nil
-}
-
-func checkFilter(ctx context.Context, dir string, env, prefix []string, key string) error {
-	if strings.HasSuffix(key, ".required") {
-		value, e := runGit(ctx, dir, env, append(prefix, "config", "--bool", "--get", key))
-		if e != nil || strings.TrimSpace(value) == "true" {
-			return errors.New(
-				"required Git checkout filters are unsupported; configure a filter-free repository",
-			)
-		}
-	}
-	return nil
 }
 
 func lockFile(ctx context.Context, path string) (func(), error) {

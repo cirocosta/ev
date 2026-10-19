@@ -199,38 +199,36 @@ Project creation flags have these limits:
 
 ### Storage, limits, and inspection
 
-A volume is a directory containing a working tree and a complete private
+A workspace is a directory containing a working tree and a complete private
 `.git`, not a mounted disk or a linked Git worktree. Workspaces have
 independent files, objects, refs, index, and configuration. They do not
 use alternates, shared hardlinks, or another checkout's Git administration.
-The selected commit's full ancestry is available locally. Acquisition
-caches and reusable seeds accelerate creation but are not needed to keep
-a ready workspace's history usable.
+The selected commit's full ancestry is available locally. The acquisition
+cache speeds up creation but is not needed to keep a ready workspace's
+history usable.
 
-On macOS, ev attempts copy-on-write (COW) cloning for each regular file.
-Unsupported cloning and cross-device copies fall back to ordinary copies;
-other copy errors fail visibly. Linux uses ordinary copies. COW is an
-optional copy optimization, not a promise of faster end-to-end creation.
-Neither independent Git storage nor COW is a sandbox: tools still run as
-the server user under the session's permission mode.
+Each workspace is a local clone of the project's acquisition cache: it
+copies the cache's object files, then checks out the selected commit.
+Independent Git storage is not a sandbox: tools still run as the server
+user under the session's permission mode.
 
 The current materialization recipe, `git-copy-v1`, supports SHA-1 Git
-repositories with full history and raw file blobs. It does not support
-shallow or promisor/partial history, submodule gitlinks, Git LFS, or
-checkout conversions such as text/EOL, encoding, and ident attributes.
-External checkout filters and hooks do not run; required filters are
-rejected. Do not use this path for repositories that need those transforms.
-Tree size, depth, path, and administration checks can also reject a
-repository. The recipe identity binds the endpoint, selected commit,
-object format, and content policy, not the alias or COW availability.
+repositories with full history. It does not support shallow or
+promisor/partial history. Checkout applies the tree's attributes, such as
+text/EOL conversion, as any clone does. External filters and hooks do not
+run: Git LFS files stay pointer files and submodules stay empty
+directories. Git rejects tree paths that alias `.git`. The recipe identity
+binds the endpoint, selected commit, object format, and content policy,
+not the alias.
 
 The executing server stores workspaces under
 `$EV_STATE/managed/workspaces/ID`, acquisition repositories under
-`managed/repositories/`, reusable seeds under `managed/seeds/`, and
-publication stages and ownership records under `managed/staging/` and
-`managed/owners/`. Closing a session or stopping the server does not remove
-these resources. There is no automatic garbage collection or supported
-cleanup command for them.
+`managed/repositories/`, and publication stages under `managed/staging/`.
+Each workspace keeps its ownership record in `.git/ev-owner.json`.
+Earlier versions also kept `managed/seeds/` and `managed/owners/`; ev no
+longer reads them. Closing a session or stopping the server does not
+remove these resources. There is no automatic garbage collection or
+supported cleanup command for them.
 
 If provisioning reports a missing workspace, conflicting ownership, or
 an incomplete or unknown stage, preserve the resources and session log
@@ -245,7 +243,7 @@ GIT_OPTIONAL_LOCKS=0 git -C "$WORKSPACE" status --short
 GIT_OPTIONAL_LOCKS=0 git -C "$WORKSPACE" log -1 --oneline
 ```
 
-Do not edit ownership markers, seeds, caches, or journal events to force
+Do not edit ownership records, caches, or journal events to force
 recovery. Keep any uncommitted work and commits before considering manual
 removal. Session logs are the authority for managed identity and readiness,
 not the current catalog or a directory name alone. Project instruction and
