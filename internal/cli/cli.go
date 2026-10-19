@@ -20,7 +20,11 @@ Usage:
   ev [flags] [PROMPT]           start an interactive session
   ev ask [flags] PROMPT         run one turn and print the answer
   ev resume [flags] [ID|last]   attach to a session
-  ev sessions [--remote NAME]   list sessions, on every machine
+  ev sessions [--remote NAME] [--project ALIAS]
+                               list sessions; optionally filter by repository key
+  ev projects [--remote NAME]  list the selected server's configured projects
+  ev projects show ALIAS [--remote NAME]
+                               show one configured project
   ev machines                   list the machines of your tailnet
   ev view [open ID]             open ev-view, the native session viewer
   ev close [--remote NAME] ID   end a session
@@ -38,6 +42,16 @@ Flags:
   --model ID             model (default from ~/.ev/settings.json)
   --effort LEVEL         reasoning effort
   --permissions MODE     full-access (default) or ask
+
+Projects:
+  --project ALIAS        create a new workspace; mutually exclusive with --cwd
+                         with ev sessions: filter sessions by repository key
+  --base BRANCH          remote base branch override (requires --project)
+  --project-retry ID     retry with the original target and saved request;
+                         no creation overrides
+
+  Project creation and retry require an interactive terminal with ev;
+  not supported by ev ask, ev resume, or piped/redirected prompts.
 `
 
 // IO holds the process streams and environment.
