@@ -15,14 +15,6 @@ impl Render for Root {
         let _trace = crate::perf::span("root");
         theme::set_appearance(window.appearance());
         self.focus_pending_composer(window, cx);
-        // the main view redraws only when it changes, not on each frame of
-        // the sidebar's dots.
-        let cached = |view: AnyView| {
-            let mut style = StyleRefinement::default();
-            style.size.width = Some(gpui::relative(1.).into());
-            style.size.height = Some(gpui::relative(1.).into());
-            view.cached(style)
-        };
         let view = match (&self.page, &self.session) {
             (Some(page), _) => Some(page.view()),
             (None, Some(session)) => Some(session.clone().into()),
@@ -31,8 +23,8 @@ impl Render for Root {
         #[cfg(test)]
         let view = view.or_else(|| self.probe.clone());
         let view = view.unwrap_or_else(|| self.empty_view.clone().into());
-        let main = div().flex_1().min_w_0().h_full().child(cached(view));
         let width = crate::layout::Panes::sidebar_width(cx);
+        let main = main_pane(view, width);
         let mut style = StyleRefinement::default();
         style.size.width = Some(px(width).into());
         style.size.height = Some(gpui::relative(1.).into());
@@ -69,7 +61,7 @@ impl Render for Root {
             }))
             .on_drag_move(|e: &DragMoveEvent<SidebarEdge>, _, cx| {
                 let width = f32::from(e.event.position.x - e.bounds.left());
-                crate::layout::Panes::drag_sidebar_to(width, cx);
+                crate::layout::Panes::drag_sidebar_to(width, e.drag(cx).from, cx);
             })
             .on_drop(|_: &SidebarEdge, _, cx| crate::layout::Panes::save(cx))
             .size_full()
@@ -78,23 +70,28 @@ impl Render for Root {
             .text_color(theme::text())
             .font_family(theme::SANS)
             .text_base()
-            .child(sidebar)
+            .when(width > 0., |frame| frame.child(sidebar))
             .child(main)
             .child(crate::cards::resize_edge(
                 "sidebar-edge",
                 width - 3.,
-                SidebarEdge,
+                SidebarEdge {
+                    from: crate::layout::Panes::of(cx).sidebar,
+                },
                 crate::layout::Panes::reset_sidebar,
             ))
             .child(self.halos.clone())
             .children(self.voice.as_ref().map(|hub| hub.read(cx).meter.clone()))
-            .child(
-                div()
-                    .absolute()
-                    .left(bell.origin.x)
-                    .top(bell.origin.y)
-                    .child(overlay(self.bell.clone().into(), false)),
-            )
+            .when(width > 0., |frame| {
+                frame.child(
+                    div()
+                        .absolute()
+                        .left(bell.origin.x)
+                        .top(bell.origin.y)
+                        .child(overlay(self.bell.clone().into(), false)),
+                )
+            })
+            .child(sidebar_toggle(width))
             .child(overlay(self.toasts.clone().into(), true))
             .child(overlay(self.center.clone().into(), true))
             .children(self.editing.as_ref().map(|e| e.editor.clone()))
@@ -145,10 +142,67 @@ impl Root {
     }
 }
 
+fn main_pane(view: AnyView, width: f32) -> impl IntoElement {
+    // the main view redraws only when it changes, not on each frame of
+    // the sidebar's dots.
+    let mut style = StyleRefinement::default();
+    style.size.width = Some(gpui::relative(1.).into());
+    style.size.height = Some(gpui::relative(1.).into());
+    // pages own different headers (and the empty pane has none), so
+    // reserve window chrome outside the cached page when collapsed.
+    div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .when(width == 0., |main| {
+            main.child(
+                crate::cards::drag_region("collapsed-window-bar")
+                    .h(px(theme::BAR))
+                    .flex_none(),
+            )
+        })
+        .child(
+            div()
+                .debug_selector(|| "main-page".into())
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(view.cached(style)),
+        )
+}
+
+/// Stays reachable even when the sidebar takes no space.
+fn sidebar_toggle(width: f32) -> impl IntoElement {
+    let open = width > 0.;
+    crate::cards::clickable("sidebar-toggle")
+        .debug_selector(|| "sidebar-toggle".into())
+        .absolute()
+        // the native traffic lights start at x=16; leave their cluster
+        // and its trailing gap clear even when no sidebar is drawn.
+        .left(px(if open { width - 72. } else { 80. }))
+        .top(px((theme::BAR - 28.) / 2.))
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .bg(theme::ground())
+        .hover(|b| b.bg(theme::hover()))
+        .on_click(|_, _, cx| {
+            crate::layout::Panes::toggle_sidebar(cx);
+            crate::layout::Panes::save(cx);
+        })
+        .child(if open { "<" } else { ">" })
+}
+
 /// What a drag of the sidebar's edge carries; it draws nothing under the
 /// pointer.
 #[derive(Clone)]
-struct SidebarEdge;
+struct SidebarEdge {
+    from: f32,
+}
 
 impl Render for SidebarEdge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

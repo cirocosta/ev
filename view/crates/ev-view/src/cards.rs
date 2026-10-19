@@ -397,6 +397,15 @@ pub fn assistant(row: usize, text: &str, markdown: AnyElement, interrupted: bool
         .into_any_element()
 }
 
+/// Gives selection state an item identity independent of virtual list rows.
+pub(crate) fn selection_item(session: gpui::EntityId, key: Key, body: AnyElement) -> Stateful<Div> {
+    div()
+        .id(ElementId::Name(
+            format!("selection-item-{session:?}-{key:?}").into(),
+        ))
+        .child(body)
+}
+
 /// The width of the column that holds a call's mark, and where its rule
 /// hangs from.
 pub const MARK_WIDTH: f32 = 20.;
@@ -582,7 +591,7 @@ pub fn tool(
         };
         card = card.child(expanded_body(body, row, shown.full, show_all));
     }
-    card.into_any_element()
+    selection_item(view.entity_id(), key, card.into_any_element()).into_any_element()
 }
 
 /// A shell call that ran tests: a flask, red when any failed, and how
@@ -773,10 +782,14 @@ pub fn test_case(
         .overflow_hidden()
         .bg(theme::code_bg());
     if !case.message.is_empty() {
-        block = block.child(output_block(cap(&case.message), theme::code()));
+        block = block.child(output_block(
+            "case-message",
+            cap(&case.message),
+            theme::code(),
+        ));
     }
     if !case.location.is_empty() {
-        let location = output_block(case.location.clone(), theme::faint())
+        let location = output_block("case-location", case.location.clone(), theme::faint())
             .when(!case.message.is_empty(), |b| {
                 b.border_t_1().border_color(theme::border())
             });
@@ -1010,15 +1023,16 @@ pub fn child_status(text: String) -> AnyElement {
         .into_any_element()
 }
 
-fn output_block(text: String, color: gpui::Rgba) -> Div {
+fn output_block(id: &'static str, text: String, color: gpui::Rgba) -> Stateful<Div> {
     div()
+        .id(id)
         .px_3()
         .py_2()
         .font_family(theme::MONO)
         .text_xs()
         .line_height(relative(1.5))
         .text_color(color)
-        .child(text)
+        .child(crate::selection::plain(text))
 }
 
 /// Text cut to its first lines, unless the reader asked for all, and how
@@ -1062,7 +1076,7 @@ fn expanded_body(
     let show_diff = show_all.clone();
     let output = |text: &str, color| {
         let (text, hidden) = clip(text, full);
-        let block = output_block(text, color);
+        let block = output_block("output", text, color);
         if hidden == 0 {
             return block;
         }
@@ -1081,7 +1095,7 @@ fn expanded_body(
     };
     let content = match body {
         Body::Text(text) if empty(text) => {
-            panel_box.child(output_block("no output".into(), theme::faint()))
+            panel_box.child(output_block("output", "no output".into(), theme::faint()))
         }
         Body::Text(text) => panel_box.child(output(text, theme::code())),
         Body::Command {
@@ -1089,12 +1103,12 @@ fn expanded_body(
             output: out,
         } => {
             let content = panel_box.child(border::single(
-                output_block(command_text(command), theme::text())
+                output_block("command", command_text(command), theme::text())
                     .border_b_1()
                     .border_color(theme::border()),
             ));
             if empty(out) {
-                content.child(output_block("no output".into(), theme::faint()))
+                content.child(output_block("output", "no output".into(), theme::faint()))
             } else {
                 content.child(output(out, theme::muted()))
             }
@@ -1694,4 +1708,78 @@ pub fn setup_details(setup: &ev_protocol::Setup) -> AnyElement {
                 .child(format!("{}: {}", error.phase, error.message))
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod selection_identity_tests {
+    use super::*;
+    use gpui::{Context, Render, TestAppContext, Window};
+
+    struct Items;
+    impl Render for Items {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let session = cx.entity_id();
+            div().flex().flex_col().children((0..4).map(|item| {
+                let body = if item < 2 {
+                    crate::selection::plain(format!("answer {item}")).into_any_element()
+                } else {
+                    expanded_body(
+                        &Body::Command {
+                            command: format!("echo tool-{item}"),
+                            output: format!("tool-{item}"),
+                        },
+                        item,
+                        false,
+                        |_, _, _| {},
+                    )
+                    .into_any_element()
+                };
+                selection_item(
+                    session,
+                    Key {
+                        call: (item == 3).then_some((0, 2)),
+                        entry: 0,
+                        item: if item == 3 { 2 } else { item },
+                    },
+                    body,
+                )
+                .debug_selector(move || format!("selection-item-{item}"))
+            }))
+        }
+    }
+
+    #[gpui::test]
+    fn multiple_answers_and_tools_have_independent_selection_state(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Items);
+        cx.update(|window, cx| window.draw(cx).clear());
+        for item in 0..4 {
+            let bounds = cx
+                .debug_bounds(match item {
+                    0 => "selection-item-0",
+                    1 => "selection-item-1",
+                    2 => "selection-item-2",
+                    _ => "selection-item-3",
+                })
+                .unwrap();
+            let offset = if item < 2 {
+                gpui::point(px(1.), px(8.))
+            } else {
+                gpui::point(px(40.), px(20.))
+            };
+            let from = bounds.origin + offset;
+            let to = from + gpui::point(px(160.), px(0.));
+            cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_keystrokes("cmd-c");
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some(if item < 2 {
+                    format!("answer {item}")
+                } else {
+                    format!("$ echo tool-{item}")
+                })
+            );
+        }
+    }
 }

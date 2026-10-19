@@ -449,7 +449,7 @@ fn sidebar_resize(cx: &mut App) -> Vec<Duration> {
             let step = (i % 50) as f32;
             let width = from + 4. * if step < 25. { step } else { 50. - step };
             let start = std::time::Instant::now();
-            crate::layout::Panes::drag_sidebar_to(width, cx);
+            crate::layout::Panes::drag_sidebar_to(width, from, cx);
             bench::draw(cx, window);
             start.elapsed()
         })

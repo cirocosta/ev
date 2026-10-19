@@ -1,5 +1,5 @@
 //! How the window splits: the sidebar's width, the inspector's width and
-//! whether it shows, shared by every session and kept across launches.
+//! whether they show, shared by every session and kept across launches.
 
 use std::path::PathBuf;
 
@@ -25,6 +25,7 @@ const SIDEBAR_WIDEST: f32 = 480.;
 #[serde(default)]
 pub struct Panes {
     pub sidebar: f32,
+    pub sidebar_open: bool,
     pub inspector: f32,
     pub inspector_open: bool,
     #[serde(skip)]
@@ -35,6 +36,7 @@ impl Default for Panes {
     fn default() -> Self {
         Self {
             sidebar: SIDEBAR,
+            sidebar_open: true,
             inspector: INSPECTOR,
             inspector_open: true,
             path: None,
@@ -91,21 +93,40 @@ impl Panes {
         });
     }
 
-    /// The sidebar's width now.
+    /// The sidebar's width now: none while hidden.
     pub fn sidebar_width(cx: &App) -> f32 {
-        Self::of(cx).sidebar
+        let panes = Self::of(cx);
+        if panes.sidebar_open {
+            panes.sidebar
+        } else {
+            0.
+        }
     }
 
-    /// Sizes the sidebar to `width`, within its bounds.
-    pub fn drag_sidebar_to(width: f32, cx: &mut App) {
+    /// Shows or hides the sidebar, keeping its width.
+    pub fn toggle_sidebar(cx: &mut App) {
+        Self::change(cx, |p| p.sidebar_open = !p.sidebar_open);
+    }
+
+    /// Sizes or folds the sidebar, keeping the drag's starting width.
+    pub fn drag_sidebar_to(width: f32, from: f32, cx: &mut App) {
         Self::change(cx, |p| {
+            if width < FOLD_BELOW {
+                p.sidebar_open = false;
+                p.sidebar = from.clamp(SIDEBAR_NARROWEST, SIDEBAR_WIDEST);
+                return;
+            }
+            p.sidebar_open = true;
             p.sidebar = width.clamp(SIDEBAR_NARROWEST, SIDEBAR_WIDEST);
         });
     }
 
     /// The sidebar back to its default width.
     pub fn reset_sidebar(cx: &mut App) {
-        Self::change(cx, |p| p.sidebar = SIDEBAR);
+        Self::change(cx, |p| {
+            p.sidebar = SIDEBAR;
+            p.sidebar_open = true;
+        });
     }
 
     /// Back to the default width.
@@ -129,9 +150,20 @@ impl Panes {
 
     fn change(cx: &mut App, f: impl FnOnce(&mut Self)) {
         let mut panes = Self::of(cx);
-        let before = (panes.sidebar, panes.inspector, panes.inspector_open);
+        let before = (
+            panes.sidebar,
+            panes.sidebar_open,
+            panes.inspector,
+            panes.inspector_open,
+        );
         f(&mut panes);
-        if (panes.sidebar, panes.inspector, panes.inspector_open) != before {
+        if (
+            panes.sidebar,
+            panes.sidebar_open,
+            panes.inspector,
+            panes.inspector_open,
+        ) != before
+        {
             cx.set_global(panes);
         }
     }
@@ -170,13 +202,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn sidebar_drag_folds_and_restores_its_starting_width(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            Panes::drag_sidebar_to(360., SIDEBAR, cx);
+            Panes::drag_sidebar_to(0., 360., cx);
+            assert_eq!(Panes::sidebar_width(cx), 0., "dragging fully left folds it");
+            assert_eq!(Panes::of(cx).sidebar, 360., "keep a useful reopen width");
+            Panes::toggle_sidebar(cx);
+            assert_eq!(Panes::sidebar_width(cx), 360.);
+            Panes::drag_sidebar_to(200., 360., cx);
+            Panes::drag_sidebar_to(100., 360., cx);
+            Panes::toggle_sidebar(cx);
+            assert_eq!(
+                Panes::sidebar_width(cx),
+                360.,
+                "restore the start, not the last drag frame"
+            );
+            Panes::toggle_sidebar(cx);
+            Panes::drag_sidebar_to(320., 360., cx);
+            assert_eq!(Panes::sidebar_width(cx), 320., "dragging back out shows it");
+            Panes::toggle_sidebar(cx);
+            Panes::reset_sidebar(cx);
+            assert_eq!(Panes::sidebar_width(cx), SIDEBAR);
+        });
+    }
+
+    #[test]
+    fn sidebar_visibility_survives_serialization_and_old_records_default_open() {
+        let old: Panes = serde_json::from_str(r#"{"sidebar":320,"inspector_open":false}"#).unwrap();
+        assert!(old.sidebar_open);
+        let hidden = Panes {
+            sidebar: 360.,
+            sidebar_open: false,
+            ..Panes::default()
+        };
+        let restored: Panes =
+            serde_json::from_slice(&serde_json::to_vec(&hidden).unwrap()).unwrap();
+        assert!(!restored.sidebar_open);
+        assert_eq!(restored.sidebar, 360.);
+    }
+
+    #[gpui::test]
     fn the_sidebar_stays_within_bounds(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            Panes::drag_sidebar_to(320., cx);
+            Panes::drag_sidebar_to(320., SIDEBAR, cx);
             assert_eq!(Panes::sidebar_width(cx), 320.);
-            Panes::drag_sidebar_to(40., cx);
+            Panes::drag_sidebar_to(180., SIDEBAR, cx);
             assert_eq!(Panes::sidebar_width(cx), SIDEBAR_NARROWEST);
-            Panes::drag_sidebar_to(900., cx);
+            Panes::drag_sidebar_to(900., SIDEBAR, cx);
             assert_eq!(Panes::sidebar_width(cx), SIDEBAR_WIDEST);
             Panes::reset_sidebar(cx);
             assert_eq!(Panes::sidebar_width(cx), SIDEBAR);

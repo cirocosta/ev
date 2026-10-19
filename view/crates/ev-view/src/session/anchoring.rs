@@ -98,7 +98,7 @@ impl SessionView {
         body: AnyElement,
         view: &Entity<Self>,
     ) -> AnyElement {
-        let id = ElementId::NamedInteger("comment-at".into(), (ix * 64) as u64);
+        let id = ElementId::Name(format!("comment-at-{:?}-{spot:?}", view.entity_id()).into());
         let anchor = anchor_at(view, &self.reviewing.hovered, id, spot, body, 24.);
         with_below(anchor, self.below(ix, spot, view))
     }
@@ -114,39 +114,43 @@ impl SessionView {
         diagrams: &markdown::Diagrams,
         view: &Entity<Self>,
     ) -> AnyElement {
-        // the answer's diagrams share one scale, though drawn block by block.
-        let diagrams = &diagrams.grouped(&[blocks]);
-        let spot = |part| Spot {
-            entry: key.entry,
-            item: key.item,
-            part,
-        };
-        let mut n = 0;
-        let mut anchor = |part: Part, body: AnyElement| {
-            n += 1;
-            self.block_anchor(ix * 64 + n, spot(part), body, view)
-        };
-        let column = blocks.iter().enumerate().map(|(b, block)| match block {
-            Block::List { start, items } => div()
+        let answer = crate::selection::scope(|selection| {
+            // the answer's diagrams share one scale, though drawn block by block.
+            let diagrams = &diagrams.grouped(&[blocks]).selectable(selection);
+            let spot = |part| Spot {
+                entry: key.entry,
+                item: key.item,
+                part,
+            };
+            let mut n = 0;
+            let mut anchor = |part: Part, body: AnyElement| {
+                n += 1;
+                self.block_anchor(ix * 64 + n, spot(part), body, view)
+            };
+            let column = blocks.iter().enumerate().map(|(b, block)| match block {
+                Block::List { start, items } => div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .children(items.iter().enumerate().map(|(i, item)| {
+                        let body = markdown::list_item(*start, i, markdown::render(item, diagrams));
+                        anchor(Part::Block(b, Some(i)), body.into_any_element())
+                    }))
+                    .into_any_element(),
+                _ => anchor(
+                    Part::Block(b, None),
+                    markdown::render_block(block, diagrams),
+                ),
+            });
+            div()
                 .flex()
                 .flex_col()
-                .gap_1p5()
-                .children(items.iter().enumerate().map(|(i, item)| {
-                    let body = markdown::list_item(*start, i, markdown::render(item, diagrams));
-                    anchor(Part::Block(b, Some(i)), body.into_any_element())
-                }))
-                .into_any_element(),
-            _ => anchor(
-                Part::Block(b, None),
-                markdown::render_block(block, diagrams),
-            ),
+                .gap(gpui::px(10.))
+                .line_height(gpui::relative(1.5))
+                .children(column.collect::<Vec<_>>())
+                .into_any_element()
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap(gpui::px(10.))
-            .line_height(gpui::relative(1.5))
-            .children(column.collect::<Vec<_>>())
+        crate::cards::selection_item(view.entity_id(), key, answer.into_any_element())
             .into_any_element()
     }
 

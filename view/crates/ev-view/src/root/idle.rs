@@ -466,3 +466,38 @@ fn a_breath_leaves_the_empty_pane() {
         "a breath drew the empty pane again"
     );
 }
+
+#[gpui::test]
+fn sidebar_toggle_stays_reachable_after_collapsing(cx: &mut TestAppContext) {
+    let (_, cx) = window(cx, listing(std::iter::empty()), false);
+    for expected in [0., crate::layout::SIDEBAR] {
+        cx.update(|window, cx| {
+            window.draw(cx).clear();
+        });
+        let bounds = cx
+            .debug_bounds("sidebar-toggle")
+            .expect("toggle stays visible");
+        assert!(bounds.origin.x >= gpui::px(0.));
+        if expected != 0. {
+            let page = cx.debug_bounds("main-page").expect("the page drew");
+            assert_eq!(page.top(), gpui::px(crate::theme::BAR));
+            assert!(
+                bounds.bottom() <= page.top(),
+                "the toggle must not cover any page"
+            );
+            assert!(
+                bounds.left() >= gpui::px(80.),
+                "leave the native controls clear"
+            );
+            assert!(bounds.top() >= gpui::px(0.));
+            assert!(
+                bounds.bottom() <= gpui::px(crate::theme::BAR),
+                "reopen belongs in window chrome, not page content"
+            );
+        }
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.update(|_, cx| {
+            assert_eq!(crate::layout::Panes::sidebar_width(cx), expected);
+        });
+    }
+}

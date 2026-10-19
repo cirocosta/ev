@@ -17,7 +17,8 @@ use gpui::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-use crate::{diagram, theme};
+use crate::selection::Selection;
+use crate::{diagram, selection, theme};
 
 mod code_text;
 mod table;
@@ -589,15 +590,24 @@ pub struct Diagrams {
     /// The diagrams of the message, which share one scale; found when the
     /// message's blocks are drawn.
     group: Rc<[u64]>,
+    selection: Option<Selection>,
 }
 
 impl Diagrams {
+    /// Reuses one selection across all blocks of an answer.
+    pub fn selectable(&self, selection: Selection) -> Self {
+        let mut diagrams = self.clone();
+        diagrams.selection = Some(selection);
+        diagrams
+    }
+
     pub fn new(sources: Rc<HashSet<u64>>, toggle: Option<Toggle>) -> Self {
         Self {
             sources,
             toggle,
             refs: None,
             group: Rc::new([]),
+            selection: None,
         }
     }
 
@@ -702,6 +712,10 @@ pub fn render(blocks: &[Block], diagrams: &Diagrams) -> AnyElement {
 /// Draws the blocks of several parts as one column, as `render` draws
 /// them joined.
 pub fn render_parts(parts: &[&[Block]], diagrams: &Diagrams) -> AnyElement {
+    if diagrams.selection.is_none() {
+        return selection::scope(|selection| render_parts(parts, &diagrams.selectable(selection)))
+            .into_any_element();
+    }
     let diagrams = &diagrams.grouped(parts);
     div()
         .flex()
@@ -733,7 +747,10 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             .into_any_element()
         }
         // a code block fits its text instead of spanning the column.
-        Block::Code { text, .. } => div().flex().child(code_block(text)).into_any_element(),
+        Block::Code { text, .. } => div()
+            .flex()
+            .child(code_block(text, diagrams))
+            .into_any_element(),
         Block::Rule => div().h(px(1.)).bg(theme::border()).into_any_element(),
         Block::List { start, items } => list(*start, items, diagrams),
         Block::Quote(blocks) => quote(blocks, diagrams),
@@ -745,7 +762,7 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().flex().child(code_block(source)))
+            .child(div().flex().child(code_block(source, diagrams)))
             .child(
                 div()
                     .text_xs()
@@ -764,7 +781,7 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             head,
             rows,
             widths,
-        } => table::render(aligns, head, rows, widths),
+        } => table::render(aligns, head, rows, widths, diagrams.selection.as_ref()),
     }
 }
 
@@ -796,7 +813,7 @@ fn diagram_panel(source: &str, hash: u64, diagrams: &Diagrams) -> AnyElement {
             .text_xs()
             .line_height(gpui::relative(1.5))
             .text_color(theme::code())
-            .child(source.trim_end().to_string())
+            .child(selectable_text(source.trim_end(), diagrams))
             .into_any_element()
     } else {
         diagram::canvas(hash, diagrams.group.clone()).into_any_element()
@@ -816,7 +833,15 @@ fn diagram_panel(source: &str, hash: u64, diagrams: &Diagrams) -> AnyElement {
         .into_any_element()
 }
 
-fn code_block(text: &str) -> gpui::Div {
+fn selectable_text(text: &str, diagrams: &Diagrams) -> AnyElement {
+    let styled = StyledText::new(text.to_string());
+    match &diagrams.selection {
+        Some(selection) => selection.text(styled, text.to_string()),
+        None => styled.into_any_element(),
+    }
+}
+
+fn code_block(text: &str, diagrams: &Diagrams) -> gpui::Div {
     div()
         .max_w_full()
         .bg(theme::code_bg())
@@ -827,7 +852,7 @@ fn code_block(text: &str) -> gpui::Div {
         .text_xs()
         .line_height(gpui::relative(1.5))
         .text_color(theme::code())
-        .child(text.trim_end().to_string())
+        .child(selectable_text(text.trim_end(), diagrams))
 }
 
 fn list(start: Option<u64>, items: &[Vec<Block>], diagrams: &Diagrams) -> AnyElement {
@@ -924,16 +949,27 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         .collect();
     if code.is_empty() {
         let text = StyledText::new(inline.text.clone()).with_highlights(highlights);
-        return match (&diagrams.refs, ref_ranges(inline)) {
+        let layout = text.layout().clone();
+        let element = match (&diagrams.refs, ref_ranges(inline)) {
             (Some(refs), ranges) if !ranges.is_empty() => {
-                div().child(interactive_refs(inline, text, refs, ranges))
+                let child =
+                    interactive_refs(inline, text, refs, ranges, diagrams.selection.clone())
+                        .into_any_element();
+                match &diagrams.selection {
+                    Some(selection) => selection.styled(inline.text.clone().into(), child, layout),
+                    None => child,
+                }
             }
-            _ => div().child(text),
-        }
-        .into_any_element();
+            _ => match &diagrams.selection {
+                Some(selection) => selection.text(text, inline.text.clone()),
+                None => text.into_any_element(),
+            },
+        };
+        return div().child(element).into_any_element();
     }
     let inline = inline.clone();
     let refs = diagrams.refs.clone();
+    let selection = diagrams.selection.clone();
     let fills = code.clone();
     let text = code_text::CodeText::new(fills, move |style| {
         let runs = code_runs(&inline.text, style, &highlights, &code);
@@ -941,9 +977,15 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         let layout = text.layout().clone();
         let element = match (&refs, ref_ranges(&inline)) {
             (Some(refs), ranges) if !ranges.is_empty() => {
-                interactive_refs(&inline, text, refs, ranges).into_any_element()
+                interactive_refs(&inline, text, refs, ranges, selection.clone()).into_any_element()
             }
             _ => text.into_any_element(),
+        };
+        let element = match &selection {
+            Some(selection) => {
+                selection.styled(inline.text.clone().into(), element, layout.clone())
+            }
+            None => element,
         };
         (element, layout)
     });
@@ -1025,6 +1067,7 @@ fn interactive_refs(
     text: StyledText,
     refs: &Rc<Refs>,
     ranges: Vec<(Range<usize>, usize)>,
+    selection: Option<Selection>,
 ) -> InteractiveText {
     let named: Vec<_> = ranges
         .into_iter()
@@ -1037,7 +1080,11 @@ fn interactive_refs(
     let open = refs.open.clone();
     let tips = refs.clone();
     InteractiveText::new(id, text)
-        .on_click(clicks, move |ix, window, cx| open(starts[ix], window, cx))
+        .on_click(clicks, move |ix, window, cx| {
+            if !selection.as_ref().is_some_and(Selection::dragged) {
+                open(starts[ix], window, cx);
+            }
+        })
         .tooltip(move |index, _, cx| {
             let (_, at) = named.iter().find(|(range, _)| range.contains(&index))?;
             let tip = tips.tips.get(at)?.clone();
@@ -1048,6 +1095,182 @@ fn interactive_refs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use gpui::{MouseButton, TestAppContext, VisualTestContext, point};
+
+    struct SelectableMarkdown {
+        blocks: Vec<Block>,
+        diagrams: Diagrams,
+    }
+
+    impl Render for SelectableMarkdown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // fixed width keeps these short paragraphs on one line.
+            div().size_full().child(
+                div()
+                    .w(px(600.))
+                    .child(render(&self.blocks, &self.diagrams)),
+            )
+        }
+    }
+
+    fn drag_markdown(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32)) {
+        cx.simulate_mouse_down(
+            point(px(from.0), px(from.1)),
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(to.0), px(to.1)),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(to.0), px(to.1)),
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+    }
+
+    #[gpui::test]
+    fn dragging_markdown_copies_styled_paragraphs_as_display_text(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
+            blocks: parse("**Bold** and *italic* with `inline code`.\n\nNext ~~removed~~ and [label](https://example.com)."),
+            diagrams: Diagrams::default(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        drag_markdown(cx, (0., 5.), (700., 700.));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("Bold and italic with inline code.\n\nNext removed and label.".into())
+        );
+    }
+
+    #[gpui::test]
+    fn dragging_markdown_copies_code_and_table_between_paragraphs(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
+            blocks: parse("Before.\n\n```sh\necho hello\necho world\n```\n\n| Name | Value |\n| --- | --- |\n| **alpha** | `beta` |\n\nAfter."),
+            diagrams: Diagrams::default(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        drag_markdown(cx, (0., 5.), (700., 700.));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(
+                "Before.\n\necho hello\necho world\n\nName\n\nValue\n\nalpha\n\nbeta\n\nAfter."
+                    .into()
+            )
+        );
+    }
+
+    fn aligned_table_selection(cx: &mut TestAppContext, marker: &str, centered: bool) {
+        let blocks = parse(&format!(
+            "| A deliberately wide table heading |\n| {marker} |\n| abcdef |"
+        ));
+        let Block::Table {
+            head, rows, widths, ..
+        } = &blocks[0]
+        else {
+            panic!("expected table");
+        };
+        let width = widths.columns(head, rows)[0];
+        let (_, cx) = cx.add_window_view(move |_, _| SelectableMarkdown {
+            blocks,
+            diagrams: Diagrams::default(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let text_width = cx.update(|window, _| {
+            let run = gpui::TextRun {
+                len: 6,
+                font: gpui::font(theme::SANS),
+                color: theme::text().into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line("abcdef".into(), px(12.5), &[run], None)
+                    .width,
+            )
+        });
+        let left = if centered {
+            (width - text_width) / 2.
+        } else {
+            width - text_width
+        };
+        // the header is 18 px high with 10 px padding and a 1 px rule.
+        // select inside the painted glyphs, not the unaligned layout origin.
+        drag_markdown(cx, (left + 1., 39.), (left + text_width - 1., 39.));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            // hit testing returns the byte at the last glyph's start.
+            Some("abcde".into())
+        );
+    }
+
+    #[gpui::test]
+    fn dragging_right_aligned_table_glyphs_copies_text(cx: &mut TestAppContext) {
+        aligned_table_selection(cx, "---:", false);
+    }
+
+    #[gpui::test]
+    fn dragging_center_aligned_table_glyphs_copies_text(cx: &mut TestAppContext) {
+        aligned_table_selection(cx, ":---:", true);
+    }
+
+    #[gpui::test]
+    fn markdown_ref_click_opens_but_drag_within_ref_only_selects(cx: &mut TestAppContext) {
+        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let calls = opened.clone();
+        let blocks = parse("[selectable reference label](ev:ref/sh1)");
+        let Block::Paragraph(inline) = &blocks[0] else {
+            panic!("expected paragraph")
+        };
+        let at = ref_ranges(inline)[0].1;
+        let diagrams = Diagrams {
+            refs: Some(Rc::new(Refs {
+                tips: HashMap::from([(
+                    at,
+                    RefTip {
+                        command: "echo hello".into(),
+                        status: "exit 0".into(),
+                        excerpt: Vec::new(),
+                    },
+                )]),
+                open: Rc::new(move |at, _, _| calls.borrow_mut().push(at)),
+            })),
+            ..Diagrams::default()
+        };
+        let (_, cx) = cx.add_window_view(move |_, _| SelectableMarkdown { blocks, diagrams });
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_click(point(px(2.), px(5.)), gpui::Modifiers::default());
+        assert_eq!(*opened.borrow(), vec![at]);
+        // both endpoints lie inside this one reference, not outside its hit range.
+        drag_markdown(cx, (2., 5.), (80., 5.));
+        cx.simulate_keystrokes("cmd-c");
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("selected ref text");
+        assert_ne!(copied, "");
+        assert!("selectable reference label".contains(&copied), "{copied:?}");
+        assert_eq!(
+            *opened.borrow(),
+            vec![at],
+            "drag must not open the reference"
+        );
+        cx.simulate_click(point(px(2.), px(5.)), gpui::Modifiers::default());
+        assert_eq!(
+            *opened.borrow(),
+            vec![at, at],
+            "a later click must still open"
+        );
+    }
 
     #[test]
     fn a_fact_keeps_its_code_and_emphasis() {

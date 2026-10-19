@@ -164,7 +164,7 @@ pub fn card(id: usize, placed: &Placed, actions: Actions) -> AnyElement {
             .child(action(id("comment-edit"), "Edit", actions.edit))
             .child(action(id("comment-delete"), "Delete", actions.delete)),
     };
-    let mut card = frame().child(head);
+    let mut card = frame().id(id("comment-card")).child(head);
     if !c.comment.trim().is_empty() {
         card = card.child(
             div()
