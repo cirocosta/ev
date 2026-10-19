@@ -434,7 +434,7 @@ the machine and project facts in `memory/`. Configured projects also use
 `managed/` on the executing server and `project-requests/` on the CLI
 client (see [Configured projects](#configured-projects)). ev-view keeps its own files
 there too: `view-layout.json`, `view-seen.json`, `view-placement.json`,
-`view-notifications.json`, and review drafts in `view-reviews/`. ev reads
+and review drafts in `view-reviews/`. ev reads
 `~/.ev/settings.json`, `~/.ev/models.json`, `~/.ev/AGENTS.md`, the
 `AGENTS.md` files of your projects, and `~/.ev/typesafe-auth.json` when
 Jev is on, and never changes them. `$EV_HOME` moves `~/.ev`.
@@ -683,9 +683,6 @@ the sidebar, and whether the inspector shows, in
 - Toasts show at the bottom right while the window is open, and stay
   while the pointer rests on them. Important ones with actions stay
   until you act or close them.
-- Turn on macOS notifications in the notification center to get a banner
-  for important ones while ev-view is in the background. A banner only
-  tells you; clicking it does not open the session.
 
 ### Install and run
 

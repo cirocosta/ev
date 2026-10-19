@@ -5,15 +5,12 @@
 //! sidebar or the transcript.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 
 use ev_client::{Client, Notification, NotifySignal};
 use gpui::{Context, EventEmitter, Rgba, Task};
-use serde::{Deserialize, Serialize};
 
 use crate::feed;
 use crate::icons::Icon;
-use crate::record;
 use crate::theme;
 
 pub mod center;
@@ -44,9 +41,6 @@ pub enum InboxEvent {
 pub struct Inbox {
     feeds: Vec<Feed>,
     focus: Focus,
-    /// Whether important notifications reach macOS while the window is
-    /// in the background.
-    pub system: bool,
     /// Whether the notification center shows.
     pub open: bool,
     /// Actions on their way, by `machine/id/action`.
@@ -56,7 +50,6 @@ pub struct Inbox {
     armed: Option<(String, String)>,
     /// Why the last action failed.
     pub notice: Option<String>,
-    settings: Option<PathBuf>,
 }
 
 struct Feed {
@@ -143,30 +136,19 @@ impl Items {
     }
 }
 
-/// The viewer's own settings of notifications, in `$EV_STATE`.
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Settings {
-    #[serde(default)]
-    system: bool,
-}
-
 impl Inbox {
-    /// An inbox that follows no machine yet, with the saved settings.
+    /// An inbox that follows no machine yet.
     pub fn new() -> Self {
-        let settings = record::path("view-notifications.json");
-        let saved: Settings = record::load(settings.as_deref()).unwrap_or_default();
         Self {
             feeds: Vec::new(),
             focus: Focus {
                 active: true,
                 selected: None,
             },
-            system: saved.system,
             open: false,
             sending: HashSet::new(),
             armed: None,
             notice: None,
-            settings,
         }
     }
 
@@ -216,12 +198,6 @@ impl Inbox {
             if self.watched(&key) {
                 self.read(&[key], cx);
                 continue;
-            }
-            if let Some(n) = self.get(&key).filter(|n| n.important())
-                && self.system
-                && !self.focus.active
-            {
-                system_notification(machine, n);
             }
             cx.emit(InboxEvent::Raised(key));
         }
@@ -437,22 +413,6 @@ impl Inbox {
         .detach();
     }
 
-    /// Turns macOS notifications on or off, and remembers it.
-    pub fn toggle_system(&mut self, cx: &mut Context<Self>) {
-        self.system = !self.system;
-        if let Some(path) = self.settings.clone() {
-            let settings = Settings {
-                system: self.system,
-            };
-            if let Ok(bytes) = serde_json::to_vec(&settings) {
-                cx.background_executor()
-                    .spawn(async move { record::save((path, bytes)) })
-                    .detach();
-            }
-        }
-        cx.notify();
-    }
-
     pub fn toggle_center(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;
         cx.notify();
@@ -498,28 +458,6 @@ fn changed_session(signal: &NotifySignal, items: &Items) -> Option<String> {
         .iter()
         .find(|n| n.id == *id)
         .map(|n| n.target.session.clone())
-}
-
-/// Posts a notification to macOS through System Events, so that it
-/// reaches the reader while the window is in the background.
-fn system_notification(machine: &str, n: &Notification) {
-    let quote = |text: &str| {
-        let text: String = text.chars().take(240).collect();
-        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
-    };
-    let script = format!(
-        "tell application \"System Events\" to display notification {} with title {} subtitle {}",
-        quote(&n.detail),
-        quote("ev"),
-        quote(&format!("{} \u{b7} {machine}", n.title)),
-    );
-    std::thread::spawn(move || {
-        let _ = std::process::Command::new("/usr/bin/osascript")
-            .args(["-e", &script])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    });
 }
 
 /// The icon of a notification and its color.

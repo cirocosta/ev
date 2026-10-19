@@ -1,6 +1,6 @@
 //! The bell in the top bar, with a quiet count of what is unread, and
-//! the notification center it opens: calm cards, today's first, each
-//! with its actions, and the switch for macOS notifications.
+//! the notification center it opens: compact rows, today's first, each
+//! with its actions.
 
 use ev_client::Notification;
 use gpui::{
@@ -20,6 +20,7 @@ use crate::theme;
 /// part of the top bar, past the traffic lights.
 pub const BELL: f32 = 28.;
 const WIDTH: f32 = 380.;
+const HEADER: f32 = 40.;
 
 /// Where the bell sits in the window.
 pub fn bell_bounds(sidebar: f32) -> Bounds<Pixels> {
@@ -165,8 +166,8 @@ impl Center {
         // the list lays rows out apart from the tree: they inherit no
         // text style.
         div()
-            .px_2p5()
-            .pb_2()
+            .px_1p5()
+            .pb_0p5()
             .font_family(theme::SANS)
             .text_color(theme::text())
             .child(body)
@@ -179,7 +180,7 @@ impl Center {
         let cards = rows.iter().filter(|r| matches!(r, Row::Card(_))).count();
         if cards == 0 {
             self.rows = rows;
-            return div().px_2p5().child(nothing()).into_any_element();
+            return div().px_1p5().child(nothing()).into_any_element();
         }
         if cards <= WHOLE {
             let now = chrono::Utc::now().fixed_offset();
@@ -200,11 +201,11 @@ impl Center {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .px_2p5()
-                .pb_2p5()
+                .px_1p5()
+                .pb_1p5()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap_0p5()
                 .children(children)
                 .into_any_element();
         }
@@ -218,10 +219,9 @@ impl Center {
                 .unwrap_or_else(|_| div().into_any_element())
         })
         .size_full();
-        // a long list fills the panel's height, less its header and
-        // footer.
+        // a long list fills the panel below its header.
         div()
-            .h(px((tall - 120.).max(200.)))
+            .h(px(tall - HEADER - 8.))
             .child(list)
             .into_any_element()
     }
@@ -272,8 +272,7 @@ impl Render for Center {
                     .text_size(px(12.))
                     .text_color(theme::danger())
                     .child(notice)
-            }))
-            .child(footer(inbox.system, &self.inbox));
+            }));
         deferred(
             anchored()
                 .position(point(px(8.), px(theme::BAR - 2.)))
@@ -289,14 +288,14 @@ fn header(unread: usize, inbox: &Entity<Inbox>) -> Div {
     let handle = inbox.clone();
     div()
         .flex_none()
-        .h(px(44.))
+        .h(px(HEADER))
         .px_3p5()
         .flex()
         .items_center()
         .gap_2()
         .child(
             div()
-                .text_size(px(13.5))
+                .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Notifications"),
         )
@@ -326,14 +325,14 @@ fn header(unread: usize, inbox: &Entity<Inbox>) -> Div {
 
 fn day(label: &'static str) -> Div {
     div()
-        .px_1()
-        .pt_1()
-        .text_size(px(11.5))
+        .px_2()
+        .py_1()
+        .text_size(px(10.5))
         .text_color(theme::faint())
         .child(label)
 }
 
-/// One notification as a calm card: its icon, title, time, the faint
+/// One notification as a compact row: its icon, title, time, the faint
 /// detail, where it happened, and its actions.
 fn card(
     key: &Key,
@@ -350,7 +349,6 @@ fn card(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap_0p5()
         .child(
             div()
                 .flex()
@@ -388,7 +386,8 @@ fn card(
             div()
                 .text_size(px(12.5))
                 .text_color(theme::muted())
-                .line_clamp(3)
+                .when(n.actions.is_empty(), Styled::truncate)
+                .when(!n.actions.is_empty(), |d| d.line_clamp(3))
                 .child(n.detail.clone())
         }))
         .child(
@@ -410,19 +409,20 @@ fn card(
     clickable(gpui::ElementId::Name(
         format!("center/{}/{}", key.0, key.1).into(),
     ))
-    .p_3()
+    .px_2()
+    .py_2()
+    .line_height(px(16.))
     .flex()
     .items_start()
-    .gap_2p5()
-    .rounded(px(8.))
-    .border_1()
-    .border_color(theme::border())
-    .hover(|c| c.bg(theme::ground()))
+    .gap_2()
+    .rounded(px(6.))
+    .when(!n.read, |c| c.bg(theme::ground()))
+    .hover(|c| c.bg(theme::hover()))
     .on_click(move |_, _, cx| {
         let (key, handle) = &open;
         handle.update(cx, |inbox, cx| inbox.open(key, cx));
     })
-    .child(div().pt(px(2.)).child(icons::icon(icon, 15., color)))
+    .child(div().pt(px(2.)).child(icons::icon(icon, 14., color)))
     .child(body)
     .into_any_element()
 }
@@ -465,42 +465,6 @@ fn nothing() -> Div {
         )
 }
 
-/// The footer band: whether important notifications reach macOS while
-/// ev-view is in the background.
-fn footer(system: bool, inbox: &Entity<Inbox>) -> Div {
-    let handle = inbox.clone();
-    div()
-        .flex_none()
-        .px_3p5()
-        .py_2p5()
-        .flex()
-        .items_center()
-        .gap_3()
-        .rounded_b(px(10.))
-        .border_t_1()
-        .border_color(theme::border())
-        .bg(theme::panel())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().text_size(px(12.5)).child("macOS notifications"))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(theme::faint())
-                        .child("Important ones, while ev-view is in the background"),
-                ),
-        )
-        .child(
-            clickable("system-switch")
-                .on_click(move |_, _, cx| handle.update(cx, Inbox::toggle_system))
-                .child(switch(system)),
-        )
-}
-
 /// A small switch, on in attention blue.
 pub fn switch(on: bool) -> Div {
     let knob = div()
@@ -523,3 +487,6 @@ pub fn switch(on: bool) -> Div {
         })
         .child(knob)
 }
+
+#[cfg(test)]
+mod tests;
