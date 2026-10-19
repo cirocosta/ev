@@ -1,6 +1,9 @@
 //! native file text viewport with a deliberately small vim command set.
 #[path = "file_editor/buffer.rs"]
 mod buffer;
+#[cfg(test)]
+#[path = "file_editor/native_regressions.rs"]
+mod native_regressions;
 #[cfg(feature = "perf")]
 #[path = "file_editor/perf.rs"]
 pub mod perf;
@@ -247,6 +250,8 @@ impl FileEditor {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
         let save = self.buffer.command(key);
+        self.goal = None;
+        self.goal_column = None;
         self.selected = self.buffer.cursor..self.buffer.cursor;
         self.reversed = false;
         self.marked = None;
@@ -338,17 +343,7 @@ impl FileEditor {
     }
 
     fn escape_mode(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        let revision = self.buffer.revision();
-        self.buffer.cursor = self.cursor();
-        self.buffer.escape();
-        self.selected = self.buffer.cursor..self.buffer.cursor;
-        self.reversed = false;
-        self.marked = None;
-        if self.buffer.revision() != revision {
-            cx.emit(FileEditorEvent::Changed);
-        }
-        self.reveal();
-        cx.notify();
+        self.sync_command("escape", cx);
     }
 
     /// the layout of the text as it is now; none before the text is drawn
@@ -368,6 +363,7 @@ impl FileEditor {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.marked = None;
         self.selected = offset..offset;
         self.buffer.cursor = offset;
         self.reversed = false;
@@ -378,6 +374,7 @@ impl FileEditor {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.marked = None;
         self.buffer.clear_visual();
         if self.reversed {
             self.selected.start = offset;
@@ -490,6 +487,7 @@ impl FileEditor {
     /// selects all the text, so that typing replaces it.
     pub fn select_everything(&mut self, cx: &mut Context<Self>) {
         self.buffer.clear_visual();
+        self.marked = None;
         self.selected = 0..self.text().len();
         self.reversed = false;
         cx.notify();
@@ -504,7 +502,9 @@ impl FileEditor {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.buffer.insert {
+        if !self.buffer.insert
+            && (self.selected.is_empty() || self.buffer.status().starts_with(':'))
+        {
             let key = if self.buffer.status().starts_with(':') {
                 "backspace"
             } else {
@@ -537,6 +537,7 @@ impl FileEditor {
 
     /// replaces the selection with `text`, entering insert mode first.
     fn insert_from_clipboard(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
         if self.buffer.visual_mode().is_some() {
             self.sync_command("c", cx);
         } else if !self.buffer.insert {
@@ -549,10 +550,11 @@ impl FileEditor {
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             // pasted lines end as the file's do.
+            let text = text.replace("\r\n", "\n");
             let text = if self.buffer.newline() == "\n" {
                 text
             } else {
-                text.replace("\r\n", "\n").replace('\n', "\r\n")
+                text.replace('\n', "\r\n")
             };
             self.insert_from_clipboard(&text, window, cx);
         }
@@ -629,25 +631,33 @@ impl FileEditor {
     /// replaces what an input method names (else the marked text, else the
     /// selection) with `text`, and returns where `text` now is, for the
     /// caller to place the cursor and reveal it. in normal mode the text
-    /// runs as commands instead.
+    /// runs as commands instead unless native input names a replacement.
     fn input(
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
         cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        if !self.buffer.insert {
+        let native = range.is_some() || self.marked.is_some() || !self.selected.is_empty();
+        if !self.buffer.insert && !native {
             for key in text.chars() {
                 self.sync_command(key.encode_utf8(&mut [0; 4]), cx);
             }
             return None;
         }
+        let finish = !self.buffer.insert && text.is_empty();
+        self.buffer.cursor = self.cursor();
+        self.buffer.enter();
         let range = range
             .map(|range| self.range_from_utf16(&range))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         if self.buffer.splice(range.clone(), text) {
             cx.emit(FileEditorEvent::Changed);
+        }
+        if finish {
+            self.buffer.cursor = range.start;
+            self.buffer.escape();
         }
         self.reversed = false;
         cx.notify();
@@ -908,23 +918,23 @@ fn shape(
 fn display_segment(text: &str, skip: usize) -> (String, Vec<(usize, usize)>) {
     let mut display = String::new();
     let mut map = Vec::new();
-    let mut column = text.graphemes(true).take(skip).fold(0, |column, g| {
-        column + if g == "\t" { 4 - column % 4 } else { 1 }
-    });
-    for (offset, grapheme) in text.grapheme_indices(true).skip(skip).take(256) {
+    let mut graphemes = text.grapheme_indices(true);
+    let mut column = 0;
+    for (_, grapheme) in graphemes.by_ref().take(skip) {
+        column += Buffer::column_width(grapheme, column);
+    }
+    let mut end = text.len();
+    for (offset, grapheme) in graphemes.take(256) {
         map.push((offset, display.len()));
+        let width = Buffer::column_width(grapheme, column);
         if grapheme == "\t" {
-            let spaces = 4 - column % 4;
-            display.extend(std::iter::repeat_n(' ', spaces));
-            column += spaces;
+            display.extend(std::iter::repeat_n(' ', width));
         } else {
             display.push_str(grapheme);
-            column += 1;
         }
+        column += width;
+        end = offset + grapheme.len();
     }
-    let end = map.last().map_or(text.len(), |(original, _)| {
-        original + text[*original..].graphemes(true).next().map_or(0, str::len)
-    });
     map.push((end, display.len()));
     (display, map)
 }
@@ -1044,7 +1054,10 @@ impl Element for FileEditorElement {
         let rows = ((bounds.size.height / line_height).ceil() as usize).clamp(1, 256);
         let width = (bounds.size.width - GUTTER).max(px(0.));
         self.editor.update(cx, |editor, _| {
-            editor.visible_rows = rows;
+            if editor.visible_rows != rows {
+                editor.visible_rows = rows;
+                editor.reveal();
+            }
             editor.reveal_pending |= editor.text_width != width;
             editor.text_width = width;
             editor.reveal_horizontal(window, &style);
@@ -1205,6 +1218,8 @@ impl Render for FileEditor {
             .on_key_down(
                 cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
                     if !editor.buffer.insert
+                        && editor.selected.is_empty()
+                        && editor.marked.is_none()
                         && !event.keystroke.modifiers.platform
                         && !event.keystroke.modifiers.control
                         && let Some(key) = event.keystroke.key_char.as_ref()
