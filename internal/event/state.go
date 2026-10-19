@@ -15,7 +15,8 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
-	Session Session
+	Session   Session
+	Workspace *WorkspaceState
 	// Title is the start of the first input; Meta.Title, when set, wins.
 	Title string
 	// Meta is the title and description people set.
@@ -54,23 +55,26 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
-	TypeSession:   (*State).applySession,
-	TypeGoal:      (*State).applyGoal,
-	TypeInput:     (*State).applyInput,
-	TypeDiscard:   (*State).applyDiscard,
-	TypeTurnStart: (*State).applyTurnStart,
-	TypeMessage:   (*State).applyMessage,
-	TypeApproval:  (*State).applyApproval,
-	TypeDecision:  (*State).applyDecision,
-	TypeQuestion:  (*State).applyQuestion,
-	TypeAnswer:    (*State).applyAnswer,
-	TypeTurnEnd:   (*State).applyTurnEnd,
-	TypeCompact:   (*State).applyCompact,
-	TypeClose:     (*State).applyClose,
-	TypeSettings:  (*State).applySettings,
-	TypeMeta:      (*State).applyMeta,
-	TypeMemory:    (*State).applyMemory,
-	TypeVoice:     (*State).applyVoice,
+	TypeSession:        (*State).applySession,
+	TypeWorkspaceBase:  (*State).applyWorkspaceBase,
+	TypeWorkspaceReady: (*State).applyWorkspaceReady,
+	TypeWorkspaceError: (*State).applyWorkspaceError,
+	TypeGoal:           (*State).applyGoal,
+	TypeInput:          (*State).applyInput,
+	TypeDiscard:        (*State).applyDiscard,
+	TypeTurnStart:      (*State).applyTurnStart,
+	TypeMessage:        (*State).applyMessage,
+	TypeApproval:       (*State).applyApproval,
+	TypeDecision:       (*State).applyDecision,
+	TypeQuestion:       (*State).applyQuestion,
+	TypeAnswer:         (*State).applyAnswer,
+	TypeTurnEnd:        (*State).applyTurnEnd,
+	TypeCompact:        (*State).applyCompact,
+	TypeClose:          (*State).applyClose,
+	TypeSettings:       (*State).applySettings,
+	TypeMeta:           (*State).applyMeta,
+	TypeMemory:         (*State).applyMemory,
+	TypeVoice:          (*State).applyVoice,
 }
 
 // Apply folds the next persisted event into the state. Events must arrive
@@ -81,6 +85,12 @@ func (s *State) Apply(e Event) error {
 	}
 	if (e.Type == TypeSession) != (s.LastSeq == 0) {
 		return fmt.Errorf("a log starts with exactly one session event, got %s", e.Type)
+	}
+	if s.Workspace != nil && !s.Workspace.Ready &&
+		(e.Type == TypeInput || e.Type == TypeTurnStart) {
+		return errors.New(
+			"workspace provisioning incomplete; retry creation before submitting input",
+		)
 	}
 	apply, ok := appliers[e.Type]
 	if !ok {
@@ -187,7 +197,17 @@ func (s *State) applySession(e Event) error {
 	if err := e.Session.Parent.Check(); err != nil {
 		return err
 	}
+	if e.Session.Workspace != nil {
+		if err := e.Session.Workspace.check(e.Session); err != nil {
+			return err
+		}
+		s.Workspace = &WorkspaceState{}
+	}
 	s.Session = *e.Session
+	if e.Session.Workspace != nil {
+		intent := *e.Session.Workspace
+		s.Session.Workspace = &intent
+	}
 	s.seen = make(map[string]bool)
 	return nil
 }
