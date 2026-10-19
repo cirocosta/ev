@@ -675,6 +675,8 @@ impl SessionView {
         diagrams: &markdown::Diagrams,
         view: &Entity<Self>,
     ) -> AnyElement {
+        // the answer's diagrams share one scale, though drawn block by block.
+        let diagrams = &diagrams.grouped(&[blocks]);
         let spot = |part| Spot {
             entry: key.entry,
             item: key.item,
