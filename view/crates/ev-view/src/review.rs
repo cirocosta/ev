@@ -374,7 +374,7 @@ pub fn short(text: &str, limit: usize) -> String {
 
 /// How many comments, in words.
 pub fn count(n: usize) -> String {
-    format!("{n} {}", if n == 1 { "comment" } else { "comments" })
+    crate::tools::plural(n, "comment", "comments")
 }
 
 #[cfg(test)]
