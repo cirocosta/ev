@@ -1731,14 +1731,32 @@ impl SessionView {
             let now = chrono::Utc::now().fixed_offset();
             let _trace = crate::perf::span("flame build");
             let memo = &mut self.flame_memo.borrow_mut();
-            let model = flame::build_with(&self.transcript, &children, now, memo, graph);
+            let model = flame::build_within(
+                &self.transcript,
+                &children,
+                now,
+                memo,
+                graph,
+                Some(LAY_BUDGET),
+            );
             *cache = Some((graph, Rc::new(model)));
         }
         cache.as_ref().map(|(_, model)| Rc::clone(model))
     }
 
-    fn timeline(&self, view: &Entity<Self>) -> Option<AnyElement> {
+    /// The timeline panel. A long session lays out over a few frames: each
+    /// lays out what it has time for and asks for the next.
+    fn timeline(&self, view: &Entity<Self>, window: &mut Window) -> Option<AnyElement> {
+        let pending = |cache: &Option<(bool, Rc<flame::Model>)>| {
+            cache.as_ref().is_some_and(|(_, model)| model.pending > 0)
+        };
+        if pending(&self.flame.borrow()) {
+            self.drop_flame();
+        }
         let model = self.flame_model()?;
+        if pending(&self.flame.borrow()) {
+            crate::perf::next_frame(window);
+        }
         Some(timeline::render(&self.panel, &model, view))
     }
 
@@ -2972,7 +2990,7 @@ impl SessionView {
                 .child(self.status_line()),
         );
         let strip = if self.timeline_open {
-            self.timeline(&view)
+            self.timeline(&view, window)
         } else {
             None
         };
@@ -3038,6 +3056,9 @@ impl SessionView {
 }
 
 const PLACEHOLDER: &str = "Send a message";
+
+/// How long a frame may spend laying out the turns of the timeline.
+const LAY_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
 /// The most children the open timeline follows beyond those shown in
 /// place, so a session with many subagents stays cheap.

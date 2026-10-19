@@ -97,8 +97,8 @@ To add a case, write a function `fn(&mut App) -> Vec<Duration>` that
 returns one duration per sample, and list it with a budget in the
 `CASES` of the module whose views it builds (`session/perf.rs`,
 `root/perf.rs`, or a new `perf.rs` added to `bench::cases`).
-`bench::window`, `bench::draw`, `bench::first_frames` and
-`bench::frames_after` open a hidden window and time its frames;
+`bench::window`, `bench::draw` and `bench::first_frames` open a
+hidden window and time its frames;
 `root/fixture.rs` lists 300 sessions for the sidebar.
 
 `make view-test` also checks that an idle window asks for no frames.

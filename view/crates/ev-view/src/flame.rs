@@ -91,6 +91,9 @@ pub struct Model {
     pub chart: Chart,
     pub graph: Frame,
     pub summary: String,
+    /// Finished turns left out because the build ran out of time; a later
+    /// build lays them out.
+    pub pending: usize,
 }
 
 /// Builds the chart and the graph both.
@@ -138,7 +141,8 @@ struct Placed {
 struct Laid {
     finished: bool,
     node: Node,
-    frame: Frame,
+    /// The turn in the flame graph, made when the graph first shows.
+    frame: std::cell::OnceCell<Frame>,
     /// Turns never overlap, so the session's busy time is the sum of its
     /// turns'.
     busy: Busy,
@@ -155,16 +159,42 @@ pub fn build_with(
     memo: &mut Memo,
     graph: bool,
 ) -> Model {
+    build_within(t, children, now, memo, graph, None)
+}
+
+/// Builds as `build_with` does, but once `budget` has passed it lays out
+/// no more finished turns that the memo lacks, and counts them in
+/// `pending`: the view builds again on the next frame, so that opening
+/// the timeline of a long session never holds a frame for long.
+pub fn build_within(
+    t: &Transcript,
+    children: &Children,
+    now: Time,
+    memo: &mut Memo,
+    graph: bool,
+    budget: Option<std::time::Duration>,
+) -> Model {
+    let start = std::time::Instant::now();
     let stamps = stamps(children);
     let mut turns = Vec::new();
+    let mut pending = 0;
+    let mut number = 0;
+    // each build lays out one turn at least, so that builds catch up.
+    let mut laid_any = false;
     for (entry, e) in t.entries.iter().enumerate() {
         let Entry::Turn(turn) = e else { continue };
+        number += 1;
         let stamp = stamps.get(&entry).copied().unwrap_or(0);
         let laid = match memo.turns.get(&entry) {
             Some((s, laid)) if turn.end.is_some() && *s == stamp => Rc::clone(laid),
+            _ if turn.end.is_some() && laid_any && budget.is_some_and(|b| start.elapsed() > b) => {
+                pending += 1;
+                continue;
+            }
             _ => {
-                let mut laid = lay(turn, entry, turns.len() + 1, children, now);
+                let mut laid = lay(turn, entry, number, children, now);
                 laid.finished = turn.end.is_some();
+                laid_any |= laid.finished;
                 let laid = Rc::new(laid);
                 if turn.end.is_some() {
                     memo.turns.insert(entry, (stamp, Rc::clone(&laid)));
@@ -172,6 +202,13 @@ pub fn build_with(
                 laid
             }
         };
+        if graph {
+            laid.frame.get_or_init(|| {
+                let mut frame = Frame::new(&prompt(turn), Kind::Turn);
+                add_steps(&mut frame, turn, entry, Some(children), now);
+                frame
+            });
+        }
         turns.push(laid);
     }
     let summary = summary(t, &turns);
@@ -180,6 +217,7 @@ pub fn build_with(
             chart: Chart::default(),
             graph: graph_of(&turns),
             summary,
+            pending,
         };
     }
     let axis = Axis::new(turns.iter().map(|laid| &laid.node));
@@ -205,6 +243,7 @@ pub fn build_with(
         chart,
         graph: Frame::new("session", Kind::Session),
         summary,
+        pending,
     }
 }
 
@@ -257,8 +296,6 @@ fn stamps(children: &Children) -> HashMap<usize, u64> {
 /// Lays a turn out from one pass over its steps.
 fn lay(turn: &Turn, entry: usize, number: usize, children: &Children, now: Time) -> Laid {
     let steps = turn.steps(now);
-    let mut frame = Frame::new(&prompt(turn), Kind::Turn);
-    add_steps_of(&mut frame, turn, entry, &steps, Some(children), now);
     let busy = busy_of(
         steps
             .iter()
@@ -267,7 +304,7 @@ fn lay(turn: &Turn, entry: usize, number: usize, children: &Children, now: Time)
     Laid {
         finished: false,
         node: turn_node(turn, entry, number, &steps, Some(children), now),
-        frame,
+        frame: std::cell::OnceCell::new(),
         busy,
     }
 }
@@ -680,7 +717,9 @@ fn graph_of(turns: &[Rc<Laid>]) -> Frame {
     let mut root = Frame::new("session", Kind::Session);
     let mut index: HashMap<(&str, Kind), usize> = HashMap::new();
     for laid in turns {
-        let frame = &laid.frame;
+        let Some(frame) = laid.frame.get() else {
+            continue;
+        };
         let key = (frame.label.as_str(), frame.kind);
         if let Some(&i) = index.get(&key) {
             let same = &mut root.children[i];
@@ -1097,6 +1136,29 @@ mod tests {
             [0, 1, 2, 3],
             "the second call goes below the first's child"
         );
+    }
+
+    /// Builds out of time leave turns out until a later build lays them
+    /// out, and then match a full build.
+    #[test]
+    fn builds_out_of_time_catch_up() {
+        let t = transcript("multiturn");
+        let none = Children::new();
+        let full = build_with(&t, &none, now(), &mut Memo::default(), false);
+        let mut memo = Memo::default();
+        let mut builds = 0;
+        let model = loop {
+            builds += 1;
+            let budget = Some(std::time::Duration::ZERO);
+            let model = build_within(&t, &none, now(), &mut memo, false, budget);
+            if model.pending == 0 {
+                break model;
+            }
+            assert!(model.chart.spans.len() < full.chart.spans.len());
+            memo.recycle(Rc::new(model));
+        };
+        assert!(builds > 1, "a zero budget lays out one turn a build");
+        assert_eq!(model, full);
     }
 
     /// A memo must build what a fresh build does, after every event of a
