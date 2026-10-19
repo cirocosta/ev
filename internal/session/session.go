@@ -73,6 +73,9 @@ type Session struct {
 	answer   chan []event.Reply
 	closing  bool
 	broken   error
+	// tracker holds the spans of the first tracked events, for activity.
+	tracker *tracker
+	tracked int
 	// auditing is set while Jev judges a goal's turn, which cancelAudit
 	// stops.
 	auditing    bool
