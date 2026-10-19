@@ -44,6 +44,10 @@ type State struct {
 	// touched holds the files a tool changed, so that only the first
 	// change of a file keeps its first version.
 	touched map[string]bool
+	// memory holds the session's own facts by id, tombstones included,
+	// and memoryOrder their ids in the order they were added.
+	memory      map[string]Fact
+	memoryOrder []string
 }
 
 var appliers = map[string]func(*State, Event) error{
@@ -61,6 +65,7 @@ var appliers = map[string]func(*State, Event) error{
 	TypeClose:     (*State).applyClose,
 	TypeSettings:  (*State).applySettings,
 	TypeMeta:      (*State).applyMeta,
+	TypeMemory:    (*State).applyMemory,
 }
 
 // Apply folds the next persisted event into the state. Events must arrive
@@ -226,6 +231,7 @@ func (s *State) applyMessage(e Event) error {
 		return fmt.Errorf("message delivers input %s that is not queued", m.Input)
 	}
 	s.Messages = append(s.Messages, *m)
+	s.rememberCall(m)
 	if m.Role == llm.Tool && !m.Failed && m.Facts != nil && m.Facts.Plan != nil {
 		s.Plan = m.Facts.Plan
 	}
