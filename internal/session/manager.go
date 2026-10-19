@@ -15,6 +15,7 @@ import (
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/memory"
 	"github.com/cirocosta/ev/internal/shell"
 	"github.com/cirocosta/ev/internal/tool"
 )
@@ -41,6 +42,9 @@ type Deps struct {
 	// Annotations asks the model to link claims to the shell runs behind
 	// them and records the links of each answer as marks.
 	Annotations bool
+	// Memory keeps the machine and project facts; nil turns memory off,
+	// so that sessions offer no memory tool and see no facts.
+	Memory *memory.Store
 }
 
 // Manager owns the sessions of a server. Sessions load from disk on first

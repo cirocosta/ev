@@ -44,7 +44,9 @@ type Session struct {
 	// and the children it starts use it.
 	env   []string
 	tools *tool.Set
-	turns sync.WaitGroup
+	// project is the project key of the session's directory, read once.
+	project string
+	turns   sync.WaitGroup
 	// approving holds a token while an approval waits, so that approvals
 	// wait one at a time and a canceled one stops waiting for its turn. It
 	// is taken before mu.
@@ -166,8 +168,14 @@ func newSession(deps *Deps, j *journal, cwd string, env []string, parent *event.
 	if parent == nil {
 		tools = tools.Asking()
 	}
+	project := ""
+	if deps.Memory != nil {
+		tools = tools.Remembering(deps.Memory)
+		project = deps.Memory.Project(cwd)
+	}
 	return &Session{
 		deps:    deps,
+		project: project,
 		journal: j,
 		shells:  shells,
 		env:     env,
@@ -596,7 +604,7 @@ func durable(kind string) bool {
 	switch kind {
 	case event.TypeSession, event.TypeInput, event.TypeDecision, event.TypeTurnEnd,
 		event.TypeClose, event.TypeApproval, event.TypeQuestion, event.TypeAnswer,
-		event.TypeMeta:
+		event.TypeMeta, event.TypeMemory:
 		return true
 	}
 	return false

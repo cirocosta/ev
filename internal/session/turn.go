@@ -32,6 +32,9 @@ func (s *Session) startTurnLocked() {
 		_ = s.discardLocked("no turn could start: " + err.Error())
 		return
 	}
+	// memory is context for the input, so it comes first; a turn runs
+	// without it rather than not at all.
+	_ = s.recallLocked(queue[0].Text, false)
 	err = s.deliverLocked(queue[0])
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
@@ -87,6 +90,7 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 	host := &turn{s: s}
 	call := tool.Call{
 		Session:       info.ID,
+		Turn:          id,
 		Dir:           info.Cwd,
 		Permissions:   settings.Permissions,
 		Env:           s.env,
@@ -94,6 +98,9 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 	}
 	if info.Parent == nil {
 		call.Ask = host.Ask
+	}
+	if s.deps.Memory != nil {
+		call.SessionFacts, call.Project = s.sessionFacts, s.project
 	}
 	return loop.Run(tool.WithCall(ctx, call), host)
 }
@@ -358,8 +365,19 @@ func (t *turn) withdrawQuestion(id string, answer chan []event.Reply) error {
 func (t *turn) Compacted(compact event.Compact, keep int) error {
 	t.s.mu.Lock()
 	defer t.s.mu.Unlock()
+	return t.compactedLocked(compact, keep)
+}
+
+func (t *turn) compactedLocked(compact event.Compact, keep int) error {
 	compact.Start = len(t.s.state.Messages) - keep
-	return t.s.appendLocked(event.Event{Type: event.TypeCompact, Compact: &compact})
+	if err := t.s.appendLocked(
+		event.Event{Type: event.TypeCompact, Compact: &compact},
+	); err != nil {
+		return err
+	}
+	// the summary leaves memory out, so the model sees it again now.
+	_ = t.s.recallLocked(t.s.lastInputLocked(), true)
+	return nil
 }
 
 // childReporter cannot leak late callbacks into the next turn.

@@ -74,6 +74,9 @@ func (d *Deps) instructions(info event.Session) string {
 	case d.Subagents != nil:
 		text += "\n\n" + subagentInstructions
 	}
+	if d.Memory != nil {
+		text += "\n\n" + memoryInstructions
+	}
 	if info.Instructions != "" {
 		text += "\n\n" + info.Instructions
 	}
