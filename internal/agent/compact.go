@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -84,12 +85,37 @@ func estimate(request llm.Request) int {
 		size += len(t.Description) + len(t.Parameters)
 	}
 	for _, m := range request.Messages {
-		size += len(m.Text) + 64
+		size += messageSize(m)
 		for _, call := range m.ToolCalls {
 			size += len(call.Arguments) + len(call.Name)
 		}
 	}
 	return size / 4
+}
+
+// messageSize approximates the bytes of a message's text and images,
+// with room for its framing.
+func messageSize(m llm.Message) int {
+	size := len(m.Text) + 64
+	for _, a := range m.Attachments {
+		size += 4 * imageTokens(a.Width, a.Height)
+	}
+	return size
+}
+
+// imageTokens approximates what an image costs the model: it is scaled
+// to fit 2048 pixels, then to 768 on its short side, and costs 170
+// tokens per 512-pixel tile and 85 more.
+func imageTokens(width, height int) int {
+	w, h := float64(max(width, 1)), float64(max(height, 1))
+	if scale := 2048 / max(w, h); scale < 1 {
+		w, h = w*scale, h*scale
+	}
+	if scale := 768 / min(w, h); scale < 1 {
+		w, h = w*scale, h*scale
+	}
+	tiles := int(math.Ceil(w/512) * math.Ceil(h/512))
+	return 85 + 170*tiles
 }
 
 // keepFrom returns how many trailing messages to keep: about tokens worth,
@@ -98,7 +124,7 @@ func keepFrom(messages []llm.Message, tokens int) int {
 	start := len(messages)
 	for size := 0; start > 0 && size < tokens*4; {
 		start--
-		size += len(messages[start].Text) + 64
+		size += messageSize(messages[start])
 	}
 	for start > 0 && messages[start].Role == llm.Tool {
 		start--
@@ -116,6 +142,9 @@ func transcript(messages []llm.Message) string {
 			continue
 		}
 		fmt.Fprintf(&out, "[%s] %s\n", m.Role, tool.CapAt(m.Text, maxQuoted))
+		for _, a := range m.Attachments {
+			fmt.Fprintf(&out, "[image %s, %dx%d]\n", a.Name, a.Width, a.Height)
+		}
 		for _, call := range m.ToolCalls {
 			fmt.Fprintf(
 				&out,

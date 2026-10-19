@@ -509,3 +509,29 @@ func TestTurnUsageIncludesCompaction(t *testing.T) {
 		})
 	}
 }
+
+// TestImagesCountTowardCompaction checks that an image weighs on the
+// estimate as the model bills it, and that a summary names it.
+func TestImagesCountTowardCompaction(t *testing.T) {
+	for _, c := range []struct{ w, h, want int }{
+		{256, 256, 255}, {2048, 1152, 1105}, {4096, 4096, 765}, {0, 0, 255},
+	} {
+		if got := imageTokens(c.w, c.h); got != c.want {
+			t.Errorf("imageTokens(%d, %d) = %d, want %d", c.w, c.h, got, c.want)
+		}
+	}
+	shot := llm.Message{Role: llm.User, Text: "see", Attachments: []llm.Attachment{
+		{Name: "Screenshot 1", Width: 2048, Height: 1152},
+	}}
+	if got := estimate(llm.Request{Messages: []llm.Message{shot}}); got < 1105 {
+		t.Fatalf("estimate = %d, want the image's 1105 tokens or more", got)
+	}
+	if text := transcript(
+		[]llm.Message{shot},
+	); !strings.Contains(
+		text,
+		"[image Screenshot 1, 2048x1152]",
+	) {
+		t.Fatalf("transcript = %q", text)
+	}
+}
