@@ -95,6 +95,7 @@ func TestAudioQueueRollbackAndSlotRelease(t *testing.T) {
 				&f.api,
 				nativePlayback,
 				func([]byte, []byte, uint32) { t.Fatal("rollback rendered") },
+				newQueueFailure(),
 			)
 			if err == nil {
 				t.Fatal("failure accepted")
@@ -132,7 +133,7 @@ func TestAudioQueueIndependentPCMCallbacksAndJoinedDisposal(t *testing.T) {
 				} else if len(out) != 0 || !bytes.Equal(in, []byte{1, 2, 3, 4}) || frames != 2 {
 					t.Fatal("invalid capture callback")
 				}
-			})
+			}, newQueueFailure())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -170,6 +171,7 @@ func TestAudioQueueDisposeFailureRetainsDisabledState(t *testing.T) {
 		&f.api,
 		nativePlayback,
 		func([]byte, []byte, uint32) { t.Fatal("disposed callback rendered") },
+		newQueueFailure(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -189,6 +191,7 @@ func TestAudioQueueRejectsInvalidCaptureLength(t *testing.T) {
 		&f.api,
 		nativeCapture,
 		func([]byte, []byte, uint32) { t.Fatal("invalid PCM admitted") },
+		newQueueFailure(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +212,7 @@ func TestAudioQueueInterruptDiscardsSubmittedPCM(t *testing.T) {
 		for i := range out {
 			out[i] = 9
 		}
-	})
+	}, newQueueFailure())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -108,13 +108,6 @@ func (t *transcript) latestHuman() (uint64, string) {
 	return 0, ""
 }
 func (t *transcript) human() string { _, text := t.latestHuman(); return text }
-func (t *transcript) snapshot() string {
-	var b strings.Builder
-	for _, e := range t.entries {
-		fmt.Fprintf(&b, "%s: %s\n", e.role, e.text)
-	}
-	return tailBytes(b.String(), 8192)
-}
 
 func (t *transcript) prompt(input string) string {
 	var b strings.Builder

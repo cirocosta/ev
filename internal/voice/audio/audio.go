@@ -30,10 +30,6 @@ type Chunk struct {
 	SamplesPerChannel uint32
 }
 
-// PlaybackDropProvider reports pending frames discarded during queue overflow.
-// Interrupt discards are intentional and do not contribute to this count.
-type PlaybackDropProvider interface{ PlaybackDroppedFrames() uint64 }
-
 // Device supports concurrent calls. Failure closes only on terminal native
 // failure, never on normal Close; Err preserves the first such failure.
 type Device interface {
@@ -92,7 +88,6 @@ type desktop struct {
 	muted                 atomic.Bool
 	generation            atomic.Uint64
 	captureGeneration     atomic.Uint64
-	playbackDropped       atomic.Uint64
 	playback              chan playbackPacket
 	current               playbackPacket
 	offset                int // output callback only
@@ -161,14 +156,13 @@ func (d *desktop) Play(c Chunk) error {
 		// the callback owns current, so eviction cannot touch its partial frame.
 		select {
 		case <-d.playback:
-			d.playbackDropped.Add(1)
 		default:
 		}
 		d.playback <- p
 	}
 	return nil
 }
-func (d *desktop) PlaybackDroppedFrames() uint64 { return d.playbackDropped.Load() }
+
 func (d *desktop) Interrupt() {
 	d.control.Lock()
 	defer d.control.Unlock()

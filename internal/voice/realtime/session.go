@@ -47,7 +47,6 @@ type Session struct {
 	mediaReady   chan struct{}
 	controlReady chan struct{}
 	readyError   chan error
-	trace        func(json.RawMessage)
 	workers      sync.WaitGroup
 	mu           sync.Mutex
 	closed       bool
@@ -79,7 +78,7 @@ func Connect(
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	s, err := newSession(cfg.Trace)
+	s, err := newSession()
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +95,7 @@ func Connect(
 	return s, nil
 }
 
-func newSession(trace func(json.RawMessage)) (*Session, error) {
+func newSession() (*Session, error) {
 	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		return nil, err
@@ -112,7 +111,6 @@ func newSession(trace func(json.RawMessage)) (*Session, error) {
 		controlReady: make(chan struct{}),
 		readyError:   make(chan error, 1),
 		writer:       make(chan struct{}, 1),
-		trace:        trace,
 	}, nil
 }
 
@@ -389,19 +387,9 @@ type ClosedError struct{ Reason string }
 
 func (e *ClosedError) Error() string { return "realtime session closed: " + e.Reason }
 
-// IsExpired reports confirmed server expiry, not a transport interruption.
-func IsExpired(err error) bool {
-	var e *ClosedError
-	return errors.As(err, &e) && e.Reason == "expired"
-}
-
 func (s *Session) handleSidebandEvent(raw []byte) error {
-	if s.trace != nil {
-		s.trace(json.RawMessage(raw))
-	}
 	e, err := ParseEvent(raw)
 	if err != nil {
-		s.emit(Event{Type: EventMalformed})
 		return nil
 	}
 	return s.handleEvent(e)
@@ -553,11 +541,6 @@ func (s *Session) append(ctx context.Context, text, channel, id string) error {
 		text = text[n:]
 	}
 	return nil
-}
-
-// AppendMessage sends ordinary user input as serialized, UTF-8-safe chunks.
-func (s *Session) AppendMessage(ctx context.Context, text string) error {
-	return s.append(ctx, text, "", "")
 }
 
 // AppendGuidance sends speakable guidance when prompt is true, otherwise commentary.

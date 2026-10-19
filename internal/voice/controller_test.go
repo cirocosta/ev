@@ -165,8 +165,8 @@ func TestConversationContinuesDuringRootWork(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !c.closed.Load() || !d.closed.Load() || !strings.Contains(s.Context(), "user: fix it") {
-		t.Fatal("cleanup or context missing")
+	if !c.closed.Load() || !d.closed.Load() {
+		t.Fatal("cleanup missing")
 	}
 }
 
@@ -177,8 +177,7 @@ func TestFailuresJoinAndRelease(t *testing.T) {
 			if mode == "writer" {
 				c.writeErr = errors.New("writer failed")
 			}
-			reported := make(chan error, 1)
-			s := launch(t, c, d, Config{Report: func(err error) { reported <- err }})
+			s := launch(t, c, d, Config{})
 			if mode == "device" {
 				close(d.failure)
 			} else {
@@ -187,9 +186,6 @@ func TestFailuresJoinAndRelease(t *testing.T) {
 			take(t, s.Done())
 			if s.Err() == nil || !c.closed.Load() || !d.closed.Load() {
 				t.Fatal("failure did not release resources")
-			}
-			if err := take(t, reported); err == nil {
-				t.Fatal("missing reported error")
 			}
 		})
 	}
@@ -208,13 +204,10 @@ func TestOpenFailureClosesCall(t *testing.T) {
 	}
 }
 
-func TestCancelJoinsWithoutReporting(t *testing.T) {
+func TestCloseJoinsWithoutError(t *testing.T) {
 	c, d := newCall(), newDevice()
-	reported := make(chan error, 1)
-	s := launch(t, c, d, Config{Report: func(e error) { reported <- e }})
-	s.Cancel()
-	take(t, s.Done())
-	if s.Err() != nil || len(reported) != 0 {
+	s := launch(t, c, d, Config{})
+	if err := s.Close(); err != nil {
 		t.Fatal("normal cancellation reported")
 	}
 }
@@ -313,8 +306,8 @@ func TestCorrectionAfterCompletionDoesNotSubmit(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if len(requests) != 0 || !strings.Contains(s.Context(), "fix the bug") {
-		t.Fatal("completed correction reexecuted or context lost")
+	if len(requests) != 0 {
+		t.Fatal("completed correction reexecuted")
 	}
 }
 
@@ -391,8 +384,8 @@ func TestTranscriptFinalReplacesDelta(t *testing.T) {
 	) != seq {
 		t.Fatal("final did not associate")
 	}
-	if tr.human() != "fix the bug" || strings.Count(tr.snapshot(), "user:") != 1 {
-		t.Fatal(tr.snapshot())
+	if tr.human() != "fix the bug" || len(tr.entries) != 1 {
+		t.Fatal(tr.entries)
 	}
 	if len(tr.prompt(strings.Repeat("<&", 10000))) > 9000 {
 		t.Fatal("unbounded prompt")

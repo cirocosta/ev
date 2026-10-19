@@ -72,12 +72,8 @@ func TestPlaybackBounded(t *testing.T) {
 	if err := d.Play(frame(2)); err != nil {
 		t.Fatalf("ordinary overflow is not terminal: %v", err)
 	}
-	if len(d.playback) != queueFrames || d.PlaybackDroppedFrames() != 1 {
-		t.Fatalf(
-			"overflow not bounded: pending=%d dropped=%d",
-			len(d.playback),
-			d.PlaybackDroppedFrames(),
-		)
+	if len(d.playback) != queueFrames {
+		t.Fatalf("overflow not bounded: pending=%d", len(d.playback))
 	}
 	if err := d.Play(Chunk{}); err == nil {
 		t.Fatal("invalid PCM admitted")
@@ -187,9 +183,6 @@ func TestOverflowPreservesPartialAndNewestOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if d.PlaybackDroppedFrames() != 3 {
-		t.Fatalf("drops=%d", d.PlaybackDroppedFrames())
-	}
 	// overflow cannot evict the callback's partly consumed frame.
 	d.playbackCallback(out, nil, FrameSamples/2)
 	if !bytes.Equal(out, bytes.Repeat([]byte{99}, len(out))) {
@@ -216,9 +209,6 @@ func TestOverflowPreservesPartialAndNewestOrder(t *testing.T) {
 	d.playbackCallback(out, nil, FrameSamples)
 	if !bytes.Equal(out, bytes.Repeat([]byte{77}, len(out))) {
 		t.Fatal("old generation survived overflow and interrupt")
-	}
-	if d.PlaybackDroppedFrames() != 4 {
-		t.Fatal("interrupt counted as overflow")
 	}
 }
 
@@ -276,7 +266,7 @@ func TestPlaybackOverflowConcurrentWithRenderAndInterrupt(t *testing.T) {
 func TestQueueFailureSignal(t *testing.T) {
 	f := newFakeQueue("")
 	failure := newQueueFailure()
-	native, err := newQueueDeviceWithFailure(
+	native, err := newQueueDevice(
 		&f.api,
 		nativePlayback,
 		func([]byte, []byte, uint32) {},
