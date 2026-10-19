@@ -168,12 +168,15 @@ type Settings struct {
 
 // Input is text a client submitted. ID is chosen by the client, so that a
 // retried submission is recognized. Input that carries a review has the
-// review's text, which the server writes.
+// review's text, which the server writes. Attachments are images the
+// client uploaded to the session first; the server fills all but their
+// names.
 type Input struct {
-	ID     string  `json:"id"`
-	Text   string  `json:"text"`
-	Mode   string  `json:"mode"`
-	Review *Review `json:"review,omitzero"`
+	ID          string           `json:"id"`
+	Text        string           `json:"text"`
+	Mode        string           `json:"mode"`
+	Review      *Review          `json:"review,omitzero"`
+	Attachments []llm.Attachment `json:"attachments,omitzero"`
 }
 
 // Discard drops queued input that will not run.

@@ -58,6 +58,8 @@ type Loop struct {
 	Session      string
 	// Window is the model's context size in tokens; zero never compacts.
 	Window int
+	// Blob reads the attachments of user messages by ref.
+	Blob func(ref string) ([]byte, error)
 }
 
 // Run runs one turn. It returns when the model answers without tool calls
@@ -144,6 +146,7 @@ func (l *Loop) request(h Host) llm.Request {
 		Instructions: l.Instructions,
 		Messages:     h.Conversation(),
 		Tools:        l.Tools.Specs(),
+		Blob:         l.Blob,
 	}
 }
 

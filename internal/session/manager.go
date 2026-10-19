@@ -102,6 +102,7 @@ func (m *Manager) Create(
 		return nil, err
 	}
 	s := newSession(m.deps, j, cwd, env, parent)
+	s.blobs = newBlobs(m.blobDir(id))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err = s.appendLocked(event.Event{Type: event.TypeSession, Session: &event.Session{
@@ -199,6 +200,7 @@ func (m *Manager) load(id string) (*Session, error) {
 		}
 	}
 	s := newSession(m.deps, j, state.Session.Cwd, os.Environ(), state.Session.Parent)
+	s.blobs = newBlobs(m.blobDir(id))
 	s.state, s.events = state, events
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -324,4 +326,9 @@ func (m *Manager) Shutdown() error {
 
 func (m *Manager) path(id string) string {
 	return filepath.Join(m.deps.Dir, id+".jsonl")
+}
+
+// blobDir holds the attachments of a session, next to its log.
+func (m *Manager) blobDir(id string) string {
+	return filepath.Join(m.deps.Dir, id+".blobs")
 }
