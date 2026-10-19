@@ -33,6 +33,8 @@ pub struct State {
     pub usage: Usage,
     /// What the last successful `plan` call wrote.
     pub plan: Option<Plan>,
+    /// The session's goal, `None` before one is set.
+    pub goal: Option<crate::Goal>,
     /// Changed only by `apply` and `skip`.
     pub last_seq: u64,
 
@@ -89,6 +91,7 @@ impl State {
                 Ok(())
             }
             TYPE_SETTINGS => self.apply_settings(e),
+            crate::TYPE_GOAL => self.apply_goal(e),
             TYPE_META => match &e.meta {
                 Some(c) if c.title.is_some() || c.description.is_some() => {
                     self.meta.edit(c, e.time);
@@ -124,6 +127,18 @@ impl State {
     /// Whether the server recorded an input with this id.
     pub fn seen(&self, id: &str) -> bool {
         self.seen.contains(id)
+    }
+
+    fn apply_goal(&mut self, e: &Event) -> Result<(), String> {
+        let change = e.goal.as_ref().ok_or("missing goal")?;
+        if change.action == "set" {
+            self.goal = Some(crate::Goal::set(change, e.seq));
+            return Ok(());
+        }
+        match self.goal.as_mut().filter(|g| g.id == change.id) {
+            Some(goal) => goal.apply(change),
+            None => Err(format!("no goal {}", change.id)),
+        }
     }
 
     fn apply_settings(&mut self, e: &Event) -> Result<(), String> {
