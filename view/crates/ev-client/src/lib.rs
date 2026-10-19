@@ -525,6 +525,16 @@ impl Client {
         }
     }
 
+    /// Removes accepted input that has not yet been delivered. Already
+    /// delivered or discarded input succeeds without changing the session.
+    pub fn discard(&self, session: &str, input: &str) -> Result<(), Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            input: &'a str,
+        }
+        self.post(&format!("/v1/sessions/{session}/discard"), &Body { input })
+    }
+
     /// Switches the model or the effort from the next turn on.
     pub fn configure(&self, session: &str, change: &Change) -> Result<(), Error> {
         self.post(&format!("/v1/sessions/{session}/settings"), change)
@@ -854,6 +864,47 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discard_posts_the_input_id_without_claiming_control() {
+        use std::io::{BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+            (head, body)
+        });
+        let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
+        client.discard("session-1", "input-1").unwrap();
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /v1/sessions/session-1/discard HTTP/1.1\r\n"));
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("x-ev-client: viewer\r\n")
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"input": "input-1"})
+        );
+    }
 
     #[test]
     fn parses_tailnet_urls() {

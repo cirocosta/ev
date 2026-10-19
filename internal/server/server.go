@@ -123,6 +123,11 @@ type Models struct {
 // Efforts are the reasoning efforts a session may use.
 var Efforts = []string{"minimal", "low", "medium", "high"}
 
+// DiscardRequest removes a pending input.
+type DiscardRequest struct {
+	Input string `json:"input"`
+}
+
 // InterruptRequest interrupts a turn.
 type InterruptRequest struct {
 	Turn string `json:"turn"`
@@ -188,6 +193,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/blobs", h.upload)
 	mux.HandleFunc("GET /v1/sessions/{id}/blobs/{ref}", h.download)
 	mux.HandleFunc("POST /v1/sessions/{id}/interrupt", h.interrupt)
+	mux.HandleFunc("POST /v1/sessions/{id}/discard", h.discard)
 	mux.HandleFunc("POST /v1/sessions/{id}/decide", h.decide)
 	mux.HandleFunc("POST /v1/sessions/{id}/answer", h.answer)
 	mux.HandleFunc("POST /v1/sessions/{id}/claim", h.claim)
@@ -426,6 +432,13 @@ func (h *handler) download(w http.ResponseWriter, r *http.Request) {
 func (h *handler) changes(w http.ResponseWriter, r *http.Request) {
 	if s, _, ok := h.target(w, r, nil); ok {
 		reply(w, Changes{Files: s.Changes()})
+	}
+}
+
+func (h *handler) discard(w http.ResponseWriter, r *http.Request) {
+	var request DiscardRequest
+	if s, client, ok := h.target(w, r, &request); ok {
+		done(w, s.Discard(client, request.Input))
 	}
 }
 

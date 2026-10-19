@@ -19,6 +19,7 @@ pub(super) struct Steering {
     pub(super) stopping: Option<String>,
     /// The approval this viewer answered, until the decision arrives.
     pub(super) deciding: Option<String>,
+    pub(super) discarding: std::collections::HashSet<String>,
     jobs: async_channel::Sender<Job>,
     _worker: Task<()>,
 }
@@ -31,6 +32,7 @@ impl Steering {
             frames: 0,
             stopping: None,
             deciding: None,
+            discarding: std::collections::HashSet::default(),
             jobs,
             _worker: SessionView::worker(rx, client, session, cx),
         }
