@@ -659,3 +659,41 @@ func TestAcquisitionSyncErrorsSuppressSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceIsConfiguredAsAClone(t *testing.T) {
+	p, w, _ := fixture(t)
+	ctx := context.Background()
+	base, err := p.Select(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(fixtureGit(t, w.Path, "rev-parse", "origin/main")); got != base {
+		t.Fatalf("origin/main = %q, want %q", got, base)
+	}
+	for key, want := range map[string]string{
+		"core.logallrefupdates": "true",
+		"remote.origin.fetch":   "+refs/heads/*:refs/remotes/origin/*",
+	} {
+		if got := strings.TrimSpace(fixtureGit(t, w.Path, "config", "--local", "--get", key)); got != want {
+			t.Fatalf("%s = %q, want %q", key, got, want)
+		}
+	}
+	if out, err := exec.Command("git", "-C", w.Path, "config", "--local", "--get", "core.hooksPath").Output(); err == nil {
+		t.Fatalf("hooks disabled: %q", out)
+	}
+	if err := p.Verify(ctx, w, RecipeKey(w, base)); err != nil {
+		t.Fatal(err)
+	}
+	// an agent's ordinary work keeps the workspace valid.
+	if err := os.WriteFile(filepath.Join(w.Path, "file"), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, w.Path, "commit", "-qam", "work")
+	fixtureGit(t, w.Path, "fetch", "-q", "origin")
+	if err := p.Verify(ctx, w, RecipeKey(w, base)); err != nil {
+		t.Fatalf("verify after a commit and a fetch: %v", err)
+	}
+}
