@@ -115,8 +115,14 @@ pub fn path_key(path: &str) -> usize {
 pub fn net_anchor(anchor: &str) -> Option<(&str, usize, usize)> {
     let rest = anchor.strip_prefix("net:")?;
     let (path, range) = rest.rsplit_once(':')?;
+    let (a, b) = lines(range)?;
+    Some((path, a, b))
+}
+
+/// The first and last line of a range, `3-5`, or of one line, `4`.
+fn lines(range: &str) -> Option<(usize, usize)> {
     let (a, b) = range.split_once('-').unwrap_or((range, range));
-    Some((path, number(a)?, number(b)?))
+    Some((number(a)?, number(b)?))
 }
 
 /// Where an anchor shows, and the first line of a diff range.
@@ -138,8 +144,7 @@ pub fn resolve(index: &Index, anchor: &str) -> Option<(Spot, Option<usize>)> {
     let spot = |(entry, item), part| Spot { entry, item, part };
     match (kind, rest.as_slice()) {
         ("diff", [range]) => {
-            let (a, b) = range.split_once('-').unwrap_or((range, range));
-            let (a, b) = (number(a)?, number(b)?);
+            let (a, b) = lines(range)?;
             Some((spot(call()?, Part::Line(b)), Some(a)))
         }
         ("tool", []) => Some((spot(call()?, Part::Whole), None)),

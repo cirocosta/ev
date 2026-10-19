@@ -353,15 +353,10 @@ pub struct Extra {
 /// Line `ix` of `diff` as a row of the transcript.
 pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge, extra: Extra) -> AnyElement {
     let body = match diff.lines.get(ix) {
-        Some(Line::Code(code)) => code_line(diff, code).when(extra.selected, |line| {
+        Some(line @ Line::Code(_)) => line_body(diff, line).when(extra.selected, |line| {
             line.bg(theme::fade(theme::attention(), 0.12))
         }),
-        Some(Line::Hunk {
-            header,
-            section,
-            folded,
-        }) => hunk_line(diff, header, section, *folded),
-        Some(Line::More(more)) => note_line(diff, format!("{more} more lines not recorded")),
+        Some(line) => line_body(diff, line),
         None => div(),
     };
     let line = div().id(ElementId::NamedChild(Box::new(id.clone()), "line".into()));
@@ -376,6 +371,19 @@ pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge, extra: Extra) 
     );
     let below = (!extra.below.is_empty()).then(|| div().px_2().children(extra.below));
     frame(edge, div().child(line).children(below)).into_any_element()
+}
+
+/// One line of a diff as it reads, without its row's frame.
+fn line_body(diff: &Diff, line: &Line) -> Div {
+    match line {
+        Line::Code(code) => code_line(diff, code),
+        Line::Hunk {
+            header,
+            section,
+            folded,
+        } => hunk_line(diff, header, section, *folded),
+        Line::More(more) => note_line(diff, format!("{more} more lines not recorded")),
+    }
 }
 
 /// The row that shows the lines a long diff hides.
@@ -406,19 +414,10 @@ pub fn show_all(
 pub fn block(diff: &Rc<Diff>, id: &str, full: bool) -> Div {
     let (count, _) = shown(diff, full);
     let lines = (0..count).map(|ix| {
-        let line = match &diff.lines[ix] {
-            Line::Code(code) => code_line(diff, code),
-            Line::Hunk {
-                header,
-                section,
-                folded,
-            } => hunk_line(diff, header, section, *folded),
-            Line::More(more) => note_line(diff, format!("{more} more lines not recorded")),
-        };
         scroller(
             diff,
             ElementId::NamedInteger(id.to_string().into(), ix as u64),
-            line,
+            line_body(diff, &diff.lines[ix]),
         )
     });
     div()
