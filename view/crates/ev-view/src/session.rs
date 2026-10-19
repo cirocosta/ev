@@ -676,7 +676,22 @@ impl SessionView {
         let Some(child) = self.children.get_mut(&call) else {
             return;
         };
-        if child.apply(batch) {
+        let reset = child.apply(batch);
+        if child.missing() {
+            // its server did not know the child yet: follow it again soon,
+            // even if nothing else happens in the meantime.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::subagent::RETRY_AFTER)
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.sync_children(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if reset {
             let theirs = |key: &Key| key.call == Some(call);
             self.markdown.borrow_mut().retain(|key, _| !theirs(key));
             self.tool_views
