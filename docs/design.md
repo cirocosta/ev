@@ -497,6 +497,17 @@ while that machine sleeps. Since versions never change and a fact is its
 newest version, two servers converge by exchanging the versions the
 other lacks, tombstones included.
 
+Each server pulls from the others of its tailnet, found by discovery, 10
+seconds after it starts and every minute after. It asks a peer for a
+digest of each project, the count and the XOR of a hash of each
+version, which matches when two servers hold the same versions in any
+order, and fetches all the versions of the projects whose digests
+differ. It stores those it lacks, keeping history, and skips versions
+that are not project facts or that look like secrets: a peer is trusted
+no more than a model. Since every server pulls from every other, all
+converge, and a machine that was asleep or offline catches up when it
+returns. Machine and session facts never leave their server.
+
 ### The memory tool and injection
 
 The `memory` tool takes an `action`: `add` (`level`, `text`, `tags`),
@@ -546,6 +557,8 @@ unless `"memory": false` in `~/.ev/settings.json` or `EV_MEMORY=off`.
 | `POST /v1/memory/facts` | add a fact as a person: `level`, `scope`, `text`, `tags`, `pinned`, and `force` to add it despite a similar one |
 | `POST /v1/memory/facts/ID` | change a fact: `text`, `tags`, `pinned`, `forgotten`, `level` and `scope`, `reason`, or `revert` to the version written at that time; `session` names the session of a session fact |
 | `GET /v1/memory/facts/ID/history` | every version of a fact, oldest first; `session` adds those in its log |
+| `GET /v1/memory/digest` | a digest of each project's versions, `count` and `sum`, by project key |
+| `GET /v1/memory/versions?project=KEY` | every version of a project's facts, for a peer that lacks some |
 | `GET /v1/memory/watch?after=SEQ` | the store's versions after `seq`, then new ones as they are written, one JSON object per line, with `{"seq":0}` as the end of the replay and as a keep-alive |
 
 A similar fact refuses an add or a change with status 409 and code

@@ -61,10 +61,13 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			Models: a.paths.models(defaults, a.paths.routines(a.io.Getenv).Model),
 		},
 		Routines: a.scheduler(results, providers),
-		Lock:     a.paths.lock(),
-		Socket:   a.paths.socket(),
-		Listen:   listen,
-		Ready:    func(tailnet string) { a.announce(listen, tailnet) },
+		Report: func(err error) {
+			_, _ = fmt.Fprintf(a.io.Err, "ev: %v\n", err)
+		},
+		Lock:   a.paths.lock(),
+		Socket: a.paths.socket(),
+		Listen: listen,
+		Ready:  func(tailnet string) { a.announce(listen, tailnet) },
 	}
 	if daemon != nil {
 		options.Tailnet = daemon

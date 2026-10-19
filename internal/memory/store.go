@@ -51,6 +51,10 @@ type Store struct {
 	clock    time.Time
 	watchers map[*Watcher]struct{}
 	keys     map[string]keyEntry
+	// digests sum each project's versions, and known holds the key of
+	// every version, so that a merge stores each version once.
+	digests map[string]*digest
+	known   map[string]bool
 	// Epoch names this load of the store: sequence numbers count the
 	// versions of one load, so a client that sees another epoch lists
 	// the facts again rather than watching from its old number.
@@ -73,6 +77,8 @@ func Open(dir, machine string) (*Store, error) {
 		latest:   make(map[string]int),
 		watchers: make(map[*Watcher]struct{}),
 		keys:     make(map[string]keyEntry),
+		digests:  make(map[string]*digest),
+		known:    make(map[string]bool),
 		Epoch:    strconv.FormatInt(time.Now().UnixNano(), 36),
 	}
 	files, err := filepath.Glob(filepath.Join(dir, "projects", "*.jsonl"))
@@ -88,7 +94,9 @@ func Open(dir, machine string) (*Store, error) {
 		loaded = append(loaded, versions...)
 	}
 	for _, v := range loaded {
-		s.addLocked(v)
+		if !s.known[versionKey(v)] {
+			s.addLocked(v)
+		}
 	}
 	return s, nil
 }
@@ -153,6 +161,15 @@ func newer(a, b event.Version) bool {
 func (s *Store) addLocked(v event.Version) event.Version {
 	v.Seq = uint64(len(s.versions)) + 1
 	s.versions = append(s.versions, v)
+	s.known[versionKey(v)] = true
+	if v.Level == event.LevelProject {
+		d := s.digests[v.Scope]
+		if d == nil {
+			d = &digest{}
+			s.digests[v.Scope] = d
+		}
+		d.add(v)
+	}
 	if i, ok := s.latest[v.ID]; !ok || newer(v, s.versions[i]) {
 		s.latest[v.ID] = len(s.versions) - 1
 	}
