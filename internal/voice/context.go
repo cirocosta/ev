@@ -21,7 +21,7 @@ type transcript struct {
 // add replaces finalized snapshots, accumulates deltas, and associates an
 // unidentified fragment only when there is exactly one pending utterance.
 func (t *transcript) add(e realtime.Event) uint64 {
-	if e.Text == "" || (e.Role != "user" && e.Role != "assistant") {
+	if e.Text == "" || (e.Role != realtime.RoleUser && e.Role != realtime.RoleAssistant) {
 		return 0
 	}
 	index := t.eventEntry(e)
@@ -101,7 +101,7 @@ func (t *transcript) size() int {
 
 func (t *transcript) latestHuman() (uint64, string) {
 	for i := len(t.entries) - 1; i >= 0; i-- {
-		if t.entries[i].role == "user" {
+		if t.entries[i].role == realtime.RoleUser {
 			return t.entries[i].seq, t.entries[i].text
 		}
 	}
@@ -150,8 +150,10 @@ func tailBytes(s string, n int) string {
 	return strings.Clone(s[i:])
 }
 
+// escape keeps transcript text from closing the prompt's tags.
+var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
 func escapeField(s string, tail bool) string {
-	escape := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 	if v := escape.Replace(s); len(v) <= 4096 {
 		return v
 	}
