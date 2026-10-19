@@ -2,17 +2,12 @@
 //! The server that owns the microphone, the local one, owns the voice,
 //! even when the session lives on another machine (API 5).
 
-use std::io::BufRead;
 use std::ops::ControlFlow;
-use std::time::Duration;
 
 use ev_protocol::Time;
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, ended};
-
-const FIRST_DELAY: Duration = Duration::from_millis(500);
-const MAX_DELAY: Duration = Duration::from_secs(10);
+use crate::{Client, Error};
 
 // voice statuses.
 pub const VOICE_CONNECTING: &str = "connecting";
@@ -158,41 +153,14 @@ impl Client {
     /// or the server refuses, as one without voice does with 404.
     pub fn follow_voice(
         &self,
-        mut handle: impl FnMut(VoiceSignal) -> ControlFlow<()>,
+        handle: impl FnMut(VoiceSignal) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        let mut delay = FIRST_DELAY;
-        loop {
-            let lost = match self.voice_once(&mut delay, &mut handle) {
-                Ok(()) => return Ok(()),
-                Err(err @ Error::Refused { .. }) => return Err(err),
-                Err(err) => err.to_string(),
-            };
-            if handle(VoiceSignal::Lost(lost)).is_break() {
-                return Ok(());
-            }
-            std::thread::sleep(delay);
-            delay = (delay * 2).min(MAX_DELAY);
-        }
-    }
-
-    fn voice_once(
-        &self,
-        delay: &mut Duration,
-        handle: &mut impl FnMut(VoiceSignal) -> ControlFlow<()>,
-    ) -> Result<(), Error> {
-        let body = self.stream("/v1/voice/events")?;
-        *delay = FIRST_DELAY;
-        for line in body.lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let Some(frame) = frame(&line)? else { continue };
-            if handle(VoiceSignal::Frame(frame)).is_break() {
-                return Ok(());
-            }
-        }
-        Err(ended("voice stream"))
+        self.follow_lines(
+            ("/v1/voice/events", "voice stream"),
+            |line| Ok(frame(line)?.map(VoiceSignal::Frame)),
+            VoiceSignal::Lost,
+            handle,
+        )
     }
 }
 

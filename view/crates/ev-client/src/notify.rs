@@ -1,17 +1,12 @@
 //! Notifications: what a server brings to the user's attention, the
 //! actions that answer each, and Jev's verdicts on finished turns.
 
-use std::io::BufRead;
 use std::ops::ControlFlow;
-use std::time::Duration;
 
 use ev_protocol::Time;
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, ended, is_404};
-
-const FIRST_DELAY: Duration = Duration::from_millis(500);
-const MAX_DELAY: Duration = Duration::from_secs(10);
+use crate::{Client, Error, is_404};
 
 /// One notification, in the slot of a session or machine that it fills.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -105,6 +100,20 @@ struct Frame {
     id: String,
 }
 
+/// Decodes one line of the stream; `None` for a frame of a kind this
+/// client does not know.
+fn signal(line: &str) -> Result<Option<NotifySignal>, Error> {
+    let frame: Frame = serde_json::from_str(line).map_err(|err| Error::Decode(err.to_string()))?;
+    Ok(match frame.kind.as_str() {
+        "snapshot" => Some(NotifySignal::Snapshot(frame.notifications)),
+        "upsert" => frame
+            .notification
+            .map(|n| NotifySignal::Upsert(Box::new(n))),
+        "remove" => Some(NotifySignal::Remove(frame.id)),
+        _ => None,
+    })
+}
+
 impl Client {
     /// Delivers the notifications of the server: a snapshot on each
     /// connection, then each change, reconnecting when the connection
@@ -112,51 +121,14 @@ impl Client {
     /// without notifications does with 404.
     pub fn follow_notifications(
         &self,
-        mut handle: impl FnMut(NotifySignal) -> ControlFlow<()>,
+        handle: impl FnMut(NotifySignal) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        let mut delay = FIRST_DELAY;
-        loop {
-            let lost = match self.notifications_once(&mut delay, &mut handle) {
-                Ok(()) => return Ok(()),
-                Err(err @ Error::Refused { .. }) => return Err(err),
-                Err(err) => err.to_string(),
-            };
-            if handle(NotifySignal::Lost(lost)).is_break() {
-                return Ok(());
-            }
-            std::thread::sleep(delay);
-            delay = (delay * 2).min(MAX_DELAY);
-        }
-    }
-
-    fn notifications_once(
-        &self,
-        delay: &mut Duration,
-        handle: &mut impl FnMut(NotifySignal) -> ControlFlow<()>,
-    ) -> Result<(), Error> {
-        let body = self.stream("/v1/notifications/events")?;
-        *delay = FIRST_DELAY;
-        for line in body.lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let frame: Frame =
-                serde_json::from_str(&line).map_err(|err| Error::Decode(err.to_string()))?;
-            let signal = match frame.kind.as_str() {
-                "snapshot" => NotifySignal::Snapshot(frame.notifications),
-                "upsert" => match frame.notification {
-                    Some(n) => NotifySignal::Upsert(Box::new(n)),
-                    None => continue,
-                },
-                "remove" => NotifySignal::Remove(frame.id),
-                _ => continue,
-            };
-            if handle(signal).is_break() {
-                return Ok(());
-            }
-        }
-        Err(ended("notification stream"))
+        self.follow_lines(
+            ("/v1/notifications/events", "notification stream"),
+            signal,
+            NotifySignal::Lost,
+            handle,
+        )
     }
 
     /// Marks notifications read: those of `ids`, or all when `all`.
