@@ -171,7 +171,11 @@ func (a *attachment) send(t Target, session voiceSession, r voice.Request) {
 	defer cancel()
 	a.drainLines(ctx, t)
 	if human := strings.TrimSpace(r.HumanText); human != "" && human != a.said {
-		a.recordIn(ctx, t, event.Voice{Action: event.VoiceUtterance, Role: "user", Text: human})
+		a.recordIn(
+			ctx,
+			t,
+			event.Voice{Action: event.VoiceUtterance, Role: event.VoiceUser, Text: human},
+		)
 	}
 	input, err := t.Submit(a.ctx, r)
 	if err != nil {
@@ -246,7 +250,7 @@ func (a *attachment) record(t Target, v event.Voice) {
 
 // recordIn appends a line to the target's log, once.
 func (a *attachment) recordIn(ctx context.Context, t Target, v event.Voice) {
-	if v.Role == "user" {
+	if v.Role == event.VoiceUser {
 		text := strings.TrimSpace(v.Text)
 		if text == a.said {
 			return
