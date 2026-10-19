@@ -46,7 +46,7 @@ pub struct Reviewing {
     /// The comments at their spots, and the reviews and drafts they were
     /// placed for.
     pub placement: Rc<Placement>,
-    pub placed_for: Option<(usize, u64)>,
+    pub placed_for: Option<(usize, u64, bool)>,
     /// The comment being written.
     pub composing: Option<Composing>,
     pub comment_editor: Entity<Editor>,
@@ -119,7 +119,13 @@ impl SessionView {
     /// Builds where comments show again, when the drafts or the sent
     /// reviews changed since the last time.
     pub(super) fn place(&mut self) {
-        let key = (self.transcript.reviews.len(), self.reviewing.drafts_version);
+        // anchors on items the replay has not reached yet find them once
+        // it is done.
+        let key = (
+            self.transcript.reviews.len(),
+            self.reviewing.drafts_version,
+            self.replayed,
+        );
         if self.reviewing.placed_for == Some(key) {
             return;
         }
@@ -720,7 +726,14 @@ impl SessionView {
         let placed = self.reviewing.placement.get(spot);
         let body = match placed.iter().find(|p| matches!(p.state, State::Draft(_))) {
             _ if placed.is_empty() => body,
-            Some(_) => mark::underline(body, Mark::Light, theme::attention()),
+            Some(_) => mark::underline(
+                body,
+                Mark::Light,
+                gpui::Rgba {
+                    a: 0.55,
+                    ..theme::attention()
+                },
+            ),
             None => mark::underline(body, Mark::Strong, theme::faint()),
         };
         let element = ElementId::NamedInteger("comment-block".into(), id as u64);
@@ -1071,6 +1084,52 @@ mod tests {
             (top.item_ix, top.offset_in_item),
             (at.item_ix, at.offset_in_item)
         );
+    }
+
+    /// A draft whose call arrives in a later batch of the replay shows
+    /// once the replay is done.
+    #[test]
+    fn drafts_find_their_anchors_after_the_replay() {
+        use gpui::AppContext as _;
+        let mut cx = gpui::TestAppContext::single();
+        let mut events = crate::session::diff_events(2, 1);
+        let rest = events.split_off(3);
+        let follow = |e: ev_protocol::Event| {
+            crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e)))
+        };
+        let view = cx.new(|cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.reviewing.drafts = review::Drafts::load_from(None);
+            view.toggle_draft("diff:c1:2-2");
+            view.apply(events.into_iter().map(follow).collect(), cx);
+            view
+        });
+        view.update(&mut cx, |v, cx| {
+            assert!(
+                v.reviewing.placement.at.is_empty(),
+                "the call has not arrived"
+            );
+            let live: ev_protocol::Event = serde_json::from_value(
+                serde_json::json!({"type": "live", "time": "2026-10-19T00:00:00Z"}),
+            )
+            .unwrap();
+            let batch = rest.into_iter().chain([live]).map(follow).collect();
+            v.apply(batch, cx);
+            assert_eq!(v.reviewing.placement.at.len(), 1);
+        });
     }
 
     #[test]
