@@ -316,6 +316,25 @@ func (m *Manager) isManaged(id string) (bool, error) {
 	return e.Session != nil && (e.Session.Workspace != nil || e.Session.Discovery != nil), nil
 }
 
+// errManagedRequest refuses to create a project's own session again.
+var errManagedRequest = errors.New("session id belongs to a managed project request")
+
+// existingManaged finds the stored managed session id names, if any.
+func (m *Manager) existingManaged(id string) (*Session, bool, error) {
+	managed, err := m.isManaged(id)
+	if errors.Is(err, ErrNotFound) || err == nil && !managed {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	s, err := m.resumeManaged(id)
+	if err == nil && s.Info().Workspace != nil {
+		return nil, true, errManagedRequest
+	}
+	return s, true, err
+}
+
 func (m *Manager) resumeManaged(id string) (*Session, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

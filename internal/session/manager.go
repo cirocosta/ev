@@ -125,6 +125,11 @@ func (m *Manager) create(
 	if err := validCreate(id, cwd, parent); err != nil {
 		return nil, err
 	}
+	// creating an existing session returns it: a managed one, such as a
+	// subagent observed again after a restart, loads through its gate.
+	if s, found, err := m.existingManaged(id); found {
+		return s, err
+	}
 	discovery, instructions, catalog, err := m.creationDiscovery(cwd)
 	if err != nil {
 		return nil, err
@@ -132,10 +137,7 @@ func (m *Manager) create(
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if s, err := m.getLocked(id); !errors.Is(err, ErrNotFound) {
-		if s != nil && s.Info().Workspace != nil {
-			return nil, errors.New("session id belongs to a managed project request")
-		}
+	if s, found, err := m.existingLocked(id); found {
 		return s, err
 	}
 	if err := m.checkParentLocked(parent); err != nil {
@@ -170,6 +172,18 @@ func (m *Manager) create(
 	}
 	m.sessions[id] = s
 	return s, nil
+}
+
+// existingLocked finds a loaded or stored plain session named id.
+func (m *Manager) existingLocked(id string) (*Session, bool, error) {
+	s, err := m.getLocked(id)
+	if errors.Is(err, ErrNotFound) {
+		return nil, false, nil
+	}
+	if s != nil && s.Info().Workspace != nil {
+		return nil, true, errManagedRequest
+	}
+	return s, true, err
 }
 
 func validCreate(id, cwd string, parent *event.Parent) error {
