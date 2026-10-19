@@ -25,7 +25,14 @@ impl Root {
                 ))
             })
             .or_else(|| {
-                let mut keys: Vec<_> = self.placements.projects.keys().collect();
+                // a configured project can start before its first session.
+                let mut keys: Vec<_> = self
+                    .placements
+                    .projects
+                    .iter()
+                    .filter(|(_, p)| p.choices.iter().any(|c| c.project.is_some()))
+                    .map(|(k, _)| k)
+                    .collect();
                 keys.sort();
                 keys.into_iter().find_map(|key| {
                     let c = self.placements.projects.get(key)?.auto()?;

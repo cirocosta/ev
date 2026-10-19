@@ -65,7 +65,6 @@ pub struct Root {
     project_attempt: Option<project::Attempt>,
     retained_projects: Vec<project::Attempt>,
     project_preparing: Option<Task<()>>,
-    requested_new: Option<crate::session::RequestNew>,
     session_events: Vec<Subscription>,
     /// The page shown instead of a session, and what the root hears
     /// from it.
@@ -228,7 +227,6 @@ impl Root {
             project_attempt: None,
             retained_projects: Vec::new(),
             project_preparing: None,
-            requested_new: None,
             session_events: Vec::new(),
             page: None,
             page_events: Vec::new(),
