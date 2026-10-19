@@ -555,6 +555,7 @@ impl Root {
         self.machine_page = Some(page);
         self.memory_page = None;
         self.selected = None;
+        self.sync_focus(cx);
         self.session = None;
         self.session_events.clear();
         self.notice = None;
