@@ -197,11 +197,42 @@ pub enum Followed {
 pub fn follow(client: Client, session: String) -> Receiver<Followed> {
     let (tx, rx) = async_channel::unbounded();
     thread::spawn(move || {
-        let result = client.follow(&session, 0, |signal| send(&tx, Followed::Signal(signal)));
+        // a subagent's call shows before its server creates the child
+        // session, so a session not found yet is asked for again a few
+        // times before the follow gives up.
+        let mut waits = NOT_FOUND_WAITS.iter();
+        let result = loop {
+            let result = client.follow(&session, 0, |signal| send(&tx, Followed::Signal(signal)));
+            match (&result, waits.next()) {
+                (Err(err), Some(wait)) if not_found(err) && !tx.is_closed() => {
+                    thread::sleep(*wait);
+                }
+                _ => break result,
+            }
+        };
         let reason = result.err().map(|err: Error| err.to_string());
         let _ = tx.send_blocking(Followed::Ended(reason));
     });
     rx
+}
+
+/// How long a follow waits before asking again for a session its server
+/// does not know yet: about 20 seconds in all.
+const NOT_FOUND_WAITS: [Duration; 10] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(2),
+    Duration::from_secs(3),
+    Duration::from_secs(3),
+    Duration::from_secs(3),
+    Duration::from_secs(4),
+];
+
+fn not_found(err: &Error) -> bool {
+    matches!(err, Error::Refused { status: 404, .. })
 }
 
 fn send(tx: &Sender<Followed>, message: Followed) -> ControlFlow<()> {
@@ -245,6 +276,20 @@ mod tests {
             .iter()
             .map(|s| s.id.clone())
             .collect()
+    }
+
+    #[test]
+    fn only_a_missing_session_is_asked_for_again() {
+        let refused = |status| Error::Refused {
+            status,
+            code: String::new(),
+            text: String::new(),
+        };
+        assert!(not_found(&refused(404)));
+        assert!(!not_found(&refused(409)));
+        assert!(!not_found(&Error::Decode("x".into())));
+        let total: Duration = NOT_FOUND_WAITS.iter().sum();
+        assert!(total <= Duration::from_secs(25), "{total:?}");
     }
 
     #[test]
