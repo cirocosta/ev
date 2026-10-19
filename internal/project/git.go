@@ -239,8 +239,6 @@ func (p *Provisioner) Verify(ctx context.Context, w *event.WorkspaceIntent, reci
 // Empty overrides disable every configured external checkout filter. Required
 // filters are rejected rather than silently yielding an incomplete checkout.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	prefix := []string{
 		"-c",
 		"core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",

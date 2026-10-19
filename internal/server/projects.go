@@ -95,8 +95,8 @@ func (h *handler) createProject(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, CodeInvalid, errors.New("trailing project request data"))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
-	defer cancel()
+	// the manager bounds provisioning; a client that leaves cancels it.
+	ctx := r.Context()
 	env := os.Environ()
 	if h.trusted && len(request.Env) > 0 {
 		env = request.Env

@@ -30,6 +30,10 @@ type ProjectRequest struct {
 	Settings     event.Settings `json:"settings"`
 }
 
+// provisionTimeout bounds one creation attempt, fetch and checkout
+// included; clients wait as long for its result.
+const provisionTimeout = 10 * time.Minute
+
 type projectAttempt struct {
 	request ProjectRequest
 	cancel  context.CancelFunc
@@ -69,7 +73,7 @@ func (m *Manager) CreateProject(
 		m.mu.Unlock()
 		return awaitProject(ctx, a, request)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, provisionTimeout)
 	a := &projectAttempt{request: request, cancel: cancel, done: make(chan struct{})}
 	m.pending[request.ID] = a
 	m.mu.Unlock()
