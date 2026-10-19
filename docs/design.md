@@ -303,6 +303,8 @@ replaces them: clients show a person's value first, then the label's,
 then `title`. The label's `summary`, a recap of what happened, is always
 the routine's. A log that is not loaded is read once, by its size and
 modification time, for its `meta` events and its last other event.
+An edit grows the log, so the label routine labels the session again
+on its next round; edits are rare enough that this costs little.
 
 ## Processes
 
