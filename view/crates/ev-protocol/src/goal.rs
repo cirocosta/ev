@@ -11,6 +11,30 @@ use crate::event::is_zero;
 
 pub const TYPE_GOAL: &str = "goal";
 
+// goal actions.
+pub const GOAL_SET: &str = "set";
+pub const GOAL_EDIT: &str = "edit";
+pub const GOAL_PAUSE: &str = "pause";
+pub const GOAL_RESUME: &str = "resume";
+pub const GOAL_CLEAR: &str = "clear";
+pub const GOAL_AUDIT: &str = "audit";
+
+// goal statuses; a listing shows a working goal whose session runs no
+// turn as auditing.
+pub const GOAL_WORKING: &str = "working";
+pub const GOAL_VERIFIED: &str = "verified";
+pub const GOAL_PAUSED: &str = "paused";
+pub const GOAL_CLEARED: &str = "cleared";
+pub const GOAL_AUDITING: &str = "auditing";
+
+// verdicts; a listing also says checking while one is due, or
+// unavailable when Jev could not audit the turn.
+pub const VERDICT_VERIFIED: &str = "verified";
+pub const VERDICT_NOT_DONE: &str = "not_done";
+pub const VERDICT_UNCERTAIN: &str = "uncertain";
+pub const VERDICT_CHECKING: &str = "checking";
+pub const VERDICT_UNAVAILABLE: &str = "unavailable";
+
 /// How many turns a goal takes when its setter names none.
 pub const DEFAULT_GOAL_BUDGET: u32 = 8;
 const GOAL_AUDITS: usize = 20;
@@ -97,7 +121,10 @@ impl Goal {
 
     /// Whether the goal still works or waits for the reader.
     pub fn active(&self) -> bool {
-        matches!(self.status.as_str(), "working" | "paused" | "auditing")
+        matches!(
+            self.status.as_str(),
+            GOAL_WORKING | GOAL_PAUSED | GOAL_AUDITING
+        )
     }
 
     /// A goal set by `change` at `seq`.
@@ -105,7 +132,7 @@ impl Goal {
         Self {
             id: change.id.clone(),
             objective: change.objective.clone(),
-            status: "working".into(),
+            status: GOAL_WORKING.into(),
             budget: if change.budget == 0 {
                 DEFAULT_GOAL_BUDGET
             } else {
@@ -119,7 +146,7 @@ impl Goal {
     /// Applies a change to this goal, as the server's fold does.
     pub fn apply(&mut self, change: &GoalChange) -> Result<(), String> {
         match change.action.as_str() {
-            "edit" => {
+            GOAL_EDIT => {
                 if !change.objective.is_empty() {
                     self.objective.clone_from(&change.objective);
                 }
@@ -127,10 +154,10 @@ impl Goal {
                     self.budget = change.budget;
                 }
             }
-            "pause" => self.move_to("paused", &change.reason),
-            "resume" => self.move_to("working", ""),
-            "clear" => self.move_to("cleared", ""),
-            "audit" => {
+            GOAL_PAUSE => self.move_to(GOAL_PAUSED, &change.reason),
+            GOAL_RESUME => self.move_to(GOAL_WORKING, ""),
+            GOAL_CLEAR => self.move_to(GOAL_CLEARED, ""),
+            GOAL_AUDIT => {
                 let v = change
                     .verdict
                     .clone()
@@ -151,13 +178,13 @@ impl Goal {
         self.used += 1;
         let reason = v.reason.clone();
         match v.verdict.as_str() {
-            "verified" => self.move_to("verified", &reason),
-            "not_done" if self.used >= self.budget => {
+            VERDICT_VERIFIED => self.move_to(GOAL_VERIFIED, &reason),
+            VERDICT_NOT_DONE if self.used >= self.budget => {
                 let reason = format!("Used its {} turns; Jev: {}", self.budget, lower(&reason));
-                self.move_to("paused", &reason);
+                self.move_to(GOAL_PAUSED, &reason);
             }
-            "not_done" => self.move_to("working", ""),
-            _ => self.move_to("paused", &reason),
+            VERDICT_NOT_DONE => self.move_to(GOAL_WORKING, ""),
+            _ => self.move_to(GOAL_PAUSED, &reason),
         }
         self.audits.push(v);
         if self.audits.len() > GOAL_AUDITS {

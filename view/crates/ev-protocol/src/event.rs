@@ -28,10 +28,15 @@ pub const TYPE_LIVE: &str = "live";
 pub const TYPE_CONTROL: &str = "control";
 pub const TYPE_PING: &str = "ping";
 
+// turn end statuses.
+pub const TURN_DONE: &str = "done";
+pub const TURN_INTERRUPTED: &str = "interrupted";
+pub const TURN_FAILED: &str = "error";
+
 /// Whether a turn that ended with `status` failed: Go writes `error`;
 /// older viewers and fixtures say `failed`.
 pub fn turn_failed(status: &str) -> bool {
-    status == "error" || status == "failed"
+    status == TURN_FAILED || status == "failed"
 }
 
 // input delivery modes.
