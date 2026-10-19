@@ -1,7 +1,9 @@
 //! What a machine did: one lane per session over the last hour, with its
 //! turns, tool calls, and approvals.
 
-use ev_client::{Activity, SessionActivity, Span};
+use ev_client::{
+    Activity, SESSION_APPROVAL, SESSION_QUESTION, SESSION_RUNNING, SessionActivity, Span,
+};
 use ev_protocol::Time;
 use gpui::{
     AnyElement, Context, Div, ElementId, IntoElement, ParentElement, Rgba, Styled, div, prelude::*,
@@ -215,7 +217,10 @@ fn lane_row(
     } else {
         s.title.lines().next().unwrap_or_default().to_string()
     };
-    let live = matches!(s.status.as_str(), "running" | "approval" | "question");
+    let live = matches!(
+        s.status.as_str(),
+        SESSION_RUNNING | SESSION_APPROVAL | SESSION_QUESTION
+    );
     let label = div()
         .w(px(LABELS))
         .flex_none()

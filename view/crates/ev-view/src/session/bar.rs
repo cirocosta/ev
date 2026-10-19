@@ -1,6 +1,7 @@
 //! The bar atop the session: where it sits, what it does, and the
 //! view's controls; and the session's state for the inspector.
 
+use ev_client::LABEL_BLOCKED;
 use gpui::{
     Context, Div, Entity, InteractiveElement, ParentElement, Stateful, Styled, div, prelude::*, px,
 };
@@ -181,7 +182,7 @@ impl SessionView {
             blocked: self
                 .label
                 .as_ref()
-                .filter(|l| l.state == "blocked")
+                .filter(|l| l.state == LABEL_BLOCKED)
                 .map(|l| l.next.as_str()),
         };
         crate::attention::status(&facts, chrono::Utc::now().fixed_offset())

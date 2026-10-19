@@ -147,6 +147,16 @@ pub struct Counts {
     pub idle: u32,
 }
 
+// session statuses, as the server reports them.
+pub const SESSION_IDLE: &str = "idle";
+pub const SESSION_RUNNING: &str = "running";
+pub const SESSION_APPROVAL: &str = "approval";
+pub const SESSION_QUESTION: &str = "question";
+pub const SESSION_CLOSED: &str = "closed";
+
+// the label state of a session that cannot go on without the reader.
+pub const LABEL_BLOCKED: &str = "blocked";
+
 /// One entry of `GET /v1/sessions`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInfo {

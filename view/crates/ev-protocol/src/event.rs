@@ -32,6 +32,7 @@ pub const TYPE_PING: &str = "ping";
 
 // turn end statuses.
 pub const TURN_DONE: &str = "done";
+pub const TURN_INTERRUPTED: &str = "interrupted";
 pub const TURN_FAILED: &str = "error";
 
 /// Whether a turn that ended with `status` failed: Go writes `error`;

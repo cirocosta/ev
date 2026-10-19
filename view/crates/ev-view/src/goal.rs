@@ -3,7 +3,10 @@
 //! turns used of its budget, and Jev's verdicts, with Pause, Resume,
 //! Edit, and Clear.
 
-use ev_protocol::{GOAL_AUDITING, GOAL_PAUSED, GOAL_VERIFIED, GOAL_WORKING, Goal, Verdict};
+use ev_protocol::{
+    GOAL_AUDITING, GOAL_PAUSED, GOAL_VERIFIED, GOAL_WORKING, Goal, VERDICT_NOT_DONE,
+    VERDICT_VERIFIED, Verdict,
+};
 use gpui::{Div, Entity, FontWeight, Rgba, Stateful, div, prelude::*, px, relative};
 
 use crate::cards::clickable;
@@ -181,8 +184,8 @@ fn verdicts(audits: &[Verdict]) -> Div {
         .border_color(theme::border())
         .children(audits.iter().enumerate().rev().map(|(i, v)| {
             let (word, color) = match v.verdict.as_str() {
-                "verified" => ("verified", theme::added()),
-                "not_done" => ("not done", theme::attention()),
+                VERDICT_VERIFIED => ("verified", theme::added()),
+                VERDICT_NOT_DONE => ("not done", theme::attention()),
                 _ => ("uncertain", theme::accent()),
             };
             div()

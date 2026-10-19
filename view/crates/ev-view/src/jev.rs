@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use ev_client::Verdict;
-use ev_protocol::{VERDICT_CHECKING, VERDICT_UNAVAILABLE};
+use ev_protocol::{
+    VERDICT_CHECKING, VERDICT_NOT_DONE, VERDICT_UNAVAILABLE, VERDICT_UNCERTAIN, VERDICT_VERIFIED,
+};
 use gpui::{Div, Entity, FontWeight, ParentElement, Rgba, Styled, div, prelude::*, px, relative};
 
 use crate::cards::clickable;
@@ -140,10 +142,10 @@ fn judged(v: &Verdict) -> bool {
 /// How a verdict reads: its icon, color, and words.
 fn look(v: &Verdict) -> (Icon, Rgba, &'static str) {
     match v.verdict.as_str() {
-        "verified" => (Icon::BadgeCheck, theme::added(), "verified"),
-        "not_done" => (Icon::CircleAlert, theme::attention(), "not done"),
-        "uncertain" => (Icon::CircleHelp, theme::accent(), "uncertain"),
-        "checking" => (Icon::Loader, theme::faint(), "is checking this turn"),
+        VERDICT_VERIFIED => (Icon::BadgeCheck, theme::added(), "verified"),
+        VERDICT_NOT_DONE => (Icon::CircleAlert, theme::attention(), "not done"),
+        VERDICT_UNCERTAIN => (Icon::CircleHelp, theme::accent(), "uncertain"),
+        VERDICT_CHECKING => (Icon::Loader, theme::faint(), "is checking this turn"),
         _ => (Icon::CircleX, theme::faint(), "could not check"),
     }
 }

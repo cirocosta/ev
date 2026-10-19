@@ -1,7 +1,7 @@
 //! The shell processes of a machine: each session's background commands
 //! and what they cost.
 
-use ev_client::{SessionShells, Shell};
+use ev_client::{SESSION_RUNNING, SessionShells, Shell};
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
 use crate::cards::row_button;
@@ -74,7 +74,7 @@ fn session_row(machine: &str, s: &SessionShells, cx: &mut Context<MachineView>) 
     } else {
         s.title.lines().next().unwrap_or_default().to_string()
     };
-    let running = s.status == "running";
+    let running = s.status == SESSION_RUNNING;
     row_button(
         gpui::ElementId::Name(format!("shell-session/{}", s.id).into()),
         26.,
