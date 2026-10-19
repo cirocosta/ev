@@ -4,6 +4,8 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::graphemes::graphemes;
+
 /// Undo steps kept; older ones are dropped.
 const HISTORY: usize = 100;
 
@@ -243,9 +245,8 @@ impl Buffer {
     }
 
     fn display_column(&self, offset: usize) -> usize {
-        self.text[self.line_start(offset)..offset]
-            .graphemes(true)
-            .fold(0, |col, g| col + Self::column_width(g, col))
+        graphemes(&self.text[self.line_start(offset)..offset])
+            .fold(0, |col, (_, g)| col + Self::column_width(g, col))
     }
 
     pub(super) fn column_width(grapheme: &str, column: usize) -> usize {
@@ -293,7 +294,7 @@ impl Buffer {
         let end = self.row_end(row);
         let mut range = end..end;
         let mut column = 0;
-        for (i, g) in self.text[start..end].grapheme_indices(true) {
+        for (i, g) in graphemes(&self.text[start..end]) {
             if column >= right {
                 break;
             }
@@ -461,8 +462,7 @@ impl Buffer {
     pub fn column_offset(&self, start: usize, column: usize) -> usize {
         let end = self.line_end(start);
         start
-            + self.text[start..end]
-                .grapheme_indices(true)
+            + graphemes(&self.text[start..end])
                 .nth(column)
                 .map_or(end - start, |(i, _)| i)
     }
@@ -707,7 +707,7 @@ impl Buffer {
         let column = if block {
             self.display_column(self.cursor)
         } else {
-            self.text[self.start()..self.cursor].graphemes(true).count()
+            graphemes(&self.text[self.start()..self.cursor]).count()
         };
         let column = *self.goal.get_or_insert(column);
         let row = row.min(self.rows() - 1);

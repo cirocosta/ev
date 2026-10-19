@@ -1,6 +1,7 @@
 //! native file text viewport with a deliberately small vim command set.
 #[path = "file_editor/buffer.rs"]
 mod buffer;
+mod graphemes;
 #[cfg(test)]
 #[path = "file_editor/native_regressions.rs"]
 mod native_regressions;
@@ -296,7 +297,7 @@ impl FileEditor {
         self.reveal_pending = false;
         let cursor = self.cursor();
         let start = self.buffer.line_start(cursor);
-        let column = self.text()[start..cursor].graphemes(true).count();
+        let column = graphemes::graphemes(&self.text()[start..cursor]).count();
         self.horizontal = self.horizontal.min(column).max(column.saturating_sub(255));
         let original = &self.text()[start..self.buffer.line_end(cursor)];
         let (display, map) = display_segment(original, self.horizontal);
@@ -443,7 +444,7 @@ impl FileEditor {
     fn vertical(&mut self, down: bool) -> usize {
         let cursor = self.cursor();
         let start = self.buffer.line_start(cursor);
-        let column = self.text()[start..cursor].graphemes(true).count();
+        let column = graphemes::graphemes(&self.text()[start..cursor]).count();
         let preferred = *self.goal_column.get_or_insert(column);
         let Some(target) = self.buffer.adjacent(cursor, down) else {
             return cursor;
@@ -968,7 +969,7 @@ fn scrolled(
 fn display_segment(text: &str, skip: usize) -> (String, Vec<(usize, usize)>) {
     let mut display = String::new();
     let mut map = Vec::new();
-    let mut graphemes = text.grapheme_indices(true);
+    let mut graphemes = graphemes::graphemes(text);
     let mut column = 0;
     for (_, grapheme) in graphemes.by_ref().take(skip) {
         column += Buffer::column_width(grapheme, column);
