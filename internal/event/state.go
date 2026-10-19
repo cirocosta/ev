@@ -46,6 +46,8 @@ type State struct {
 
 	queue []Input
 	seen  map[string]bool
+	// turnMessages bounds unresolved calls to the current turn.
+	turnMessages int
 	// touched holds the files a tool changed, so that only the first
 	// change of a file keeps its first version.
 	touched map[string]bool
@@ -133,24 +135,24 @@ func (s *State) Conversation() []llm.Message {
 	return messages
 }
 
-// OpenCalls returns the tool calls of the last assistant message that have
-// no result yet.
+// OpenCalls returns unresolved tool calls in the current turn. A runtime
+// may interleave assistant messages and steering before a call finishes.
 func (s *State) OpenCalls() []llm.ToolCall {
 	answered := make(map[string]bool)
-	for i := len(s.Messages) - 1; i >= 0; i-- {
-		m := s.Messages[i]
-		switch m.Role {
-		case llm.Tool:
+	for _, m := range s.Messages[s.turnMessages:] {
+		if m.Role == llm.Tool {
 			answered[m.ToolCallID] = true
-		case llm.Assistant:
-			return slices.DeleteFunc(slices.Clone(m.ToolCalls), func(c llm.ToolCall) bool {
-				return answered[c.ID]
-			})
-		default:
-			return nil
 		}
 	}
-	return nil
+	var calls []llm.ToolCall
+	for _, m := range s.Messages[s.turnMessages:] {
+		for _, c := range m.ToolCalls {
+			if !answered[c.ID] {
+				calls = append(calls, c)
+			}
+		}
+	}
+	return calls
 }
 
 func (s *State) applySettings(e Event) error {
@@ -251,6 +253,7 @@ func (s *State) applyTurnStart(e Event) error {
 		return fmt.Errorf("turn start while a turn is open")
 	}
 	s.Turn, s.TurnStart = e.TurnStart.ID, e.Time
+	s.turnMessages = len(s.Messages)
 	return nil
 }
 
