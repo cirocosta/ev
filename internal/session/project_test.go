@@ -297,8 +297,11 @@ func TestProjectSelectedRetryIgnoresCatalogAndMovingBase(t *testing.T) {
 	}
 	if err := p.append(
 		event.Event{
-			Type:          event.TypeWorkspaceBase,
-			WorkspaceBase: &event.WorkspaceBase{Commit: selected},
+			Type: event.TypeWorkspaceBase,
+			WorkspaceBase: &event.WorkspaceBase{
+				Commit:    selected,
+				RecipeKey: project.RecipeKey(w, selected),
+			},
 		},
 	); err != nil {
 		t.Fatal(err)
@@ -486,14 +489,22 @@ func processCheckpoint(t *testing.T) {
 		}
 		if err := journal.append(
 			event.Event{
-				Type:          event.TypeWorkspaceBase,
-				WorkspaceBase: &event.WorkspaceBase{Commit: base},
+				Type: event.TypeWorkspaceBase,
+				WorkspaceBase: &event.WorkspaceBase{
+					Commit:    base,
+					RecipeKey: project.RecipeKey(w, base),
+				},
 			},
 		); err != nil {
 			t.Fatal(err)
 		}
 		if os.Getenv("EV_105_PHASE") == "checkout" {
-			if err := p.Checkout(context.Background(), w, base); err != nil {
+			if err := p.Checkout(
+				context.Background(),
+				w,
+				base,
+				project.RecipeKey(w, base),
+			); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -528,6 +539,7 @@ func TestManagedChildRequiresRecordedReadyOwner(t *testing.T) {
 		context.Background(),
 		&deps,
 		child.state.Session,
+		child.state.Workspace,
 	); err == nil {
 		t.Fatal("child accepted an owner without a ready event")
 	}

@@ -20,20 +20,22 @@ const (
 // RequestHash fingerprints raw request presence/values, not current defaults
 // or environment secrets. EndpointHash identifies the full validated endpoint.
 type WorkspaceIntent struct {
-	Alias        string `json:"alias"`
-	Endpoint     string `json:"endpoint"`
-	EndpointHash string `json:"endpoint_hash"`
-	Repository   string `json:"repository"`
-	RequestHash  string `json:"request_hash"`
-	BaseRef      string `json:"base_ref"`
-	ID           string `json:"id"`
-	Path         string `json:"path"`
-	Branch       string `json:"branch"`
+	Materialization string `json:"materialization,omitzero"`
+	Alias           string `json:"alias"`
+	Endpoint        string `json:"endpoint"`
+	EndpointHash    string `json:"endpoint_hash"`
+	Repository      string `json:"repository"`
+	RequestHash     string `json:"request_hash"`
+	BaseRef         string `json:"base_ref"`
+	ID              string `json:"id"`
+	Path            string `json:"path"`
+	Branch          string `json:"branch"`
 }
 
-// WorkspaceBase pins the fetched commit once, before creating a worktree.
+// WorkspaceBase pins source and recipe before materialization.
 type WorkspaceBase struct {
-	Commit string `json:"commit"`
+	RecipeKey string `json:"recipe_key,omitzero"`
+	Commit    string `json:"commit"`
 }
 
 // WorkspaceReady confirms the original binding and captures discovery before
@@ -57,9 +59,10 @@ type WorkspaceError struct {
 // WorkspaceState is derived only by the session fold. The initial intent stays
 // in Session.Workspace; a provisioning error never implies resource deletion.
 type WorkspaceState struct {
-	Commit string          `json:"commit,omitzero"`
-	Ready  bool            `json:"ready"`
-	Error  *WorkspaceError `json:"error,omitzero"`
+	RecipeKey string          `json:"recipe_key,omitzero"`
+	Commit    string          `json:"commit,omitzero"`
+	Ready     bool            `json:"ready"`
+	Error     *WorkspaceError `json:"error,omitzero"`
 }
 
 // Runnable reports whether the log permits agent input and turn execution.
@@ -73,6 +76,9 @@ func (w *WorkspaceIntent) check(info *Session) error {
 		!filepath.IsAbs(w.Path) || filepath.Clean(w.Path) != w.Path ||
 		w.Branch != "ev/task/"+info.ID {
 		return errors.New("workspace intent does not match session binding")
+	}
+	if w.Materialization != "" && w.Materialization != "git-copy-v1" {
+		return errors.New("unsupported workspace materialization")
 	}
 	if w.Alias == "" || w.Endpoint == "" || w.Repository == "" ||
 		!hexDigest(w.EndpointHash, 64) || !hexDigest(w.RequestHash, 64) ||
@@ -116,6 +122,14 @@ func (s *State) applyWorkspaceBase(e Event) error {
 		(!hexDigest(b.Commit, 40) && !hexDigest(b.Commit, 64)) {
 		return errors.New("workspace base requires one immutable commit selection")
 	}
+	if s.Session.Workspace.Materialization == "git-copy-v1" &&
+		(!hexDigest(b.RecipeKey, 64) || !hexDigest(b.Commit, 40)) {
+		return errors.New("workspace base requires SHA-1 commit and materialization recipe")
+	}
+	if b.RecipeKey != "" && !hexDigest(b.RecipeKey, 64) {
+		return errors.New("invalid workspace recipe")
+	}
+	s.Workspace.RecipeKey = b.RecipeKey
 	s.Workspace.Commit = b.Commit
 	s.Workspace.Error = nil
 	return nil

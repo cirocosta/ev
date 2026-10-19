@@ -192,3 +192,53 @@ func TestWorkspaceFoldOwnsPayloads(t *testing.T) {
 		t.Fatal("catalog aliases readiness payload")
 	}
 }
+
+func TestMaterializationRecipeFoldIsAtomic(t *testing.T) {
+	for _, recipe := range []string{"", "not-a-digest", strings.Repeat("A", 64)} {
+		initial := managedStart()
+		initial.Session.Workspace.Materialization = "git-copy-v1"
+		state := fold(t, initial)
+		before, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := selected()
+		base.WorkspaceBase.RecipeKey = recipe
+		base.Seq = state.LastSeq + 1
+		if err := state.Apply(base); err == nil {
+			t.Fatalf("accepted recipe %q", recipe)
+		}
+		after, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(before) != string(after) {
+			t.Fatal("invalid recipe changed state")
+		}
+	}
+	initialFormat := managedStart()
+	initialFormat.Session.Workspace.Materialization = "git-copy-v1"
+	formatState := fold(t, initialFormat)
+	badFormat := selected()
+	badFormat.Seq = formatState.LastSeq + 1
+	badFormat.WorkspaceBase.Commit = strings.Repeat("a", 64)
+	badFormat.WorkspaceBase.RecipeKey = strings.Repeat("e", 64)
+	if err := formatState.Apply(badFormat); err == nil || formatState.Workspace.Commit != "" {
+		t.Fatal("unsupported object format changed selection")
+	}
+	initial := managedStart()
+	initial.Session.Workspace.Materialization = "git-copy-v1"
+	base := selected()
+	base.WorkspaceBase.RecipeKey = strings.Repeat("e", 64)
+	state := fold(t, initial, base, ready())
+	if state.Workspace.RecipeKey != base.WorkspaceBase.RecipeKey {
+		t.Fatal("recipe lost")
+	}
+	initial = managedStart()
+	initial.Session.Workspace.Materialization = "unknown"
+	initial.Seq = 1
+	var empty State
+	if err := empty.Apply(initial); err == nil || empty.Session.ID != "" {
+		t.Fatal("unknown materialization accepted or mutated state")
+	}
+}

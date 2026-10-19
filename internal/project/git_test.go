@@ -55,14 +55,16 @@ func fixture(t *testing.T) (*Provisioner, *event.WorkspaceIntent, string) {
 		t.Fatal(err)
 	}
 	return p, &event.WorkspaceIntent{
-		Alias:        "test",
-		Endpoint:     origin,
-		EndpointHash: d.EndpointHash(),
-		Repository:   d.Identity(),
-		ID:           id,
-		Path:         path,
-		Branch:       "ev/task/" + id,
-		BaseRef:      "refs/heads/main",
+		Materialization: "git-copy-v1",
+		RequestHash:     strings.Repeat("f", 64),
+		Alias:           "test",
+		Endpoint:        origin,
+		EndpointHash:    d.EndpointHash(),
+		Repository:      d.Identity(),
+		ID:              id,
+		Path:            path,
+		Branch:          "ev/task/" + id,
+		BaseRef:         "refs/heads/main",
 	}, commit
 }
 
@@ -73,14 +75,14 @@ func TestProvisionSelectedBaseAndReconcile(t *testing.T) {
 	if err != nil || selected != commit {
 		t.Fatalf("select %q %v", selected, err)
 	}
-	if err := p.Checkout(ctx, w, selected); err != nil {
+	if err := p.Checkout(ctx, w, selected, RecipeKey(w, selected)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(w.Path, "file"), []byte("edits"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fixtureGit(t, w.Endpoint, "commit", "--allow-empty", "-m", "moved")
-	if err := p.Checkout(ctx, w, selected); err != nil {
+	if err := p.Checkout(ctx, w, selected, RecipeKey(w, selected)); err != nil {
 		t.Fatal(err)
 	}
 	if got := fixtureGit(t, w.Path, "rev-parse", "HEAD"); got != selected {
@@ -96,13 +98,13 @@ func TestProvisionSelectedBaseAndReconcile(t *testing.T) {
 	if _, err := p.Select(ctx, w); err == nil {
 		t.Fatal("stale fetch accepted")
 	}
-	if err := p.Verify(ctx, w); err != nil {
+	if err := p.Verify(ctx, w, RecipeKey(w, selected)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(w.Path, w.Path+".missing"); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Verify(ctx, w); err == nil {
+	if err := p.Verify(ctx, w, RecipeKey(w, selected)); err == nil {
 		t.Fatal("missing workspace accepted")
 	}
 }
@@ -119,7 +121,7 @@ func TestProvisionConcurrentIndependentWorkspaces(t *testing.T) {
 			copyIntent.Path, _ = p.Path(copyIntent.ID)
 			base, err := p.Select(ctx, &copyIntent)
 			if err == nil {
-				err = p.Checkout(ctx, &copyIntent, base)
+				err = p.Checkout(ctx, &copyIntent, base, RecipeKey(&copyIntent, base))
 			}
 			if err != nil {
 				t.Error(err)
@@ -138,7 +140,7 @@ func TestProvisionRejectsSymlinkAndUnknownStaging(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), w.Path); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Verify(context.Background(), w); err == nil {
+	if err := p.Verify(context.Background(), w, ""); err == nil {
 		t.Fatal("symlink accepted")
 	}
 	staging := filepath.Join(p.root, "repositories", w.EndpointHash+".git.pending")
@@ -186,7 +188,7 @@ func TestProvisionDisablesFiltersAndHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Checkout(context.Background(), w, base); err != nil {
+	if err := p.Checkout(context.Background(), w, base, RecipeKey(w, base)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
