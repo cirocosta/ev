@@ -2,18 +2,13 @@
 //! projects, and the proposals of its consolidation.
 
 use std::fmt::Write as _;
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 use std::ops::ControlFlow;
-use std::time::Duration;
 
 use ev_protocol::{Fact, Time, Version};
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, HEAD_TIMEOUT, encode, http, refusal};
-
-/// How long a watch may hear nothing, keep-alives included, before it
-/// counts the connection as lost.
-const SILENCE: Duration = Duration::from_secs(45);
+use crate::{Client, Error, ended, optional};
 
 /// Facts as a server lists them: those of a level and scope, or those a
 /// session sees, with the store's sequence number and load to watch
@@ -108,14 +103,12 @@ impl Client {
 
     /// Adds a fact as a person.
     pub fn add_fact(&self, draft: &FactDraft) -> Result<Fact, Error> {
-        let answer = self.send("/v1/memory/facts", &encode(draft)?)?;
-        serde_json::from_slice(&answer).map_err(|err| Error::Decode(err.to_string()))
+        self.send("/v1/memory/facts", draft)
     }
 
     /// Changes a fact as a person and answers it as it is now.
     pub fn change_fact(&self, id: &str, change: &FactChange) -> Result<Fact, Error> {
-        let answer = self.send(&format!("/v1/memory/facts/{id}"), &encode(change)?)?;
-        serde_json::from_slice(&answer).map_err(|err| Error::Decode(err.to_string()))
+        self.send(&format!("/v1/memory/facts/{id}"), change)
     }
 
     /// Every version of a fact, oldest first; `session` adds those in
@@ -148,10 +141,7 @@ impl Client {
         struct Body {
             accept: bool,
         }
-        self.post(
-            &format!("/v1/memory/proposals/{id}"),
-            &encode(&Body { accept })?,
-        )
+        self.post(&format!("/v1/memory/proposals/{id}"), &Body { accept })
     }
 
     /// Calls `handle` with each machine or project version the store
@@ -163,14 +153,8 @@ impl Client {
         after: u64,
         mut handle: impl FnMut(Version) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        let path = format!("/v1/memory/watch?after={after}");
-        let response = http::get(self.endpoint(), &path, self.id(), HEAD_TIMEOUT, SILENCE)?;
-        if response.status != 200 {
-            let mut body = Vec::new();
-            response.body.take(64 << 10).read_to_end(&mut body)?;
-            return Err(refusal(response.status, &body));
-        }
-        for line in response.body.lines() {
+        let body = self.stream(&format!("/v1/memory/watch?after={after}"))?;
+        for line in body.lines() {
             let line = line?;
             let Ok(version) = serde_json::from_str::<Version>(&line) else {
                 continue;
@@ -179,19 +163,7 @@ impl Client {
                 return Ok(());
             }
         }
-        Err(Error::Io(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "the server ended the watch",
-        )))
-    }
-}
-
-/// An answer, or `None` when the server keeps no memory or predates it.
-fn optional<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(Error::Refused { status: 404, .. }) => Ok(None),
-        Err(err) => Err(err),
+        Err(ended("memory watch"))
     }
 }
 

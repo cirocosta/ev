@@ -1,16 +1,13 @@
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
 use ev_protocol::{Event, TYPE_CLOSE, TYPE_PING};
 
-use crate::{Client, Error, HEAD_TIMEOUT, http, refusal};
+use crate::{Client, Error, ended};
 
 const FIRST_DELAY: Duration = Duration::from_millis(200);
 const MAX_DELAY: Duration = Duration::from_secs(5);
-/// How long a stream may stay quiet, keep-alives included, before the
-/// connection counts as lost. The server pings every 15 s.
-const SILENCE: Duration = Duration::from_secs(45);
 
 /// What a follow reports to its handler.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,21 +77,15 @@ impl Client {
         handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
     ) -> Result<End, Error> {
         let path = format!("/v1/sessions/{session}/events?after={after}");
-        let response = http::get(&self.endpoint, &path, &self.id, HEAD_TIMEOUT, SILENCE)?;
-        if response.status != 200 {
-            let mut body = Vec::new();
-            response.body.take(64 << 10).read_to_end(&mut body)?;
-            let err = refusal(response.status, &body);
-            return match err.code() {
-                Some("cursor") => Ok(End::Reset),
-                _ => Err(err),
-            };
-        }
+        let body = match self.stream(&path) {
+            Err(err) if err.code() == Some("cursor") => return Ok(End::Reset),
+            result => result?,
+        };
         *delay = FIRST_DELAY;
         if handle(Signal::Connected).is_break() {
             return Ok(End::Stop);
         }
-        for line in response.body.lines() {
+        for line in body.lines() {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
@@ -129,10 +120,7 @@ impl Client {
                 return Ok(End::Stop);
             }
         }
-        Err(Error::Io(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "the event stream ended",
-        )))
+        Err(ended("event stream"))
     }
 }
 
