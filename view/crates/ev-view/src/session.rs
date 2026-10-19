@@ -1769,7 +1769,7 @@ impl SessionView {
             Row::Item(entry, item) | Row::Nested(entry, item) => {
                 self.item_card(ix, Key::top(entry, item), turn.items.get(item), view)
             }
-            Row::Stream(_, part) => self.stream_card(ix, part),
+            Row::Stream(_, part) => self.stream_card(ix, part, view),
             Row::Note(_) => empty(),
         };
         let top = self.spacing(row, previous);
@@ -1965,11 +1965,17 @@ impl SessionView {
     /// A part of the streaming text, drawn as its message will be: a
     /// final block, or the blocks that may still change. The first part
     /// carries the message's copy button.
-    fn stream_card(&self, ix: usize, part: usize) -> AnyElement {
+    fn stream_card(&self, ix: usize, part: usize, view: &Entity<Self>) -> AnyElement {
         let _trace = crate::perf::span("stream");
         let [kept, tail] = self.stream_markdown.parts();
         let blocks = kept.get(part..=part).unwrap_or(tail);
-        let markdown = markdown::render_parts(&[blocks], &markdown::Diagrams::default());
+        // the message's diagrams share one scale and a source switch, keyed
+        // by the item the message will land as.
+        let diagrams = stream_key(&self.transcript)
+            .map(|key| self.diagrams(key, view))
+            .unwrap_or_default()
+            .grouped(&[kept, tail]);
+        let markdown = markdown::render_parts(&[blocks], &diagrams);
         if part > 0 {
             return markdown;
         }
@@ -2584,13 +2590,33 @@ fn stream_rows(
     };
     growing.update(&streamed.text);
     let [kept, tail] = growing.parts();
+    // a part's diagrams shown as source change its height.
+    let sources = |blocks: &[Block]| {
+        stream_key(t).map_or(0, |key| {
+            markdown::diagram_hashes(blocks)
+                .into_iter()
+                .filter(|&hash| folds.sources.contains(&(key, hash)))
+                .fold(0, |shape, hash| shape ^ hash)
+        })
+    };
     let mut rows: Vec<(Row, u64)> = (0..kept.len())
-        .map(|part| (Row::Stream(entry, part), 0))
+        .map(|part| (Row::Stream(entry, part), sources(&kept[part..=part])))
         .collect();
     if !tail.is_empty() || rows.is_empty() {
-        rows.push((Row::Stream(entry, kept.len()), streamed.text.len() as u64));
+        let shape = streamed.text.len() as u64 ^ sources(tail);
+        rows.push((Row::Stream(entry, kept.len()), shape));
     }
     rows
+}
+
+/// The key the streaming text's message will have once it lands, so that
+/// a diagram shown as source while streaming stays so.
+fn stream_key(t: &Transcript) -> Option<Key> {
+    let entry = t.entries.len().checked_sub(1)?;
+    match t.entries.get(entry) {
+        Some(Entry::Turn(turn)) => Some(Key::top(entry, turn.items.len())),
+        _ => None,
+    }
 }
 
 fn step_shape(t: &Transcript, folds: &Folds, call: (usize, usize), step: Step) -> u64 {
@@ -3469,5 +3495,33 @@ mod tests {
             rows[..rows.len() - 1].iter().all(|(_, shape)| *shape == 0),
             "final blocks never change"
         );
+    }
+
+    /// A streamed diagram shown as source re-measures its row, keyed as
+    /// the message will land, so the choice survives the message.
+    #[test]
+    fn a_streamed_diagram_shown_as_source_changes_its_row() {
+        let mut events = events("plan");
+        events.pop();
+        let running = Transcript::from_events(&events);
+        let mut folds = Folds::default();
+        open_all(&running, &mut folds);
+        let streamed = Streamed {
+            text: "Look:\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nMore.\n\nAnd more".into(),
+            gap: false,
+        };
+        let mut growing = Growing::default();
+        let before = stream_rows(&running, &folds, &streamed, &mut growing);
+        let hash = crate::diagram::hash("flowchart LR\n  A --> B");
+        let key = stream_key(&running).expect("a running turn");
+        folds.sources.insert((key, hash));
+        let after = stream_rows(&running, &folds, &streamed, &mut growing);
+        let changed: Vec<_> = before
+            .iter()
+            .zip(&after)
+            .filter(|(a, b)| a != b)
+            .map(|(_, b)| b.1)
+            .collect();
+        assert_eq!(changed, [hash], "only the diagram's row changes");
     }
 }
