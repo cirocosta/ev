@@ -130,10 +130,11 @@ checkout of the repository, on every machine), and the machine
 (toolchains, paths, quirks). A pitfall one session solved, such as "tests
 need `TZ=UTC`", reaches the next session in that project at its first
 turn. ev refuses facts that look like secrets. With the labeling
-routine, a consolidation pass suggests moving a fact to a broader level,
-or forgetting one that newer facts make obsolete. Accept or reject each
-suggestion in ev-view, where you can also add, edit, move, and forget
-facts. To turn memory off, set `"memory": false` in
+routine, a consolidation pass tidies the facts: it merges duplicates and
+rewrites unclear or contradicted ones, and each such change can be
+undone. It only suggests moving a fact to a broader level or forgetting
+an obsolete one; accept or reject each suggestion in ev-view, where you
+can also add, edit, move, and forget facts. To turn memory off, set `"memory": false` in
 `~/.ev/settings.json`, or `EV_MEMORY=off`.
 
 ## Routines
@@ -157,13 +158,17 @@ routine).
 ## Goals
 
 A goal keeps a session working toward an objective across turns, until
-Jev verifies that it is done or its budget of turns (8 by default, at
-most 50) runs out. Jev is gx's independent completion auditor, on the
-Typesafe API. It is off by default. To turn it on, set
-`"routines": {"jev": {"on": true}}` in `~/.ev/settings.json`, or
-`EV_JEV=on`, and keep the key in `~/.ev/typesafe-auth.json`
-(`{"key": "..."}`; `"key_file"` in the same object moves it). Jev then
-also audits each finished turn, at most 20 audits an hour by default.
+Jev verifies that it is done or 8 turns pass. A stopped or failed turn,
+or a verdict Jev is not sure of, pauses the goal until you resume it.
+
+Jev is an independent completion auditor (from gx, on the Typesafe API)
+that judges whether a turn finished its work. It is off by default. To
+turn it on, set `"routines": {"jev": {"on": true}}` in
+`~/.ev/settings.json`, or `EV_JEV=on`, and keep the key in
+`~/.ev/typesafe-auth.json` (`{"key": "..."}`; `"key_file"` in the same
+object moves it). Turning routines off also turns Jev off. Jev then
+also audits each turn that ends done in a session that is not a
+subagent, at most 20 audits an hour by default.
 
 ```text
 /goal make the flaky TestAttach pass 20 times in a row
@@ -200,17 +205,17 @@ part in them. It follows the system's light or dark appearance; set
 - **Projects**: the checkouts of one repository, on any machine, form
   one project, named by its `origin` remote. Each session is one line:
   a dot, its title, its subagent count, and how long ago it changed.
-  Subagent sessions fold under their parent. Closed sessions and
-  projects fold under "N archived".
+  Subagent sessions fold under their parent. Closed sessions fold under
+  "N archived", and closed projects under "N archived projects".
 - **Dots**: blue and breathing when an approval or a question waits,
   blue when a turn finished since you last looked, red when the last
   turn failed or the session is blocked, and a quiet pulse while a turn
   runs. Rows keep their place while the pointer is over the sidebar.
 - **Hover cards**: rest the pointer on a session to see its state,
   summary, machine, directory, model, and plan progress, with Open,
-  Rename, and Archive (and Stop while a turn runs), or Approve and Deny
-  when an approval waits.
-  Right-click a session for the same actions and Mark as Read.
+  Rename, and Archive (and Stop while a turn runs). When an approval or
+  a question waits, answer it in the card. Right-click a session for
+  the same actions and Mark as Read or Unread.
 - **New session**: under each project. Auto picks an online machine
   with a checkout of the project, and prefers free memory and low load.
   Alt-click or right-click to choose the machine.
@@ -238,6 +243,10 @@ part in them. It follows the system's light or dark appearance; set
   failed") for `go test`, `cargo test`, pytest, vitest, jest, and the
   npm, pnpm, yarn, and bun test runners.
 - The plan of the session shows its steps as the model marks them done.
+- With a goal, a goal line above the transcript shows the objective, the
+  turns used, and Jev's verdicts, with Pause, Resume, Edit, and Clear.
+  When Jev audits a turn, its verdict shows under the turn; Why shows
+  what it read and how sure it was.
 - A subagent call opens in place, on whatever machine it runs; Open
   goes to its session.
 - Hover a message or an answer to copy it.
@@ -259,7 +268,8 @@ its call. Flame graph adds the same time up by what ran.
 - Enter sends: into the running turn at its next step, or as a new turn.
   Shift-Enter starts a new line, and Cmd-Enter queues the message for
   the next turn. Esc, or Stop in the session bar, stops the running
-  turn.
+  turn; when another client has control, the button reads "Take control
+  and stop".
 - Type `/` for commands, shown as chips: `/new`, `/model`, `/effort`,
   `/stop`, `/goal`, `/fold`, `/unfold`, `/timeline`, `/close`, and
   `/help`. Up and Down pick one, Enter or Tab runs it. The model and
@@ -282,7 +292,7 @@ its call. Flame graph adds the same time up by what ran.
 - **Changes** (Cmd-Shift-C) lists the files changed by the session and
   its subagents, by machine and directory, with each file's net diff
   (Net) or the individual edits (Steps). j and k, or Up and Down, move
-  between files.
+  between files, Enter switches Net and Steps, and Esc goes back.
 - **Reviews**: hover a diff line, a tool call, an answer, or a plan step
   and click the comment button to add an anchored comment. Comments
   collect in a draft; "N comments, Send review" sends them, with what
@@ -300,23 +310,25 @@ The inspector on the right reads top to bottom:
 - **Plan**, **Summary** (with the next step), and **Memory** (the facts
   this session used or added; Remember something adds one).
 - **Activity** (time split between the model and tools), **Linked
-  sessions**, **Tools**, and **Files**.
+  sessions**, **Tools**, and **Files**. The last three start folded;
+  click a heading to fold or open any section.
 
 Drag its left edge to resize it; drag it narrow to hide it. The panel
 button at the end of the session bar, Cmd-Shift-I, and View > Toggle
-Inspector show or hide it. ev-view keeps the width in
-`$EV_STATE/view-layout.json`.
+Inspector show or hide it. ev-view keeps the width, and whether the
+inspector shows, in `$EV_STATE/view-layout.json`.
 
 ### Notifications
 
 - The bell at the top of the sidebar opens the notification center:
   approvals, questions, failed turns, finished turns you did not watch,
-  machines that go offline or come back, routine runs, goals, and Jev
-  verdicts. Each has its actions, such as Approve, Deny, Retry, or
+  finished subagents, machines that go offline or come back, routine
+  runs, goals, Jev verdicts, and memory suggestions. Each has its actions, such as Approve, Deny, Retry, or
   Continue. Opening one opens its session; Mark all read clears the
   count.
-- Toasts show at the bottom right while the window is open. Important
-  ones stay until you act or close them.
+- Toasts show at the bottom right while the window is open, and stay
+  while the pointer rests on them. Important ones with actions stay
+  until you act or close them.
 - Turn on macOS notifications in the notification center to get a banner
   for important ones while ev-view is in the background. A banner only
   tells you; clicking it does not open the session.
@@ -345,14 +357,14 @@ tailnet, and each machine's server answers for its own sessions.
 
 | Key | Action |
 |---|---|
-| Cmd-J | open the next session that waits on you |
+| Cmd-J | open the next session that waits on you (Go menu) |
 | Cmd-Shift-C | show or hide Changes |
-| Cmd-Shift-I | show or hide the inspector |
+| Cmd-Shift-I | show or hide the inspector (View menu) |
 | Enter | send, or run the highlighted command |
 | Shift-Enter | new line |
 | Cmd-Enter | queue for the next turn; in a comment, add it |
-| Esc | stop the running turn; in a comment or an edit, cancel |
-| Tab | complete a command |
+| Esc | stop the running turn; in a command, a comment, or an edit, cancel |
+| Tab | run the highlighted command, like Enter |
 | j, k | next and previous file in Changes |
 | Cmd-Q | quit |
 
