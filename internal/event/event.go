@@ -91,6 +91,10 @@ type Event struct {
 	Memory    *Version    `json:"memory,omitzero"`
 	Voice     *Voice      `json:"voice,omitzero"`
 
+	WorkspaceBase  *WorkspaceBase  `json:"workspace_base,omitzero"`
+	WorkspaceReady *WorkspaceReady `json:"workspace_ready,omitzero"`
+	WorkspaceError *WorkspaceError `json:"workspace_error,omitzero"`
+
 	ChildActivity *ChildActivity `json:"child_activity,omitzero"`
 	Status        *Status        `json:"status,omitzero"`
 	Text          *Text          `json:"text,omitzero"`
@@ -133,6 +137,8 @@ type Edited struct {
 type Session struct {
 	ID  string `json:"id"`
 	Cwd string `json:"cwd"`
+	// Workspace makes this an inert managed intent until workspace_ready.
+	Workspace *WorkspaceIntent `json:"workspace,omitzero"`
 	// Instructions are the project instructions read when the session
 	// started, so that a resumed session sees the same ones.
 	Instructions string   `json:"instructions,omitzero"`
