@@ -327,6 +327,7 @@ impl Root {
     pub(super) fn card_panel(id: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
             .id(id)
+            .debug_selector(|| "session-card".into())
             .occlude()
             .w(px(CARD_WIDTH))
             .p_3()
@@ -519,7 +520,12 @@ impl Root {
             .flex_col()
             .text_size(px(META))
             .text_color(theme::faint())
-            .children(lines.into_iter().map(|l| div().truncate().child(l)))
+            .children(lines.into_iter().enumerate().map(|(i, l)| {
+                div()
+                    .debug_selector(move || format!("card-meta-{i}"))
+                    .truncate()
+                    .child(l)
+            }))
     }
 
     fn footer(&self, key: &Key, s: &SessionInfo, cx: &mut Context<Self>) -> Div {
@@ -528,6 +534,7 @@ impl Root {
             .border_t_1()
             .border_color(theme::border())
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1()
             .child(self.ghost(key, Act::Open, Icon::ArrowUpRight, "Open", cx))
@@ -540,6 +547,8 @@ impl Root {
         }
         row.child(
             div()
+                .debug_selector(|| "card-next".into())
+                .flex_none()
                 .ml_auto()
                 .text_size(px(META))
                 .text_color(theme::faint())
@@ -621,6 +630,8 @@ impl Root {
             theme::muted()
         };
         clickable(gpui::ElementId::Name(id.into()))
+            .debug_selector(move || format!("card-action-{label}"))
+            .flex_none()
             .h(px(24.))
             .px_1p5()
             .flex()
@@ -846,7 +857,9 @@ fn heading(s: &SessionInfo, now: ev_protocol::Time) -> Div {
         .gap_0p5()
         .child(
             div()
+                .debug_selector(|| "card-title".into())
                 .font_weight(FontWeight::SEMIBOLD)
+                .text_ellipsis()
                 .line_clamp(2)
                 .child(title),
         )
@@ -856,8 +869,10 @@ fn heading(s: &SessionInfo, now: ev_protocol::Time) -> Div {
         ))
         .children(summary.map(|t| {
             div()
+                .debug_selector(|| "card-summary".into())
                 .text_size(px(META))
                 .text_color(theme::muted())
+                .text_ellipsis()
                 .line_clamp(3)
                 .child(t)
         }))
@@ -905,5 +920,143 @@ fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client
         Act::Stop(turn) => client.interrupt(session, turn),
         Act::Archive => client.close(session),
         Act::Open | Act::Rename | Act::Read | Act::Unread => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Bounds, Entity, Render, TestAppContext, VisualTestContext, Window};
+
+    use crate::root::Seen;
+    use crate::root::fixture::{at, listing, session};
+
+    struct CardView(Entity<Root>);
+
+    impl Render for CardView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let card = self.0.update(cx, |root, cx| {
+                root.card(&("mac".into(), format!("{:032x}", 2)), cx)
+            });
+            div()
+                .size_full()
+                .font_family(theme::SANS)
+                .line_height(px(20.))
+                .child(div().w(px(240.)).h(px(24.)).children(card))
+        }
+    }
+
+    fn fixture(cx: &mut TestAppContext, s: SessionInfo, armed: bool) -> &mut VisualTestContext {
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(at(150)), cx);
+            root.machines = Ok(listing(std::iter::once(s)));
+            if armed {
+                root.armed = Some((("mac".into(), format!("{:032x}", 2)), Act::Archive));
+            }
+            root
+        });
+        let (_, cx) = cx.add_window_view(|_, _| CardView(root));
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx
+    }
+
+    fn inside(content: Bounds<Pixels>, bounds: Bounds<Pixels>, selector: &str) {
+        assert!(
+            bounds.size.width > px(0.) && bounds.size.height > px(0.),
+            "{selector}: {bounds:?}"
+        );
+        assert!(
+            bounds.left() >= content.left() && bounds.right() <= content.right(),
+            "{selector}: {bounds:?} outside {content:?}"
+        );
+        assert!(
+            bounds.top() >= content.top() && bounds.bottom() <= content.bottom(),
+            "{selector}: {bounds:?} outside {content:?}"
+        );
+    }
+
+    fn content(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        let panel = cx.debug_bounds("session-card").expect("card rendered");
+        assert_eq!(panel.size.width, px(CARD_WIDTH));
+        panel.inset(px(13.))
+    }
+
+    #[gpui::test]
+    fn footer_controls_fit_running_idle_and_closed_cards(cx: &mut TestAppContext) {
+        for (status, armed) in [
+            ("running", false),
+            ("running", true),
+            ("idle", false),
+            ("closed", false),
+        ] {
+            let mut s = session(2);
+            s.status = status.into();
+            let cx = fixture(cx, s, armed);
+            let content = content(cx);
+            let mut controls = Vec::new();
+            for selector in [
+                "card-action-Open",
+                "card-action-Rename",
+                "card-action-Stop",
+                "card-action-Archive",
+                "card-next",
+            ] {
+                let bounds = cx.debug_bounds(selector);
+                let expected = match selector {
+                    "card-action-Stop" => status == "running",
+                    "card-action-Archive" => status != "closed",
+                    _ => true,
+                };
+                assert_eq!(bounds.is_some(), expected, "{selector} in {status}");
+                let Some(bounds) = bounds else { continue };
+                inside(content, bounds, selector);
+                for other in &controls {
+                    assert!(
+                        !bounds.intersects(other),
+                        "footer controls overlap: {bounds:?}, {other:?}"
+                    );
+                }
+                controls.push(bounds);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn card_text_stays_within_content_width_and_line_limits(cx: &mut TestAppContext) {
+        for text in [
+            "Short text".into(),
+            "A long title and summary with many words ".repeat(20),
+            "unbroken".repeat(100),
+        ] {
+            let mut s = session(2);
+            s.title = text.clone();
+            s.cwd = format!("/workspace/{}", "unbroken".repeat(60));
+            s.model = "model".repeat(80);
+            s.plan.as_mut().unwrap().current =
+                "Run race tests and report scoped changes ".repeat(20);
+            s.label = Some(serde_json::from_value(serde_json::json!({"summary": text})).unwrap());
+            let cx = fixture(cx, s, false);
+            let content = content(cx);
+            for (selector, lines) in [
+                ("card-title", 2.),
+                ("card-summary", 3.),
+                ("card-meta-0", 1.),
+                ("card-meta-1", 1.),
+                ("card-meta-2", 1.),
+            ] {
+                let bounds = cx.debug_bounds(selector).expect("text rendered");
+                inside(content, bounds, selector);
+                let limit = if text == "Short text" { 1. } else { lines };
+                assert!(
+                    bounds.size.height <= px(20. * limit),
+                    "{selector}: {bounds:?}"
+                );
+                if text.contains("many words") && matches!(selector, "card-title" | "card-summary")
+                {
+                    assert!(bounds.size.height > px(20.), "{selector} must still wrap");
+                }
+            }
+        }
     }
 }
