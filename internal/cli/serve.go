@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -111,9 +113,21 @@ func (a *app) memoryStore() (*memory.Store, error) {
 	if !a.paths.memory(a.io.Getenv) {
 		return nil, nil
 	}
-	hostname, _ := os.Hostname()
-	name, _, _ := strings.Cut(strings.ToLower(hostname), ".")
-	return memory.Open(filepath.Join(a.paths.State, "memory"), name)
+	return memory.Open(filepath.Join(a.paths.State, "memory"), machineName())
+}
+
+// machineName names this machine in the facts it writes: on macOS the
+// local host name, which stays put while the DHCP host name changes
+// with the network; elsewhere the host name.
+func machineName() string {
+	name, _ := os.Hostname()
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("scutil", "--get", "LocalHostName").Output(); err == nil {
+			name = strings.TrimSpace(string(out))
+		}
+	}
+	name, _, _ = strings.Cut(strings.ToLower(name), ".")
+	return name
 }
 
 // announce tells the user how to connect a client to this server.
