@@ -101,3 +101,14 @@ func TestListReadsMetaOfStoredSessions(t *testing.T) {
 		}
 	}
 }
+
+// a line that does not decode is stepped over, as loading steps over it.
+func TestReadTailStepsOverABadLine(t *testing.T) {
+	log := `{"seq":1,"time":"2026-10-19T10:00:00Z","type":"close"}` + "\n" +
+		`{"seq":2,"ti` + "\n" +
+		`{"seq":3,"time":"2026-10-19T10:01:00Z","type":"meta","meta":{"title":"T"}}` + "\n"
+	tail, err := readTail(strings.NewReader(log))
+	if err != nil || tail.last.Type != event.TypeClose || tail.meta.Title == nil {
+		t.Fatalf("tail = %+v, %v", tail, err)
+	}
+}

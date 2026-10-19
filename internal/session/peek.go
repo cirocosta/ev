@@ -103,16 +103,23 @@ func (m *Manager) tail(id string, file *os.File) (logTail, error) {
 	return tail, nil
 }
 
+// recentLines is how many of the last lines readTail keeps, so that a
+// line it cannot decode is stepped over, as loading does.
+const recentLines = 8
+
 // readTail reads a log once, decoding only its meta edits and its last
-// complete event.
+// event that is not one.
 func readTail(r io.Reader) (logTail, error) {
 	var (
-		tail logTail
-		last []byte
+		tail   logTail
+		recent [][]byte
 	)
 	err := completeLines(r, func(line []byte) {
 		if string(lineType(line)) != event.TypeMeta {
-			last = line
+			recent = append(recent, line)
+			if len(recent) > recentLines {
+				recent = recent[1:]
+			}
 			return
 		}
 		var e event.Event
@@ -123,10 +130,23 @@ func readTail(r io.Reader) (logTail, error) {
 	if err != nil {
 		return logTail{}, err
 	}
-	if last == nil || json.Unmarshal(last, &tail.last) != nil || tail.last.Time.IsZero() {
+	last, ok := newest(recent)
+	if !ok {
 		return logTail{}, errors.New("the log holds no event")
 	}
+	tail.last = last
 	return tail, nil
+}
+
+// newest decodes the last of lines that holds an event.
+func newest(lines [][]byte) (event.Event, bool) {
+	for i := len(lines) - 1; i >= 0; i-- {
+		var e event.Event
+		if json.Unmarshal(lines[i], &e) == nil && !e.Time.IsZero() {
+			return e, true
+		}
+	}
+	return event.Event{}, false
 }
 
 // completeLines calls f with each line of r that ends in a newline; a
