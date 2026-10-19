@@ -266,22 +266,6 @@ impl Editor {
             .unwrap_or(self.text.len())
     }
 
-    fn previous_word(&self, offset: usize) -> usize {
-        previous_word(&self.text, offset)
-    }
-
-    fn next_word(&self, offset: usize) -> usize {
-        next_word(&self.text, offset)
-    }
-
-    fn line_start(&self, offset: usize) -> usize {
-        line_start(&self.text, offset)
-    }
-
-    fn line_end(&self, offset: usize) -> usize {
-        line_end(&self.text, offset)
-    }
-
     /// The offset one row above or below the cursor, in the column the
     /// moves started in.
     fn vertical(&mut self, down: bool) -> usize {
@@ -332,42 +316,45 @@ impl Editor {
         self.move_to(to, cx);
     }
 
-    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
-        if self.suggestion_move(-1, cx) {
-            return;
-        }
+    /// Moves or selects one row up or down, keeping the column a run of
+    /// such moves started in.
+    fn step_row(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
+        let to = self.vertical(down);
         let goal = self.goal;
-        let to = self.vertical(false);
-        let kept = self.goal.or(goal);
-        self.move_to(to, cx);
-        self.goal = kept;
+        if select {
+            self.select_to(to, cx);
+        } else {
+            self.move_to(to, cx);
+        }
+        self.goal = goal;
+    }
+
+    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.suggestion_move(-1, cx) {
+            self.step_row(false, false, cx);
+        }
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
-        if self.suggestion_move(1, cx) {
-            return;
+        if !self.suggestion_move(1, cx) {
+            self.step_row(true, false, cx);
         }
-        let goal = self.goal;
-        let to = self.vertical(true);
-        let kept = self.goal.or(goal);
-        self.move_to(to, cx);
-        self.goal = kept;
     }
 
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.previous_word(self.cursor()), cx);
+        self.move_to(previous_word(&self.text, self.cursor()), cx);
     }
 
     fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.next_word(self.cursor()), cx);
+        self.move_to(next_word(&self.text, self.cursor()), cx);
     }
 
     fn line_start_action(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.line_start(self.cursor()), cx);
+        self.move_to(line_start(&self.text, self.cursor()), cx);
     }
 
     fn line_end_action(&mut self, _: &LineEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.line_end(self.cursor()), cx);
+        self.move_to(line_end(&self.text, self.cursor()), cx);
     }
 
     fn text_start(&mut self, _: &TextStart, _: &mut Window, cx: &mut Context<Self>) {
@@ -387,33 +374,27 @@ impl Editor {
     }
 
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        let to = self.vertical(false);
-        let goal = self.goal;
-        self.select_to(to, cx);
-        self.goal = goal;
+        self.step_row(false, true, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-        let to = self.vertical(true);
-        let goal = self.goal;
-        self.select_to(to, cx);
-        self.goal = goal;
+        self.step_row(true, true, cx);
     }
 
     fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.previous_word(self.cursor()), cx);
+        self.select_to(previous_word(&self.text, self.cursor()), cx);
     }
 
     fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.next_word(self.cursor()), cx);
+        self.select_to(next_word(&self.text, self.cursor()), cx);
     }
 
     fn select_line_start(&mut self, _: &SelectLineStart, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.line_start(self.cursor()), cx);
+        self.select_to(line_start(&self.text, self.cursor()), cx);
     }
 
     fn select_line_end(&mut self, _: &SelectLineEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.line_end(self.cursor()), cx);
+        self.select_to(line_end(&self.text, self.cursor()), cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -427,18 +408,20 @@ impl Editor {
         cx.notify();
     }
 
-    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+    /// Deletes the selection, or else the text from the cursor to `to`.
+    fn delete_to(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor()), cx);
+            self.select_to(to, cx);
         }
         self.replace_text_in_range(None, "", window, cx);
     }
 
+    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_to(self.previous_boundary(self.cursor()), window, cx);
+    }
+
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_empty() {
-            self.select_to(self.next_boundary(self.cursor()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(self.next_boundary(self.cursor()), window, cx);
     }
 
     fn delete_word_left(
@@ -447,10 +430,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.selected.is_empty() {
-            self.select_to(self.previous_word(self.cursor()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(previous_word(&self.text, self.cursor()), window, cx);
     }
 
     fn delete_to_line_start(
@@ -459,17 +439,14 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.selected.is_empty() {
-            let start = self.line_start(self.cursor());
-            // at the start of a line, join it to the one above.
-            let start = if start == self.cursor() {
-                self.previous_boundary(start)
-            } else {
-                start
-            };
-            self.select_to(start, cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        let start = line_start(&self.text, self.cursor());
+        // at the start of a line, join it to the one above.
+        let start = if start == self.cursor() {
+            self.previous_boundary(start)
+        } else {
+            start
+        };
+        self.delete_to(start, window, cx);
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
@@ -565,14 +542,7 @@ impl Editor {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf16 = 0;
-        for (i, c) in self.text.char_indices() {
-            if utf16 >= offset {
-                return i;
-            }
-            utf16 += c.len_utf16();
-        }
-        self.text.len()
+        utf16_to_byte(&self.text, offset)
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
@@ -581,6 +551,15 @@ impl Editor {
 
     fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
         self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
+    }
+
+    /// The range an input method replaces: the one it names, else the
+    /// marked text, else the selection.
+    fn replaced_range(&self, range: Option<&Range<usize>>) -> Range<usize> {
+        range
+            .map(|range| self.range_from_utf16(range))
+            .or(self.marked.clone())
+            .unwrap_or(self.selected.clone())
     }
 }
 
@@ -624,11 +603,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .as_ref()
-            .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
-            .unwrap_or(self.selected.clone());
+        let range = self.replaced_range(range.as_ref());
         self.text.replace_range(range.clone(), text);
         self.revision += 1;
         let end = range.start + text.len();
@@ -647,11 +622,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .as_ref()
-            .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
-            .unwrap_or(self.selected.clone());
+        let range = self.replaced_range(range.as_ref());
         self.text.replace_range(range.clone(), text);
         self.revision += 1;
         self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
