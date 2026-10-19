@@ -103,17 +103,28 @@ fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
     })
 }
 
+/// Lists one server, asking for its sessions, routines and projects at
+/// once.
 fn list_one(server: &Server) -> MachineSessions {
-    let sessions = server.client.list().map_err(|err| err.to_string());
+    let client = &server.client;
+    let (sessions, routines, projects) = thread::scope(|scope| {
+        let routines = scope.spawn(|| client.routines());
+        let projects = scope.spawn(|| client.projects().map_err(|e| e.to_string()));
+        let sessions = client.list().map_err(|err| err.to_string());
+        let projects = projects
+            .join()
+            .unwrap_or_else(|_| Err("listing panicked".into()));
+        (sessions, routines.join().ok(), projects)
+    });
     let heard = sessions.is_ok().then(Instant::now);
     let routines = match &sessions {
-        Ok(_) => server.client.routines().ok().flatten().unwrap_or_default(),
+        Ok(_) => routines.and_then(|r| r.ok().flatten()).unwrap_or_default(),
         Err(_) => Vec::new(),
     };
     MachineSessions {
         server: server.clone(),
         sessions,
-        projects: server.client.projects().map_err(|e| e.to_string()),
+        projects,
         project_error: None,
         routines,
         stale: None,
