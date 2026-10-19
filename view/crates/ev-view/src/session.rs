@@ -277,6 +277,9 @@ pub struct SessionView {
     label: Option<ev_client::Label>,
     /// The title or description being edited.
     naming: Option<naming::Naming>,
+    /// A field to edit once the replay is in, so that the editor starts
+    /// from the session's own title rather than an empty log's.
+    pending_naming: Option<naming::Field>,
     /// The title and description people set, as last told to the window.
     named: ev_protocol::Meta,
     /// Titles of the sessions the servers list, by id, for links.
@@ -452,6 +455,7 @@ impl SessionView {
             replayed: false,
             label: None,
             naming: None,
+            pending_naming: None,
             named: ev_protocol::Meta::default(),
             titles: HashMap::new(),
             open_tools: HashSet::new(),
@@ -497,6 +501,10 @@ impl SessionView {
         // a batch of text frames changes only the streaming row.
         let mut only_text = true;
         let mut streamed = false;
+        let only_meta = !batch.is_empty()
+            && batch.iter().all(|m| {
+                matches!(m, Followed::Signal(Signal::Event(e)) if e.kind == ev_protocol::TYPE_META)
+            });
         for message in batch {
             if let Followed::Signal(Signal::Event(e)) = &message {
                 streamed |= self.streamed.apply(e);
@@ -544,6 +552,12 @@ impl SessionView {
         if self.streamed.text.is_empty() {
             self.stream_markdown = Growing::default();
         }
+        if only_meta && !reset {
+            // an edit of the title or description changes no row.
+            self.tell_named(cx);
+            cx.notify();
+            return;
+        }
         if only_text {
             if streamed {
                 self.restream();
@@ -578,12 +592,23 @@ impl SessionView {
         };
         self.editor
             .update(cx, |editor, _| editor.set_placeholder(placeholder));
-        if self.transcript.state.meta != self.named {
+        self.tell_named(cx);
+        self.keep_tail();
+        cx.notify();
+    }
+
+    /// Tells the window of a new title or description, once the replay
+    /// is in: a reconnect starts from an empty log, which is no edit.
+    fn tell_named(&mut self, cx: &mut Context<Self>) {
+        if self.replayed && self.transcript.state.meta != self.named {
             self.named = self.transcript.state.meta.clone();
             cx.emit(Named(self.named.clone()));
         }
-        self.keep_tail();
-        cx.notify();
+        if self.replayed
+            && let Some(field) = self.pending_naming.take()
+        {
+            self.start_naming(field, cx);
+        }
     }
 
     /// Applies one event or live frame of the stream.
@@ -2918,10 +2943,25 @@ impl SessionView {
         } else {
             "idle"
         };
+        // the approval's call in one line, as a listing's hint says it.
         let waiting = match (&state.approval, &state.question) {
-            (Some(a), _) => a.effect.as_str(),
-            (None, Some(q)) => q.questions.first().map_or("", |q| q.question.as_str()),
-            (None, None) => "",
+            (Some(a), _) => last
+                .and_then(|t| {
+                    t.items.iter().find_map(|item| match item {
+                        ev_protocol::Item::Tool(tool) if tool.call.id == a.call_id => {
+                            Some(tools::hint(&tool.call))
+                        }
+                        _ => None,
+                    })
+                })
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| a.tool.clone()),
+            (None, Some(q)) => q
+                .questions
+                .first()
+                .map(|q| q.question.clone())
+                .unwrap_or_default(),
+            (None, None) => String::new(),
         };
         let facts = crate::attention::Facts {
             status,
@@ -2930,7 +2970,7 @@ impl SessionView {
             ended: last
                 .and_then(|t| t.end.as_ref())
                 .map(|(time, end)| (*time, end.status.as_str(), end.error.as_str())),
-            waiting,
+            waiting: &waiting,
             blocked: self
                 .label
                 .as_ref()
