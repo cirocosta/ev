@@ -107,7 +107,7 @@ thread_local! {
     static LONG: Rc<Vec<Event>> = Rc::new(long_session(REPEATS));
 }
 
-fn long() -> Rc<Vec<Event>> {
+pub(crate) fn long() -> Rc<Vec<Event>> {
     LONG.with(Rc::clone)
 }
 
@@ -124,7 +124,7 @@ fn load(_: &mut App) -> Vec<Duration> {
 
 /// A session view fed `events`, with every turn open, as a reader who
 /// unfolds what they read.
-fn session_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
+pub(crate) fn session_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
     let batch = std::iter::once(Followed::Signal(Signal::Connected))
         .chain(
             events
