@@ -126,6 +126,27 @@
       "max_us": 1510,
       "samples": 400
     },
+    "notify.arrive": {
+      "p50_us": 415,
+      "p95_us": 718,
+      "max_us": 824,
+      "samples": 60,
+      "provisional": true
+    },
+    "notify.center": {
+      "p50_us": 1236,
+      "p95_us": 1310,
+      "max_us": 3113,
+      "samples": 60,
+      "provisional": true
+    },
+    "notify.toast": {
+      "p50_us": 270,
+      "p95_us": 451,
+      "max_us": 752,
+      "samples": 60,
+      "provisional": true
+    },
     "placement.all": {
       "p50_us": 90,
       "p95_us": 93,
