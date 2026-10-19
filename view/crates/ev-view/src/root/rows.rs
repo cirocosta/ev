@@ -203,10 +203,7 @@ impl Root {
         auto: Option<&(String, String)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (machine, cwd) = auto
-            .cloned()
-            .or_else(|| entry.map(|(m, s)| (m.to_string(), s.cwd.clone())))
-            .unwrap_or_default();
+        let (machine, cwd) = new_target(group, entry, auto);
         let key = group.key.clone();
         let project = group.machine.is_none().then(|| group.key.clone());
         let target = project.as_ref().map(|_| machine.clone());
@@ -282,7 +279,8 @@ impl Root {
             ))
         };
         let body = match &row.side {
-            Side::Notice(notice) => div()
+            Side::Notice(notice) => message(notice, false),
+            Side::ProjectAttempt(notice) => div()
                 .px_2()
                 .pb_2()
                 .text_xs()
@@ -606,4 +604,43 @@ pub(super) fn dashed_row(id: gpui::ElementId, label: &'static str) -> gpui::Stat
                 .child(icons::icon(Icon::Plus, 11., theme::faint())),
         )
         .child(label)
+}
+
+fn new_target(
+    group: &Group,
+    entry: Option<Entry>,
+    auto: Option<&(String, String)>,
+) -> (String, String) {
+    if let Some(machine) = &group.machine {
+        return (
+            machine.clone(),
+            entry.map(|(_, s)| s.cwd.clone()).unwrap_or_default(),
+        );
+    }
+    auto.cloned()
+        .or_else(|| entry.map(|(m, s)| (m.to_string(), s.cwd.clone())))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_machine_project_keeps_selected_machine_not_auto() {
+        let group = Group {
+            key: "host/repo".into(),
+            machine: Some("xps".into()),
+        };
+        let other = ("mac".into(), "/other".into());
+        assert_eq!(
+            new_target(&group, None, None),
+            ("xps".into(), String::new())
+        );
+        assert_eq!(new_target(&group, None, Some(&other)).0, "xps");
+        assert_eq!(
+            new_target(&Group::project("host/repo".into()), None, Some(&other)),
+            other
+        );
+    }
 }

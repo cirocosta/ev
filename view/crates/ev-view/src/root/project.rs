@@ -18,24 +18,21 @@ pub(super) struct Attempt {
     running: bool,
 }
 
+impl Attempt {
+    pub(super) fn notice(&self) -> String {
+        format!(
+            "{}; retained ID {}. Retry uses the original target and settings",
+            self.target, self.request.id
+        )
+    }
+}
+
 impl Root {
     pub(super) fn start_project(
         &mut self,
         key: &str,
         machine: Option<&str>,
         cwd: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.start_project_settings(key, machine, cwd, None, window, cx);
-    }
-
-    fn start_project_settings(
-        &mut self,
-        key: &str,
-        machine: Option<&str>,
-        cwd: String,
-        settings: Option<ev_protocol::Settings>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -60,11 +57,11 @@ impl Root {
             self.new_session(choice.machine, choice.cwd.unwrap_or(cwd), window, cx);
             return;
         };
-        if self.project_preparing.is_some()
-            || self.project_attempt.as_ref().is_some_and(|a| a.running)
-        {
-            self.notice =
-                Some("A project attempt is running; cancel it before starting another".into());
+        if self.project_preparing.is_some() || self.project_attempt.is_some() {
+            self.notice = Some(
+                "A project attempt is retained; retry its original ID before starting another"
+                    .into(),
+            );
             cx.notify();
             return;
         }
@@ -84,18 +81,7 @@ impl Root {
             let _ = this.update_in(cx, |root, window, cx| {
                 root.project_preparing = None;
                 match request {
-                    Ok(mut request) => {
-                        if let Some(settings) = settings {
-                            if !settings.model.is_empty() {
-                                request.settings.model = settings.model;
-                            }
-                            if !settings.effort.is_empty() {
-                                request.settings.effort = settings.effort;
-                            }
-                            if !settings.permissions.is_empty() {
-                                request.settings.permissions = settings.permissions;
-                            }
-                        }
+                    Ok(request) => {
                         root.project_attempt = Some(Attempt {
                             machine,
                             target: label,
@@ -119,58 +105,10 @@ impl Root {
     pub(super) fn request_new(
         &mut self,
         request: crate::session::RequestNew,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let all = self
-            .machines
-            .as_ref()
-            .map(|m| super::entries(m))
-            .unwrap_or_default();
-        let keys = super::Keys::new(&all);
-        let source = all
-            .iter()
-            .find(|(m, s)| *m == request.machine && s.cwd == request.request.cwd);
-        let managed = source.is_some_and(|(_, s)| s.workspace.is_some());
-        let managed = managed || request.repository.is_some();
-        let key = request
-            .repository
-            .or_else(|| source.map(|(_, s)| keys.of(s)));
-        if managed
-            && key
-                .as_ref()
-                .is_none_or(|key| !self.placements.projects.contains_key(key))
-        {
-            self.notice = Some(
-                "Managed project unavailable; refresh catalog or upgrade server (no cwd fallback)"
-                    .into(),
-            );
-            cx.notify();
-            return;
-        }
-        if let Some(key) = key
-            && (managed
-                || self
-                    .placements
-                    .projects
-                    .get(&key)
-                    .is_some_and(|p| p.choices.iter().any(|c| c.project.is_some())))
-        {
-            let settings = ev_protocol::Settings {
-                model: request.request.model,
-                effort: request.request.effort,
-                permissions: request.request.permissions,
-            };
-            self.start_project_settings(
-                &key,
-                Some(&request.machine),
-                request.request.cwd,
-                Some(settings),
-                window,
-                cx,
-            );
-            return;
-        }
+        // /new preserves the edited cwd; the server restores its recorded discovery bound.
         let Some(client) = self.client(&request.machine) else {
             return;
         };
@@ -300,5 +238,255 @@ impl Root {
 impl Drop for Attempt {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    fn cwd_server() -> (
+        Client,
+        std::thread::JoinHandle<Vec<(String, serde_json::Value)>>,
+    ) {
+        use std::io::{BufRead, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let task = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+                let mut path = String::new();
+                reader.read_line(&mut path).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                requests.push((
+                    path,
+                    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                ));
+                socket
+                    .write_all(b"HTTP/1.1 500 Error\r\nContent-Length: 0\r\n\r\n")
+                    .unwrap();
+            }
+            requests
+        });
+        (client, task)
+    }
+
+    #[gpui::test]
+    fn composer_new_posts_same_cwd_and_settings_with_or_without_catalog(cx: &mut TestAppContext) {
+        let (client, task) = cwd_server();
+        let (tx, rx) = async_channel::bounded(1);
+        drop(tx);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            );
+            let mut source = super::super::fixture::session(0);
+            source.cwd = "/managed/edited".into();
+            source.repo = "host/repo".into();
+            let mut machines = super::super::fixture::listing(std::iter::once(source));
+            machines[0].server.client = client;
+            machines[0].projects = Ok(vec![ev_client::ConfiguredProject {
+                alias: "a".into(),
+                repository: "https://host/repo".into(),
+                base_branch: "main".into(),
+                repository_key: "host/repo".into(),
+                endpoint_hash: "pin".into(),
+            }]);
+            root.machines = Ok(machines);
+            root.replace();
+            root
+        });
+        for mode in 0..3 {
+            cx.update(|window, cx| {
+                root.update(cx, |root, cx| {
+                    root.notice = None;
+                    if mode != 0 {
+                        root.machines.as_mut().unwrap()[0]
+                            .sessions
+                            .as_mut()
+                            .unwrap()[0]
+                            .workspace = Some(serde_json::json!({"repository": "host/repo"}));
+                    }
+                    if mode == 2 {
+                        root.placements.projects.clear();
+                    }
+                    root.request_new(
+                        crate::session::RequestNew {
+                            machine: "mac".into(),
+                            repository: (mode != 0).then(|| "host/repo".into()),
+                            request: ev_client::Create {
+                                id: format!("same-{mode}"),
+                                cwd: "/managed/edited".into(),
+                                model: "picked".into(),
+                                effort: "high".into(),
+                                permissions: "allow".into(),
+                            },
+                        },
+                        window,
+                        cx,
+                    );
+                    assert!(
+                        root.notice.is_none(),
+                        "same-cwd new must not consult catalog: {:?}",
+                        root.notice
+                    );
+                });
+            });
+            cx.run_until_parked();
+        }
+        for (path, body) in task.join().unwrap() {
+            assert_eq!(path.trim(), "POST /v1/sessions HTTP/1.1");
+            assert_eq!(body["cwd"], "/managed/edited");
+            assert_eq!(body["model"], "picked");
+            assert_eq!(body["effort"], "high");
+            assert_eq!(body["permissions"], "allow");
+        }
+    }
+
+    #[gpui::test]
+    fn unavailable_selected_machine_does_not_use_other_auto_host(cx: &mut TestAppContext) {
+        let (tx, rx) = async_channel::bounded(1);
+        drop(tx);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                let choice = |machine: &str, online| crate::placement::Choice {
+                    machine: machine.into(),
+                    online,
+                    cwd: None,
+                    load: None,
+                    why: "",
+                    preferred: false,
+                    project: Some(ev_client::ConfiguredProject {
+                        alias: format!("{machine}-alias"),
+                        repository: "https://host/repo".into(),
+                        base_branch: "main".into(),
+                        repository_key: "host/repo".into(),
+                        endpoint_hash: format!("{machine}-pin"),
+                    }),
+                };
+                root.placements.projects.insert(
+                    "host/repo".into(),
+                    crate::placement::Placement {
+                        choices: vec![choice("mac", true), choice("xps", false)],
+                    },
+                );
+                assert_eq!(
+                    root.placements.projects["host/repo"]
+                        .auto()
+                        .unwrap()
+                        .machine,
+                    "mac"
+                );
+                for catalog_failed in [false, true] {
+                    if catalog_failed {
+                        root.placements
+                            .projects
+                            .get_mut("host/repo")
+                            .unwrap()
+                            .choices[1]
+                            .project = None;
+                    }
+                    root.start_project("host/repo", Some("xps"), String::new(), window, cx);
+                    assert!(root.notice.as_ref().unwrap().contains("No eligible server"));
+                    assert!(root.project_preparing.is_none());
+                    assert!(root.project_attempt.is_none());
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn retained_attempt_is_visible_without_navigation_notice(cx: &mut TestAppContext) {
+        let (tx, rx) = async_channel::bounded(1);
+        drop(tx);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        root.update(cx, |root, cx| {
+            root.project_attempt = Some(Attempt {
+                machine: "mac".into(), target: "host/repo on mac".into(),
+                client: Client::new(ev_client::Endpoint::Socket("/nonexistent".into()), "test"),
+                request: ProjectCreate { id: "original-id".into(), alias: "a".into(), repository: "host/repo".into(), endpoint_hash: "pin".into(), settings: ev_protocol::Settings::default() },
+                cancel: Arc::new(AtomicBool::new(false)), running: false,
+            });
+            let client = root.project_attempt.as_ref().unwrap().client.clone();
+            root.select("mac".into(), "another-session".into(), client, cx);
+            assert!(root.notice.is_none());
+            let (rows, _) = root.side_rows(None);
+            assert!(rows.iter().any(|r| matches!(&r.side, super::super::sidebar::Side::ProjectAttempt(s) if s.contains("original-id"))));
+            root.notice = Some("Unrelated navigation message".into());
+            let (rows, _) = root.side_rows(None);
+            assert!(rows.iter().any(|r| matches!(&r.side, super::super::sidebar::Side::ProjectAttempt(s) if s.contains("original-id"))));
+        });
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.placements.projects.insert(
+                    "host/repo".into(),
+                    crate::placement::Placement {
+                        choices: vec![crate::placement::Choice {
+                            machine: "mac".into(),
+                            cwd: None,
+                            online: true,
+                            load: None,
+                            why: "",
+                            preferred: false,
+                            project: Some(ev_client::ConfiguredProject {
+                                alias: "a".into(),
+                                repository: "https://host/repo".into(),
+                                base_branch: "main".into(),
+                                repository_key: "host/repo".into(),
+                                endpoint_hash: "pin".into(),
+                            }),
+                        }],
+                    },
+                );
+                root.start_project("host/repo", Some("mac"), String::new(), window, cx);
+                assert!(
+                    root.project_preparing.is_none(),
+                    "must not allocate a duplicate request"
+                );
+                assert_eq!(
+                    root.project_attempt.as_ref().unwrap().request.id,
+                    "original-id"
+                );
+            });
+        });
     }
 }

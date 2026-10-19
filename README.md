@@ -458,13 +458,15 @@ part in them. It follows the system's light or dark appearance; set
   projects still use existing checkouts. Alt-click or right-click to choose
   the machine.
 - **Project provisioning**: the sidebar, starter, placement menu, machine
-  card, and composer `/new` use managed creation for configured projects.
+  card use managed creation for configured projects. Composer `/new` starts
+  a session in the same directory with the selected settings, including in
+  managed workspaces; the server retains the recorded discovery boundary.
   Progress identifies the target and machine; readiness shows the workspace,
   branch, and commit. Cancel stops the attempt; Retry retains the original
   ID, server endpoint, repository target, and resolved settings. This retry
-  state lasts only in the current viewer process and a deliberate new
-  attempt replaces it. Catalog or capability failures disable placement and
-  appear in machine cards. A known managed project never falls back to a
+  state lasts only in the current viewer process, stays visible after
+  navigation, and must resolve before another project attempt can start.
+  Catalog or capability failures disable placement and appear in machine cards. A known managed project never falls back to a
   personal cwd when its catalog disappears; refresh the catalog or upgrade
   the executing server.
 - **Routines**: your scheduled prompts, with their next run, Run now,

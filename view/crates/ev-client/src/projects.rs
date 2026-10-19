@@ -69,7 +69,7 @@ impl Client {
     ) -> Result<SessionInfo, Error> {
         self.project_support()?;
         let bytes = encode(request)?;
-        let response = crate::http::request(
+        let response = crate::http::request_with_deadline(
             &self.endpoint,
             "POST",
             "/v1/project-sessions",
@@ -80,6 +80,7 @@ impl Client {
                 progress: &mut |_| {},
             }),
             (HEAD_TIMEOUT, Duration::from_secs(20)),
+            Some(Duration::from_secs(600)),
         )?;
         if response.status != 200 {
             answer(response, "/v1/project-sessions")?;
@@ -262,11 +263,11 @@ mod tests {
     }
 
     #[test]
-    fn explicit_retry_retains_id_target_and_defaults_without_legacy_post() {
+    fn response_loss_retry_retains_id_target_and_defaults_without_legacy_post() {
         let info = r#"{"api":4,"machine":"host","capabilities":["projects"],"defaults":{"model":"first","effort":"high","permissions":"allow"}}"#;
         let changed = r#"{"api":4,"machine":"host","capabilities":["projects"],"defaults":{"model":"changed"}}"#;
         let failure = "{\"type\":\"error\",\"message\":\"try again\"}\n";
-        let (client, task) = server(vec![info, changed, failure, changed, failure]);
+        let (client, task) = server(vec![info, changed, "", changed, failure]);
         let target = ConfiguredProject {
             alias: "alias".into(),
             repository: "ssh://host/repo".into(),
