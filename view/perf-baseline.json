@@ -1,6 +1,20 @@
 {
   "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load",
   "cases": {
+    "changes.open": {
+      "p50_us": 2731,
+      "p95_us": 4779,
+      "max_us": 4779,
+      "samples": 5,
+      "provisional": true
+    },
+    "changes.step": {
+      "p50_us": 2810,
+      "p95_us": 3268,
+      "max_us": 4683,
+      "samples": 120,
+      "provisional": true
+    },
     "comment.toggle": {
       "p50_us": 2504,
       "p95_us": 2714,
