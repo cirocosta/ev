@@ -1735,10 +1735,7 @@ impl SessionView {
             - crate::layout::Panes::inspector_width(cx);
         let crumbs = self.crumbs(title, room, &cx.entity());
         let status = self.status();
-        let all_folded = {
-            let turns = self.turn_entries();
-            !turns.is_empty() && self.folds.open.is_empty()
-        };
+        let all_folded = self.folds.open.is_empty() && self.transcript.turns().next().is_some();
         cards::drag_region("session-bar")
             .h(px(theme::BAR))
             .flex_none()
