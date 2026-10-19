@@ -621,7 +621,8 @@ func (s *Session) actionLocked(client string) error {
 }
 
 // Close ends the session for client: it interrupts the running turn,
-// drops queued input, stops the session's processes, and records the end.
+// stops running children, drops queued input, stops the session's
+// processes, and records the end.
 // A broken session can still be closed, which stops its processes.
 func (s *Session) Close(client string) error {
 	s.mu.Lock()
@@ -635,6 +636,7 @@ func (s *Session) Close(client string) error {
 	}
 	s.mu.Unlock()
 	s.stop()
+	s.stopChildren()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := s.discardLocked("the session was closed")

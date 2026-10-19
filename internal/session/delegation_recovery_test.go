@@ -23,6 +23,7 @@ type delegationObservation struct {
 type recoveryDelegate struct {
 	observations chan delegationObservation
 	stops        atomic.Int32
+	stopped      atomic.Pointer[delegationObservation]
 	runs         atomic.Int32
 }
 
@@ -36,7 +37,12 @@ func (d *recoveryDelegate) Run(context.Context, tool.Call, tool.SubagentRequest)
 	return tool.Result{Failed: true, Text: "unexpected synchronous run"}
 }
 
-func (d *recoveryDelegate) Stop(context.Context, tool.Call, tool.SubagentRequest) tool.Result {
+func (d *recoveryDelegate) Stop(
+	_ context.Context,
+	c tool.Call,
+	r tool.SubagentRequest,
+) tool.Result {
+	d.stopped.Store(&delegationObservation{call: c, request: r})
 	d.stops.Add(1)
 	return tool.Result{}
 }
@@ -238,5 +244,29 @@ func TestDelegationActiveLimitAcrossTurns(t *testing.T) {
 	case o := <-d.observations:
 		t.Fatalf("over-limit child observed: %+v", o.request)
 	default:
+	}
+}
+
+// closing a parent stops its running children: nobody would receive
+// their results.
+func TestDelegationCloseStopsChildren(t *testing.T) {
+	d := newRecoveryDelegate()
+	h := newHarnessWith(t, d, call(tool.SubagentTool, `{"task":"keep working"}`), say("scheduled"))
+	s := h.create(event.FullAccess)
+	sub := subscribe(t, s)
+	submit(t, s, "a", event.Queue, "delegate")
+	o := awaitObservation(t, d)
+	await(t, sub, event.TypeTurnEnd)
+	if err := s.Close("a"); err != nil {
+		t.Fatal(err)
+	}
+	<-o.exited
+	if n := d.stops.Load(); n != 1 {
+		t.Fatalf("close stopped %d children", n)
+	}
+	stopped := d.stopped.Load()
+	if stopped == nil || stopped.request.Session != event.ChildID(s.Info().ID, o.call.ID) ||
+		stopped.call.ID != o.call.ID || stopped.call.Permissions != event.FullAccess {
+		t.Fatalf("stopped %+v", stopped)
 	}
 }
