@@ -113,6 +113,10 @@ impl Root {
         self.open = None;
         self.notice = None;
         let key = (machine.clone(), id.clone());
+        // only a session holding an unsaved file draft stays open in the
+        // background; the others drop their streams as before.
+        self.retained
+            .retain(|k, view| *k == key || view.read(cx).file_blocks_close(cx));
         let session = self
             .retained
             .entry(key)

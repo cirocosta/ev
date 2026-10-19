@@ -150,6 +150,20 @@ pub struct Root {
     _machines: Task<()>,
 }
 
+/// The main window's root, which Quit asks about file drafts from any
+/// window.
+struct MainWindow(gpui::WeakEntity<Root>);
+
+impl gpui::Global for MainWindow {}
+
+/// Whether unsaved file drafts in the main window keep the app open.
+pub fn keep_drafts(cx: &mut gpui::App) -> bool {
+    let Some(root) = cx.try_global::<MainWindow>().and_then(|w| w.0.upgrade()) else {
+        return false;
+    };
+    root.update(cx, Root::keep_drafts)
+}
+
 impl Root {
     pub fn new(open: Option<String>, cx: &mut Context<Self>) -> Self {
         let mut root = Self::with_feed(open, feed::machines(), Seen::load(), cx);
@@ -298,6 +312,17 @@ impl Root {
 
     /// Follows the window's activation, so that what the reader sees is
     /// read and what they miss may reach macOS.
+    /// Whether an unsaved file draft must keep the app open; it says so
+    /// in the sidebar.
+    fn keep_drafts(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.has_dirty_files(cx) {
+            return false;
+        }
+        self.notice = Some("Save or explicitly discard all file drafts before quitting".into());
+        cx.notify();
+        true
+    }
+
     pub fn has_dirty_files(&self, cx: &gpui::App) -> bool {
         self.retained
             .values()
@@ -306,9 +331,10 @@ impl Root {
 
     pub fn watch_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let root = cx.entity().downgrade();
+        cx.set_global(MainWindow(root.clone()));
         window.on_window_should_close(cx, move |_, cx| {
             root.upgrade()
-                .is_none_or(|root| !root.read(cx).has_dirty_files(cx))
+                .is_none_or(|root| !root.update(cx, Root::keep_drafts))
         });
         let activation = cx.observe_window_activation(window, |root, window, cx| {
             root.tell_focus(Some(window.is_window_active()), cx);
@@ -495,7 +521,7 @@ mod file_retention_tests {
     use super::*;
 
     #[test]
-    fn switching_sessions_reuses_the_original_view_entity() {
+    fn switching_away_releases_a_session_without_drafts() {
         let mut cx = gpui::TestAppContext::single();
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -529,11 +555,12 @@ mod file_retention_tests {
                 root.client(&first.0).unwrap(),
                 cx,
             );
-            assert_eq!(
+            // without an unsaved draft, the old view and its stream go.
+            assert_ne!(
                 root.session.as_ref().unwrap().entity_id(),
                 original.entity_id()
             );
-            assert_eq!(root.retained.len(), 2);
+            assert_eq!(root.retained.len(), 1);
         });
     }
 }

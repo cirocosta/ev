@@ -44,11 +44,7 @@ impl Render for Root {
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|root, _: &crate::Quit, _, cx| {
-                if root.has_dirty_files(cx) {
-                    root.notice =
-                        Some("Save or explicitly discard all file drafts before quitting".into());
-                    cx.notify();
-                } else {
+                if !root.keep_drafts(cx) {
                     // the settings window may hold unsaved edits too.
                     crate::settings::quit(cx);
                 }
