@@ -22,6 +22,7 @@ mod icons;
 mod images;
 mod inspector;
 mod jev;
+mod layout;
 mod machine;
 mod mark;
 mod markdown;
@@ -108,6 +109,7 @@ fn setup(cx: &mut App) {
         eprintln!("ev-view: fonts: {err}");
     }
     markdown::use_text_system(cx.text_system().clone());
+    cx.set_global(layout::Panes::load());
 }
 
 fn open_window(open: Option<String>) {
@@ -116,16 +118,28 @@ fn open_window(open: Option<String>) {
         .run(move |cx: &mut App| {
             setup(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &layout::ToggleInspector, cx| {
+                layout::Panes::toggle(cx);
+                layout::Panes::save(cx);
+            });
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-j", root::NextNeedingYou, None),
                 KeyBinding::new("cmd-shift-c", session::ToggleChanges, None),
+                KeyBinding::new("cmd-shift-i", layout::ToggleInspector, None),
             ]);
             cx.bind_keys(editor::bindings());
             cx.set_menus(vec![
                 Menu {
                     name: "ev-view".into(),
                     items: vec![MenuItem::action("Quit ev-view", Quit)],
+                },
+                Menu {
+                    name: "View".into(),
+                    items: vec![MenuItem::action(
+                        "Toggle Inspector",
+                        layout::ToggleInspector,
+                    )],
                 },
                 Menu {
                     name: "Go".into(),
