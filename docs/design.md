@@ -344,7 +344,8 @@ the port and token that the Tailscale app publishes for it.
 
 Discovery runs in the local server, which keeps that connection open: a
 client asks it for `/v1/machines`, and the server lists the online devices
-of the tailnet and probes the ev ports of each in parallel. Clients then
+of the tailnet and probes the ev ports of each in parallel, keeping the
+host facts and the build that each server's `/v1/info` describes. Clients then
 resolve `--remote NAME` to a machine, list sessions on every machine, and
 resume or close a session wherever it is.
 

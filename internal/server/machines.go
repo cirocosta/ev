@@ -24,7 +24,8 @@ const (
 )
 
 // Machine is a device of the tailnet. URL is its ev server, empty when
-// none answered; Host describes the machine when its server answered.
+// none answered; Host describes the machine and Build the server's binary
+// when its server answered.
 type Machine struct {
 	Name   string `json:"name"`
 	DNS    string `json:"dns"`
@@ -33,6 +34,7 @@ type Machine struct {
 	Self   bool   `json:"self,omitzero"`
 	URL    string `json:"url,omitzero"`
 	Host   *Host  `json:"host,omitzero"`
+	Build  string `json:"build,omitzero"`
 }
 
 // Named reports whether name is the machine's name or DNS name, ignoring
@@ -69,6 +71,7 @@ func (h *handler) machines(w http.ResponseWriter, r *http.Request) {
 	for i := range machines {
 		if machines[i].Self {
 			machines[i].Host = h.host()
+			machines[i].Build = h.config.Build
 		}
 	}
 	reply(w, machines)
@@ -79,8 +82,8 @@ func (h *handler) machines(w http.ResponseWriter, r *http.Request) {
 type discovery struct {
 	tailnet Tailnet
 	// ask reports whether an ev server of this API answers at a URL, and
-	// the host it describes.
-	ask func(ctx context.Context, url string) (*Host, bool)
+	// how it describes itself.
+	ask func(ctx context.Context, url string) (*Info, bool)
 
 	// mu is held for a whole refresh, so that concurrent requests wait
 	// for one refresh instead of starting their own.
@@ -132,7 +135,7 @@ func (d *discovery) discover(ctx context.Context) ([]Machine, error) {
 			continue
 		}
 		last := d.last[device.Name]
-		wg.Go(func() { machines[i].URL, machines[i].Host = d.probe(ctx, device, last) })
+		wg.Go(func() { machines[i].answered(d.probe(ctx, device, last)) })
 	}
 	wg.Wait()
 	for _, m := range machines {
@@ -142,6 +145,15 @@ func (d *discovery) discover(ctx context.Context) ([]Machine, error) {
 	}
 	slices.SortFunc(machines[1:], func(x, y Machine) int { return strings.Compare(x.Name, y.Name) })
 	return machines, nil
+}
+
+// answered records where the machine's server answered and how it
+// described itself; nil info leaves both empty.
+func (m *Machine) answered(url string, info *Info) {
+	m.URL = url
+	if info != nil {
+		m.Host, m.Build = info.Host, info.Build
+	}
 }
 
 // phone reports a mobile device, which cannot run an ev server and may
@@ -157,12 +169,12 @@ func (d *discovery) probe(
 	ctx context.Context,
 	device tailnet.Machine,
 	last string,
-) (string, *Host) {
+) (string, *Info) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	if last != "" {
-		if host, ok := d.ask(ctx, last); ok {
-			return last, host
+		if info, ok := d.ask(ctx, last); ok {
+			return last, info
 		}
 	}
 	return d.scan(ctx, device, last)
@@ -170,9 +182,9 @@ func (d *discovery) probe(
 
 // scan asks every server port of device but skip at once and returns the
 // lowest one whose server speaks this API.
-func (d *discovery) scan(ctx context.Context, device tailnet.Machine, skip string) (string, *Host) {
+func (d *discovery) scan(ctx context.Context, device tailnet.Machine, skip string) (string, *Info) {
 	urls := make([]string, len(Ports))
-	hosts := make([]*Host, len(Ports))
+	infos := make([]*Info, len(Ports))
 	var wg sync.WaitGroup
 	for i, port := range Ports {
 		url := "http://" + net.JoinHostPort(device.Addr().String(), strconv.Itoa(port))
@@ -180,23 +192,23 @@ func (d *discovery) scan(ctx context.Context, device tailnet.Machine, skip strin
 			continue
 		}
 		wg.Go(func() {
-			if host, ok := d.ask(ctx, url); ok {
-				urls[i], hosts[i] = url, host
+			if info, ok := d.ask(ctx, url); ok {
+				urls[i], infos[i] = url, info
 			}
 		})
 	}
 	wg.Wait()
 	for i, url := range urls {
 		if url != "" {
-			return url, hosts[i]
+			return url, infos[i]
 		}
 	}
 	return "", nil
 }
 
 // speaks reports whether an ev server of this API answers at url and
-// admits this machine, and the host it describes.
-func speaks(ctx context.Context, url string) (*Host, bool) {
+// admits this machine, and how it describes itself.
+func speaks(ctx context.Context, url string) (*Info, bool) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/v1/info", nil)
 	if err != nil {
 		return nil, false
@@ -210,7 +222,7 @@ func speaks(ctx context.Context, url string) (*Host, bool) {
 	if json.NewDecoder(response.Body).Decode(&info) != nil || info.API != API {
 		return nil, false
 	}
-	return info.Host, true
+	return &info, true
 }
 
 var probeClient = &http.Client{

@@ -119,7 +119,7 @@ func TestDiscoveryFindsServersOfTheTailnet(t *testing.T) {
 	}
 	if len(machines) != 2 || !machines[0].Self ||
 		machines[1].URL != "http://"+address ||
-		machines[1].Host == nil || machines[1].Host.CPUs == 0 {
+		machines[1].Host == nil || machines[1].Host.CPUs == 0 || machines[1].Build != "b" {
 		t.Fatalf("machines = %+v", machines)
 	}
 }
