@@ -82,6 +82,11 @@ pub const CASES: &[Case] = &[
     // reader moves through the files.
     Case::new("changes.open", 30_000, changes_open),
     Case::new("changes.step", 8_333, changes_step),
+    // images: a frame as the reader scrolls 30 turns of screenshots,
+    // drawn from thumbnails decoded once; and a frame that adds a chip
+    // above the box, then one that removes it.
+    Case::new("images.scroll", 8_333, images_scroll),
+    Case::new("images.chip", 8_333, images_chip),
 ];
 
 /// Copies of the recorded turns: 38001 events in 3000 turns, longer than
@@ -1128,4 +1133,95 @@ fn refs_tips(_: &mut App) -> Vec<Duration> {
             start.elapsed()
         })
         .collect()
+}
+
+/// Turns of the image session, each with its own screenshot.
+const IMAGE_TURNS: usize = 30;
+
+/// A window of the image session with every thumbnail decoded, as after
+/// the fetches; decoding stays out of the timings.
+fn image_window(cx: &mut App) -> WindowHandle<SessionView> {
+    let view = session_view(cx, &super::fixture::image_session(IMAGE_TURNS));
+    view.update(cx, |view, _| {
+        for t in 0..IMAGE_TURNS {
+            let (w, h) = super::fixture::image_size(t);
+            let thumb = crate::images::decode_thumb(&png(w / 4, h / 4, t)).unwrap();
+            view.attaching.seed(&super::fixture::image_ref(t), thumb);
+        }
+    });
+    bench::window(cx, |_, _| view)
+}
+
+/// A PNG of a gradient, different for each `seed`.
+fn png(width: u32, height: u32, seed: usize) -> Vec<u8> {
+    let shade = u8::try_from(seed % 200).unwrap_or(0);
+    let image = image::RgbaImage::from_fn(width, height, |x, y| {
+        image::Rgba([
+            shade,
+            u8::try_from(x % 256).unwrap_or(0),
+            u8::try_from(y % 256).unwrap_or(0),
+            255,
+        ])
+    });
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    bytes
+}
+
+/// Frames as the reader scrolls up through 30 turns of screenshots.
+fn images_scroll(cx: &mut App) -> Vec<Duration> {
+    let window = image_window(cx);
+    bench::draw(cx, window);
+    let frames = (0..SCROLL_FRAMES)
+        .map(|i| {
+            // up, then back down, so that every turn passes by.
+            let step = if i < SCROLL_FRAMES / 2 {
+                -SCROLL_STEP
+            } else {
+                SCROLL_STEP
+            };
+            window
+                .update(cx, |view, _, _| view.list.scroll_by(px(step)))
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames that add a chip above the box, then remove it.
+fn images_chip(cx: &mut App) -> Vec<Duration> {
+    let window = image_window(cx);
+    bench::draw(cx, window);
+    let attachment = ev_protocol::Attachment {
+        reference: super::fixture::image_ref(0),
+        name: "Screenshot 1".into(),
+        mime: "image/png".into(),
+        size: 400_000,
+        width: 2048,
+        height: 1280,
+    };
+    let frames = (0..120)
+        .map(|i| {
+            let start = Instant::now();
+            window
+                .update(cx, |view, _, _| {
+                    if i % 2 == 0 {
+                        view.restore_attachments(std::slice::from_ref(&attachment));
+                    } else {
+                        view.attaching.pending.clear();
+                    }
+                })
+                .unwrap();
+            start.elapsed() + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
 }

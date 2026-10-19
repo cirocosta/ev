@@ -63,3 +63,57 @@ fn hunk(h: usize) -> Value {
     json!({"old_start": start, "old_lines": 13, "new_start": start,
         "new_lines": 13, "section": format!("impl Thing{h} {{"), "lines": lines})
 }
+
+/// A session of `turns` turns, each a question with one image of its own,
+/// sized from wide to tall, and a short answer.
+pub fn image_session(turns: usize) -> Vec<Event> {
+    let time = "2026-10-18T21:41:58Z";
+    let mut values = vec![
+        json!({"type": "session", "session": {"id": "1a6e", "cwd": "/w",
+        "settings": {"model": "m", "permissions": "full-access"}}}),
+    ];
+    for t in 0..turns {
+        let (width, height) = image_size(t);
+        let input = format!("i{t}");
+        let attachment = json!({"ref": image_ref(t), "name": format!("Screenshot {}", t + 1),
+            "mime": "image/png", "size": 400_000 + t * 1000, "width": width, "height": height});
+        values.push(
+            json!({"type": "input", "input": {"id": input, "text": "What is wrong here?",
+            "mode": "queue", "attachments": [attachment]}}),
+        );
+        values.push(json!({"type": "turn.start", "turn_start": {"id": format!("t{t}")}}));
+        values.push(json!({"type": "message", "message": {"role": "user",
+            "text": "What is wrong here?", "input": input, "attachments": [attachment]}}));
+        values.push(json!({"type": "message", "message": {"role": "assistant",
+            "text": "The button overlaps the label; give the row a gap."}}));
+        values.push(
+            json!({"type": "turn.end", "turn_end": {"id": format!("t{t}"),
+            "status": "done"}}),
+        );
+    }
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut v)| {
+            v["seq"] = (i as u64 + 1).into();
+            v["time"] = time.into();
+            serde_json::from_value(v).unwrap()
+        })
+        .collect()
+}
+
+/// The ref of the image of turn `t`.
+pub fn image_ref(t: usize) -> String {
+    format!("{t:064x}")
+}
+
+/// The size of the image of turn `t`: screenshots of many shapes.
+pub fn image_size(t: usize) -> (u32, u32) {
+    [
+        (2048, 1280),
+        (1280, 2048),
+        (800, 600),
+        (2048, 400),
+        (600, 1600),
+    ][t % 5]
+}
