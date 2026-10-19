@@ -622,13 +622,16 @@ fn run_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
 fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
     match turn.items.get(key.item) {
         Some(Item::Tool(tool)) => {
-            use std::hash::{Hash, Hasher};
-            let mut hash = std::hash::DefaultHasher::new();
-            if tool.call.name == "subagent" {
+            // a spawn card's height follows its delegation's text.
+            let text = if tool.call.name == "subagent" {
+                use std::hash::{Hash, Hasher};
+                let mut hash = std::hash::DefaultHasher::new();
                 tool.result.as_ref().map(|r| &r.text).hash(&mut hash);
-            }
-            (hash.finish() & !7)
-                | u64::from(tool.result.is_some())
+                hash.finish() & !7
+            } else {
+                0
+            };
+            text | u64::from(tool.result.is_some())
                 | u64::from(folds.calls.contains(&key)) << 1
                 | u64::from(folds.full.contains(&key)) << 2
         }

@@ -40,7 +40,13 @@ impl SessionView {
         let _trace = crate::perf::span("apply");
         let mut reset = false;
         // events change only the last entry or add entries.
-        let lifecycle = batch.iter().any(|m| matches!(m, Followed::Signal(Signal::Event(e)) if matches!(e.kind.as_str(), ev_protocol::TYPE_DELEGATION | ev_protocol::TYPE_APPROVAL | ev_protocol::TYPE_DECISION)));
+        // a child's lifecycle can change any earlier spawn card; without
+        // children, approvals stay as cheap as before.
+        let lifecycle = batch.iter().any(|m| {
+            matches!(m, Followed::Signal(Signal::Event(e)) if e.kind == ev_protocol::TYPE_DELEGATION
+                || !self.transcript.state.delegations.is_empty()
+                    && matches!(e.kind.as_str(), ev_protocol::TYPE_APPROVAL | ev_protocol::TYPE_DECISION))
+        });
         let from = if lifecycle {
             0
         } else {
