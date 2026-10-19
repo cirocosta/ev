@@ -149,3 +149,59 @@ func TestARefusedSubmitIsNotTrackedLater(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+// a request whose turn only scheduled a subagent is not done until a
+// later turn received the subagent's result.
+func TestTrackerWaitsForDelegatedWork(t *testing.T) {
+	tr := newTracker()
+	tr.track(request{id: "d3", revision: 1, input: "i3"})
+	child := event.ChildID("s", "c1")
+	done := event.DelegationState{
+		Child:  child,
+		Call:   "c1",
+		Status: event.Done,
+		Text:   "child output",
+	}
+	updates := feed(
+		t,
+		tr,
+		event.Event{
+			Type:  event.TypeInput,
+			Input: &event.Input{ID: "i3", Mode: event.Steer, Text: "x"},
+		},
+		event.Event{Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: "t1"}},
+		event.Event{Type: event.TypeMessage, Message: &event.Message{
+			Message: llm.Message{Role: llm.User, Text: "x"}, Input: "i3",
+		}},
+		event.Event{Type: event.TypeDelegation, Delegation: &event.Delegation{
+			Action: "start", Child: child, Call: "c1", Task: "work",
+			Permissions: event.FullAccess, Status: "starting",
+		}},
+		event.Event{Type: event.TypeMessage, Message: &event.Message{
+			Message: llm.Message{Role: llm.Assistant, Text: "scheduled"},
+		}},
+		event.Event{Type: event.TypeTurnEnd, TurnEnd: &event.TurnEnd{ID: "t1", Status: event.Done}},
+		event.Event{Type: event.TypeDelegation, Delegation: &event.Delegation{
+			Action: "update", Child: child, Status: event.Done, Text: "child output",
+		}},
+		event.Event{Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: "t2"}},
+		event.Event{Type: event.TypeMessage, Message: &event.Message{
+			Message:    llm.Message{Role: llm.User, Text: event.DelegationText(done)},
+			Delegation: child,
+		}},
+		event.Event{Type: event.TypeMessage, Message: &event.Message{
+			Message: llm.Message{Role: llm.Assistant, Text: "the child said hi"},
+		}},
+		event.Event{Type: event.TypeTurnEnd, TurnEnd: &event.TurnEnd{ID: "t2", Status: event.Done}},
+	)
+	var finals []Update
+	for _, u := range updates {
+		if u.Final {
+			finals = append(finals, u)
+		}
+	}
+	if len(finals) != 1 || finals[0].ID != "d3" || finals[0].Status != voice.RequestDone ||
+		finals[0].Text != "the child said hi" {
+		t.Fatalf("finals = %+v", finals)
+	}
+}

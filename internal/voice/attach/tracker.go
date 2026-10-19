@@ -28,14 +28,18 @@ type request struct {
 // tracker folds a session's events and turns those about submitted
 // requests into updates: accepted when the input is in the log, running
 // when a turn delivers it, progress while that turn runs, and the turn's
-// final text or failure when it ends. Work of typed input reaches the
-// voice model as unaddressed updates, as in gx.
+// final text or failure when it ends. A turn that leaves subagent work
+// out hands its requests to a later turn, which gets the results. Work
+// of typed input reaches the voice model as unaddressed updates, as in
+// gx.
 type tracker struct {
 	state   event.State
 	live    bool
 	closed  bool
 	pending map[string]request
 	turn    []request
+	// waiting are requests whose turn ended with subagent work out.
+	waiting []request
 	calls   map[string]string
 	answer  string
 	out     []Update
@@ -81,7 +85,7 @@ func (t *tracker) observe(e event.Event) {
 			)
 		}
 	case event.TypeTurnStart:
-		t.turn, t.answer = nil, ""
+		t.turn, t.waiting, t.answer = t.waiting, nil, ""
 	case event.TypeMessage:
 		t.message(e.Message)
 	case event.TypeCompact:
@@ -146,6 +150,14 @@ func (t *tracker) assistant(m *event.Message) {
 // end reports the result of the turn to each request it delivered, or
 // to the voice model at large when typed input started it.
 func (t *tracker) end(end *event.TurnEnd) {
+	if end.Status == event.Done && len(t.turn) > 0 && t.state.DelegationWorking() {
+		for _, r := range t.turn {
+			t.emit(r, "", false, "The session handed work to subagents and waits for "+
+				"their results. A final result is still pending.")
+		}
+		t.waiting, t.turn, t.answer = t.turn, nil, ""
+		return
+	}
 	status, text := voice.RequestDone, t.answer
 	switch {
 	case end.Status == event.Interrupted:
