@@ -561,6 +561,9 @@ mod file_retention_tests {
                 original.entity_id()
             );
             assert_eq!(root.retained.len(), 1);
+            // a page in its place drops it too.
+            root.show_machine(&first.0, cx);
+            assert!(root.retained.is_empty());
         });
     }
 }
