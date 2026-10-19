@@ -195,15 +195,39 @@ func (p *Provisioner) stageWorkspace(
 
 func (p *Provisioner) beginStage(o volumeOwner) (bool, error) {
 	if err := os.Mkdir(o.Stage, 0o700); err != nil {
-		if os.IsExist(err) {
+		if !os.IsExist(err) {
+			return false, err
+		}
+		// callers hold the stage's lock, so a stage with no completion
+		// record is what an interrupted build left: set it aside, never
+		// delete it, and build again.
+		if _, err := recordRead(markerPath(o, o.Stage)); err == nil {
 			return false, nil
 		}
-		return false, err
+		if err := p.setAside(o.Stage); err != nil {
+			return false, err
+		}
+		if err := os.Mkdir(o.Stage, 0o700); err != nil {
+			return false, err
+		}
 	}
 	if err := syncDirectory(filepath.Dir(o.Stage)); err != nil {
 		return false, err
 	}
 	return true, p.barrier(o.Kind + "-mkdir")
+}
+
+// setAside moves an abandoned stage out of the way, under staging/, so a
+// new build can start; nothing is deleted.
+func (p *Provisioner) setAside(stage string) error {
+	aside := filepath.Join(
+		p.root, "staging",
+		"abandoned-"+filepath.Base(stage)+"-"+strconv.FormatInt(time.Now().UnixNano(), 36),
+	)
+	if err := os.Rename(stage, aside); err != nil {
+		return fmt.Errorf("set aside an interrupted volume stage: %w", err)
+	}
+	return syncDirectory(filepath.Dir(stage))
 }
 
 func (p *Provisioner) ensureSeed(

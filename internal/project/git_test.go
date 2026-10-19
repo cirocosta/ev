@@ -135,7 +135,7 @@ func TestProvisionConcurrentIndependentWorkspaces(t *testing.T) {
 	wg.Wait()
 }
 
-func TestProvisionRejectsSymlinkAndUnknownStaging(t *testing.T) {
+func TestProvisionRejectsSymlinkAndSetsAsideStaging(t *testing.T) {
 	p, w, _ := fixture(t)
 	if err := os.Symlink(t.TempDir(), w.Path); err != nil {
 		t.Fatal(err)
@@ -147,8 +147,13 @@ func TestProvisionRejectsSymlinkAndUnknownStaging(t *testing.T) {
 	if err := os.Mkdir(staging, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Select(context.Background(), w); err == nil {
-		t.Fatal("unknown staging adopted")
+	// an interrupted initialization's staging is set aside, never adopted.
+	if _, err := p.Select(context.Background(), w); err != nil {
+		t.Fatal(err)
+	}
+	aside, err := filepath.Glob(staging[:len(staging)-len(".pending")] + ".abandoned-*")
+	if err != nil || len(aside) != 1 {
+		t.Fatalf("abandoned staging = %v (%v)", aside, err)
 	}
 }
 

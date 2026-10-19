@@ -184,20 +184,26 @@ func TestVolumePublicationCheckpoints(t *testing.T) {
 				t.Fatal("checkpoint missed")
 			}
 			p.checkpoint = nil
-			err = p.Checkout(ctx, w, base, RecipeKey(w, base))
-			if strings.HasSuffix(phase, "mkdir") {
-				if err == nil {
-					t.Fatal("incomplete stage accepted")
-				}
-				return
-			}
-			if err != nil {
+			if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
 				t.Fatal(err)
 			}
 			if err := p.Verify(ctx, w, RecipeKey(w, base)); err != nil {
 				t.Fatal(err)
 			}
+			if strings.HasSuffix(phase, "mkdir") {
+				assertSetAside(t, p)
+			}
 		})
+	}
+}
+
+// assertSetAside checks that an interrupted stage was moved aside, not
+// deleted, before the retry rebuilt it.
+func assertSetAside(t *testing.T, p *Provisioner) {
+	t.Helper()
+	aside, err := filepath.Glob(filepath.Join(p.root, "staging", "abandoned-*"))
+	if err != nil || len(aside) != 1 {
+		t.Fatalf("abandoned stages = %v (%v)", aside, err)
 	}
 }
 
@@ -534,18 +540,14 @@ func TestVolumeProcessInterruption(t *testing.T) {
 			if !found {
 				t.Fatal("child did not reach checkpoint")
 			}
-			err = p.Checkout(ctx, w, base, RecipeKey(w, base))
-			if phase == "seed-mkdir" {
-				if err == nil {
-					t.Fatal("adopted incomplete stage")
-				}
-				return
-			}
-			if err != nil {
+			if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
 				t.Fatal(err)
 			}
 			if err := p.Verify(ctx, w, RecipeKey(w, base)); err != nil {
 				t.Fatal(err)
+			}
+			if phase == "seed-mkdir" {
+				assertSetAside(t, p)
 			}
 		})
 	}

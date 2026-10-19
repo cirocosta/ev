@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -333,12 +335,20 @@ func runGit(ctx context.Context, dir string, env, args []string) (string, error)
 
 func initializeRepository(ctx context.Context, path, endpoint string) error {
 	staging := path + ".pending"
-	// A leftover staging directory has ambiguous initialization state. Never
-	// adopt or delete it, even when it looks like a valid repository.
-	if err := os.Mkdir(staging, 0o700); err != nil {
-		return errors.New(
-			"managed repository staging exists or is unavailable; inspect it manually",
-		)
+	// a leftover staging directory has ambiguous initialization state:
+	// never adopt or delete it. Callers hold the endpoint's lock, so it is
+	// what an interrupted initialization left; set it aside and start over.
+	if err := os.Mkdir(staging, 0o700); os.IsExist(err) {
+		aside := path + ".abandoned-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		if err := os.Rename(staging, aside); err != nil {
+			return fmt.Errorf("set aside interrupted repository staging: %w", err)
+		}
+		err = os.Mkdir(staging, 0o700)
+		if err != nil {
+			return fmt.Errorf("managed repository staging is unavailable: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("managed repository staging is unavailable: %w", err)
 	}
 	if _, err := git(
 		ctx,
