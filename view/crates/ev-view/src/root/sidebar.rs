@@ -200,7 +200,22 @@ impl Root {
     fn side_rows(&self, place: Option<&Reveal>) -> (Vec<SideRow>, Option<usize>) {
         let mut out = Vec::new();
         if let Some(attempt) = &self.project_attempt {
-            out.push(SideRow::new(0., Side::ProjectAttempt(attempt.notice())));
+            out.push(SideRow::new(
+                0.,
+                Side::ProjectAttempt(attempt.notice(), None),
+            ));
+        }
+        for (index, attempt) in self.retained_projects.iter().enumerate() {
+            out.push(SideRow::new(
+                0.,
+                Side::ProjectAttempt(
+                    format!(
+                        "Retained for later (this window only): {}",
+                        attempt.notice()
+                    ),
+                    Some(index),
+                ),
+            ));
         }
         if let Some(notice) = &self.notice {
             out.push(SideRow::new(0., Side::Notice(notice.clone())));
@@ -492,7 +507,7 @@ impl SideRow {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Side {
     Notice(String),
-    ProjectAttempt(String),
+    ProjectAttempt(String, Option<usize>),
     /// Why there is nothing to list, and whether it went wrong.
     Message(String, bool),
     /// The Projects section's header, and how many sessions in it need

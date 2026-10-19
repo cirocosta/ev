@@ -261,6 +261,65 @@ impl Root {
             .into_any_element()
     }
 
+    fn project_attempt_row(
+        &self,
+        notice: &str,
+        retained: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .px_2()
+            .pb_2()
+            .text_xs()
+            .text_color(theme::accent())
+            .child(notice.to_owned())
+            .when(
+                retained.is_none() && self.project_attempt.is_some(),
+                |row| {
+                    row.child(
+                        div()
+                            .id("project-retry")
+                            .cursor_pointer()
+                            .child("Retry same ID")
+                            .on_click(cx.listener(|root, _, window, cx| {
+                                root.retry_project(window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("project-cancel")
+                            .cursor_pointer()
+                            .child("Cancel attempt")
+                            .on_click(cx.listener(|root, _, _, cx| root.cancel_project(cx))),
+                    )
+                },
+            )
+            .when(
+                retained.is_none() && self.project_attempt.as_ref().is_some_and(|a| !a.running),
+                |row| {
+                    row.child(
+                        div()
+                            .id("project-retain")
+                            .cursor_pointer()
+                            .child("Retain for later; allow unrelated projects")
+                            .on_click(cx.listener(|root, _, _, cx| root.retain_project(cx))),
+                    )
+                },
+            )
+            .when_some(retained, |row, index| {
+                row.child(
+                    div()
+                        .id(("project-resume", index))
+                        .cursor_pointer()
+                        .child("Retry retained ID")
+                        .on_click(cx.listener(move |root, _, window, cx| {
+                            root.resume_project(index, window, cx);
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
     /// Draws row `ix` of the sidebar's list.
     pub(super) fn side_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.side.get(ix) else {
@@ -280,31 +339,9 @@ impl Root {
         };
         let body = match &row.side {
             Side::Notice(notice) => message(notice, false),
-            Side::ProjectAttempt(notice) => div()
-                .px_2()
-                .pb_2()
-                .text_xs()
-                .text_color(theme::accent())
-                .child(notice.clone())
-                .when(self.project_attempt.is_some(), |row| {
-                    row.child(
-                        div()
-                            .id("project-retry")
-                            .cursor_pointer()
-                            .child("Retry same ID")
-                            .on_click(
-                                cx.listener(|root, _, window, cx| root.retry_project(window, cx)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("project-cancel")
-                            .cursor_pointer()
-                            .child("Cancel attempt")
-                            .on_click(cx.listener(|root, _, _, cx| root.cancel_project(cx))),
-                    )
-                })
-                .into_any_element(),
+            Side::ProjectAttempt(notice, retained) => {
+                self.project_attempt_row(notice, *retained, cx)
+            }
             Side::Message(text, danger) => message(text, *danger),
             Side::Projects { open, needing } => {
                 Self::section_header("Projects", *open, *needing, cx, |root| {
