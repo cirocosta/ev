@@ -245,3 +245,37 @@ func TestLabelReadsALogAndAsksTheModel(t *testing.T) {
 		}
 	}
 }
+
+// TestStoreRemembers reads a result once, absent results included, and
+// sees each Put; a new store reads what the last one wrote.
+func TestStoreRemembers(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	if got, err := s.Get("fake", "a"); got != nil || err != nil {
+		t.Fatalf("absent: %+v, %v", got, err)
+	}
+	put := func(marker string) {
+		t.Helper()
+		if err := s.Put(
+			context.Background(),
+			Result{Routine: "fake", Target: "a", Marker: marker},
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("1")
+	if got, _ := s.Get("fake", "a"); got == nil || got.Marker != "1" {
+		t.Fatalf("after a put: %+v", got)
+	}
+	put("2")
+	if err := os.Remove(filepath.Join(dir, "fake", "a.json")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get("fake", "a"); got == nil || got.Marker != "2" {
+		t.Fatalf("not from memory: %+v", got)
+	}
+	put("3")
+	if got, _ := NewStore(dir).Get("fake", "a"); got == nil || got.Marker != "3" {
+		t.Fatalf("from disk: %+v", got)
+	}
+}
