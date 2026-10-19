@@ -73,6 +73,10 @@ pub const CASES: &[Case] = &[
     // a comment card added to a diff line, or removed: the relayout,
     // which measures only that row again, and the frame after it.
     Case::new("comment.toggle", 8_333, comment_toggle),
+    // a rename or a new description from the stream, on the long
+    // session: the event, which measures no transcript row, and the
+    // frame of the bar and the inspector after it.
+    Case::new("session.rename", 8_333, session_rename),
     // the Changes view of a session and 3 subagents that changed 200
     // files: opening it, which builds the changeset, and a frame as the
     // reader moves through the files.
@@ -233,6 +237,23 @@ fn comment_toggle(cx: &mut App) -> Vec<Duration> {
             start.elapsed() + bench::draw(cx, window)
         })
         .collect();
+    bench::close(cx, window);
+    frames
+}
+
+fn session_rename(cx: &mut App) -> Vec<Duration> {
+    let events = long();
+    let last = events.last().map_or(0, |e| e.seq);
+    let window = open(cx, &events);
+    let frames = bench::frames_after(cx, window, 120, |view, i, cx| {
+        let field = if i % 2 == 0 { "title" } else { "description" };
+        let e = serde_json::from_value(json!({
+            "seq": last + 1 + i as u64, "time": "2026-10-19T10:00:00Z", "type": "meta",
+            "meta": {field: format!("Renamed {i}"), "client": "perf"},
+        }))
+        .expect("a meta event");
+        view.apply(vec![Followed::Signal(Signal::Event(Box::new(e)))], cx);
+    });
     bench::close(cx, window);
     frames
 }
