@@ -46,6 +46,14 @@ use sidebar::{Archive, Group, SideRow};
 /// A session by machine name and id.
 type Key = (String, String);
 
+/// A session to open once a machine lists it.
+struct Wanted {
+    /// The machine that lists it; any when `None`.
+    machine: Option<String>,
+    /// A prefix of its id.
+    prefix: String,
+}
+
 /// A page the main pane shows instead of a session.
 enum Page {
     Machine(Entity<MachineView>),
@@ -72,9 +80,8 @@ pub struct Root {
     clients: Clients,
     selected: Option<(String, String)>,
     session: Option<Entity<SessionView>>,
-    /// A session to open once a machine lists it: a machine name, or
-    /// empty for any, and an id prefix.
-    open: Option<(String, String)>,
+    /// A session to open once a machine lists it.
+    open: Option<Wanted>,
     /// Why the last request to open a session failed.
     notice: Option<String>,
     session_events: Vec<Subscription>,
@@ -228,7 +235,10 @@ impl Root {
             clients: Clients::default(),
             selected: None,
             session: None,
-            open: open.map(|prefix| (String::new(), prefix)),
+            open: open.map(|prefix| Wanted {
+                machine: None,
+                prefix,
+            }),
             notice: None,
             session_events: Vec::new(),
             page: None,
@@ -355,17 +365,20 @@ impl Root {
     }
 
     fn open_requested(&mut self, cx: &mut Context<Self>) {
-        let (Some((machine, prefix)), Ok(machines)) = (&self.open, &self.machines) else {
+        let (Some(wanted), Ok(machines)) = (&self.open, &self.machines) else {
             return;
         };
         let found = machines
             .iter()
-            .filter(|m| machine.is_empty() || m.server.machine == *machine)
+            .filter(|m| {
+                let name = &m.server.machine;
+                wanted.machine.as_ref().is_none_or(|w| w == name)
+            })
             .find_map(|m| {
                 let sessions = m.sessions.as_ref().ok()?;
                 let s = sessions
                     .iter()
-                    .find(|s| s.id.starts_with(prefix.as_str()))?;
+                    .find(|s| s.id.starts_with(wanted.prefix.as_str()))?;
                 Some((
                     m.server.machine.clone(),
                     s.id.clone(),
@@ -381,7 +394,11 @@ impl Root {
 
     /// Opens a session another view points at, such as a subagent's child.
     fn open_session(&mut self, request: &OpenSession, cx: &mut Context<Self>) {
-        self.open = Some((request.machine.clone(), request.session.clone()));
+        // a link from an older server names no machine.
+        self.open = Some(Wanted {
+            machine: Some(request.machine.clone()).filter(|m| !m.is_empty()),
+            prefix: request.session.clone(),
+        });
         self.open_requested(cx);
         if self.open.is_some() {
             self.notice = Some(format!(
