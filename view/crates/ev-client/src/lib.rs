@@ -9,6 +9,7 @@ mod follow;
 mod http;
 mod memory;
 mod notify;
+mod routines;
 
 use std::fmt;
 use std::io::Read;
@@ -25,6 +26,7 @@ pub use memory::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
 pub use notify::{
     Action, Notification, NotifySignal, Target, Verdict, VerdictEvidence, VerdictUsage,
 };
+pub use routines::{LastRun, Preview, Routine, RoutineRun, RoutineSpec, Schedule};
 
 /// The API versions whose read endpoints this client understands.
 pub const APIS: [u32; 2] = [3, 4];
@@ -191,6 +193,9 @@ pub struct SessionInfo {
     /// Jev's verdict on the last turn, or `checking` while one is due.
     #[serde(default)]
     pub jev: Option<Verdict>,
+    /// The routine of the user that started the session.
+    #[serde(default)]
+    pub routine: Option<RoutineRun>,
 }
 
 impl SessionInfo {
