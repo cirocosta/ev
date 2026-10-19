@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows)",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view",
   "cases": {
     "changes.open": {
       "p50_us": 2731,
@@ -112,46 +112,40 @@
       "samples": 416
     },
     "sidebar.card": {
-      "p50_us": 25450,
-      "p95_us": 27534,
-      "max_us": 27911,
-      "samples": 60,
-      "provisional": true
+      "p50_us": 1235,
+      "p95_us": 1276,
+      "max_us": 1868,
+      "samples": 60
     },
     "sidebar.first_frame": {
-      "p50_us": 54886,
-      "p95_us": 57580,
-      "max_us": 57580,
-      "samples": 5,
-      "provisional": true
+      "p50_us": 8236,
+      "p95_us": 8961,
+      "max_us": 8961,
+      "samples": 5
     },
     "sidebar.folded": {
-      "p50_us": 1025,
-      "p95_us": 1101,
-      "max_us": 1127,
-      "samples": 60,
-      "provisional": true
+      "p50_us": 811,
+      "p95_us": 847,
+      "max_us": 899,
+      "samples": 60
     },
     "sidebar.halo": {
-      "p50_us": 756,
-      "p95_us": 818,
-      "max_us": 956,
-      "samples": 60,
-      "provisional": true
+      "p50_us": 149,
+      "p95_us": 160,
+      "max_us": 164,
+      "samples": 60
     },
     "sidebar.open": {
-      "p50_us": 23030,
-      "p95_us": 24616,
-      "max_us": 25847,
-      "samples": 60,
-      "provisional": true
+      "p50_us": 956,
+      "p95_us": 999,
+      "max_us": 1041,
+      "samples": 60
     },
     "sidebar.scroll": {
-      "p50_us": 28235,
-      "p95_us": 30343,
-      "max_us": 31294,
-      "samples": 100,
-      "provisional": true
+      "p50_us": 1072,
+      "p95_us": 1162,
+      "max_us": 1221,
+      "samples": 100
     },
     "table.layout": {
       "p50_us": 66,
