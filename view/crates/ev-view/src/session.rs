@@ -3336,6 +3336,14 @@ impl SessionView {
     /// The transcript's rows. The list lays them out apart from the rest
     /// of the tree, so they inherit no text style: each row sets the
     /// transcript's size itself.
+    /// Scrolls the transcript as a scroll wheel over it does: the list
+    /// moves and the view that holds it draws again.
+    #[cfg(feature = "perf")]
+    pub fn scroll_transcript(&mut self, by: Pixels, cx: &mut Context<Self>) {
+        self.list.scroll_by(by);
+        cx.notify();
+    }
+
     fn transcript_list(&self, view: &Entity<Self>) -> gpui::List {
         let rows_view = view.clone();
         list(self.list.clone(), move |ix, _window, cx| {

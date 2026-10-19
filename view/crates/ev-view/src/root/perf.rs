@@ -24,6 +24,9 @@ pub const CASES: &[Case] = &[
     Case::new("sidebar.scroll", 4_000, scroll),
     // a frame of the halos reuses the sidebar and the session view.
     Case::new("sidebar.halo", 3_000, halo),
+    // scrolling the long session in the whole window, sidebar open: a
+    // frame draws what the scroll changed, as the app does.
+    Case::new("window.scroll", 8_333, window_scroll),
     // a placement menu that opens and closes over the open sidebar.
     Case::new("sidebar.placing", 4_000, placing),
     // where every project's new session runs, from one listing: once per
@@ -373,6 +376,26 @@ fn editor(cx: &mut App) -> Vec<Duration> {
                 })
                 .unwrap();
             bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames as the reader scrolls the long session's transcript in the
+/// whole window, with every project open in the sidebar.
+fn window_scroll(cx: &mut App) -> Vec<Duration> {
+    let session = crate::session::perf::session_view(cx, &crate::session::perf::long());
+    let root = root(cx, true);
+    root.update(cx, |root, _| root.session = Some(session.clone()));
+    let window = bench::window(cx, |_, _| root);
+    bench::draw(cx, window);
+    let frames = (0..SCROLL_FRAMES)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            session.update(cx, |view, cx| view.scroll_transcript(px(-SCROLL_STEP), cx));
+            bench::draw(cx, window);
+            start.elapsed()
         })
         .collect();
     bench::close(cx, window);
