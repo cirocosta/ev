@@ -94,7 +94,7 @@ func (j *Jev) now() time.Time {
 // within j.Since; the turn's id is the marker, so each turn is audited
 // once.
 func (j *Jev) Targets(context.Context) ([]Target, error) {
-	entries, err := os.ReadDir(j.Dir)
+	logs, err := recentLogs(j.Dir, j.now(), j.Since)
 	if err != nil {
 		return nil, err
 	}
@@ -104,26 +104,18 @@ func (j *Jev) Targets(context.Context) ([]Target, error) {
 		j.seen, j.child = make(map[string]jevLog), make(map[string]bool)
 	}
 	var targets []Target
-	for _, entry := range entries {
-		if target := j.targetLocked(entry); target != nil {
+	for _, log := range logs {
+		if target := j.targetLocked(log); target != nil {
 			targets = append(targets, *target)
 		}
 	}
 	return targets, nil
 }
 
-// targetLocked is the target of a log entry, or nil when the log is not
-// a session's, is old, or does not end with a turn to audit.
-func (j *Jev) targetLocked(entry os.DirEntry) *Target {
-	id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
-	if !ok || !event.ValidID(id) {
-		return nil
-	}
-	info, err := entry.Info()
-	if err != nil || j.now().Sub(info.ModTime()) > j.Since {
-		return nil
-	}
-	size, changed := info.Size(), info.ModTime()
+// targetLocked is the target of a log, or nil when the log is a
+// subagent's or does not end with a turn to audit.
+func (j *Jev) targetLocked(log sessionLog) *Target {
+	id, size, changed := log.id, log.size, log.changed
 	if seen, ok := j.seen[id]; ok && seen.size == size && seen.changed.Equal(changed) {
 		return seen.target
 	}
