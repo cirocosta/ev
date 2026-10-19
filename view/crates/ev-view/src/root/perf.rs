@@ -30,6 +30,9 @@ pub const CASES: &[Case] = &[
     // dragging the inspector's edge over the long session: each frame
     // lays the transcript out at a new width.
     Case::new("window.resize", 8_333, window_resize),
+    // dragging the sidebar's edge, every project open, beside the long
+    // session: both lay out again at their new widths.
+    Case::new("sidebar.resize", 8_333, sidebar_resize),
     // a placement menu that opens and closes over the open sidebar.
     Case::new("sidebar.placing", 4_000, placing),
     // where every project's new session runs, from one listing: once per
@@ -406,6 +409,31 @@ fn window_resize(cx: &mut App) -> Vec<Duration> {
         })
         .collect();
     crate::layout::Panes::reset(cx);
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames as the reader drags the sidebar wider and back, 4 pixels a
+/// frame, with every project open, beside the long session.
+fn sidebar_resize(cx: &mut App) -> Vec<Duration> {
+    let session = crate::session::perf::session_view(cx, &crate::session::perf::long());
+    let root = root(cx, true);
+    root.update(cx, |root, _| root.session = Some(session.clone()));
+    let window = bench::window(cx, |_, _| root);
+    bench::draw(cx, window);
+    let from = crate::layout::SIDEBAR;
+    let frames = (0..SCROLL_FRAMES)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)] // a few hundred frames
+            let step = (i % 50) as f32;
+            let width = from + 4. * if step < 25. { step } else { 50. - step };
+            let start = std::time::Instant::now();
+            crate::layout::Panes::drag_sidebar_to(width, cx);
+            bench::draw(cx, window);
+            start.elapsed()
+        })
+        .collect();
+    crate::layout::Panes::reset_sidebar(cx);
     bench::close(cx, window);
     frames
 }

@@ -3,9 +3,10 @@
 
 use ev_client::{Client, SessionInfo};
 use gpui::{
-    AnyElement, AnyView, Context, Div, Entity, FocusHandle, IntoElement, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, StyleRefinement,
-    Styled, Subscription, Task, WeakEntity, Window, actions, div, list, prelude::*, px,
+    AnyElement, AnyView, Context, Div, DragMoveEvent, Entity, FocusHandle, IntoElement,
+    ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Point, Render, StyleRefinement, Styled, Subscription, Task, WeakEntity, Window, actions, div,
+    list, prelude::*, px,
 };
 
 use std::cell::Cell;
@@ -165,10 +166,24 @@ impl Root {
         let inbox = cx.new(|_| Inbox::new());
         let toasts = cx.new(|cx| Toasts::new(inbox.clone(), cx));
         let bell = cx.new(|cx| Bell::new(inbox.clone(), cx));
-        let center = cx.new(|cx| Center::new(inbox.clone(), SIDEBAR, cx));
-        let inbox_events = vec![cx.subscribe(&inbox, |root, _, event: &InboxEvent, cx| {
-            root.inbox_event(event, cx);
-        })];
+        let center = cx.new(|cx| Center::new(inbox.clone(), cx));
+        let inbox_events = vec![
+            cx.subscribe(&inbox, |root, _, event: &InboxEvent, cx| {
+                root.inbox_event(event, cx);
+            }),
+            // a dragged edge moves the sidebar and the bell; the
+            // inspector's edge leaves the root alone.
+            cx.observe_global::<crate::layout::Panes>({
+                let mut width = crate::layout::Panes::sidebar_width(cx);
+                move |_, cx| {
+                    let now = crate::layout::Panes::sidebar_width(cx);
+                    if now != width {
+                        width = now;
+                        cx.notify();
+                    }
+                }
+            }),
+        ];
         let task = cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
                 let applied = this.update(cx, |root, cx| {
@@ -740,10 +755,10 @@ impl Root {
             .flex()
             .flex_col()
             .child(rows);
+        // the root sizes the cached view; a full width follows its edge.
         div()
-            .w(px(SIDEBAR))
+            .w_full()
             .h_full()
-            .flex_none()
             .flex()
             .flex_col()
             .bg(theme::panel())
@@ -2287,14 +2302,15 @@ impl Render for Root {
                 .child(cached(AnyView::from(self.empty_view.clone())))
                 .into_any_element(),
         };
+        let width = crate::layout::Panes::sidebar_width(cx);
         let mut style = StyleRefinement::default();
-        style.size.width = Some(px(SIDEBAR).into());
+        style.size.width = Some(px(width).into());
         style.size.height = Some(gpui::relative(1.).into());
         style.flex_shrink = Some(0.);
         let sidebar = AnyView::from(self.sidebar_view.clone()).cached(style);
         let menu = self.menu(cx);
         let placing = self.placing_menu(cx);
-        let bell = crate::notify::center::bell_bounds(SIDEBAR);
+        let bell = crate::notify::center::bell_bounds(width);
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
@@ -2308,6 +2324,11 @@ impl Render for Root {
                     }
                 }),
             )
+            .on_drag_move(|e: &DragMoveEvent<SidebarEdge>, _, cx| {
+                let width = f32::from(e.event.position.x - e.bounds.left());
+                crate::layout::Panes::drag_sidebar_to(width, cx);
+            })
+            .on_drop(|_: &SidebarEdge, _, cx| crate::layout::Panes::save(cx))
             .size_full()
             .flex()
             .bg(theme::ground())
@@ -2316,6 +2337,7 @@ impl Render for Root {
             .text_base()
             .child(sidebar)
             .child(main)
+            .child(sidebar_edge(width))
             .child(self.halos.clone())
             .child(
                 div()
@@ -2340,8 +2362,45 @@ impl Render for Root {
     }
 }
 
-/// The sidebar's width.
-const SIDEBAR: f32 = 272.;
+/// What a drag of the sidebar's edge carries; it draws nothing under the
+/// pointer.
+struct SidebarEdge;
+
+impl Render for SidebarEdge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+/// The strip along the sidebar's right edge, at `width`: dragged, it
+/// resizes the sidebar, and a double click sets it back.
+fn sidebar_edge(width: f32) -> impl IntoElement {
+    div()
+        .id("sidebar-edge")
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(width - 3.))
+        .w(px(6.))
+        .flex()
+        .justify_center()
+        .cursor_col_resize()
+        .group("sidebar-edge")
+        .on_mouse_down(MouseButton::Left, |e, _, cx| {
+            cx.stop_propagation();
+            if e.click_count == 2 {
+                crate::layout::Panes::reset_sidebar(cx);
+                crate::layout::Panes::save(cx);
+            }
+        })
+        .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| SidebarEdge))
+        .child(
+            div()
+                .w(px(2.))
+                .h_full()
+                .group_hover("sidebar-edge", |b| b.bg(theme::border())),
+        )
+}
 
 /// A view drawn over the window that draws again only when it changes,
 /// not on each frame of the root, such as the halos': the bell at its
