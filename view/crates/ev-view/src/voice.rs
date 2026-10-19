@@ -104,13 +104,30 @@ const PAUSE: Duration = Duration::from_millis(700);
 impl Voice {
     /// The hub of the local server at `endpoint`, following its voice.
     pub fn new(endpoint: Endpoint, cx: &mut Context<Self>) -> Self {
+        let follow = Self::follow(&endpoint, cx);
+        Self::with(endpoint, None, follow, cx)
+    }
+
+    /// A hub that follows no server, fed frames by `signal`, for perf
+    /// cases and tests.
+    #[cfg(any(test, feature = "perf"))]
+    pub fn offline(cx: &mut Context<Self>) -> Self {
+        let endpoint = Endpoint::Socket("/nonexistent/ev-view-voice.sock".into());
+        Self::with(endpoint, Some(true), Task::ready(()), cx)
+    }
+
+    fn with(
+        endpoint: Endpoint,
+        supported: Option<bool>,
+        follow: Task<()>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let levels = Rc::new(Cell::new(Levels::default()));
         let meter = cx.new(|_| Meter::new(levels.clone()));
-        let follow = Self::follow(&endpoint, cx);
         Self {
             endpoint,
             state: VoiceState::default(),
-            supported: None,
+            supported,
             lines: Vec::new(),
             requests: HashMap::new(),
             speaking: false,
@@ -123,31 +140,6 @@ impl Voice {
             levels,
             meter,
             _follow: follow,
-        }
-    }
-
-    /// A hub that follows no server, fed frames by `signal`, for perf
-    /// cases and tests.
-    #[cfg(any(test, feature = "perf"))]
-    pub fn offline(cx: &mut Context<Self>) -> Self {
-        let levels = Rc::new(Cell::new(Levels::default()));
-        let meter = cx.new(|_| Meter::new(levels.clone()));
-        Self {
-            endpoint: Endpoint::Socket("/nonexistent/ev-view-voice.sock".into()),
-            state: VoiceState::default(),
-            supported: Some(true),
-            lines: Vec::new(),
-            requests: HashMap::new(),
-            speaking: false,
-            quiet_since: None,
-            heard: None,
-            quiet_check: None,
-            problem: None,
-            busy: false,
-            local: String::new(),
-            levels,
-            meter,
-            _follow: Task::ready(()),
         }
     }
 
@@ -167,7 +159,7 @@ impl Voice {
     /// Sessions are matched by id, which is unique across machines: the
     /// server names its own machine as it knows it, which may differ from
     /// the name a listing gives it.
-    pub fn on(&self, _machine: &str, session: &str) -> Option<&VoiceState> {
+    pub fn on(&self, session: &str) -> Option<&VoiceState> {
         let s = &self.state;
         (s.session == session && (s.attached() || s.status == VOICE_ERROR)).then_some(s)
     }
@@ -550,7 +542,7 @@ mod tests {
         hub.read_with(cx, |v, _| {
             assert_eq!(v.lines.len(), 1);
             assert_eq!(v.lines[0].text, "run the tests");
-            assert!(v.on("air", "s1").is_some() && v.on("air", "s2").is_none());
+            assert!(v.on("s1").is_some() && v.on("s2").is_none());
             assert_eq!(v.word(), "Listening");
         });
         frame(cx, &hub, line("u1", "run the tests ", true));

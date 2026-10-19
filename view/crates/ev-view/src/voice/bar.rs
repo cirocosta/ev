@@ -31,9 +31,7 @@ pub fn bar(b: Bar, cx: &App) -> Option<AnyElement> {
     if let Some(problem) = voice.problem_on(b.machine, b.session) {
         return Some(problem_row(b.hub, &problem.text, b.retry));
     }
-    let state = voice
-        .on(b.machine, b.session)
-        .filter(|s| s.status != VOICE_ERROR)?;
+    let state = voice.on(b.session).filter(|s| s.status != VOICE_ERROR)?;
     let muted = state.status == VOICE_MUTED;
     let mic = if muted { Icon::MicOff } else { Icon::Mic };
     let mut words = div().ml_2().flex().items_center().min_w_0().child(
