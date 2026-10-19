@@ -45,6 +45,52 @@ The default model is `gpt-6.1-sol` with `low` effort. `~/.ev/settings.json`
 (`model`, `effort`) and the `EV_MODEL` and `EV_EFFORT` variables change the
 default; `--model` and `--effort` change it for one session.
 
+## Providers
+
+A provider runs a session's turns. `codex`, the default, is ev's own
+agent loop and tools with a Codex model. `claude` hands each turn to the
+Claude Code CLI, which runs its own loop and tools while ev records
+everything and decides approvals. `--provider` picks one for a session,
+and `--model` picks a model of that provider:
+
+```sh
+ev --provider claude "explain this repository"
+ev ask --provider claude --model opus "summarize the current changes"
+```
+
+`"provider"` in `~/.ev/settings.json` or `EV_PROVIDER` changes the
+default provider; the model then defaults to that provider's default.
+In a session, `/provider NAME [MODEL]` switches from the next turn on,
+and `/model` lists the models of the session's provider. ev-view's model
+menu shows the models of the session's provider.
+
+### Claude Code
+
+Install the `claude` CLI on the machine that runs the ev server and log
+in there with `claude auth login`. The `default` model leaves the choice
+to Claude Code's own configuration; other models (`opus`, `sonnet`,
+`fable`, or a full model name) are passed to `claude --model`. ev does
+not pass the reasoning effort.
+
+ev records Claude's text, tool calls, results, and usage in the session
+log. With `--permissions ask`, ev asks before each of Claude's tool
+calls, including reads. Interrupting a turn, or the end of a run, stops
+Claude's whole process group.
+
+Claude uses its own tools, not ev's memory, plan, background shell, or
+subagent tools. Its edits change files but do not appear in ev's change
+history. Claude Code runs in safe mode: custom hooks, MCP servers, and
+other customizations are off; ev supplies its project instructions,
+skills, and approval hook instead. Claude's model and authentication
+settings still apply. Claude's own subagents are off until ev can show
+their tool calls in approval prompts.
+
+Each run starts a fresh Claude process from the session's recorded
+conversation; ev never resumes a Claude transcript. Steering starts
+another run after the current one ends. History keeps the text of tool
+results, not other result blocks, and is limited to 8 MiB including
+images; past that, start a new session. Tested with Claude Code 2.1.303.
+
 ## Everyday use
 
 In a session:
@@ -61,7 +107,8 @@ In a session:
 | Ctrl-Z | suspend the terminal client |
 
 Commands: `/new`, `/resume [ID]`, `/close`, `/quit`, `/help`.
-`/model NAME` and `/effort LEVEL` change settings from the next turn on.
+`/provider NAME [MODEL]`, `/model NAME`, and `/effort LEVEL` change
+settings from the next turn on.
 `/goal OBJECTIVE` keeps the session working toward an objective (see
 [Goals](#goals)). `/voice` starts a spoken conversation with the session
 through the Mac's microphone; the voice delegates work to the session and

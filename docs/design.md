@@ -317,9 +317,22 @@ terminal shows each image as `[image: Screenshot 1, 1.2 MB]`.
 
 ## Turns
 
-A turn runs the agent loop on its own goroutine: request a response, run
-its tool calls in order, record each message, repeat until the model
-answers without tool calls. Steering input joins at the next request.
+A turn runs on its own goroutine with the runtime of the session's
+provider. The session is the runtime's host: it hands over the
+conversation, records each message, asks for approvals, and delivers
+steering. `codex`, the default, runs ev's agent loop: request a
+response, run its tool calls in order, record each message, repeat until
+the model answers without tool calls; steering input joins at the next
+request. `claude` runs a Claude Code process over the recorded
+conversation instead: Claude runs its own loop and tools, ev records
+what it does and approves each tool call through the same host, and
+steering starts another process when one ends.
+
+The server's wiring owns the one factory from settings to runtime
+(`agent.Runtime`): ev's loop with a model provider (`agent.Native` with
+an `llm.Provider`), or an external agent (`claude.Runtime`). Another
+model API is one more `llm.Provider`; another agent CLI is one more
+runtime. The session package never names either.
 
 One function closes a turn, whatever the cause: an answer, Esc, `/close`,
 a server stop, or, when a log is loaded after a crash, the restart itself.
@@ -366,11 +379,14 @@ accepted succeeds whoever controls the session. Control is kept in memory
 only.
 
 
-A controller may switch the model or the effort with `POST
-/v1/sessions/{id}/settings` (`{"model","effort"}`, either may be empty);
+A controller may switch the provider, the model, or the effort with
+`POST /v1/sessions/{id}/settings` (`{"provider","model","effort"}`, any
+may be empty; a new provider without a model brings its default model);
 it appends a `settings` event, and the next turn uses it. `GET /v1/models`
-lists the models a client may offer, from `~/.ev/models.json` and the
-defaults, and the efforts.
+lists the efforts and the providers with the models a client may offer,
+each provider's default first; `models` repeats the first provider's for
+older clients. A session that names no provider runs with the first one,
+`codex`.
 
 ### Titles and descriptions
 
@@ -948,7 +964,8 @@ session of a promotion, the project's memory, or the machine's.
 |---|---|
 | `event` | event types and the fold |
 | `session` | sessions: log file, turns, control, manager, recovery |
-| `agent` | the model loop and compaction |
+| `agent` | the runtime of a turn: ev's model loop and compaction |
+| `claude` | the Claude Code runtime: the CLI's stream-json bridge |
 | `tool`, `shell` | tools and the process groups behind the shell tool |
 | `llm`, `fsutil` | the Codex Responses provider and its credentials |
 | `tailnet` | the local Tailscale daemon: machines and whois |
