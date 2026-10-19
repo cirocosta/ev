@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
+	"strings"
 
 	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/claude"
@@ -10,52 +12,101 @@ import (
 	"github.com/cirocosta/ev/internal/server"
 )
 
-// codex names the provider of sessions that name none: ev's own loop
+// codexName names the provider of sessions that name none: ev's own loop
 // with a Codex model.
-const codex = "codex"
+const codexName = "codex"
 
-// runtimes returns what runs the turns of a session with settings: ev's
-// own loop with a Codex model, or Claude Code. Another model API, such
-// as a chat-completions connection, is one more llm.Provider for
-// agent.Native here; another agent CLI is one more agent.Runtime.
-func (a *app) runtimes(
-	providers func(event.Settings) (llm.Provider, error),
-) func(event.Settings) (agent.Runtime, error) {
-	return func(settings event.Settings) (agent.Runtime, error) {
-		switch settings.Provider {
-		case "", codex:
-			provider, err := providers(settings)
-			if err != nil {
-				return nil, err
-			}
-			return agent.Native{Provider: provider, Window: a.paths.window(settings.Model)}, nil
-		case claude.Name:
-			return claude.Runtime{Model: settings.Model}, nil
+// provider is what may run a session's turns: its name, its default
+// model and the others it offers, and the runtime it builds for a
+// session's settings.
+type provider struct {
+	name    string
+	model   string
+	models  []string
+	runtime func(event.Settings) (agent.Runtime, error)
+}
+
+// providers lists what this server offers, codex first. Another model
+// API, such as a chat-completions connection of settings.json, is one
+// more entry whose runtime is agent.Native with its llm.Provider; another
+// agent CLI is one more agent.Runtime.
+func (a *app) providers(
+	codex func(event.Settings) (llm.Provider, error),
+	routine string,
+) []provider {
+	return []provider{
+		{
+			name:   codexName,
+			model:  defaultModel,
+			models: append(a.paths.models(), defaultModel, routine),
+			runtime: func(s event.Settings) (agent.Runtime, error) {
+				p, err := codex(s)
+				if err != nil {
+					return nil, err
+				}
+				return agent.Native{Provider: p, Window: a.paths.window(s.Model)}, nil
+			},
+		},
+		{
+			name:   claude.Name,
+			model:  claude.DefaultModel,
+			models: claude.Models,
+			runtime: func(s event.Settings) (agent.Runtime, error) {
+				return claude.Runtime{Model: s.Model}, nil
+			},
+		},
+	}
+}
+
+// find returns the provider named name, the first one for an empty name.
+func find(offered []provider, name string) (provider, error) {
+	if name == "" {
+		return offered[0], nil
+	}
+	names := make([]string, len(offered))
+	for i, p := range offered {
+		if p.name == name {
+			return p, nil
 		}
-		return nil, fmt.Errorf(
-			"unknown provider %q; switch the session to %s or %s",
-			settings.Provider, codex, claude.Name,
-		)
+		names[i] = p.name
+	}
+	return provider{}, fmt.Errorf(
+		"unknown provider %q; use one of %s", name, strings.Join(names, ", "),
+	)
+}
+
+// runtimes returns what runs the turns of a session with settings.
+func runtimes(offered []provider) func(event.Settings) (agent.Runtime, error) {
+	return func(settings event.Settings) (agent.Runtime, error) {
+		p, err := find(offered, settings.Provider)
+		if err != nil {
+			return nil, err
+		}
+		return p.runtime(settings)
 	}
 }
 
-// catalog lists what clients may pick to run a session's turns, codex
-// first, each with its models, the default first.
-func (p paths) catalog(defaults event.Settings, routine string) []server.Provider {
-	claudeModels := claude.Models
-	if defaults.Provider == claude.Name {
-		claudeModels = unique(append([]string{defaults.Model}, claudeModels...))
+// resolve checks the default provider and fills in its default model
+// when the settings name none.
+func resolve(offered []provider, defaults event.Settings) (event.Settings, error) {
+	p, err := find(offered, defaults.Provider)
+	if err != nil {
+		return defaults, fmt.Errorf("default provider (settings.json or EV_PROVIDER): %w", err)
 	}
-	return []server.Provider{
-		{Name: codex, Models: p.models(defaults, routine)},
-		{Name: claude.Name, Models: claudeModels},
-	}
+	defaults.Model = cmp.Or(defaults.Model, p.model)
+	return defaults, nil
 }
 
-// providerDefault returns the default model of provider.
-func providerDefault(provider string) string {
-	if provider == claude.Name {
-		return claude.DefaultModel
+// catalog lists the providers clients may pick, each with its models,
+// the default first: the default settings' model for their provider.
+func catalog(offered []provider, defaults event.Settings) []server.Provider {
+	out := make([]server.Provider, len(offered))
+	for i, p := range offered {
+		first := p.model
+		if p.name == cmp.Or(defaults.Provider, offered[0].name) {
+			first = defaults.Model
+		}
+		out[i] = server.Provider{Name: p.name, Models: unique(append([]string{first}, p.models...))}
 	}
-	return defaultModel
+	return out
 }

@@ -548,12 +548,14 @@ func (h *handler) configure(w http.ResponseWriter, r *http.Request) {
 	}
 	if change.Provider != "" {
 		// a provider change comes with a model of that provider.
-		settings, err := h.catalog().Select(event.Settings{}, change.Provider, change.Model)
+		models, err := h.catalog().listed(change.Provider)
 		if err != nil {
 			fail(w, http.StatusBadRequest, CodeInvalid, err)
 			return
 		}
-		change.Model = settings.Model
+		if change.Model == "" && len(models) > 0 {
+			change.Model = models[0]
+		}
 	}
 	done(w, s.Configure(client, change))
 }

@@ -86,8 +86,12 @@ settings still apply. Claude's own subagents are off until ev can show
 their tool calls in approval prompts.
 
 Each run starts a fresh Claude process from the session's recorded
-conversation; ev never resumes a Claude transcript. Steering starts
-another run after the current one ends. History keeps the text of tool
+conversation; ev never resumes a Claude transcript. ev does not compact
+Claude sessions; a run that fails because the conversation is too long
+says so. Steering starts another run after the current one ends.
+Switching a session from claude to codex keeps Claude's tool calls in
+the history; start a new session if the model trips over them.
+Subagents and routines use the server's default provider. History keeps the text of tool
 results, not other result blocks, and is limited to 8 MiB including
 images; past that, start a new session. Tested with Claude Code 2.1.303.
 

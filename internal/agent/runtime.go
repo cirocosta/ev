@@ -11,7 +11,7 @@ import (
 // Runtime runs the loop of one turn against its host: ev's own loop
 // with a model provider (Native), or an external agent that brings its
 // own loop and tools and reports through the same host. The context
-// carries the session's tool.Call.
+// carries the session's tool.Call, which ev's tools read.
 type Runtime interface {
 	Run(ctx context.Context, t Turn) (llm.Usage, error)
 }

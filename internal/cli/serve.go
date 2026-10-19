@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/memory"
@@ -88,9 +89,13 @@ func (a *app) serverConfig(
 	dir string,
 	daemon *tailnet.Daemon,
 ) (server.Config, []*routine.Scheduler, error) {
-	defaults := a.paths.defaults(a.io.Getenv)
-	providers := a.providers()
+	codex := a.codex()
 	settings := a.paths.routines(a.io.Getenv)
+	offered := a.providers(codex, settings.Model)
+	defaults, err := resolve(offered, a.paths.defaults(a.io.Getenv))
+	if err != nil {
+		return server.Config{}, nil, err
+	}
 	results := routine.NewStore(filepath.Join(a.paths.State, "routines"))
 	center, err := notify.New(filepath.Join(a.paths.State, "notifications.json"))
 	if err != nil {
@@ -103,7 +108,7 @@ func (a *app) serverConfig(
 		auditGoal = jev.AuditGoal
 	}
 	hooks := sessionHooks{changed: changed(center, audits), auditGoal: auditGoal}
-	manager, store, err := a.manager(providers, daemon, hooks)
+	manager, store, err := a.manager(runtimes(offered), daemon, hooks)
 	if err != nil {
 		return server.Config{}, nil, err
 	}
@@ -118,13 +123,13 @@ func (a *app) serverConfig(
 		Sessions:        manager, Defaults: defaults, Dir: dir, Build: a.build,
 		Results:       results,
 		Memory:        store,
-		Providers:     a.paths.catalog(defaults, settings.Model),
+		Providers:     catalog(offered, defaults),
 		Notifications: center,
 		Audits:        audits != nil,
 		Routines:      &server.RoutinesConfig{Jobs: jobs, Runs: runs, Wake: user.Wake},
 		Voice:         a.voiceOwner(manager, results),
 	}
-	background := a.schedulers(settings, results, providers, audits, store, manager)
+	background := a.schedulers(settings, results, codex, audits, store, manager)
 	watchProposals(center, store, background)
 	return config, append(background, user), nil
 }
@@ -186,7 +191,7 @@ type sessionHooks struct {
 }
 
 func (a *app) manager(
-	providers func(event.Settings) (llm.Provider, error),
+	runtimes func(event.Settings) (agent.Runtime, error),
 	daemon *tailnet.Daemon,
 	hooks sessionHooks,
 ) (*session.Manager, *memory.Store, error) {
@@ -204,7 +209,7 @@ func (a *app) manager(
 	manager, err := session.NewManager(session.Deps{
 		Projects: provisioner, ProjectSettings: filepath.Join(a.paths.ConfigDir, "settings.json"),
 		Dir:       a.paths.sessions(),
-		Runtime:   a.runtimes(providers),
+		Runtime:   runtimes,
 		UserHome:  a.paths.UserHome,
 		ConfigDir: a.paths.ConfigDir,
 		Subagents: subagent.New(a.paths.socket()),
@@ -431,8 +436,8 @@ func loadedFacts(manager *session.Manager) []routine.SessionFacts {
 	return out
 }
 
-// providers returns a factory of model providers, one per settings.
-func (a *app) providers() func(event.Settings) (llm.Provider, error) {
+// codex returns a factory of Codex model providers, one per settings.
+func (a *app) codex() func(event.Settings) (llm.Provider, error) {
 	var (
 		mu    sync.Mutex
 		cache = make(map[event.Settings]llm.Provider)
