@@ -177,7 +177,7 @@ impl Root {
                 let mut width = crate::layout::Panes::sidebar_width(cx);
                 move |_, cx| {
                     let now = crate::layout::Panes::sidebar_width(cx);
-                    if now != width {
+                    if (now - width).abs() > 0.1 {
                         width = now;
                         cx.notify();
                     }
