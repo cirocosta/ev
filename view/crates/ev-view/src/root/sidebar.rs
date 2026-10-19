@@ -30,10 +30,18 @@ impl Root {
         self.breath = want.map(|every| {
             let task = cx.spawn(async move |_, cx| {
                 loop {
-                    cx.background_executor().timer(every).await;
-                    if halos.update(cx, |_, cx| cx.notify()).is_err() {
+                    let now = cx.background_executor().now();
+                    let Ok(pause) = halos.update(cx, |halos, cx| {
+                        let pause = halos.due(now, every);
+                        if pause.is_zero() {
+                            cx.notify();
+                        }
+                        pause
+                    }) else {
                         return;
-                    }
+                    };
+                    let pause = if pause.is_zero() { every } else { pause };
+                    cx.background_executor().timer(pause).await;
                 }
             });
             (every, task)

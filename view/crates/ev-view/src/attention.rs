@@ -151,6 +151,10 @@ pub struct Halos {
     start: Instant,
     /// How many times it drew, for tests and traces.
     pub frames: usize,
+    /// When it last drew, by the executor's clock: any frame of the
+    /// window draws it, so the breath needs no frame of its own while
+    /// others come often enough, such as those of a streamed answer.
+    pub drawn: Option<Instant>,
 }
 
 impl Halos {
@@ -159,14 +163,30 @@ impl Halos {
             spots,
             start: Instant::now(),
             frames: 0,
+            drawn: None,
+        }
+    }
+
+    /// How long to wait before the next breath, at `now`, for a breath
+    /// every `every`; zero when it is due.
+    pub fn due(&self, now: Instant, every: Duration) -> Duration {
+        // a frame asked for a moment ago may not have drawn yet.
+        let since = self
+            .drawn
+            .map_or(every, |at| now.saturating_duration_since(at));
+        if since + every / 4 >= every {
+            Duration::ZERO
+        } else {
+            every.saturating_sub(since)
         }
     }
 }
 
 impl Render for Halos {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _trace = crate::perf::span("halos");
         self.frames += 1;
+        self.drawn = Some(cx.background_executor().now());
         let phase = breath(self.start, Instant::now());
         let spots = self.spots.borrow();
         div().absolute().inset_0().children(
@@ -640,6 +660,19 @@ mod tests {
         let start = Instant::now();
         assert!(breath(start, start) < 0.01);
         assert!(breath(start, start + BREATH / 2) > 0.99);
+    }
+
+    #[test]
+    fn a_breath_rides_frames_drawn_for_other_reasons() {
+        let every = RUNNING_FRAME;
+        let mut halos = Halos::new(Spots::default());
+        let now = Instant::now();
+        assert_eq!(halos.due(now, every), Duration::ZERO, "never drawn");
+        halos.drawn = Some(now);
+        assert_eq!(halos.due(now, every), every, "just drawn");
+        assert_eq!(halos.due(now + every / 2, every), every / 2);
+        assert_eq!(halos.due(now + every * 4 / 5, every), Duration::ZERO);
+        assert_eq!(halos.due(now + every * 3, every), Duration::ZERO);
     }
 
     #[test]
