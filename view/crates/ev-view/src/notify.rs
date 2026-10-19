@@ -204,7 +204,10 @@ impl Inbox {
         let Some(feed) = self.feeds.iter_mut().find(|f| f.machine == machine) else {
             return;
         };
-        let changed = changed_session(&signal, &feed.items);
+        let mut changed: Vec<String> = changed_session(&signal, &feed.items).into_iter().collect();
+        if let NotifySignal::Snapshot(list) = &signal {
+            changed.extend(list.iter().map(|n| n.target.session.clone()));
+        }
         let raised = feed.items.apply(signal);
         for id in raised {
             let key = (machine.to_string(), id);
@@ -220,7 +223,7 @@ impl Inbox {
             }
             cx.emit(InboxEvent::Raised(key));
         }
-        if let Some(session) = changed {
+        for session in changed.into_iter().filter(|s| !s.is_empty()) {
             cx.emit(InboxEvent::Changed {
                 machine: machine.to_string(),
                 session,
