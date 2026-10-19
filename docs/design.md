@@ -43,6 +43,7 @@ Each event has a sequence number, a time, a type, and one payload.
 | `question`, `answer` | an `ask` call waits for the reader's answers, and the answers |
 | `compact` | older messages are summarized for the model; the log keeps them |
 | `settings` | the model or the reasoning effort changes from the next turn on |
+| `meta` | a person sets or clears the session's title or description |
 | `close` | the session ended |
 
 A tool result message may carry `facts`: what the call did, for clients
@@ -282,6 +283,27 @@ A controller may switch the model or the effort with `POST
 it appends a `settings` event, and the next turn uses it. `GET /v1/models`
 lists the models a client may offer, from `~/.ev/models.json` and the
 defaults, and the efforts.
+
+### Titles and descriptions
+
+A session has two names a person may set: a `title` and a `description`
+(what the session is for). `POST /v1/sessions/{id}/meta` takes
+`{"title", "description"}`; a missing field keeps its value, and an empty
+one clears it. It appends a `meta` event that names the client, and the
+fold keeps each field's `text`, `client`, and `time`. An edit changes no
+turn, so it needs no control, and a closed session may still be renamed.
+A title is one line of at most 80 characters, a description at most 600;
+an edit to the current values records nothing. Edits do not move
+`updated`, so a rename does not reorder a listing.
+
+`GET /v1/sessions` carries them as `meta`, and `title` is the person's
+title when one is set, else the start of the first input. The label
+routine writes its own title and description beside them and never
+replaces them: clients show a person's value first, then the label's,
+then `title`. The label's `summary`, a recap of what happened, is always
+the routine's. A log that is not loaded is read once, by its size and
+modification time, for its `meta` events and its last other event.
+
 ## Processes
 
 Commands run as background process groups (`setsid`) that their session
@@ -412,7 +434,8 @@ The label routine reads the logs of the last 30 days, newest first; a
 log is labelled once and again only after it grows. It digests
 each into prompts, answers, tool calls, approvals, and turn ends (about
 12 KB, keeping the first prompt and the most recent lines), and asks a
-cheap model, `gpt-6-luna` by default, for a title, a summary, a state
+cheap model, `gpt-6-luna` by default, for a title, a description (what
+the session is for), a summary (what happened so far), a state
 (`working`, `waiting`, `done`, or `blocked`), and what is left. It runs
 while a session works, so the label follows it. `GET /v1/sessions` adds
 each session's label. The `routines` object of `~/.ev/settings.json`

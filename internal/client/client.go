@@ -155,6 +155,12 @@ func (c *Client) Configure(ctx context.Context, id string, change event.Change) 
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/settings", change, nil)
 }
 
+// SetMeta sets a session's title or description, which needs no control;
+// a nil field keeps its value and an empty one clears it.
+func (c *Client) SetMeta(ctx context.Context, id string, change event.MetaChange) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/meta", change, nil)
+}
+
 // Models lists the models and efforts a session may switch to.
 func (c *Client) Models(ctx context.Context) (server.Models, error) {
 	var models server.Models

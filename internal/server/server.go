@@ -165,6 +165,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/answer", h.answer)
 	mux.HandleFunc("POST /v1/sessions/{id}/claim", h.claim)
 	mux.HandleFunc("POST /v1/sessions/{id}/settings", h.configure)
+	mux.HandleFunc("POST /v1/sessions/{id}/meta", h.meta)
 	mux.HandleFunc("GET /v1/models", h.models)
 	mux.HandleFunc("POST /v1/sessions/{id}/close", h.close)
 	mux.HandleFunc("POST /v1/shutdown", h.shutdown)
@@ -335,6 +336,15 @@ func (h *handler) configure(w http.ResponseWriter, r *http.Request) {
 	var change event.Change
 	if s, client, ok := h.target(w, r, &change); ok {
 		done(w, s.Configure(client, change))
+	}
+}
+
+// meta sets the title or the description a person gave the session; it
+// needs no control, since it changes no turn.
+func (h *handler) meta(w http.ResponseWriter, r *http.Request) {
+	var change event.MetaChange
+	if s, client, ok := h.target(w, r, &change); ok {
+		done(w, s.SetMeta(client, change))
 	}
 }
 

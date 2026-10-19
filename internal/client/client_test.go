@@ -156,6 +156,20 @@ func TestConfigureOverHTTP(t *testing.T) {
 	}
 }
 
+func TestSetMetaOverHTTP(t *testing.T) {
+	s := start(t)
+	id := s.create(t)
+	title := "Renamed"
+	if err := s.client.SetMeta(t.Context(), id, event.MetaChange{Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	infos, err := s.client.List(t.Context())
+	if err != nil || len(infos) != 1 || infos[0].Title != title || infos[0].Meta == nil ||
+		infos[0].Meta.Title.Client != "a" {
+		t.Fatalf("list = %+v, %v", infos, err)
+	}
+}
+
 func TestChangesOverHTTP(t *testing.T) {
 	s := start(t)
 	id := s.create(t)
