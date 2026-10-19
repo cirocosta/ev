@@ -30,6 +30,9 @@ func TestVolumeIndependentHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("cold workspace: %s", time.Since(start))
+	// the clone copes with packed refs and a commit graph in the cache.
+	fixtureGit(t, p.cache(w), "pack-refs", "--all")
+	fixtureGit(t, p.cache(w), "commit-graph", "write", "--reachable")
 	sibling := *w
 	sibling.ID = strings.Repeat("b", 32)
 	sibling.Branch = "ev/task/" + sibling.ID
@@ -209,10 +212,54 @@ func TestPublicationDoesNotReplaceEmptyDestination(t *testing.T) {
 	if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err == nil {
 		t.Fatal("replaced unexpected empty destination")
 	}
+	p.checkpoint = nil
+	// a retry does not adopt it either.
+	if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err == nil {
+		t.Fatal("adopted unexpected empty destination")
+	}
 	entries, err := os.ReadDir(w.Path)
 	if err != nil || len(entries) != 0 {
 		t.Fatal("unexpected destination was touched")
 	}
+}
+
+func TestCheckoutRefusesSymlinkedDestination(t *testing.T) {
+	p, w, _ := fixture(t)
+	ctx := context.Background()
+	base, err := p.Select(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), w.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err == nil {
+		t.Fatal("adopted a symlinked destination")
+	}
+}
+
+func TestCheckoutSetsAsideOlderStage(t *testing.T) {
+	p, w, _ := fixture(t)
+	ctx := context.Background()
+	base, err := p.Select(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a completed stage of the earlier layout is rebuilt, not adopted.
+	stage := filepath.Join(p.root, "staging", "workspace-"+w.ID, ".git")
+	if err := os.MkdirAll(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "ev-owner.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Verify(w, RecipeKey(w, base)); err != nil {
+		t.Fatal(err)
+	}
+	assertSetAside(t, p)
 }
 
 func TestUnsupportedHistoricalLayoutUntouched(t *testing.T) {
@@ -510,6 +557,13 @@ func TestWorkspaceIsConfiguredAsAClone(t *testing.T) {
 	fixtureGit(t, w.Path, "fetch", "-q", "origin")
 	if err := p.Verify(w, RecipeKey(w, base)); err != nil {
 		t.Fatalf("verify after a commit and a fetch: %v", err)
+	}
+	// nor do the agent's own replacements or a shallow fetch.
+	if err := os.Mkdir(filepath.Join(w.Path, ".git", "refs", "replace"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Verify(w, RecipeKey(w, base)); err != nil {
+		t.Fatalf("verify with replacements: %v", err)
 	}
 }
 

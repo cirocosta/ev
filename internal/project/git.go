@@ -42,10 +42,10 @@ func NewProvisioner(root string) (*Provisioner, error) {
 	if err := establishContainers(resolved); err != nil {
 		return nil, err
 	}
-	if err := syncDirectory(resolved); err != nil {
+	if err := syncPath(resolved); err != nil {
 		return nil, err
 	}
-	if err := syncDirectory(filepath.Dir(resolved)); err != nil {
+	if err := syncPath(filepath.Dir(resolved)); err != nil {
 		return nil, err
 	}
 	return &Provisioner{root: resolved, locks: make(map[string]chan struct{})}, nil
@@ -180,7 +180,7 @@ func (p *Provisioner) Select(ctx context.Context, w *event.WorkspaceIntent) (str
 	if err := syncTree(repo); err != nil {
 		return "", err
 	}
-	return commit, syncDirectory(filepath.Dir(repo))
+	return commit, syncPath(filepath.Dir(repo))
 }
 
 func (p *Provisioner) ensureRepository(ctx context.Context, path, endpoint string) error {
