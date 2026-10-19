@@ -418,6 +418,17 @@ func TestTranscriptCutsAtRuneBoundaries(t *testing.T) {
 	}
 }
 
+// a summary never keeps memory, which the session shows again fresh.
+func TestTranscriptLeavesMemoryOut(t *testing.T) {
+	text := transcript([]llm.Message{
+		{Role: llm.User, Text: event.MemoryHeader + " Notes kept from earlier work."},
+		{Role: llm.User, Text: "fix it"},
+	})
+	if strings.Contains(text, "Notes kept") || !strings.Contains(text, "fix it") {
+		t.Fatalf("transcript = %q", text)
+	}
+}
+
 // TestALongTurnWithoutAPlanIsRemindedOnce appends the reminder to the
 // result that reaches the threshold, and to no other.
 func TestALongTurnWithoutAPlanIsRemindedOnce(t *testing.T) {

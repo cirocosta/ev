@@ -235,17 +235,19 @@ func Digest(events []event.Event) string {
 
 func messageLines(m *event.Message) []string {
 	var lines []string
-	switch m.Role {
-	case llm.User:
+	switch {
+	case m.Memory != nil:
+		// what ev showed the model of its memory says nothing new.
+	case m.Role == llm.User:
 		lines = append(lines, "person: "+clip(m.Text, partBytes))
-	case llm.Assistant:
+	case m.Role == llm.Assistant:
 		if strings.TrimSpace(m.Text) != "" {
 			lines = append(lines, "agent: "+clip(m.Text, partBytes))
 		}
 		for _, call := range m.ToolCalls {
 			lines = append(lines, "tool "+call.Name+": "+clip(string(call.Arguments), 200))
 		}
-	case llm.Tool:
+	case m.Role == llm.Tool:
 		if m.Failed {
 			lines = append(lines, "tool failed: "+clip(m.Text, 200))
 		}

@@ -105,12 +105,14 @@ func (v *View) Apply(e event.Event) error {
 }
 
 func (v *View) message(m *event.Message, at time.Time) error {
-	switch m.Role {
-	case llm.User:
+	switch {
+	case m.Memory != nil:
+		return v.line(grey, recallLine(m.Memory))
+	case m.Role == llm.User:
 		return v.userLine(m.Text)
-	case llm.Assistant:
+	case m.Role == llm.Assistant:
 		return v.assistant(m)
-	case llm.Tool:
+	case m.Role == llm.Tool:
 		if m.Facts != nil && m.Facts.Plan != nil && !m.Failed {
 			delete(v.calls, m.ToolCallID)
 			return v.plan(m.Facts.Plan)
@@ -453,4 +455,17 @@ func (v *View) childActivity(a *event.ChildActivity) error {
 	}
 	_, err := fmt.Fprintln(v.out, text)
 	return err
+}
+
+// recallLine says what a memory message showed the model.
+func recallLine(r *event.Recall) string {
+	noun := "facts"
+	if len(r.Facts) == 1 {
+		noun = "fact"
+	}
+	text := fmt.Sprintf("recalled %d %s from memory", len(r.Facts), noun)
+	if n := len(r.Forgotten); n > 0 {
+		text += fmt.Sprintf(", %d forgotten since", n)
+	}
+	return text
 }

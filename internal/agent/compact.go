@@ -106,10 +106,15 @@ func keepFrom(messages []llm.Message, tokens int) int {
 	return len(messages) - start
 }
 
-// transcript renders messages as plain text for summarizing.
+// transcript renders messages as plain text for summarizing. Memory
+// messages are left out: the session shows current facts again after
+// the compaction, and a summary would keep stale ones.
 func transcript(messages []llm.Message) string {
 	var out strings.Builder
 	for _, m := range messages {
+		if m.Role == llm.User && event.IsMemory(m.Text) {
+			continue
+		}
 		fmt.Fprintf(&out, "[%s] %s\n", m.Role, tool.CapAt(m.Text, maxQuoted))
 		for _, call := range m.ToolCalls {
 			fmt.Fprintf(

@@ -14,12 +14,13 @@ const (
 )
 
 // Call describes the tool call being run and the session it runs in. The
-// session sets Session, Dir, Permissions, Env, ChildActivity, and Ask on
-// its turn's context; the agent loop adds ID, Approve, and Activity for each
-// call.
+// session sets Session, Turn, Dir, Permissions, Env, ChildActivity, Ask,
+// SessionFacts, and Project on its turn's context; the agent loop adds ID,
+// Approve, and Activity for each call.
 type Call struct {
 	ID            string
 	Session       string
+	Turn          string
 	Dir           string
 	Permissions   string
 	Env           []string
@@ -29,6 +30,12 @@ type Call struct {
 	// Ask shows questions of call id to the reader and waits for one reply
 	// per question; nil when no one can answer.
 	Ask func(ctx context.Context, id string, queries []event.Query) ([]event.Reply, error)
+	// SessionFacts returns the session's own facts that are not
+	// forgotten; nil when the session keeps no memory.
+	SessionFacts func() []event.Fact
+	// Project is the project key of the session's directory, empty
+	// outside a checkout with an origin.
+	Project string
 }
 
 type callKey struct{}
