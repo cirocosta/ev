@@ -2,10 +2,9 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::event::{
-    Approval, Compact, Event, Input, Message, Plan, QUEUE, Question, ROLE_TOOL, STEER, Session,
-    TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT,
-    TYPE_MESSAGE, TYPE_META, TYPE_QUESTION, TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END,
-    TYPE_TURN_START, Usage,
+    Approval, Compact, Event, Input, Plan, QUEUE, Question, ROLE_TOOL, STEER, Session, TYPE_ANSWER,
+    TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE,
+    TYPE_META, TYPE_QUESTION, TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START, Usage,
 };
 
 const TITLE_CHARS: usize = 80;
@@ -21,7 +20,9 @@ pub struct State {
     pub title: String,
     /// The title and description people set.
     pub meta: crate::event::Meta,
-    pub messages: Vec<Message>,
+    /// How many messages the log holds; the transcript keeps the
+    /// messages themselves.
+    pub messages: usize,
     pub compact: Compact,
     /// The open turn, `None` while the session is idle.
     pub turn: Option<String>,
@@ -227,7 +228,7 @@ impl State {
         {
             self.plan = Some(plan.clone());
         }
-        self.messages.push(message.clone());
+        self.messages += 1;
         Ok(())
     }
 
@@ -295,7 +296,7 @@ impl State {
 
     fn apply_compact(&mut self, e: &Event) -> Result<(), String> {
         match &e.compact {
-            Some(c) if c.start >= self.compact.start && c.start <= self.messages.len() => {
+            Some(c) if c.start >= self.compact.start && c.start <= self.messages => {
                 self.compact = c.clone();
                 Ok(())
             }
