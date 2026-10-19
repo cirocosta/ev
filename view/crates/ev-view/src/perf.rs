@@ -142,6 +142,18 @@ pub fn animate<E: IntoElement + 'static>(
     })
 }
 
+/// Asks for another frame of the view being drawn, for work spread over
+/// frames, counted as an animation frame so the idle check sees it.
+pub fn next_frame(window: &mut gpui::Window) {
+    COUNTERS.with(|c| {
+        let mut n = c.get();
+        n.animated += 1;
+        c.set(n);
+    });
+    TRACE.with(|t| t.borrow_mut().animated += 1);
+    window.request_animation_frame();
+}
+
 /// Times one render of `part`; the result is recorded when it drops.
 pub struct Span {
     part: &'static str,

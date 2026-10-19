@@ -526,29 +526,6 @@ pub fn first_frames<V: Render + 'static>(
         .collect()
 }
 
-/// Frames that each follow `change`, in a window that `open` made; the
-/// first draws it as it is.
-pub fn frames_after<V: Render + 'static>(
-    cx: &mut App,
-    window: WindowHandle<V>,
-    n: usize,
-    mut change: impl FnMut(&mut V, usize, &mut gpui::Context<V>),
-) -> Vec<Duration> {
-    draw(cx, window);
-    let frames = (0..n)
-        .map(|i| {
-            let start = Instant::now();
-            window
-                .update(cx, |view, _, cx| change(view, i, cx))
-                .expect("update the window");
-            draw(cx, window);
-            start.elapsed()
-        })
-        .collect();
-    close(cx, window);
-    frames
-}
-
 /// What opening a hidden window costs, with an empty view.
 pub fn window_open(cx: &mut App) -> Vec<Duration> {
     first_frames(cx, 10, |cx| cx.new(|_| Empty))

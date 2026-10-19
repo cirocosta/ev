@@ -36,7 +36,9 @@ pub const CASES: &[Case] = &[
     Case::new("transcript.scroll", 8_333, transcript_scroll),
     // a frame lays out only the blocks of the answer in view: about 1 ms.
     Case::new("session.stream", 12_000, session_stream),
-    Case::new("timeline.first_frame", 80_000, timeline_first_frame),
+    // each frame that opens the timeline lays out what it has time for:
+    // about 7 ms the frame, over some ten frames on this session.
+    Case::new("timeline.first_frame", 8_333, timeline_first_frame),
     // an event places only the running turn and paints a bounded number
     // of quads: about 2 ms on this session.
     Case::new("timeline.live", 8_333, timeline_live),
@@ -356,16 +358,39 @@ fn open_timeline(cx: &mut App, events: &[Event]) -> WindowHandle<SessionView> {
     window
 }
 
-/// The frame that opens the timeline on the long session, which lays
-/// out every turn: the window shows the transcript first.
+/// The frames that open the timeline on the long session, from the one
+/// that shows it to the one that has laid out every turn: the window
+/// shows the transcript first.
 fn timeline_first_frame(cx: &mut App) -> Vec<Duration> {
     let events = long();
-    (0..FIRST_FRAMES)
-        .flat_map(|_| {
-            let window = open(cx, &events);
-            bench::frames_after(cx, window, 1, |view, _, cx| view.toggle_timeline(cx))
+    let mut frames = Vec::new();
+    for _ in 0..FIRST_FRAMES {
+        let window = open(cx, &events);
+        bench::draw(cx, window);
+        let start = Instant::now();
+        window
+            .update(cx, |view, _, cx| view.toggle_timeline(cx))
+            .unwrap();
+        bench::draw(cx, window);
+        frames.push(start.elapsed());
+        while laying_out(cx, window) {
+            frames.push(bench::draw(cx, window));
+        }
+        bench::close(cx, window);
+    }
+    frames
+}
+
+/// Whether the timeline still has turns to lay out.
+fn laying_out(cx: &mut App, window: WindowHandle<SessionView>) -> bool {
+    window
+        .update(cx, |view, _, _| {
+            view.flame
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, model)| model.pending > 0)
         })
-        .collect()
+        .unwrap()
 }
 
 /// Frames of the long session's last events arriving one by one with
@@ -375,6 +400,9 @@ fn timeline_live(cx: &mut App) -> Vec<Duration> {
     let split = events.len() - TIMED / 4;
     let window = open_timeline(cx, &events[..split]);
     bench::draw(cx, window);
+    while laying_out(cx, window) {
+        bench::draw(cx, window);
+    }
     let frames = events[split..]
         .iter()
         .map(|e| {
