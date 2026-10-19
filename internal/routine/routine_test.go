@@ -201,12 +201,14 @@ func TestLabelReadsALogAndAsksTheModel(t *testing.T) {
 		`{"seq":1,"type":"session","session":{"id":"` + id + `","cwd":"/w/ev"}}`,
 		`{"seq":2,"type":"turn.start","turn_start":{"id":"t1"}}`,
 		`{"seq":3,"type":"message","message":{"role":"user","text":"add a disk report"}}`,
+		`{"seq":4,"type":"meta","meta":{"title":"Mine","client":"view"}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(log), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m := &model{
-		reply: `{"title":"Add a disk report","summary":"Started.","state":"working","next":"write it"}`,
+		reply: `{"title":"Add a disk report","description":" Report disk use. ",` +
+			`"summary":"Started.","state":"working","next":"write it"}`,
 	}
 	l := &Label{
 		Dir:      dir,
@@ -226,8 +228,15 @@ func TestLabelReadsALogAndAsksTheModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	var label event.Label
-	if err := json.Unmarshal(data, &label); err != nil || label.State != event.LabelWorking {
+	if err := json.Unmarshal(data, &label); err != nil || label.State != event.LabelWorking ||
+		label.Title != "Add a disk report" || label.Description != "Report disk use." {
 		t.Fatalf("label %s, %v", data, err)
+	}
+	// the routine keeps its own title apart and never writes to the log,
+	// where a person's title lives.
+	if after, err := os.ReadFile(filepath.Join(dir, id+".jsonl")); err != nil ||
+		string(after) != log {
+		t.Fatalf("the log changed: %s, %v", after, err)
 	}
 	prompt := m.request.Messages[0].Text
 	for _, want := range []string{"person: add a disk report", "a turn is running now", `{"title":"old"}`} {

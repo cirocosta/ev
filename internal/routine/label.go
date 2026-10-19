@@ -17,8 +17,11 @@ import (
 )
 
 // Label is the routine that labels sessions: it reads a session's log and
-// asks a model for a title, a summary, a state, and what is left. It runs
-// while a session works, so the label follows it.
+// asks a model for a title, a description, a summary, a state, and what
+// is left. It runs while a session works, so the label follows it. It
+// writes only its results: a title or description a person set lives in
+// the log as a meta event, which listings prefer and the label never
+// replaces.
 type Label struct {
 	// Dir holds the session logs.
 	Dir string
@@ -45,9 +48,10 @@ const (
 const labelInstructions = `You label sessions of ev, a coding agent, so a person can tell many sessions apart at a glance.
 You read a digest of one session: what the person asked, what the agent said and did, and how turns ended.
 Reply with only a JSON object, no prose and no code fence:
-{"title": "...", "summary": "...", "state": "...", "next": "..."}
+{"title": "...", "description": "...", "summary": "...", "state": "...", "next": "..."}
 - title: at most 6 words naming the work, in sentence case (only the first word and names capitalized), like a commit subject; no trailing period.
-- summary: one or two plain sentences on what was done so far and the outcome.
+- description: one or two plain sentences on what the session is for: the goal the person set, not its progress.
+- summary: one or two plain sentences recapping what was done so far and the outcome.
 - state: "working" if a turn is running, "waiting" if the agent waits for the person (a question, an approval, a review), "done" if the asked work is complete, "blocked" if it failed or cannot go on.
 - next: what is left to do, in one short sentence; empty when nothing is.
 Use the language of the session. Do not invent facts that the digest does not show.`
@@ -139,6 +143,7 @@ func ParseLabel(text string) (event.Label, error) {
 		return event.Label{}, fmt.Errorf("unreadable label: %w", err)
 	}
 	label.Title = strings.TrimSuffix(strings.TrimSpace(label.Title), ".")
+	label.Description = strings.TrimSpace(label.Description)
 	label.Summary = strings.TrimSpace(label.Summary)
 	label.Next = strings.TrimSpace(label.Next)
 	switch label.State {
