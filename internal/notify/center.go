@@ -387,9 +387,14 @@ func (c *Center) setLocked(slot string, next *Notification) {
 			return
 		}
 	}
+	c.upsertLocked(next)
+}
+
+// upsertLocked stores next under a new version and tells subscribers.
+func (c *Center) upsertLocked(next *Notification) {
 	c.version++
 	next.Version = c.version
-	c.items[slot] = next
+	c.items[next.ID] = next
 	c.publishLocked(Frame{Type: FrameUpsert, Notification: clone(next)})
 }
 
@@ -463,10 +468,7 @@ func (c *Center) Read(ids []string, all bool) {
 		}
 		next := clone(n)
 		next.Read = true
-		c.version++
-		next.Version = c.version
-		c.items[id] = next
-		c.publishLocked(Frame{Type: FrameUpsert, Notification: clone(next)})
+		c.upsertLocked(next)
 	}
 }
 
@@ -494,10 +496,7 @@ func (c *Center) Resolve(id, done string) {
 	}
 	next := clone(n)
 	next.Read, next.Done, next.Actions = true, done, nil
-	c.version++
-	next.Version = c.version
-	c.items[id] = next
-	c.publishLocked(Frame{Type: FrameUpsert, Notification: clone(next)})
+	c.upsertLocked(next)
 }
 
 // save writes the notifications when they changed since the last save,
