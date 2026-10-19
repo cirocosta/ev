@@ -1,0 +1,103 @@
+package session
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/cirocosta/ev/internal/event"
+)
+
+func text(s string) *string { return &s }
+
+// any client may rename a session without taking control, and even after
+// it closed; the listing shows the person's title and keeps its order.
+func TestSetMetaNeedsNoControl(t *testing.T) {
+	h := newHarness(t, say("hi"))
+	s := h.create(event.FullAccess)
+	sub := subscribe(t, s)
+	submit(t, s, "a", event.Queue, "fix the parser")
+	await(t, sub, event.TypeTurnEnd)
+	if err := s.Close("a"); err != nil {
+		t.Fatal(err)
+	}
+	before := s.Info()
+	change := event.MetaChange{
+		Title: text("  Parser   tabs "), Description: text(" Accept tabs. "), Client: "x",
+	}
+	if err := s.SetMeta("b", change); err != nil {
+		t.Fatal(err)
+	}
+	info := s.Info()
+	if info.Controller != "a" || info.Title != "Parser tabs" || info.Meta == nil ||
+		info.Meta.Title.Client != "b" || info.Meta.Description.Text != "Accept tabs." ||
+		!info.Updated.Equal(before.Updated) || info.Status != StatusClosed {
+		t.Fatalf("info = %+v, meta %+v", info, info.Meta)
+	}
+	// the same values again record nothing.
+	if err := s.SetMeta("b", event.MetaChange{Title: text("Parser tabs")}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countType(s, event.TypeMeta); n != 1 {
+		t.Fatalf("%d meta events", n)
+	}
+	// an empty title clears it back to the first input's.
+	if err := s.SetMeta("c", event.MetaChange{Title: text("")}); err != nil {
+		t.Fatal(err)
+	}
+	if info := s.Info(); info.Title != "fix the parser" || info.Meta.Title != nil ||
+		info.Meta.Description == nil {
+		t.Fatalf("after clearing: %+v %+v", info, info.Meta)
+	}
+}
+
+func TestSetMetaChecksItsInput(t *testing.T) {
+	h := newHarness(t)
+	s := h.create(event.FullAccess)
+	for _, change := range []event.MetaChange{
+		{},
+		{Title: text(strings.Repeat("x", 81))},
+		{Description: text(strings.Repeat("x", 601))},
+	} {
+		if err := s.SetMeta("a", change); err == nil {
+			t.Errorf("accepted %+v", change)
+		}
+	}
+	if n := countType(s, event.TypeMeta); n != 0 {
+		t.Fatalf("%d meta events", n)
+	}
+}
+
+// a log that is not loaded is listed with its edits, and an edit after
+// the end does not hide that the session closed.
+func TestListReadsMetaOfStoredSessions(t *testing.T) {
+	h := newHarness(t, say("hi"))
+	s := h.create(event.FullAccess)
+	sub := subscribe(t, s)
+	submit(t, s, "a", event.Queue, "list me")
+	await(t, sub, event.TypeTurnEnd)
+	if err := s.Close("a"); err != nil {
+		t.Fatal(err)
+	}
+	updated := s.Info().Updated
+	for _, change := range []event.MetaChange{
+		{Title: text("Old"), Description: text("What it is for.")},
+		{Title: text("Listed")},
+	} {
+		if err := s.SetMeta("b", change); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := newHarness(t)
+	other.manager.deps.Dir = h.manager.deps.Dir
+	for range 2 { // the second listing comes from the cache
+		infos, err := other.manager.List()
+		if err != nil || len(infos) != 1 {
+			t.Fatalf("list = %+v, %v", infos, err)
+		}
+		info := infos[0]
+		if info.Title != "Listed" || info.Status != StatusClosed || info.Meta == nil ||
+			info.Meta.Description.Text != "What it is for." || !info.Updated.Equal(updated) {
+			t.Fatalf("info = %+v, meta %+v", info, info.Meta)
+		}
+	}
+}

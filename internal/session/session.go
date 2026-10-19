@@ -6,10 +6,12 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/shell"
@@ -70,12 +72,17 @@ type Session struct {
 
 // Info summarizes a session for listings.
 type Info struct {
-	ID         string    `json:"id"`
-	Cwd        string    `json:"cwd"`
-	Title      string    `json:"title"`
-	Status     string    `json:"status"`
+	ID  string `json:"id"`
+	Cwd string `json:"cwd"`
+	// Title is the title a person set, else the start of the first input;
+	// a client that shows labels prefers Meta, then Label, then Title.
+	Title  string `json:"title"`
+	Status string `json:"status"`
+	// Updated is the time of the last event, edits of Meta aside.
 	Updated    time.Time `json:"updated"`
 	Controller string    `json:"controller,omitzero"`
+	// Meta is the title and description people set, nil when neither is.
+	Meta *event.Meta `json:"meta,omitzero"`
 	// Shells counts running background commands.
 	Shells int `json:"shells,omitzero"`
 	// Parent links a subagent's session to the session that started it.
@@ -180,6 +187,7 @@ func (s *Session) Info() Info {
 		ID:         s.state.Session.ID,
 		Cwd:        s.state.Session.Cwd,
 		Title:      s.state.Title,
+		Meta:       meta(s.state.Meta),
 		Status:     StatusIdle,
 		Controller: s.controller,
 		// the parent link never changes once the session starts.
@@ -197,9 +205,10 @@ func (s *Session) Info() Info {
 		question := *q
 		info.Question = &question
 	}
-	if n := len(s.events); n > 0 {
-		info.Updated = s.events[n-1].Time
+	if info.Meta != nil && info.Meta.Title != nil {
+		info.Title = info.Meta.Title.Text
 	}
+	info.Updated = updated(s.events)
 	for _, p := range s.shells.List() {
 		if p.Running {
 			info.Shells++
@@ -216,6 +225,25 @@ func (s *Session) Info() Info {
 		info.Status = StatusRunning
 	}
 	return info
+}
+
+// meta returns m for a listing, nil when nothing is set.
+func meta(m event.Meta) *event.Meta {
+	if m == (event.Meta{}) {
+		return nil
+	}
+	return &m
+}
+
+// updated is the time of the last event that is not a meta edit, so that
+// renaming a session does not move it in a listing.
+func updated(events []event.Event) time.Time {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Type != event.TypeMeta {
+			return events[i].Time
+		}
+	}
+	return time.Time{}
 }
 
 func ended(end *event.TurnEnd, at time.Time) *Ended {
@@ -317,6 +345,74 @@ func (s *Session) Configure(client string, change event.Change) error {
 	return s.appendLocked(event.Event{
 		Time: time.Now(), Type: event.TypeSettings, Settings: &change,
 	})
+}
+
+// Limits of what a person may set of a session.
+const (
+	maxMetaTitle       = 80
+	maxMetaDescription = 600
+)
+
+// SetMeta records a person's title or description. It changes no turn, so
+// client need not control the session, and a closed session may still be
+// renamed; the event names the client. An edit to the current values
+// records nothing.
+func (s *Session) SetMeta(client string, change event.MetaChange) error {
+	change, err := cleanMeta(change)
+	if err != nil {
+		return err
+	}
+	change.Client = client
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.broken != nil {
+		return s.broken
+	}
+	current := s.state.Meta
+	if same(current.Title, change.Title) {
+		change.Title = nil
+	}
+	if same(current.Description, change.Description) {
+		change.Description = nil
+	}
+	if change.Title == nil && change.Description == nil {
+		return nil
+	}
+	return s.appendLocked(event.Event{Type: event.TypeMeta, Meta: &change})
+}
+
+// cleanMeta trims an edit and checks its sizes: a title is one line.
+func cleanMeta(change event.MetaChange) (event.MetaChange, error) {
+	if change.Title == nil && change.Description == nil {
+		return change, errors.New("set a title, a description, or both")
+	}
+	if change.Title != nil {
+		title := strings.Join(strings.Fields(*change.Title), " ")
+		if utf8.RuneCountInString(title) > maxMetaTitle {
+			return change, fmt.Errorf("a title has at most %d characters", maxMetaTitle)
+		}
+		change.Title = &title
+	}
+	if change.Description != nil {
+		description := strings.TrimSpace(*change.Description)
+		if utf8.RuneCountInString(description) > maxMetaDescription {
+			return change, fmt.Errorf(
+				"a description has at most %d characters", maxMetaDescription)
+		}
+		change.Description = &description
+	}
+	return change, nil
+}
+
+// same reports whether setting text would leave the field as it is.
+func same(current *event.Edited, text *string) bool {
+	if text == nil {
+		return true
+	}
+	if current == nil {
+		return *text == ""
+	}
+	return current.Text == *text
 }
 
 // Interrupt cancels turn if it is still running.
@@ -499,7 +595,8 @@ func (s *Session) appendWithin(e event.Event, limit int64) error {
 func durable(kind string) bool {
 	switch kind {
 	case event.TypeSession, event.TypeInput, event.TypeDecision, event.TypeTurnEnd,
-		event.TypeClose, event.TypeApproval, event.TypeQuestion, event.TypeAnswer:
+		event.TypeClose, event.TypeApproval, event.TypeQuestion, event.TypeAnswer,
+		event.TypeMeta:
 		return true
 	}
 	return false
