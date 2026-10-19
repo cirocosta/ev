@@ -54,7 +54,8 @@ use gpui::{
 
 actions!(ev_view, [Quit]);
 
-const USAGE: &str = "usage: ev-view [open SESSION | sessions | dump FILE | dump --live SESSION]";
+const USAGE: &str =
+    "usage: ev-view [open SESSION | settings | sessions | dump FILE | dump --live SESSION]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -64,8 +65,9 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => open_window(None),
-        ["open", session] => open_window(Some((*session).to_string())),
+        [] => open_window(None, false),
+        ["open", session] => open_window(Some((*session).to_string()), false),
+        ["settings"] => open_window(None, true),
         ["sessions"] => exit_on_error(cli::sessions()),
         ["dump", "--live", session] => exit_on_error(cli::dump(session, true)),
         ["dump", path] => exit_on_error(cli::dump(path, false)),
@@ -115,7 +117,7 @@ fn setup(cx: &mut App) {
     cx.set_global(layout::Panes::load());
 }
 
-fn open_window(open: Option<String>) {
+fn open_window(open: Option<String>, settings_only: bool) {
     Application::new()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
@@ -159,6 +161,11 @@ fn open_window(open: Option<String>) {
                     )],
                 },
             ]);
+            if settings_only {
+                settings::open(cx);
+                cx.activate(true);
+                return;
+            }
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(
                 WindowOptions {
