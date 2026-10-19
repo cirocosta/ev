@@ -153,15 +153,16 @@ func (m *Manager) initializeProject(
 		Cwd:      path,
 		Settings: request.Settings,
 		Workspace: &event.WorkspaceIntent{
-			Alias:        request.Alias,
-			Endpoint:     d.Repository,
-			EndpointHash: d.EndpointHash(),
-			Repository:   d.Identity(),
-			RequestHash:  requestHash(request),
-			BaseRef:      "refs/heads/" + d.BaseBranch,
-			ID:           request.ID,
-			Path:         path,
-			Branch:       "ev/task/" + request.ID,
+			Materialization: "git-copy-v1",
+			Alias:           request.Alias,
+			Endpoint:        d.Repository,
+			EndpointHash:    d.EndpointHash(),
+			Repository:      d.Identity(),
+			RequestHash:     requestHash(request),
+			BaseRef:         "refs/heads/" + d.BaseBranch,
+			ID:              request.ID,
+			Path:            path,
+			Branch:          "ev/task/" + request.ID,
 		},
 	}})
 	if err != nil {
@@ -181,6 +182,11 @@ func (m *Manager) provision(
 		return nil, err
 	}
 	defer func() { _ = p.close() }()
+	if p.state.Session.Workspace.Materialization != "git-copy-v1" {
+		return nil, errors.New(
+			"unsupported managed workspace layout; preserve data and inspect with a compatible binary",
+		)
+	}
 	if !p.state.Runnable() {
 		if err = m.provisionPending(ctx, p); err != nil {
 			return nil, errors.Join(err, p.recordFailure())
@@ -190,7 +196,7 @@ func (m *Manager) provision(
 		return nil, err
 	}
 	w := p.state.Session.Workspace
-	if err = m.deps.Projects.Verify(ctx, w); err != nil {
+	if err = m.deps.Projects.Verify(ctx, w, p.state.Workspace.RecipeKey); err != nil {
 		return nil, err
 	}
 	return m.publishManaged(p, env)
@@ -205,14 +211,22 @@ func (m *Manager) provisionPending(ctx context.Context, p *pendingJournal) error
 		}
 		if err = p.append(
 			event.Event{
-				Type:          event.TypeWorkspaceBase,
-				WorkspaceBase: &event.WorkspaceBase{Commit: commit},
+				Type: event.TypeWorkspaceBase,
+				WorkspaceBase: &event.WorkspaceBase{
+					Commit:    commit,
+					RecipeKey: project.RecipeKey(w, commit),
+				},
 			},
 		); err != nil {
 			return err
 		}
 	}
-	if err := m.deps.Projects.Checkout(ctx, w, p.state.Workspace.Commit); err != nil {
+	if err := m.deps.Projects.Checkout(
+		ctx,
+		w,
+		p.state.Workspace.Commit,
+		p.state.Workspace.RecipeKey,
+	); err != nil {
 		return err
 	}
 	instructions := managedInstructions(w.Path, m.deps.ConfigDir)
@@ -241,13 +255,14 @@ func (m *Manager) provisionPending(ctx context.Context, p *pendingJournal) error
 func (s *Session) verifyWorkspace() error {
 	s.mu.Lock()
 	info := s.state.Session
+	selected := s.state.Workspace
 	s.mu.Unlock()
 	if info.Workspace == nil && info.Discovery == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err := verifyManagedBinding(ctx, s.deps, info)
+	_, err := verifyManagedBinding(ctx, s.deps, info, selected)
 	return err
 }
 
@@ -269,7 +284,7 @@ func (m *Manager) cwdDiscovery(cwd string) (*event.DiscoveryContext, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := m.deps.Projects.Verify(ctx, info.Workspace); err != nil {
+	if err := m.deps.Projects.Verify(ctx, info.Workspace, info.Provisioning.RecipeKey); err != nil {
 		return nil, err
 	}
 	return &event.DiscoveryContext{
@@ -328,7 +343,7 @@ func (m *Manager) recoverRuntime(ctx context.Context, id string) (*Session, erro
 	if !p.state.Runnable() {
 		return nil, ErrProvisioning
 	}
-	if _, err := verifyManagedBinding(ctx, m.deps, p.state.Session); err != nil {
+	if _, err := verifyManagedBinding(ctx, m.deps, p.state.Session, p.state.Workspace); err != nil {
 		return nil, err
 	}
 	return m.publishManaged(p, os.Environ())
@@ -357,7 +372,7 @@ func (info *Info) managed(state event.State) {
 }
 
 func (m *Manager) publishManaged(p *pendingJournal, env []string) (*Session, error) {
-	w, err := recordedBinding(m.deps, p.state.Session)
+	w, _, err := recordedBinding(m.deps, p.state.Session, p.state.Workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -410,42 +425,47 @@ func existingProject(s *Session, request ProjectRequest) (*Session, error) {
 	return s, s.verifyWorkspace()
 }
 
-func recordedBinding(deps *Deps, info event.Session) (*event.WorkspaceIntent, error) {
+func recordedBinding(
+	deps *Deps,
+	info event.Session,
+	selected *event.WorkspaceState,
+) (*event.WorkspaceIntent, *event.WorkspaceState, error) {
 	if info.Workspace != nil {
-		return info.Workspace, nil
+		return info.Workspace, selected, nil
 	}
 	if info.Discovery == nil {
-		return nil, errors.New("missing managed discovery context")
+		return nil, nil, errors.New("missing managed discovery context")
 	}
 	file, err := openReadLog(filepath.Join(deps.Dir, info.Discovery.Owner+".jsonl"))
 	if err != nil {
-		return nil, errors.New("managed discovery owner is unavailable")
+		return nil, nil, errors.New("managed discovery owner is unavailable")
 	}
 	defer func() { _ = file.Close() }()
 	var owner Info
 	if err := peekPrefix(io.LimitReader(file, maxProvisioningBytes), &owner); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	w := owner.Workspace
 	if w == nil || owner.Provisioning == nil || !owner.Provisioning.Ready ||
 		w.ID != info.Discovery.Owner ||
 		w.Path != info.Discovery.Root ||
 		w.Repository != info.Discovery.Repository {
-		return nil, errors.New("managed discovery owner is not ready or its binding changed")
+		return nil, nil, errors.New("managed discovery owner is not ready or its binding changed")
 	}
 
-	return w, nil
+	return w, owner.Provisioning, nil
 }
 
 func verifyManagedBinding(
 	ctx context.Context,
 	deps *Deps,
 	info event.Session,
+	selected *event.WorkspaceState,
 ) (*event.WorkspaceIntent, error) {
 	if deps.Projects == nil {
 		return nil, errors.New("managed workspace verification unavailable")
 	}
-	w, err := recordedBinding(deps, info)
+	w, progress, err := recordedBinding(deps, info, selected)
 	if err != nil {
 		return nil, err
 	}
@@ -453,7 +473,10 @@ func verifyManagedBinding(
 	if err != nil || id != w.ID || root != w.Path {
 		return nil, errors.New("cwd no longer belongs to recorded managed workspace")
 	}
-	if err := deps.Projects.Verify(ctx, w); err != nil {
+	if progress == nil {
+		return nil, errors.New("missing selected workspace recipe")
+	}
+	if err := deps.Projects.Verify(ctx, w, progress.RecipeKey); err != nil {
 		return nil, err
 	}
 	return w, nil

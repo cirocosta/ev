@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,9 +18,11 @@ import (
 // Provisioner owns only Git resources, never session state or journals.
 // Callers must durably record intent and selected commit before Checkout.
 type Provisioner struct {
-	root  string
-	mu    sync.Mutex
-	locks map[string]chan struct{}
+	root       string
+	mu         sync.Mutex
+	locks      map[string]chan struct{}
+	copyOnly   bool
+	checkpoint func(string) error
 }
 
 // NewProvisioner establishes a canonical private managed root.
@@ -39,16 +40,29 @@ func NewProvisioner(root string) (*Provisioner, error) {
 	if err := privateDirectory(resolved); err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"repositories", "workspaces"} {
-		path := filepath.Join(resolved, name)
-		if err := os.Mkdir(path, 0o700); err != nil && !os.IsExist(err) {
-			return nil, err
-		}
-		if err := privateDirectory(path); err != nil {
-			return nil, err
-		}
+	if err := establishContainers(resolved); err != nil {
+		return nil, err
+	}
+	if err := syncDirectory(resolved); err != nil {
+		return nil, err
+	}
+	if err := syncDirectory(filepath.Dir(resolved)); err != nil {
+		return nil, err
 	}
 	return &Provisioner{root: resolved, locks: make(map[string]chan struct{})}, nil
+}
+
+func establishContainers(resolved string) error {
+	for _, name := range []string{"repositories", "workspaces", "seeds", "staging", "owners"} {
+		path := filepath.Join(resolved, name)
+		if err := os.Mkdir(path, 0o700); err != nil && !os.IsExist(err) {
+			return err
+		}
+		if err := privateDirectory(path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Path returns the contained deterministic workspace path for a validated ID.
@@ -93,6 +107,11 @@ func (p *Provisioner) lock(ctx context.Context, hash string) (func(), error) {
 }
 
 func (p *Provisioner) binding(w *event.WorkspaceIntent) (string, error) {
+	if w.Materialization != "git-copy-v1" {
+		return "", errors.New(
+			"unsupported managed workspace layout; preserve data and inspect with a compatible binary",
+		)
+	}
 	d := Definition{
 		Repository: w.Endpoint,
 		BaseBranch: strings.TrimPrefix(w.BaseRef, "refs/heads/"),
@@ -106,10 +125,8 @@ func (p *Provisioner) binding(w *event.WorkspaceIntent) (string, error) {
 		w.Branch != "ev/task/"+w.ID {
 		return "", errors.New("managed binding does not match owned paths and endpoint")
 	}
-	for _, name := range []string{"repositories", "workspaces"} {
-		if err := privateDirectory(filepath.Join(p.root, name)); err != nil {
-			return "", err
-		}
+	if err := privateDirectory(filepath.Join(p.root, "workspaces")); err != nil {
+		return "", err
 	}
 	return filepath.Join(p.root, "repositories", w.EndpointHash+".git"), nil
 }
@@ -148,7 +165,29 @@ func (p *Provisioner) Select(ctx context.Context, w *event.WorkspaceIntent) (str
 	if _, err := git(ctx, repo, "update-ref", "refs/ev/keep/"+w.ID, commit); err != nil {
 		return "", err
 	}
+	if len(commit) != 40 {
+		return "", errors.New("unsupported Git object format; SHA-1 required")
+	}
+	if err := safeAdmin(ctx, repo); err != nil {
+		return "", err
+	}
+	if err := p.syncAcquisition(ctx, repo); err != nil {
+		return "", err
+	}
 	return commit, nil
+}
+
+func (p *Provisioner) syncAcquisition(ctx context.Context, repo string) error {
+	if err := p.barrier("acquisition"); err != nil {
+		return err
+	}
+	if err := p.syncAcquisitionContents(ctx, repo); err != nil {
+		return err
+	}
+	if err := p.barrier("acquisition-sync-parent"); err != nil {
+		return err
+	}
+	return syncDirectory(filepath.Dir(repo))
 }
 
 func ensureRepository(ctx context.Context, path, endpoint string) error {
@@ -161,71 +200,37 @@ func ensureRepository(ctx context.Context, path, endpoint string) error {
 	return validateRepository(ctx, path, endpoint)
 }
 
-// Checkout reconciles only the recorded selected commit, never a fresh base.
-func (p *Provisioner) Checkout(ctx context.Context, w *event.WorkspaceIntent, commit string) error {
-	repo, err := p.binding(w)
-	if err != nil {
-		return err
+// Checkout materializes only the recorded selection, never a moving branch.
+func (p *Provisioner) Checkout(
+	ctx context.Context,
+	w *event.WorkspaceIntent,
+	commit string,
+	recipe string,
+) error {
+	key := RecipeKey(w, commit)
+	if recipe != key {
+		return errors.New("recorded materialization recipe changed")
 	}
-	unlock, err := p.lock(ctx, w.EndpointHash)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := ensureRepository(ctx, repo, w.Endpoint); err != nil {
-		return err
-	}
-	resolved, err := git(ctx, repo, "rev-parse", "--verify", commit+"^{commit}")
-	if err != nil || strings.TrimSpace(resolved) != commit {
-		return errors.New("recorded base object is unavailable; inspect managed repository")
-	}
-	if _, err := git(ctx, repo, "update-ref", "refs/ev/keep/"+w.ID, commit); err != nil {
+	if _, err := p.binding(w); err != nil {
 		return err
 	}
 	if _, err := os.Lstat(w.Path); err == nil {
-		return p.verifyCheckout(ctx, w, repo)
+		if err := p.Verify(ctx, w, recipe); err != nil {
+			return err
+		}
+		return p.syncPublished(ctx, w.Path)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if err := addWorktree(ctx, repo, w, commit); err != nil {
-		return err
-	}
-	return p.verifyCheckout(ctx, w, repo)
+	return p.materialize(ctx, w, commit, key)
 }
 
-// Verify checks association without fetching, resetting, or requiring original HEAD.
-func (p *Provisioner) Verify(ctx context.Context, w *event.WorkspaceIntent) error {
-	repo, err := p.binding(w)
-	if err != nil {
+// Verify permits user edits, staging, commits and branch changes after publication.
+func (p *Provisioner) Verify(ctx context.Context, w *event.WorkspaceIntent, recipe string) error {
+	if _, err := p.binding(w); err != nil {
 		return err
 	}
-	return p.verify(ctx, w, repo)
-}
-
-func (p *Provisioner) verify(ctx context.Context, w *event.WorkspaceIntent, repo string) error {
-	if err := validateRepository(ctx, repo, w.Endpoint); err != nil {
-		return err
-	}
-	if err := worktreeFiles(w.Path); err != nil {
-		return errors.New("managed workspace is missing or unsafe; restore it manually")
-	}
-	common, err := git(ctx, w.Path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil || strings.TrimSpace(common) != repo {
-		return errors.New("managed workspace association changed; inspect it manually")
-	}
-	if err := verifyWorktreeLink(ctx, w.Path, repo); err != nil {
-		return err
-	}
-	registry, err := git(ctx, repo, "worktree", "list", "--porcelain")
-	if err != nil {
-		return err
-	}
-	for _, entry := range strings.Split(registry, "\n\n") {
-		if strings.HasPrefix(entry, "worktree "+w.Path+"\n") {
-			return nil
-		}
-	}
-	return errors.New("managed workspace is not registered; inspect it manually")
+	return verifyPublished(ctx, w, recipe)
 }
 
 // git keeps authentication/routing config but strips repository/config injection.
@@ -335,7 +340,15 @@ func initializeRepository(ctx context.Context, path, endpoint string) error {
 			"managed repository staging exists or is unavailable; inspect it manually",
 		)
 	}
-	if _, err := git(ctx, "", "init", "--bare", "--template=", staging); err != nil {
+	if _, err := git(
+		ctx,
+		"",
+		"init",
+		"--bare",
+		"--object-format=sha1",
+		"--template=",
+		staging,
+	); err != nil {
 		return err
 	}
 	if _, err := git(ctx, staging, "config", "remote.origin.url", endpoint); err != nil {
@@ -344,7 +357,10 @@ func initializeRepository(ctx context.Context, path, endpoint string) error {
 	if _, err := git(ctx, staging, "config", "ev.managed", "1"); err != nil {
 		return err
 	}
-	if err := os.Rename(staging, path); err != nil {
+	if err := syncTree(ctx, staging); err != nil {
+		return err
+	}
+	if err := publishDirectory(staging, path); err != nil {
 		return err
 	}
 	dir, err := os.Open(filepath.Dir(path))
@@ -386,23 +402,6 @@ func (p *Provisioner) Boundary(cwd string) (string, string, error) {
 	return id, path, nil
 }
 
-func addWorktree(ctx context.Context, repo string, w *event.WorkspaceIntent, commit string) error {
-	branch, err := git(ctx, repo, "show-ref", "--verify", "--hash", "refs/heads/"+w.Branch)
-	if err == nil && strings.TrimSpace(branch) != commit {
-		return errors.New("task branch differs from selected base; inspect it manually")
-	}
-	args := []string{"worktree", "add"}
-	if err != nil {
-		args = append(args, "-b", w.Branch, w.Path, commit)
-	} else {
-		args = append(args, w.Path, w.Branch)
-	}
-	if _, err := git(ctx, repo, args...); err != nil {
-		return err
-	}
-	return nil
-}
-
 func checkFilter(ctx context.Context, dir string, env, prefix []string, key string) error {
 	if strings.HasSuffix(key, ".required") {
 		value, e := runGit(ctx, dir, env, append(prefix, "config", "--bool", "--get", key))
@@ -416,7 +415,12 @@ func checkFilter(ctx context.Context, dir string, env, prefix []string, key stri
 }
 
 func lockRepository(ctx context.Context, path string) (func(), error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	d, err := openDirectory(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer d.close()
+	file, err := openRegularAt(d, filepath.Base(path), syscall.O_CREAT|syscall.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -448,6 +452,9 @@ func validateRepository(ctx context.Context, path, endpoint string) error {
 	if err := privateDirectory(path); err != nil {
 		return err
 	}
+	if err := safeAdmin(ctx, path); err != nil {
+		return err
+	}
 	marker, err := git(ctx, path, "config", "--local", "--get", "ev.managed")
 	if err != nil || strings.TrimSpace(marker) != "1" {
 		return errors.New("unowned managed cache; inspect it manually")
@@ -475,63 +482,4 @@ func privateDirectory(path string) error {
 		return errors.New("managed directory must be private (mode 0700); correct its permissions")
 	}
 	return nil
-}
-
-func worktreeFiles(path string) error {
-	if err := plainDirectory(path); err != nil {
-		return err
-	}
-	info, err := os.Lstat(filepath.Join(path, ".git"))
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
-		return errors.New("managed worktree git file is missing or unsafe")
-	}
-	return nil
-}
-
-func (p *Provisioner) verifyCheckout(
-	ctx context.Context,
-	w *event.WorkspaceIntent,
-	repo string,
-) error {
-	if err := p.verify(ctx, w, repo); err != nil {
-		return err
-	}
-	branch, err := git(ctx, w.Path, "symbolic-ref", "--quiet", "HEAD")
-	if err != nil || strings.TrimSpace(branch) != "refs/heads/"+w.Branch {
-		return errors.New("pending task branch changed; inspect workspace manually")
-	}
-	return nil
-}
-
-func verifyWorktreeLink(ctx context.Context, path, repo string) error {
-	actual, err := git(ctx, path, "rev-parse", "--absolute-git-dir")
-	if err != nil {
-		return err
-	}
-	actual = strings.TrimSpace(actual)
-	rel, err := filepath.Rel(filepath.Join(repo, "worktrees"), actual)
-	if err != nil || !filepath.IsLocal(rel) {
-		return errors.New("worktree git directory is outside managed registry")
-	}
-	if err := plainDirectory(actual); err != nil {
-		return err
-	}
-	data, err := readGitLink(filepath.Join(actual, "gitdir"))
-	if err != nil || strings.TrimSpace(string(data)) != filepath.Join(path, ".git") {
-		return errors.New("worktree registry does not point back to workspace")
-	}
-	return nil
-}
-
-func readGitLink(path string) ([]byte, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
-		return nil, errors.New("managed git link is not a bounded regular file")
-	}
-	return io.ReadAll(io.LimitReader(file, 4097))
 }
