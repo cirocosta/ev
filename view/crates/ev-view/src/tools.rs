@@ -188,6 +188,12 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
     }
 }
 
+/// The result of a call that finished and took effect: neither failed
+/// nor interrupted.
+pub fn succeeded(result: Option<&ToolResult>) -> Option<&ToolResult> {
+    result.filter(|r| !r.failed && !r.interrupted)
+}
+
 /// Whether a call shows as a diff: a file change the server described,
 /// or an edit of an older log, before it failed.
 pub fn has_diff(call: &ToolCall, result: Option<&ToolResult>) -> bool {
@@ -254,7 +260,7 @@ const SLOW_CASE_MS: i64 = 100;
 
 /// The tests a finished shell run reported, from its facts.
 pub fn tests(call: &ToolCall, result: Option<&ToolResult>) -> Option<Tests> {
-    let result = result.filter(|r| !r.failed && !r.interrupted)?;
+    let result = succeeded(result)?;
     let facts = facts(result)?.tests.as_ref()?;
     (call.name == "shell" && facts.totals.tests > 0).then(|| test_view(facts))
 }
@@ -338,7 +344,7 @@ pub enum Tone {
 /// 420`, from the facts the server recorded, else from the call and its
 /// result text. A call that failed or still runs has none.
 pub fn details(call: &ToolCall, result: Option<&ToolResult>) -> Vec<(String, Tone)> {
-    let Some(result) = result.filter(|r| !r.failed && !r.interrupted) else {
+    let Some(result) = succeeded(result) else {
         return Vec::new();
     };
     let facts = facts(result);
@@ -367,7 +373,7 @@ pub fn details(call: &ToolCall, result: Option<&ToolResult>) -> Vec<(String, Ton
         "memory" => facts
             .and_then(|f| f.memory.as_ref())
             .map(|m| match m.action.as_str() {
-                "search" => vec![(lines_of(m.facts.len(), "fact", "facts"), Tone::Faint)],
+                "search" => vec![(plural(m.facts.len(), "fact", "facts"), Tone::Faint)],
                 _ => m
                     .facts
                     .iter()
@@ -388,8 +394,14 @@ fn lines(n: u64) -> String {
     plural(n, "line", "lines")
 }
 
-fn plural(n: u64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
+/// `n` and its noun, singular for one: `1 file`, `3 files`.
+pub fn plural<N: Copy + std::fmt::Display + PartialEq + From<u8>>(
+    n: N,
+    one: &str,
+    many: &str,
+) -> String {
+    let noun = if n == N::from(1) { one } else { many };
+    format!("{n} {noun}")
 }
 
 /// What a search found, such as `14 matches in 6 files`.
@@ -438,7 +450,7 @@ fn count_results(text: &str) -> (u64, u64, bool) {
 /// The lines a file call added and removed: the server's count, else one
 /// from the call's arguments that skips common head and tail lines.
 pub fn changes(call: &ToolCall, result: Option<&ToolResult>) -> (u64, u64) {
-    let Some(result) = result.filter(|r| !r.failed && !r.interrupted) else {
+    let Some(result) = succeeded(result) else {
         return (0, 0);
     };
     if let Some(edit) = facts(result).and_then(|f| f.edit.as_ref()) {
@@ -504,9 +516,7 @@ pub fn memory_verb(action: &str) -> &'static str {
 /// Whether a call wrote to memory, which the transcript shows on its own
 /// line rather than folded among other calls.
 pub fn writes_memory(call: &ToolCall, result: Option<&ToolResult>) -> bool {
-    call.name == "memory"
-        && argument(call, "action") != "search"
-        && result.is_some_and(|r| !r.failed && !r.interrupted)
+    call.name == "memory" && argument(call, "action") != "search" && succeeded(result).is_some()
 }
 
 /// What a call did, as a past-tense verb.
@@ -522,10 +532,6 @@ pub fn verb(name: &str) -> &str {
         "machines" => "Listed machines",
         other => other,
     }
-}
-
-fn lines_of(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// A run of calls in a few words, such as `ran 3 commands, read 2
@@ -555,7 +561,7 @@ pub fn tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
                 "memory" => ("used memory", "time", "times"),
                 other => return format!("{other} {n}x"),
             };
-            format!("{verb} {n} {}", if n == 1 { one } else { many })
+            format!("{verb} {}", plural(n, one, many))
         })
         .collect();
     parts.join(", ")

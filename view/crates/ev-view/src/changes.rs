@@ -156,10 +156,7 @@ pub fn build(sources: Vec<Source>, transcripts: &[&Transcript]) -> Changes {
 /// The path and line counts of a file change that took effect.
 fn edit(item: &Item) -> Option<(&str, u64, u64)> {
     let Item::Tool(tool) = item else { return None };
-    let result = tool
-        .result
-        .as_ref()
-        .filter(|r| !r.failed && !r.interrupted)?;
+    let result = crate::tools::succeeded(tool.result.as_ref())?;
     let edit = result.facts.as_ref()?.edit.as_ref()?;
     Some((edit.path.as_str(), edit.added, edit.removed))
 }
