@@ -372,17 +372,21 @@ func TestQuestionsAnswerWithTheirOptions(t *testing.T) {
 // newer proposal opens and empties it when none is open.
 func TestMemoryProposalsCountInOneSlot(t *testing.T) {
 	c, _, _ := newCenter(t)
-	c.Proposals(2, "p2", "Forget: the old build flag")
+	c.Proposals(2, "p2", "Forget: the old build flag", Target{Repo: "github.com/c/ev"})
 	n, ok := c.Get(MemorySlot)
 	if !ok || n.Title != "2 memory proposals" || n.Kind != KindMemory || n.Read {
 		t.Fatalf("open: %+v", n)
 	}
+	if len(n.Actions) != 1 || n.Actions[0].Effect != EffectOpen ||
+		n.Target.Repo != "github.com/c/ev" {
+		t.Fatalf("the proposals open where their cards show: %+v %+v", n.Actions, n.Target)
+	}
 	c.Read([]string{MemorySlot}, false)
-	c.Proposals(1, "p2", "Forget: the old build flag")
+	c.Proposals(1, "p2", "Forget: the old build flag", Target{Repo: "github.com/c/ev"})
 	if n, _ := c.Get(MemorySlot); !n.Read || n.Title != "1 memory proposal" {
 		t.Errorf("one decided: %+v", n)
 	}
-	c.Proposals(0, "", "")
+	c.Proposals(0, "", "", Target{})
 	if _, ok := c.Get(MemorySlot); ok {
 		t.Error("the slot stays with none open")
 	}

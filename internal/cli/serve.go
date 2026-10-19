@@ -225,11 +225,15 @@ func machineName() string {
 func proposals(center *notify.Center, store *memory.Store) {
 	open := store.Proposals()
 	if len(open) == 0 {
-		center.Proposals(0, "", "")
+		center.Proposals(0, "", "", notify.Target{})
 		return
 	}
 	newest := open[len(open)-1]
-	center.Proposals(len(open), newest.ID, newest.Reason)
+	target := notify.Target{Session: newest.Session, Machine: store.Machine}
+	if newest.Session == "" && newest.Level == event.LevelProject {
+		target.Repo = newest.Scope
+	}
+	center.Proposals(len(open), newest.ID, newest.Reason, target)
 }
 
 // watchProposals keeps the notification of memory's proposals as the

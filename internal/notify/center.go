@@ -328,9 +328,10 @@ func (c *Center) machineLocked(name string, online bool) {
 }
 
 // Proposals tells the center how many proposals of memory's
-// consolidation are open, and the newest one's id and words; none
-// empties the slot, and a newer proposal raises it again.
-func (c *Center) Proposals(open int, newest, words string) {
+// consolidation are open, and the newest one's id, words, and where its
+// cards show: a session, a project by Repo, or the machine; none empties
+// the slot, and a newer proposal raises it again.
+func (c *Center) Proposals(open int, newest, words string, target Target) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if open == 0 {
@@ -347,6 +348,10 @@ func (c *Center) Proposals(open int, newest, words string) {
 		Title:  title,
 		Detail: join("Consolidation suggests facts to forget or promote", oneLine(words, 160)),
 		State:  "proposal:" + newest,
+		Target: target,
+		Actions: []Action{{
+			ID: "open", Label: "Open", Effect: EffectOpen, Primary: true,
+		}},
 	})
 }
 
