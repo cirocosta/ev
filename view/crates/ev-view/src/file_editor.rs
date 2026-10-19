@@ -485,7 +485,7 @@ impl FileEditor {
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.insert {
-            self.replace_text_in_range(None, "\n", window, cx);
+            self.replace_text_in_range(None, self.buffer.newline(), window, cx);
         } else {
             self.sync_command("enter", cx);
         }
@@ -502,6 +502,12 @@ impl FileEditor {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            // pasted lines end as the file's do.
+            let text = if self.buffer.newline() == "\n" {
+                text
+            } else {
+                text.replace("\r\n", "\n").replace('\n', "\r\n")
+            };
             self.insert_from_clipboard(&text, window, cx);
         }
     }
@@ -1494,6 +1500,30 @@ mod review_regressions {
             assert_eq!(editor.cursor(), 9);
             editor.step_row(false, false, cx);
             assert_eq!(editor.cursor(), 4);
+        });
+    }
+
+    #[gpui::test]
+    fn crlf_lines_draw_without_the_return_and_enter_keeps_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.bind_keys(bindings()));
+        let (editor, cx) =
+            cx.add_window_view(|_, cx| FileEditor::new("ab\r\ncd\r\n".into(), 1, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, _| {
+            let shaped = editor.shaped.as_ref().unwrap();
+            assert!(shaped.lines.iter().all(|l| l.map.last().unwrap().0 <= 2));
+        });
+        cx.simulate_keystrokes("$ a enter");
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("escape");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.text(), "ab\r\nx\r\ncd\r\n");
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("1\n2".into()));
+        cx.simulate_keystrokes("cmd-v escape");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.text(), "ab\r\n1\r\n2x\r\ncd\r\n");
         });
     }
 }
