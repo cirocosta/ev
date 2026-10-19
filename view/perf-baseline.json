@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows",
   "cases": {
     "changes.open": {
       "p50_us": 2731,
@@ -95,9 +95,9 @@
       "samples": 400
     },
     "session.stream": {
-      "p50_us": 3476,
-      "p95_us": 6256,
-      "max_us": 6611,
+      "p50_us": 965,
+      "p95_us": 1022,
+      "max_us": 2824,
       "samples": 416
     },
     "sidebar.card": {
