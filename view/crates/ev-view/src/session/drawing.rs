@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use ev_protocol::{Entry, Item, Turn};
 use gpui::{
-    AnyElement, ElementId, Entity, IntoElement, ParentElement, Pixels, Styled, Window, div, list,
-    px,
+    AnyElement, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
+    Window, div, list, px,
 };
 
 use super::rows::{
@@ -244,7 +244,12 @@ impl SessionView {
                 let markdown = if top {
                     self.answer_blocks(ix, key, &blocks, &diagrams, view)
                 } else {
-                    markdown::render(&blocks, &diagrams)
+                    cards::selection_item(
+                        view.entity_id(),
+                        key,
+                        markdown::render(&blocks, &diagrams),
+                    )
+                    .into_any_element()
                 };
                 let card = cards::assistant(ix, text, markdown, *interrupted);
                 if key.call.is_none() {
@@ -373,10 +378,12 @@ impl SessionView {
             .unwrap_or_default()
             .grouped(&[kept, tail]);
         let markdown = markdown::render_parts(&[blocks], &diagrams);
-        if part > 0 {
-            return markdown;
-        }
-        cards::assistant(ix, &self.streamed.text, markdown, false)
+        let body = if part == 0 {
+            cards::assistant(ix, &self.streamed.text, markdown, false)
+        } else {
+            markdown
+        };
+        stream_part(view.entity_id(), stream_key(&self.transcript), part, body).into_any_element()
     }
 
     fn tool_card(
@@ -662,4 +669,69 @@ fn nest(body: AnyElement) -> AnyElement {
             .child(body),
     )
     .into_any_element()
+}
+
+/// Keeps each live block's selection separate, even when list rows move.
+fn stream_part(
+    session: gpui::EntityId,
+    key: Option<Key>,
+    part: usize,
+    body: AnyElement,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(ElementId::NamedInteger(
+            format!("stream-selection-{session:?}-{key:?}").into(),
+            part as u64,
+        ))
+        .child(body)
+}
+
+#[cfg(test)]
+mod selection_identity_tests {
+    use super::*;
+    use gpui::{Context, MouseButton, Render, TestAppContext};
+
+    struct StreamParts;
+
+    impl Render for StreamParts {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().flex().flex_col().children((0..3).map(|part| {
+                stream_part(
+                    cx.entity_id(),
+                    Some(Key::top(0, 1)),
+                    part,
+                    markdown::render_parts(
+                        &[&markdown::parse(&format!("stream part {part}"))],
+                        &markdown::Diagrams::default(),
+                    ),
+                )
+                .debug_selector(move || format!("stream-part-{part}"))
+            }))
+        }
+    }
+
+    #[gpui::test]
+    fn streaming_parts_have_independent_selection_state(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| StreamParts);
+        cx.update(|window, cx| window.draw(cx).clear());
+        for part in 0..3 {
+            let bounds = cx
+                .debug_bounds(match part {
+                    0 => "stream-part-0",
+                    1 => "stream-part-1",
+                    _ => "stream-part-2",
+                })
+                .unwrap();
+            let from = bounds.origin + gpui::point(px(1.), px(8.));
+            let to = from + gpui::point(px(200.), px(0.));
+            cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_keystrokes("cmd-c");
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some(format!("stream part {part}")),
+            );
+        }
+    }
 }

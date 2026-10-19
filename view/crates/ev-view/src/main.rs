@@ -41,6 +41,7 @@ mod refs;
 mod review;
 mod root;
 mod routines;
+mod selection;
 mod session;
 mod settings;
 mod subagent;

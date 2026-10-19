@@ -430,7 +430,12 @@ const BLEED: f32 = super::code_text::PAD_X;
 const _: () = assert!(BLEED >= super::code_text::PAD_X);
 
 /// A cell's text with its code on the fill prose gives it.
-fn filled(cell: &Inline, base: Face, color: Rgba) -> super::code_text::CodeText {
+fn filled(
+    cell: &Inline,
+    base: Face,
+    color: Rgba,
+    selection: Option<&crate::selection::Selection>,
+) -> super::code_text::CodeText {
     let code = cell
         .spans
         .iter()
@@ -438,9 +443,16 @@ fn filled(cell: &Inline, base: Face, color: Rgba) -> super::code_text::CodeText 
         .map(|(range, _)| range.clone())
         .collect();
     let text = cell_text(cell, base, color);
+    let selection = selection.cloned();
+    let content = cell.text.clone();
     super::code_text::CodeText::new(code, move |_| {
         let layout = text.layout().clone();
-        (text.into_any_element(), layout)
+        let child = text.into_any_element();
+        let child = match &selection {
+            Some(selection) => selection.styled(content.into(), child, layout.clone()),
+            None => child,
+        };
+        (child, layout)
     })
 }
 
@@ -461,6 +473,7 @@ pub(super) fn render(
     head: &[Inline],
     rows: &[Vec<Inline>],
     widths: &Widths,
+    selection: Option<&crate::selection::Selection>,
 ) -> AnyElement {
     let columns = widths.columns(head, rows);
     let count = columns.len();
@@ -492,7 +505,7 @@ pub(super) fn render(
                                 Some(Align::Right) => cell_div.text_right(),
                                 _ => cell_div,
                             }
-                            .child(filled(cell, base, color))
+                            .child(filled(cell, base, color, selection))
                         }),
                 ),
         )

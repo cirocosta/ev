@@ -1073,6 +1073,10 @@ impl Element for FileEditorElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
+        style.flex_grow = 1.;
+        style.flex_shrink = 1.;
+        style.flex_basis = relative(0.).into();
+        style.min_size.height = px(0.).into();
         let id = window.request_measured_layout(style, |known, available, _, _| {
             let definite = |space, fallback| match space {
                 AvailableSpace::Definite(length) => length,
@@ -1517,6 +1521,21 @@ mod boundary_tests {
                 assert_eq!(editor.text(), "😀");
             });
         });
+    }
+
+    #[gpui::test]
+    fn viewport_fills_the_editor_below_status_after_resize(cx: &mut TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("row\n".repeat(200), 1, cx));
+        for height in [900., 400., 1200.] {
+            cx.simulate_resize(size(px(800.), px(height)));
+            cx.update(|window, cx| window.draw(cx).clear());
+            editor.read_with(cx, |editor, _| {
+                let shaped = editor.shaped.as_ref().expect("viewport painted");
+                assert!(shaped.bounds.origin.y > px(0.), "status stays above text");
+                assert_eq!(shaped.bounds.bottom(), px(height));
+                assert_eq!(shaped.lines.len(), editor.visible_rows);
+            });
+        }
     }
 
     #[gpui::test]

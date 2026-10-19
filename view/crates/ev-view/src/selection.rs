@@ -1,0 +1,958 @@
+//! Focused, read-only selection within one answer or output panel.
+
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Bounds, ClipboardItem, DispatchPhase, Element, ElementId, FocusHandle,
+    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    SharedString, StyledText, TextLayout, Window, fill, point, px, size,
+};
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::theme;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Position {
+    leaf: usize,
+    byte: usize,
+}
+
+struct State {
+    focus: FocusHandle,
+    anchor: Position,
+    end: Position,
+    dragging: bool,
+    dragged: bool,
+    down: Point<Pixels>,
+    source: Vec<SharedString>,
+}
+
+struct LeafLayout {
+    text: SharedString,
+    layout: TextLayout,
+    row_offsets: Vec<Pixels>,
+}
+
+impl LeafLayout {
+    fn align(&mut self, align: gpui::TextAlign) {
+        self.row_offsets.clear();
+        if align == gpui::TextAlign::Left {
+            return;
+        }
+        let mut offset = 0;
+        for logical in self.text.split_inclusive('\n') {
+            let Some(line) = self.layout.line_layout_for_index(offset) else {
+                break;
+            };
+            let mut left = px(0.);
+            for right in line
+                .wrap_boundaries
+                .iter()
+                .map(|boundary| {
+                    line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix]
+                        .position
+                        .x
+                })
+                .chain([line.unwrapped_layout.width])
+            {
+                let extra = self.layout.bounds().size.width - (right - left);
+                self.row_offsets.push(if align == gpui::TextAlign::Center {
+                    extra / 2.
+                } else {
+                    extra
+                });
+                left = right;
+            }
+            offset += logical.len();
+        }
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // rows are nonnegative pixel offsets
+    fn row_offset(&self, y: Pixels) -> Pixels {
+        if self.row_offsets.is_empty() {
+            return px(0.);
+        }
+        let row = (f32::from(y - self.layout.bounds().top()) / f32::from(self.layout.line_height()))
+            .max(0.) as usize;
+        self.row_offsets[row.min(self.row_offsets.len() - 1)]
+    }
+
+    fn rectangles(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        let mut rects = rectangles(&self.layout, &self.text, range);
+        if !self.row_offsets.is_empty() {
+            for rect in &mut rects {
+                rect.origin.x += self.row_offset(rect.top());
+                // newline highlights end at the text box, not beyond its aligned edge.
+                rect.size.width = rect
+                    .size
+                    .width
+                    .min((self.layout.bounds().right() - rect.left()).max(px(0.)));
+            }
+        }
+        rects
+    }
+}
+
+#[derive(Default)]
+struct Frame {
+    state: Option<Rc<RefCell<State>>>,
+    texts: Vec<LeafLayout>,
+}
+
+/// The ordered text layouts belonging to a single selection boundary.
+#[derive(Clone, Default)]
+pub struct Selection(Rc<RefCell<Frame>>);
+
+impl Selection {
+    pub fn text(&self, text: StyledText, content: impl Into<SharedString>) -> AnyElement {
+        let layout = text.layout().clone();
+        self.styled(content.into(), text.into_any_element(), layout)
+    }
+
+    pub fn styled(&self, text: SharedString, child: AnyElement, layout: TextLayout) -> AnyElement {
+        Leaf {
+            selection: self.clone(),
+            child,
+            text,
+            layout,
+            index: 0,
+        }
+        .into_any_element()
+    }
+
+    pub fn dragged(&self) -> bool {
+        self.0
+            .borrow()
+            .state
+            .as_ref()
+            .is_some_and(|state| state.borrow().dragged)
+    }
+
+    fn range(&self, leaf: usize) -> Range<usize> {
+        let frame = self.0.borrow();
+        let Some(state) = &frame.state else {
+            return 0..0;
+        };
+        let state = state.borrow();
+        let (start, end) = ordered(state.anchor, state.end);
+        if leaf < start.leaf || leaf > end.leaf {
+            return 0..0;
+        }
+        let len = frame.texts[leaf].text.len();
+        let from = if leaf == start.leaf {
+            start.byte.min(len)
+        } else {
+            0
+        };
+        let to = if leaf == end.leaf {
+            end.byte.min(len)
+        } else {
+            len
+        };
+        from..to
+    }
+
+    fn copied(&self) -> String {
+        let count = self.0.borrow().texts.len();
+        let mut parts = Vec::new();
+        for leaf in 0..count {
+            let range = self.range(leaf);
+            if !range.is_empty() {
+                let frame = self.0.borrow();
+                if let Some(text) = frame.texts[leaf].text.get(range) {
+                    parts.push(text.to_string());
+                }
+            }
+        }
+        parts.join("\n\n")
+    }
+
+    fn position(&self, at: Point<Pixels>) -> Option<Position> {
+        let frame = self.0.borrow();
+        let (leaf, text) = frame.texts.iter().enumerate().min_by(|(_, a), (_, b)| {
+            distance(a.layout.bounds(), at).total_cmp(&distance(b.layout.bounds(), at))
+        })?;
+        let byte = text
+            .layout
+            .index_for_position(at - point(text.row_offset(at.y), px(0.)))
+            .unwrap_or_else(|index| index);
+        let byte = boundary(&text.text, byte);
+        Some(Position { leaf, byte })
+    }
+}
+
+fn ordered(a: Position, b: Position) -> (Position, Position) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+fn boundary(text: &str, byte: usize) -> usize {
+    if byte >= text.len() {
+        return text.len();
+    }
+    text.grapheme_indices(true)
+        .map(|(at, _)| at)
+        .take_while(|&at| at <= byte)
+        .last()
+        .unwrap_or(0)
+}
+
+fn distance(bounds: Bounds<Pixels>, at: Point<Pixels>) -> f32 {
+    let dx = (bounds.left() - at.x)
+        .max(at.x - bounds.right())
+        .max(px(0.));
+    let dy = (bounds.top() - at.y)
+        .max(at.y - bounds.bottom())
+        .max(px(0.));
+    f32::from(dx) * f32::from(dx) + f32::from(dy) * f32::from(dy)
+}
+
+impl Selection {
+    fn listen(&self, hitbox: &Hitbox, window: &mut Window) {
+        let selection = self.clone();
+        let hitbox = hitbox.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+            if phase == DispatchPhase::Bubble
+                && event.button == MouseButton::Left
+                && hitbox.is_hovered(window)
+                && selection.contains(event.position)
+            {
+                selection.begin(event.position, window);
+            }
+        });
+        let selection = self.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+            if phase == DispatchPhase::Capture {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    selection.extend(event.position, window);
+                } else {
+                    selection
+                        .0
+                        .borrow()
+                        .state
+                        .as_ref()
+                        .unwrap()
+                        .borrow_mut()
+                        .dragging = false;
+                }
+            }
+        });
+        let selection = self.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, _| {
+            if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                selection.extend(event.position, window);
+                let frame = selection.0.borrow();
+                // references must see release to clear their pending click state.
+                frame.state.as_ref().unwrap().borrow_mut().dragging = false;
+            }
+        });
+        let selection = self.clone();
+        window.on_key_event(move |event: &KeyDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                selection.key(event, window, cx);
+            }
+        });
+    }
+
+    fn validate(&self) {
+        let frame = self.0.borrow();
+        let mut state = frame.state.as_ref().unwrap().borrow_mut();
+        if !state.source.is_empty()
+            && !frame
+                .texts
+                .iter()
+                .map(|text| &text.text)
+                .eq(state.source.iter())
+        {
+            state.anchor = Position::default();
+            state.end = Position::default();
+            state.dragging = false;
+            state.source.clear();
+        }
+    }
+
+    fn contains(&self, at: Point<Pixels>) -> bool {
+        self.0
+            .borrow()
+            .texts
+            .iter()
+            .any(|text| text.layout.bounds().contains(&at))
+    }
+
+    fn begin(&self, at: Point<Pixels>, window: &mut Window) {
+        let Some(position) = self.position(at) else {
+            return;
+        };
+        let frame = self.0.borrow();
+        let mut state = frame.state.as_ref().unwrap().borrow_mut();
+        window.focus(&state.focus);
+        state.anchor = position;
+        state.end = position;
+        state.down = at;
+        state.source = frame.texts.iter().map(|text| text.text.clone()).collect();
+        state.dragged = false;
+        state.dragging = true;
+        window.refresh();
+    }
+
+    fn extend(&self, at: Point<Pixels>, window: &mut Window) {
+        let frame = self.0.borrow();
+        let mut state = frame.state.as_ref().unwrap().borrow_mut();
+        if !state.dragging {
+            return;
+        }
+        state.dragged |= (at.x - state.down.x).abs() + (at.y - state.down.y).abs() > px(3.);
+        drop(state);
+        drop(frame);
+        let Some(position) = self.position(at) else {
+            return;
+        };
+        let frame = self.0.borrow();
+        let mut state = frame.state.as_ref().unwrap().borrow_mut();
+        if state.end != position {
+            state.end = position;
+            window.refresh();
+        }
+    }
+
+    fn key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+        let frame = self.0.borrow();
+        let mut state = frame.state.as_ref().unwrap().borrow_mut();
+        if !state.focus.is_focused(window) {
+            return;
+        }
+        let key = &event.keystroke;
+        if key.key == "escape" {
+            state.end = state.anchor;
+            state.dragging = false;
+            window.refresh();
+            cx.stop_propagation();
+        } else if key.key == "c" && (key.modifiers.platform || key.modifiers.control) {
+            drop(state);
+            drop(frame);
+            let text = self.copied();
+            if !text.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        }
+    }
+}
+
+// walk each logical line's glyphs once, rather than searching the whole text
+// layout twice per character. GPUI assigns a wrap boundary to the preceding row.
+fn rectangles(layout: &TextLayout, text: &str, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+    let mut rectangles = Vec::new();
+    if range.is_empty() || text.get(range.clone()).is_none() {
+        return rectangles;
+    }
+    let mut offset = 0;
+    let mut origin = layout.bounds().origin;
+    for logical in text.split_inclusive('\n') {
+        if offset >= range.end {
+            break;
+        }
+        let Some(line) = layout.line_layout_for_index(offset) else {
+            break;
+        };
+        if offset + logical.len() > range.start {
+            let content = logical.strip_suffix('\n').unwrap_or(logical);
+            let positions = line_positions(&line, content, origin, layout.line_height());
+            for pair in positions.windows(2) {
+                if offset + pair[0].0 >= range.start && offset + pair[0].0 < range.end {
+                    append_rectangle(&mut rectangles, layout, pair[0].1, pair[1].1, false);
+                }
+            }
+            let newline = offset + content.len();
+            if logical.ends_with('\n') && range.contains(&newline) {
+                let from = positions.last().unwrap().1;
+                append_rectangle(&mut rectangles, layout, from, from, true);
+            }
+        }
+        offset += logical.len();
+        origin.y += line.size(layout.line_height()).height;
+    }
+    rectangles
+}
+
+fn line_positions(
+    line: &gpui::WrappedLineLayout,
+    text: &str,
+    origin: Point<Pixels>,
+    height: Pixels,
+) -> Vec<(usize, Point<Pixels>)> {
+    let mut glyphs = line.runs().iter().flat_map(|run| &run.glyphs).peekable();
+    let mut wraps = line
+        .wrap_boundaries
+        .iter()
+        .map(|boundary| &line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix])
+        .peekable();
+    let mut row = origin;
+    let mut left = px(0.);
+    text.char_indices()
+        .map(|(byte, _)| byte)
+        .chain([text.len()])
+        .map(|byte| {
+            while wraps.peek().is_some_and(|glyph| glyph.index < byte) {
+                left = wraps.next().unwrap().position.x;
+                row.y += height;
+            }
+            while glyphs.peek().is_some_and(|glyph| glyph.index < byte) {
+                glyphs.next();
+            }
+            let x = glyphs
+                .peek()
+                .map_or(line.unwrapped_layout.width, |glyph| glyph.position.x);
+            (byte, point(row.x + x - left, row.y))
+        })
+        .collect()
+}
+
+fn append_rectangle(
+    rectangles: &mut Vec<Bounds<Pixels>>,
+    layout: &TextLayout,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+    newline: bool,
+) {
+    let (left, right, top) = if newline {
+        (from.x, layout.bounds().right().max(from.x + px(4.)), from.y)
+    } else if to.y > from.y {
+        (layout.bounds().left(), to.x, to.y)
+    } else {
+        (from.x, to.x, from.y)
+    };
+    if let Some(last) = rectangles.last_mut().filter(|last| last.top() == top) {
+        last.size.width = right.max(last.right()) - last.left();
+    } else {
+        rectangles.push(Bounds::new(
+            point(left, top),
+            size((right - left).max(px(0.)), layout.line_height()),
+        ));
+    }
+}
+
+pub struct Scope {
+    selection: Selection,
+    child: AnyElement,
+}
+
+pub fn scope(build: impl FnOnce(Selection) -> AnyElement) -> Scope {
+    let selection = Selection::default();
+    let child = build(selection.clone());
+    Scope { selection, child }
+}
+
+pub fn plain(text: impl Into<SharedString>) -> AnyElement {
+    let text = text.into();
+    scope(|selection| selection.text(StyledText::new(text.clone()), text)).into_any_element()
+}
+
+impl IntoElement for Scope {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Scope {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some("text-selection".into())
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Hitbox {
+        let state = window.with_element_state(
+            id.expect("selection scope has an id"),
+            |state: Option<Rc<RefCell<State>>>, _| {
+                let state = state.unwrap_or_else(|| {
+                    Rc::new(RefCell::new(State {
+                        focus: cx.focus_handle(),
+                        anchor: Position::default(),
+                        end: Position::default(),
+                        dragging: false,
+                        dragged: false,
+                        down: Point::default(),
+                        source: Vec::new(),
+                    }))
+                });
+                (state.clone(), state)
+            },
+        );
+        window.set_focus_handle(&state.borrow().focus, cx);
+        self.selection.0.borrow_mut().state = Some(state);
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.child.prepaint(window, cx);
+        self.selection.validate();
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.set_cursor_style(gpui::CursorStyle::IBeam, hitbox);
+        self.selection.listen(hitbox, window);
+        self.child.paint(window, cx);
+    }
+}
+
+struct Leaf {
+    selection: Selection,
+    child: AnyElement,
+    text: SharedString,
+    layout: TextLayout,
+    index: usize,
+}
+
+impl IntoElement for Leaf {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Leaf {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let id = self.child.request_layout(window, cx);
+        let mut frame = self.selection.0.borrow_mut();
+        self.index = frame.texts.len();
+        frame.texts.push(LeafLayout {
+            text: self.text.clone(),
+            layout: self.layout.clone(),
+            row_offsets: Vec::new(),
+        });
+        (id, ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let align = window.text_style().text_align;
+        self.child.prepaint(window, cx);
+        self.selection.0.borrow_mut().texts[self.index].align(align);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let frame = self.selection.0.borrow();
+        if frame
+            .state
+            .as_ref()
+            .is_some_and(|state| state.borrow().focus.is_focused(window))
+        {
+            let range = self.selection.range(self.index);
+            for bounds in frame.texts[self.index].rectangles(range) {
+                window.paint_quad(fill(bounds, theme::selected()));
+            }
+        }
+        drop(frame);
+        self.child.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        Context, Entity, ParentElement, Render, Styled, TestAppContext, VisualTestContext, div,
+    };
+
+    struct Output {
+        text: String,
+        align: gpui::TextAlign,
+        selection: Option<Selection>,
+    }
+    impl Render for Output {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(scope(|selection| {
+                self.selection = Some(selection.clone());
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(100.))
+                    .text_align(self.align)
+                    .child(selection.text(StyledText::new(self.text.clone()), self.text.clone()))
+                    .child(selection.text(StyledText::new("last paragraph"), "last paragraph"))
+                    .into_any_element()
+            }))
+        }
+    }
+
+    fn fixture(cx: &mut TestAppContext) -> (Entity<Output>, &mut VisualTestContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Output {
+            text: "hello 世界\nsecond line".into(),
+            align: gpui::TextAlign::Left,
+            selection: None,
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        (view, cx)
+    }
+
+    fn selection(view: &Entity<Output>, cx: &mut VisualTestContext) -> Selection {
+        view.read_with(cx, |view, _| view.selection.clone().unwrap())
+    }
+
+    fn at(selection: &Selection, leaf: usize, byte: usize) -> Point<Pixels> {
+        let frame = selection.0.borrow();
+        let layout = &frame.texts[leaf].layout;
+        layout.position_for_index(byte).unwrap() + point(px(0.), layout.line_height() * 0.5)
+    }
+
+    fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+    }
+
+    fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    #[gpui::test]
+    fn dragging_output_copies_display_text_across_leaves(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        let selected = selection(&view, cx);
+        drag(cx, at(&selected, 0, 0), point(px(400.), px(400.)));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            clipboard(cx),
+            Some("hello 世界\nsecond line\n\nlast paragraph".into())
+        );
+        // release outside the panel ends the drag even if the pointer returns.
+        cx.simulate_mouse_move(at(&selected, 0, 0), None, gpui::Modifiers::default());
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            clipboard(cx),
+            Some("hello 世界\nsecond line\n\nlast paragraph".into())
+        );
+    }
+
+    #[gpui::test]
+    fn reversed_drag_copies_only_the_selected_unicode_text(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        let selected = selection(&view, cx);
+        drag(cx, at(&selected, 0, 12), at(&selected, 0, 6));
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(clipboard(cx), Some("世界".into()));
+        cx.simulate_keystrokes("escape");
+        cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx), Some("sentinel".into()));
+    }
+
+    #[gpui::test]
+    fn selection_does_not_capture_copy_from_another_focus(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        let selected = selection(&view, cx);
+        drag(cx, at(&selected, 0, 0), at(&selected, 0, 5));
+        cx.update(|window, cx| window.focus(&cx.focus_handle()));
+        cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx), Some("sentinel".into()));
+    }
+
+    #[gpui::test]
+    fn highlights_cover_wrapped_text_and_blank_lines(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        view.update(cx, |view, cx| {
+            view.text = "a long line that wraps twice\n\n😀 e\u{301}".into();
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let selected = selection(&view, cx);
+        let frame = selected.0.borrow();
+        let text = &frame.texts[0];
+        let rects = rectangles(&text.layout, &text.text, 0..text.text.len());
+        assert!(
+            rects.len() >= 5,
+            "soft wraps and blank lines get highlights"
+        );
+        assert!(rects.iter().all(|rect| rect.size.width > px(0.)));
+        assert!(rects.windows(2).all(|pair| pair[0].top() < pair[1].top()));
+        let last = text.layout.position_for_index(text.text.len()).unwrap();
+        assert_eq!(rects.last().unwrap().right(), last.x);
+    }
+
+    #[gpui::test]
+    fn glyph_walk_matches_gpui_positions_for_unicode_and_wraps(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        view.update(cx, |view, cx| {
+            view.text = "office 世界 😀 e\u{301} a long line that wraps\n\nnext\n".into();
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let selected = selection(&view, cx);
+        let frame = selected.0.borrow();
+        let text = &frame.texts[0];
+        let mut offset = 0;
+        let mut origin = text.layout.bounds().origin;
+        for logical in text.text.split_inclusive('\n') {
+            let line = text.layout.line_layout_for_index(offset).unwrap();
+            let content = logical.strip_suffix('\n').unwrap_or(logical);
+            for (byte, position) in
+                line_positions(&line, content, origin, text.layout.line_height())
+            {
+                assert_eq!(
+                    Some(position),
+                    text.layout.position_for_index(offset + byte)
+                );
+            }
+            origin.y += line.size(text.layout.line_height()).height;
+            offset += logical.len();
+        }
+    }
+
+    #[gpui::test]
+    fn large_expanded_output_highlight_timing(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        for lines in [100, 1000] {
+            view.update(cx, |view, cx| {
+                view.text = "expanded output: hello 世界 and more text\n".repeat(lines);
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            let selected = selection(&view, cx);
+            let frame = selected.0.borrow();
+            let text = &frame.texts[0];
+            let start = std::time::Instant::now();
+            let rects = rectangles(&text.layout, &text.text, 0..text.text.len());
+            eprintln!(
+                "highlight {lines} lines, {} bytes: {:?}",
+                text.text.len(),
+                start.elapsed()
+            );
+            assert!(rects.len() >= lines);
+        }
+    }
+
+    #[gpui::test]
+    fn lost_release_cancels_drag_on_reentry(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        let selected = selection(&view, cx);
+        cx.simulate_mouse_down(
+            at(&selected, 0, 0),
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            at(&selected, 0, 5),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_move(at(&selected, 0, 12), None, gpui::Modifiers::default());
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx), Some("hello".into()));
+        assert!(
+            !selected
+                .0
+                .borrow()
+                .state
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .dragging
+        );
+    }
+
+    fn aligned_wrap(cx: &mut TestAppContext, align: gpui::TextAlign) {
+        let (view, cx) = fixture(cx);
+        view.update(cx, |view, cx| {
+            view.text = "abcdefghijxy".into();
+            view.align = align;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let selected = selection(&view, cx);
+        let (from, to, expected_left) = {
+            let frame = selected.0.borrow();
+            let text = &frame.texts[0];
+            let line = text.layout.line_layout_for_index(0).unwrap();
+            assert_eq!(line.wrap_boundaries.len(), 1);
+            let boundary = &line.wrap_boundaries[0];
+            let glyph = &line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
+            assert_eq!(glyph.index, 10);
+            let width = line.unwrapped_layout.width - glyph.position.x;
+            let extra = text.layout.bounds().size.width - width;
+            let shift = if align == gpui::TextAlign::Center {
+                extra / 2.
+            } else {
+                extra
+            };
+            let origin = text.layout.bounds().origin + point(shift, text.layout.line_height());
+            let from = origin + point(px(0.), text.layout.line_height() * 0.5);
+            let to = at(&selected, 0, text.text.len()) + point(shift, px(0.));
+            (from, to, origin.x)
+        };
+        drag(cx, from, to);
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx), Some("xy".into()));
+        let frame = selected.0.borrow();
+        let text = &frame.texts[0];
+        let rects = text.rectangles(10..12);
+        assert_eq!(rects[0].left(), expected_left);
+        assert_eq!(rects.last().unwrap().right(), to.x);
+    }
+
+    #[gpui::test]
+    fn aligned_newline_highlights_stop_at_text_box(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        for align in [gpui::TextAlign::Center, gpui::TextAlign::Right] {
+            view.update(cx, |view, cx| {
+                view.text = "abcdefghijxy\n\nz".into();
+                view.align = align;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            let selected = selection(&view, cx);
+            let frame = selected.0.borrow();
+            let text = &frame.texts[0];
+            let rects = text.rectangles(0..text.text.len());
+            assert_eq!(rects.len(), 4);
+            assert_eq!(rects[1].right(), text.layout.bounds().right());
+            assert_eq!(rects[2].right(), text.layout.bounds().right());
+            assert!(
+                rects
+                    .iter()
+                    .all(|rect| rect.right() <= text.layout.bounds().right())
+            );
+            let last = text.layout.line_layout_for_index(14).unwrap();
+            let extra = text.layout.bounds().size.width - last.unwrapped_layout.width;
+            let shift = if align == gpui::TextAlign::Center {
+                extra / 2.
+            } else {
+                extra
+            };
+            assert_eq!(rects[3].left(), text.layout.bounds().left() + shift);
+        }
+    }
+
+    #[gpui::test]
+    fn centered_short_wrapped_row(cx: &mut TestAppContext) {
+        aligned_wrap(cx, gpui::TextAlign::Center);
+    }
+
+    #[gpui::test]
+    fn right_aligned_short_wrapped_row(cx: &mut TestAppContext) {
+        aligned_wrap(cx, gpui::TextAlign::Right);
+    }
+
+    #[gpui::test]
+    fn changed_output_clears_old_selection(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        let selected = selection(&view, cx);
+        drag(cx, at(&selected, 0, 0), at(&selected, 0, 5));
+        view.update(cx, |view, cx| {
+            view.text = "世".into();
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx), Some("sentinel".into()));
+    }
+    struct References {
+        opened: Rc<std::cell::Cell<usize>>,
+        selection: Option<Selection>,
+    }
+
+    impl Render for References {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(scope(|selection| {
+                self.selection = Some(selection.clone());
+                let text = StyledText::new("first second");
+                let layout = text.layout().clone();
+                let selected = selection.clone();
+                let opened = self.opened.clone();
+                let child = gpui::InteractiveText::new("links", text).on_click(
+                    vec![0..5, 6..12],
+                    move |index, _, _| {
+                        if !selected.dragged() {
+                            opened.set(index + 1);
+                        }
+                    },
+                );
+                selection.styled("first second".into(), child.into_any_element(), layout)
+            }))
+        }
+    }
+
+    #[gpui::test]
+    fn dragging_a_reference_does_not_leave_other_references_pending(cx: &mut TestAppContext) {
+        let opened = Rc::new(std::cell::Cell::new(0));
+        let (view, cx) = cx.add_window_view(|_, _| References {
+            opened: opened.clone(),
+            selection: None,
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let selected = view.read_with(cx, |view, _| view.selection.clone().unwrap());
+        drag(cx, at(&selected, 0, 0), at(&selected, 0, 4));
+        assert_eq!(opened.get(), 0);
+        let second = at(&selected, 0, 8);
+        cx.simulate_mouse_down(second, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(second, MouseButton::Left, gpui::Modifiers::default());
+        assert_eq!(
+            opened.get(),
+            2,
+            "the first click on the other reference must open it"
+        );
+    }
+}

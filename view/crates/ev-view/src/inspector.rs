@@ -433,7 +433,7 @@ fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
     rows.extend(voice);
     rows.extend([
         fact(Icon::Server, d.machine.to_string()),
-        fact(Icon::Folder, tilde(&s.session.cwd)),
+        workspace(&s.session.cwd),
         note(
             [
                 settings.provider.as_str(),
@@ -468,6 +468,21 @@ fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
         )));
     }
     rows
+}
+
+/// a compact workspace label that copies the full path.
+fn workspace(cwd: &str) -> AnyElement {
+    let path = cwd.to_string();
+    clickable("session-workspace")
+        .debug_selector(|| "session-workspace".into())
+        .min_w_0()
+        .rounded_md()
+        .hover(|row| row.bg(theme::hover()))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+        })
+        .child(fact(Icon::Folder, tilde(cwd)))
+        .into_any_element()
 }
 
 /// A path under the home directory, written from `~`.
@@ -718,5 +733,57 @@ fn relative_path(path: &str, cwd: &str) -> String {
     match path.strip_prefix(cwd) {
         Some(rest) if !cwd.is_empty() => rest.trim_start_matches('/').to_string(),
         _ => tilde(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{ClipboardItem, TestAppContext};
+
+    struct Workspace(String);
+
+    impl Render for Workspace {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+                .w(px(180.))
+                .font_family(theme::SANS)
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .child(workspace(&self.0))
+        }
+    }
+
+    #[gpui::test]
+    fn workspace_click_copies_full_path(cx: &mut TestAppContext) {
+        let home = std::env::var("HOME").expect("test has a home directory");
+        for suffix in [
+            "project with spaces/東京".to_string(),
+            "long workspace/é/".repeat(40),
+        ] {
+            let cwd = format!("{home}/{suffix}");
+            assert_eq!(tilde(&cwd), format!("~/{suffix}"));
+            let (_, cx) = cx.add_window_view(|_, _| Workspace(cwd.clone()));
+            cx.update(|window, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+                window.draw(cx).clear();
+            });
+            let bounds = cx
+                .debug_bounds("session-workspace")
+                .expect("workspace rendered");
+            assert!(bounds.size.width <= px(180.));
+            assert!(bounds.size.height <= px(20.));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.update(|_, cx| {
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some(cwd)
+                );
+            });
+        }
     }
 }
