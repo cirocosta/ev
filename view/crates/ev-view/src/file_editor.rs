@@ -1,6 +1,9 @@
 //! native file text viewport with a deliberately small vim command set.
 #[path = "file_editor/buffer.rs"]
 mod buffer;
+#[cfg(feature = "perf")]
+#[path = "file_editor/perf.rs"]
+pub mod perf;
 use buffer::Buffer;
 use std::ops::Range;
 
@@ -308,6 +311,23 @@ impl FileEditor {
                 .unwrap_or(column - self.horizontal);
             self.horizontal += advance;
         }
+    }
+
+    /// moves the viewport by a scroll wheel's movement: three rows, or
+    /// eight columns, a step.
+    fn scroll(&mut self, movement: Point<Pixels>, cx: &mut Context<Self>) {
+        if movement.x < px(0.) {
+            self.horizontal += 8;
+        } else if movement.x > px(0.) {
+            self.horizontal = self.horizontal.saturating_sub(8);
+        }
+        if movement.y > px(0.) {
+            self.first_line = self.first_line.saturating_sub(3);
+        } else if movement.y < px(0.) {
+            self.first_line =
+                (self.first_line + 3).min(self.buffer.text.bytes().filter(|b| *b == b'\n').count());
+        }
+        cx.notify();
     }
 
     fn escape_mode(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
@@ -1306,20 +1326,7 @@ impl Render for FileEditor {
                 }),
             )
             .on_scroll_wheel(cx.listener(|editor, e: &gpui::ScrollWheelEvent, _, cx| {
-                let movement = e.delta.pixel_delta(px(22.));
-                if movement.x < px(0.) {
-                    editor.horizontal += 8;
-                } else if movement.x > px(0.) {
-                    editor.horizontal = editor.horizontal.saturating_sub(8);
-                }
-                let delta = movement.y;
-                if delta > px(0.) {
-                    editor.first_line = editor.first_line.saturating_sub(3);
-                } else if delta < px(0.) {
-                    editor.first_line = (editor.first_line + 3)
-                        .min(editor.buffer.text.bytes().filter(|b| *b == b'\n').count());
-                }
-                cx.notify();
+                editor.scroll(e.delta.pixel_delta(px(22.)), cx);
                 cx.stop_propagation();
             }))
             .on_action(cx.listener(Self::paste))
