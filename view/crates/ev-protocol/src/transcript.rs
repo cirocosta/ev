@@ -176,7 +176,7 @@ impl ToolCallItem {
 }
 
 /// The tool that records a session's plan.
-pub const PLAN_TOOL: &str = "plan";
+const PLAN_TOOL: &str = "plan";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolResult {

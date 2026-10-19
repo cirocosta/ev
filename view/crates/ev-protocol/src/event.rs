@@ -32,7 +32,6 @@ pub const TYPE_PING: &str = "ping";
 
 // turn end statuses.
 pub const TURN_DONE: &str = "done";
-pub const TURN_INTERRUPTED: &str = "interrupted";
 pub const TURN_FAILED: &str = "error";
 
 /// Whether a turn that ended with `status` failed: Go writes `error`;
@@ -533,7 +532,6 @@ where
 }
 
 // test case statuses.
-pub const TEST_PASS: &str = "pass";
 pub const TEST_FAIL: &str = "fail";
 pub const TEST_SKIP: &str = "skip";
 
@@ -997,9 +995,6 @@ pub struct Version {
 }
 
 // memory tool actions.
-pub const MEMORY_ADD: &str = "add";
-pub const MEMORY_UPDATE: &str = "update";
-pub const MEMORY_FORGET: &str = "forget";
 pub const MEMORY_SEARCH: &str = "search";
 
 /// What a memory call wrote, as it is now, or found.
