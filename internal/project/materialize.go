@@ -11,20 +11,19 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 )
 
 const (
 	materialization = "git-copy-v1"
-	recipePolicy    = "sha1;full-ancestry;raw-blobs;no-conversions;no-gitlinks;private-admin;v1"
+	// recipePolicy is part of every recorded recipe key: keep it as is,
+	// or recorded workspaces stop verifying.
+	recipePolicy = "sha1;full-ancestry;raw-blobs;no-conversions;no-gitlinks;private-admin;v1"
 )
 
 // RecipeKey fixes source and content semantics, not copy acceleration or aliases.
@@ -36,286 +35,172 @@ func RecipeKey(w *event.WorkspaceIntent, commit string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-type volumeOwner struct {
-	Kind        string `json:"kind"`
-	ID          string `json:"id,omitempty"`
-	Request     string `json:"request,omitempty"`
-	Endpoint    string `json:"endpoint"`
-	Commit      string `json:"commit"`
-	Recipe      string `json:"recipe"`
-	Stage       string `json:"stage"`
-	Destination string `json:"destination"`
-	Digest      string `json:"digest,omitempty"`
+// owner is the record a workspace keeps of the request that built it, at
+// .git/ev-owner.json. Records of older layouts carry more fields
+// (stage, destination, digest); they are ignored.
+type owner struct {
+	Kind     string `json:"kind"`
+	ID       string `json:"id"`
+	Request  string `json:"request"`
+	Endpoint string `json:"endpoint"`
+	Commit   string `json:"commit"`
+	Recipe   string `json:"recipe"`
 }
 
-func (p *Provisioner) owner(w *event.WorkspaceIntent, commit, key, kind string) volumeOwner {
-	name := kind + "-" + key
-	dest := filepath.Join(p.root, "seeds", key)
-	o := volumeOwner{Kind: kind, Endpoint: w.Endpoint, Commit: commit, Recipe: key}
-	if kind == "workspace" {
-		name = kind + "-" + w.ID
-		dest = w.Path
-		o.ID = w.ID
-		o.Request = w.RequestHash
-	}
-	o.Stage = filepath.Join(p.root, "staging", name)
-	o.Destination = dest
-	return o
-}
-func ownerEqual(a, b volumeOwner) bool { a.Digest = ""; b.Digest = ""; return a == b }
-func markerPath(o volumeOwner, path string) string {
-	if o.Kind == "seed" {
-		return filepath.Join(path, "owner.json")
-	}
-	return filepath.Join(path, ".git", "ev-owner.json")
+func ownerPath(workspace string) string {
+	return filepath.Join(workspace, ".git", "ev-owner.json")
 }
 
-func recordRead(path string) (volumeOwner, error) {
-	var o volumeOwner
-	d, err := openDirectory(filepath.Dir(path))
-	if err != nil {
-		return o, err
-	}
-	defer d.close()
-	f, err := openRegularAt(d, filepath.Base(path), syscall.O_RDONLY, 0)
+func readOwner(path string) (owner, error) {
+	var o owner
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return o, err
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return o, err
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return o, errors.New("workspace ownership record is not a regular file")
 	}
-	if info.Size() > 65536 {
-		return o, errors.New("ownership record exceeds limit")
-	}
-	dec := json.NewDecoder(io.LimitReader(f, 65537))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&o); err != nil {
-		return o, err
-	}
-	var extra any
-	if dec.Decode(&extra) != io.EOF {
-		return o, errors.New("invalid ownership record tail")
-	}
-	return o, nil
+	err = json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&o)
+	return o, err
 }
 
-func recordWrite(path string, o volumeOwner) error {
+func writeOwner(path string, o owner) error {
 	data, err := json.Marshal(o)
 	if err != nil {
 		return err
 	}
-	d, err := openDirectory(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer d.close()
-	f, err := openRegularAt(
-		d,
-		filepath.Base(path),
-		syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL,
-		0o600,
-	)
-	if err != nil {
-		return err
-	}
-	_, writeErr := f.Write(data)
-	err = errors.Join(writeErr, f.Sync(), f.Close())
-	if err != nil {
-		return err
-	}
-	return syscall.Fsync(d.fd)
+	return os.WriteFile(path, data, 0o600)
 }
 
-func (p *Provisioner) claim(o volumeOwner) error {
-	path := filepath.Join(p.root, "owners", filepath.Base(o.Stage)+".json")
-	if prior, err := recordRead(path); err == nil {
-		if !ownerEqual(prior, o) {
-			return errors.New("volume claim conflicts; inspect manually")
-		}
-		return syncTree(context.Background(), filepath.Join(p.root, "owners"))
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if err := recordWrite(path, o); err != nil {
-		return err
-	}
-	return p.barrier("claim")
-}
-
-func (p *Provisioner) materialize(
+// Checkout materializes only the recorded selection, never a moving
+// branch. A published workspace holds the agent's work: it is never
+// rebuilt, and callers verify it.
+func (p *Provisioner) Checkout(
 	ctx context.Context,
 	w *event.WorkspaceIntent,
-	commit, key string,
+	commit string,
+	recipe string,
 ) error {
-	unlock, err := p.lock(ctx, "seed-"+key)
+	if recipe != RecipeKey(w, commit) {
+		return errors.New("recorded materialization recipe changed")
+	}
+	if err := p.binding(w); err != nil {
+		return err
+	}
+	stage := filepath.Join(p.root, "staging", "workspace-"+w.ID)
+	unlock, err := p.lock(ctx, stage+".lock")
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	seed := p.owner(w, commit, key, "seed")
-	if err := p.ensureSeed(ctx, w, seed); err != nil {
-		return err
-	}
-	workspace := p.owner(w, commit, key, "workspace")
-	if err := p.claim(workspace); err != nil {
-		return err
-	}
-	if err := p.stageWorkspace(ctx, w, workspace, seed); err != nil {
-		return err
-	}
-	if err := p.publishStage(ctx, workspace); err != nil {
-		return err
-	}
-	return p.Verify(ctx, w, key)
-}
-
-func (p *Provisioner) stageWorkspace(
-	ctx context.Context,
-	w *event.WorkspaceIntent,
-	workspace, seed volumeOwner,
-) error {
-	fresh, err := p.beginStage(workspace)
-	if err != nil || !fresh {
-		return err
-	}
-	if _, err := p.copyTree(
-		ctx,
-		filepath.Join(seed.Destination, "tree"),
-		workspace.Stage,
-	); err != nil {
-		return err
-	}
-	if err := configureWorkspace(ctx, workspace.Stage, w, workspace.Commit); err != nil {
-		return err
-	}
-	return finishStage(ctx, workspace, workspace.Stage)
-}
-
-func (p *Provisioner) beginStage(o volumeOwner) (bool, error) {
-	if err := os.Mkdir(o.Stage, 0o700); err != nil {
-		if !os.IsExist(err) {
-			return false, err
-		}
-		// callers hold the stage's lock, so a stage with no completion
-		// record is what an interrupted build left: set it aside, never
-		// delete it, and build again.
-		if _, err := recordRead(markerPath(o, o.Stage)); err == nil {
-			return false, nil
-		}
-		if err := p.setAside(o.Stage); err != nil {
-			return false, err
-		}
-		if err := os.Mkdir(o.Stage, 0o700); err != nil {
-			return false, err
-		}
-	}
-	if err := syncDirectory(filepath.Dir(o.Stage)); err != nil {
-		return false, err
-	}
-	return true, p.barrier(o.Kind + "-mkdir")
-}
-
-// setAside moves an abandoned stage out of the way, under staging/, so a
-// new build can start; nothing is deleted.
-func (p *Provisioner) setAside(stage string) error {
-	aside := filepath.Join(
-		p.root, "staging",
-		"abandoned-"+filepath.Base(stage)+"-"+strconv.FormatInt(time.Now().UnixNano(), 36),
-	)
-	if err := os.Rename(stage, aside); err != nil {
-		return fmt.Errorf("set aside an interrupted volume stage: %w", err)
-	}
-	return syncDirectory(filepath.Dir(stage))
-}
-
-func (p *Provisioner) ensureSeed(
-	ctx context.Context,
-	w *event.WorkspaceIntent,
-	o volumeOwner,
-) error {
-	if err := p.claim(o); err != nil {
-		return err
-	}
-	if _, err := os.Lstat(o.Destination); err == nil {
-		if err := validateStage(ctx, o, o.Destination); err != nil {
-			return err
-		}
-		return p.syncPublished(ctx, o.Destination)
+	if _, err := os.Lstat(w.Path); err == nil {
+		// an earlier attempt published it: make that rename durable.
+		return syncDirectory(filepath.Dir(w.Path))
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	fresh, err := p.beginStage(o)
-	if err != nil {
+	if err := freshStage(stage); err != nil {
 		return err
 	}
-	if fresh {
-		if err := p.buildSeed(ctx, w, o); err != nil {
-			return err
-		}
+	if err := p.build(ctx, w, commit, stage); err != nil {
+		return err
 	}
-	return p.publishStage(ctx, o)
+	return p.publish(stage, w.Path)
 }
 
-func (p *Provisioner) buildSeed(
+// build makes an independent clone of the cache at commit in stage.
+func (p *Provisioner) build(
 	ctx context.Context,
 	w *event.WorkspaceIntent,
-	o volumeOwner,
+	commit, stage string,
 ) error {
-	tree := filepath.Join(o.Stage, "tree")
+	if err := p.copyHistory(ctx, w, stage); err != nil {
+		return err
+	}
+	// the one integrity check: the copied history of commit is complete.
 	if _, err := fixedGit(
 		ctx,
-		"",
-		"init",
-		"--object-format=sha1",
-		"--template=",
-		"-b",
-		"ev-seed",
-		tree,
-	); err != nil {
-		return err
-	}
-	unlock, err := p.lock(ctx, w.EndpointHash)
-	if err != nil {
-		return err
-	}
-	cache := filepath.Join(p.root, "repositories", w.EndpointHash+".git")
-	err = transferHistory(ctx, cache, tree, o.Commit)
-	unlock()
-	if err != nil {
-		return err
-	}
-	if _, err := fixedGit(
-		ctx,
-		tree,
+		stage,
 		"fsck",
-		"--full",
-		"--strict",
-		"--no-reflogs",
-		o.Commit,
+		"--connectivity-only",
+		"--no-dangling",
+		commit,
 	); err != nil {
 		return errors.New("selected Git history is invalid or incomplete")
 	}
-	if err := writeConfig(tree, w.Endpoint); err != nil {
+	if err := validatePolicy(ctx, stage, commit); err != nil {
 		return err
 	}
-	if _, err := fixedGit(ctx, tree, "update-ref", "refs/heads/ev-seed", o.Commit); err != nil {
+	if err := configureWorkspace(ctx, stage, w, commit); err != nil {
 		return err
 	}
-	if _, err := fixedGit(ctx, tree, "read-tree", o.Commit); err != nil {
+	if _, err := fixedGit(ctx, stage, "read-tree", "--reset", "-u", "HEAD"); err != nil {
 		return err
 	}
-	if err := validatePolicy(ctx, tree, o.Commit); err != nil {
+	return writeOwner(ownerPath(stage), owner{
+		Kind:     "workspace",
+		ID:       w.ID,
+		Request:  w.RequestHash,
+		Endpoint: w.Endpoint,
+		Commit:   commit,
+		Recipe:   RecipeKey(w, commit),
+	})
+}
+
+// copyHistory clones the cache into stage without a checkout. A local
+// clone copies the cache's object files, which fetch already verified,
+// instead of repacking them; it holds the cache's lock against a fetch.
+func (p *Provisioner) copyHistory(
+	ctx context.Context,
+	w *event.WorkspaceIntent,
+	stage string,
+) error {
+	unlock, err := p.lockCache(ctx, w)
+	if err != nil {
 		return err
 	}
-	if _, err := fixedGit(ctx, tree, "checkout-index", "--all"); err != nil {
+	defer unlock()
+	cache := p.cache(w)
+	if err := safeAdmin(cache); err != nil {
 		return err
 	}
-	if err := pristineGit(ctx, tree, o.Commit); err != nil {
+	_, err = fixedGit(
+		ctx,
+		filepath.Dir(stage),
+		"clone",
+		"--quiet",
+		"--no-checkout",
+		"--no-hardlinks",
+		"--template=",
+		"--",
+		cache,
+		stage,
+	)
+	return err
+}
+
+// Verify permits user edits, staging, commits and branch changes after publication.
+func (p *Provisioner) Verify(w *event.WorkspaceIntent, recipe string) error {
+	if err := p.binding(w); err != nil {
 		return err
 	}
-	return finishStage(ctx, o, o.Stage)
+	if err := plainDirectory(w.Path); err != nil {
+		return err
+	}
+	if err := safeAdmin(filepath.Join(w.Path, ".git")); err != nil {
+		return err
+	}
+	o, err := readOwner(ownerPath(w.Path))
+	if err != nil {
+		return err
+	}
+	if o.Kind != "workspace" || o.ID != w.ID || o.Request != w.RequestHash ||
+		o.Endpoint != w.Endpoint ||
+		o.Recipe != RecipeKey(w, o.Commit) || o.Recipe != recipe {
+		return errors.New("workspace ownership changed; inspect manually")
+	}
+	return nil
 }
 
 func configureWorkspace(
@@ -328,9 +213,6 @@ func configureWorkspace(
 		return err
 	}
 	if _, err := fixedGit(ctx, path, "symbolic-ref", "HEAD", "refs/heads/"+w.Branch); err != nil {
-		return err
-	}
-	if _, err := fixedGit(ctx, path, "update-ref", "-d", "refs/heads/ev-seed"); err != nil {
 		return err
 	}
 	// agents rebase on and diff against origin/<base> as in any clone.
@@ -367,214 +249,6 @@ func caseInsensitive(dir string) (bool, error) {
 	defer func() { _ = os.Remove(probe) }()
 	_, err := os.Lstat(filepath.Join(dir, "caseprobe"))
 	return err == nil, nil
-}
-
-func finishStage(ctx context.Context, o volumeOwner, path string) error {
-	tree := path
-	if o.Kind == "seed" {
-		tree = filepath.Join(path, "tree")
-	}
-	digest, err := treeDigest(ctx, tree)
-	if err != nil {
-		return err
-	}
-	o.Digest = digest
-	return recordWrite(markerPath(o, path), o)
-}
-
-func validateStage(ctx context.Context, o volumeOwner, path string) error {
-	actual, err := recordRead(markerPath(o, path))
-	if err != nil {
-		return errors.New("incomplete volume stage; inspect manually")
-	}
-	if !ownerEqual(actual, o) || actual.Digest == "" {
-		return errors.New("volume completion record conflicts")
-	}
-	tree := path
-	if o.Kind == "seed" {
-		tree = filepath.Join(path, "tree")
-	}
-	if err := safeAdmin(ctx, filepath.Join(tree, ".git")); err != nil {
-		return err
-	}
-	digest, err := treeDigest(ctx, tree)
-	if err != nil {
-		return err
-	}
-	if digest != actual.Digest {
-		return errors.New("volume stage content changed; inspect manually")
-	}
-	if err := pristineGit(ctx, tree, o.Commit); err != nil {
-		return err
-	}
-	return syncTree(ctx, path)
-}
-
-func (p *Provisioner) publishStage(ctx context.Context, o volumeOwner) error {
-	if err := p.barrier(o.Kind + "-marker"); err != nil {
-		return err
-	}
-	if err := validateStage(ctx, o, o.Stage); err != nil {
-		return err
-	}
-	if err := p.barrier(o.Kind + "-sync"); err != nil {
-		return err
-	}
-	if err := publishDirectory(o.Stage, o.Destination); err != nil {
-		return err
-	}
-	if err := p.barrier(o.Kind + "-rename"); err != nil {
-		return err
-	}
-	if err := syncDirectory(filepath.Dir(o.Stage)); err != nil {
-		return err
-	}
-	return syncDirectory(filepath.Dir(o.Destination))
-}
-
-func verifyPublished(ctx context.Context, w *event.WorkspaceIntent, recipe string) error {
-	if err := plainDirectory(w.Path); err != nil {
-		return err
-	}
-	if err := safeAdmin(ctx, filepath.Join(w.Path, ".git")); err != nil {
-		return err
-	}
-	o, err := recordRead(filepath.Join(w.Path, ".git", "ev-owner.json"))
-	if err != nil {
-		return err
-	}
-	if o.Kind != "workspace" || o.ID != w.ID || o.Request != w.RequestHash ||
-		o.Endpoint != w.Endpoint ||
-		o.Destination != w.Path ||
-		o.Stage != filepath.Join(
-			filepath.Dir(filepath.Dir(w.Path)),
-			"staging",
-			"workspace-"+w.ID,
-		) ||
-		o.Recipe != RecipeKey(w, o.Commit) || o.Recipe != recipe ||
-		o.Digest == "" {
-		return errors.New("workspace ownership changed; inspect manually")
-	}
-	common, err := fixedGit(ctx, w.Path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil || strings.TrimSpace(common) != filepath.Join(w.Path, ".git") {
-		return errors.New("workspace Git administration is not independent")
-	}
-	return nil
-}
-
-func pristineGit(ctx context.Context, path, commit string) error {
-	head, err := fixedGit(ctx, path, "rev-parse", "HEAD")
-	if err != nil || strings.TrimSpace(head) != commit {
-		return errors.New("stage HEAD differs from pinned source")
-	}
-	if _, err := fixedGit(ctx, path, "fsck", "--full", "--no-reflogs"); err != nil {
-		return errors.New("volume history is incomplete")
-	}
-	return nil
-}
-
-func treeDigest(ctx context.Context, path string) (string, error) {
-	h := sha256.New()
-	d, err := openDirectory(path)
-	if err != nil {
-		return "", err
-	}
-	defer d.close()
-	b := &copyBudget{}
-	err = digestContents(ctx, d, h, "", b, 0)
-	return hex.EncodeToString(h.Sum(nil)), err
-}
-
-func digestContents(
-	ctx context.Context,
-	d *unixDir,
-	h io.Writer,
-	prefix string,
-	b *copyBudget,
-	depth int,
-) error {
-	if depth > 256 {
-		return errors.New("volume depth exceeds limit")
-	}
-	entries, err := d.entries()
-	if err != nil {
-		return err
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	for _, e := range entries {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		b.entries++
-		if b.entries > 1000000 {
-			return errors.New("volume entry limit exceeded")
-		}
-		name := filepath.Join(prefix, e.Name())
-
-		if err := digestEntry(ctx, d, h, e.Name(), name, b, depth); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func digestEntry(
-	ctx context.Context,
-	d *unixDir,
-	h io.Writer,
-	base, name string,
-	b *copyBudget,
-	depth int,
-) error {
-	if name == ".git/ev-owner.json" {
-		return nil
-	}
-	info, err := d.info(base)
-	if err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(h, "%d:%s:%o:", len(name), name, info.Mode())
-	if info.IsDir() {
-		child, err := d.child(base)
-		if err != nil {
-			return err
-		}
-		defer child.close()
-		return digestContents(ctx, child, h, name, b, depth+1)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		text, err := readSymlink(d, base)
-		if err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(h, "%d:%s", len(text), text)
-		return nil
-	}
-	return digestRegular(ctx, d, h, base, info, b)
-}
-
-func digestRegular(
-	ctx context.Context,
-	d *unixDir,
-	h io.Writer,
-	base string,
-	info entryInfo,
-	b *copyBudget,
-) error {
-	if !info.Mode().IsRegular() {
-		return errors.New("unsupported volume entry")
-	}
-	b.bytes += info.Size()
-	if b.bytes > 20<<30 {
-		return errors.New("volume byte limit exceeded")
-	}
-	f, err := openRegularAt(d, base, syscall.O_RDONLY, 0)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	_, _ = fmt.Fprintf(h, "%d:", info.Size())
-	return copyBytes(ctx, h, f)
 }
 
 func fixedEnvironment() []string {
@@ -617,54 +291,8 @@ func fixedGit(ctx context.Context, dir string, args ...string) (string, error) {
 	return runGit(ctx, dir, fixedEnvironment(), fixedArgs(args...))
 }
 
-func fixedCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", fixedArgs(args...)...)
-	cmd.Dir = dir
-	cmd.Env = fixedEnvironment()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = time.Second
-	return cmd
-}
-
-func transferHistory(ctx context.Context, cache, tree, commit string) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if err := safeAdmin(ctx, cache); err != nil {
-		return err
-	}
-	producer := fixedCommand(ctx, cache, "pack-objects", "--stdout", "--revs")
-	consumer := fixedCommand(ctx, tree, "index-pack", "--stdin")
-	producer.Stdin = strings.NewReader(commit + "\n")
-	read, write, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = read.Close(); _ = write.Close() }()
-	producer.Stdout = write
-	consumer.Stdin = read
-	var out boundedOutput
-	consumer.Stdout = &out
-	if err := consumer.Start(); err != nil {
-		return err
-	}
-	_ = read.Close()
-	if err := producer.Start(); err != nil {
-		cancel()
-		_ = consumer.Wait()
-		return err
-	}
-	_ = write.Close()
-	a := producer.Wait()
-	if a != nil {
-		cancel()
-	}
-	b := consumer.Wait()
-	return errors.Join(a, b)
-}
-
 func validatePolicy(ctx context.Context, path, commit string) error {
-	cmd := fixedCommand(ctx, path, "ls-tree", "-rlz", commit)
+	cmd := command(ctx, path, fixedEnvironment(), fixedArgs("ls-tree", "-rlz", commit))
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

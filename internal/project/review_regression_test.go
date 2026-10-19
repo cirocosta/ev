@@ -11,6 +11,11 @@ func TestAdminPathsByLocation(t *testing.T) {
 	for _, name := range []string{"refs/heads/replace", "refs/tags/shallow", "refs/heads/feature/alternates", "refs/tags/topic.promisor", "commondir", "gitdir", "shallow", "info/grafts", "objects/info/alternates", "refs/replace/abc", "objects/pack/pack-abc.promisor"} {
 		t.Run(name, func(t *testing.T) {
 			root := canonicalTemp(t)
+			for _, dir := range []string{"objects", "refs"} {
+				if err := os.Mkdir(filepath.Join(root, dir), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			path := filepath.Join(root, filepath.FromSlash(name))
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
@@ -21,7 +26,7 @@ func TestAdminPathsByLocation(t *testing.T) {
 			safe := name == "refs/heads/replace" || name == "refs/tags/shallow" ||
 				name == "refs/heads/feature/alternates" ||
 				name == "refs/tags/topic.promisor"
-			if err := safeAdmin(context.Background(), root); (err == nil) != safe {
+			if err := safeAdmin(root); (err == nil) != safe {
 				t.Fatalf("safe=%v err=%v", safe, err)
 			}
 		})
@@ -93,7 +98,7 @@ func TestPublishedRefNames(t *testing.T) {
 		if packed {
 			fixtureGit(t, w.Path, "pack-refs", "--all", "--prune")
 		}
-		if err := p.Verify(ctx, w, recipe); err != nil {
+		if err := p.Verify(w, recipe); err != nil {
 			t.Fatal(err)
 		}
 		if err := p.Checkout(ctx, w, base, recipe); err != nil {
@@ -104,6 +109,11 @@ func TestPublishedRefNames(t *testing.T) {
 
 func TestPackedReplacementRefs(t *testing.T) {
 	root := canonicalTemp(t)
+	for _, dir := range []string{"objects", "refs"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.WriteFile(
 		filepath.Join(root, "packed-refs"),
 		[]byte(
@@ -113,7 +123,7 @@ func TestPackedReplacementRefs(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if err := safeAdmin(context.Background(), root); err == nil {
+	if err := safeAdmin(root); err == nil {
 		t.Fatal("packed replacement ref accepted")
 	}
 }
