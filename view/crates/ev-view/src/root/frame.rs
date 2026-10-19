@@ -14,6 +14,7 @@ impl Render for Root {
         crate::perf::frame_start();
         let _trace = crate::perf::span("root");
         theme::set_appearance(window.appearance());
+        self.focus_pending_composer(window, cx);
         // the main view redraws only when it changes, not on each frame of
         // the sidebar's dots.
         let cached = |view: AnyView| {
@@ -110,6 +111,21 @@ impl Render for Root {
 }
 
 impl Root {
+    pub(super) fn focus_pending_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.composer_focus.take() else {
+            return;
+        };
+        match (&self.page, &self.session) {
+            (Some(super::Page::Starting(view)), _) if view.entity_id() == target => {
+                view.update(cx, |view, cx| view.focus(window, cx));
+            }
+            (None, Some(view)) if view.entity_id() == target => {
+                view.read(cx).focus_box(window, cx);
+            }
+            _ => {}
+        }
+    }
+
     /// Lets the voice's meter draw only while the window shows the
     /// session the voice is on.
     fn show_meter(&self, cx: &Context<Self>) {

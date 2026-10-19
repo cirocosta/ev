@@ -207,13 +207,23 @@ impl Root {
     /// is among them.
     pub(super) fn side_rows(&self, place: Option<&Reveal>) -> (Vec<SideRow>, Option<usize>) {
         let mut out = Vec::new();
-        if let Some(attempt) = &self.project_attempt {
+        let mut pending: Vec<_> = self.starting.keys().collect();
+        pending.sort();
+        for id in pending {
+            out.push(SideRow::new(0., Side::Starting(id.clone())));
+        }
+        if let Some(attempt) = &self.project_attempt
+            && !self.starting.contains_key(&attempt.request_id())
+        {
             out.push(SideRow::new(
                 0.,
                 Side::ProjectAttempt(attempt.notice(), None),
             ));
         }
         for (index, attempt) in self.retained_projects.iter().enumerate() {
+            if self.starting.contains_key(&attempt.request_id()) {
+                continue;
+            }
             out.push(SideRow::new(
                 0.,
                 Side::ProjectAttempt(
@@ -515,6 +525,7 @@ impl SideRow {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Side {
     Notice(String),
+    Starting(String),
     ProjectAttempt(String, Option<usize>),
     /// Why there is nothing to list, and whether it went wrong.
     Message(String, bool),
