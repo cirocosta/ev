@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows)",
   "cases": {
     "changes.open": {
       "p50_us": 2731,
@@ -16,11 +16,10 @@
       "provisional": true
     },
     "comment.toggle": {
-      "p50_us": 2504,
-      "p95_us": 2714,
-      "max_us": 2961,
-      "samples": 120,
-      "provisional": true
+      "p50_us": 2400,
+      "p95_us": 2523,
+      "max_us": 2826,
+      "samples": 120
     },
     "diagram.large_er": {
       "p50_us": 7936,
@@ -65,18 +64,16 @@
       "provisional": true
     },
     "diff.relayout": {
-      "p50_us": 71,
-      "p95_us": 134,
-      "max_us": 160,
-      "samples": 120,
-      "provisional": true
+      "p50_us": 77,
+      "p95_us": 118,
+      "max_us": 139,
+      "samples": 120
     },
     "diff.scroll": {
-      "p50_us": 2249,
-      "p95_us": 2310,
-      "max_us": 2378,
-      "samples": 200,
-      "provisional": true
+      "p50_us": 2160,
+      "p95_us": 2202,
+      "max_us": 2255,
+      "samples": 200
     },
     "markdown.stream": {
       "p50_us": 0,
@@ -190,9 +187,9 @@
       "provisional": true
     },
     "transcript.scroll": {
-      "p50_us": 818,
-      "p95_us": 846,
-      "max_us": 1014,
+      "p50_us": 1033,
+      "p95_us": 1063,
+      "max_us": 1095,
       "samples": 200
     },
     "window.open": {
