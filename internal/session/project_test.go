@@ -131,7 +131,10 @@ func TestProjectCreateRetryRestartAndMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a missing workspace hid the session after a restart: %v", err)
 	}
-	if err := loaded.Submit("client", event.Input{ID: event.NewID(), Text: "go", Mode: event.Queue}); err == nil {
+	if err := loaded.Submit(
+		"client",
+		event.Input{ID: event.NewID(), Text: "go", Mode: event.Queue},
+	); err == nil {
 		t.Fatal("submit with missing workspace accepted after a restart")
 	}
 }
@@ -297,7 +300,10 @@ func TestManagedCwdDiscoveryPersistsForChildAndNew(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a missing workspace hid the session: %v", err)
 	}
-	if err := child.Submit("client", event.Input{ID: event.NewID(), Text: "go", Mode: event.Queue}); err == nil {
+	if err := child.Submit(
+		"client",
+		event.Input{ID: event.NewID(), Text: "go", Mode: event.Queue},
+	); err == nil {
 		t.Fatal("managed child accepted work without its workspace")
 	}
 }
