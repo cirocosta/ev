@@ -1,20 +1,17 @@
 //! Notifications: what a server brings to the user's attention, the
 //! actions that answer each, and Jev's verdicts on finished turns.
 
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
 use ev_protocol::Time;
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, HEAD_TIMEOUT, encode, http, is_404, refusal};
+use crate::{Client, Error, ended, is_404};
 
 const FIRST_DELAY: Duration = Duration::from_millis(500);
 const MAX_DELAY: Duration = Duration::from_secs(10);
-/// How long a stream may stay quiet before the connection counts as
-/// lost; the server pings every 15 s.
-const SILENCE: Duration = Duration::from_secs(45);
 
 /// One notification, in the slot of a session or machine that it fills.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -137,15 +134,9 @@ impl Client {
         delay: &mut Duration,
         handle: &mut impl FnMut(NotifySignal) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        let path = "/v1/notifications/events";
-        let response = http::get(self.endpoint(), path, self.id(), HEAD_TIMEOUT, SILENCE)?;
-        if response.status != 200 {
-            let mut body = Vec::new();
-            response.body.take(64 << 10).read_to_end(&mut body)?;
-            return Err(refusal(response.status, &body));
-        }
+        let body = self.stream("/v1/notifications/events")?;
         *delay = FIRST_DELAY;
-        for line in response.body.lines() {
+        for line in body.lines() {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
@@ -165,10 +156,7 @@ impl Client {
                 return Ok(());
             }
         }
-        Err(Error::Io(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "the notification stream ended",
-        )))
+        Err(ended("notification stream"))
     }
 
     /// Marks notifications read: those of `ids`, or all when `all`.
@@ -180,7 +168,7 @@ impl Client {
             #[serde(skip_serializing_if = "std::ops::Not::not")]
             all: bool,
         }
-        self.post("/v1/notifications/read", &encode(&Body { ids, all })?)
+        self.post("/v1/notifications/read", &Body { ids, all })
     }
 
     /// Removes a notification; its state does not raise it again.
@@ -189,7 +177,7 @@ impl Client {
         struct Body<'a> {
             id: &'a str,
         }
-        self.post("/v1/notifications/dismiss", &encode(&Body { id })?)
+        self.post("/v1/notifications/dismiss", &Body { id })
     }
 
     /// Runs one action of a notification on its session, taking control
@@ -202,10 +190,7 @@ impl Client {
             #[serde(skip_serializing_if = "std::ops::Not::not")]
             claim: bool,
         }
-        self.post(
-            "/v1/notifications/act",
-            &encode(&Body { id, action, claim })?,
-        )
+        self.post("/v1/notifications/act", &Body { id, action, claim })
     }
 
     /// Jev's verdicts on a session's turns, oldest first; none from a

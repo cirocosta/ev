@@ -12,7 +12,7 @@ mod notify;
 mod routines;
 
 use std::fmt;
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -33,6 +33,9 @@ pub const APIS: [u32; 2] = [3, 4];
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESPONSE: u64 = 16 << 20;
+/// How long a stream may stay quiet, keep-alives included, before the
+/// connection counts as lost. The server pings every 15 s.
+const SILENCE: Duration = Duration::from_secs(45);
 
 /// A request that failed.
 #[derive(Debug)]
@@ -285,10 +288,6 @@ pub struct Models {
     pub efforts: Vec<String>,
 }
 
-fn is_404(err: &Error) -> bool {
-    matches!(err, Error::Refused { status: 404, .. })
-}
-
 /// A session described in a few words by a routine that reads its log.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Label {
@@ -481,7 +480,8 @@ impl Client {
 
     /// Takes control of a session from whoever has it.
     pub fn claim(&self, session: &str) -> Result<(), Error> {
-        self.post(&format!("/v1/sessions/{session}/claim"), b"")
+        self.post_bytes(&format!("/v1/sessions/{session}/claim"), b"")
+            .map(drop)
     }
 
     /// Sends input. The server accepts an input id once, so a request
@@ -491,33 +491,28 @@ impl Client {
         let body = encode(input)?;
         let mut tries = 0;
         loop {
-            match self.post(&path, &body) {
+            match self.post_bytes(&path, &body) {
                 Err(Error::Io(_)) if tries < 2 => tries += 1,
-                result => return result,
+                result => return result.map(drop),
             }
         }
     }
 
     /// Switches the model or the effort from the next turn on.
     pub fn configure(&self, session: &str, change: &Change) -> Result<(), Error> {
-        let body = encode(change)?;
-        self.post(&format!("/v1/sessions/{session}/settings"), &body)
+        self.post(&format!("/v1/sessions/{session}/settings"), change)
     }
 
     /// Sets a session's title or description, which needs no control:
     /// `None` keeps a field and an empty one clears it.
     pub fn set_meta(&self, session: &str, change: &MetaChange) -> Result<(), Error> {
-        let body = encode(change)?;
-        self.post(&format!("/v1/sessions/{session}/meta"), &body)
+        self.post(&format!("/v1/sessions/{session}/meta"), change)
     }
 
     /// The models and efforts a session may switch to; empty lists from a
     /// server without them.
     pub fn models(&self) -> Result<Models, Error> {
-        match self.get_json("/v1/models") {
-            Err(err) if err.code() == Some("not_found") || is_404(&err) => Ok(Models::default()),
-            result => result,
-        }
+        Ok(optional(self.get_json("/v1/models"))?.unwrap_or_default())
     }
 
     /// Each file a session changed, from before its first change to now.
@@ -533,13 +528,13 @@ impl Client {
 
     /// Starts a session, or answers the one with the same id.
     pub fn create(&self, request: &Create) -> Result<SessionInfo, Error> {
-        let answer = self.send("/v1/sessions", &encode(request)?)?;
-        serde_json::from_slice(&answer).map_err(|err| Error::Decode(err.to_string()))
+        self.send("/v1/sessions", request)
     }
 
     /// Ends a session: its turn stops and it takes no more input.
     pub fn close(&self, session: &str) -> Result<(), Error> {
-        self.post(&format!("/v1/sessions/{session}/close"), b"")
+        self.post_bytes(&format!("/v1/sessions/{session}/close"), b"")
+            .map(drop)
     }
 
     /// Stops a turn, if it still runs.
@@ -548,26 +543,22 @@ impl Client {
         struct Body<'a> {
             turn: &'a str,
         }
-        let body = encode(&Body { turn })?;
-        self.post(&format!("/v1/sessions/{session}/interrupt"), &body)
+        self.post(&format!("/v1/sessions/{session}/interrupt"), &Body { turn })
     }
 
     /// Answers an approval, if it still waits.
     pub fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
-        let body = encode(decision)?;
-        self.post(&format!("/v1/sessions/{session}/decide"), &body)
+        self.post(&format!("/v1/sessions/{session}/decide"), decision)
     }
 
     /// Sets, edits, pauses, resumes, or clears the session's goal.
     pub fn goal(&self, session: &str, change: &ev_protocol::GoalChange) -> Result<(), Error> {
-        let body = encode(change)?;
-        self.post(&format!("/v1/sessions/{session}/goal"), &body)
+        self.post(&format!("/v1/sessions/{session}/goal"), change)
     }
 
     /// Answers a question, if it still waits.
     pub fn answer(&self, session: &str, answer: &Answer) -> Result<(), Error> {
-        let body = encode(answer)?;
-        self.post(&format!("/v1/sessions/{session}/answer"), &body)
+        self.post(&format!("/v1/sessions/{session}/answer"), answer)
     }
 
     /// Uploads an image to a session, for an input to name, and answers
@@ -587,45 +578,14 @@ impl Client {
         };
         let path = format!("/v1/sessions/{session}/blobs");
         let response = http::upload(&self.endpoint, &path, &self.id, body, HEAD_TIMEOUT)?;
-        let mut answer = Vec::new();
-        response.body.take(MAX_RESPONSE).read_to_end(&mut answer)?;
-        if response.status != 200 {
-            return Err(refusal(response.status, &answer));
-        }
-        serde_json::from_slice(&answer).map_err(|err| Error::Decode(err.to_string()))
+        decode(&path, &answer(response, &path)?)
     }
 
     /// The bytes of an image a session keeps.
     pub fn blob(&self, session: &str, reference: &str) -> Result<Vec<u8>, Error> {
         let path = format!("/v1/sessions/{session}/blobs/{reference}");
         let response = http::get(&self.endpoint, &path, &self.id, HEAD_TIMEOUT, HEAD_TIMEOUT)?;
-        let mut body = Vec::new();
-        response
-            .body
-            .take(MAX_RESPONSE + 1)
-            .read_to_end(&mut body)?;
-        if body.len() as u64 > MAX_RESPONSE {
-            return Err(Error::Decode(format!("{path}: response too large")));
-        }
-        if response.status != 200 {
-            return Err(refusal(response.status, &body));
-        }
-        Ok(body)
-    }
-
-    pub(crate) fn post(&self, path: &str, body: &[u8]) -> Result<(), Error> {
-        self.send(path, body).map(drop)
-    }
-
-    /// Posts a body and returns the answer's.
-    pub(crate) fn send(&self, path: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
-        let response = http::post(&self.endpoint, path, &self.id, body, HEAD_TIMEOUT)?;
-        let mut answer = Vec::new();
-        response.body.take(MAX_RESPONSE).read_to_end(&mut answer)?;
-        if response.status != 200 {
-            return Err(refusal(response.status, &answer));
-        }
-        Ok(answer)
+        answer(response, &path)
     }
 
     pub fn info(&self) -> Result<Info, Error> {
@@ -648,37 +608,90 @@ impl Client {
     /// What the sessions did after `since`, a duration such as `1h` or an
     /// RFC 3339 time. A server without the endpoint answers `None`.
     pub fn activity(&self, since: &str) -> Result<Option<Activity>, Error> {
-        match self.get_json(&format!("/v1/activity?since={since}")) {
-            Ok(activity) => Ok(Some(activity)),
-            Err(Error::Refused { status: 404, .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
+        optional(self.get_json(&format!("/v1/activity?since={since}")))
     }
 
     /// What runs on the server's machine, or `None` from a server that
     /// predates the report.
     pub fn machine(&self) -> Result<Option<MachineReport>, Error> {
-        match self.get_json("/v1/machine") {
-            Ok(report) => Ok(Some(report)),
-            Err(Error::Refused { status: 404, .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
+        optional(self.get_json("/v1/machine"))
     }
 
     pub(crate) fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
         let response = http::get(&self.endpoint, path, &self.id, HEAD_TIMEOUT, HEAD_TIMEOUT)?;
-        let mut body = Vec::new();
-        response
-            .body
-            .take(MAX_RESPONSE + 1)
-            .read_to_end(&mut body)?;
-        if body.len() as u64 > MAX_RESPONSE {
-            return Err(Error::Decode(format!("{path}: response too large")));
-        }
+        decode(path, &answer(response, path)?)
+    }
+
+    /// Posts `body` as JSON and drops the answer.
+    pub(crate) fn post(&self, path: &str, body: &impl Serialize) -> Result<(), Error> {
+        self.post_bytes(path, &encode(body)?).map(drop)
+    }
+
+    /// Posts `body` as JSON and decodes the answer.
+    pub(crate) fn send<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<T, Error> {
+        decode(path, &self.post_bytes(path, &encode(body)?)?)
+    }
+
+    fn post_bytes(&self, path: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
+        let response = http::post(&self.endpoint, path, &self.id, body, HEAD_TIMEOUT)?;
+        answer(response, path)
+    }
+
+    /// Opens a stream of NDJSON lines, which may stay quiet for up to
+    /// `SILENCE` between lines.
+    pub(crate) fn stream(&self, path: &str) -> Result<Box<dyn BufRead + Send>, Error> {
+        let response = http::get(&self.endpoint, path, &self.id, HEAD_TIMEOUT, SILENCE)?;
         if response.status != 200 {
+            let mut body = Vec::new();
+            response.body.take(64 << 10).read_to_end(&mut body)?;
             return Err(refusal(response.status, &body));
         }
-        serde_json::from_slice(&body).map_err(|err| Error::Decode(format!("{path}: {err}")))
+        Ok(response.body)
+    }
+}
+
+/// The body of a response of status 200, else the refusal it carries.
+fn answer(response: http::Response, path: &str) -> Result<Vec<u8>, Error> {
+    let mut body = Vec::new();
+    response
+        .body
+        .take(MAX_RESPONSE + 1)
+        .read_to_end(&mut body)?;
+    if body.len() as u64 > MAX_RESPONSE {
+        return Err(Error::Decode(format!("{path}: response too large")));
+    }
+    if response.status != 200 {
+        return Err(refusal(response.status, &body));
+    }
+    Ok(body)
+}
+
+fn decode<T: DeserializeOwned>(path: &str, body: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(body).map_err(|err| Error::Decode(format!("{path}: {err}")))
+}
+
+/// The error of a stream that ended, which only a lost connection does.
+fn ended(what: &str) -> Error {
+    Error::Io(std::io::Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        format!("the {what} ended"),
+    ))
+}
+
+fn is_404(err: &Error) -> bool {
+    matches!(err, Error::Refused { status: 404, .. })
+}
+
+/// An answer, or `None` from a server that predates the endpoint.
+fn optional<T>(result: Result<T, Error>) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if is_404(&err) => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
@@ -739,6 +752,76 @@ pub fn new_client_id() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!("ev-view-{:x}-{nanos:x}", std::process::id())
+}
+
+/// An ev server on a machine of the tailnet, or the local one.
+#[derive(Debug, Clone)]
+pub struct Server {
+    pub machine: String,
+    pub client: Client,
+    /// Whether this is the local server, reached through the socket.
+    pub local: bool,
+    pub host: Option<Host>,
+    /// The build of its ev server; empty when unknown.
+    pub build: String,
+}
+
+/// The local server and every tailnet machine that runs one. The local
+/// server answers for the tailnet; without one, or when the tailnet
+/// cannot be listed, it is the only server. The viewer never starts a
+/// server.
+pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
+    let info = local.info()?;
+    if !APIS.contains(&info.api) {
+        return Err(Error::Decode(format!(
+            "the local ev server speaks API {}, and ev-view understands {APIS:?}; update one of them",
+            info.api
+        )));
+    }
+    let only_local = || Server {
+        machine: if info.name.is_empty() {
+            "local".into()
+        } else {
+            info.name.clone()
+        },
+        client: local.clone(),
+        local: true,
+        host: info.host.clone(),
+        build: info.build.clone(),
+    };
+    // a tailnet that fails to list must not hide the local sessions.
+    let Ok(machines) = local.machines() else {
+        return Ok(vec![only_local()]);
+    };
+    let mut servers = Vec::new();
+    for m in machines {
+        if m.this {
+            servers.insert(
+                0,
+                Server {
+                    machine: m.name,
+                    client: local.clone(),
+                    local: true,
+                    host: m.host,
+                    build: m.build,
+                },
+            );
+        } else if let Ok(client) = Client::from_url(&m.url, local.id.clone()) {
+            // a machine without a server, or with an address this client
+            // cannot use, is left out.
+            servers.push(Server {
+                machine: m.name,
+                client,
+                local: false,
+                host: m.host,
+                build: m.build,
+            });
+        }
+    }
+    if !servers.iter().any(|s| s.local) {
+        servers.insert(0, only_local());
+    }
+    Ok(servers)
 }
 
 #[cfg(test)]
@@ -972,74 +1055,4 @@ mod tests {
         let null: Host = serde_json::from_str(r#"{"checkouts":null}"#).unwrap();
         assert!(null.checkouts.is_none());
     }
-}
-
-/// An ev server on a machine of the tailnet, or the local one.
-#[derive(Debug, Clone)]
-pub struct Server {
-    pub machine: String,
-    pub client: Client,
-    /// Whether this is the local server, reached through the socket.
-    pub local: bool,
-    pub host: Option<Host>,
-    /// The build of its ev server; empty when unknown.
-    pub build: String,
-}
-
-/// The local server and every tailnet machine that runs one. The local
-/// server answers for the tailnet; without one, or when the tailnet
-/// cannot be listed, it is the only server. The viewer never starts a
-/// server.
-pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
-    let info = local.info()?;
-    if !APIS.contains(&info.api) {
-        return Err(Error::Decode(format!(
-            "the local ev server speaks API {}, and ev-view understands {APIS:?}; update one of them",
-            info.api
-        )));
-    }
-    let only_local = || Server {
-        machine: if info.name.is_empty() {
-            "local".into()
-        } else {
-            info.name.clone()
-        },
-        client: local.clone(),
-        local: true,
-        host: info.host.clone(),
-        build: info.build.clone(),
-    };
-    // a tailnet that fails to list must not hide the local sessions.
-    let Ok(machines) = local.machines() else {
-        return Ok(vec![only_local()]);
-    };
-    let mut servers = Vec::new();
-    for m in machines {
-        if m.this {
-            servers.insert(
-                0,
-                Server {
-                    machine: m.name,
-                    client: local.clone(),
-                    local: true,
-                    host: m.host,
-                    build: m.build,
-                },
-            );
-        } else if let Ok(client) = Client::from_url(&m.url, local.id.clone()) {
-            // a machine without a server, or with an address this client
-            // cannot use, is left out.
-            servers.push(Server {
-                machine: m.name,
-                client,
-                local: false,
-                host: m.host,
-                build: m.build,
-            });
-        }
-    }
-    if !servers.iter().any(|s| s.local) {
-        servers.insert(0, only_local());
-    }
-    Ok(servers)
 }

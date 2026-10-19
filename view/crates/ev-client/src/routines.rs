@@ -4,7 +4,7 @@
 use ev_protocol::Time;
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, encode, is_404};
+use crate::{Client, Error, optional};
 
 /// When a routine runs: a five-field cron expression in the server's
 /// time zone, or an interval such as `6h`.
@@ -86,27 +86,23 @@ impl Client {
             #[serde(default)]
             routines: Vec<Routine>,
         }
-        match self.get_json::<List>("/v1/routines") {
-            Ok(list) => Ok(Some(list.routines)),
-            Err(err) if is_404(&err) => Ok(None),
-            Err(err) => Err(err),
-        }
+        let list: Option<List> = optional(self.get_json("/v1/routines"))?;
+        Ok(list.map(|l| l.routines))
     }
 
     /// Adds or replaces a routine and returns it as the server keeps it.
     pub fn put_routine(&self, spec: &RoutineSpec) -> Result<Routine, Error> {
-        let answer = self.send("/v1/routines", &encode(spec)?)?;
-        serde_json::from_slice(&answer).map_err(|err| Error::Decode(err.to_string()))
+        self.send("/v1/routines", spec)
     }
 
     /// Removes a routine; its sessions stay.
     pub fn delete_routine(&self, id: &str) -> Result<(), Error> {
-        self.post("/v1/routines/delete", &encode(&Id { id })?)
+        self.post("/v1/routines/delete", &Id { id })
     }
 
     /// Runs a routine now, whatever its schedule.
     pub fn run_routine(&self, id: &str) -> Result<(), Error> {
-        self.post("/v1/routines/run", &encode(&Id { id })?)
+        self.post("/v1/routines/run", &Id { id })
     }
 
     /// How a schedule reads and its next runs.
@@ -115,8 +111,7 @@ impl Client {
         struct Body<'a> {
             schedule: &'a Schedule,
         }
-        let answer = self.send("/v1/routines/preview", &encode(&Body { schedule })?)?;
-        serde_json::from_slice(&answer).map_err(|err| Error::Decode(err.to_string()))
+        self.send("/v1/routines/preview", &Body { schedule })
     }
 }
 
