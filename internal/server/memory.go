@@ -55,6 +55,8 @@ func (h *handler) memoryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/memory/facts/{id}", h.memoryChange)
 	mux.HandleFunc("GET /v1/memory/facts/{id}/history", h.memoryHistory)
 	mux.HandleFunc("GET /v1/memory/watch", h.memoryWatch)
+	mux.HandleFunc("GET /v1/memory/digest", h.memoryDigest)
+	mux.HandleFunc("GET /v1/memory/versions", h.memoryVersions)
 }
 
 // store returns the memory store and the client that asks, or fails the

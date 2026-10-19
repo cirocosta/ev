@@ -37,6 +37,9 @@ type Options struct {
 	Ready func(tailnet string)
 	// Routines, when set, runs in the background while the server does.
 	Routines *routine.Scheduler
+	// Report receives errors of background work, such as a failed memory
+	// sync with a peer; nil drops them.
+	Report func(error)
 }
 
 // endpoint serves one listener with one handler.
@@ -87,6 +90,7 @@ func Run(ctx context.Context, o Options) error {
 		o.Ready(address)
 	}
 	wg.Go(func() { background(ctx, o.Routines) })
+	wg.Go(func() { syncMemory(ctx, o) })
 	<-ctx.Done()
 	stopCtx, stop := context.WithTimeout(context.Background(), stopTimeout)
 	defer stop()
@@ -102,6 +106,19 @@ func background(ctx context.Context, routines *routine.Scheduler) {
 	if routines != nil {
 		routines.Run(ctx)
 	}
+}
+
+// syncMemory pulls the project facts of the tailnet's other servers
+// until ctx ends, when the server keeps memory and serves a tailnet.
+func syncMemory(ctx context.Context, o Options) {
+	if o.Memory == nil || o.Tailnet == nil {
+		return
+	}
+	sync := &memorySync{
+		store: o.Memory, peers: newDiscovery(o.Tailnet).list, client: probeClient,
+		report: o.Report,
+	}
+	sync.run(ctx)
 }
 
 // newServer serves handler with request contexts derived from ctx, so that
