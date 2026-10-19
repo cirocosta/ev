@@ -3145,7 +3145,9 @@ impl SessionView {
     /// and the view's controls, in a window `width` wide.
     fn bar(&self, title: String, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let running = self.transcript.state.turn.is_some();
-        let room = width - crate::layout::Panes::inspector_width(cx);
+        let room = width
+            - crate::layout::Panes::sidebar_width(cx)
+            - crate::layout::Panes::inspector_width(cx);
         let crumbs = self.crumbs(title, room, &cx.entity());
         let status = self.status();
         let all_folded = {
@@ -3514,9 +3516,9 @@ const LAY_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 /// place, so a session with many subagents stays cheap.
 const TIMELINE_CHILDREN: usize = 32;
 
-/// What the window takes beside the bar's crumbs and the inspector: the
-/// sidebar and the bar's padding.
-const CHROME: f32 = 272. + 20. + 48.;
+/// What the bar takes beside its crumbs and controls: its padding and
+/// some room.
+const CHROME: f32 = 20. + 48.;
 
 /// A count of images in words.
 fn images(count: usize) -> String {

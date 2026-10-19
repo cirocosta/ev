@@ -232,6 +232,13 @@
       "samples": 60,
       "provisional": true
     },
+    "sidebar.resize": {
+      "p50_us": 3964,
+      "p95_us": 4466,
+      "max_us": 4783,
+      "samples": 100,
+      "provisional": true
+    },
     "sidebar.routines": {
       "p50_us": 1099,
       "p95_us": 1152,

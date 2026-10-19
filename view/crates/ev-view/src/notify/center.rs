@@ -100,8 +100,6 @@ fn count(unread: usize) -> Div {
 
 pub struct Center {
     inbox: Entity<Inbox>,
-    /// The sidebar's width, which places the panel under the bell.
-    sidebar: f32,
     /// A long list's rows and the list that draws those in view.
     rows: Vec<Row>,
     list: ListState,
@@ -120,11 +118,10 @@ enum Row {
 const WHOLE: usize = 12;
 
 impl Center {
-    pub fn new(inbox: Entity<Inbox>, sidebar: f32, cx: &mut Context<Self>) -> Self {
+    pub fn new(inbox: Entity<Inbox>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&inbox, |_, _, cx| cx.notify());
         Self {
             inbox,
-            sidebar,
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             _inbox: observe,
@@ -240,7 +237,8 @@ impl Render for Center {
         let body = self.body(tall, cx);
         let inbox = self.inbox.read(cx);
         let unread = inbox.unread();
-        let bell = bell_bounds(self.sidebar);
+        // under the bell, wherever the sidebar's edge was dragged.
+        let bell = bell_bounds(crate::layout::Panes::sidebar_width(cx));
         let handle = self.inbox.clone();
         let panel = div()
             .id("notification-center")
