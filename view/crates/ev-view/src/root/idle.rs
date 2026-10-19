@@ -341,12 +341,16 @@ fn notifications_redraw_only_themselves() {
         inbox.push("mac", n, cx);
     });
     cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
+    toasts.update(cx, |_, cx| cx.notify());
     assert_eq!(
         toasts.read_with(cx, |t, _| t.len()),
         1,
         "the approval toasts"
     );
+    let bounds = cx.debug_bounds("toasts").expect("the toast stack drew");
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert_eq!(bounds.right(), viewport.width - gpui::px(8.));
+    assert_eq!(bounds.bottom(), viewport.height - gpui::px(12.));
     let after = (
         probe.read_with(cx, |p, _| p.0),
         sidebar.read_with(cx, |s, _| s.renders),
