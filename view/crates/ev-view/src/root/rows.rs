@@ -10,7 +10,7 @@ use gpui::{
 use super::card::{self, Hover};
 use super::listing::{Entry, activity, archived, project_name};
 use super::sidebar::{Archive, At, Group, SIDE_PAD, Side, toggle};
-use super::{Key, Root};
+use super::{Key, Page, Root};
 use crate::attention::{self, Mark};
 use crate::cards::{chevron, clickable};
 use crate::feed::MachineSessions;
@@ -27,10 +27,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = m.server.machine.clone();
-        let shown = self
-            .machine_page
-            .as_ref()
-            .is_some_and(|p| p.read(cx).machine == name);
+        let shown = matches!(&self.page, Some(Page::Machine(p)) if p.read(cx).machine == name);
         let (dot, state) = match &m.sessions {
             Ok(_) if m.stale.is_some() => (theme::faint(), "offline".to_string()),
             Ok(sessions) => (theme::added(), activity(sessions)),

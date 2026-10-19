@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use gpui::{App, AppContext as _, WindowHandle, px};
 
+use super::card::Hover;
 use super::fixture::{PROJECTS, at, machines};
 use super::listing::{Keys, by_project, entries, nest};
 use super::sidebar::{Archive, Group};
-use super::card::Hover;
 use super::{Root, Seen};
 use crate::bench::{self, Case};
 use crate::feed::MachineSessions;

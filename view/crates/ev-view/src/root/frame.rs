@@ -22,28 +22,15 @@ impl Render for Root {
             style.size.height = Some(gpui::relative(1.).into());
             view.cached(style)
         };
-        let view: Option<AnyView> = match (&self.memory_page, &self.machine_page, &self.session) {
-            (Some(page), _, _) => Some(page.clone().into()),
-            (None, Some(page), _) => Some(page.clone().into()),
-            (None, None, Some(session)) => Some(session.clone().into()),
-            (None, None, None) => None,
+        let view = match (&self.page, &self.session) {
+            (Some(page), _) => Some(page.view()),
+            (None, Some(session)) => Some(session.clone().into()),
+            (None, None) => None,
         };
         #[cfg(test)]
         let view = view.or_else(|| self.probe.clone());
-        let main = match view {
-            Some(view) => div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(cached(view))
-                .into_any_element(),
-            None => div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(cached(AnyView::from(self.empty_view.clone())))
-                .into_any_element(),
-        };
+        let view = view.unwrap_or_else(|| self.empty_view.clone().into());
+        let main = div().flex_1().min_w_0().h_full().child(cached(view));
         let width = crate::layout::Panes::sidebar_width(cx);
         let mut style = StyleRefinement::default();
         style.size.width = Some(px(width).into());

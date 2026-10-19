@@ -3,8 +3,8 @@
 
 use ev_client::{Client, SessionInfo};
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, ListAlignment, ListState, Pixels, Point,
-    Subscription, Task, Window, actions, px,
+    AnyView, AppContext as _, Context, Entity, FocusHandle, ListAlignment, ListState, Pixels,
+    Point, Subscription, Task, Window, actions, px,
 };
 
 use std::cell::Cell;
@@ -46,6 +46,22 @@ use sidebar::{Archive, Group, SideRow};
 /// A session by machine name and id.
 type Key = (String, String);
 
+/// A page the main pane shows instead of a session.
+enum Page {
+    Machine(Entity<MachineView>),
+    /// A project's memory.
+    Memory(Entity<crate::memory::ProjectMemory>),
+}
+
+impl Page {
+    fn view(&self) -> AnyView {
+        match self {
+            Page::Machine(page) => page.clone().into(),
+            Page::Memory(page) => page.clone().into(),
+        }
+    }
+}
+
 actions!(ev_view, [NextNeedingYou]);
 
 pub struct Root {
@@ -62,11 +78,10 @@ pub struct Root {
     /// Why the last request to open a session failed.
     notice: Option<String>,
     session_events: Vec<Subscription>,
-    /// The machine page, shown instead of a session.
-    machine_page: Option<Entity<MachineView>>,
-    machine_events: Vec<Subscription>,
-    /// A project's memory page, shown instead of a session.
-    memory_page: Option<Entity<crate::memory::ProjectMemory>>,
+    /// The page shown instead of a session, and what the root hears
+    /// from it.
+    page: Option<Page>,
+    page_events: Vec<Subscription>,
     /// What the reader opened of the Routines section, and the editor
     /// of a routine, while it shows.
     routine_folds: routines::Folds,
@@ -216,9 +231,8 @@ impl Root {
             open: open.map(|prefix| (String::new(), prefix)),
             notice: None,
             session_events: Vec::new(),
-            machine_page: None,
-            memory_page: None,
-            machine_events: Vec::new(),
+            page: None,
+            page_events: Vec::new(),
             routine_folds: routines::Folds::default(),
             editing: None,
             projects_folded: false,
@@ -395,9 +409,8 @@ impl Root {
         if self.selected.as_ref() == Some(&(machine.clone(), id.clone())) {
             return;
         }
-        self.machine_page = None;
-        self.memory_page = None;
-        self.machine_events.clear();
+        self.page = None;
+        self.page_events.clear();
         self.selected = Some((machine.clone(), id.clone()));
         self.reveal(&machine, &id);
         // a newer choice replaces a request still waiting for its session.
@@ -544,7 +557,7 @@ impl Root {
         };
         let page =
             cx.new(|cx| MachineView::new(&m.server, m.sessions.clone(), m.activity.clone(), cx));
-        self.machine_events = vec![
+        let events = vec![
             cx.subscribe(&page, |root, _, request: &OpenSession, cx| {
                 root.open_session(request, cx);
             }),
@@ -552,14 +565,7 @@ impl Root {
                 root.reveal_place(reveal.clone(), cx);
             }),
         ];
-        self.machine_page = Some(page);
-        self.memory_page = None;
-        self.selected = None;
-        self.sync_focus(cx);
-        self.session = None;
-        self.session_events.clear();
-        self.notice = None;
-        cx.notify();
+        self.show_page(Page::Machine(page), events, cx);
     }
 
     /// Shows a project's memory in place of the selected session, from
@@ -573,18 +579,22 @@ impl Root {
         };
         let client = server.client.clone();
         let page = cx.new(|cx| crate::memory::ProjectMemory::new(client, key.to_string(), cx));
-        self.machine_events =
-            vec![
-                cx.subscribe(&page, |root, _, open: &crate::memory::OpenSource, cx| {
-                    let request = OpenSession {
-                        machine: open.machine.clone(),
-                        session: open.session.clone(),
-                    };
-                    root.open_session(&request, cx);
-                }),
-            ];
-        self.memory_page = Some(page);
-        self.machine_page = None;
+        let events = vec![
+            cx.subscribe(&page, |root, _, open: &crate::memory::OpenSource, cx| {
+                let request = OpenSession {
+                    machine: open.machine.clone(),
+                    session: open.session.clone(),
+                };
+                root.open_session(&request, cx);
+            }),
+        ];
+        self.show_page(Page::Memory(page), events, cx);
+    }
+
+    /// Shows `page` in place of the selected session.
+    fn show_page(&mut self, page: Page, events: Vec<Subscription>, cx: &mut Context<Self>) {
+        self.page = Some(page);
+        self.page_events = events;
         self.selected = None;
         self.sync_focus(cx);
         self.session = None;
@@ -595,7 +605,7 @@ impl Root {
 
     /// Hands the machine page the latest listing of its sessions.
     fn refresh_machine_page(&self, cx: &mut Context<Self>) {
-        let (Some(page), Ok(machines)) = (&self.machine_page, &self.machines) else {
+        let (Some(Page::Machine(page)), Ok(machines)) = (&self.page, &self.machines) else {
             return;
         };
         let name = page.read(cx).machine.clone();
