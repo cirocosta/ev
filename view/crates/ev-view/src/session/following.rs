@@ -4,9 +4,9 @@
 
 use ev_client::Signal;
 use ev_protocol::{
-    TYPE_APPROVAL, TYPE_CONTROL, TYPE_DECISION, TYPE_DELEGATION, TYPE_INPUT, TYPE_LIVE, TYPE_META,
-    TYPE_STATUS, TYPE_TEXT, TYPE_TURN_START, TYPE_WORKSPACE_BASE, TYPE_WORKSPACE_ERROR,
-    TYPE_WORKSPACE_READY, Transcript,
+    Entry, Item, TYPE_APPROVAL, TYPE_CONTROL, TYPE_DECISION, TYPE_DELEGATION, TYPE_INPUT,
+    TYPE_LIVE, TYPE_META, TYPE_STATUS, TYPE_TEXT, TYPE_TURN_START, TYPE_WORKSPACE_BASE,
+    TYPE_WORKSPACE_ERROR, TYPE_WORKSPACE_READY, Transcript,
 };
 use gpui::{AppContext as _, Context, Task};
 
@@ -91,7 +91,7 @@ impl SessionView {
         let from = if lifecycle || setup_changed { 0 } else { last };
         if lifecycle {
             self.summary_memo = summary::Memo::default();
-            self.tool_views.borrow_mut().clear();
+            self.forget_spawn_views();
         }
         if self.streamed.text.is_empty() {
             self.stream_markdown = Growing::default();
@@ -128,6 +128,23 @@ impl SessionView {
         self.sync_memory(cx);
         self.keep_tail();
         cx.notify();
+    }
+
+    /// Drops the cards of this session's subagent calls, which show their
+    /// delegation's latest state; the other cards stay as they were.
+    fn forget_spawn_views(&mut self) {
+        let entries = &self.transcript.entries;
+        let spawn = |key: &Key| {
+            let Some(Entry::Turn(turn)) = entries.get(key.entry) else {
+                return false;
+            };
+            let item = turn.items.get(key.item);
+            key.call.is_none()
+                && matches!(item, Some(Item::Tool(tool)) if tool.call.name == "subagent")
+        };
+        self.tool_views
+            .borrow_mut()
+            .retain(|(key, _), _| !spawn(key));
     }
 
     /// Forgets the log, which the stream replays from its start; true

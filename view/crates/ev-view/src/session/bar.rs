@@ -277,6 +277,8 @@ fn bar_button(id: &'static str, active: bool) -> Stateful<Div> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Key;
+    use crate::session::rows::tool_view;
     use serde_json::json;
 
     fn with_background(mut check: impl FnMut(&mut SessionView, &mut Context<SessionView>)) {
@@ -332,6 +334,49 @@ mod tests {
             let line = view.state_line();
             assert_eq!(line.word, "Running");
             assert_eq!(line.detail, "background work");
+        });
+    }
+
+    #[test]
+    fn lifecycle_rebuilds_only_spawn_cards() {
+        with_background(|view, cx| {
+            for (kind, payload) in [
+                ("turn.start", json!({"id":"next"})),
+                (
+                    "message",
+                    json!({"role":"assistant","tool_calls":[{"id":"ls","name":"shell","arguments":{"command":"ls"}}]}),
+                ),
+                (
+                    "message",
+                    json!({"role":"tool","tool_call_id":"ls","text":"exit 0"}),
+                ),
+            ] {
+                apply(view, cx, kind, payload);
+            }
+            let card = |view: &SessionView, entry: usize| {
+                let Some(ev_protocol::Entry::Turn(turn)) = view.transcript.entries.get(entry)
+                else {
+                    panic!("no turn at {entry}");
+                };
+                let Some(ev_protocol::Item::Tool(tool)) = turn.items.last() else {
+                    panic!("no call in turn {entry}");
+                };
+                tool_view(
+                    &view.tool_views,
+                    Key::top(entry, turn.items.len() - 1),
+                    tool,
+                )
+            };
+            let turns = view.turn_entries();
+            let (spawn, shell) = (card(view, turns[0]), card(view, turns[1]));
+            apply(
+                view,
+                cx,
+                "delegation",
+                json!({"action":"update","child":ev_protocol::child_id("parent", "call"),"status":"running"}),
+            );
+            assert!(std::rc::Rc::ptr_eq(&shell, &card(view, turns[1])));
+            assert_ne!(spawn.status, card(view, turns[0]).status);
         });
     }
 
