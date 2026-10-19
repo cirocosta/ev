@@ -29,12 +29,10 @@ impl SessionView {
             cx.observe(&hub, |view, _, cx| view.voice_changed(cx)),
             cx.subscribe(&hub, |view, _, e: &VoiceEvent, cx| {
                 if let VoiceEvent::Spoken {
-                    machine,
                     session,
                     role,
                     text,
                 } = e
-                    && *machine == view.machine
                     && *session == view.id
                 {
                     view.spoken(role, text, cx);
@@ -108,13 +106,13 @@ impl SessionView {
 
     /// Runs `/voice`: with nothing after it, starts the voice here; `off`
     /// ends it, `mute` and `unmute` mute the microphone.
-    pub(super) fn voice_command(&mut self, arg: Option<&str>, cx: &mut Context<Self>) {
+    pub(super) fn voice_command(&mut self, arg: Option<&str>, claim: bool, cx: &mut Context<Self>) {
         let Some(hub) = self.hub().cloned() else {
             return;
         };
         let here = self.voice_here(cx);
         match (arg.map(str::trim).unwrap_or_default(), here) {
-            ("" | "on", Here::Off) => self.start_voice(cx),
+            ("" | "on", Here::Off) => self.start_voice(claim, cx),
             ("" | "on", _) => {
                 self.notice = Some("Voice is live here; /voice off ends it".into());
             }
@@ -131,19 +129,37 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Starts the voice here, or ends it when it is here.
+    /// Starts the voice here, or ends it when it is here. When another
+    /// client has control, a second press takes control and starts it.
     pub fn toggle_voice(&mut self, cx: &mut Context<Self>) {
-        match self.voice_here(cx) {
-            Here::Off => self.start_voice(cx),
-            _ => {
-                if let Some(hub) = self.hub().cloned() {
-                    hub.update(cx, super::super::voice::Voice::stop);
-                }
+        if self.voice_here(cx) != Here::Off {
+            if let Some(hub) = self.hub().cloned() {
+                hub.update(cx, Voice::stop);
+            }
+            return;
+        }
+        let again = super::Confirm::Run(crate::commands::Command::Voice);
+        match self.takes() {
+            Some(who) if self.confirm != Some(again) => {
+                self.confirm = Some(again);
+                self.notice = Some(super::steering::has_control(
+                    who,
+                    "Press Cmd-Shift-V again to take control and start voice.",
+                ));
+                cx.notify();
+            }
+            takes => {
+                let claim = takes.is_some();
+                self.confirm = None;
+                self.notice = None;
+                self.start_voice(claim, cx);
             }
         }
     }
 
-    fn start_voice(&mut self, cx: &mut Context<Self>) {
+    /// Starts the voice here; with `claim`, takes control first, since
+    /// the voice sends what the reader asks as this viewer.
+    fn start_voice(&mut self, claim: bool, cx: &mut Context<Self>) {
         let Some(hub) = self.hub().cloned() else {
             return;
         };
@@ -153,7 +169,19 @@ impl SessionView {
             return;
         }
         let target = self.voice_target();
-        hub.update(cx, |v, cx| v.start(target, cx));
+        if !claim {
+            hub.update(cx, |v, cx| v.start(target, cx));
+            return;
+        }
+        self.run(
+            true,
+            |_, _| Ok(()),
+            move |view, result, cx| match result {
+                Ok(()) => hub.update(cx, |v, cx| v.start(target, cx)),
+                Err(err) => view.failed("take control for voice", &err),
+            },
+        );
+        cx.notify();
     }
 
     fn voice_target(&self) -> Target {
@@ -170,7 +198,7 @@ impl SessionView {
         let hub = self.hub()?;
         let retry = {
             let view = view.clone();
-            Box::new(move |cx: &mut gpui::App| view.update(cx, super::SessionView::start_voice))
+            Box::new(move |cx: &mut gpui::App| view.update(cx, super::SessionView::toggle_voice))
         };
         voice::bar(
             voice::Bar {

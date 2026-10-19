@@ -315,7 +315,11 @@ impl SessionView {
         value: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let needs_control = matches!(command, Command::Close | Command::Stop | Command::Goal);
+        // starting the voice takes control: it sends what is asked as us.
+        let starts_voice = command == Command::Voice
+            && matches!(value.as_deref().map(str::trim), None | Some("" | "on"));
+        let needs_control =
+            matches!(command, Command::Close | Command::Stop | Command::Goal) || starts_voice;
         let takes = self.takes().filter(|_| needs_control);
         let claim = takes.is_some();
         if let Some(who) = takes
@@ -330,6 +334,7 @@ impl SessionView {
             let what = match command {
                 Command::Close => "close the session",
                 Command::Goal => "change the goal",
+                Command::Voice => "start voice",
                 _ => "stop the turn",
             };
             self.notice = Some(has_control(
@@ -352,7 +357,7 @@ impl SessionView {
             (Command::Unfold, _) => self.fold_all(false, cx),
             (Command::Timeline, _) => self.toggle_timeline(cx),
             (Command::Goal, Some(value)) => self.change_goal(&value, claim),
-            (Command::Voice, value) => self.voice_command(value.as_deref(), cx),
+            (Command::Voice, value) => self.voice_command(value.as_deref(), claim, cx),
             _ => {}
         }
     }

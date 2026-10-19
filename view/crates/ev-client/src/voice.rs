@@ -21,6 +21,10 @@ pub const VOICE_LIVE: &str = "live";
 pub const VOICE_MUTED: &str = "muted";
 pub const VOICE_ERROR: &str = "error";
 
+// voice sources: what the voice hears.
+pub const VOICE_SOURCE_MICROPHONE: &str = "microphone";
+pub const VOICE_SOURCE_FILE: &str = "file";
+
 // request statuses.
 pub const REQUEST_SENT: &str = "sent";
 pub const REQUEST_ACCEPTED: &str = "accepted";
@@ -38,6 +42,9 @@ pub struct VoiceState {
     pub session: String,
     pub since: Option<Time>,
     pub voice: String,
+    /// `microphone`, or `file` for a server that plays a test file as
+    /// the microphone.
+    pub source: String,
     pub error: String,
 }
 
@@ -156,12 +163,6 @@ impl Client {
     /// stands then.
     pub fn voice_action(&self, action: &VoiceAction) -> Result<VoiceState, Error> {
         self.send("/v1/voice", action)
-    }
-
-    /// Appends a voice event to a session's log, as the server that runs
-    /// the voice does for a session on another machine.
-    pub fn append_voice(&self, session: &str, voice: &ev_protocol::Voice) -> Result<(), Error> {
-        self.post(&format!("/v1/sessions/{session}/voice"), voice)
     }
 
     /// Delivers the voice's frames, the state first on each connection,
