@@ -323,9 +323,9 @@ struct Node {
     children: Vec<Node>,
 }
 
-/// The turns of `t` with their steps. `children`, given for the top
-/// session only, holds the child sessions of its subagent calls.
-fn turn_nodes(t: &Transcript, children: Option<&Children>, now: Time) -> Vec<Node> {
+/// The turns of a child session `t` with their steps; its own subagent
+/// calls do not nest further.
+fn turn_nodes(t: &Transcript, now: Time) -> Vec<Node> {
     t.entries
         .iter()
         .enumerate()
@@ -334,7 +334,7 @@ fn turn_nodes(t: &Transcript, children: Option<&Children>, now: Time) -> Vec<Nod
             Entry::Note(_) => None,
         })
         .enumerate()
-        .map(|(i, (entry, turn))| turn_node(turn, entry, i + 1, &turn.steps(now), children, now))
+        .map(|(i, (entry, turn))| turn_node(turn, entry, i + 1, &turn.steps(now), None, now))
         .collect()
 }
 
@@ -454,7 +454,7 @@ fn step_node(
             if let (Some(children), Some(target)) = (children, target)
                 && let Some(child) = children.get(&target)
             {
-                node.children = turn_nodes(child, None, now);
+                node.children = turn_nodes(child, now);
             }
         }
     }
@@ -739,18 +739,7 @@ fn graph_of(turns: &[Rc<Laid>]) -> Frame {
 
 /// Adds the steps of a turn under `frame`, by kind and then by what ran.
 fn add_steps(frame: &mut Frame, turn: &Turn, entry: usize, children: Option<&Children>, now: Time) {
-    add_steps_of(frame, turn, entry, &turn.steps(now), children, now);
-}
-
-fn add_steps_of(
-    frame: &mut Frame,
-    turn: &Turn,
-    entry: usize,
-    steps: &[Step],
-    children: Option<&Children>,
-    now: Time,
-) {
-    for step in steps {
+    for step in &turn.steps(now) {
         let tool = tool_at(turn, step.item);
         let (kind, group, name) = classify(step, tool);
         let mut leaf = Frame::new(&name, kind);
@@ -837,43 +826,59 @@ impl Frame {
     }
 }
 
-/// The time of the session's own steps by kind, each counted once where
-/// steps overlap.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Busy {
-    pub all: i64,
-    pub model: i64,
-    pub tools: i64,
-    pub waiting: i64,
-    pub subagents: i64,
+/// What a step keeps busy.
+#[derive(Debug, Clone, Copy)]
+enum Work {
+    Model,
+    Tools,
+    Waiting,
+    Subagents,
+}
+
+impl Work {
+    const ALL: [Work; 4] = [Work::Model, Work::Tools, Work::Waiting, Work::Subagents];
+
+    fn label(self) -> &'static str {
+        match self {
+            Work::Model => "model",
+            Work::Tools => "tools",
+            Work::Waiting => "waiting on approval",
+            Work::Subagents => "subagents",
+        }
+    }
+}
+
+/// The time of the session's own steps, in all and by `Work`, each
+/// counted once where steps overlap.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Busy {
+    all: i64,
+    by: [i64; 4],
 }
 
 /// What a step keeps busy, or nothing for time spent queued.
-fn busy_kind(turn: &Turn, step: &Step) -> Option<&'static str> {
+fn busy_kind(turn: &Turn, step: &Step) -> Option<Work> {
     Some(match step.kind {
-        StepKind::Model | StepKind::Compact => "model",
-        StepKind::Approval => "waiting",
+        StepKind::Model | StepKind::Compact => Work::Model,
+        StepKind::Approval => Work::Waiting,
         StepKind::Queued => return None,
         StepKind::Tool if tool_at(turn, step.item).is_some_and(|t| t.child.is_some()) => {
-            "subagents"
+            Work::Subagents
         }
-        StepKind::Tool => "tools",
+        StepKind::Tool => Work::Tools,
     })
 }
 
-fn busy_of(steps: impl Iterator<Item = (&'static str, Time, Time)>) -> Busy {
-    let mut by: HashMap<&'static str, Vec<(Time, Time)>> = HashMap::new();
-    for (kind, start, end) in steps {
-        by.entry(kind).or_default().push((start, end));
-        by.entry("all").or_default().push((start, end));
+fn busy_of(steps: impl Iterator<Item = (Work, Time, Time)>) -> Busy {
+    let mut all = Vec::new();
+    let mut by: [Vec<(Time, Time)>; 4] = Default::default();
+    for (work, start, end) in steps {
+        by[work as usize].push((start, end));
+        all.push((start, end));
     }
-    let mut union = |kind| by.get_mut(kind).map_or(0, |spans| union_ms(spans));
     Busy {
-        all: union("all"),
-        model: union("model"),
-        tools: union("tools"),
-        waiting: union("waiting"),
-        subagents: union("subagents"),
+        all: union_ms(&mut all),
+        by: by.map(|mut spans| union_ms(&mut spans)),
     }
 }
 
@@ -896,20 +901,15 @@ fn summary(t: &Transcript, turns: &[Rc<Laid>]) -> String {
     let mut b = Busy::default();
     for laid in turns {
         b.all += laid.busy.all;
-        b.model += laid.busy.model;
-        b.tools += laid.busy.tools;
-        b.waiting += laid.busy.waiting;
-        b.subagents += laid.busy.subagents;
+        for (sum, ms) in b.by.iter_mut().zip(laid.busy.by) {
+            *sum += ms;
+        }
     }
     let mut parts = vec![format!("Busy {}", theme::duration(b.all))];
-    for (label, ms) in [
-        ("model", b.model),
-        ("tools", b.tools),
-        ("waiting on approval", b.waiting),
-        ("subagents", b.subagents),
-    ] {
+    for work in Work::ALL {
+        let ms = b.by[work as usize];
         if ms > 0 {
-            parts.push(format!("{label} {}", theme::duration(ms)));
+            parts.push(format!("{} {}", work.label(), theme::duration(ms)));
         }
     }
     let usage = t.state.usage;
