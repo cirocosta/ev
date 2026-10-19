@@ -86,6 +86,11 @@ impl Key {
             item,
         }
     }
+
+    /// The entry of this session's transcript whose rows show the item.
+    fn row_entry(self) -> usize {
+        self.call.map_or(self.entry, |(entry, _)| entry)
+    }
 }
 
 pub struct SessionView {

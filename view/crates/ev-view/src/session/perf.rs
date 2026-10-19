@@ -41,6 +41,9 @@ pub const CASES: &[Case] = &[
     // frames: a frame at 120 Hz is 8.3 ms, all of it for the slowest.
     Case::new("transcript.first_frame", 50_000, transcript_first_frame),
     Case::new("transcript.scroll", 8_333, transcript_scroll),
+    // folding a turn near the end of the long session, every turn open:
+    // the rows of that turn on are laid out again, and the frame after.
+    Case::new("transcript.toggle", 8_333, transcript_toggle),
     // a frame lays out only the blocks of the answer in view: about 1 ms.
     Case::new("session.stream", 12_000, session_stream),
     // each frame that opens the timeline lays out what it has time for:
@@ -1460,6 +1463,27 @@ fn goal_audit(cx: &mut App) -> Vec<Duration> {
                 })
                 .unwrap();
             start.elapsed() + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames that fold and unfold a turn near the end of the long session.
+fn transcript_toggle(cx: &mut App) -> Vec<Duration> {
+    let view = session_view(cx, &long());
+    let window = bench::window(cx, |_, _| view.clone());
+    bench::draw(cx, window);
+    let entry = view.read_with(cx, |v, _| {
+        let turns = v.turn_entries();
+        turns[turns.len() - 3]
+    });
+    let frames = (0..SCROLL_FRAMES / 2)
+        .map(|_| {
+            let start = Instant::now();
+            view.update(cx, |v, cx| v.toggle_turn(entry, cx));
+            bench::draw(cx, window);
+            start.elapsed()
         })
         .collect();
     bench::close(cx, window);
