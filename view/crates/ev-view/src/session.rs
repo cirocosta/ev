@@ -10,9 +10,9 @@ use ev_protocol::{
     TYPE_TURN_START, Transcript, Turn,
 };
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, EventEmitter, ExternalPaths, IntoElement,
-    KeyDownEvent, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, Stateful,
-    Styled, Subscription, Task, Window, div, list, prelude::*, px,
+    AnyElement, Context, Div, DragMoveEvent, ElementId, Entity, EventEmitter, ExternalPaths,
+    IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render,
+    Stateful, Styled, Subscription, Task, Window, div, list, prelude::*, px,
 };
 
 use crate::cards;
@@ -23,6 +23,7 @@ use crate::diff;
 use crate::editor::{Editor, EditorEvent};
 use crate::feed::{self, Followed};
 use crate::flame;
+use crate::icons::{self, Icon};
 use crate::inspector;
 use crate::markdown::{self, Block, Growing};
 use crate::memory;
@@ -319,6 +320,8 @@ pub struct SessionView {
     _worker: Task<()>,
     _editor: [Subscription; 2],
     _question: [Subscription; 2],
+    /// Redraws when the inspector is resized or hidden.
+    _panes: Subscription,
     /// The reader's review: draft comments, where comments show, and
     /// the comment being written.
     reviewing: reviewing::Reviewing,
@@ -495,6 +498,7 @@ impl SessionView {
             _worker: worker,
             _editor: events,
             _question: question_events,
+            _panes: cx.observe_global::<crate::layout::Panes>(|_, cx| cx.notify()),
             reviewing,
             changing,
             attaching,
@@ -3141,7 +3145,8 @@ impl SessionView {
     /// and the view's controls, in a window `width` wide.
     fn bar(&self, title: String, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let running = self.transcript.state.turn.is_some();
-        let crumbs = self.crumbs(title, width, &cx.entity());
+        let room = width - crate::layout::Panes::inspector_width(cx);
+        let crumbs = self.crumbs(title, room, &cx.entity());
         let status = self.status();
         let all_folded = {
             let turns = self.turn_entries();
@@ -3205,6 +3210,22 @@ impl SessionView {
                         .child("Timeline"),
                 ),
             )
+            .child({
+                let open = crate::layout::Panes::of(cx).inspector_open;
+                div().ml_1().flex_none().child(
+                    bar_button("inspector-toggle", open)
+                        .py_1()
+                        .on_click(|_, _, cx| {
+                            crate::layout::Panes::toggle(cx);
+                            crate::layout::Panes::save(cx);
+                        })
+                        .child(icons::icon(
+                            Icon::PanelRight,
+                            13.,
+                            if open { theme::text() } else { theme::muted() },
+                        )),
+                )
+            })
     }
 }
 
@@ -3302,7 +3323,7 @@ impl SessionView {
         let plan = self
             .current_step()
             .map_or(0., |s| (s.chars().count() as f32 * 6.5).min(220.) + 8.);
-        status + plan + 200. + stop
+        status + plan + 230. + stop
     }
 
     /// Stops the running turn; it names the take-over when another client
@@ -3397,22 +3418,26 @@ impl SessionView {
         self.focus_naming(window, cx);
         let title = self.title();
         let status = self.state_line();
-        let inspector = inspector::render(
-            &inspector::Details {
-                transcript: &self.transcript,
-                summary: &self.summary,
-                status: &status,
-                description: self.description(),
-                describing: self.naming_of(Field::Description),
-                label: self.label.as_ref(),
-                machine: &self.machine,
-                titles: &self.titles,
-                open_tools: &self.open_tools,
-                closed: &self.closed_sections,
-                memory: self.memory.as_ref().map(|(panel, _)| panel),
-            },
-            &view,
-        );
+        let inspector_width = crate::layout::Panes::inspector_width(cx);
+        let inspector = (inspector_width > 0.).then(|| {
+            inspector::render(
+                &inspector::Details {
+                    transcript: &self.transcript,
+                    summary: &self.summary,
+                    status: &status,
+                    description: self.description(),
+                    describing: self.naming_of(Field::Description),
+                    label: self.label.as_ref(),
+                    machine: &self.machine,
+                    titles: &self.titles,
+                    open_tools: &self.open_tools,
+                    closed: &self.closed_sections,
+                    memory: self.memory.as_ref().map(|(panel, _)| panel),
+                },
+                &view,
+                inspector_width,
+            )
+        });
         let bar = self.bar(title, width, cx);
         let meta = div().px_6().pb_1().flex().child(
             div()
@@ -3444,6 +3469,12 @@ impl SessionView {
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 view.attach_paths(paths.paths(), cx);
             }))
+            .on_drag_move(|e: &DragMoveEvent<inspector::Resizing>, _, cx| {
+                let width = f32::from(e.bounds.right() - e.event.position.x);
+                let room = f32::from(e.bounds.size.width);
+                crate::layout::Panes::drag_to(width, room, e.drag(cx).from, cx);
+            })
+            .on_drop(|_: &inspector::Resizing, _, cx| crate::layout::Panes::save(cx))
             .children(preview)
             .child(
                 div()
@@ -3470,7 +3501,7 @@ impl SessionView {
                             .child(composer),
                     ),
             )
-            .child(inspector)
+            .children(inspector)
     }
 }
 
@@ -3483,9 +3514,9 @@ const LAY_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 /// place, so a session with many subagents stays cheap.
 const TIMELINE_CHILDREN: usize = 32;
 
-/// What the window takes beside the bar's crumbs: the sidebar, the
-/// inspector, and the bar's padding.
-const CHROME: f32 = 272. + 300. + 48.;
+/// What the window takes beside the bar's crumbs and the inspector: the
+/// sidebar and the bar's padding.
+const CHROME: f32 = 272. + 20. + 48.;
 
 /// A count of images in words.
 fn images(count: usize) -> String {

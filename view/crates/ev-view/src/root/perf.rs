@@ -27,6 +27,9 @@ pub const CASES: &[Case] = &[
     // scrolling the long session in the whole window, sidebar open: a
     // frame draws what the scroll changed, as the app does.
     Case::new("window.scroll", 8_333, window_scroll),
+    // dragging the inspector's edge over the long session: each frame
+    // lays the transcript out at a new width.
+    Case::new("window.resize", 8_333, window_resize),
     // a placement menu that opens and closes over the open sidebar.
     Case::new("sidebar.placing", 4_000, placing),
     // where every project's new session runs, from one listing: once per
@@ -378,6 +381,31 @@ fn editor(cx: &mut App) -> Vec<Duration> {
             bench::draw(cx, window)
         })
         .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames as the reader drags the inspector wider and back, 4 pixels a
+/// frame, beside the long session.
+fn window_resize(cx: &mut App) -> Vec<Duration> {
+    let session = crate::session::perf::session_view(cx, &crate::session::perf::long());
+    let root = root(cx, true);
+    root.update(cx, |root, _| root.session = Some(session.clone()));
+    let window = bench::window(cx, |_, _| root);
+    bench::draw(cx, window);
+    let from = crate::layout::INSPECTOR;
+    let frames = (0..SCROLL_FRAMES)
+        .map(|i| {
+            #[allow(clippy::cast_precision_loss)] // a few hundred frames
+            let step = (i % 100) as f32;
+            let width = from + 4. * if step < 50. { step } else { 100. - step };
+            let start = std::time::Instant::now();
+            crate::layout::Panes::drag_to(width, 1168., from, cx);
+            bench::draw(cx, window);
+            start.elapsed()
+        })
+        .collect();
+    crate::layout::Panes::reset(cx);
     bench::close(cx, window);
     frames
 }

@@ -291,6 +291,13 @@
       "samples": 10,
       "provisional": true
     },
+    "window.resize": {
+      "p50_us": 2582,
+      "p95_us": 2829,
+      "max_us": 3115,
+      "samples": 100,
+      "provisional": true
+    },
     "window.scroll": {
       "p50_us": 1315,
       "p95_us": 1335,

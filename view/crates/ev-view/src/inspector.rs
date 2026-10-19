@@ -167,7 +167,9 @@ pub struct Details<'a> {
     pub memory: Option<&'a Entity<crate::memory::MemoryPanel>>,
 }
 
-pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
+/// The inspector `width` wide, with a handle on its left edge that
+/// resizes it.
+pub fn render(d: &Details, view: &Entity<SessionView>, width: f32) -> AnyElement {
     let section = Section {
         closed: d.closed,
         view,
@@ -218,11 +220,9 @@ pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
             files(summary, &d.transcript.state.session.cwd),
         ));
     }
-    div()
+    let pane = div()
         .id("inspector")
-        .w(px(280.))
-        .h_full()
-        .flex_none()
+        .size_full()
         .flex()
         .flex_col()
         .overflow_y_scroll()
@@ -230,8 +230,60 @@ pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
         .border_l_1()
         .border_color(theme::border())
         .child(drag_region("inspector-bar").h(px(theme::BAR)).flex_none())
-        .child(body)
+        .child(body);
+    div()
+        .relative()
+        .w(px(width))
+        .h_full()
+        .flex_none()
+        .child(pane)
+        .child(handle(width))
         .into_any_element()
+}
+
+/// What a drag of the inspector's edge carries: the width it started
+/// from, which a fold keeps. It draws nothing under the pointer.
+pub struct Resizing {
+    pub from: f32,
+}
+
+impl Render for Resizing {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+/// The strip along the inspector's left edge: dragged, it resizes the
+/// inspector, past a point hides it, and a double click sets it back.
+fn handle(width: f32) -> impl IntoElement {
+    div()
+        .id("inspector-handle")
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(-3.))
+        .w(px(6.))
+        .flex()
+        .justify_center()
+        .cursor_col_resize()
+        .group("inspector-handle")
+        .on_mouse_down(gpui::MouseButton::Left, |e, _, cx| {
+            cx.stop_propagation();
+            if e.click_count == 2 {
+                crate::layout::Panes::reset(cx);
+                crate::layout::Panes::save(cx);
+            }
+        })
+        .on_drag(Resizing { from: width }, |r, _, _, cx| {
+            let from = r.from;
+            cx.new(|_| Resizing { from })
+        })
+        .child(
+            div()
+                .w(px(2.))
+                .h_full()
+                .group_hover("inspector-handle", |b| b.bg(theme::border())),
+        )
 }
 
 /// The session's latest plan: its title and progress, its goal, and its
