@@ -260,6 +260,7 @@ mod tests {
                 client: Client::new(Endpoint::Socket("/nonexistent".into()), "t"),
                 local: false,
                 host: None,
+                build: String::new(),
             },
             sessions: sessions
                 .map(|ids| ids.iter().map(info).collect())

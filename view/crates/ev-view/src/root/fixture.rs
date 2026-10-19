@@ -67,6 +67,7 @@ pub fn listing(sessions: impl Iterator<Item = SessionInfo>) -> Vec<MachineSessio
             client,
             local: true,
             host: None,
+            build: String::new(),
         },
         sessions: Ok(sessions.collect()),
         activity: None,
