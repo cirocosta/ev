@@ -112,6 +112,12 @@ fn note_line(note: &Note) -> String {
         Note::Discard { text, reason, .. } => format!("discarded {:?}: {reason}", one_line(text)),
         Note::Compact { .. } => "earlier messages compacted".to_string(),
         Note::Close { .. } => "session closed".to_string(),
+        Note::Voice { voice, .. } => match voice.action.as_str() {
+            ev_protocol::VOICE_UTTERANCE => {
+                format!("voice {}: {}", voice.role, one_line(&voice.text))
+            }
+            action => format!("voice {action}"),
+        },
         Note::Error(err) => format!("unreadable {err}"),
     }
 }
