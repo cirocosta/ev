@@ -116,9 +116,27 @@ type Scheduler struct {
 	// Report receives errors that no result records, such as a target
 	// listing that failed; nil drops them.
 	Report func(error)
+	// Done, when set, hears of each result once it is stored.
+	Done func(Result)
 
 	mu   sync.Mutex
 	runs []time.Time
+	wake chan struct{}
+	once sync.Once
+}
+
+// Wake asks the scheduler to look for work now rather than at its next
+// tick, as when a target just changed. It never blocks.
+func (s *Scheduler) Wake() {
+	select {
+	case s.wakes() <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Scheduler) wakes() chan struct{} {
+	s.once.Do(func() { s.wake = make(chan struct{}, 1) })
+	return s.wake
 }
 
 // Run looks for work every s.Every until ctx ends.
@@ -131,6 +149,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-s.wakes():
 		}
 	}
 }
@@ -239,5 +258,9 @@ func (s *Scheduler) run(ctx context.Context, r Routine, target Target, previous 
 	}
 	if err := s.Store.Put(ctx, result); err != nil {
 		s.report(err)
+		return
+	}
+	if s.Done != nil {
+		s.Done(result)
 	}
 }
