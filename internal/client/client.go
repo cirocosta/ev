@@ -130,6 +130,12 @@ func (c *Client) Submit(ctx context.Context, id string, input event.Input) error
 	})
 }
 
+// Discard removes input if it is still pending, without interrupting a turn.
+func (c *Client) Discard(ctx context.Context, id, input string) error {
+	request := server.DiscardRequest{Input: input}
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/discard", request, nil)
+}
+
 // Interrupt interrupts turn if it still runs.
 func (c *Client) Interrupt(ctx context.Context, id, turn string) error {
 	request := server.InterruptRequest{Turn: turn}

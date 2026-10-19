@@ -508,6 +508,31 @@ func same(current *event.Edited, text *string) bool {
 	return current.Text == *text
 }
 
+// Discard removes pending input without interrupting a running turn. A known
+// input that was already delivered or discarded is a harmless no-op.
+func (s *Session) Discard(client, inputID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.actionLocked(client); err != nil {
+		return err
+	}
+	if !event.ValidID(inputID) {
+		return errors.New("input needs an id of 32 lowercase hex characters")
+	}
+	if !s.state.Seen(inputID) {
+		return errors.New("no such input")
+	}
+	for _, input := range s.state.Queue() {
+		if input.ID == inputID {
+			return s.endLocked(event.Event{
+				Type:    event.TypeDiscard,
+				Discard: &event.Discard{Input: inputID, Reason: "removed by user"},
+			})
+		}
+	}
+	return nil
+}
+
 // Interrupt cancels turn if it is still running.
 func (s *Session) Interrupt(client, turn string) error {
 	s.mu.Lock()
@@ -713,9 +738,9 @@ func notable(kind string) bool {
 
 func durable(kind string) bool {
 	switch kind {
-	case event.TypeFileEdit, event.TypeSession, event.TypeInput, event.TypeGoal, event.TypeDecision,
-		event.TypeTurnEnd, event.TypeClose, event.TypeApproval, event.TypeQuestion, event.TypeAnswer,
-		event.TypeMeta, event.TypeMemory, event.TypeDelegation:
+	case event.TypeFileEdit, event.TypeSession, event.TypeInput, event.TypeDiscard, event.TypeGoal,
+		event.TypeDecision, event.TypeTurnEnd, event.TypeClose, event.TypeApproval, event.TypeQuestion,
+		event.TypeAnswer, event.TypeMeta, event.TypeMemory, event.TypeDelegation:
 		return true
 	}
 	return false

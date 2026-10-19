@@ -205,10 +205,14 @@ impl SessionView {
             None => input.text.clone(),
         };
         let mine = self.sending.iter().map(|input| Waiting {
+            input: None,
+            removing: false,
             label: "Sending",
             text: text(input),
         });
         let queued = self.transcript.state.queue().iter().map(|input| Waiting {
+            input: Some(input.id.clone()),
+            removing: self.steering.discarding.contains(&input.id),
             label: if running && input.mode == STEER {
                 "Steering"
             } else {
@@ -217,6 +221,30 @@ impl SessionView {
             text: text(input),
         });
         queued.chain(mine).collect()
+    }
+
+    /// Removes accepted input without taking control or editing the local queue.
+    pub fn discard(&mut self, input: String, cx: &mut Context<Self>) {
+        if self.takes().is_some()
+            || self.transcript.state.closed
+            || !self.transcript.state.queue().iter().any(|i| i.id == input)
+            || !self.steering.discarding.insert(input.clone())
+        {
+            return;
+        }
+        self.notice = None;
+        let sent = input.clone();
+        self.run(
+            false,
+            move |client, session| client.discard(session, &sent),
+            move |view, result, _| {
+                view.steering.discarding.remove(&input);
+                if let Err(err) = result {
+                    view.failed("remove pending input", &err);
+                }
+            },
+        );
+        cx.notify();
     }
 
     /// Follows an edit of the box: a changed text drops what a second
@@ -505,5 +533,66 @@ fn images(count: usize) -> String {
         "1 image".into()
     } else {
         format!("{count} images")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::AppContext as _;
+    use serde_json::json;
+
+    #[test]
+    fn discard_dispatch_requires_accepted_input_and_never_takes_control() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            for (seq, kind, payload) in [
+                (1, "session", json!({"id":"test","cwd":"/tmp"})),
+                (
+                    2,
+                    "input",
+                    json!({"id":"accepted","text":"wait","mode":"queue"}),
+                ),
+            ] {
+                let mut event = json!({"seq":seq,"time":"2026-10-18T10:00:00Z","type":kind});
+                event[kind] = payload;
+                view.apply(
+                    vec![crate::feed::Followed::Signal(ev_client::Signal::Event(
+                        Box::new(serde_json::from_value(event).unwrap()),
+                    ))],
+                    cx,
+                );
+            }
+            view.steering.controller = "terminal".into();
+            view.discard("accepted".into(), cx);
+            assert!(view.steering.discarding.is_empty());
+            assert_eq!(view.steering.controller, "terminal");
+            view.steering.controller = view.client.id().into();
+            view.discard("not-accepted".into(), cx);
+            assert!(view.steering.discarding.is_empty());
+            view.discard("accepted".into(), cx);
+            view.discard("accepted".into(), cx);
+            assert_eq!(view.steering.discarding.len(), 1);
+            assert!(view.steering.discarding.contains("accepted"));
+            assert_eq!(
+                view.transcript.state.queue().len(),
+                1,
+                "dispatch must wait for the authoritative discard event"
+            );
+            view
+        });
     }
 }

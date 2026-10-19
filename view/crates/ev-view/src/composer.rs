@@ -50,6 +50,8 @@ pub fn who(client: &str) -> &'static str {
 
 /// Input on its way to the session or waiting there to run.
 pub struct Waiting {
+    pub input: Option<String>,
+    pub removing: bool,
     pub label: &'static str,
     pub text: String,
 }
@@ -116,7 +118,10 @@ impl Composer<'_> {
                 ),
             );
         }
-        let waiting = self.waiting.iter().map(waiting_row);
+        let waiting = self
+            .waiting
+            .iter()
+            .map(|w| waiting_row(w, &self.control, self.choice.view));
         let hint = match self.chips {
             Chips::Commands { items, at } => items
                 .get(at)
@@ -286,7 +291,7 @@ fn chip(id: impl Into<ElementId>, highlighted: bool) -> gpui::Stateful<gpui::Div
 }
 
 /// A line for input on its way or waiting to run.
-fn waiting_row(w: &Waiting) -> gpui::Div {
+fn waiting_row(w: &Waiting, control: &Control, view: &Entity<SessionView>) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -313,8 +318,60 @@ fn waiting_row(w: &Waiting) -> gpui::Div {
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
+                .flex_1()
                 .child(w.text.lines().next().unwrap_or_default().to_string()),
         )
+        .children(w.input.as_ref().map(|input| {
+            let input = input.clone();
+            let view = view.clone();
+            let disabled = w.remove_disabled(control);
+            let tip = disabled.unwrap_or("Remove pending input");
+            clickable(ElementId::Name(format!("discard-{input}").into()))
+                .ml_1()
+                .size(px(18.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .tooltip(move |_, cx| cx.new(|_| RemoveTip(tip)).into())
+                .when(disabled.is_some(), |b| b.opacity(0.4).cursor_default())
+                .when(disabled.is_none(), |b| {
+                    b.hover(|b| b.bg(theme::hover())).on_click(move |_, _, cx| {
+                        view.update(cx, |v, cx| v.discard(input.clone(), cx));
+                    })
+                })
+                .child(icons::icon(Icon::X, 11., theme::muted()))
+        }))
+}
+
+impl Waiting {
+    fn remove_disabled(&self, control: &Control) -> Option<&'static str> {
+        if self.input.is_none() {
+            Some("Input is still sending")
+        } else if matches!(control, Control::Other(_)) {
+            Some("Take control first to remove pending input")
+        } else if self.removing {
+            Some("Removing pending input")
+        } else {
+            None
+        }
+    }
+}
+
+struct RemoveTip(&'static str);
+
+impl gpui::Render for RemoveTip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(theme::raised())
+            .text_xs()
+            .text_color(theme::text())
+            .child(self.0)
+    }
 }
 
 /// The model and effort pickers: quiet text that opens a small menu
@@ -487,6 +544,32 @@ fn center(column: gpui::Div) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_accepted_input_can_be_removed_without_taking_control() {
+        let mut waiting = Waiting {
+            input: None,
+            removing: false,
+            label: "Sending",
+            text: "message".into(),
+        };
+        assert!(waiting.remove_disabled(&Control::Mine).is_some());
+        waiting.input = Some("input-1".into());
+        for label in ["Queued", "Steering"] {
+            waiting.label = label;
+            assert_eq!(waiting.remove_disabled(&Control::Mine), None);
+            assert_eq!(waiting.remove_disabled(&Control::Free), None);
+            assert_eq!(
+                waiting.remove_disabled(&Control::Other("terminal".into())),
+                Some("Take control first to remove pending input")
+            );
+        }
+        waiting.removing = true;
+        assert_eq!(
+            waiting.remove_disabled(&Control::Mine),
+            Some("Removing pending input")
+        );
+    }
 
     #[test]
     fn control_is_read_from_the_controller_id() {
