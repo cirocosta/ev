@@ -63,6 +63,11 @@ type memorySync struct {
 	peers  func(context.Context) ([]Machine, error)
 	client *http.Client
 	report func(error)
+	// fetched holds, by peer and project, the peer's digest when this
+	// server last fetched that project, so that a project whose digests
+	// stay apart, such as one with versions this server refuses, is not
+	// fetched again until the peer's versions change.
+	fetched map[string]memory.Digest
 }
 
 // run pulls soon after the server starts, so a machine that slept
@@ -105,8 +110,12 @@ func (m *memorySync) pull(ctx context.Context, base string) error {
 		return err
 	}
 	ours := m.store.Digests()
+	if m.fetched == nil {
+		m.fetched = make(map[string]memory.Digest)
+	}
 	for key, digest := range theirs.Projects {
-		if ours[key] == digest {
+		seen := base + " " + key
+		if ours[key] == digest || m.fetched[seen] == digest {
 			continue
 		}
 		var versions Versions
@@ -120,6 +129,7 @@ func (m *memorySync) pull(ctx context.Context, base string) error {
 		if _, err := m.store.Merge(versions.Versions); err != nil {
 			return err
 		}
+		m.fetched[seen] = digest
 	}
 	return nil
 }
