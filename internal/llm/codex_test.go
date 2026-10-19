@@ -553,3 +553,28 @@ func TestCodexSendsAttachmentsAsImages(t *testing.T) {
 		{"type":"input_text","text":"[image \"old.png\" is no longer available: missing]"}
 	]}]`)
 }
+
+// TestCodexSendsOnlyTheLatestImages keeps long sessions' requests small:
+// older images go as notes.
+func TestCodexSendsOnlyTheLatestImages(t *testing.T) {
+	codex := newCodex(t, ownedHome(t, "tok-1"), "", nil)
+	var messages []Message
+	for i := range maxImages + 2 {
+		messages = append(messages, Message{Role: User, Attachments: []Attachment{
+			{Ref: fmt.Sprint(i), Name: fmt.Sprintf("shot %d", i), Mime: "image/png"},
+		}})
+	}
+	body, err := codex.body(Request{
+		Messages: messages,
+		Blob:     func(string) ([]byte, error) { return []byte("x"), nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(body), `"input_image"`); got != maxImages {
+		t.Fatalf("%d images sent, want %d", got, maxImages)
+	}
+	if !strings.Contains(string(body), `[image \"shot 1\" was shown earlier`) {
+		t.Fatalf("no note for an older image: %s", body)
+	}
+}
