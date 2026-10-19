@@ -470,14 +470,7 @@ impl Root {
         if !n.done.is_empty() {
             body = body.child(crate::notify::done_line(&n.done));
         } else if !n.actions.is_empty() {
-            body = body.child(crate::notify::actions(
-                &slot,
-                n,
-                inbox,
-                "card",
-                &self.inbox,
-                2,
-            ));
+            body = body.child(crate::notify::actions(&slot, n, inbox, "card", &self.inbox));
         }
         Some(body)
     }

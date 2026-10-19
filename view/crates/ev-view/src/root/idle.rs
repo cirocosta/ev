@@ -371,6 +371,81 @@ fn notifications_redraw_only_themselves() {
     assert_eq!(toasts.read_with(cx, |t, _| t.len()), 1, "an approval stays");
 }
 
+/// Every choice is visible, even when the action row needs to wrap.
+#[test]
+fn question_toast_shows_every_option() {
+    for labels in [
+        vec!["A", "B", "C"],
+        vec![
+            "First option",
+            "Second option",
+            "Third option",
+            "Fourth option",
+            "Fifth option",
+        ],
+        vec![
+            "A longer answer that needs more than one line inside the narrow notification toast",
+            "Another answer",
+        ],
+    ] {
+        let mut cx = TestAppContext::single();
+        let (root, cx) = window(&mut cx, Vec::new(), true);
+        let (inbox, toasts) =
+            root.read_with(cx, |root, _| (root.inbox.clone(), root.toasts.clone()));
+        let mut n = crate::notify::fixture(1).remove(0);
+        n.kind = "question".into();
+        n.read = false;
+        n.id = "question".into();
+        n.actions = serde_json::from_value(serde_json::json!(
+            labels
+                .iter()
+                .enumerate()
+                .map(|(i, label)| {
+                    serde_json::json!({"id": i.to_string(), "label": label, "effect": "answer"})
+                })
+                .collect::<Vec<_>>()
+        ))
+        .unwrap();
+        inbox.update(cx, |inbox, cx| {
+            inbox.insert("mac", crate::bench_client(), Vec::new());
+            inbox.set_focus(true, None, cx);
+            inbox.push("mac", n, cx);
+        });
+        cx.run_until_parked();
+        toasts.update(cx, |_, cx| cx.notify());
+        let stack = cx.debug_bounds("toasts").expect("the toast drew");
+        let mut rows = Vec::new();
+        let selectors = [
+            "toast/mac/question/0",
+            "toast/mac/question/1",
+            "toast/mac/question/2",
+            "toast/mac/question/3",
+            "toast/mac/question/4",
+        ];
+        for (label, selector) in labels.iter().zip(selectors) {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing choice {label}"));
+            assert!(bounds.size.width > gpui::px(0.));
+            assert!(bounds.left() >= stack.left() && bounds.right() <= stack.right());
+            assert!(bounds.top() >= stack.top() && bounds.bottom() <= stack.bottom());
+            if label.len() > 70 {
+                assert!(
+                    bounds.size.height > gpui::px(26.),
+                    "a long label needs multiple lines"
+                );
+            }
+            rows.push(bounds.top());
+        }
+        if labels.len() == 5 {
+            assert!(
+                rows.iter().any(|top| *top != rows[0]),
+                "long choices must wrap"
+            );
+        }
+    }
+}
+
 /// With no session open, a breath leaves the empty main pane as it was:
 /// building it walks every listed session.
 #[test]

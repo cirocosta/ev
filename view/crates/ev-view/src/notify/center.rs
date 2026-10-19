@@ -404,7 +404,7 @@ fn card(
         body = body.child(
             div()
                 .pt_1p5()
-                .child(actions(key, n, inbox, "center", handle, 3)),
+                .child(actions(key, n, inbox, "center", handle)),
         );
     }
     clickable(gpui::ElementId::Name(
