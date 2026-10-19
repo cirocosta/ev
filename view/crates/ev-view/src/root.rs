@@ -280,19 +280,26 @@ impl Root {
                 if self.card.as_ref() == Some(&(machine.clone(), session.clone())) {
                     cx.notify();
                 }
-                if self.selected.as_ref() == Some(&(machine.clone(), session.clone()))
-                    && let Some(view) = &self.session
-                {
-                    let verdict = self
-                        .inbox
-                        .read(cx)
-                        .of_session(machine, session)
-                        .map(|n| (n.jev.clone(), n.actions.iter().any(|a| a.id == "continue")));
-                    view.update(cx, |view, cx| view.set_notification(verdict, cx));
+                if self.selected.as_ref() == Some(&(machine.clone(), session.clone())) {
+                    self.sync_notification(cx);
                 }
             }
             InboxEvent::Raised(_) => {}
         }
+    }
+
+    /// Hands the open session what its notification says: Jev's verdict
+    /// and whether it offers Continue.
+    fn sync_notification(&self, cx: &mut Context<Self>) {
+        let (Some((machine, session)), Some(view)) = (&self.selected, &self.session) else {
+            return;
+        };
+        let state = self
+            .inbox
+            .read(cx)
+            .of_session(machine, session)
+            .map(|n| (n.jev.clone(), n.actions.iter().any(|a| a.id == "continue")));
+        view.update(cx, |view, cx| view.set_notification(state, cx));
     }
 
     fn open_requested(&mut self, cx: &mut Context<Self>) {
@@ -388,6 +395,7 @@ impl Root {
         self.mark_shown(cx);
         self.sync_label(cx);
         self.sync_focus(cx);
+        self.sync_notification(cx);
         cx.notify();
     }
 
