@@ -354,7 +354,7 @@ func TestToolCallContextCarriesTheCall(t *testing.T) {
 	if _, err := l.Run(ctx, h); err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != "c0" || got.Session != "s1" || got.Dir != "/work" || got.Activity == nil {
+	if got.ID != "c0" || got.Session != "s1" || got.Dir != "/work" {
 		t.Fatalf("call = %+v", got)
 	}
 	if want := []string{"c0:start a task"}; !slices.Equal(h.asked, want) {

@@ -31,11 +31,14 @@ type Subagents interface {
 	Machines(ctx context.Context, call Call) (string, error)
 }
 
-// AsyncSubagents observes durable tasks without stopping them on cancellation.
+// AsyncSubagents runs the children that the subagent tool schedules: it
+// starts or finds a child and follows its task, stops it, and lists the
+// machines children can run on. Canceling Observe detaches from the
+// child; it never stops it.
 type AsyncSubagents interface {
-	Subagents
-	Observe(context.Context, Call, SubagentRequest) Result
-	Stop(context.Context, Call, SubagentRequest) Result
+	Machines(ctx context.Context, call Call) (string, error)
+	Observe(ctx context.Context, call Call, request SubagentRequest) Result
+	Stop(ctx context.Context, call Call, request SubagentRequest) Result
 }
 
 // failure is a failed result whose text the model sees as is.

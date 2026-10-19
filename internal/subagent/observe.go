@@ -22,12 +22,12 @@ func (r *Runner) Observe(
 	if err != nil {
 		return launchFailure(err, call, request)
 	}
-	w := &waiter{runner: r, target: t, call: call, observe: true, text: request.Task}
+	w := &waiter{target: t, call: call, text: request.Task}
 	if request.Session != "" {
 		w.child, err = t.resolve(ctx, call.Session, request.Session)
 	} else {
 		w.child = event.ChildID(call.Session, call.ID)
-		err = t.startBounded(ctx, call, request.Task, w.child)
+		err = t.start(ctx, call, request.Task, w.child)
 	}
 	w.task = event.TaskInputID(w.child)
 	if err != nil {
@@ -85,14 +85,12 @@ func (r *Runner) Stop(
 		return tool.Result{Text: err.Error(), Failed: true}
 	}
 	w := &waiter{
-		runner:  r,
 		target:  t,
 		call:    call,
 		child:   child,
 		task:    event.TaskInputID(child),
 		quiet:   true,
 		catchUp: true,
-		observe: true,
 	}
 	err = w.follow(ctx)
 	if err == nil {

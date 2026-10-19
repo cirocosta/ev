@@ -24,7 +24,6 @@ type recoveryDelegate struct {
 	observations chan delegationObservation
 	stops        atomic.Int32
 	stopped      atomic.Pointer[delegationObservation]
-	runs         atomic.Int32
 }
 
 func newRecoveryDelegate() *recoveryDelegate {
@@ -32,11 +31,6 @@ func newRecoveryDelegate() *recoveryDelegate {
 }
 
 func (*recoveryDelegate) Machines(context.Context, tool.Call) (string, error) { return "", nil }
-func (d *recoveryDelegate) Run(context.Context, tool.Call, tool.SubagentRequest) tool.Result {
-	d.runs.Add(1)
-	return tool.Result{Failed: true, Text: "unexpected synchronous run"}
-}
-
 func (d *recoveryDelegate) Stop(
 	_ context.Context,
 	c tool.Call,
@@ -102,7 +96,7 @@ func TestDelegationShutdownDetachesAndJoinsObservers(t *testing.T) {
 	default:
 		t.Fatal("shutdown returned before observer exited")
 	}
-	if d.stops.Load() != 0 || d.runs.Load() != 0 {
+	if d.stops.Load() != 0 {
 		t.Fatal("shutdown canceled or relaunched child")
 	}
 	state := s.snapshot()
@@ -200,7 +194,7 @@ func TestDelegationRecoveryPausesUntilInputAndDeliversOnce(t *testing.T) {
 	if deliveries != 1 {
 		t.Fatalf("result delivered %d times", deliveries)
 	}
-	if d.stops.Load() != 0 || d.runs.Load() != 0 {
+	if d.stops.Load() != 0 {
 		t.Fatal("recovery canceled or synchronously relaunched child")
 	}
 }

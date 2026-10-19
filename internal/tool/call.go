@@ -15,8 +15,8 @@ const (
 
 // Call describes the tool call being run and the session it runs in. The
 // session sets Session, Turn, Dir, Permissions, Env, ChildActivity, Ask,
-// SessionFacts, and Project on its turn's context; the agent loop adds ID,
-// Approve, and Activity for each call.
+// SessionFacts, and Project on its turn's context; the agent loop adds ID
+// and Approve for each call.
 type Call struct {
 	ChildStarted  func(event.SubagentFacts) error
 	ID            string
@@ -26,7 +26,6 @@ type Call struct {
 	Permissions   string
 	Env           []string
 	Approve       func(ctx context.Context, effect string) (bool, error)
-	Activity      func(text string)
 	ChildActivity func(event.Event)
 	// Ask shows questions of call id to the reader and waits for one reply
 	// per question; nil when no one can answer.

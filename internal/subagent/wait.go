@@ -15,7 +15,6 @@ import (
 
 // waiter follows one child until the turn that ran its task ends.
 type waiter struct {
-	runner *Runner
 	target *target
 	call   tool.Call
 	child  string
@@ -25,10 +24,8 @@ type waiter struct {
 
 	// ctx bounds the current follow and the approvals it relays.
 	ctx context.Context
-	// quiet stops relaying approvals once the call was interrupted.
+	// quiet relays neither approvals nor activity: a stop only looks.
 	quiet bool
-	// observe detaches on cancellation and pins the original task result.
-	observe bool
 	// catchUp ends a follow at the end of its replay.
 	catchUp bool
 	relay   *relay
@@ -62,17 +59,12 @@ type turnResult struct {
 func (w *waiter) run(ctx context.Context) (string, bool) {
 	limited, cancel := context.WithTimeoutCause(ctx, callLimit, errTimeout)
 	defer cancel()
-	stop := w.report()
-	defer stop()
 	err := w.follow(limited)
 	switch {
 	case errors.Is(err, errDone):
 		return w.result()
 	case ctx.Err() != nil:
-		if w.observe {
-			return w.name() + ": observation detached; the child may still run", true
-		}
-		return w.interrupt()
+		return w.name() + ": observation detached; the child may still run", true
 	case errors.Is(err, errUnreachable):
 		return fmt.Sprintf("%s unreachable for %s; it may still run. %s",
 			w.name(), span(silenceLimit), w.target.hint(w.child)), true
@@ -146,12 +138,9 @@ func (w *waiter) handle(e event.Event) error {
 		}
 	case event.TypeDiscard:
 		if e.Discard.Input == w.task {
-			if w.observe {
-				v.ended = true
-				v.last = &turnResult{status: event.Failed, err: e.Discard.Reason}
-				return errDone
-			}
-			return fmt.Errorf("%s did not run its task: %s", w.name(), e.Discard.Reason)
+			v.ended = true
+			v.last = &turnResult{status: event.Failed, err: e.Discard.Reason}
+			return errDone
 		}
 	case event.TypeTurnEnd:
 		return w.turnEnd(e)
@@ -210,10 +199,6 @@ func (w *waiter) turnEnd(e event.Event) error {
 		return nil
 	}
 	v.ended = true
-	// waiting again, a replay may hold later turns; the last one answers.
-	if !w.observe && w.text == "" && !v.live {
-		return nil
-	}
 	return errDone
 }
 
@@ -237,60 +222,6 @@ func (w *waiter) result() (string, bool) {
 // name names the child and its machine at the start of a result.
 func (w *waiter) name() string {
 	return fmt.Sprintf("subagent %s on %s", event.Short(w.child), w.target.machine)
-}
-
-// report shows the wait in the parent's status row until the returned
-// function is called.
-func (w *waiter) report() func() {
-	if w.call.Activity == nil {
-		return func() {}
-	}
-	start := time.Now()
-	session := w.call.Session
-	w.runner.wait(session, 1)
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(statusEvery)
-		defer ticker.Stop()
-		for {
-			w.call.Activity(w.status(start))
-			select {
-			case <-ticker.C:
-			case <-stop:
-				return
-			}
-		}
-	}()
-	return func() {
-		close(stop)
-		<-done
-		w.runner.wait(session, -1)
-	}
-}
-
-// status is the parent's status row: this call, or how many wait.
-func (w *waiter) status(start time.Time) string {
-	if n := w.runner.waits(w.call.Session); n > 1 {
-		return fmt.Sprintf("subagents (%d)", n)
-	}
-	return fmt.Sprintf("subagent on %s (%s)", w.target.machine, span(time.Since(start)))
-}
-
-// wait adds delta to the calls of session that wait.
-func (r *Runner) wait(session string, delta int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.waiting[session] += delta
-	if r.waiting[session] == 0 {
-		delete(r.waiting, session)
-	}
-}
-
-func (r *Runner) waits(session string) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.waiting[session]
 }
 
 // fold applies one event of the child and relays a live tool result as

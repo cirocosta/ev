@@ -14,7 +14,7 @@ import (
 
 type delegator struct {
 	s         *Session
-	transport tool.Subagents
+	transport tool.AsyncSubagents
 }
 
 func (d *delegator) Machines(ctx context.Context, c tool.Call) (string, error) {
@@ -93,13 +93,9 @@ func (d *delegator) stop(
 	r tool.SubagentRequest,
 	launch event.DelegationState,
 ) tool.Result {
-	runner, ok := d.transport.(tool.AsyncSubagents)
-	if !ok {
-		return delegateFailure(fmt.Errorf("transport does not support stop"))
-	}
 	c.Permissions = launch.Permissions
 	r.Machine = launch.Machine
-	result := runner.Stop(ctx, c, r)
+	result := d.transport.Stop(ctx, c, r)
 	if !result.Failed || launch.Status != "starting" && launch.Status != "unreachable" {
 		return result
 	}
@@ -155,7 +151,6 @@ func (d *delegator) launchLocked(state event.DelegationState, c tool.Call) {
 
 func (d *delegator) follow(state event.DelegationState, c tool.Call) {
 	s := d.s
-	c.Activity = nil
 	c.Permissions = state.Permissions
 	c.ID = state.Call
 	c.Approve = d.approver(state, c)
@@ -168,7 +163,7 @@ func (d *delegator) follow(state event.DelegationState, c tool.Call) {
 	r := tool.SubagentRequest{Task: state.Task, Machine: state.Machine, Cwd: state.Cwd}
 	retry := followRetry
 	for s.followCtx.Err() == nil {
-		result := d.observe(c, r)
+		result := d.transport.Observe(s.followCtx, c, r)
 		if s.followCtx.Err() != nil {
 			return
 		}
@@ -207,24 +202,6 @@ func (st *start) settle(status string, result *tool.Result) string {
 	}
 	result.Text = "the subagent could not start: " + result.Text
 	return event.Failed
-}
-
-func (d *delegator) observe(c tool.Call, r tool.SubagentRequest) tool.Result {
-	if runner, ok := d.transport.(tool.AsyncSubagents); ok {
-		return runner.Observe(d.s.followCtx, c, r)
-	}
-	result := d.transport.Run(d.s.followCtx, c, r)
-	if result.Facts == nil {
-		result.Facts = &event.Facts{}
-	}
-	if result.Facts.Subagent == nil {
-		status := event.Done
-		if result.Failed {
-			status = event.Failed
-		}
-		result.Facts.Subagent = &event.SubagentFacts{Status: status}
-	}
-	return result
 }
 
 func resultMachine(r tool.Result) string {
@@ -365,8 +342,8 @@ const childStopWait = 5 * time.Second
 // once stopped the child it waited on. A child that a user controls, or
 // that cannot be reached, keeps running.
 func (s *Session) stopChildren() {
-	runner, ok := s.deps.Subagents.(tool.AsyncSubagents)
-	if !ok {
+	runner := s.deps.Subagents
+	if runner == nil {
 		return
 	}
 	s.mu.Lock()
