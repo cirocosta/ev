@@ -320,8 +320,8 @@ its call. Flame graph adds the same time up by what ran.
   turn; when another client has control, the button reads "Take control
   and stop".
 - Type `/` for commands, shown as chips: `/new`, `/model`, `/effort`,
-  `/stop`, `/goal`, `/fold`, `/unfold`, `/timeline`, `/close`, and
-  `/help`. Up and Down pick one, Enter or Tab runs it. The model and
+  `/stop`, `/goal`, `/voice`, `/fold`, `/unfold`, `/timeline`, `/close`,
+  and `/help`. Up and Down pick one, Enter or Tab runs it. The model and
   the effort also have menus under the box.
 - Paste a screenshot or drop image files (PNG, JPEG, GIF, WebP, BMP,
   TIFF) to attach them. They show as small chips; click one to preview
@@ -333,6 +333,27 @@ its call. Flame graph adds the same time up by what ran.
   it, the button reads "Take control and send", or a second Enter
   confirms. A terminal that loses control says so, and Enter there takes
   it back.
+
+### Voice
+
+`/voice`, Cmd-Shift-V, or View > Start or End Voice starts a spoken
+conversation with the open session (see [docs/voice.md](docs/voice.md)).
+When another client has control, a second press takes control first,
+since the voice sends what you ask as ev-view.
+
+- A bar over the message box shows a small level meter for the
+  microphone and the speaker, what the voice does (Connecting,
+  Listening, Speaking, Muted), the machine when the session runs on
+  another one, and Mute and End. `/voice mute`, `/voice unmute`, and
+  `/voice off` do the same from the box.
+- The transcript shows what is said as it is said: your words as a
+  light bubble with a microphone, the voice's as quiet text. Work the
+  voice hands to the session shows as its prompt, marked "From voice"
+  with how far it is: Sent, Accepted, Running, Done, or Failed.
+- The sidebar marks the session the voice is on with a microphone, and
+  the inspector's Session section shows "Voice live" with Mute and End.
+- When voice cannot start or stops, such as without microphone access
+  or a ChatGPT subscription login, the bar says why, with Retry.
 
 ### Changes and reviews
 
@@ -422,6 +443,7 @@ tailnet, and each machine's server answers for its own sessions.
 | Cmd-J | open the next session that waits on you (Go menu) |
 | Cmd-Shift-C | show or hide Changes |
 | Cmd-Shift-I | show or hide the inspector (View menu) |
+| Cmd-Shift-V | start or end voice on the open session (View menu) |
 | Enter | send, or run the highlighted command |
 | Shift-Enter | new line |
 | Cmd-Enter | queue for the next turn; in a comment, add it |
