@@ -16,14 +16,14 @@ use crate::theme;
 const LABELS: f32 = 200.;
 
 /// A session's lane: subagents follow their parent, one level in.
-pub struct Lane<'a> {
+struct Lane<'a> {
     pub session: &'a SessionActivity,
     pub nested: bool,
 }
 
 /// The lanes of a report: sessions in the server's order (most recently
 /// updated first), each followed by the subagents it started.
-pub fn lanes(activity: &Activity) -> Vec<Lane<'_>> {
+fn lanes(activity: &Activity) -> Vec<Lane<'_>> {
     let sessions = &activity.sessions;
     let listed = |id: &str| sessions.iter().any(|s| s.info.id == id);
     let parent_of = |s: &SessionActivity| {
@@ -66,7 +66,7 @@ fn span_end(span: &Span, now: Time) -> Time {
 /// The share of each of `buckets` equal parts of the window in which any
 /// session ran a turn.
 #[allow(clippy::cast_precision_loss)] // a share needs no precision
-pub fn busy(activity: &Activity, buckets: i32) -> Vec<f32> {
+fn busy(activity: &Activity, buckets: i32) -> Vec<f32> {
     let (since, now) = (activity.since, activity.now);
     let mut turns: Vec<(Time, Time)> = activity
         .sessions
@@ -101,7 +101,7 @@ pub fn busy(activity: &Activity, buckets: i32) -> Vec<f32> {
 }
 
 /// Local quarter hours inside the window.
-pub fn ticks(since: Time, now: Time) -> Vec<Time> {
+fn ticks(since: Time, now: Time) -> Vec<Time> {
     const QUARTER: i64 = 15 * 60;
     let offset = i64::from(
         since

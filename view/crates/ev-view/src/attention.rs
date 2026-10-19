@@ -88,7 +88,7 @@ pub fn breath(start: Instant, now: Instant) -> f32 {
 
 /// The size of the slot a dot sits in, so rows line up with or without
 /// one.
-pub const SLOT: f32 = 14.;
+const SLOT: f32 = 14.;
 const DOT: f32 = 7.;
 const HALO: f32 = 14.;
 

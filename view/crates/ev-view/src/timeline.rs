@@ -20,7 +20,7 @@ use crate::theme;
 /// The height of a row, its 1px gap included.
 const ROW: f32 = 17.;
 /// The most rows that show before the panel scrolls.
-const MAX_ROWS: usize = 10;
+const MAX_ROWS: f32 = 10.;
 const LABEL_SIZE: f32 = 11.;
 /// About how wide a character of a label is, to cut a label before
 /// shaping it.
@@ -39,17 +39,17 @@ pub struct Panel {
     pub graph: bool,
     /// The chart's zoom levels: the shown part of the axis and the span
     /// zoomed into; panning moves the last.
-    pub zoom: Vec<(f64, f64, String)>,
+    zoom: Vec<(f64, f64, String)>,
     /// The graph's zoomed frame, by child index from the root.
-    pub path: Vec<usize>,
-    pub hover: Option<Hover>,
+    path: Vec<usize>,
+    hover: Option<Hover>,
     /// Where the canvas was last painted, for the pointer to find spans.
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 /// What the pointer is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hover {
+enum Hover {
     Span(usize),
     Break(usize),
     Cell(usize),
@@ -64,7 +64,7 @@ impl Panel {
     }
 
     /// Zooms the chart into a span, with a little room on each side.
-    pub fn zoom_into(&mut self, chart: &Chart, index: usize) {
+    fn zoom_into(&mut self, chart: &Chart, index: usize) {
         let Some(span) = chart.spans.get(index) else {
             return;
         };
@@ -77,7 +77,7 @@ impl Panel {
     }
 
     /// Moves the zoomed chart by `pixels` of a canvas `width` wide.
-    pub fn pan(&mut self, chart: &Chart, pixels: f32, width: f32) -> bool {
+    fn pan(&mut self, chart: &Chart, pixels: f32, width: f32) -> bool {
         let Some((start, end, _)) = self.zoom.last_mut() else {
             return false;
         };
@@ -199,7 +199,7 @@ impl SessionView {
     }
 
     /// Zooms out to `level` zoom levels deep.
-    pub fn panel_zoom_out(&mut self, level: usize, cx: &mut gpui::Context<Self>) {
+    fn panel_zoom_out(&mut self, level: usize, cx: &mut gpui::Context<Self>) {
         if self.panel.graph {
             self.panel.path.truncate(level);
         } else {
@@ -209,7 +209,7 @@ impl SessionView {
         cx.notify();
     }
 
-    pub fn panel_mode(&mut self, graph: bool, cx: &mut gpui::Context<Self>) {
+    fn panel_mode(&mut self, graph: bool, cx: &mut gpui::Context<Self>) {
         self.panel.graph = graph;
         self.panel.hover = None;
         cx.notify();
@@ -228,8 +228,7 @@ pub fn render(panel: &Panel, model: &Rc<Model>, view: &Entity<SessionView>) -> A
     };
     #[allow(clippy::cast_precision_loss)] // a few rows
     let height = rows as f32 * ROW;
-    #[allow(clippy::cast_precision_loss)]
-    let cap = MAX_ROWS as f32 * ROW;
+    let cap = MAX_ROWS * ROW;
     let surface = {
         let (model, bounds) = (model.clone(), panel.bounds.clone());
         let state = (panel.graph, panel.window(&model.chart), panel.path.clone());
@@ -719,7 +718,7 @@ fn paint_break(
 /// A frame of the flame graph laid out: its row and its share of the
 /// width, from 0 to 1.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Tile {
+struct Tile {
     pub row: usize,
     pub start: f64,
     pub end: f64,
@@ -727,12 +726,12 @@ pub struct Tile {
     pub label: String,
     pub detail: String,
     /// The frame, by child index from the root.
-    pub path: Vec<usize>,
+    path: Vec<usize>,
 }
 
 /// Lays the graph out from the frame at `path`: the frames above it full
 /// width, then everything under it by its share of its time.
-pub fn cells(root: &Frame, path: &[usize]) -> Vec<Tile> {
+fn cells(root: &Frame, path: &[usize]) -> Vec<Tile> {
     let mut out = Vec::new();
     let mut frame = root;
     let total = root.ms.max(1);
