@@ -414,11 +414,6 @@ fn footer(
         Control::Free => "Sending takes control".into(),
         Control::Other(client) => format!("Watching · {} has control", who(client)).into(),
     };
-    let label = if matches!(*control, Control::Other(_)) {
-        "Take control and send"
-    } else {
-        "Send"
-    };
     let taking = matches!(*control, Control::Other(_));
     let arrow = if empty {
         theme::faint()
@@ -434,7 +429,9 @@ fn footer(
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         // a plain send is a round arrow; taking control says so in words.
-        .when(taking, |b| b.h(px(28.)).px_3().child(label))
+        .when(taking, |b| {
+            b.h(px(28.)).px_3().child("Take control and send")
+        })
         .when(!taking, |b| {
             b.size(px(28.))
                 .child(icons::icon(Icon::ArrowUp, 15., arrow))
