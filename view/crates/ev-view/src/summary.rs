@@ -124,12 +124,7 @@ fn touch(files: &mut Vec<(String, Touch)>, call: &ev_protocol::ToolCall) {
 
 /// Splits a turn into model and tool stretches, merging tool calls that
 /// overlap, such as parallel subagents.
-pub fn stretches(
-    out: &mut Vec<(Activity, i64)>,
-    start: Time,
-    end: Time,
-    mut busy: Vec<(Time, Time)>,
-) {
+fn stretches(out: &mut Vec<(Activity, i64)>, start: Time, end: Time, mut busy: Vec<(Time, Time)>) {
     busy.sort();
     let mut push = |activity: Activity, from: Time, to: Time| {
         let ms = (to - from).num_milliseconds();

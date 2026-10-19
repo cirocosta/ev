@@ -504,7 +504,7 @@ pub fn call_verb<'a>(call: &'a ToolCall, result: Option<&ToolResult>) -> &'a str
 }
 
 /// What a memory call did, by its action.
-pub fn memory_verb(action: &str) -> &'static str {
+fn memory_verb(action: &str) -> &'static str {
     match action {
         "add" => "Remembered",
         "update" => "Updated memory",
