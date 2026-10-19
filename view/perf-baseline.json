@@ -105,6 +105,13 @@
       "max_us": 1510,
       "samples": 400
     },
+    "placement.all": {
+      "p50_us": 90,
+      "p95_us": 93,
+      "max_us": 99,
+      "samples": 60,
+      "provisional": true
+    },
     "session.stream": {
       "p50_us": 965,
       "p95_us": 1022,
@@ -140,6 +147,13 @@
       "p95_us": 999,
       "max_us": 1041,
       "samples": 60
+    },
+    "sidebar.placing": {
+      "p50_us": 1177,
+      "p95_us": 1238,
+      "max_us": 1577,
+      "samples": 60,
+      "provisional": true
     },
     "sidebar.scroll": {
       "p50_us": 1072,

@@ -7,9 +7,11 @@ use std::time::Duration;
 
 use gpui::{App, AppContext as _, WindowHandle, px};
 
-use super::fixture::{at, machines};
+use super::fixture::{PROJECTS, at, machines};
 use super::{Key, Keys, Root, Seen, by_project, entries, nest};
 use crate::bench::{self, Case};
+use crate::feed::MachineSessions;
+use crate::placement;
 
 pub const CASES: &[Case] = &[
     // a frame after the root changed, which draws the sidebar again.
@@ -22,6 +24,11 @@ pub const CASES: &[Case] = &[
     Case::new("sidebar.scroll", 4_000, scroll),
     // a frame of the halos reuses the sidebar and the session view.
     Case::new("sidebar.halo", 3_000, halo),
+    // a placement menu that opens and closes over the open sidebar.
+    Case::new("sidebar.placing", 4_000, placing),
+    // where every project's new session runs, from one listing: once per
+    // listing, every few seconds, never on a click.
+    Case::new("placement.all", 2_000, place_all),
 ];
 
 const FRAMES: usize = 60;
@@ -79,12 +86,35 @@ fn root(cx: &mut App, unfolded: bool) -> gpui::Entity<Root> {
     cx.new(|cx| {
         // half the finished turns ended before the record started.
         let mut root = Root::with_feed(None, rx, Seen::new(at(150)), cx);
-        root.machines = Ok(machines);
+        root.machines = Ok(hosted(machines));
+        root.replace();
         if unfolded {
             unfold(&mut root);
         }
         root
     })
+}
+
+/// The machines with host facts: loads, memory, and a checkout of every
+/// project, as servers that scan their directory report.
+fn hosted(mut machines: Vec<MachineSessions>) -> Vec<MachineSessions> {
+    for (i, m) in machines.iter_mut().enumerate() {
+        let checkouts = (0..PROJECTS)
+            .map(|p| ev_client::Checkout {
+                dir: format!("/home/x/dev/project-{p}"),
+                repo: format!("github.com/x/project-{p}"),
+            })
+            .collect();
+        m.server.host = Some(ev_client::Host {
+            cpus: 8,
+            load1: f64::from(u32::try_from(i).unwrap_or(0)),
+            mem_total: 16 << 30,
+            mem_available: 8 << 30,
+            checkouts: Some(checkouts),
+            ..ev_client::Host::default()
+        });
+    }
+    machines
 }
 
 /// Frames that each follow a change of the root.
@@ -145,6 +175,37 @@ fn scroll(cx: &mut App) -> Vec<Duration> {
         .collect();
     bench::close(cx, window);
     frames
+}
+
+/// Frames with a project's placement menu that opens and closes.
+fn placing(cx: &mut App) -> Vec<Duration> {
+    let window = open(cx, true);
+    frames(cx, window, |root, i| {
+        root.placing = (i % 2 == 0).then(|| {
+            (
+                "github.com/x/project-0".into(),
+                gpui::point(px(80.), px(120.)),
+            )
+        });
+    })
+}
+
+/// Placing every project of the fixture's listing.
+fn place_all(_: &mut App) -> Vec<Duration> {
+    let machines = hosted(machines());
+    let preferred = std::collections::HashMap::from([(
+        "github.com/x/project-1".to_string(),
+        "xps".to_string(),
+    )]);
+    (0..FRAMES)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            let placed = placement::all(&machines, &preferred);
+            let took = start.elapsed();
+            assert_eq!(placed.projects.len(), PROJECTS);
+            took
+        })
+        .collect()
 }
 
 /// Frames of the breathing dots alone, over sessions that wait.
