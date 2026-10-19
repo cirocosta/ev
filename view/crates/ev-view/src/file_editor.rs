@@ -358,7 +358,9 @@ impl FileEditor {
             cx.propagate();
             return;
         }
+        // whole rows, as vim scrolls: drop what the wheel left of a row.
         self.first_line = (self.first_line + 1).min(self.buffer.rows() - 1);
+        self.offset = px(0.);
         let cursor = self.cursor();
         if self.buffer.row(cursor) < self.first_line {
             self.buffer.cursor = cursor;
@@ -1362,7 +1364,7 @@ mod tests {
     fn wheel_lines_scroll_by_the_row_height(cx: &mut gpui::TestAppContext) {
         let text = "x\n".repeat(50);
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 1, cx));
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
             editor.update(cx, |editor, cx| {
                 editor.line_height = px(20.);
                 for _ in 0..3 {
@@ -1375,6 +1377,10 @@ mod tests {
                 // a command on the partly hidden top row shows it whole.
                 editor.sync_command("0", cx);
                 assert_eq!((editor.first_line, editor.offset), (3, px(0.)));
+                // ctrl-e scrolls to the next whole row.
+                editor.scroll(ScrollDelta::Pixels(point(px(0.), px(-8.))), cx);
+                editor.scroll_down(&ScrollDown, window, cx);
+                assert_eq!((editor.first_line, editor.offset), (4, px(0.)));
             });
         });
     }
