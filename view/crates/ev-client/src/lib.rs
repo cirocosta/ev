@@ -299,6 +299,9 @@ pub struct Machine {
     pub url: String,
     #[serde(default)]
     pub host: Option<Host>,
+    /// The build of its ev server, from servers that say.
+    #[serde(default)]
+    pub build: String,
 }
 
 /// `GET /v1/machine`: what runs under ev on a server's machine.
@@ -714,9 +717,13 @@ mod tests {
 
     #[test]
     fn decodes_machines_with_self() {
-        let raw = r#"[{"name":"air","online":true,"self":true},{"name":"xps","url":"http://1.2.3.4:7448","host":{"cpus":16}}]"#;
+        let raw = r#"[{"name":"air","online":true,"self":true},{"name":"xps","url":"http://1.2.3.4:7448","host":{"cpus":16},"build":"v1-2-g3"}]"#;
         let machines: Vec<Machine> = serde_json::from_str(raw).unwrap();
         assert!(machines[0].this);
+        assert_eq!(
+            (machines[0].build.as_str(), machines[1].build.as_str()),
+            ("", "v1-2-g3")
+        );
         assert_eq!(machines[1].host.as_ref().map(|h| h.cpus), Some(16));
     }
 
@@ -742,6 +749,8 @@ pub struct Server {
     /// Whether this is the local server, reached through the socket.
     pub local: bool,
     pub host: Option<Host>,
+    /// The build of its ev server; empty when unknown.
+    pub build: String,
 }
 
 /// The local server and every tailnet machine that runs one. The local
@@ -765,6 +774,7 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
         client: local.clone(),
         local: true,
         host: info.host.clone(),
+        build: info.build.clone(),
     };
     // a tailnet that fails to list must not hide the local sessions.
     let Ok(machines) = local.machines() else {
@@ -780,6 +790,7 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
                     client: local.clone(),
                     local: true,
                     host: m.host,
+                    build: m.build,
                 },
             );
         } else if let Ok(client) = Client::from_url(&m.url, local.id.clone()) {
@@ -790,6 +801,7 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
                 client,
                 local: false,
                 host: m.host,
+                build: m.build,
             });
         }
     }
