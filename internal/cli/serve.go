@@ -22,6 +22,7 @@ import (
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/memory"
 	"github.com/cirocosta/ev/internal/notify"
+	"github.com/cirocosta/ev/internal/project"
 	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
@@ -113,7 +114,8 @@ func (a *app) serverConfig(
 	}
 	runs, user := a.userRoutines(jobs, results, manager, defaults)
 	config := server.Config{
-		Sessions: manager, Defaults: defaults, Dir: dir, Build: a.build,
+		ProjectSettings: filepath.Join(a.paths.ConfigDir, "settings.json"),
+		Sessions:        manager, Defaults: defaults, Dir: dir, Build: a.build,
 		Results:       results,
 		Memory:        store,
 		Models:        a.paths.models(defaults, settings.Model),
@@ -192,7 +194,12 @@ func (a *app) manager(
 	if err != nil {
 		return nil, nil, err
 	}
+	provisioner, err := project.NewProvisioner(filepath.Join(a.paths.State, "managed"))
+	if err != nil {
+		return nil, nil, err
+	}
 	manager, err := session.NewManager(session.Deps{
+		Projects: provisioner, ProjectSettings: filepath.Join(a.paths.ConfigDir, "settings.json"),
 		Dir:       a.paths.sessions(),
 		Provider:  providers,
 		Window:    a.paths.window,

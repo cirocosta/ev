@@ -39,7 +39,8 @@ const (
 
 // Config configures a handler.
 type Config struct {
-	Sessions *session.Manager
+	Sessions        *session.Manager
+	ProjectSettings string
 	// Defaults are the settings of a session that requests none.
 	Defaults event.Settings
 	// Dir is the working directory of a session that requests none.
@@ -77,10 +78,12 @@ type Config struct {
 
 // Info describes a server.
 type Info struct {
-	API   int    `json:"api"`
-	Build string `json:"build"`
-	Name  string `json:"name,omitzero"`
-	Host  *Host  `json:"host,omitzero"`
+	Defaults     event.Settings `json:"defaults"`
+	Capabilities []string       `json:"capabilities,omitzero"`
+	API          int            `json:"api"`
+	Build        string         `json:"build"`
+	Name         string         `json:"name,omitzero"`
+	Host         *Host          `json:"host,omitzero"`
 }
 
 // CreateRequest starts a session.
@@ -172,6 +175,9 @@ func routes(config Config, trusted bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", h.info)
 	mux.HandleFunc("GET /v1/machine", h.report)
+	mux.HandleFunc("GET /v1/projects", h.projects)
+	mux.HandleFunc("GET /v1/projects/{alias}", h.project)
+	mux.HandleFunc("POST /v1/project-sessions", h.createProject)
 	mux.HandleFunc("POST /v1/sessions", h.create)
 	mux.HandleFunc("GET /v1/sessions", h.list)
 	mux.HandleFunc("GET /v1/sessions/{id}/events", h.events)
@@ -259,7 +265,21 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 			name = *learned
 		}
 	}
-	reply(w, Info{API: API, Build: h.config.Build, Name: name, Host: h.host()})
+	var capabilities []string
+	if h.config.ProjectSettings != "" {
+		capabilities = []string{"projects"}
+	}
+	reply(
+		w,
+		Info{
+			API:          API,
+			Build:        h.config.Build,
+			Name:         name,
+			Host:         h.host(),
+			Capabilities: capabilities,
+			Defaults:     h.config.Defaults,
+		},
+	)
 }
 
 // host reports the machine and its loaded sessions; it never opens logs.

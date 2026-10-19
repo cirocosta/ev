@@ -62,14 +62,21 @@ type app struct {
 
 // options are the flags shared by session commands.
 type options struct {
-	remote      string
-	cwd         string
-	model       string
-	effort      string
-	permissions string
+	project      string
+	base         string
+	projectRetry string
+	present      map[string]bool
+	remote       string
+	cwd          string
+	model        string
+	effort       string
+	permissions  string
 }
 
 func (o *options) register(flags *flag.FlagSet) {
+	flags.StringVar(&o.project, "project", "", "configured project alias")
+	flags.StringVar(&o.base, "base", "", "remote base branch (requires --project)")
+	flags.StringVar(&o.projectRetry, "project-retry", "", "retry the saved project request id")
 	flags.StringVar(&o.remote, "remote", "", "remote server name")
 	flags.StringVar(&o.cwd, "cwd", "", "session directory")
 	flags.StringVar(&o.model, "model", "", "model")
@@ -126,6 +133,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		"ask":      a.ask,
 		"resume":   a.resume,
 		"sessions": a.sessions,
+		"projects": a.projects,
 		"machines": a.machines,
 		"close":    a.close,
 		"serve":    a.serve,
@@ -168,6 +176,11 @@ func (a *app) parse(
 		return nil, err
 	}
 	if o != nil {
+		o.present = map[string]bool{}
+		flags.Visit(func(f *flag.Flag) { o.present[f.Name] = true })
+		if err := o.validateProject(name); err != nil {
+			return nil, err
+		}
 		if err := o.validate(); err != nil {
 			return nil, err
 		}

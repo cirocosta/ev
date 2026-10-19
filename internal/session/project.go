@@ -44,6 +44,7 @@ func (m *Manager) CreateProject(
 	ctx context.Context,
 	request ProjectRequest,
 	env []string,
+	progress ...chan<- string,
 ) (*Session, error) {
 	if request.Base != nil {
 		base := *request.Base
@@ -72,7 +73,7 @@ func (m *Manager) CreateProject(
 	a := &projectAttempt{request: request, cancel: cancel, done: make(chan struct{})}
 	m.pending[request.ID] = a
 	m.mu.Unlock()
-	s, err := m.provision(ctx, request, env)
+	s, err := m.provision(ctx, request, env, progress)
 	cancel()
 	m.mu.Lock()
 	a.session, a.err = s, err
@@ -176,6 +177,7 @@ func (m *Manager) provision(
 	ctx context.Context,
 	request ProjectRequest,
 	env []string,
+	progress []chan<- string,
 ) (*Session, error) {
 	p, err := m.projectJournal(request)
 	if err != nil {
@@ -188,7 +190,7 @@ func (m *Manager) provision(
 		)
 	}
 	if !p.state.Runnable() {
-		if err = m.provisionPending(ctx, p); err != nil {
+		if err = m.provisionPending(ctx, p, progress); err != nil {
 			return nil, errors.Join(err, p.recordFailure())
 		}
 	}
@@ -202,9 +204,15 @@ func (m *Manager) provision(
 	return m.publishManaged(p, env)
 }
 
-func (m *Manager) provisionPending(ctx context.Context, p *pendingJournal) error {
+func (m *Manager) provisionPending(
+	ctx context.Context,
+	p *pendingJournal,
+	progress []chan<- string,
+) error {
 	w := p.state.Session.Workspace
+	notifyProject(progress, "resolved project "+w.Alias+" repository "+w.Repository)
 	if p.state.Workspace.Commit == "" {
+		notifyProject(progress, "fetching and pinning base "+w.BaseRef)
 		commit, err := m.deps.Projects.Select(ctx, w)
 		if err != nil {
 			return err
@@ -221,6 +229,7 @@ func (m *Manager) provisionPending(ctx context.Context, p *pendingJournal) error
 			return err
 		}
 	}
+	notifyProject(progress, "materializing independent git workspace at "+p.state.Workspace.Commit)
 	if err := m.deps.Projects.Checkout(
 		ctx,
 		w,
@@ -229,6 +238,7 @@ func (m *Manager) provisionPending(ctx context.Context, p *pendingJournal) error
 	); err != nil {
 		return err
 	}
+	notifyProject(progress, "workspace published; discovering instructions and recording readiness")
 	instructions := managedInstructions(w.Path, m.deps.ConfigDir)
 	catalog, warnings := skill.DiscoverManaged(w.Path, m.deps.ConfigDir)
 	for _, warning := range warnings {
@@ -551,4 +561,14 @@ func openReadLog(path string) (*os.File, error) {
 		return nil, errors.New("session log is not a regular file")
 	}
 	return file, nil
+}
+
+// notifyProject never lets transport backpressure block the journal owner.
+func notifyProject(listeners []chan<- string, message string) {
+	for _, listener := range listeners {
+		select {
+		case listener <- message:
+		default:
+		}
+	}
 }

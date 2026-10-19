@@ -575,3 +575,14 @@ func TestProjectEmptyRecoveryRetainsLockedJournal(t *testing.T) {
 		t.Fatal("recovery released the writer reservation")
 	}
 }
+
+func TestProjectProgressNeverBlocksOwner(t *testing.T) {
+	listener := make(chan string)
+	done := make(chan struct{})
+	go func() { notifyProject([]chan<- string{listener}, "phase"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("progress consumer blocked journal owner")
+	}
+}

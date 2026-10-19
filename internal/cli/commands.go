@@ -63,6 +63,7 @@ func (s *attachment) command(line string) {
 
 func (s *attachment) newSession() {
 	o := *s.ui.opts
+	o.project, o.base, o.projectRetry = "", "", ""
 	o.cwd = s.state.Session.Cwd
 	var info session.Info
 	s.async(func() (err error) {
