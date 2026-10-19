@@ -1,6 +1,8 @@
 package term
 
 import (
+	"math/rand/v2"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -32,5 +34,23 @@ func TestUnmarkShowsRefsAsWords(t *testing.T) {
 	bad := []event.Mark{{Kind: event.MarkRef, Src: [2]int{3, 99}, Text: [2]int{4, 10}}}
 	if got := Unmark(text, bad); got != text {
 		t.Fatalf("a mark out of range changed the text: %q", got)
+	}
+}
+
+// TestUnpadMatchesTheExpression checks unpad against the regular
+// expression it replaced, on random lines of padding-like bytes.
+func TestUnpadMatchesTheExpression(t *testing.T) {
+	padding := regexp.MustCompile(`(?m)(?:\x1b\[[0-9;]*m| )+$`)
+	alphabet := []string{" ", "m", "[", "\x1b", "1", ";", "a", "\n", "\x1b[0m", "\x1b[38;5;1m"}
+	r := rand.New(rand.NewPCG(1, 2))
+	for range 20000 {
+		var b strings.Builder
+		for range r.IntN(12) {
+			b.WriteString(alphabet[r.IntN(len(alphabet))])
+		}
+		text := b.String()
+		if got, want := unpad(text), padding.ReplaceAllString(text, "\x1b[m"); got != want {
+			t.Fatalf("unpad(%q) = %q, want %q", text, got, want)
+		}
 	}
 }
