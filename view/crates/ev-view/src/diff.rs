@@ -10,7 +10,7 @@ use std::rc::Rc;
 use ev_protocol::DiffFacts;
 use gpui::{
     AnyElement, Div, ElementId, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
-    Rgba, StatefulInteractiveElement, Styled, StyledText, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, StyledText, div, prelude::FluentBuilder, px,
 };
 
 use crate::cards;
@@ -318,10 +318,6 @@ pub fn shown(diff: &Diff, full: bool) -> (usize, usize) {
     }
 }
 
-fn fade(color: Rgba, alpha: f32) -> Rgba {
-    Rgba { a: alpha, ..color }
-}
-
 /// A row of the diff's box, hung from the rule under its call's mark.
 fn frame(edge: Edge, body: impl IntoElement) -> Div {
     let inner = div()
@@ -358,7 +354,7 @@ pub struct Extra {
 pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge, extra: Extra) -> AnyElement {
     let body = match diff.lines.get(ix) {
         Some(Line::Code(code)) => code_line(diff, code).when(extra.selected, |line| {
-            line.bg(fade(theme::attention(), 0.12))
+            line.bg(theme::fade(theme::attention(), 0.12))
         }),
         Some(Line::Hunk {
             header,
@@ -515,14 +511,14 @@ fn code_line(diff: &Diff, code: &Code) -> Div {
         Some((
             range.clone(),
             HighlightStyle {
-                background_color: Some(fade(color?, 0.25).into()),
+                background_color: Some(theme::fade(color?, 0.25).into()),
                 ..HighlightStyle::default()
             },
         ))
     });
     let text = StyledText::new(code.text.clone()).with_highlights(highlights);
     line_base()
-        .when_some(color, |line, color| line.bg(fade(color, 0.09)))
+        .when_some(color, |line, color| line.bg(theme::fade(color, 0.09)))
         .child(bar(code.kind))
         .when(diff.digits > 0, |line| {
             line.child(number(diff, code.old))
@@ -569,7 +565,7 @@ fn code_indent(diff: &Diff) -> f32 {
 fn hunk_line(diff: &Diff, header: &str, section: &str, folded: u64) -> Div {
     line_base()
         .h(px(LINE + 4.))
-        .bg(fade(theme::link(), 0.06))
+        .bg(theme::fade(theme::link(), 0.06))
         .pl(px(code_indent(diff)))
         .pr_3()
         .gap_2()

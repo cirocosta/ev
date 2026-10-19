@@ -182,8 +182,7 @@ impl Render for Halos {
                             Some(theme::attention()),
                         ),
                     };
-                    let mut halo = color;
-                    halo.a = alpha;
+                    let halo = theme::fade(color, alpha);
                     let around = |size: f32| {
                         div()
                             .absolute()
@@ -203,8 +202,7 @@ impl Render for Halos {
 /// A quiet count of sessions that need the reader: blue figures on a
 /// faint blue tint, for a folded group whose dots are hidden.
 pub fn badge(count: usize) -> Div {
-    let mut tint = theme::attention();
-    tint.a = 0.14;
+    let tint = theme::fade(theme::attention(), 0.14);
     div()
         .flex_none()
         .h(px(15.))

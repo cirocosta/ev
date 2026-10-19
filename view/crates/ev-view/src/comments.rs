@@ -125,10 +125,7 @@ fn suggestion(text: &str) -> Div {
         .px_2()
         .py_1()
         .rounded(px(6.))
-        .bg(gpui::Rgba {
-            a: 0.09,
-            ..theme::added()
-        })
+        .bg(theme::fade(theme::added(), 0.09))
         .font_family(theme::MONO)
         .text_xs()
         .text_color(theme::code())
