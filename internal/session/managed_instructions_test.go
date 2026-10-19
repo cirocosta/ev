@@ -53,3 +53,17 @@ func TestInstructionsRejectFIFO(t *testing.T) {
 		t.Fatal(text)
 	}
 }
+
+func TestManagedInstructionsFileBound(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "AGENTS.md")
+	for _, size := range []int{maxInstructionFile, maxInstructionFile + 1} {
+		if err := os.WriteFile(path, []byte(strings.Repeat("x", size)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		text := managedInstructions(root, "")
+		if (text != "") != (size <= maxInstructionFile) {
+			t.Fatalf("unexpected result for %d-byte file", size)
+		}
+	}
+}
