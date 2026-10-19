@@ -173,6 +173,16 @@ fn fed(cx: &mut gpui::Context<SessionView>) -> SessionView {
     )
 }
 
+/// A session view fed `events`, as it shows once their replay arrived.
+pub(crate) fn replayed_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
+    let batch = replay(events);
+    cx.new(|cx| {
+        let mut view = fed(cx);
+        view.apply(batch, cx);
+        view
+    })
+}
+
 /// A session view fed `events`, with every turn open, as a reader who
 /// unfolds what they read.
 pub(crate) fn session_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
