@@ -28,6 +28,7 @@ type Deps struct {
 	Projects *project.Provisioner
 	// ProjectSettings is read once for each new managed creation.
 	ProjectSettings string
+	work            *workGate
 	// Dir holds one log file per session.
 	Dir string
 	// Provider returns the model provider for settings.
@@ -79,6 +80,7 @@ func NewManager(deps Deps) (*Manager, error) {
 	if err := os.MkdirAll(deps.Dir, 0o700); err != nil {
 		return nil, err
 	}
+	deps.work = &workGate{}
 	return &Manager{
 		deps:     &deps,
 		started:  time.Now(),

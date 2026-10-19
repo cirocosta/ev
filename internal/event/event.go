@@ -13,6 +13,7 @@ import (
 
 // Persisted event types.
 const (
+	TypeFileEdit   = "file.edit"
 	TypeSession    = "session"
 	TypeInput      = "input"
 	TypeDiscard    = "discard"
@@ -76,6 +77,7 @@ type Event struct {
 	Time       time.Time   `json:"time"`
 	Type       string      `json:"type"`
 
+	FileEdit  *FileEdit   `json:"file_edit,omitzero"`
 	Session   *Session    `json:"session,omitzero"`
 	Input     *Input      `json:"input,omitzero"`
 	Discard   *Discard    `json:"discard,omitzero"`
@@ -399,13 +401,14 @@ const MaxBefore = 256 << 10
 // version is known and the file is text, and Note, what a reader should
 // know, such as a change made outside the session.
 type FileChange struct {
-	Path    string     `json:"path"`
-	Edits   int        `json:"edits"`
-	Created bool       `json:"created,omitzero"`
-	Added   int        `json:"added"`
-	Removed int        `json:"removed"`
-	Net     *DiffFacts `json:"net,omitzero"`
-	Note    string     `json:"note,omitzero"`
+	HumanEdits int        `json:"human_edits,omitzero"`
+	Path       string     `json:"path"`
+	Edits      int        `json:"edits"`
+	Created    bool       `json:"created,omitzero"`
+	Added      int        `json:"added"`
+	Removed    int        `json:"removed"`
+	Net        *DiffFacts `json:"net,omitzero"`
+	Note       string     `json:"note,omitzero"`
 }
 
 // DiffFacts describe how a file changed, as unified hunks numbered as the
@@ -680,4 +683,10 @@ type ChildActivity struct {
 	Tool    string `json:"tool"`
 	Hint    string `json:"hint,omitzero"`
 	Failed  bool   `json:"failed,omitzero"`
+}
+
+// FileEdit records an explicit human save, independently of agent turns.
+type FileEdit struct {
+	Client string    `json:"client"`
+	Edit   EditFacts `json:"edit"`
 }

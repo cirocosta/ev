@@ -57,6 +57,7 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
+	TypeFileEdit:       (*State).applyFileEdit,
 	TypeSession:        (*State).applySession,
 	TypeWorkspaceBase:  (*State).applyWorkspaceBase,
 	TypeWorkspaceReady: (*State).applyWorkspaceReady,

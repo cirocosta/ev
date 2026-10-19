@@ -52,6 +52,7 @@ type Session struct {
 	followCtx    context.Context
 	followCancel context.CancelFunc
 	changed      chan struct{}
+	saves        sync.WaitGroup
 	// approving holds a token while an approval waits, so that approvals
 	// wait one at a time and a canceled one stops waiting for its turn. It
 	// is taken before mu.
@@ -381,11 +382,14 @@ func (s *Session) Submit(client string, input event.Input) error {
 			"input needs an id of 32 lowercase hex characters and a mode of steer or queue",
 		)
 	}
+	if s.deps.work.busy() {
+		return ErrBusy
+	}
 	if err := s.appendLocked(event.Event{Type: event.TypeInput, Input: &input}); err != nil {
 		return err
 	}
 	if s.state.Turn == "" {
-		s.startTurnLocked()
+		return s.startTurnLocked()
 	}
 	return nil
 }
@@ -637,6 +641,7 @@ func (s *Session) stop() {
 		s.cancelAudit()
 	}
 	s.mu.Unlock()
+	s.saves.Wait()
 	s.turns.Wait()
 	s.followers.Wait()
 	s.shells.Close()
@@ -708,8 +713,8 @@ func notable(kind string) bool {
 
 func durable(kind string) bool {
 	switch kind {
-	case event.TypeSession, event.TypeInput, event.TypeGoal, event.TypeDecision, event.TypeTurnEnd,
-		event.TypeClose, event.TypeApproval, event.TypeQuestion, event.TypeAnswer,
+	case event.TypeFileEdit, event.TypeSession, event.TypeInput, event.TypeGoal, event.TypeDecision,
+		event.TypeTurnEnd, event.TypeClose, event.TypeApproval, event.TypeQuestion, event.TypeAnswer,
 		event.TypeMeta, event.TypeMemory, event.TypeDelegation:
 		return true
 	}
