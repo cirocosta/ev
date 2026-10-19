@@ -49,6 +49,25 @@ impl Step {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisualMode {
+    Character,
+    Line,
+    Block,
+}
+
+struct Visual {
+    mode: VisualMode,
+    anchor: usize,
+    column: usize,
+}
+
+struct BlockInsert {
+    at: usize,
+    end: usize,
+    targets: Vec<(usize, usize)>,
+}
+
 pub struct Buffer {
     text: String,
     /// the offset each line starts at, the first always 0.
@@ -65,6 +84,8 @@ pub struct Buffer {
     block: Option<Step>,
     pending: String,
     goal: Option<usize>,
+    visual: Option<Visual>,
+    block_insert: Option<BlockInsert>,
 }
 
 impl Default for Buffer {
@@ -91,11 +112,195 @@ impl Buffer {
             block: None,
             pending: String::new(),
             goal: None,
+            visual: None,
+            block_insert: None,
         }
     }
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn visual_mode(&self) -> Option<VisualMode> {
+        self.visual.as_ref().map(|v| v.mode)
+    }
+
+    pub fn clear_visual(&mut self) {
+        self.visual = None;
+        self.goal = None;
+        self.pending.clear();
+    }
+
+    /// byte ranges in document order; block ranges include empty rows.
+    pub fn visual_ranges(&self) -> Vec<Range<usize>> {
+        self.visual_ranges_for_rows(0..self.rows())
+    }
+
+    /// selection ranges clipped to the requested viewport rows.
+    pub fn visual_ranges_for_rows(&self, rows: Range<usize>) -> Vec<Range<usize>> {
+        let rows = rows.start.min(self.rows())..rows.end.min(self.rows());
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let Some(v) = &self.visual else {
+            return Vec::new();
+        };
+        let first = v.anchor.min(self.cursor);
+        let last = v.anchor.max(self.cursor);
+        if self.row(first) >= rows.end || self.row(last) < rows.start {
+            return Vec::new();
+        }
+        match v.mode {
+            VisualMode::Character | VisualMode::Line => {
+                let range = self.linear_visual_range(v.mode, first, last);
+                let start = range.start.max(self.row_start(rows.start));
+                let end = range
+                    .end
+                    .min(self.lines.get(rows.end).copied().unwrap_or(self.text.len()));
+                std::iter::once(start..end).collect()
+            }
+            VisualMode::Block => {
+                let column = self
+                    .goal
+                    .unwrap_or_else(|| self.display_column(self.cursor));
+                let left = v.column.min(column);
+                let right = v.column.max(column) + 1;
+                (self.row(first).max(rows.start)..(self.row(last) + 1).min(rows.end))
+                    .map(|row| self.block_range(row, left, right))
+                    .collect()
+            }
+        }
+    }
+
+    fn linear_visual_range(&self, mode: VisualMode, first: usize, last: usize) -> Range<usize> {
+        if mode == VisualMode::Line {
+            let end = self
+                .lines
+                .get(self.row(last) + 1)
+                .copied()
+                .unwrap_or(self.text.len());
+            self.line_start(first)..end
+        } else {
+            first..self.next_at(last)
+        }
+    }
+
+    /// block rows are joined with LF, without padding or a trailing LF.
+    pub fn visual_text(&self) -> Option<String> {
+        self.visual.as_ref()?;
+        let parts: Vec<&str> = self
+            .visual_ranges()
+            .into_iter()
+            .map(|r| &self.text[r])
+            .collect();
+        Some(parts.join("\n"))
+    }
+
+    fn display_column(&self, offset: usize) -> usize {
+        self.text[self.line_start(offset)..offset]
+            .graphemes(true)
+            .fold(0, |col, g| col + Self::column_width(g, col))
+    }
+
+    fn column_width(grapheme: &str, column: usize) -> usize {
+        if grapheme == "\t" { 4 - column % 4 } else { 1 }
+    }
+
+    fn block_range(&self, row: usize, left: usize, right: usize) -> Range<usize> {
+        let start = self.row_start(row);
+        let end = self.row_end(row);
+        let mut range = end..end;
+        let mut column = 0;
+        for (i, g) in self.text[start..end].grapheme_indices(true) {
+            if column >= right {
+                break;
+            }
+            let next = column + Self::column_width(g, column);
+            if column < right && next > left {
+                range.start = range.start.min(start + i);
+                range.end = start + i + g.len();
+            }
+            column = next;
+        }
+        range
+    }
+
+    fn toggle_visual(&mut self, mode: VisualMode) {
+        if self.visual_mode() == Some(mode) {
+            self.clear_visual();
+        } else if let Some(v) = &mut self.visual {
+            v.mode = mode;
+        } else {
+            self.visual = Some(Visual {
+                mode,
+                anchor: self.cursor,
+                column: self.display_column(self.cursor),
+            });
+        }
+    }
+
+    fn visual_command(&mut self, key: &str) -> bool {
+        if self.visual.is_none() || !matches!(key, "d" | "x" | "y" | "c") {
+            return false;
+        }
+        let mode = self.visual_mode().unwrap();
+        let mut ranges = self.visual_ranges();
+        self.clear_visual();
+        if key == "y" {
+            return true;
+        }
+        let targets = match (mode, key) {
+            (VisualMode::Block, "c") => self.block_targets(&ranges),
+            (VisualMode::Line, _) => {
+                self.line_edit_range(&mut ranges[0], key);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        self.enter();
+        for range in ranges.iter().rev() {
+            self.splice(range.clone(), "");
+        }
+        self.cursor = ranges[0].start;
+        if mode == VisualMode::Block && key == "c" {
+            self.block_insert = Some(BlockInsert {
+                at: self.cursor,
+                end: self.cursor,
+                targets,
+            });
+        }
+        if key != "c" {
+            self.insert = false;
+            if let Some(step) = self.block.take() {
+                self.commit(step);
+            }
+        }
+        true
+    }
+
+    fn block_targets(&self, ranges: &[Range<usize>]) -> Vec<(usize, usize)> {
+        ranges
+            .iter()
+            .skip(1)
+            .filter(|r| !r.is_empty())
+            .map(|r| (self.row(r.start), r.start - self.line_start(r.start)))
+            .collect()
+    }
+
+    fn line_edit_range(&self, range: &mut Range<usize>, key: &str) {
+        if key == "c" {
+            if range.start < range.end {
+                range.end = self.line_end(range.end - 1);
+            }
+            return;
+        }
+        // deleting the final row takes its preceding separator too.
+        if range.end == self.text.len()
+            && self.row(range.start) > 0
+            && (!self.text.ends_with('\n') || range.start == range.end)
+        {
+            range.start = self.row_end(self.row(range.start) - 1);
+        }
     }
 
     pub fn revision(&self) -> u64 {
@@ -192,6 +397,7 @@ impl Buffer {
         if self.text[range.clone()] == *text {
             return false;
         }
+        self.track_block_insert(&range, text);
         let edit = Edit {
             at: range.start,
             removed: self.text[range.clone()].to_owned(),
@@ -206,6 +412,28 @@ impl Buffer {
             self.commit(step);
         }
         true
+    }
+
+    fn track_block_insert(&mut self, range: &Range<usize>, text: &str) {
+        let Some(block) = &mut self.block_insert else {
+            return;
+        };
+        if range.start < block.at || range.end > block.end || text.contains(['\r', '\n']) {
+            self.block_insert = None;
+        } else {
+            block.end = block.end - range.len() + text.len();
+        }
+    }
+
+    fn finish_block_insert(&mut self) {
+        let Some(block) = self.block_insert.take() else {
+            return;
+        };
+        let text = self.text[block.at..block.end].to_owned();
+        for (row, column) in block.targets.into_iter().rev() {
+            let at = self.row_start(row) + column;
+            self.splice(at..at, &text);
+        }
     }
 
     /// replaces text without recording it, keeping line starts in step.
@@ -284,12 +512,17 @@ impl Buffer {
         self.next_at(self.cursor)
     }
     pub fn enter(&mut self) {
+        if self.visual.is_some() {
+            self.clear_visual();
+        }
         if !self.insert {
             self.block = Some(Step::at(self.cursor));
             self.insert = true;
         }
     }
     pub fn escape(&mut self) {
+        self.clear_visual();
+        self.finish_block_insert();
         let was_insert = self.insert;
         self.insert = false;
         self.pending.clear();
@@ -301,6 +534,7 @@ impl Buffer {
         }
     }
     pub fn undo(&mut self, redo: bool) {
+        self.clear_visual();
         if redo {
             let Some(mut step) = self.redo.pop() else {
                 return;
@@ -326,11 +560,27 @@ impl Buffer {
     pub fn goto(&mut self, line: usize) {
         self.cursor = self.row_start(line.saturating_sub(1).min(self.rows() - 1));
     }
-    fn vertical(&mut self, down: bool) {
-        let column = self.text[self.start()..self.cursor].graphemes(true).count();
+    /// moves to a row while retaining the motion's preferred column.
+    pub fn move_to_row(&mut self, row: usize) {
+        let block = self.visual_mode() == Some(VisualMode::Block);
+        let column = if block {
+            self.display_column(self.cursor)
+        } else {
+            self.text[self.start()..self.cursor].graphemes(true).count()
+        };
         let column = *self.goal.get_or_insert(column);
+        let row = row.min(self.rows() - 1);
+        self.cursor = if block {
+            self.block_range(row, column, column + 1).start
+        } else {
+            self.column_offset(self.row_start(row), column)
+        };
+        self.clamp_normal();
+    }
+
+    fn vertical(&mut self, down: bool) {
         if let Some(start) = self.adjacent(self.cursor, down) {
-            self.cursor = self.column_offset(start, column);
+            self.move_to_row(self.row(start));
         }
     }
     // words are searched from the cursor outward, not collected for the
@@ -390,6 +640,14 @@ impl Buffer {
     /// returns true only for the supported write command.
     pub fn command(&mut self, key: &str) -> bool {
         self.clamp();
+        if key == "escape" {
+            self.escape();
+            return false;
+        }
+        if self.visual_command(key) {
+            self.clamp_normal();
+            return false;
+        }
         if !matches!(key, "j" | "k") {
             self.goal = None;
         }
@@ -402,6 +660,10 @@ impl Buffer {
             return false;
         }
         match key {
+            "v" => self.toggle_visual(VisualMode::Character),
+            "V" => self.toggle_visual(VisualMode::Line),
+            "ctrl-v" => self.toggle_visual(VisualMode::Block),
+            "enter" => self.clear_visual(),
             "h" => self.cursor = self.previous().max(self.start()),
             "l" => self.cursor = self.next().min(self.end()),
             "j" => self.vertical(true),
@@ -708,5 +970,246 @@ mod history_tests {
         b.command("d");
         assert_eq!(b.text, "ab\r\ncd");
         assert_eq!(Buffer::new("a\nb\r\n".into()).newline(), "\n");
+    }
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use super::*;
+
+    #[test]
+    fn character_selection_is_inclusive_and_reversible() {
+        let mut b = Buffer::new("e\u{301}😀\r\nxy".into());
+        b.command("l");
+        b.command("v");
+        b.command("h");
+        assert_eq!(b.visual_mode(), Some(VisualMode::Character));
+        assert_eq!(b.visual_ranges(), vec![0..7]);
+        assert_eq!(b.visual_text().as_deref(), Some("e\u{301}😀"));
+        b.command("d");
+        assert_eq!(b.text(), "\r\nxy");
+        b.command("u");
+        assert_eq!(b.text(), "e\u{301}😀\r\nxy");
+    }
+
+    #[test]
+    fn line_selection_yank_and_change() {
+        let mut b = Buffer::new("ab\r\ncd\r\nef".into());
+        b.command("V");
+        b.command("j");
+        assert_eq!(b.visual_text().as_deref(), Some("ab\r\ncd\r\n"));
+        b.command("y");
+        assert_eq!(b.visual_mode(), None);
+        assert!(b.undo.is_empty());
+        b.command("V");
+        b.command("c");
+        assert!(b.insert);
+        b.splice(b.cursor..b.cursor, "new");
+        b.escape();
+        b.command("u");
+        assert_eq!(b.text(), "ab\r\ncd\r\nef");
+    }
+
+    #[test]
+    fn block_keeps_column_across_short_and_empty_rows() {
+        let mut b = Buffer::new("abcd\nx\n\nabcdef".into());
+        b.command("$");
+        b.command("ctrl-v");
+        for _ in 0..3 {
+            b.command("j");
+        }
+        assert_eq!(b.cursor, 11);
+        assert_eq!(b.visual_text().as_deref(), Some("d\n\n\nd"));
+        b.command("x");
+        assert_eq!(b.text(), "abc\nx\n\nabcef");
+        b.command("u");
+        assert_eq!(b.text(), "abcd\nx\n\nabcdef");
+    }
+
+    #[test]
+    fn block_tabs_use_four_column_stops() {
+        let mut b = Buffer::new("abcd\n\txy".into());
+        b.command("l");
+        b.command("ctrl-v");
+        b.command("j");
+        assert_eq!(b.visual_text().as_deref(), Some("b\n\t"));
+        b.escape();
+        assert_eq!(b.visual_text(), None);
+        b.command("v");
+        b.enter();
+        assert_eq!(b.visual_mode(), None);
+    }
+}
+
+#[cfg(test)]
+mod visual_short_row_tests {
+    use super::*;
+
+    #[test]
+    fn deleting_on_short_row_keeps_the_block_goal() {
+        let mut b = Buffer::new("abcd\nx".into());
+        b.command("$");
+        b.command("ctrl-v");
+        b.command("j");
+        assert_eq!(b.visual_text().as_deref(), Some("d\n"));
+        b.command("d");
+        assert_eq!(b.text(), "abc\nx");
+    }
+}
+
+#[cfg(test)]
+mod visual_motion_tests {
+    use super::*;
+
+    #[test]
+    fn reversed_block_and_line_ranges_stay_in_document_order() {
+        let mut b = Buffer::new("abcd\r\nx\r\nefgh".into());
+        b.command("G");
+        b.command("$");
+        b.command("ctrl-v");
+        b.command("g");
+        b.command("g");
+        assert_eq!(b.visual_text().as_deref(), Some("abcd\nx\nefgh"));
+        b.command("V");
+        assert_eq!(b.visual_ranges(), vec![0..13]);
+        b.command("v");
+        b.command("w");
+        b.command("b");
+        assert_eq!(b.visual_mode(), Some(VisualMode::Character));
+        b.command("escape");
+        assert_eq!(b.visual_ranges(), Vec::<Range<usize>>::new());
+    }
+
+    #[test]
+    fn empty_character_selection_and_last_line_keep_crlf_whole() {
+        let mut b = Buffer::new("ab\r\n\r\nz".into());
+        b.command("j");
+        b.command("v");
+        assert_eq!(b.visual_text().as_deref(), Some("\r\n"));
+        b.command("x");
+        assert_eq!(b.text(), "ab\r\nz");
+        b.command("u");
+        b.command("G");
+        b.command("V");
+        b.command("d");
+        assert_eq!(b.text(), "ab\r\n");
+        b.command("u");
+        assert_eq!(b.text(), "ab\r\n\r\nz");
+    }
+}
+
+#[cfg(test)]
+mod review_regressions {
+    use super::*;
+
+    #[test]
+    fn line_change_preserves_separator() {
+        for newline in ["\n", "\r\n"] {
+            let original = format!("one{newline}two");
+            let mut b = Buffer::new(original.clone());
+            b.command("V");
+            b.command("c");
+            b.splice(b.cursor..b.cursor, "new");
+            b.cursor += 3;
+            b.escape();
+            assert_eq!(b.text(), format!("new{newline}two"));
+            b.undo(false);
+            assert_eq!(b.text(), original);
+        }
+    }
+
+    #[test]
+    fn block_change_replicates_and_undoes_together() {
+        let original = "abcd\nx\n\nabcd";
+        let mut b = Buffer::new(original.into());
+        b.command("l");
+        b.command("ctrl-v");
+        for _ in 0..3 {
+            b.command("j");
+        }
+        b.command("c");
+        b.enter();
+        b.splice(b.cursor..b.cursor, "NEW");
+        b.cursor += 3;
+        b.splice(b.cursor - 1..b.cursor, "!");
+        b.escape();
+        assert_eq!(b.text(), "aNE!cd\nx\n\naNE!cd");
+        b.undo(false);
+        assert_eq!(b.text(), original);
+        b.undo(true);
+        assert_eq!(b.text(), "aNE!cd\nx\n\naNE!cd");
+    }
+
+    #[test]
+    fn last_line_visual_delete_takes_previous_separator() {
+        for newline in ["\n", "\r\n"] {
+            for key in ["d", "x"] {
+                let mut b = Buffer::new(format!("one{newline}two"));
+                b.command("G");
+                b.command("V");
+                assert_eq!(b.visual_text().as_deref(), Some("two"));
+                b.command(key);
+                assert_eq!(b.text(), "one");
+                b.undo(false);
+                assert_eq!(b.text(), format!("one{newline}two"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod review_viewport_tests {
+    use super::*;
+
+    #[test]
+    fn viewport_ranges_clip_every_visual_mode() {
+        for mode in ["v", "V", "ctrl-v"] {
+            let mut b = Buffer::new("abc\ndef\nghi\njkl".into());
+            b.command(mode);
+            b.command("G");
+            let ranges = b.visual_ranges_for_rows(1..2);
+            assert_eq!(
+                ranges,
+                if mode == "ctrl-v" {
+                    std::iter::once(4..5).collect::<Vec<_>>()
+                } else {
+                    std::iter::once(4..8).collect::<Vec<_>>()
+                }
+            );
+            assert_eq!(b.visual_ranges_for_rows(4..99), Vec::<Range<usize>>::new());
+        }
+    }
+
+    #[test]
+    fn empty_selection_can_change_without_panicking() {
+        for text in ["", "one\n"] {
+            for mode in ["v", "V", "ctrl-v"] {
+                let mut b = Buffer::new(text.into());
+                b.command("G");
+                b.command(mode);
+                b.command("c");
+                b.escape();
+                assert_eq!(b.text(), text);
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_block_edits_cancel_replication_but_keep_one_undo() {
+        for multiline in [false, true] {
+            let mut b = Buffer::new("abc\nabc".into());
+            b.command("ctrl-v");
+            b.command("j");
+            b.command("c");
+            if multiline {
+                b.splice(0..0, "X\nY");
+            } else {
+                b.splice(1..1, "X");
+            }
+            b.escape();
+            assert_eq!(b.text(), if multiline { "X\nYbc\nbc" } else { "bXc\nbc" });
+            b.undo(false);
+            assert_eq!(b.text(), "abc\nabc");
+        }
     }
 }
