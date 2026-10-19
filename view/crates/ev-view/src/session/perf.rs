@@ -80,6 +80,9 @@ pub const CASES: &[Case] = &[
     // a child's status changes while the diffs show: the event and the
     // relayout it causes, which may change any spawn card.
     Case::new("delegation.update", 4_000, delegation_update),
+    // the same on the long session, whose turns the change must not
+    // walk again.
+    Case::new("delegation.long", 4_000, delegation_long),
     // a comment card added to a diff line, or removed: the relayout,
     // which measures only that row again, and the frame after it.
     Case::new("comment.toggle", 8_333, comment_toggle),
@@ -316,6 +319,16 @@ fn diff_relayout(cx: &mut App) -> Vec<Duration> {
 /// stream delivers it.
 fn delegation_update(cx: &mut App) -> Vec<Duration> {
     let view = diff_view(cx);
+    delegation_changes(cx, &view)
+}
+
+fn delegation_long(cx: &mut App) -> Vec<Duration> {
+    let view = replayed_view(cx, &long());
+    delegation_changes(cx, &view)
+}
+
+/// Times each of 120 status changes of a child that `view` starts.
+fn delegation_changes(cx: &mut App, view: &Entity<SessionView>) -> Vec<Duration> {
     view.update(cx, |view, cx| {
         let parent = view.transcript.state.session.id.clone();
         let mut seq = view.transcript.state.last_seq;

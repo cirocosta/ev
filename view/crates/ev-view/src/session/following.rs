@@ -90,7 +90,7 @@ impl SessionView {
         }
         let from = if lifecycle || setup_changed { 0 } else { last };
         if lifecycle {
-            self.summary_memo = summary::Memo::default();
+            self.summary_memo.children_changed();
             self.forget_spawn_views();
         }
         if self.streamed.text.is_empty() {

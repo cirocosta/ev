@@ -58,6 +58,21 @@ pub struct Memo {
     turns: usize,
     /// Their summary, with tools in the order first used.
     summary: Summary,
+    /// The memo before the first finished turn with a subagent call,
+    /// whose turns a child's change may alter.
+    before_subagents: Option<(usize, Summary)>,
+}
+
+impl Memo {
+    /// Takes in a change of the session's children, which changes the
+    /// results of subagent calls, even in finished turns: the turns
+    /// from the first with such a call are summarized again.
+    pub fn children_changed(&mut self) {
+        if let Some((turns, summary)) = &self.before_subagents {
+            self.turns = *turns;
+            self.summary = summary.clone();
+        }
+    }
 }
 
 /// Summarizes `t`, adding to `memo` the turns that finished since, so
@@ -68,6 +83,9 @@ pub fn summarize_with(t: &Transcript, now: Time, memo: &mut Memo) -> Summary {
     }
     let mut turns = t.turns().skip(memo.turns).peekable();
     while let Some(turn) = turns.next_if(|turn| turn.end.is_some()) {
+        if memo.before_subagents.is_none() && has_subagent(turn) {
+            memo.before_subagents = Some((memo.turns, memo.summary.clone()));
+        }
         add(&mut memo.summary, turn, now);
         memo.turns += 1;
     }
@@ -174,6 +192,13 @@ fn add(summary: &mut Summary, turn: &ev_protocol::Turn, now: Time) {
         }
     }
     stretches(&mut summary.activity, turn.start, end, busy);
+}
+
+/// Whether a child's change can alter `turn`: it holds a subagent call.
+fn has_subagent(turn: &ev_protocol::Turn) -> bool {
+    turn.items.iter().any(|item| {
+        matches!(item, Item::Tool(tool) if tool.child.is_some() || tool.call.name == "subagent")
+    })
 }
 
 fn count(tools: &mut Vec<(String, usize)>, name: &str) {
@@ -300,6 +325,31 @@ mod tests {
                     e.seq
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_memo_takes_in_a_childs_change_to_a_finished_turn() {
+        let mut t = transcript("subagent");
+        let mut memo = Memo::default();
+        summarize_with(&t, now(), &mut memo);
+        let parent = t.state.session.id.clone();
+        let call = "call_f399e5bb35ec43649ca870dcad117475";
+        for (seq, action, status) in [
+            (11, "start", "starting"),
+            (12, "update", "running"),
+            (13, "update", "error"),
+        ] {
+            let e: Event = serde_json::from_value(serde_json::json!({
+                "seq": seq, "time": "2026-10-18T18:20:00Z", "type": "delegation",
+                "delegation": {"action": action, "child": ev_protocol::child_id(&parent, call),
+                    "call": call, "task": "Look", "cwd": "/w",
+                    "permissions": "full-access", "status": status}
+            }))
+            .unwrap();
+            t.push(&e);
+            memo.children_changed();
+            assert_eq!(summarize_with(&t, now(), &mut memo), summarize(&t, now()));
         }
     }
 
