@@ -471,26 +471,44 @@ func (s *Session) sendLocked(ctx context.Context, v any) error {
 	return err
 }
 
-func (s *Session) acquire(ctx context.Context) error {
+// closing reports whether Close began.
+func (s *Session) closing() bool {
 	select {
-	case <-ctx.Done():
-		return ctx.Err()
 	case <-s.done:
-		return errSessionClosed
+		return true
 	default:
+		return false
 	}
-	select {
-	case s.writer <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-s.done:
+}
+
+// admit takes the sideband writer, waiting for it within ctx, or failing
+// with ErrAdvisoryWriterBusy when wait is false and another write has it.
+// The caller releases it with <-s.writer.
+func (s *Session) admit(ctx context.Context, wait bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.closing() {
 		return errSessionClosed
 	}
-	select {
-	case <-s.done:
+	if !wait {
+		select {
+		case s.writer <- struct{}{}:
+		default:
+			return ErrAdvisoryWriterBusy
+		}
+	} else {
+		select {
+		case s.writer <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.done:
+			return errSessionClosed
+		}
+	}
+	if s.closing() {
 		<-s.writer
 		return errSessionClosed
-	default:
 	}
 	return nil
 }
@@ -522,7 +540,7 @@ func (s *Session) append(ctx context.Context, text, channel, id string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := s.acquire(ctx); err != nil {
+	if err := s.admit(ctx, true); err != nil {
 		return err
 	}
 	defer func() { <-s.writer }()
@@ -573,24 +591,10 @@ func (s *Session) AppendAdvisory(ctx context.Context, text string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-s.done:
-		return errSessionClosed
-	default:
-	}
-	select {
-	case s.writer <- struct{}{}:
-	default:
-		return ErrAdvisoryWriterBusy
+	if err := s.admit(ctx, false); err != nil {
+		return err
 	}
 	defer func() { <-s.writer }()
-	select {
-	case <-s.done:
-		return errSessionClosed
-	default:
-	}
 	return s.sendLocked(
 		ctx,
 		appendMessage{
