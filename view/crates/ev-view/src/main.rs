@@ -60,6 +60,7 @@ const USAGE: &str =
     "usage: ev-view [open SESSION | settings | sessions | dump FILE | dump --live SESSION]";
 
 fn main() {
+    perf::started();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()
@@ -108,6 +109,7 @@ fn exit_on_error(result: Result<(), String>) {
 
 /// Loads what every window draws with.
 fn setup(cx: &mut App) {
+    perf::startup("app");
     let fonts = theme::FONTS
         .iter()
         .map(|font| std::borrow::Cow::Borrowed(*font))
@@ -115,11 +117,14 @@ fn setup(cx: &mut App) {
     if let Err(err) = cx.text_system().add_fonts(fonts) {
         eprintln!("ev-view: fonts: {err}");
     }
+    perf::startup("fonts");
     markdown::use_text_system(cx.text_system().clone());
     cx.set_global(layout::Panes::load());
 }
 
 fn open_window(open: Option<String>, settings_only: bool) {
+    // the first listing is on its way while the app starts.
+    let mut feed = (!settings_only).then(feed::machines);
     Application::new()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
@@ -145,31 +150,8 @@ fn open_window(open: Option<String>, settings_only: bool) {
             ]);
             cx.bind_keys(editor::bindings());
             cx.bind_keys(file_editor::bindings());
-            cx.set_menus(vec![
-                Menu {
-                    name: "ev-view".into(),
-                    items: vec![
-                        MenuItem::action("Settings...", settings::OpenSettings),
-                        MenuItem::separator(),
-                        MenuItem::action("Quit ev-view", Quit),
-                    ],
-                },
-                Menu {
-                    name: "View".into(),
-                    items: vec![
-                        MenuItem::action("Toggle Inspector", layout::ToggleInspector),
-                        MenuItem::action("Start or End Voice", voice::ToggleVoice),
-                    ],
-                },
-                Menu {
-                    name: "Go".into(),
-                    items: vec![MenuItem::action(
-                        "Next Session Needing You",
-                        root::NextNeedingYou,
-                    )],
-                },
-            ]);
             if settings_only {
+                cx.set_menus(menus());
                 settings::open(cx);
                 cx.activate(true);
                 return;
@@ -193,13 +175,45 @@ fn open_window(open: Option<String>, settings_only: bool) {
                             window.refresh();
                         })
                         .detach();
-                    let root = cx.new(|cx| root::Root::new(open, cx));
+                    let root =
+                        cx.new(|cx| root::Root::new(open, feed.take().expect("one window"), cx));
                     root.update(cx, |root, cx| root.watch_window(window, cx));
                     window.focus(&root.read(cx).focus);
                     root
                 },
             )
             .expect("open the window");
+            perf::startup("window");
+            // the menus cost a frame's time, so they come after the first.
+            cx.set_menus(menus());
             cx.activate(true);
         });
+}
+
+/// The menu bar.
+fn menus() -> Vec<Menu> {
+    vec![
+        Menu {
+            name: "ev-view".into(),
+            items: vec![
+                MenuItem::action("Settings...", settings::OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit ev-view", Quit),
+            ],
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Toggle Inspector", layout::ToggleInspector),
+                MenuItem::action("Start or End Voice", voice::ToggleVoice),
+            ],
+        },
+        Menu {
+            name: "Go".into(),
+            items: vec![MenuItem::action(
+                "Next Session Needing You",
+                root::NextNeedingYou,
+            )],
+        },
+    ]
 }

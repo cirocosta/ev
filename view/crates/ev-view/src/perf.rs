@@ -3,11 +3,16 @@
 //! in smoothness show as numbers; `EV_VIEW_TRACE=json` writes the same as
 //! one JSON object per line, for comparisons.
 //!
+//! With tracing on, the steps of startup print once each, with the time
+//! since `main` began: the fonts, the window, the first frame, the first
+//! listing, and the first frame that draws it.
+//!
 //! The counters run always: the idle check in the tests asserts that a
 //! window with nothing running draws no frames.
 
 use std::cell::{Cell, RefCell};
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{Animation, AnimationElement, AnimationExt, ElementId, IntoElement};
 
@@ -46,7 +51,13 @@ struct Trace {
     /// Frames of the last second longer than [`FRAME_BUDGET`].
     slow: u32,
     animated: u64,
+    /// Startup steps printed so far, and the one the next frame ends.
+    steps: Vec<&'static str>,
+    next_frame_step: Option<&'static str>,
 }
+
+/// When `main` began.
+static STARTED: OnceLock<Instant> = OnceLock::new();
 
 /// What the window did since it opened.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -70,6 +81,8 @@ thread_local! {
         frames: Tally::default(),
         slow: 0,
         animated: 0,
+        steps: Vec::new(),
+        next_frame_step: None,
     });
     static COUNTERS: Cell<Counters> = const {
         Cell::new(Counters { frames: 0, animated: 0 })
@@ -84,6 +97,26 @@ pub fn counters() -> Counters {
 /// Whether render timings are on, so a frame can add what measures it.
 pub fn tracing() -> bool {
     TRACE.with(|t| t.borrow().mode != Mode::Off)
+}
+
+/// Notes when the process began; `main` calls it first.
+pub fn started() {
+    STARTED.get_or_init(Instant::now);
+}
+
+/// Prints, once, that startup reached `step`.
+pub fn startup(step: &'static str) {
+    TRACE.with(|t| t.borrow_mut().step(step));
+}
+
+/// Prints, once, that startup reached `step` when the next frame ends.
+pub fn startup_frame(step: &'static str) {
+    TRACE.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.mode != Mode::Off && !t.steps.contains(&step) && t.next_frame_step.is_none() {
+            t.next_frame_step = Some(step);
+        }
+    });
 }
 
 /// Starts a frame; the root view calls it first thing in its render.
@@ -110,6 +143,10 @@ pub fn frame_end() {
             t.frames.add(took);
             if took > FRAME_BUDGET {
                 t.slow += 1;
+            }
+            t.step("first frame");
+            if let Some(step) = t.next_frame_step.take() {
+                t.step(step);
             }
             t.flush();
         }
@@ -188,6 +225,29 @@ fn ms(d: Duration) -> f64 {
 }
 
 impl Trace {
+    fn step(&mut self, step: &'static str) {
+        if self.mode == Mode::Off || self.steps.contains(&step) {
+            return;
+        }
+        self.steps.push(step);
+        let since = STARTED.get().map_or(Duration::ZERO, Instant::elapsed);
+        match self.mode {
+            Mode::Off => {}
+            Mode::Text => eprintln!("ev-view startup: {step} at {:.1}ms", ms(since)),
+            Mode::Json => {
+                let unix = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default();
+                let line = serde_json::json!({
+                    "startup": step,
+                    "ms": ms(since),
+                    "unix_ms": ms(unix),
+                });
+                eprintln!("{line}");
+            }
+        }
+    }
+
     /// Prints the last second, once a second has passed.
     fn flush(&mut self) {
         if self.since.elapsed() < Duration::from_secs(1) {
