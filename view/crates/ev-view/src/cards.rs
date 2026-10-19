@@ -5,7 +5,7 @@ use ev_protocol::{
     Approval, Decision, Note, Plan, STEP_DONE, STEP_IN_PROGRESS, Step, ToolCallItem, Turn,
 };
 use gpui::{
-    AnyElement, ClipboardItem, Div, ElementId, Entity, FontWeight, IntoElement, MouseButton,
+    AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontWeight, IntoElement, MouseButton,
     ParentElement, SharedString, Stateful, Styled, div, prelude::*, px, relative,
 };
 
@@ -22,17 +22,12 @@ const EXPANDED_LINES: usize = 40;
 
 /// A disclosure mark: open or closed.
 pub fn chevron(open: bool) -> Div {
-    let icon = if open {
-        Icon::ChevronDown
-    } else {
-        Icon::ChevronRight
-    };
     div()
         .w(px(14.))
         .flex_none()
         .flex()
         .items_center()
-        .child(icons::icon(icon, 12., theme::faint()))
+        .child(icons::icon(Icon::chevron(open), 12., theme::faint()))
 }
 
 /// A small text button that copies `text`; it shows while the pointer is
@@ -73,6 +68,66 @@ pub fn drag_region(id: impl Into<ElementId>) -> Stateful<Div> {
                 window.start_window_move();
             }
         })
+}
+
+/// A link-colored text that acts in place, such as "Show all", with a
+/// soft fill under the pointer.
+pub fn link_button(id: impl Into<ElementId>) -> Stateful<Div> {
+    clickable(id)
+        .px_1()
+        .rounded_sm()
+        .text_color(theme::link())
+        .hover(|b| b.bg(theme::hover()))
+}
+
+/// A row of a pane that clicks, `height` tall; its hover fill reaches
+/// past the column on both sides, so its text lines up with the rows
+/// around it.
+pub fn row_button(id: impl Into<ElementId>, height: f32) -> Stateful<Div> {
+    clickable(id)
+        .flex()
+        .items_center()
+        .h(px(height))
+        .px_2()
+        .mx(px(-8.))
+        .rounded_md()
+        .hover(|b| b.bg(theme::hover()))
+}
+
+/// The strip at `left` along a pane's edge that resizes it: a drag
+/// carries `drag`, which the window reads as the pointer moves, and a
+/// double click calls `reset` and saves the panes.
+pub fn resize_edge<T: Render + Clone>(
+    id: &'static str,
+    left: f32,
+    drag: T,
+    reset: fn(&mut App),
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(left))
+        .w(px(6.))
+        .flex()
+        .justify_center()
+        .cursor_col_resize()
+        .group(id)
+        .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+            cx.stop_propagation();
+            if e.click_count == 2 {
+                reset(cx);
+                crate::layout::Panes::save(cx);
+            }
+        })
+        .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+        .child(
+            div()
+                .w(px(2.))
+                .h_full()
+                .group_hover(id, |b| b.bg(theme::border())),
+        )
 }
 
 pub fn turn_header(
@@ -216,13 +271,9 @@ pub fn user(
         let view = view.clone();
         bubble = bubble.child(
             div().pt_1().flex().child(
-                clickable(ElementId::NamedInteger("more".into(), row as u64))
-                    .px_1()
+                link_button(ElementId::NamedInteger("more".into(), row as u64))
                     .mx(px(-4.))
-                    .rounded_sm()
                     .text_xs()
-                    .text_color(theme::link())
-                    .hover(|b| b.bg(theme::hover()))
                     .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_full(key, cx)))
                     .child(if full {
                         "Show less".to_string()
@@ -358,17 +409,12 @@ fn mark(status: &Status, icon: Icon) -> Div {
 
 /// A disclosure mark after a line's text, as macOS lists show it.
 pub fn disclosure(open: bool) -> Div {
-    let icon = if open {
-        Icon::ChevronDown
-    } else {
-        Icon::ChevronRight
-    };
     div()
         .ml_1p5()
         .flex_none()
         .flex()
         .items_center()
-        .child(icons::icon(icon, 12., theme::faint()))
+        .child(icons::icon(Icon::chevron(open), 12., theme::faint()))
 }
 
 /// What a call did in words: the verb, then its argument, a command in
@@ -993,13 +1039,9 @@ fn expanded_body(
         }
         block.child(
             div().pt_2().flex().child(
-                clickable(ElementId::NamedInteger("all".into(), row as u64))
-                    .px_1()
+                link_button(ElementId::NamedInteger("all".into(), row as u64))
                     .mx(px(-4.))
-                    .rounded_sm()
                     .font_family(theme::SANS)
-                    .text_color(theme::link())
-                    .hover(|b| b.bg(theme::hover()))
                     .on_click({
                         let show_all = show_all.clone();
                         move |e, w, cx| show_all(e, w, cx)
@@ -1032,13 +1074,9 @@ fn expanded_body(
             let (_, hidden) = crate::diff::shown(diff, full);
             let block = crate::diff::block(diff, &format!("diff-{row}"), full);
             let link = (hidden > 0).then(|| {
-                clickable(ElementId::NamedInteger("all".into(), row as u64))
+                link_button(ElementId::NamedInteger("all".into(), row as u64))
                     .mt_1()
-                    .px_1()
-                    .rounded_sm()
                     .text_size(px(theme::SMALL))
-                    .text_color(theme::link())
-                    .hover(|b| b.bg(theme::hover()))
                     .on_click(move |e, w, cx| show_diff(e, w, cx))
                     .child(format!("Show all ({hidden} more lines)"))
             });
@@ -1221,14 +1259,10 @@ fn effect_block(
         .children(long.then(|| {
             let view = view.clone();
             div().pt_0p5().flex().child(
-                clickable(ElementId::NamedInteger("effect".into(), row as u64))
-                    .px_1()
+                link_button(ElementId::NamedInteger("effect".into(), row as u64))
                     .mx(px(-4.))
-                    .rounded_sm()
                     .font_family(theme::SANS)
                     .text_xs()
-                    .text_color(theme::link())
-                    .hover(|b| b.bg(theme::hover()))
                     .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_full(key, cx)))
                     .child(if full {
                         "Show less".to_string()

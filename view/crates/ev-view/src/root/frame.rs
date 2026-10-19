@@ -2,8 +2,8 @@
 //! the sidebar's resizable edge, and the layers drawn over them.
 
 use gpui::{
-    AnyElement, AnyView, Context, DragMoveEvent, Entity, IntoElement, MouseButton, ParentElement,
-    Render, StyleRefinement, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, AnyView, Context, DragMoveEvent, Entity, IntoElement, ParentElement, Render,
+    StyleRefinement, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 
 use super::{NextNeedingYou, Root};
@@ -79,7 +79,12 @@ impl Render for Root {
             .text_base()
             .child(sidebar)
             .child(main)
-            .child(sidebar_edge(width))
+            .child(crate::cards::resize_edge(
+                "sidebar-edge",
+                width - 3.,
+                SidebarEdge,
+                crate::layout::Panes::reset_sidebar,
+            ))
             .child(self.halos.clone())
             .child(
                 div()
@@ -106,42 +111,13 @@ impl Render for Root {
 
 /// What a drag of the sidebar's edge carries; it draws nothing under the
 /// pointer.
+#[derive(Clone)]
 struct SidebarEdge;
 
 impl Render for SidebarEdge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         gpui::Empty
     }
-}
-
-/// The strip along the sidebar's right edge, at `width`: dragged, it
-/// resizes the sidebar, and a double click sets it back.
-fn sidebar_edge(width: f32) -> impl IntoElement {
-    div()
-        .id("sidebar-edge")
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left(px(width - 3.))
-        .w(px(6.))
-        .flex()
-        .justify_center()
-        .cursor_col_resize()
-        .group("sidebar-edge")
-        .on_mouse_down(MouseButton::Left, |e, _, cx| {
-            cx.stop_propagation();
-            if e.click_count == 2 {
-                crate::layout::Panes::reset_sidebar(cx);
-                crate::layout::Panes::save(cx);
-            }
-        })
-        .on_drag(SidebarEdge, |_, _, _, cx| cx.new(|_| SidebarEdge))
-        .child(
-            div()
-                .w(px(2.))
-                .h_full()
-                .group_hover("sidebar-edge", |b| b.bg(theme::border())),
-        )
 }
 
 /// A view drawn over the window that draws again only when it changes,

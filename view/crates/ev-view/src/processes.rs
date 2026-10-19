@@ -4,7 +4,7 @@
 use ev_client::{SessionShells, Shell};
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
-use crate::cards::clickable;
+use crate::cards::row_button;
 use crate::machine::MachineView;
 use crate::projects::{cell, cell_flex, header_row, heading, note, table_row};
 use crate::session::{OpenSession, short};
@@ -75,18 +75,12 @@ fn session_row(machine: &str, s: &SessionShells, cx: &mut Context<MachineView>) 
         s.title.lines().next().unwrap_or_default().to_string()
     };
     let running = s.status == "running";
-    clickable(gpui::ElementId::Name(
-        format!("shell-session/{}", s.id).into(),
-    ))
+    row_button(
+        gpui::ElementId::Name(format!("shell-session/{}", s.id).into()),
+        26.,
+    )
     .mt_3()
-    .h(px(26.))
-    .px_2()
-    .mx(px(-8.))
-    .flex()
-    .items_center()
-    .rounded_md()
     .text_sm()
-    .hover(|h| h.bg(theme::hover()))
     .on_click(cx.listener(move |_, _, _, cx| cx.emit(request.clone())))
     .child(
         div()

@@ -85,6 +85,17 @@ icons! {
     PanelRight => "panel-right",
 }
 
+impl Icon {
+    /// The disclosure chevron: down while open, right while closed.
+    pub fn chevron(open: bool) -> Self {
+        if open {
+            Self::ChevronDown
+        } else {
+            Self::ChevronRight
+        }
+    }
+}
+
 /// An icon `size` pixels square, in `color`.
 pub fn icon(icon: Icon, size: f32, color: Rgba) -> Svg {
     svg()

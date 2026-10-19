@@ -8,7 +8,7 @@ use gpui::{
     ParentElement, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 
-use crate::cards::clickable;
+use crate::cards::{clickable, link_button};
 use crate::editor::Editor;
 use crate::icons::{self, Icon};
 use crate::markdown;
@@ -44,7 +44,6 @@ pub fn shown_button(id: ElementId, on_click: OnClick) -> Stateful<Div> {
         .rounded_md()
         .hover(|b| b.bg(theme::hover()))
         .active(|b| b.bg(theme::selected()))
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(on_click)
         .child(
             icons::icon(Icon::MessageSquarePlus, 14., theme::faint())
@@ -89,7 +88,7 @@ fn label(text: &str) -> Div {
 
 /// A quiet text action of a card, such as Edit; the link color comes
 /// only on hover.
-fn action(id: ElementId, text: &'static str, on_click: OnClick) -> Stateful<Div> {
+fn action(id: ElementId, text: impl Into<gpui::SharedString>, on_click: OnClick) -> Stateful<Div> {
     clickable(id)
         .px_1p5()
         .py_0p5()
@@ -98,7 +97,7 @@ fn action(id: ElementId, text: &'static str, on_click: OnClick) -> Stateful<Div>
         .text_color(theme::faint())
         .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
         .on_click(on_click)
-        .child(text)
+        .child(text.into())
 }
 
 /// The calm card of a comment: a hairline, the raised fill, and room.
@@ -159,17 +158,7 @@ pub fn card(id: usize, placed: &Placed, actions: Actions) -> AnyElement {
         .child(label(&format!("{what} · {state}")))
         .child(div().flex_1());
     head = match (sent, actions.input) {
-        (true, Some((jump, turn))) => head.child(
-            clickable(id("comment-input"))
-                .px_1p5()
-                .py_0p5()
-                .rounded(px(5.))
-                .text_xs()
-                .text_color(theme::faint())
-                .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
-                .on_click(jump)
-                .child(turn),
-        ),
+        (true, Some((jump, turn))) => head.child(action(id("comment-input"), turn, jump)),
         (true, None) => head,
         (false, _) => head
             .child(action(id("comment-edit"), "Edit", actions.edit))
@@ -291,13 +280,9 @@ pub fn review_prompt(
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let view = view.clone();
-    let toggle = clickable(ElementId::NamedInteger("review-text".into(), row as u64))
-        .px_1()
+    let toggle = link_button(ElementId::NamedInteger("review-text".into(), row as u64))
         .mx(px(-4.))
-        .rounded_sm()
         .text_xs()
-        .text_color(theme::link())
-        .hover(|b| b.bg(theme::hover()))
         .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_full(key, cx)))
         .child(if full {
             "Hide the text sent"
