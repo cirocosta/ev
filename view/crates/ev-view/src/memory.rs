@@ -170,6 +170,9 @@ pub struct MemoryPanel {
     undo: Option<Undo>,
     /// The fact whose move choices show.
     moving: Option<String>,
+    /// The fact under the pointer, the only row that builds its hidden
+    /// actions.
+    hovered: Option<String>,
     /// Every fact shows, rather than the first `SHOWN`.
     all: bool,
     /// Facts with a change on its way.
@@ -214,6 +217,7 @@ impl MemoryPanel {
             editing: None,
             undo: None,
             moving: None,
+            hovered: None,
             all: false,
             busy: HashSet::new(),
             renders: 0,
@@ -753,9 +757,15 @@ impl MemoryPanel {
             .min_h(px(20.))
             .child(self.meta(row, now, view))
             .when(editing.is_none() && !gone, |d| {
-                d.child(Self::actions(f, &group, view).ml_1p5())
+                let hovered = self.hovered.as_deref() == Some(f.id.as_str());
+                d.child(Self::actions(f, &group, hovered, view).ml_1p5())
             });
+        let (hover, id) = (view.clone(), f.id.clone());
         let mut row_el = div()
+            .id(ElementId::Name(group.clone().into()))
+            .on_hover(move |inside, _, cx| {
+                hover.update(cx, |p, cx| p.hover(&id, *inside, cx));
+            })
             .group(group)
             .w_full()
             .min_w_0()
@@ -823,53 +833,64 @@ impl MemoryPanel {
         column.into_any_element()
     }
 
-    /// Pin, move, and forget: quiet icons that show under the pointer,
-    /// and the pin of a pinned fact always.
-    fn actions(f: &Fact, group: &str, view: &Entity<Self>) -> Div {
-        let button = |name: &str, icon: Icon, color: gpui::Rgba| {
-            clickable(ElementId::Name(format!("{name}-{}", f.id).into()))
-                .size(px(20.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .hover(|b| b.bg(theme::hover()))
-                .child(icons::icon(icon, 12., color))
+    /// Notes whether the pointer is over the fact's row.
+    fn hover(&mut self, id: &str, inside: bool, cx: &mut Context<Self>) {
+        let hovered = if inside {
+            Some(id.to_string())
+        } else {
+            self.hovered.take().filter(|h| h != id)
         };
+        if hovered != self.hovered {
+            self.hovered = hovered;
+            cx.notify();
+        }
+    }
+
+    /// Pin, move, and forget: quiet icons that show under the pointer,
+    /// and the pin of a pinned fact always. Rows away from the pointer
+    /// keep only the room the hidden icons take.
+    fn actions(f: &Fact, group: &str, hovered: bool, view: &Entity<Self>) -> Div {
+        let row = div().flex_none().flex().items_center();
+        let pin = Self::pin_button(f, view);
+        if !hovered {
+            let room = div().flex_none().size(px(20.));
+            return row
+                .when(f.pinned, |d| d.child(pin))
+                .child(room.w(px(if f.pinned { 40. } else { 60. })));
+        }
         let hidden = |d: gpui::Stateful<Div>| {
             d.opacity(0.)
                 .group_hover(group.to_string(), |s| s.opacity(1.))
         };
-        let (pin, mover, forget) = (view.clone(), view.clone(), view.clone());
-        let (a, b, c) = (f.id.clone(), f.id.clone(), f.id.clone());
+        let (mover, forget) = (view.clone(), view.clone());
+        let (b, c) = (f.id.clone(), f.id.clone());
+        row.child(if f.pinned { pin } else { hidden(pin) })
+            .child(hidden(
+                action_button("move", &f.id, Icon::ArrowUpRight, theme::faint()).on_click(
+                    move |_, _, cx| {
+                        let id = b.clone();
+                        mover.update(cx, |p, cx| {
+                            p.moving = (p.moving.as_deref() != Some(id.as_str())).then_some(id);
+                            cx.notify();
+                        });
+                    },
+                ),
+            ))
+            .child(hidden(
+                action_button("forget", &f.id, Icon::X, theme::faint())
+                    .on_click(move |_, _, cx| forget.update(cx, |p, cx| p.forget(&c, cx))),
+            ))
+    }
+
+    fn pin_button(f: &Fact, view: &Entity<Self>) -> gpui::Stateful<Div> {
         let color = if f.pinned {
             theme::accent()
         } else {
             theme::faint()
         };
-        let pin_button = button("pin", Icon::Pin, color)
-            .on_click(move |_, _, cx| pin.update(cx, |p, cx| p.toggle_pin(&a, cx)));
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .child(if f.pinned {
-                pin_button
-            } else {
-                hidden(pin_button)
-            })
-            .child(hidden(
-                button("move", Icon::ArrowUpRight, theme::faint()).on_click(move |_, _, cx| {
-                    let id = b.clone();
-                    mover.update(cx, |p, cx| {
-                        p.moving = (p.moving.as_deref() != Some(id.as_str())).then_some(id);
-                        cx.notify();
-                    });
-                }),
-            ))
-            .child(hidden(button("forget", Icon::X, theme::faint()).on_click(
-                move |_, _, cx| forget.update(cx, |p, cx| p.forget(&c, cx)),
-            )))
+        let (view, id) = (view.clone(), f.id.clone());
+        action_button("pin", &f.id, Icon::Pin, color)
+            .on_click(move |_, _, cx| view.update(cx, |p, cx| p.toggle_pin(&id, cx)))
     }
 
     /// Where the fact comes from and when it changed: in a session, a
@@ -1260,6 +1281,18 @@ impl Render for ProjectMemory {
                     ),
             )
     }
+}
+
+/// A quiet icon button of a fact's row.
+fn action_button(name: &str, id: &str, icon: Icon, color: gpui::Rgba) -> gpui::Stateful<Div> {
+    clickable(ElementId::Name(format!("{name}-{id}").into()))
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .hover(|b| b.bg(theme::hover()))
+        .child(icons::icon(icon, 12., color))
 }
 
 #[cfg(test)]
