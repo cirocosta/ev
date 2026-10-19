@@ -4,9 +4,8 @@ use sha2::{Digest, Sha256};
 
 use crate::event::{
     Answer, Approval, Attachment, Decision, Event, Facts, MEMORY_HEADER, Mark, ModelCall, Plan,
-    Question,
-    ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Review, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE,
-    TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_QUESTION,
+    Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Review, Run, TYPE_ANSWER, TYPE_APPROVAL,
+    TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_QUESTION,
     TYPE_TURN_END, TYPE_TURN_START, Time, ToolCall, TurnEnd,
 };
 use crate::state::{FoldError, State};
