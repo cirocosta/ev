@@ -25,6 +25,13 @@ pub type OnClick = Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 
 /// The button that opens a comment at an anchor; it shows while the
 /// anchor's group is hovered.
 pub fn button(id: ElementId, on_click: OnClick) -> Stateful<Div> {
+    shown_button(id, on_click)
+        .invisible()
+        .group_hover(GROUP, gpui::Styled::visible)
+}
+
+/// The button that opens a comment, shown.
+pub fn shown_button(id: ElementId, on_click: OnClick) -> Stateful<Div> {
     clickable(id)
         .size(px(18.))
         .flex()
@@ -32,8 +39,6 @@ pub fn button(id: ElementId, on_click: OnClick) -> Stateful<Div> {
         .justify_center()
         .rounded_md()
         .bg(theme::attention())
-        .invisible()
-        .group_hover(GROUP, gpui::Styled::visible)
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(on_click)
         .child(icons::icon(
@@ -43,18 +48,28 @@ pub fn button(id: ElementId, on_click: OnClick) -> Stateful<Div> {
         ))
 }
 
-/// `body` as an anchor: hovering it shows the comment button in the left
-/// margin, `inset` pixels left of the body.
-pub fn anchor(body: impl IntoElement, button: Stateful<Div>, inset: f32) -> Div {
-    // the group reaches into the margin, so the button stays shown while
+pub type OnHover = Box<dyn Fn(&bool, &mut gpui::Window, &mut gpui::App) + 'static>;
+
+/// `body` as an anchor, `inset` pixels right of the margin that holds
+/// its comment `button`. Only the hovered anchor gets a button, so the
+/// rows in view build no hidden ones; `on_hover` says which it is.
+pub fn anchor(
+    id: ElementId,
+    body: impl IntoElement,
+    button: Option<Stateful<Div>>,
+    inset: f32,
+    on_hover: OnHover,
+) -> Stateful<Div> {
+    // the anchor reaches into the margin, so the button stays shown while
     // the pointer goes to it.
     div()
-        .group(GROUP)
+        .id(id)
         .relative()
         .ml(px(-inset))
         .pl(px(inset))
+        .on_hover(on_hover)
         .child(body)
-        .child(div().absolute().top(px(2.)).left_0().child(button))
+        .children(button.map(|b| div().absolute().top(px(2.)).left_0().child(b)))
 }
 
 fn label(text: String) -> Div {

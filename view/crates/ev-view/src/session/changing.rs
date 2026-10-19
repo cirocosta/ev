@@ -613,6 +613,7 @@ impl SessionView {
                     .placement
                     .in_range(spot.entry, spot.item, line),
             below: self.below(ix + 1_000_000, spot, view),
+            on_hover: None,
         }
     }
 

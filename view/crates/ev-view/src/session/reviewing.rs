@@ -1,6 +1,7 @@
 //! The reader's review of the session: opening a comment at an anchor,
 //! keeping drafts, drawing cards at their anchors, and sending the review.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use ev_protocol::{Comment, Entry, Item};
@@ -49,6 +50,8 @@ pub struct Reviewing {
     /// The comment being written.
     pub composing: Option<Composing>,
     pub comment_editor: Entity<Editor>,
+    /// The anchor under the pointer, the only one with a comment button.
+    pub hovered: Rc<Cell<Option<Spot>>>,
     _events: [gpui::Subscription; 2],
 }
 
@@ -63,6 +66,7 @@ impl Reviewing {
             placed_for: None,
             composing: None,
             comment_editor,
+            hovered: Rc::default(),
             _events: events,
         }
     }
@@ -630,14 +634,14 @@ impl SessionView {
             .map(|(_, r)| r)
     }
 
-    /// The button that opens a comment at `spot`.
-    pub(super) fn comment_button(
+    /// The button that opens a comment at `spot`, for the hovered anchor.
+    fn shown_comment_button(
         id: ElementId,
         spot: Spot,
         view: &Entity<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let view = view.clone();
-        comments::button(
+        comments::shown_button(
             id,
             Box::new(move |e, window, cx| {
                 let extend = e.modifiers().shift;
@@ -655,13 +659,8 @@ impl SessionView {
         view: &Entity<Self>,
     ) -> AnyElement {
         let id = ElementId::NamedInteger("comment-at".into(), (ix * 64) as u64);
-        let button = Self::comment_button(id, spot, view);
-        div()
-            .flex()
-            .flex_col()
-            .child(comments::anchor(body, button, 24.))
-            .children(self.below(ix, spot, view))
-            .into_any_element()
+        let anchor = anchor_at(view, &self.reviewing.hovered, id, spot, body, 24.);
+        with_below(anchor, self.below(ix, spot, view))
     }
 
     /// An answer drawn block by block, each an anchor: a paragraph, a
@@ -724,17 +723,9 @@ impl SessionView {
             Some(_) => mark::underline(body, Mark::Light, theme::attention()),
             None => mark::underline(body, Mark::Strong, theme::faint()),
         };
-        let button = Self::comment_button(
-            ElementId::NamedInteger("comment-block".into(), id as u64),
-            spot,
-            view,
-        );
-        div()
-            .flex()
-            .flex_col()
-            .child(comments::anchor(body, button, 24.))
-            .children(self.below(id, spot, view))
-            .into_any_element()
+        let element = ElementId::NamedInteger("comment-block".into(), id as u64);
+        let anchor = anchor_at(view, &self.reviewing.hovered, element, spot, body, 24.);
+        with_below(anchor, self.below(id, spot, view))
     }
 
     /// What a diff line row adds: its comment button, whether it is in a
@@ -755,14 +746,15 @@ impl SessionView {
             same_item(c.spot, spot)
                 && matches!(c.spot.part, Part::Line(end) if (c.from.unwrap_or(end)..=end).contains(&line))
         });
+        let hovered = &self.reviewing.hovered;
         diff::Extra {
-            button: Some(Self::comment_button(
-                ElementId::NamedInteger("comment-line".into(), ix as u64),
-                spot,
-                view,
-            )),
+            button: (hovered.get() == Some(spot)).then(|| {
+                let id = ElementId::NamedInteger("comment-line".into(), ix as u64);
+                Self::shown_comment_button(id, spot, view)
+            }),
             selected: composing || self.reviewing.placement.in_range(row.entry, row.item, line),
             below: self.below(ix, spot, view),
+            on_hover: Some(hover_handler(view, hovered, spot)),
         }
     }
 
@@ -777,6 +769,7 @@ impl SessionView {
         let placement = Rc::clone(&self.reviewing.placement);
         let composing = self.reviewing.composing.clone();
         let editor = self.reviewing.comment_editor.clone();
+        let hovered = Rc::clone(&self.reviewing.hovered);
         move |step, body| {
             let spot = Spot {
                 entry: key.entry,
@@ -784,16 +777,7 @@ impl SessionView {
                 part: Part::Step(step),
             };
             let id = ElementId::NamedInteger("comment-step".into(), (ix * 64 + step) as u64);
-            let button = {
-                let view = view.clone();
-                comments::button(
-                    id,
-                    Box::new(move |e, window, cx| {
-                        let extend = e.modifiers().shift;
-                        view.update(cx, |v, cx| v.compose(spot, extend, window, cx));
-                    }),
-                )
-            };
+            let anchor = anchor_at(&view, &hovered, id, spot, body.into_any_element(), 34.);
             let cards = placement
                 .get(spot)
                 .iter()
@@ -808,13 +792,7 @@ impl SessionView {
                 }
                 .render()
             });
-            div()
-                .flex()
-                .flex_col()
-                .child(comments::anchor(body, button, 34.))
-                .children(cards)
-                .children(composer)
-                .into_any_element()
+            with_below(anchor, cards.chain(composer).collect())
         }
     }
 
@@ -906,6 +884,57 @@ fn blocks_text(blocks: &[Block]) -> String {
         .map(|b| block_text(b, None))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// `body` as an anchor at `spot`, with a comment button while `hovered`
+/// holds it.
+fn anchor_at(
+    view: &Entity<SessionView>,
+    hovered: &Rc<Cell<Option<Spot>>>,
+    id: ElementId,
+    spot: Spot,
+    body: AnyElement,
+    inset: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let button = (hovered.get() == Some(spot)).then(|| {
+        let id = ElementId::NamedChild(Box::new(id.clone()), "comment".into());
+        SessionView::shown_comment_button(id, spot, view)
+    });
+    comments::anchor(id, body, button, inset, hover_handler(view, hovered, spot))
+}
+
+/// Keeps `hovered` on `spot` while the pointer is over its anchor, and
+/// draws again when it changes.
+fn hover_handler(
+    view: &Entity<SessionView>,
+    hovered: &Rc<Cell<Option<Spot>>>,
+    spot: Spot,
+) -> comments::OnHover {
+    let (view, hovered) = (view.clone(), Rc::clone(hovered));
+    Box::new(move |on: &bool, _: &mut gpui::Window, cx: &mut gpui::App| {
+        let was = hovered.get();
+        if *on {
+            hovered.set(Some(spot));
+        } else if was == Some(spot) {
+            hovered.set(None);
+        }
+        if hovered.get() != was {
+            view.update(cx, |_, cx| cx.notify());
+        }
+    })
+}
+
+/// An anchor with the cards under it; the anchor alone when it has none.
+fn with_below(anchor: gpui::Stateful<gpui::Div>, below: Vec<AnyElement>) -> AnyElement {
+    if below.is_empty() {
+        return anchor.into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .child(anchor)
+        .children(below)
+        .into_any_element()
 }
 
 #[cfg(test)]
