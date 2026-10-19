@@ -552,10 +552,7 @@ impl Diagrams {
     pub fn grouped(&self, parts: &[&[Block]]) -> Self {
         let mut diagrams = self.clone();
         if diagrams.group.is_empty() {
-            let mut hashes = Vec::new();
-            for part in parts {
-                diagram_hashes(part, &mut hashes);
-            }
+            let hashes: Vec<u64> = parts.iter().flat_map(|p| diagram_hashes(p)).collect();
             diagrams.group = hashes.into();
         }
         diagrams
@@ -563,19 +560,24 @@ impl Diagrams {
 }
 
 /// The hashes of the diagrams that draw among `blocks`, nested ones too.
-fn diagram_hashes(blocks: &[Block], out: &mut Vec<u64>) {
-    for block in blocks {
-        match block {
-            Block::Diagram {
-                hash,
-                problem: None,
-                ..
-            } => out.push(*hash),
-            Block::List { items, .. } => items.iter().for_each(|item| diagram_hashes(item, out)),
-            Block::Quote(inner) => diagram_hashes(inner, out),
-            _ => {}
+pub fn diagram_hashes(blocks: &[Block]) -> Vec<u64> {
+    fn walk(blocks: &[Block], out: &mut Vec<u64>) {
+        for block in blocks {
+            match block {
+                Block::Diagram {
+                    hash,
+                    problem: None,
+                    ..
+                } => out.push(*hash),
+                Block::List { items, .. } => items.iter().for_each(|item| walk(item, out)),
+                Block::Quote(inner) => walk(inner, out),
+                _ => {}
+            }
         }
     }
+    let mut out = Vec::new();
+    walk(blocks, &mut out);
+    out
 }
 
 /// What the refs of a message name, by where each link starts in the
