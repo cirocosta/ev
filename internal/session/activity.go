@@ -205,21 +205,23 @@ func (m *Manager) Activity(since time.Time) ([]Activity, error) {
 	return all, nil
 }
 
-// spans reads the session's events outside its lock: events already
-// in the log never change, so a copy of the slice header is enough.
+// spans folds the events the session's tracker has not seen yet, so that
+// each event is tracked once however often activity is asked for.
 func (s *Session) spans(since, started time.Time) Activity {
 	info := s.Info()
 	if info.Updated.Before(since) && info.Status != StatusRunning && !Waiting(info.Status) {
 		return Activity{Info: info}
 	}
 	s.mu.Lock()
-	events := s.events
-	s.mu.Unlock()
-	t := newTracker(started)
-	for _, e := range events {
-		t.add(e)
+	defer s.mu.Unlock()
+	if s.tracker == nil {
+		s.tracker = newTracker(started)
 	}
-	return Activity{Info: info, Spans: within(t.spans, since)}
+	for _, e := range s.events[s.tracked:] {
+		s.tracker.add(e)
+	}
+	s.tracked = len(s.events)
+	return Activity{Info: info, Spans: within(s.tracker.spans, since)}
 }
 
 // logActivity describes a log that is not loaded. Its open spans end at
