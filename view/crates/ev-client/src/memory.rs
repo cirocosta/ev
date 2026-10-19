@@ -26,8 +26,17 @@ pub struct MemoryList {
     pub epoch: String,
     pub machine: String,
     pub project: String,
-    /// The reason of consolidation's last change, by the fact it changed.
-    pub tidied: std::collections::HashMap<String, String>,
+    /// Consolidation's last change of a fact, by the fact it changed.
+    pub tidied: std::collections::HashMap<String, Tidy>,
+}
+
+/// Consolidation's last change of a fact: why, and the facts it merged
+/// into this one, which an undo brings back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Tidy {
+    pub reason: String,
+    pub merged: Vec<String>,
 }
 
 /// A new fact a person adds.

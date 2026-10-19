@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use ev_client::{Client, FactChange, FactDraft, MemoryList, Proposal};
-use ev_protocol::{Fact, LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION, MemoryUse, Time};
+use ev_client::{Client, FactChange, FactDraft, MemoryList, Proposal, Tidy};
+use ev_protocol::{Fact, LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION, MemoryUse, Time, Version};
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
     IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, prelude::*, px,
@@ -102,8 +102,10 @@ pub struct MemoryPanel {
     order: Vec<String>,
     /// How the session met facts, from its log.
     uses: Vec<MemoryUse>,
-    /// Facts whose latest change consolidation made, with its reason.
-    tidied: HashMap<String, String>,
+    /// Facts whose latest change consolidation made, with why.
+    tidied: HashMap<String, Tidy>,
+    /// The rows to draw, built when the facts change, not per frame.
+    rows: Vec<Shown>,
     proposals: Vec<Proposal>,
     pub project: String,
     error: Option<String>,
@@ -116,8 +118,20 @@ pub struct MemoryPanel {
     /// Counts the panel's renders, for tests of how often it redraws.
     pub renders: u64,
     settling: Option<Task<()>>,
-    /// Follows the store while the panel lives.
+    /// A change arrived while a listing was on its way: list again.
+    dirty: bool,
+    /// The fact a forget is on its way for, which Undo offers once the
+    /// server forgot it.
+    forgetting: Option<Fact>,
+    /// Follows the store while the panel lives, from the first listing.
     watching: Option<Task<()>>,
+}
+
+/// What the thread that follows the store tells the panel.
+enum Watched {
+    Version(Box<Version>),
+    /// The watch connected again and may have missed versions.
+    Reconnected,
 }
 
 impl EventEmitter<JumpTo> for MemoryPanel {}
@@ -127,7 +141,6 @@ impl MemoryPanel {
     pub fn new(client: Client, scope: Scope, cx: &mut Context<Self>) -> Self {
         let mut panel = Self::detached(client, scope);
         panel.refresh(cx);
-        panel.watching = Some(panel.watch(cx));
         panel
     }
 
@@ -140,6 +153,7 @@ impl MemoryPanel {
             order: Vec::new(),
             uses: Vec::new(),
             tidied: HashMap::new(),
+            rows: Vec::new(),
             proposals: Vec::new(),
             project: String::new(),
             error: None,
@@ -149,6 +163,8 @@ impl MemoryPanel {
             busy: HashSet::new(),
             renders: 0,
             settling: None,
+            dirty: false,
+            forgetting: None,
             watching: None,
         }
     }
@@ -165,6 +181,7 @@ impl MemoryPanel {
             known.is_none_or(|f| f.text != u.fact.text || f.level != u.fact.level)
         });
         self.uses = uses.to_vec();
+        self.rows = self.shown();
         if stale {
             self.refresh(cx);
         }
@@ -172,13 +189,16 @@ impl MemoryPanel {
     }
 
     /// Holds a listing, as if the server had answered it.
-    pub fn set_list(&mut self, list: MemoryList, proposals: Vec<Proposal>) {
-        self.order = list.facts.iter().map(|f| f.id.clone()).collect();
-        self.current = Some(list.facts.into_iter().map(|f| (f.id.clone(), f)).collect());
+    pub fn set_list(&mut self, mut list: MemoryList, proposals: Vec<Proposal>) {
+        let facts = std::mem::take(&mut list.facts);
+        self.order = facts.iter().map(|f| f.id.clone()).collect();
+        self.current = Some(facts.into_iter().map(|f| (f.id.clone(), f)).collect());
         if !list.project.is_empty() {
-            self.project = list.project;
+            self.project = std::mem::take(&mut list.project);
         }
         self.proposals = proposals.into_iter().filter(|p| self.concerns(p)).collect();
+        self.tidied = list.tidied;
+        self.rows = self.shown();
     }
 
     /// Whether a proposal is about a fact of this panel.
@@ -205,6 +225,7 @@ impl MemoryPanel {
     /// Asks the server for the facts again, once changes settle.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.settling.is_some() {
+            self.dirty = true;
             return;
         }
         let (client, scope) = (self.client.clone(), self.scope.clone());
@@ -217,33 +238,61 @@ impl MemoryPanel {
             let _ = this.update(cx, |panel, cx| {
                 panel.settling = None;
                 match answer {
-                    Ok((Some(list), proposals, tidied)) => {
+                    Ok((Some(list), proposals)) => {
+                        if panel.watching.is_none() {
+                            panel.watching = Some(panel.watch(list.seq, cx));
+                        }
                         panel.set_list(list, proposals);
-                        panel.tidied = tidied;
                         panel.error = None;
                     }
-                    Ok((None, _, _)) => panel.error = Some("This server keeps no memory.".into()),
+                    Ok((None, _)) => panel.error = Some("This server keeps no memory.".into()),
                     Err(err) => panel.error = Some(format!("Could not load memory: {err}")),
+                }
+                if std::mem::take(&mut panel.dirty) {
+                    panel.refresh(cx);
                 }
                 cx.notify();
             });
         }));
     }
 
-    /// Follows the store's changes on a thread of its own and refreshes
-    /// after each; the thread ends at the next keep-alive once the panel
-    /// is gone.
-    fn watch(&self, cx: &mut Context<Self>) -> Task<()> {
-        let (tx, rx) = async_channel::bounded::<()>(1);
+    /// Follows the store's changes after `seq` on a thread of its own
+    /// and lists again after each that concerns the panel; the thread
+    /// ends at the next keep-alive once the panel is gone.
+    fn watch(&self, seq: u64, cx: &mut Context<Self>) -> Task<()> {
+        let (tx, rx) = async_channel::bounded::<Watched>(64);
         let client = self.client.clone();
-        std::thread::spawn(move || watch_store(&client, &tx));
+        std::thread::spawn(move || watch_store(&client, seq, &tx));
         cx.spawn(async move |this, cx| {
-            while rx.recv().await.is_ok() {
-                if this.update(cx, MemoryPanel::refresh).is_err() {
+            while let Ok(watched) = rx.recv().await {
+                let alive = this.update(cx, |panel, cx| {
+                    let concerns = match &watched {
+                        Watched::Version(v) => panel.concerns_version(v),
+                        Watched::Reconnected => true,
+                    };
+                    if concerns {
+                        panel.refresh(cx);
+                    }
+                });
+                if alive.is_err() {
                     return;
                 }
             }
         })
+    }
+
+    /// Whether a version the store wrote may change what the panel shows.
+    fn concerns_version(&self, v: &Version) -> bool {
+        let shown = self
+            .current
+            .as_ref()
+            .is_some_and(|c| c.contains_key(&v.fact.id));
+        shown
+            || match &self.scope {
+                Scope::Project(key) => v.fact.scope == *key,
+                Scope::Machine(_) => v.fact.level == LEVEL_MACHINE,
+                Scope::Session(_) => v.fact.level == LEVEL_MACHINE || v.fact.scope == self.project,
+            }
     }
 
     /// The facts to show, in order: in a session, those it met, then its
@@ -252,7 +301,9 @@ impl MemoryPanel {
         let empty = HashMap::new();
         let current = self.current.as_ref().unwrap_or(&empty);
         match &self.scope {
-            Scope::Session(id) => session_rows(&self.uses, current, &self.order, id),
+            Scope::Session(id) => {
+                session_rows(&self.uses, current, &self.order, id, self.current.is_some())
+            }
             _ => self
                 .order
                 .iter()
@@ -376,7 +427,12 @@ impl MemoryPanel {
             forgotten: Some(true),
             ..self.change_of(id)
         };
+        self.forgetting = Some(fact);
         self.change(id.to_string(), change, cx);
+    }
+
+    /// Offers to bring back a fact the server just forgot.
+    fn offer_undo(&mut self, fact: Fact, cx: &mut Context<Self>) {
         let expire = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(UNDO_FOR).await;
             let _ = this.update(cx, |panel, cx| {
@@ -412,15 +468,32 @@ impl MemoryPanel {
         self.change(id.to_string(), change, cx);
     }
 
-    /// Brings back the version before consolidation's last change.
+    /// Brings back the version before consolidation's last change, and
+    /// the facts it merged into this one.
     fn undo_tidy(&mut self, id: &str, cx: &mut Context<Self>) {
         let (client, fact) = (self.client.clone(), id.to_string());
         let session = self.change_of(id).session;
+        let merged = self
+            .tidied
+            .get(id)
+            .map(|t| t.merged.clone())
+            .unwrap_or_default();
         self.send(cx, id.to_string(), move || {
             let history = client.fact_history(&fact, &session)?;
-            let Some(before) = history.iter().rev().nth(1).and_then(|v| v.fact.updated) else {
+            // only the routine's own change is undone, not a later one.
+            let last = history.last().filter(|v| !v.by.routine.is_empty());
+            let before = history.iter().rev().nth(1).and_then(|v| v.fact.updated);
+            let (Some(_), Some(before)) = (last, before) else {
                 return Ok(());
             };
+            for other in &merged {
+                let restore = FactChange {
+                    forgotten: Some(false),
+                    reason: "undo a merge".into(),
+                    ..FactChange::default()
+                };
+                client.change_fact(other, &restore)?;
+            }
             let change = FactChange {
                 revert: Some(before),
                 session,
@@ -460,17 +533,25 @@ impl MemoryPanel {
                 .await;
             let _ = this.update(cx, |panel, cx| {
                 panel.busy.remove(&id);
+                let editing = panel
+                    .editing
+                    .as_ref()
+                    .is_some_and(|e| e.saving && e.id == id);
+                let forgot = panel.forgetting.take_if(|f| f.id == id);
                 match result {
                     Ok(()) => {
                         panel.error = None;
-                        if panel.editing.as_ref().is_some_and(|e| e.saving) {
+                        if editing {
                             panel.editing = None;
+                        }
+                        if let Some(fact) = forgot {
+                            panel.offer_undo(fact, cx);
                         }
                     }
                     Err(err) => {
                         panel.error = Some(refused(&err));
-                        if let Some(editing) = panel.editing.as_mut() {
-                            editing.saving = false;
+                        if let Some(e) = panel.editing.as_mut().filter(|_| editing) {
+                            e.saving = false;
                         }
                     }
                 }
@@ -490,11 +571,10 @@ fn refused(err: &ev_client::Error) -> String {
     }
 }
 
-/// Asks the server for the facts of a scope, the open proposals, and
-/// which facts consolidation changed last.
-/// A listing, the open proposals, and consolidation's reasons by fact.
-type Listing = (Option<MemoryList>, Vec<Proposal>, HashMap<String, String>);
+/// A listing and the open proposals.
+type Listing = (Option<MemoryList>, Vec<Proposal>);
 
+/// Asks the server for the facts of a scope and the open proposals.
 fn list(client: &Client, scope: &Scope) -> Result<Listing, ev_client::Error> {
     let list = match scope {
         Scope::Session(id) => client.session_memory(id)?,
@@ -502,25 +582,33 @@ fn list(client: &Client, scope: &Scope) -> Result<Listing, ev_client::Error> {
         Scope::Machine(_) => client.memory(LEVEL_MACHINE, "")?,
     };
     let Some(list) = list else {
-        return Ok((None, Vec::new(), HashMap::new()));
+        return Ok((None, Vec::new()));
     };
-    let tidied = list.tidied.clone();
-    Ok((Some(list), client.proposals()?, tidied))
+    Ok((Some(list), client.proposals()?))
 }
 
 /// Follows the store until the panel stops listening, reconnecting with
 /// a growing wait.
-fn watch_store(client: &Client, tx: &async_channel::Sender<()>) {
+fn watch_store(client: &Client, seq: u64, tx: &async_channel::Sender<Watched>) {
     let mut delay = Duration::from_secs(1);
-    let mut after = 0;
+    let mut after = seq;
+    let mut first = true;
     loop {
+        let mut connected = false;
         let ended = client.watch_memory(after, |v| {
             if tx.is_closed() {
                 return ControlFlow::Break(());
             }
             if v.seq > 0 {
                 after = v.seq;
-                let _ = tx.try_send(());
+                let _ = tx.try_send(Watched::Version(Box::new(v)));
+            } else if !connected {
+                // the end of the replay: a reconnect may have missed some.
+                connected = true;
+                delay = Duration::from_secs(1);
+                if !std::mem::take(&mut first) {
+                    let _ = tx.try_send(Watched::Reconnected);
+                }
             }
             ControlFlow::Continue(())
         });
@@ -541,9 +629,10 @@ pub fn session_rows(
     current: &HashMap<String, Fact>,
     order: &[String],
     session: &str,
+    listed: bool,
 ) -> Vec<Shown> {
-    let listed = !current.is_empty() || !order.is_empty();
     let mut rows: Vec<Shown> = Vec::new();
+    let met: HashSet<&str> = uses.iter().map(|u| u.fact.id.as_str()).collect();
     for u in uses {
         let (fact, gone) = match current.get(&u.fact.id) {
             Some(f) => (f.clone(), false),
@@ -558,8 +647,7 @@ pub fn session_rows(
     }
     for id in order {
         let Some(f) = current.get(id) else { continue };
-        if f.level == LEVEL_SESSION && f.scope == session && !rows.iter().any(|r| r.fact.id == *id)
-        {
+        if f.level == LEVEL_SESSION && f.scope == session && !met.contains(id.as_str()) {
             rows.push(Shown {
                 fact: f.clone(),
                 written: None,
@@ -581,7 +669,7 @@ impl Render for MemoryPanel {
         }
         let view = cx.entity();
         let now = chrono::Utc::now().fixed_offset();
-        let shown = self.shown();
+        let shown = &self.rows;
         let mut body = div().flex().flex_col().gap_1();
         for p in &self.proposals {
             body = body.child(self.proposal(p, &view));
@@ -592,7 +680,7 @@ impl Render for MemoryPanel {
                 _ => "Nothing remembered yet.",
             }));
         }
-        for row in &shown {
+        for row in shown {
             body = body.child(self.row(row, now, &view));
         }
         if let Some(undo) = &self.undo {
@@ -762,7 +850,7 @@ impl MemoryPanel {
         if let Some(updated) = f.updated {
             parts = parts.child(div().child(theme::ago(updated, now)));
         }
-        if let Some(reason) = self.tidied.get(&f.id) {
+        if let Some(reason) = self.tidied.get(&f.id).map(|t| &t.reason) {
             let (view, id) = (view.clone(), f.id.clone());
             parts = parts
                 .child(
@@ -1109,7 +1197,7 @@ mod tests {
             },
         ];
         // before the server answers, the log's versions show.
-        let rows = session_rows(&uses, &HashMap::new(), &[], "s");
+        let rows = session_rows(&uses, &HashMap::new(), &[], "s", false);
         assert_eq!(rows.len(), 2);
         let current: HashMap<_, _> = [
             ("m1".to_string(), fact("m1", LEVEL_PROJECT, "new text")),
@@ -1121,7 +1209,7 @@ mod tests {
         ]
         .into();
         let order = ["m4", "m3", "m1"].map(String::from);
-        let rows = session_rows(&uses, &current, &order, "s");
+        let rows = session_rows(&uses, &current, &order, "s", true);
         let texts: Vec<_> = rows.iter().map(|r| r.fact.text.as_str()).collect();
         assert_eq!(texts, ["new text", "forgotten since", "added by a person"]);
         assert!(rows[1].gone && !rows[0].gone);
