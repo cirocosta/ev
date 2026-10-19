@@ -712,7 +712,8 @@ func (s *Session) Subscribe(after uint64, claim string) (*Subscription, error) {
 	}
 	ch := make(chan event.Event, subscriberBuffer)
 	sub := &Subscription{
-		Replay: slices.Clone(s.events[after:]),
+		// events in the log never change, so the replay shares them.
+		Replay: slices.Clip(s.events[after:]),
 		Live: event.Live{
 			Status:     event.Status{Activity: s.activity},
 			Controller: s.controller,

@@ -129,7 +129,7 @@ func (s *Session) pauseGoalLocked(reason string) {
 func (s *Session) startAuditLocked(goal *event.GoalState, turn string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.auditing, s.cancelAudit = true, cancel
-	events := slices.Clone(s.events)
+	events := slices.Clip(s.events)
 	snapshot := *goal
 	s.turns.Add(1)
 	go func() {
