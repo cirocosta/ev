@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::attention::{self, Status};
-use crate::cards::{self, clickable, drag_region};
+use crate::cards::{self, clickable, drag_region, row_button};
 use crate::icons::{self, Icon};
 use crate::session::{Described, Field, Naming, OpenSession, SessionView, short};
 use crate::summary::{Activity, Summary};
@@ -30,21 +30,9 @@ impl Section<'_> {
     fn make(&self, title: &'static str, count: Option<usize>, rows: Vec<AnyElement>) -> Div {
         let open = !self.closed.contains(title);
         let view = self.view.clone();
-        let icon = if open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        };
-        let header = clickable(ElementId::Name(format!("section-{title}").into()))
-            .flex()
-            .items_center()
-            .h(px(24.))
-            .px_2()
-            .mx(px(-8.))
-            .rounded_md()
+        let header = row_button(ElementId::Name(format!("section-{title}").into()), 24.)
             .text_xs()
             .text_color(theme::muted())
-            .hover(|h| h.bg(theme::hover()))
             .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_section(title, cx)))
             .child(div().font_weight(FontWeight::MEDIUM).child(title))
             .children(count.map(|n| {
@@ -54,7 +42,7 @@ impl Section<'_> {
                     .child(n.to_string())
             }))
             .child(div().flex_1())
-            .child(icons::icon(icon, 12., theme::faint()));
+            .child(icons::icon(Icon::chevron(open), 12., theme::faint()));
         let section = div().flex().flex_col().child(header);
         if open {
             section.child(
@@ -237,12 +225,18 @@ pub fn render(d: &Details, view: &Entity<SessionView>, width: f32) -> AnyElement
         .h_full()
         .flex_none()
         .child(pane)
-        .child(handle(width))
+        .child(cards::resize_edge(
+            "inspector-handle",
+            -3.,
+            Resizing { from: width },
+            crate::layout::Panes::reset,
+        ))
         .into_any_element()
 }
 
 /// What a drag of the inspector's edge carries: the width it started
 /// from, which a fold keeps. It draws nothing under the pointer.
+#[derive(Clone)]
 pub struct Resizing {
     pub from: f32,
 }
@@ -251,39 +245,6 @@ impl Render for Resizing {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         gpui::Empty
     }
-}
-
-/// The strip along the inspector's left edge: dragged, it resizes the
-/// inspector, past a point hides it, and a double click sets it back.
-fn handle(width: f32) -> impl IntoElement {
-    div()
-        .id("inspector-handle")
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left(px(-3.))
-        .w(px(6.))
-        .flex()
-        .justify_center()
-        .cursor_col_resize()
-        .group("inspector-handle")
-        .on_mouse_down(gpui::MouseButton::Left, |e, _, cx| {
-            cx.stop_propagation();
-            if e.click_count == 2 {
-                crate::layout::Panes::reset(cx);
-                crate::layout::Panes::save(cx);
-            }
-        })
-        .on_drag(Resizing { from: width }, |r, _, _, cx| {
-            let from = r.from;
-            cx.new(|_| Resizing { from })
-        })
-        .child(
-            div()
-                .w(px(2.))
-                .h_full()
-                .group_hover("inspector-handle", |b| b.bg(theme::border())),
-        )
 }
 
 /// The session's latest plan: its title and progress, its goal, and its
@@ -614,14 +575,7 @@ fn link(
     } else {
         format!("{machine} · {note}")
     };
-    clickable(ElementId::Name(id.to_string().into()))
-        .flex()
-        .items_center()
-        .h(px(24.))
-        .px_2()
-        .mx(px(-8.))
-        .rounded_md()
-        .hover(|link| link.bg(theme::hover()))
+    row_button(ElementId::Name(id.to_string().into()), 24.)
         .on_click(move |_, _, cx| {
             let (machine, session) = (machine.clone(), session.clone());
             view.update(cx, |_, cx| cx.emit(OpenSession { machine, session }));
@@ -648,14 +602,7 @@ fn tools(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
         let toggle = view.clone();
         let tool = name.clone();
         rows.push(
-            clickable(ElementId::Name(format!("tool-{name}").into()))
-                .flex()
-                .items_center()
-                .h(px(24.))
-                .px_2()
-                .mx(px(-8.))
-                .rounded_md()
-                .hover(|r| r.bg(theme::hover()))
+            row_button(ElementId::Name(format!("tool-{name}").into()), 24.)
                 .on_click(move |_, _, cx| {
                     let tool = tool.clone();
                     toggle.update(cx, |v, cx| v.toggle_tool(tool, cx));
@@ -668,15 +615,7 @@ fn tools(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
                         .text_color(theme::faint())
                         .child(count.to_string()),
                 )
-                .child(icons::icon(
-                    if open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    12.,
-                    theme::faint(),
-                ))
+                .child(icons::icon(Icon::chevron(open), 12., theme::faint()))
                 .into_any_element(),
         );
         if open {
@@ -709,15 +648,8 @@ fn calls(d: &Details, view: &Entity<SessionView>, name: &str) -> AnyElement {
             let failed = tool.result.as_ref().is_some_and(|r| r.failed);
             let view = view.clone();
             list = list.child(
-                clickable(ElementId::Name(format!("call-{entry}-{item}").into()))
-                    .flex()
-                    .items_center()
-                    .h(px(22.))
-                    .px_2()
-                    .mx(px(-8.))
-                    .rounded_md()
+                row_button(ElementId::Name(format!("call-{entry}-{item}").into()), 22.)
                     .text_xs()
-                    .hover(|r| r.bg(theme::hover()))
                     .on_click(move |_, _, cx| {
                         view.update(cx, |v, cx| v.jump((entry, item), cx));
                     })

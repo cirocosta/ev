@@ -385,11 +385,7 @@ pub fn show_all(
     edge: Edge,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    let link = cards::clickable(id)
-        .px_1()
-        .rounded_sm()
-        .text_color(theme::link())
-        .hover(|b| b.bg(theme::hover()))
+    let link = cards::link_button(id)
         .on_click(on_click)
         .child(format!("Show all ({hidden} more lines)"));
     frame(
