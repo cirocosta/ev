@@ -35,7 +35,7 @@ use crate::subagent::Clients;
 use crate::theme;
 
 /// A session and the name of the machine that lists it.
-type Entry<'a> = (&'a str, &'a SessionInfo);
+pub(crate) type Entry<'a> = (&'a str, &'a SessionInfo);
 
 /// A session by machine name and id.
 type Key = (String, String);
