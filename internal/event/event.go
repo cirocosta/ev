@@ -26,6 +26,7 @@ const (
 	TypeClose     = "close"
 	TypeSettings  = "settings"
 	TypeMeta      = "meta"
+	TypeMemory    = "memory"
 )
 
 // Live-only frame types. They have no sequence number and are never
@@ -85,6 +86,7 @@ type Event struct {
 	Compact   *Compact    `json:"compact,omitzero"`
 	Settings  *Change     `json:"settings,omitzero"`
 	Meta      *MetaChange `json:"meta,omitzero"`
+	Memory    *Version    `json:"memory,omitzero"`
 
 	ChildActivity *ChildActivity `json:"child_activity,omitzero"`
 	Status        *Status        `json:"status,omitzero"`
@@ -200,6 +202,9 @@ type Message struct {
 	// Marks are the refs and file links of an answer, for clients to
 	// draw; set only when the server's annotations are on.
 	Marks []Mark `json:"marks,omitzero"`
+	// Memory marks a user message that ev wrote to show the model what
+	// it remembers; the message's text starts with MemoryHeader.
+	Memory *Recall `json:"memory,omitzero"`
 }
 
 // Mark kinds. An ev: link of another kind is recorded as invalid, so that
@@ -277,6 +282,7 @@ type Facts struct {
 	Search   *SearchFacts   `json:"search,omitzero"`
 	Subagent *SubagentFacts `json:"subagent,omitzero"`
 	Plan     *Plan          `json:"plan,omitzero"`
+	Memory   *MemoryFacts   `json:"memory,omitzero"`
 }
 
 // ShellFacts describe one observation of a shell process.
