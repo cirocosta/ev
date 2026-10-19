@@ -3,10 +3,12 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/skill"
@@ -112,9 +114,13 @@ Duplicate names require the exact location through the skill tool.
 // projectInstructions reads AGENTS.md from configDir and from cwd and its
 // ancestors below home, broadest first.
 func projectInstructions(cwd, home, configDir string) string {
+	return readInstructions(instructionPaths(cwd, home, configDir))
+}
+
+func readInstructions(paths []string) string {
 	var out strings.Builder
-	for _, path := range instructionPaths(cwd, home, configDir) {
-		data, err := os.ReadFile(path)
+	for _, path := range paths {
+		data, err := readInstruction(path)
 		if err != nil || len(data) == 0 || len(data) > maxInstructionFile {
 			continue
 		}
@@ -141,4 +147,58 @@ func instructionPaths(cwd, home, configDir string) []string {
 	}
 	slices.Reverse(paths)
 	return paths
+}
+
+// managedInstructions never searches state/workspace ancestors. The repository
+// read is rooted so an AGENTS.md symlink cannot escape the workspace.
+func managedInstructions(workspace, configDir string) string {
+	var paths []string
+	if configDir != "" {
+		paths = append(paths, filepath.Join(configDir, "AGENTS.md"))
+	}
+	global := readInstructions(paths)
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return global
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenFile("AGENTS.md", os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return global
+	}
+	defer func() { _ = file.Close() }()
+	data, err := instructionData(file)
+	if err != nil || len(data) == 0 || len(global)+len(data) > maxInstructionTotal {
+		return global
+	}
+	return strings.TrimSpace(
+		global + "\n\n" + fmt.Sprintf(
+			"Instructions from %s:\n%s",
+			filepath.Join(workspace, "AGENTS.md"),
+			strings.TrimSpace(string(data)),
+		),
+	)
+}
+
+func readInstruction(path string) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	return instructionData(file)
+}
+
+func instructionData(file *os.File) ([]byte, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxInstructionFile {
+		return nil, fmt.Errorf(
+			"instruction file must be regular and at most %d bytes",
+			maxInstructionFile,
+		)
+	}
+	return io.ReadAll(io.LimitReader(file, maxInstructionFile+1))
 }

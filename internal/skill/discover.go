@@ -16,11 +16,15 @@ import (
 // Discover scans native and compatible roots. Bad files become warnings;
 // valid skills remain available. Duplicate names retain their exact locations.
 func Discover(cwd, home, config string) ([]Skill, []string) {
+	return discoverPaths(roots(cwd, home, config), "")
+}
+
+func discoverPaths(paths []string, boundary string) ([]Skill, []string) {
 	var catalog []Skill
 	var warnings []string
 	seen := make(map[string]bool)
-	for _, root := range roots(cwd, home, config) {
-		found, problems := discoverRoot(root)
+	for _, root := range paths {
+		found, problems := discoverBoundedRoot(root, boundary)
 		warnings = append(warnings, problems...)
 		for _, skill := range found {
 			if !seen[skill.Path] {
@@ -60,7 +64,7 @@ func roots(cwd, home, config string) []string {
 	return paths
 }
 
-func discoverRoot(root string) ([]Skill, []string) {
+func discoverBoundedRoot(root, boundary string) ([]Skill, []string) {
 	canonical, err := filepath.EvalSymlinks(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -68,10 +72,13 @@ func discoverRoot(root string) ([]Skill, []string) {
 	if err != nil {
 		return nil, []string{err.Error()}
 	}
-	return walkRoot(canonical)
+	if !contained(boundary, canonical) {
+		return nil, []string{"repository skill escapes the workspace; remove the symlink"}
+	}
+	return walkRoot(canonical, boundary)
 }
 
-func walkRoot(canonical string) ([]Skill, []string) {
+func walkRoot(canonical, boundary string) ([]Skill, []string) {
 	var catalog []Skill
 	var warnings []string
 	err := filepath.WalkDir(canonical, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -85,7 +92,7 @@ func walkRoot(canonical string) ([]Skill, []string) {
 		if entry.Name() != "SKILL.md" {
 			return nil
 		}
-		skill, err := metadata(path)
+		skill, err := boundedMetadata(path, boundary)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("%s: %v", path, err))
 			return nil
@@ -97,6 +104,17 @@ func walkRoot(canonical string) ([]Skill, []string) {
 		warnings = append(warnings, err.Error())
 	}
 	return catalog, warnings
+}
+
+func boundedMetadata(path, boundary string) (Skill, error) {
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return Skill{}, err
+	}
+	if !contained(boundary, canonical) {
+		return Skill{}, errors.New("repository skill escapes the workspace; remove the symlink")
+	}
+	return metadata(path)
 }
 
 func walkDirectory(root, path, name string) error {
@@ -150,4 +168,30 @@ func parseHeader(text string) (header, error) {
 	var h header
 	err := yaml.Unmarshal([]byte(strings.Join(lines[:end], "\n")), &h)
 	return h, err
+}
+
+// DiscoverManaged reads only explicitly global skills and repository-root skills.
+// Repository symlinks are checked before opening metadata, not after discovery.
+func DiscoverManaged(workspace, config string) ([]Skill, []string) {
+	canonical, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return nil, []string{"cannot resolve workspace for skill discovery"}
+	}
+	paths := roots(canonical, canonical, config)
+	global, warnings := discoverPaths(paths, "")
+	local, problems := discoverPaths(roots(canonical, filepath.Dir(canonical), ""), canonical)
+	warnings = append(warnings, problems...)
+	catalog := append(global, local...)
+	slices.SortFunc(catalog, func(a, b Skill) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Path, b.Path))
+	})
+	return slices.CompactFunc(catalog, func(a, b Skill) bool { return a.Path == b.Path }), warnings
+}
+
+func contained(boundary, path string) bool {
+	if boundary == "" {
+		return true
+	}
+	relative, err := filepath.Rel(boundary, path)
+	return err == nil && filepath.IsLocal(relative)
 }
