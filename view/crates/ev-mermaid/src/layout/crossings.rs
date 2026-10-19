@@ -3,11 +3,8 @@
 
 #![allow(
     clippy::many_single_char_names,
-    clippy::similar_names,
     clippy::cast_precision_loss,
-    clippy::float_cmp,
-    clippy::too_many_lines,
-    clippy::needless_range_loop
+    clippy::float_cmp
 )] // a numeric port of typed-array code
 
 use std::cmp::Ordering;
@@ -104,15 +101,6 @@ fn count(
         }
     }
     total
-}
-
-fn settle_positions(g: &mut Graph) {
-    for r in 0..=g.max_rank {
-        let s = g.layer_start[r];
-        for i in s..g.layer_start[r + 1] {
-            g.pos[g.order[i]] = i - s;
-        }
-    }
 }
 
 /// How many pairs of real nodes in one rank are out of the order they
@@ -230,7 +218,7 @@ pub(super) fn reduce_crossings(g: &mut Graph, nodes: &[LNode]) {
     for attempt in 0..(if small { 2 } else { 1 }) {
         if attempt > 0 {
             g.order.copy_from_slice(&initial);
-            settle_positions(g);
+            g.set_positions();
         }
         let mut found = start;
         let mut found_order = initial.clone();
@@ -259,7 +247,7 @@ pub(super) fn reduce_crossings(g: &mut Graph, nodes: &[LNode]) {
         }
     }
     g.order.copy_from_slice(&chosen);
-    settle_positions(g);
+    g.set_positions();
     let best_order = chosen.clone();
 
     // a drawing and its mirror image cross as often; of those two, the
@@ -270,9 +258,9 @@ pub(super) fn reduce_crossings(g: &mut Graph, nodes: &[LNode]) {
     for r in 0..=g.max_rank {
         g.order[g.layer_start[r]..g.layer_start[r + 1]].reverse();
     }
-    settle_positions(g);
+    g.set_positions();
     if count(g, &mut place, &mut tree, &mut targets) > best || out_of_order(g) >= chosen_out {
         g.order.copy_from_slice(&best_order);
     }
-    settle_positions(g);
+    g.set_positions();
 }
