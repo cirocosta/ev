@@ -161,7 +161,7 @@ func (v *View) assistant(m *event.Message) error {
 	if m.Interrupted {
 		text += v.style(grey, " [interrupted]")
 	}
-	_, err := fmt.Fprintf(v.out, "%s\n", strings.TrimRight(text, "\n"))
+	_, err := fmt.Fprintf(v.out, "\n%s\n\n", strings.TrimRight(text, "\n"))
 	if err != nil {
 		return err
 	}
