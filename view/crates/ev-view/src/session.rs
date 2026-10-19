@@ -312,9 +312,9 @@ pub struct SessionView {
     /// The stream has replayed the log and now sends events as they
     /// happen; a turn that starts from then on opens.
     replayed: bool,
-    /// The facts the session met and its own, shown in the inspector.
-    memory: Option<Entity<memory::MemoryPanel>>,
-    memory_events: Vec<Subscription>,
+    /// The facts the session met and its own, shown in the inspector,
+    /// with the subscriptions to its requests.
+    memory: Option<(Entity<memory::MemoryPanel>, [Subscription; 2])>,
     _follow: Task<()>,
     _worker: Task<()>,
     _editor: [Subscription; 2],
@@ -387,6 +387,7 @@ impl SessionView {
     }
 
     /// A view of a session whose events come from `rx`.
+    #[allow(clippy::too_many_lines)] // it sets each of the view's fields once
     pub fn with_feed(
         machine: String,
         id: String,
@@ -475,7 +476,6 @@ impl SessionView {
             asking,
             replayed: false,
             memory: None,
-            memory_events: Vec::new(),
             label: None,
             naming: None,
             pending_naming: None,
@@ -730,13 +730,13 @@ impl SessionView {
         if !self.replayed {
             return;
         }
-        let panel = if let Some(panel) = &self.memory {
+        let panel = if let Some((panel, _)) = &self.memory {
             panel.clone()
         } else {
             let scope = memory::Scope::Session(self.id.clone());
             let client = self.client.clone();
             let panel = cx.new(|cx| memory::MemoryPanel::new(client, scope, cx));
-            self.memory_events = vec![
+            let events = [
                 cx.subscribe(&panel, |view, _, jump: &memory::JumpTo, cx| {
                     view.jump((jump.0, jump.1), cx);
                 }),
@@ -747,7 +747,7 @@ impl SessionView {
                     });
                 }),
             ];
-            self.memory = Some(panel.clone());
+            self.memory = Some((panel.clone(), events));
             panel
         };
         let uses = &self.transcript.memory;
@@ -3303,7 +3303,7 @@ impl SessionView {
                 titles: &self.titles,
                 open_tools: &self.open_tools,
                 closed: &self.closed_sections,
-                memory: self.memory.as_ref(),
+                memory: self.memory.as_ref().map(|(panel, _)| panel),
             },
             &view,
         );
