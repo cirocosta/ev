@@ -4,7 +4,7 @@
 //! a port on the side facing its other end.
 //!
 //! Ported from Pele's `src/layout/compound.ts` (MIT, see NOTICE). Every
-//! graph diagram (flowcharts now; state, class, and ER diagrams later)
+//! diagram drawn as nodes and edges (flowchart, state, class, and ER)
 //! lays out through `layout`.
 
 #![allow(clippy::too_many_lines, clippy::needless_range_loop)] // a port of typed-array code
@@ -22,6 +22,17 @@ pub enum Dir {
 }
 
 impl Dir {
+    /// The direction a Mermaid keyword (`TB`, `LR`, ...) names.
+    pub fn named(keyword: &str) -> Option<Dir> {
+        match keyword {
+            "TD" | "TB" => Some(Dir::TopBottom),
+            "BT" => Some(Dir::BottomTop),
+            "LR" => Some(Dir::LeftRight),
+            "RL" => Some(Dir::RightLeft),
+            _ => None,
+        }
+    }
+
     pub fn vertical(self) -> bool {
         matches!(self, Dir::TopBottom | Dir::BottomTop)
     }
@@ -66,6 +77,17 @@ impl CNode {
             span: 0.,
             x: 0.,
             y: 0.,
+        }
+    }
+
+    /// A group, sized by the layout around its members and padding.
+    pub fn group(pad_x: f64, pad_top: f64, pad_bottom: f64) -> Self {
+        Self {
+            is_group: true,
+            pad_x,
+            pad_top,
+            pad_bottom,
+            ..Self::new(0., 0.)
         }
     }
 }

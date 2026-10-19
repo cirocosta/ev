@@ -12,14 +12,16 @@ use std::collections::HashMap;
 
 pub use parse::{Arrow, Diagram, Event, Head, Placement};
 
-use crate::flowchart::{NODE_FONT, text_items};
+use crate::draw::{HAIRLINE, rect, text_items};
 use crate::label::{self, Label};
-use crate::route::{ARROW, Marker, circle};
+use crate::route::{ARROW, KAPPA, Marker, circle};
 use crate::scene::{Font, Item, Measure, Paint, Point, Role, Scene, Seg, Stroke, Weight, pt};
 use crate::shapes::RADIUS;
 use crate::source::Line;
 use crate::{Error, f32_of};
 
+/// Participants' names.
+const NAME: Font = Font::sans(14., Weight::Regular);
 const SMALL: Font = Font::sans(12., Weight::Regular);
 const KIND: Font = Font::sans(11., Weight::Semibold);
 const BADGE: Font = Font::sans(10., Weight::Medium);
@@ -47,7 +49,7 @@ const GLYPH: f64 = 34.;
 const PAD: f64 = 8.;
 const DASH: Option<(f32, f32)> = Some((4., 4.));
 /// The handle length of a quarter circle of radius 6.
-const K: f64 = 0.552_284_75 * 6.;
+const K: f64 = KAPPA * 6.;
 
 pub fn parse(lines: &[Line]) -> Result<Diagram, Error> {
     parse::parse(lines)
@@ -133,17 +135,13 @@ struct Layout<'a> {
     out: Layers,
 }
 
-fn text(s: &str, font: Font, measure: &dyn Measure, wrap: f64) -> Label {
-    label::layout(s, font, measure, wrap)
-}
-
 impl<'a> Layout<'a> {
     fn new(d: &'a Diagram, measure: &'a dyn Measure) -> Self {
         let cols = d
             .participants
             .iter()
             .map(|p| {
-                let label = text(&p.label, NODE_FONT, measure, f64::INFINITY);
+                let label = label::layout(&p.label, NAME, measure, f64::INFINITY);
                 let (w, h) = if p.actor {
                     (
                         (label.width + 8.).max(40.),
@@ -224,7 +222,7 @@ impl<'a> Layout<'a> {
                     text: s,
                 } => {
                     let (a, b) = (*a, *b);
-                    let label = text(s, SMALL, self.measure, f64::INFINITY);
+                    let label = label::layout(s, SMALL, self.measure, f64::INFINITY);
                     let w = label.width + 2. * NOTE_PAD;
                     match placement {
                         Placement::LeftOf => need(a.checked_sub(1), a, w + 2. * NOTE_GAP + ACT_W),
@@ -252,7 +250,7 @@ impl<'a> Layout<'a> {
                     ..
                 } => {
                     let (a, b) = (*from, *to);
-                    let label = text(s, SMALL, self.measure, f64::INFINITY);
+                    let label = label::layout(s, SMALL, self.measure, f64::INFINITY);
                     let badge = self.badge_width(*number);
                     let kind = if a == b {
                         need(
@@ -303,8 +301,12 @@ impl<'a> Layout<'a> {
                 }
                 _ => {
                     if let Some(b) = boxed {
-                        let title =
-                            text(&self.d.boxes[b].title, SMALL, self.measure, f64::INFINITY);
+                        let title = label::layout(
+                            &self.d.boxes[b].title,
+                            SMALL,
+                            self.measure,
+                            f64::INFINITY,
+                        );
                         self.runs.push(Run {
                             first: i,
                             last: i,
@@ -470,7 +472,7 @@ impl<'a> Layout<'a> {
             let label = if raw.is_empty() {
                 Label::default()
             } else {
-                text(
+                label::layout(
                     &format!("[{raw}]"),
                     SMALL,
                     self.measure,
@@ -547,38 +549,11 @@ fn head(kind: Head, x: f64, y: f64, dir: f64) -> Option<Item> {
 
 fn trim(kind: Head) -> f64 {
     match kind {
-        Head::Arrow => ARROW - 1.,
-        Head::Cross => 4.,
-        _ => 0.,
+        Head::Arrow => Marker::Arrow.trim(),
+        Head::Cross => Marker::Cross.trim(),
+        Head::Open | Head::None => 0.,
     }
 }
-
-fn rect(
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    radius: f64,
-    fill: Option<Paint>,
-    stroke: Option<Stroke>,
-) -> Item {
-    Item::Rect {
-        x: f32_of(x),
-        y: f32_of(y),
-        w: f32_of(w),
-        h: f32_of(h),
-        radius: f32_of(radius),
-        fill,
-        stroke,
-    }
-}
-
-/// The outline of participants, notes, and frames.
-const HAIRLINE: Option<Stroke> = Some(Stroke {
-    role: Role::Border,
-    width: 1.,
-    dash: None,
-});
 
 impl Layout<'_> {
     fn left_edge(&self, c: usize, extra: usize) -> f64 {
@@ -786,7 +761,7 @@ impl Layout<'_> {
             bottom += BOX_PAD;
         }
         let mut min_y = 0.;
-        let title = text(&self.d.title, TITLE, self.measure, f64::INFINITY);
+        let title = label::layout(&self.d.title, TITLE, self.measure, f64::INFINITY);
         if self.min_x > self.max_x {
             self.extend(0., title.width.max(40.));
         }
