@@ -399,6 +399,11 @@ impl Editor {
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_everything(cx);
+    }
+
+    /// Selects all the text, so that typing replaces it.
+    pub fn select_everything(&mut self, cx: &mut Context<Self>) {
         self.selected = 0..self.text.len();
         self.reversed = false;
         cx.notify();

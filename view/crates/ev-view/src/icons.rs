@@ -37,9 +37,10 @@ pub enum Icon {
     CircleDot,
     BellDot,
     MessageSquarePlus,
+    Pencil,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 29] = [
+const ICONS: [(Icon, &str, &[u8]); 30] = [
     (
         Icon::Terminal,
         "terminal",
@@ -180,6 +181,11 @@ const ICONS: [(Icon, &str, &[u8]); 29] = [
         Icon::MessageSquarePlus,
         "message-square-plus",
         include_bytes!("../assets/icons/message-square-plus.svg"),
+    ),
+    (
+        Icon::Pencil,
+        "pencil",
+        include_bytes!("../assets/icons/pencil.svg"),
     ),
 ];
 

@@ -31,7 +31,7 @@ use crate::feed::{self, MachineSessions};
 use crate::icons::{self, Icon};
 use crate::machine::MachineView;
 use crate::placement::{Placement, Placements, Preferences};
-use crate::session::{NewSession, OpenSession, SessionView, short};
+use crate::session::{Named, NewSession, OpenSession, SessionView, short};
 use crate::subagent::Clients;
 use crate::theme;
 
@@ -278,6 +278,13 @@ impl Root {
             cx.subscribe(&session, |root, _, reveal: &Reveal, cx| {
                 root.reveal_place(reveal.clone(), cx);
             }),
+            cx.subscribe(&session, |root, view, Named(meta), cx| {
+                let key = {
+                    let view = view.read(cx);
+                    (view.machine.clone(), view.id.clone())
+                };
+                root.named(&key, meta, cx);
+            }),
         ];
         self.session = Some(session);
         self.mark_shown(cx);
@@ -394,15 +401,7 @@ impl Root {
             .iter()
             .filter_map(|m| m.sessions.as_ref().ok())
             .flatten()
-            .map(|s| {
-                let title = s
-                    .label
-                    .as_ref()
-                    .map(|l| l.title.clone())
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or_else(|| s.title.clone());
-                (s.id.clone(), title)
-            })
+            .map(|s| (s.id.clone(), s.display_title().to_string()))
             .collect();
         let all = entries(machines);
         let local = machines
@@ -1404,11 +1403,11 @@ impl Root {
         let client = self.client(machine);
         let machine = machine.to_string();
         let id = s.id.clone();
-        let labelled = s.label.as_ref().filter(|l| !l.title.is_empty());
-        let title = match labelled {
-            Some(label) => label.title.clone(),
-            None if s.title.is_empty() => "No input yet".to_string(),
-            None => s.title.lines().next().unwrap_or_default().to_string(),
+        let untitled = s.display_title().is_empty();
+        let title = if untitled {
+            "No input yet".to_string()
+        } else {
+            s.display_title().to_string()
         };
         let kids = Self::subagents(entry, fold, cx);
         let mark = attention::mark(machine.as_str(), s, Some(&self.seen));
@@ -1460,9 +1459,7 @@ impl Root {
                             .flex_shrink()
                             .min_w_0()
                             .truncate()
-                            .when(gone || (s.title.is_empty() && labelled.is_none()), |t| {
-                                t.text_color(theme::faint())
-                            })
+                            .when(gone || untitled, |t| t.text_color(theme::faint()))
                             .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
                             .child(title),
                     )
@@ -1867,15 +1864,12 @@ fn trail(all: &[Entry], keys: &Keys, (machine, id): (&str, &str), local: Option<
     }
 }
 
-/// A session as a crumb names it: by its label, its first line, or its
-/// id.
+/// A session as a crumb names it: by the title a person set, its label,
+/// its first line, or its id.
 fn crumb_label(s: &SessionInfo) -> String {
-    match s.label.as_ref().filter(|l| !l.title.is_empty()) {
-        Some(label) => label.title.clone(),
-        None => match s.title.lines().next() {
-            Some(line) if !line.trim().is_empty() => line.to_string(),
-            _ => short(&s.id).to_string(),
-        },
+    match s.display_title() {
+        title if !title.trim().is_empty() => title.to_string(),
+        _ => short(&s.id).to_string(),
     }
 }
 
