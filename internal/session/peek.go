@@ -200,6 +200,9 @@ func foldProvisioning(prefix *event.State, info *Info, e event.Event, n int) err
 	if err := prefix.Apply(e); err != nil {
 		return err
 	}
+	if prefix.Runnable() {
+		info.Status = StatusIdle
+	}
 	info.managed(*prefix)
 	return nil
 }
