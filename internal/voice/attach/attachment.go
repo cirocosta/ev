@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,10 @@ type attachment struct {
 	requests chan voice.Request
 	lines    chan event.Voice
 	partials partials
+	// said is the person's line last recorded, so the final line the
+	// service sends after its request is not recorded twice. Only the
+	// run loop touches it.
+	said string
 	// previous is the attachment this one replaced, which must release
 	// the audio devices first; done closes when this one ended.
 	previous *attachment
@@ -160,6 +165,14 @@ func cmpErr(err, fallback error) error {
 // send submits a request; a refusal goes back to the voice model as the
 // request's result.
 func (a *attachment) send(t Target, session voiceSession, r voice.Request) {
+	// the log reads in order: what was said, then the turn it started,
+	// though the service often hands the request over first.
+	ctx, cancel := context.WithTimeout(context.Background(), recordTimeout)
+	defer cancel()
+	a.drainLines(ctx, t)
+	if human := strings.TrimSpace(r.HumanText); human != "" && human != a.said {
+		a.recordIn(ctx, t, event.Voice{Action: event.VoiceUtterance, Role: "user", Text: human})
+	}
 	input, err := t.Submit(a.ctx, r)
 	if err != nil {
 		a.request(r.ID, input, r.HumanText, voice.RequestFailed, r.Revision)
@@ -213,12 +226,12 @@ func (a *attachment) transcript(role, text string, final bool) {
 	}
 }
 
-// drainLines records the final lines that arrived before the end.
+// drainLines records the final lines already queued.
 func (a *attachment) drainLines(ctx context.Context, t Target) {
 	for {
 		select {
 		case v := <-a.lines:
-			_ = t.Record(ctx, v)
+			a.recordIn(ctx, t, v)
 		default:
 			return
 		}
@@ -228,6 +241,18 @@ func (a *attachment) drainLines(ctx context.Context, t Target) {
 func (a *attachment) record(t Target, v event.Voice) {
 	ctx, cancel := context.WithTimeout(context.Background(), recordTimeout)
 	defer cancel()
+	a.recordIn(ctx, t, v)
+}
+
+// recordIn appends a line to the target's log, once.
+func (a *attachment) recordIn(ctx context.Context, t Target, v event.Voice) {
+	if v.Role == "user" {
+		text := strings.TrimSpace(v.Text)
+		if text == a.said {
+			return
+		}
+		a.said = text
+	}
 	_ = t.Record(ctx, v)
 }
 
