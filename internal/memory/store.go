@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"crypto/sha256"
@@ -55,6 +54,8 @@ type Store struct {
 	// every version, so that a merge stores each version once.
 	digests map[string]*digest
 	known   map[string]bool
+	// proposals holds the latest state of each consolidation proposal.
+	proposals []Proposal
 	// Epoch names this load of the store: sequence numbers count the
 	// versions of one load, so a client that sees another epoch lists
 	// the facts again rather than watching from its old number.
@@ -98,13 +99,31 @@ func Open(dir, machine string) (*Store, error) {
 			s.addLocked(v)
 		}
 	}
-	return s, nil
+	return s, s.loadProposals()
 }
 
 // readVersions reads the versions of a file in the order they were
-// written, and cuts a torn last line, from a crash, so that the next
-// version starts a line of its own.
+// written.
 func readVersions(path string) ([]event.Version, error) {
+	lines, err := readLines(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []event.Version
+	for _, line := range lines {
+		var v event.Version
+		if json.Unmarshal(line, &v) == nil && ValidID(v.ID) && v.Level != "" {
+			v.Seq = 0
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
+
+// readLines reads the lines of a JSON lines file, none when it is
+// missing, and cuts a torn last line, from a crash, so that the next
+// line written starts a line of its own.
+func readLines(path string) ([][]byte, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -118,17 +137,13 @@ func readVersions(path string) ([]event.Version, error) {
 			return nil, err
 		}
 	}
-	var out []event.Version
-	scanner := bufio.NewScanner(bytes.NewReader(data[:whole]))
-	scanner.Buffer(nil, maxLine)
-	for scanner.Scan() {
-		var v event.Version
-		if json.Unmarshal(scanner.Bytes(), &v) == nil && ValidID(v.ID) && v.Level != "" {
-			v.Seq = 0
-			out = append(out, v)
+	var lines [][]byte
+	for line := range bytes.Lines(data[:whole]) {
+		if len(line) <= maxLine {
+			lines = append(lines, bytes.TrimSuffix(line, []byte("\n")))
 		}
 	}
-	return out, scanner.Err()
+	return lines, nil
 }
 
 func (s *Store) now() time.Time {

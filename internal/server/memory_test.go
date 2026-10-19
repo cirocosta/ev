@@ -210,3 +210,57 @@ func TestAFactMovedIntoASessionIsChangedThere(t *testing.T) {
 		t.Fatalf("a change of the tombstone = %s", w.Body)
 	}
 }
+
+// TestAcceptingAProposalAppliesIt promotes a session fact to the machine
+// as the person who accepted, and refuses a second decision.
+func TestAcceptingAProposalAppliesIt(t *testing.T) {
+	h, store := newMemoryHandler(t)
+	id := strings.Repeat("c", 32)
+	if w := post(t, h, "/v1/sessions", CreateRequest{ID: id}); w.Code != http.StatusOK {
+		t.Fatalf("create = %d %s", w.Code, w.Body)
+	}
+	f := decodeFact(t, post(t, h, "/v1/memory/facts", AddFactRequest{
+		Draft: memory.Draft{
+			Level: event.LevelSession,
+			Scope: id,
+			Text:  "Xcode lives in /Applications/Xcode-beta.",
+		},
+	}))
+	p, _, err := store.Propose(memory.Proposal{
+		Kind: memory.ProposePromote, Fact: f.ID, Session: id,
+		Level: event.LevelMachine, Text: f.Text, Reason: "about this computer",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var open Proposals
+	if code := getJSON(
+		t,
+		h,
+		"/v1/memory/proposals",
+		&open,
+	); code != 200 ||
+		len(open.Proposals) != 1 {
+		t.Fatalf("proposals = %d %+v", code, open)
+	}
+	if w := post(
+		t,
+		h,
+		"/v1/memory/proposals/"+p.ID,
+		DecideRequest{Accept: true},
+	); w.Code != http.StatusOK {
+		t.Fatalf("accept = %d %s", w.Code, w.Body)
+	}
+	got, ok := store.Get(f.ID)
+	if !ok || got.Level != event.LevelMachine || got.Forgotten {
+		t.Fatalf("the store holds %+v", got)
+	}
+	if w := post(
+		t,
+		h,
+		"/v1/memory/proposals/"+p.ID,
+		DecideRequest{},
+	); w.Code != http.StatusNotFound {
+		t.Fatalf("a second decision = %d", w.Code)
+	}
+}

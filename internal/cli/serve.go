@@ -60,7 +60,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 			Results: results, Memory: store,
 			Models: a.paths.models(defaults, a.paths.routines(a.io.Getenv).Model),
 		},
-		Routines: a.scheduler(results, providers),
+		Routines: a.scheduler(results, providers, store, manager),
 		Report: func(err error) {
 			_, _ = fmt.Fprintf(a.io.Err, "ev: %v\n", err)
 		},
@@ -160,6 +160,8 @@ func (a *app) announce(listen, tailnet string) {
 func (a *app) scheduler(
 	results *routine.Store,
 	providers func(event.Settings) (llm.Provider, error),
+	store *memory.Store,
+	manager *session.Manager,
 ) *routine.Scheduler {
 	settings := a.paths.routines(a.io.Getenv)
 	if settings.Off {
@@ -174,8 +176,16 @@ func (a *app) scheduler(
 		// budget, newest first.
 		Since: 30 * 24 * time.Hour,
 	}
+	routines := []routine.Routine{label}
+	if store != nil {
+		routines = append(routines, &routine.Consolidate{
+			Store:    store,
+			Sessions: func() []routine.SessionFacts { return loadedFacts(manager) },
+			Provider: label.Provider,
+		})
+	}
 	return &routine.Scheduler{
-		Routines: []routine.Routine{label},
+		Routines: routines,
 		Store:    results,
 		Every:    30 * time.Second,
 		Wait:     2 * time.Minute,
@@ -185,6 +195,15 @@ func (a *app) scheduler(
 			_, _ = fmt.Fprintf(a.io.Err, "ev: %v\n", err)
 		},
 	}
+}
+
+// loadedFacts lists the facts of the loaded sessions for consolidation.
+func loadedFacts(manager *session.Manager) []routine.SessionFacts {
+	var out []routine.SessionFacts
+	for _, s := range manager.LoadedFacts() {
+		out = append(out, routine.SessionFacts{ID: s.ID, Project: s.Project, Facts: s.Facts})
+	}
+	return out
 }
 
 // providers returns a factory of model providers, one per settings.
