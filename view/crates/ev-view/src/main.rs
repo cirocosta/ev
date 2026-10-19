@@ -123,7 +123,12 @@ fn open_window(open: Option<String>, settings_only: bool) {
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
             setup(cx);
-            cx.on_action(|_: &Quit, cx| settings::quit(cx));
+            // with another window in front, Quit still keeps file drafts.
+            cx.on_action(|_: &Quit, cx| {
+                if !root::keep_drafts(cx) {
+                    settings::quit(cx);
+                }
+            });
             cx.on_action(|_: &settings::OpenSettings, cx| settings::open(cx));
             cx.on_action(|_: &layout::ToggleInspector, cx| {
                 layout::Panes::toggle(cx);
