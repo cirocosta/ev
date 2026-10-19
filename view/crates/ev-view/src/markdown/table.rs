@@ -617,7 +617,7 @@ mod tests {
         let (_, head, rows, widths) = table(source);
         let first = widths.columns(&head, &rows);
         assert_eq!(widths.0.borrow().rows.len(), 2);
-        let mut grown = rows.clone();
+        let mut grown = rows;
         grown.push(vec![
             Inline {
                 text: "a much longer cell".into(),

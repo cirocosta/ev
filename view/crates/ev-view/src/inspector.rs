@@ -484,7 +484,7 @@ fn segments(stretches: &[(Activity, i64)], n: usize) -> Vec<(Activity, f32)> {
         } else {
             Activity::Model
         };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss)]
         let share = 1.0 / n as f32;
         match out.last_mut() {
             Some((last, part)) if *last == kind => *part += share,
