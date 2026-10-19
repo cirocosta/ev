@@ -614,8 +614,6 @@ func fixedArgs(args ...string) []string {
 }
 
 func fixedGit(ctx context.Context, dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	return runGit(ctx, dir, fixedEnvironment(), fixedArgs(args...))
 }
 
@@ -630,7 +628,7 @@ func fixedCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 }
 
 func transferHistory(ctx context.Context, cache, tree, commit string) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if err := safeAdmin(ctx, cache); err != nil {
 		return err
