@@ -176,18 +176,7 @@ fn measured_model(turn: &Turn, out: &mut Vec<Step>) {
 fn inferred_model(turn: &Turn, end: Time, out: &mut Vec<Step>) {
     let mut busy: Vec<(Time, Time)> = out.iter().map(|s| (s.start, s.end)).collect();
     busy.sort();
-    let mut gaps = Vec::new();
-    let mut cursor = turn.start;
-    for (from, to) in busy {
-        if from > cursor {
-            gaps.push((cursor, from));
-        }
-        cursor = cursor.max(to);
-    }
-    if end > cursor {
-        gaps.push((cursor, end));
-    }
-    for (start, finish) in gaps {
+    let mut emit_gap = |start, finish| {
         // the answer recorded at, or just after, the end of the gap.
         let item = turn
             .calls
@@ -201,5 +190,101 @@ fn inferred_model(turn: &Turn, end: Time, out: &mut Vec<Step>) {
             item,
             call: None,
         });
+    };
+    let mut cursor = turn.start;
+    for (from, to) in busy {
+        if from > cursor {
+            emit_gap(cursor, from);
+        }
+        cursor = cursor.max(to);
+    }
+    if end > cursor {
+        emit_gap(cursor, end);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcript::Response;
+
+    fn time(ms: i64) -> Time {
+        chrono::DateTime::from_timestamp_millis(ms)
+            .unwrap()
+            .fixed_offset()
+    }
+
+    #[test]
+    fn inferred_gaps_preserve_unusual_intervals() {
+        type Intervals = &'static [(i64, i64)];
+        let cases: &[(Intervals, Intervals)] = &[
+            (&[], &[(0, 10_000)]),
+            (&[(4000, 6000), (2000, 5000)], &[(0, 2000), (6000, 10_000)]),
+            (&[(-2000, 1000), (9000, 12_000)], &[(1000, 9000)]),
+            (&[(12_000, 14_000)], &[(0, 12_000)]),
+            (&[(4000, 2000)], &[(0, 4000), (2000, 10_000)]),
+            (&[(2000, 8000), (4000, 3000)], &[(0, 2000), (8000, 10_000)]),
+        ];
+        for &(busy, expected) in cases {
+            let mut out: Vec<_> = busy
+                .iter()
+                .map(|&(start, end)| Step {
+                    kind: StepKind::Tool,
+                    start: time(start),
+                    end: time(end),
+                    item: None,
+                    call: None,
+                })
+                .collect();
+            let original = out.clone();
+            let turn = Turn {
+                id: String::new(),
+                start: time(0),
+                end: None,
+                items: Vec::new(),
+                calls: Vec::new(),
+            };
+            inferred_model(&turn, time(10_000), &mut out);
+            assert_eq!(&out[..busy.len()], original);
+            let gaps: Vec<_> = out[busy.len()..]
+                .iter()
+                .map(|s| (s.start.timestamp_millis(), s.end.timestamp_millis()))
+                .collect();
+            assert_eq!(gaps, expected, "busy: {busy:?}");
+        }
+    }
+
+    #[test]
+    fn inferred_responses_keep_first_match_and_inclusive_tolerance() {
+        for (responses, expected) in [
+            (vec![(3000, None), (3000, Some(2))], [None, None]),
+            (vec![(3000, Some(7))], [Some(7), Some(7)]),
+            (vec![(3001, Some(8)), (0, Some(9))], [Some(9), Some(8)]),
+            (vec![(-1, Some(1)), (11_001, Some(2))], [None, None]),
+        ] {
+            let turn = Turn {
+                id: String::new(),
+                start: time(0),
+                end: None,
+                items: Vec::new(),
+                calls: responses
+                    .into_iter()
+                    .map(|(ms, item)| Response {
+                        time: time(ms),
+                        item,
+                        call: None,
+                    })
+                    .collect(),
+            };
+            let mut out = vec![Step {
+                kind: StepKind::Tool,
+                start: time(2000),
+                end: time(3000),
+                item: None,
+                call: None,
+            }];
+            inferred_model(&turn, time(10_000), &mut out);
+            assert_eq!([out[1].item, out[2].item], expected);
+        }
     }
 }
