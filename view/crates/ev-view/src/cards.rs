@@ -85,7 +85,9 @@ pub fn turn_header(
     let state = match &turn.end {
         None => Some(("running", theme::accent())),
         Some((_, end)) if end.status == "done" || end.status.is_empty() => None,
-        Some((_, end)) if end.status == "failed" => Some(("failed", theme::danger())),
+        Some((_, end)) if ev_protocol::turn_failed(&end.status) => {
+            Some(("failed", theme::danger()))
+        }
         Some(_) => Some(("interrupted", theme::muted())),
     };
     let mut row = clickable(ElementId::NamedInteger("turn".into(), entry as u64))

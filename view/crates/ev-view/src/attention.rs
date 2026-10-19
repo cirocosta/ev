@@ -221,42 +221,175 @@ pub fn badge(count: usize) -> Div {
         .child(count.to_string())
 }
 
-/// What a session is doing, in words, for its hover card.
-pub fn doing(s: &SessionInfo, now: Time) -> String {
-    let first = |text: &str| text.lines().next().unwrap_or_default().trim().to_string();
-    if let Some(q) = s.question.as_ref().and_then(|q| q.questions.first()) {
-        return format!("Asking: {}", first(&q.question));
-    }
-    match s.status.as_str() {
-        "approval" => return "Waiting for your approval".into(),
-        "question" => return "Asking a question".into(),
-        "closed" => return "Archived".into(),
-        "running" => {
-            let what = if s.activity.is_empty() {
-                "working"
-            } else {
-                &s.activity
-            };
-            return match s.started {
-                Some(started) => format!("Running: {what}, {}", elapsed(started, now)),
-                None => format!("Running: {what}"),
-            };
+/// How a session is, in words that agree with its dot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// A turn runs: a muted dot.
+    Running,
+    /// An approval or a question waits: blue.
+    Waiting,
+    /// Nothing runs: no dot.
+    Idle,
+    /// Nothing runs and the label says the work cannot go on: a red dot,
+    /// muted words.
+    Blocked,
+    /// The last turn failed: red.
+    Failed,
+    /// Archived: faint.
+    Closed,
+}
+
+/// A session's state as one line: the dot's tone, a word, and what
+/// follows it, such as `Running` and `responding, 12s`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub tone: Tone,
+    pub word: &'static str,
+    pub detail: String,
+}
+
+/// What `status` reads: a listing or the open session's log.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Facts<'a> {
+    /// The listing's status: `running`, `approval`, `question`, `closed`,
+    /// or `idle`.
+    pub status: &'a str,
+    /// What the running turn does, such as `responding`.
+    pub activity: &'a str,
+    pub started: Option<Time>,
+    /// How the last turn ended: its time, status, and error.
+    pub ended: Option<(Time, &'a str, &'a str)>,
+    /// The waiting approval's call, or the waiting question.
+    pub waiting: &'a str,
+    /// What the label says is left, when it says the session is blocked.
+    pub blocked: Option<&'a str>,
+}
+
+impl<'a> Facts<'a> {
+    pub fn of(s: &'a SessionInfo) -> Self {
+        let waiting = match (&s.approval, &s.question) {
+            (Some(a), _) if !a.hint.is_empty() => a.hint.as_str(),
+            (Some(a), _) => a.tool.as_str(),
+            (None, Some(q)) => q.questions.first().map_or("", |q| q.question.as_str()),
+            (None, None) => "",
+        };
+        Facts {
+            status: &s.status,
+            activity: &s.activity,
+            started: s.started,
+            ended: s
+                .ended
+                .as_ref()
+                .map(|e| (e.time, e.status.as_str(), e.error.as_str())),
+            waiting,
+            blocked: s
+                .label
+                .as_ref()
+                .filter(|l| l.state == "blocked")
+                .map(|l| l.next.as_str()),
         }
-        _ => {}
-    }
-    match &s.ended {
-        Some(e) if e.status == "failed" => format!("Failed: {}", first(&e.error)),
-        Some(e) if e.status == "interrupted" => format!("Stopped {}", ago(e.time, now)),
-        Some(e) => format!("Finished {}", ago(e.time, now)),
-        None => "Idle".into(),
     }
 }
 
-fn ago(time: Time, now: Time) -> String {
-    match theme::ago(time, now).as_str() {
-        "now" => "just now".into(),
-        short => format!("{short} ago"),
+/// The state line of a session at `now`.
+pub fn status(f: &Facts, now: Time) -> Status {
+    let first = |text: &str| text.lines().next().unwrap_or_default().trim().to_string();
+    let line = |tone, word, detail| Status { tone, word, detail };
+    match f.status {
+        "approval" => return line(Tone::Waiting, "Waiting for your approval", first(f.waiting)),
+        "question" => return line(Tone::Waiting, "Waiting for your answer", first(f.waiting)),
+        "closed" => return line(Tone::Closed, "Archived", String::new()),
+        "running" => {
+            let what = if f.activity.is_empty() {
+                "working"
+            } else {
+                f.activity
+            };
+            let detail = match f.started {
+                Some(started) => format!("{what}, {}", elapsed(started, now)),
+                None => what.to_string(),
+            };
+            return line(Tone::Running, "Running", detail);
+        }
+        _ => {}
     }
+    if let Some((_, status, error)) = f.ended
+        && ev_protocol::turn_failed(status)
+    {
+        return line(Tone::Failed, "Failed", first(error));
+    }
+    if let Some(reason) = f.blocked {
+        let detail = match first(reason) {
+            reason if reason.is_empty() => "blocked".to_string(),
+            reason => format!("blocked: {reason}"),
+        };
+        return line(Tone::Blocked, "Idle", detail);
+    }
+    let detail = match f.ended {
+        Some((time, "interrupted", _)) => format!("stopped {}", since(time, now)),
+        Some((time, _, _)) => format!("since {}", since(time, now)),
+        None => "no turns yet".to_string(),
+    };
+    line(Tone::Idle, "Idle", detail)
+}
+
+/// A past time as a state line names it: `14:02` today, `Oct 18` before.
+fn since(time: Time, now: Time) -> String {
+    let local = |t: Time| t.with_timezone(&chrono::Local).date_naive();
+    if local(time) == local(now) {
+        theme::local(time, "%H:%M")
+    } else {
+        theme::local(time, "%b %-d")
+    }
+}
+
+/// The dot and the colors of a state line: the dot's color, if any, then
+/// the word's.
+pub fn tone_colors(tone: Tone) -> (Option<Rgba>, Rgba) {
+    match tone {
+        Tone::Running => (Some(theme::muted()), theme::text()),
+        Tone::Waiting => (Some(theme::attention()), theme::attention()),
+        Tone::Idle => (None, theme::muted()),
+        Tone::Blocked => (Some(theme::danger()), theme::muted()),
+        Tone::Failed => (Some(theme::danger()), theme::danger()),
+        Tone::Closed => (None, theme::faint()),
+    }
+}
+
+/// A state line: a small dot when the tone has one, the word in its
+/// color, and the detail muted, wrapping under it.
+pub fn status_line(status: &Status, size: f32) -> Div {
+    let (dot, word) = tone_colors(status.tone);
+    let mut text = div().flex_1().min_w_0().text_color(theme::muted()).child(
+        div().flex().flex_wrap().child(
+            div()
+                .text_color(word)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child(status.word),
+        ),
+    );
+    if !status.detail.is_empty() {
+        text = text.child(
+            div()
+                .text_size(px(size - 1.))
+                .line_clamp(3)
+                .child(status.detail.clone()),
+        );
+    }
+    div()
+        .flex()
+        .items_start()
+        .text_size(px(size))
+        .child(
+            div()
+                .w(px(SLOT))
+                .h(px(size * 1.4))
+                .flex_none()
+                .flex()
+                .items_center()
+                .children(dot.map(|c| div().size(px(DOT)).rounded_full().bg(c))),
+        )
+        .child(text)
 }
 
 /// How long a turn has run: `12s`, `4m`, `2h`.
@@ -444,13 +577,62 @@ mod tests {
         assert_eq!(mark("m", &failed, Some(&seen)), Mark::Failed);
         assert_eq!(mark("m", &session("a", "approval"), None), Mark::Approval);
         assert_eq!(mark("m", &session("c", "closed"), None), Mark::Quiet);
-        assert_eq!(doing(&failed, at(10)), "Failed: boom");
+    }
+
+    #[test]
+    fn a_state_line_agrees_with_its_dot() {
+        let line = |s: &SessionInfo| {
+            let st = status(&Facts::of(s), at(10));
+            (st.tone, st.word, st.detail)
+        };
+        let mut failed = session("f", "idle");
+        ended(&mut failed, 9, "error");
+        assert_eq!(line(&failed), (Tone::Failed, "Failed", "boom".into()));
         let mut done = session("d", "idle");
         ended(&mut done, 5, "done");
-        assert_eq!(doing(&done, at(10)), "Finished 5m ago");
+        let (tone, word, detail) = line(&done);
+        assert_eq!((tone, word), (Tone::Idle, "Idle"));
+        assert!(detail.starts_with("since "), "{detail}");
         let mut running = session("r", "running");
         running.started = Some(at(9));
-        assert_eq!(doing(&running, at(10)), "Running: working, 1m");
+        assert_eq!(
+            line(&running),
+            (Tone::Running, "Running", "working, 1m".into())
+        );
+        assert_eq!(
+            line(&session("n", "idle")),
+            (Tone::Idle, "Idle", "no turns yet".into())
+        );
+        // a blocked label reads as idle with a red dot, not a red "Idle".
+        let mut blocked = session("b", "idle");
+        blocked.label = Some(ev_client::Label {
+            state: "blocked".into(),
+            next: "Provide the details.".into(),
+            ..ev_client::Label::default()
+        });
+        assert_eq!(
+            line(&blocked),
+            (
+                Tone::Blocked,
+                "Idle",
+                "blocked: Provide the details.".into()
+            )
+        );
+        assert_eq!(tone_colors(Tone::Blocked).1, theme::muted());
+        let mut asking = session("a", "approval");
+        asking.approval = Some(ev_client::PendingApproval {
+            tool: "shell".into(),
+            hint: "make test".into(),
+            ..ev_client::PendingApproval::default()
+        });
+        assert_eq!(
+            line(&asking),
+            (
+                Tone::Waiting,
+                "Waiting for your approval",
+                "make test".into()
+            )
+        );
     }
 
     #[test]
