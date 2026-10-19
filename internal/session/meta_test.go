@@ -1,6 +1,7 @@
 package session
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -110,5 +111,31 @@ func TestReadTailStepsOverABadLine(t *testing.T) {
 	tail, err := readTail(strings.NewReader(log))
 	if err != nil || tail.last.Type != event.TypeClose || tail.meta.Title == nil {
 		t.Fatalf("tail = %+v, %v", tail, err)
+	}
+}
+
+// the caches of stored logs drop a log once it is removed or loaded.
+func TestCachesForgetLogsThatAreGoneOrLoaded(t *testing.T) {
+	h := newHarness(t)
+	kept, removed := h.create(event.FullAccess), h.create(event.FullAccess)
+	other := newHarness(t)
+	other.manager.deps.Dir = h.manager.deps.Dir
+	if infos, err := other.manager.List(); err != nil || len(infos) != 2 {
+		t.Fatalf("list = %+v, %v", infos, err)
+	}
+	if n := len(other.manager.tails.logs); n != 2 {
+		t.Fatalf("%d cached tails", n)
+	}
+	if err := os.Remove(h.manager.path(removed.Info().ID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.manager.Get(kept.Info().ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.manager.List(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(other.manager.tails.logs); n != 0 {
+		t.Fatalf("%d cached tails after a removal and a load", n)
 	}
 }
