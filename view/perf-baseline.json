@@ -102,6 +102,20 @@
       "max_us": 10,
       "samples": 2497
     },
+    "memory.first_frame": {
+      "p50_us": 11949,
+      "p95_us": 12474,
+      "max_us": 12474,
+      "samples": 5,
+      "provisional": true
+    },
+    "memory.update": {
+      "p50_us": 2156,
+      "p95_us": 2232,
+      "max_us": 2768,
+      "samples": 60,
+      "provisional": true
+    },
     "model.load": {
       "p50_us": 29925,
       "p95_us": 30490,
