@@ -220,6 +220,47 @@ fn titles_and_child_ids_match_go() {
 }
 
 #[test]
+fn title_normalization_preserves_edges() {
+    for (input, expected) in [
+        (String::new(), String::new()),
+        (
+            " \t\n\r\u{85}\u{a0}\u{1680}\u{2003}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}".into(),
+            String::new(),
+        ),
+        (" a\u{a0}b\u{2003}c\n".into(), "a b c".into()),
+        ("a\u{200b}b".into(), "a\u{200b}b".into()),
+        (
+            format!("{} next", "é".repeat(79)),
+            format!("{} ", "é".repeat(79)),
+        ),
+        (format!("{} next", "🦀".repeat(80)), "🦀".repeat(80)),
+        (
+            format!("{}e\u{301}", "a".repeat(79)),
+            format!("{}e", "a".repeat(79)),
+        ),
+    ] {
+        assert_eq!(title(&input), expected, "{input:?}");
+    }
+}
+
+#[test]
+fn title_matches_join_then_truncate() {
+    for word in ["a", "é", "🦀", "e\u{301}", "a\u{200b}b"] {
+        for separator in [" ", "\t\n", "\u{85}\u{a0}\u{3000}"] {
+            for count in [0, 1, 39, 40, 79, 80, 81, 120] {
+                let input = format!(
+                    "{separator}{}{separator}",
+                    format!("{word}{separator}").repeat(count)
+                );
+                let joined = input.split_whitespace().collect::<Vec<_>>().join(" ");
+                let expected: String = joined.chars().take(80).collect();
+                assert_eq!(title(&input), expected, "{input:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_named_session_wins_over_a_task() {
     let lines = [
         r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"c3a1ab727d7818f46ffd0f3433f2227b","cwd":"/"}}"#,

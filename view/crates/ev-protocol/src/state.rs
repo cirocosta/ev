@@ -285,8 +285,11 @@ impl State {
 /// A one-line title of at most 80 characters for `text`, as `event.Title`
 /// makes it.
 pub fn title(text: &str) -> String {
-    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    joined.chars().take(TITLE_CHARS).collect()
+    text.split_whitespace()
+        .enumerate()
+        .flat_map(|(i, word)| (i != 0).then_some(' ').into_iter().chain(word.chars()))
+        .take(TITLE_CHARS)
+        .collect()
 }
 
 fn valid_id(id: &str) -> bool {
