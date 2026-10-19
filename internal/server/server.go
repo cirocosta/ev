@@ -5,7 +5,9 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -439,7 +441,7 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	reply(w, s.Info())
 }
 
-func (h *handler) list(w http.ResponseWriter, _ *http.Request) {
+func (h *handler) list(w http.ResponseWriter, r *http.Request) {
 	infos, err := h.config.Sessions.List()
 	if err != nil {
 		failWith(w, err)
@@ -448,7 +450,7 @@ func (h *handler) list(w http.ResponseWriter, _ *http.Request) {
 	h.repos.fill(infos)
 	h.labels(infos)
 	h.audits(infos, time.Now())
-	reply(w, infos)
+	replyTagged(w, r, infos)
 }
 
 // labels fills each session's label from the label routine's results.
@@ -776,6 +778,38 @@ func replyOr(w http.ResponseWriter, v any, err error) {
 func reply(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// replyTagged replies like reply with a strong ETag over the body, and
+// with 304 and no body when the request already holds that body: a
+// client that polls skips the bytes of an unchanged answer.
+func replyTagged(w http.ResponseWriter, r *http.Request, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "internal", err)
+		return
+	}
+	body = append(body, '\n')
+	sum := sha256.Sum256(body)
+	tag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	w.Header().Set("ETag", tag)
+	if holds(r.Header.Get("If-None-Match"), tag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
+}
+
+// holds reports whether an If-None-Match value names tag.
+func holds(match, tag string) bool {
+	for t := range strings.SplitSeq(match, ",") {
+		t = strings.TrimPrefix(strings.TrimSpace(t), "W/")
+		if t == tag || t == "*" {
+			return true
+		}
+	}
+	return false
 }
 
 func failWith(w http.ResponseWriter, err error) {
