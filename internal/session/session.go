@@ -363,7 +363,7 @@ func (s *Session) Submit(client string, input event.Input) error {
 }
 
 // prepare writes what the server owns of an input: the text of its
-// review and the descriptions of its attachments. It reads the blob
+// review or voice delegation and the descriptions of its attachments. It reads the blob
 // store, so it runs before the lock: disk work never holds the session.
 func (s *Session) prepare(input event.Input) (event.Input, error) {
 	if input.Review != nil {
@@ -373,6 +373,12 @@ func (s *Session) prepare(input event.Input) (event.Input, error) {
 		// the model reads the review as the server writes it, whatever
 		// text the client sent.
 		input.Text = input.Review.Text()
+	}
+	if input.Voice != nil {
+		if err := input.Voice.Check(input.Text); err != nil {
+			return input, err
+		}
+		input.Text = input.Voice.Text(input.Text)
 	}
 	attachments, err := s.blobs.resolve(input.Attachments)
 	input.Attachments = attachments
