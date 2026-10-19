@@ -189,7 +189,7 @@ impl Shape {
     }
 
     /// The outline of the shape `w` by `h` centered at `(x, y)`.
-    #[allow(clippy::many_single_char_names, clippy::too_many_lines)] // one arm per shape
+    #[allow(clippy::many_single_char_names)] // one arm per shape
     pub fn draw(self, x: f64, y: f64, w: f64, h: f64) -> Vec<Item> {
         let fill = Some(Paint::solid(Role::Surface));
         let stroke = Some(Stroke::solid(Role::Border, 1.));

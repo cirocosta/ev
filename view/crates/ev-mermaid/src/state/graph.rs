@@ -313,7 +313,7 @@ impl Builder {
             ),
         };
         let node = Node {
-            id: id.clone(),
+            id,
             shape: draft.shape,
             label: if draft.shape == Shape::Divider {
                 String::new()

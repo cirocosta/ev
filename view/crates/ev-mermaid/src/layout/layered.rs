@@ -137,7 +137,7 @@ const PORT_PITCH: f64 = 16.;
 const MIN_PITCH: f64 = 8.;
 const MIN_SLOPE: f64 = 0.125;
 const MAX_GAP: f64 = 3.;
-pub(super) const LEVEL_WIDE: f64 = 2.;
+const LEVEL_WIDE: f64 = 2.;
 const LEVEL_MARGIN: f64 = 28.;
 const LEVEL_PITCH: f64 = 12.;
 pub(super) const IN_LINE: f64 = 0.5;
@@ -145,7 +145,7 @@ const SNAP: f64 = 12.;
 const LEAN_CLEAR: f64 = 40.;
 
 /// What a segment's end is to the node it meets.
-pub(super) const HELD: u8 = 0;
+const HELD: u8 = 0;
 const LEAVES: u8 = 1;
 const ARRIVES: u8 = 2;
 

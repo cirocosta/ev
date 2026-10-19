@@ -228,7 +228,6 @@ impl Lexer<'_> {
         false
     }
 
-    #[allow(clippy::too_many_lines)] // one switch, as in the lexer it ports
     fn common(&mut self, c: char) -> bool {
         if self.keyword(c) {
             return true;

@@ -1019,7 +1019,6 @@ fn loop_path(
     (path, center)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_edges(
     cx: &Ctx<'_>,
     cedges: &mut [CEdge],
