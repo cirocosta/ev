@@ -31,7 +31,7 @@ mod sidebar;
 
 use crate::attention::{self, Halos, Seen, Spots};
 use crate::crumbs::Reveal;
-use crate::feed::{self, MachineSessions};
+use crate::feed::MachineSessions;
 use crate::notify::{Bell, Center, Inbox, InboxEvent, Toasts};
 use crate::placement::{Placements, Preferences};
 use crate::session::{OpenSession, SessionView};
@@ -165,11 +165,48 @@ pub fn keep_drafts(cx: &mut gpui::App) -> bool {
 }
 
 impl Root {
-    pub fn new(open: Option<String>, cx: &mut Context<Self>) -> Self {
-        let mut root = Self::with_feed(open, feed::machines(), Seen::load(), cx);
+    /// A window fed listings by `rx`; a listing that is already in
+    /// draws in the first frame.
+    pub fn new(
+        open: Option<String>,
+        rx: async_channel::Receiver<Result<Vec<MachineSessions>, String>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let first = rx.try_recv().ok();
+        let mut root = Self::with_feed(open, rx, Seen::load(), cx);
         root.prefs = Preferences::load();
         root.follow_voice(cx);
+        if let Some(update) = first {
+            root.take_listing(update, cx);
+        }
         root
+    }
+
+    /// Takes a listing of every machine.
+    fn take_listing(
+        &mut self,
+        update: Result<Vec<MachineSessions>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(machines) = &update {
+            *self.clients.borrow_mut() = machines
+                .iter()
+                .map(|m| (m.server.machine.clone(), m.server.client.clone()))
+                .collect();
+            if machines.iter().any(|m| m.sessions.is_ok()) {
+                crate::perf::startup("listing");
+                crate::perf::startup_frame("sessions drawn");
+            }
+        }
+        self.machines = update;
+        self.tell_voice(cx);
+        self.follow_notifications(cx);
+        self.replace();
+        self.mark_shown(cx);
+        self.sync_label(cx);
+        self.refresh_machine_page(cx);
+        self.open_requested(cx);
+        cx.notify();
     }
 
     /// Follows the local server's voice for the whole window; the sidebar
@@ -206,24 +243,10 @@ impl Root {
         let inbox_events = Self::inbox_events(&inbox, cx);
         let task = cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
-                let applied = this.update(cx, |root, cx| {
-                    if let Ok(machines) = &update {
-                        *root.clients.borrow_mut() = machines
-                            .iter()
-                            .map(|m| (m.server.machine.clone(), m.server.client.clone()))
-                            .collect();
-                    }
-                    root.machines = update;
-                    root.tell_voice(cx);
-                    root.follow_notifications(cx);
-                    root.replace();
-                    root.mark_shown(cx);
-                    root.sync_label(cx);
-                    root.refresh_machine_page(cx);
-                    root.open_requested(cx);
-                    cx.notify();
-                });
-                if applied.is_err() {
+                if this
+                    .update(cx, |root, cx| root.take_listing(update, cx))
+                    .is_err()
+                {
                     return;
                 }
             }
