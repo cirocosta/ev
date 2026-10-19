@@ -9,7 +9,8 @@ use gpui::{
     Stateful, anchored, deferred, div, prelude::*, px,
 };
 
-use super::{Key, Root, entries, is_child, path_key};
+use super::listing::{archived, entries, is_child, path_key};
+use super::{Key, Root};
 use crate::attention;
 use crate::cards::clickable;
 use crate::composer::who;
@@ -231,7 +232,7 @@ impl Root {
         let Ok(machines) = &self.machines else {
             return Vec::new();
         };
-        let all = super::entries(machines);
+        let all = entries(machines);
         let Some(&root) = all.iter().find(|(m, s)| *m == key.0 && s.id == key.1) else {
             return Vec::new();
         };
@@ -239,11 +240,11 @@ impl Root {
         let mut i = 0;
         while i < tree.len() {
             let parent = tree[i];
-            tree.extend(all.iter().copied().filter(|&c| super::is_child(c, parent)));
+            tree.extend(all.iter().copied().filter(|&c| is_child(c, parent)));
             i += 1;
         }
         tree.into_iter()
-            .filter(|(_, s)| !super::archived(s))
+            .filter(|(_, s)| !archived(s))
             .map(|(m, s)| ((m.to_string(), s.id.clone()), s.clone()))
             .collect()
     }

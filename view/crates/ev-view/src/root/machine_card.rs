@@ -11,7 +11,8 @@ use gpui::{
     prelude::*, px, relative,
 };
 
-use super::{Entry, Key, Root, project_name};
+use super::listing::{Entry, project_name};
+use super::{Key, Root};
 use crate::attention;
 use crate::cards::clickable;
 use crate::feed::MachineSessions;
