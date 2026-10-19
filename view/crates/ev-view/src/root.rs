@@ -226,12 +226,12 @@ impl Root {
             spots,
             halos,
             sidebar_view,
+            empty_view,
             inbox,
             toasts,
             bell,
             center,
             subscriptions: inbox_events,
-            empty_view,
             #[cfg(test)]
             probe: None,
             _machines: task,
@@ -2268,10 +2268,10 @@ impl Render for Root {
                     .absolute()
                     .left(bell.origin.x)
                     .top(bell.origin.y)
-                    .child(self.bell.clone()),
+                    .child(overlay(self.bell.clone().into(), false)),
             )
-            .child(self.toasts.clone())
-            .child(self.center.clone())
+            .child(overlay(self.toasts.clone().into(), true))
+            .child(overlay(self.center.clone().into(), true))
             .children(self.editing.as_ref().map(|e| e.editor.clone()))
             .children(menu)
             .children(placing)
@@ -2288,6 +2288,19 @@ impl Render for Root {
 
 /// The sidebar's width.
 const SIDEBAR: f32 = 272.;
+
+/// A view drawn over the window that draws again only when it changes,
+/// not on each frame of the root, such as the halos': the bell at its
+/// own size, or a layer over the whole window.
+fn overlay(view: AnyView, cover: bool) -> AnyElement {
+    let mut layer = if cover {
+        div().absolute().inset_0()
+    } else {
+        div().size(px(crate::notify::center::BELL))
+    };
+    let style = layer.style().clone();
+    view.cached(style).into_any_element()
+}
 
 /// A part of the window as a view of its own, drawn by the root, such as
 /// the sidebar: a frame of the halos or of the session reuses it, and it
