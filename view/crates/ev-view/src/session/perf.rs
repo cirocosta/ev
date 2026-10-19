@@ -39,7 +39,7 @@ pub const CASES: &[Case] = &[
     Case::new("timeline.first_frame", 80_000, timeline_first_frame),
     // an event places only the running turn and paints a bounded number
     // of quads: about 2 ms on this session.
-    Case::new("timeline.live", 32_000, timeline_live),
+    Case::new("timeline.live", 8_333, timeline_live),
     // diagrams: the examples take 5 to 70 us to lay out; one near the
     // input limits may take a frame or two, once.
     Case::new("diagram.layout", 1_000, diagram_layouts),

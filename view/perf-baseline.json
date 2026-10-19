@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank",
   "cases": {
     "changes.open": {
       "p50_us": 2731,
@@ -84,21 +84,21 @@
       "samples": 5
     },
     "model.update.live": {
-      "p50_us": 533,
-      "p95_us": 606,
-      "max_us": 1158,
+      "p50_us": 113,
+      "p95_us": 165,
+      "max_us": 1326,
       "samples": 400
     },
     "model.update.open": {
-      "p50_us": 1755,
-      "p95_us": 1903,
-      "max_us": 2608,
+      "p50_us": 1232,
+      "p95_us": 1292,
+      "max_us": 2478,
       "samples": 400
     },
     "model.update.timeline": {
-      "p50_us": 2122,
-      "p95_us": 2462,
-      "max_us": 3125,
+      "p50_us": 395,
+      "p95_us": 446,
+      "max_us": 1510,
       "samples": 400
     },
     "session.stream": {
@@ -164,15 +164,15 @@
       "provisional": true
     },
     "timeline.first_frame": {
-      "p50_us": 41969,
-      "p95_us": 42300,
-      "max_us": 42300,
+      "p50_us": 28599,
+      "p95_us": 28957,
+      "max_us": 28957,
       "samples": 5
     },
     "timeline.live": {
-      "p50_us": 18900,
-      "p95_us": 19870,
-      "max_us": 22311,
+      "p50_us": 1986,
+      "p95_us": 2211,
+      "max_us": 4320,
       "samples": 100
     },
     "transcript.first_frame": {
