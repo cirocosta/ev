@@ -13,6 +13,23 @@ actions!(settings, [OpenSettings]);
 #[derive(Default)]
 struct SettingsWindow(Option<WindowHandle<Settings>>);
 impl Global for SettingsWindow {}
+pub fn quit(cx: &mut App) {
+    let handle = cx.default_global::<SettingsWindow>().0;
+    if let Some(handle) = handle
+        && handle
+            .update(cx, |this, window, cx| {
+                let allowed = this.allow_quit(cx);
+                if !allowed {
+                    window.activate_window();
+                }
+                allowed
+            })
+            .is_ok_and(|allowed| !allowed)
+    {
+        return;
+    }
+    cx.quit();
+}
 pub fn open(cx: &mut App) {
     if let Some(handle) = cx.default_global::<SettingsWindow>().0
         && handle
@@ -68,6 +85,7 @@ struct Settings {
     models: Vec<String>,
     effort_index: usize,
     busy: bool,
+    quit_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
 impl Settings {
@@ -89,7 +107,13 @@ impl Settings {
             &cx.entity(),
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
-                SettingsEvent::CloseSaved => window.remove_window(),
+                SettingsEvent::CloseSaved => {
+                    if this.quit_pending {
+                        cx.quit();
+                    } else {
+                        window.remove_window();
+                    }
+                }
                 SettingsEvent::RestoreFocus => {
                     if let Some(handle) = this.handles(cx).first() {
                         window.focus(handle);
@@ -119,11 +143,17 @@ impl Settings {
             models: Vec::new(),
             effort_index: 0,
             busy: false,
+            quit_pending: false,
             _subscriptions: subscriptions,
         };
         window.focus(&this.controls[4]);
         this.load(cx);
         this
+    }
+    fn allow_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        let allowed = self.allow_close(cx);
+        self.quit_pending = !allowed;
+        allowed
     }
     fn allow_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.busy || self.dirty(cx) {
@@ -139,7 +169,11 @@ impl Settings {
     }
     fn discard_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.busy {
-            window.remove_window();
+            if self.quit_pending {
+                cx.quit();
+            } else {
+                window.remove_window();
+            }
             cx.notify();
         }
     }
@@ -151,6 +185,10 @@ impl Settings {
     }
     fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.busy = busy;
+        if busy {
+            self.effort_open = false;
+            self.model_open = None;
+        }
         self.sync_enabled(cx);
         cx.notify();
     }
@@ -248,6 +286,7 @@ impl Settings {
             self.activate_focused(window, cx);
         } else if key == "escape" {
             self.confirming = false;
+            self.quit_pending = false;
             self.sync_enabled(cx);
             if let Some(handle) = self.handles(cx).first() {
                 window.focus(handle);
@@ -302,6 +341,7 @@ impl Settings {
             }
             7 => {
                 self.confirming = false;
+                self.quit_pending = false;
                 self.sync_enabled(cx);
                 window.focus(&self.controls[4]);
             }
@@ -325,6 +365,9 @@ impl Settings {
         self.sync_enabled(cx);
     }
     fn open_model(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.confirming {
+            return;
+        }
         self.effort_open = false;
         self.model_open = Some(field);
         self.model_index = self
@@ -351,6 +394,9 @@ impl Settings {
         cx.notify();
     }
     fn select_model(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.confirming {
+            return;
+        }
         let value = if self.model_index == 0 {
             String::new()
         } else if let Some(value) = self.models.get(self.model_index - 1) {
@@ -362,6 +408,9 @@ impl Settings {
         self.dismiss_model(window, cx);
     }
     fn select_effort(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.busy || self.confirming {
+            return;
+        }
         self.fields[1].update(cx, |e, cx| e.set_text(EFFORTS[i], cx));
         self.effort_open = false;
     }
@@ -427,7 +476,7 @@ impl Settings {
                 self.snapshot = Some(snapshot);
                 self.status.clear();
                 self.conflict = false;
-                self.confirming = false;
+                self.confirming = self.quit_pending && !self.close_after_save;
             }
             Err(e) => self.status = e,
         }
@@ -446,6 +495,7 @@ impl Settings {
             self.status = e;
             self.close_after_save = false;
             self.confirming = false;
+            self.quit_pending = false;
             self.sync_enabled(cx);
             cx.emit(SettingsEvent::RestoreFocus);
             cx.notify();
@@ -473,6 +523,7 @@ impl Settings {
                         this.close_after_save = false;
                         this.status = error;
                         this.confirming = false;
+                        this.quit_pending = false;
                         this.sync_enabled(cx);
                         cx.emit(SettingsEvent::RestoreFocus);
                     }
@@ -890,13 +941,23 @@ impl Settings {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_size(px(11.)).text_color(theme::muted()).child(
-                if self.status.is_empty() {
-                    "Applies to this Mac after restarting the local server.".to_string()
-                } else {
-                    self.status.clone()
-                },
-            ))
+            .child(
+                div()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(px(11.))
+                    .text_color(theme::muted())
+                    .child(if self.status.is_empty() {
+                        self.snapshot.as_ref().map_or_else(
+                            || "Applies after restarting the local server.".to_string(),
+                            |snapshot| {
+                                format!("{} (restart server to apply)", snapshot.path.display())
+                            },
+                        )
+                    } else {
+                        self.status.clone()
+                    }),
+            )
             .child(if self.confirming {
                 div()
                     .flex()
@@ -980,6 +1041,52 @@ mod tests {
         view.update(cx, |this, _| this.model_open = Some(0));
         cx.update(|window, cx| window.focus(&view.read(cx).fields[0].focus_handle(cx)));
         (view, cx, path)
+    }
+    #[gpui::test]
+    fn busy_closes_menus_and_rejects_stale_choices(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        view.update(cx, |this, cx| {
+            this.effort_open = true;
+            this.set_busy(true, cx);
+            assert!(!this.effort_open);
+            assert!(this.model_open.is_none());
+            this.select_effort(4, cx);
+            assert_eq!(this.form(cx).effort, "");
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.models = vec!["stale".into()];
+                this.model_index = 1;
+                this.select_model(0, window, cx);
+                assert_eq!(this.form(cx).model, "");
+            });
+        });
+    }
+    #[gpui::test]
+    fn quit_requests_confirmation_before_termination(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        cx.simulate_input("unsaved");
+        view.update(cx, |this, cx| {
+            assert!(!this.allow_quit(cx));
+            assert!(this.confirming);
+            assert!(this.quit_pending);
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.activate(7, window, cx);
+                assert!(!this.quit_pending);
+                assert!(!this.confirming);
+                this.set_busy(true, cx);
+                assert!(!this.allow_quit(cx));
+                this.finish(
+                    store::load(this.snapshot.as_ref().unwrap().path.clone()),
+                    cx,
+                );
+                assert!(this.confirming);
+                this.activate(7, window, cx);
+                assert!(this.allow_quit(cx));
+            });
+        });
     }
     #[gpui::test]
     fn default_window_fits_all_settings_without_scrolling(cx: &mut TestAppContext) {
@@ -1259,7 +1366,8 @@ mod tests {
             store::load(path.clone()).unwrap().form.model,
             "custom/model-id"
         );
-        cx.simulate_keystrokes("tab enter down enter");
+        cx.update(|window, cx| view.update(cx, |this, cx| this.activate(4, window, cx)));
+        cx.simulate_keystrokes("down enter");
         view.update(cx, |this, cx| assert_eq!(this.form(cx).model, ""));
         cx.simulate_keystrokes("cmd-s");
         cx.run_until_parked();
