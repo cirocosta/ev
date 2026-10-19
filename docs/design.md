@@ -577,6 +577,23 @@ clients show which facts a session saw, and the system instructions
 never change, which keeps the provider's prompt cache. Memory is on
 unless `"memory": false` in `~/.ev/settings.json` or `EV_MEMORY=off`.
 
+### Consolidation
+
+The `consolidate` routine tidies memory with the routines' cheap model
+and budget: the machine and each project once they hold 4 facts, and
+each loaded, idle session with facts of its own, at most every 6 hours
+and only after they changed. It merges facts that say the same into one,
+kept on a pinned fact when one is, and rewrites a fact that is unclear
+or that a newer fact contradicts. Each change is a version by the
+routine with a reason, so a person sees it in the fact's history and
+can revert it. What loses or moves a fact is only proposed: forgetting
+an obsolete fact, and promoting a session fact to the project or the
+machine. A routine never writes a session's log. Proposals live in
+`proposals.jsonl` beside the facts; a person accepts one, which makes the
+change as that person, or rejects it, and a rejected proposal is never
+made again. The routine's result counts what it merged, rewrote, and
+proposed.
+
 ### Endpoints
 
 | Request | Does |
@@ -586,6 +603,8 @@ unless `"memory": false` in `~/.ev/settings.json` or `EV_MEMORY=off`.
 | `POST /v1/memory/facts` | add a fact as a person: `level`, `scope`, `text`, `tags`, `pinned`, and `force` to add it despite a similar one |
 | `POST /v1/memory/facts/ID` | change a fact: `text`, `tags`, `pinned`, `forgotten`, `level` and `scope`, `reason`, or `revert` to the version written at that time; `session` names the session of a session fact |
 | `GET /v1/memory/facts/ID/history` | every version of a fact, oldest first; `session` adds those in its log |
+| `GET /v1/memory/proposals` | the open proposals of consolidation: `kind` (`promote` or `forget`), `fact`, `session`, `level`, `scope`, `text`, `reason` |
+| `POST /v1/memory/proposals/ID` | `{"accept": true}` applies the proposal and records it; `false` rejects it |
 | `GET /v1/memory/digest` | a digest of each project's versions, `count` and `sum`, by project key |
 | `GET /v1/memory/versions?project=KEY` | every version of a project's facts, for a peer that lacks some |
 | `GET /v1/memory/watch?after=SEQ` | the store's versions after `seq`, then new ones as they are written, one JSON object per line, with `{"seq":0}` as the end of the replay and as a keep-alive |

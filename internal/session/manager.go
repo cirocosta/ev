@@ -286,6 +286,32 @@ func (m *Manager) Loaded() []Info {
 	return infos
 }
 
+// FactsOf are a loaded session's own facts and its project.
+type FactsOf struct {
+	ID      string
+	Project string
+	Facts   []event.Fact
+}
+
+// LoadedFacts returns the facts of each loaded session that holds any
+// and runs no turn, in no order. It never opens a log.
+func (m *Manager) LoadedFacts() []FactsOf {
+	m.mu.Lock()
+	sessions := slices.Collect(maps.Values(m.sessions))
+	m.mu.Unlock()
+	var out []FactsOf
+	for _, s := range sessions {
+		s.mu.Lock()
+		facts, idle := s.state.SessionFacts(), s.state.Turn == ""
+		id := s.state.Session.ID
+		s.mu.Unlock()
+		if len(facts) > 0 && idle {
+			out = append(out, FactsOf{ID: id, Project: s.project, Facts: facts})
+		}
+	}
+	return out
+}
+
 // LoadedShells returns the shell processes of each loaded session, by
 // session id. It never opens a log.
 func (m *Manager) LoadedShells() map[string][]shell.Info {

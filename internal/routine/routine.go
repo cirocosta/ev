@@ -37,6 +37,9 @@ type Target struct {
 	ID string
 	// Marker changes when the target changes, such as the size of a log.
 	Marker string
+	// Wait is the least time between two runs on the target when it is
+	// longer than the scheduler's, for work that needs to run rarely.
+	Wait time.Duration
 }
 
 // Result is what one run of a routine produced for a target.
@@ -192,7 +195,7 @@ func (s *Scheduler) due(target Target, previous *Result) bool {
 	if previous.Marker == target.Marker {
 		return previous.Error != "" && since >= s.Retry
 	}
-	return since >= s.Wait
+	return since >= max(s.Wait, target.Wait)
 }
 
 // spend takes one run from the budget, if any is left in the last hour.

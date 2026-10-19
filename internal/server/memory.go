@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -55,6 +56,8 @@ func (h *handler) memoryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/memory/facts/{id}", h.memoryChange)
 	mux.HandleFunc("GET /v1/memory/facts/{id}/history", h.memoryHistory)
 	mux.HandleFunc("GET /v1/memory/watch", h.memoryWatch)
+	mux.HandleFunc("GET /v1/memory/proposals", h.memoryProposals)
+	mux.HandleFunc("POST /v1/memory/proposals/{id}", h.memoryDecide)
 	mux.HandleFunc("GET /v1/memory/digest", h.memoryDigest)
 	mux.HandleFunc("GET /v1/memory/versions", h.memoryVersions)
 }
@@ -349,4 +352,90 @@ func memoryReply(w http.ResponseWriter, f event.Fact, err error) {
 	default:
 		reply(w, f)
 	}
+}
+
+// Proposals answers GET /v1/memory/proposals: the open proposals of
+// consolidation, oldest first.
+type Proposals struct {
+	Proposals []memory.Proposal `json:"proposals"`
+}
+
+// DecideRequest accepts or rejects a proposal.
+type DecideRequest struct {
+	Accept bool `json:"accept"`
+}
+
+func (h *handler) memoryProposals(w http.ResponseWriter, r *http.Request) {
+	store, _, ok := h.store(w, r)
+	if !ok {
+		return
+	}
+	proposals := store.Proposals()
+	if proposals == nil {
+		proposals = []memory.Proposal{}
+	}
+	reply(w, Proposals{Proposals: proposals})
+}
+
+// memoryDecide applies an accepted proposal, as the person who accepted
+// it, then records the decision; a proposal that no longer applies stays
+// open for a person to reject.
+func (h *handler) memoryDecide(w http.ResponseWriter, r *http.Request) {
+	store, client, ok := h.store(w, r)
+	if !ok {
+		return
+	}
+	var request DecideRequest
+	if !decode(w, r, &request) {
+		return
+	}
+	p, ok := store.Proposal(r.PathValue("id"))
+	if !ok || p.Status != memory.ProposalOpen {
+		fail(
+			w,
+			http.StatusNotFound,
+			CodeNotFound,
+			errors.New("no open proposal "+r.PathValue("id")),
+		)
+		return
+	}
+	if request.Accept {
+		if err := h.applyProposal(
+			store,
+			p,
+			event.FactSource{Client: client, Machine: store.Machine},
+		); err != nil {
+			memoryReply(w, event.Fact{}, err)
+			return
+		}
+	}
+	decided, err := store.Decide(p.ID, request.Accept, client)
+	if err != nil {
+		failWith(w, err)
+		return
+	}
+	reply(w, decided)
+}
+
+func (h *handler) applyProposal(store *memory.Store, p memory.Proposal, by event.FactSource) error {
+	edit := memory.Edit{Reason: p.Reason}
+	switch p.Kind {
+	case memory.ProposePromote:
+		edit.Level, edit.Scope = p.Level, p.Scope
+	case memory.ProposeForget:
+		forgotten := true
+		edit.Forgotten = &forgotten
+	default:
+		return fmt.Errorf("unknown proposal kind %q", p.Kind)
+	}
+	if p.Session == "" {
+		_, err := store.Change(p.Fact, edit, by)
+		return err
+	}
+	s, err := h.config.Sessions.Get(p.Session)
+	if err != nil {
+		return err
+	}
+	_, err = s.ChangeFact(p.Fact, edit, by)
+	return err
 }
