@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use crate::Error;
-use crate::source::{Line, MAX_EDGES, MAX_EVENTS, MAX_NESTING, MAX_NODES};
+use crate::source::{Line, MAX_EDGES, MAX_EVENTS, MAX_NESTING, MAX_NODES, unquote};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Participant {
@@ -144,13 +144,6 @@ fn is_id(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
         && chars.all(|c| c.is_alphanumeric() || c == '_')
-}
-
-fn unquote(s: &str) -> &str {
-    let s = s.trim();
-    s.strip_prefix('"')
-        .and_then(|t| t.strip_suffix('"'))
-        .unwrap_or(s)
 }
 
 /// Arrows, longest first so that a prefix does not match early.

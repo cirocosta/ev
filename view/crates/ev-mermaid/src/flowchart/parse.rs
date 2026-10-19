@@ -15,7 +15,7 @@ use crate::Error;
 use crate::layout::compound::Dir;
 use crate::route::Marker;
 use crate::shapes::Shape;
-use crate::source::{Line, MAX_EDGES, MAX_NESTING, MAX_NODES};
+use crate::source::{Line, MAX_EDGES, MAX_NESTING, MAX_NODES, unquote};
 
 const MAX_GROUPS: usize = 200;
 
@@ -193,14 +193,6 @@ fn id_len(s: &str) -> usize {
     s.char_indices()
         .find(|&(_, c)| !(c.is_alphanumeric() || c == '_'))
         .map_or(s.len(), |(i, _)| i)
-}
-
-/// Strips one pair of surrounding double quotes.
-fn unquote(s: &str) -> &str {
-    let s = s.trim();
-    s.strip_prefix('"')
-        .and_then(|t| t.strip_suffix('"'))
-        .unwrap_or(s)
 }
 
 /// The index of `token` in `s` outside double quotes.

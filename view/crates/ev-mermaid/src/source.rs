@@ -83,6 +83,14 @@ pub fn setting(source: &str, key: &str) -> Option<bool> {
     found
 }
 
+/// `s` trimmed, without one pair of surrounding double quotes.
+pub fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    s.strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .unwrap_or(s)
+}
+
 /// A statement without the `:::class` suffixes of its nodes, which only
 /// style them.
 pub fn without_classes(text: &str) -> String {
