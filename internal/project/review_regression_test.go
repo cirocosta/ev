@@ -33,23 +33,6 @@ func TestAdminPathsByLocation(t *testing.T) {
 	}
 }
 
-func TestRawAttributeSyntax(t *testing.T) {
-	for _, attrs := range []string{"text diff", "ident diff", "\"text quoted\" diff", "* -text -ident -crlf -eol -working-tree-encoding !text", "[attr]raw -text diff\n* raw", "* custom=value", "* -binary", "* !binary"} {
-		t.Run(attrs, func(t *testing.T) {
-			if err := validateAttributes(attrs); err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
-	for _, attrs := range []string{"* text", "* text=auto", "* eol=crlf", "* ident", "* working-tree-encoding=UTF-16", "* filter=lfs", "[attr]convert text\n* convert"} {
-		t.Run(attrs, func(t *testing.T) {
-			if err := validateAttributes(attrs); err == nil {
-				t.Fatal("conversion accepted")
-			}
-		})
-	}
-}
-
 func TestRawAttributesCheckout(t *testing.T) {
 	p, w, _ := fixture(t)
 	attrs := "text diff\nident diff\n\"text quoted\" diff\n[attr]raw -text -ident\n* raw custom=value\n"

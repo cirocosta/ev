@@ -1,8 +1,6 @@
 package project
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -142,9 +140,6 @@ func (p *Provisioner) build(
 		commit,
 	); err != nil {
 		return errors.New("selected Git history is invalid or incomplete")
-	}
-	if err := validatePolicy(ctx, stage, commit); err != nil {
-		return err
 	}
 	if err := configureWorkspace(ctx, stage, w, commit); err != nil {
 		return err
@@ -298,6 +293,10 @@ func fixedArgs(args ...string) []string {
 			"-c",
 			"core.ignorecase=false",
 			"-c",
+			"core.protectHFS=true",
+			"-c",
+			"core.protectNTFS=true",
+			"-c",
 			"gc.auto=0",
 			"-c",
 			"maintenance.auto=false",
@@ -305,183 +304,10 @@ func fixedArgs(args ...string) []string {
 		args...)
 }
 
+// fixedGit runs a local command without system or global configuration,
+// so no hook or external filter runs, and with Git's checks against tree
+// paths that alias .git on any filesystem. Checkout applies a tree's
+// attributes as any clone does.
 func fixedGit(ctx context.Context, dir string, args ...string) (string, error) {
 	return runGit(ctx, dir, fixedEnvironment(), fixedArgs(args...))
-}
-
-func validatePolicy(ctx context.Context, path, commit string) error {
-	cmd := command(ctx, path, fixedEnvironment(), fixedArgs("ls-tree", "-rlz", commit))
-	pipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	scan := bufio.NewScanner(pipe)
-	scan.Buffer(make([]byte, 4096), 1<<20)
-	scan.Split(splitNUL)
-	seen := map[string]string{}
-	var total int64
-	var policyErr error
-	for scan.Scan() {
-		if err := checkTreeEntry(ctx, path, scan.Text(), seen, &total); err != nil {
-			policyErr = err
-			break
-		}
-	}
-	policyErr = errors.Join(policyErr, scan.Err())
-	if policyErr != nil {
-		_ = cmd.Cancel()
-	}
-	return errors.Join(policyErr, cmd.Wait())
-}
-
-func checkTreeEntry(
-	ctx context.Context,
-	path, entry string,
-	seen map[string]string,
-	total *int64,
-) error {
-	header, name, ok := strings.Cut(entry, "\t")
-	if !ok {
-		return errors.New("invalid Git tree")
-	}
-	if err := validateTreePath(name, seen); err != nil {
-		return err
-	}
-	fields := strings.Fields(header)
-	if len(fields) != 4 {
-		return errors.New("invalid Git tree entry")
-	}
-	if err := checkTreeSize(fields[3], total); err != nil {
-		return err
-	}
-	if strings.HasPrefix(header, "160000 ") || filepath.Base(name) == ".lfsconfig" {
-		return errors.New("submodules and LFS materialization are unsupported")
-	}
-	if filepath.Base(name) != ".gitattributes" {
-		return nil
-	}
-	attrs, err := fixedGit(ctx, path, "cat-file", "blob", fields[2])
-	if err != nil {
-		return err
-	}
-	return validateAttributes(attrs)
-}
-
-func checkTreeSize(text string, total *int64) error {
-	if text == "-" {
-		return nil
-	}
-	size, err := strconv.ParseInt(text, 10, 64)
-	if err != nil || size < 0 || size > 20<<30 {
-		return errors.New("git tree file exceeds limit")
-	}
-	*total += size
-	if *total > 20<<30 {
-		return errors.New("git checkout exceeds byte limit")
-	}
-	return nil
-}
-
-func splitNUL(data []byte, atEOF bool) (int, []byte, error) {
-	if i := bytes.IndexByte(data, 0); i >= 0 {
-		return i + 1, data[:i], nil
-	}
-	if atEOF && len(data) > 0 {
-		return 0, nil, errors.New("unterminated Git tree entry")
-	}
-	return 0, nil, nil
-}
-
-func validateTreePath(name string, seen map[string]string) error {
-	if !filepath.IsLocal(name) || len(name) > 4096 || len(seen) > 1000000 {
-		return errors.New("unsupported Git tree path")
-	}
-	parts := strings.Split(name, "/")
-	if len(parts) > 256 {
-		return errors.New("git tree depth exceeds limit")
-	}
-	for i, part := range parts {
-		if strings.EqualFold(strings.TrimRight(part, " ."), ".git") {
-			return errors.New("git tree contains administration alias")
-		}
-		prefix := strings.Join(parts[:i+1], "/")
-		key := strings.ToLower(prefix)
-		if prior, ok := seen[key]; ok && prior != prefix {
-			return errors.New("case-conflicting Git tree path")
-		}
-		seen[key] = prefix
-	}
-	return nil
-}
-
-func validateAttributes(attrs string) error {
-	for _, line := range strings.Split(attrs, "\n") {
-		fields, err := attributeFields(line)
-		if err != nil {
-			return err
-		}
-		// macro definitions use the same attribute syntax as ordinary patterns.
-		// checking every definition also rejects conversions hidden behind macros.
-		for _, token := range fields {
-			if conversionAttribute(token) {
-				return errors.New(
-					"git attribute conversions are unsupported; use raw-blob attributes",
-				)
-			}
-		}
-	}
-	return nil
-}
-
-func attributeFields(line string) ([]string, error) {
-	line = strings.TrimSpace(line)
-	if line == "" || strings.HasPrefix(line, "#") {
-		return nil, nil
-	}
-	if line[0] != '"' {
-		fields := strings.Fields(line)
-		return fields[1:], nil
-	}
-	return quotedAttributeFields(line)
-}
-
-// quotedAttributeFields skips a C-quoted pattern before reading attributes.
-func quotedAttributeFields(line string) ([]string, error) {
-	end := quotedPatternEnd(line)
-	if end < 0 {
-		return nil, errors.New("unterminated Git attribute pattern")
-	}
-	if _, err := strconv.Unquote(line[:end+1]); err != nil {
-		return nil, err
-	}
-	suffix := line[end+1:]
-	if suffix != "" && suffix[0] != ' ' && suffix[0] != '\t' {
-		return nil, errors.New("invalid quoted Git attribute pattern")
-	}
-	return strings.Fields(suffix), nil
-}
-
-func quotedPatternEnd(line string) int {
-	for i := 1; i < len(line); i++ {
-		switch line[i] {
-		case '\\':
-			i++
-		case '"':
-			return i
-		}
-	}
-	return -1
-}
-
-func conversionAttribute(token string) bool {
-	if strings.HasPrefix(token, "-") || strings.HasPrefix(token, "!") {
-		return false
-	}
-	key, _, _ := strings.Cut(token, "=")
-	return key == "text" || key == "eol" || key == "working-tree-encoding" || key == "ident" ||
-		key == "crlf" ||
-		token == "filter=lfs"
 }
