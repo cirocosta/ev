@@ -330,7 +330,7 @@ func (m *Manager) resumeManaged(id string) (*Session, error) {
 	}
 	if s := m.sessions[id]; s != nil {
 		m.mu.Unlock()
-		return s, s.verifyWorkspace()
+		return s, nil
 	}
 	a := &projectAttempt{cancel: cancel, done: make(chan struct{})}
 	m.pending[id] = a
@@ -353,9 +353,8 @@ func (m *Manager) recoverRuntime(ctx context.Context, id string) (*Session, erro
 	if !p.state.Runnable() {
 		return nil, ErrProvisioning
 	}
-	if _, err := verifyManagedBinding(ctx, m.deps, p.state.Session, p.state.Workspace); err != nil {
-		return nil, err
-	}
+	// the workspace is checked again before any new work; a broken one
+	// must not hide the session's log.
 	return m.publishManaged(p, os.Environ())
 }
 

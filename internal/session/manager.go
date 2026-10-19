@@ -217,8 +217,10 @@ func (m *Manager) Get(id string) (*Session, error) {
 	}
 	s := m.sessions[id]
 	m.mu.Unlock()
+	// a broken workspace refuses new work (Submit, Goal) but leaves the
+	// session readable, interruptible, and closable.
 	if s != nil {
-		return s, s.verifyWorkspace()
+		return s, nil
 	}
 	managed, err := m.isManaged(id)
 	if err != nil {
