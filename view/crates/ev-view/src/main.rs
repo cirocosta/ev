@@ -23,6 +23,7 @@ mod machine;
 mod mark;
 mod markdown;
 mod perf;
+mod placement;
 mod processes;
 mod projects;
 mod question;

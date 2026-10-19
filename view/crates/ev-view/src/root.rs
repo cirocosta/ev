@@ -15,11 +15,12 @@ use std::time::Duration;
 
 mod card;
 #[cfg(any(test, feature = "perf"))]
-mod fixture;
+pub(crate) mod fixture;
 #[cfg(test)]
 mod idle;
 #[cfg(feature = "perf")]
 pub mod perf;
+mod place;
 
 use crate::attention::{self, Halos, Mark, Seen, Spots};
 
@@ -28,6 +29,7 @@ use crate::crumbs::{Crumb, Reveal, Trail};
 use crate::feed::{self, MachineSessions};
 use crate::icons::{self, Icon};
 use crate::machine::MachineView;
+use crate::placement::{Placement, Placements, Preferences};
 use crate::session::{NewSession, OpenSession, SessionView, short};
 use crate::subagent::Clients;
 use crate::theme;
@@ -90,6 +92,12 @@ pub struct Root {
     card_hovered: bool,
     /// The context menu's session, and where the pointer opened it.
     menu: Option<(Key, Point<Pixels>)>,
+    /// Where each project's new sessions may run, from the last listing.
+    placements: Placements,
+    /// The machine the reader last chose for each project.
+    prefs: Preferences,
+    /// The project whose placement menu shows, and where.
+    placing: Option<(String, Point<Pixels>)>,
     /// An action that takes control from another client, armed by a
     /// first click, by machine, session, and action.
     armed: Option<String>,
@@ -111,7 +119,9 @@ pub struct Root {
 
 impl Root {
     pub fn new(open: Option<String>, cx: &mut Context<Self>) -> Self {
-        Self::with_feed(open, feed::machines(), Seen::load(), cx)
+        let mut root = Self::with_feed(open, feed::machines(), Seen::load(), cx);
+        root.prefs = Preferences::load();
+        root
     }
 
     /// A window fed listings by `rx`, with `seen` as what it showed.
@@ -139,6 +149,7 @@ impl Root {
                             .collect();
                     }
                     root.machines = update;
+                    root.replace();
                     root.mark_shown(cx);
                     root.sync_label(cx);
                     root.refresh_machine_page(cx);
@@ -177,6 +188,9 @@ impl Root {
             card: None,
             card_hovered: false,
             menu: None,
+            placements: Placements::default(),
+            prefs: Preferences::default(),
+            placing: None,
             armed: None,
             sending: HashSet::new(),
             frames: Cell::new(None),
@@ -713,9 +727,17 @@ impl Root {
                 },
             ));
             if open {
+                let auto = self
+                    .placements
+                    .projects
+                    .get(&key)
+                    .and_then(Placement::auto)
+                    .map(|c| (c.machine.clone(), c.cwd.clone().unwrap_or_default()));
                 let new = Side::New {
                     key: format!("new/{key}"),
                     at: at.of(newest(&members)),
+                    project: Some(key.clone()),
+                    auto,
                 };
                 out.push(SideRow::new(2. * INDENT, new));
                 let archive = format!("p/{key}");
@@ -776,6 +798,8 @@ impl Root {
                 let new = Side::New {
                     key: format!("new/{rows_key}"),
                     at: at.of(newest(&members)),
+                    project: None,
+                    auto: None,
                 };
                 out.push(SideRow::new(3. * INDENT, new));
                 self.session_rows(&members, &children, &rows_key, 3. * INDENT, at, out);
@@ -959,11 +983,25 @@ impl Root {
         }
     }
 
-    /// A delicate row atop a project that starts a session where its
-    /// newest one runs, outlined in dashes only under the pointer.
-    fn new_row(key: &str, (machine, s): Entry, cx: &mut Context<Self>) -> AnyElement {
-        let (machine, cwd) = (machine.to_string(), s.cwd.clone());
+    /// A delicate row atop a project that starts a session, outlined in
+    /// dashes only under the pointer. In a project across machines it
+    /// starts where Auto places it; its chevron, a right click, or an
+    /// Option-click opens the placement menu instead.
+    fn new_row(
+        key: &str,
+        (machine, s): Entry,
+        project: Option<&str>,
+        auto: Option<&(String, String)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (machine, cwd) = auto
+            .cloned()
+            .unwrap_or((machine.to_string(), s.cwd.clone()));
+        let target = project.map(|_| machine.clone());
+        let project = project.map(str::to_string);
+        let (clicked, pressed) = (project.clone(), project.clone());
         clickable(gpui::ElementId::Name(key.to_string().into()))
+            .group("new-row")
             .flex()
             .items_center()
             .h(px(24.))
@@ -976,9 +1014,22 @@ impl Root {
             .text_xs()
             .text_color(theme::faint())
             .hover(|h| h.border_color(theme::border()).text_color(theme::muted()))
-            .on_click(cx.listener(move |root, _, window, cx| {
+            .on_click(cx.listener(move |root, e: &gpui::ClickEvent, window, cx| {
+                if let Some(project) = clicked.clone().filter(|_| e.modifiers().alt) {
+                    root.open_placing(project, e.position(), cx);
+                    return;
+                }
                 root.new_session(machine.clone(), cwd.clone(), window, cx);
             }))
+            .when_some(pressed, |row, project| {
+                row.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |root, e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        root.open_placing(project.clone(), e.position, cx);
+                    }),
+                )
+            })
             .child(
                 div()
                     .w(px(14.))
@@ -986,6 +1037,7 @@ impl Root {
                     .child(icons::icon(Icon::Plus, 11., theme::faint())),
             )
             .child("New session")
+            .children(project.map(|project| Self::place_button(key, project, target, cx)))
             .into_any_element()
     }
 
@@ -1147,16 +1199,7 @@ impl Root {
                 .text_color(theme::accent())
                 .child(notice.clone())
                 .into_any_element(),
-            Side::Message(text, danger) => div()
-                .px_2()
-                .text_sm()
-                .text_color(if *danger {
-                    theme::danger()
-                } else {
-                    theme::faint()
-                })
-                .child(text.clone())
-                .into_any_element(),
+            Side::Message(text, danger) => message(text, *danger),
             Side::Section {
                 projects: true,
                 open,
@@ -1177,8 +1220,13 @@ impl Root {
             Side::Archived { key, label, shown } => {
                 Self::archived_row(key, label.clone(), *shown, cx)
             }
-            Side::New { key, at } => match entry(*at) {
-                Some(entry) => Self::new_row(key, entry, cx),
+            Side::New {
+                key,
+                at,
+                project,
+                auto,
+            } => match entry(*at) {
+                Some(entry) => Self::new_row(key, entry, project.as_deref(), auto.as_ref(), cx),
                 None => div().into_any_element(),
             },
             Side::Session {
@@ -1412,6 +1460,21 @@ impl Root {
     }
 }
 
+/// Why the sidebar lists nothing, in red when it went wrong.
+fn message(text: &str, danger: bool) -> AnyElement {
+    let color = if danger {
+        theme::danger()
+    } else {
+        theme::faint()
+    };
+    div()
+        .px_2()
+        .text_sm()
+        .text_color(color)
+        .child(text.to_string())
+        .into_any_element()
+}
+
 /// The sidebar's padding on each side of its rows.
 const SIDE_PAD: f32 = 8.;
 
@@ -1458,9 +1521,13 @@ enum Side {
         label: String,
         shown: bool,
     },
+    /// A row that starts a session: in a project across machines, where
+    /// Auto places it, or else where `at` runs.
     New {
         key: String,
         at: At,
+        project: Option<String>,
+        auto: Option<(String, String)>,
     },
     Session {
         at: At,
@@ -1513,7 +1580,7 @@ fn toggle<T: Eq + Hash>(set: &mut HashSet<T>, key: T) {
 
 /// The sessions of every machine that could be listed, most recently
 /// updated first.
-fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
+pub(crate) fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
     let mut all: Vec<Entry> = machines
         .iter()
         .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_ref().ok()?)))
@@ -1591,7 +1658,7 @@ pub fn machine_projects<'a>(
 /// Sessions grouped by project, in the order given.
 /// Whether a session is archived: closed sessions leave the sidebar
 /// until the reader asks to see them.
-fn archived(s: &SessionInfo) -> bool {
+pub(crate) fn archived(s: &SessionInfo) -> bool {
     s.status == "closed"
 }
 
@@ -1652,10 +1719,10 @@ fn by_project<'a>(sessions: &[Entry<'a>], keys: &Keys) -> Vec<(String, Vec<Entry
 /// The project a session belongs to: its repository's origin remote, or,
 /// from servers that do not report one, the repository another session
 /// in the same directory reports, or that directory.
-struct Keys(HashMap<String, String>);
+pub(crate) struct Keys(HashMap<String, String>);
 
 impl Keys {
-    fn new(entries: &[Entry]) -> Self {
+    pub(crate) fn new(entries: &[Entry]) -> Self {
         Self(
             entries
                 .iter()
@@ -1665,7 +1732,7 @@ impl Keys {
         )
     }
 
-    fn of(&self, s: &SessionInfo) -> String {
+    pub(crate) fn of(&self, s: &SessionInfo) -> String {
         if !s.repo.is_empty() {
             return s.repo.clone();
         }
@@ -1825,6 +1892,7 @@ impl Render for Root {
         style.flex_shrink = Some(0.);
         let sidebar = AnyView::from(self.sidebar_view.clone()).cached(style);
         let menu = self.menu(cx);
+        let placing = self.placing_menu(cx);
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
@@ -1848,6 +1916,7 @@ impl Render for Root {
             .child(main)
             .child(self.halos.clone())
             .children(menu)
+            .children(placing)
             .when(crate::perf::tracing(), |root| {
                 // painted after everything else, so it ends the frame.
                 root.child(
