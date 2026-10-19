@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -294,5 +295,51 @@ func TestStateSaysWhatVoiceHears(t *testing.T) {
 	o := New(Config{Audio: audio.Config{Input: "in.wav"}})
 	if s := o.State(); s.Source != voice.SourceFile {
 		t.Fatalf("test input = %+v", s)
+	}
+}
+
+func TestTheSpokenLineComesBeforeTheTurnItStarts(t *testing.T) {
+	r := newRig(t, nil)
+	s := r.session()
+	s.Claim("mac")
+	r.control(voice.Control{Action: voice.ActionStart, Session: s.Info().ID})
+	r.await(status(voice.StatusLive))
+	v := <-r.voices
+	// the service hands over the request before the line is final.
+	if err := v.cfg.Submit(voice.Request{
+		ID: "del_1", Revision: 1, Text: "do it", HumanText: "please do it",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, ok := v.final("del_1"); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no final result")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	v.cfg.Transcript("user", "please do it", true)
+	r.control(voice.Control{Action: voice.ActionStop})
+	r.await(status(voice.StatusOff))
+	sub, err := s.Subscribe(0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	var order []string
+	for _, e := range sub.Replay {
+		switch {
+		case e.Type == event.TypeVoice && e.Voice.Action == event.VoiceUtterance:
+			order = append(order, e.Voice.Role+": "+e.Voice.Text)
+		case e.Type == event.TypeInput:
+			order = append(order, "input")
+		}
+	}
+	want := []string{"user: please do it", "input"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("order = %q, want %q", order, want)
 	}
 }
