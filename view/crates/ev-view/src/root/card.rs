@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::{Key, Root, entries, is_child, path_key};
-use crate::attention::{self, Mark};
+use crate::attention;
 use crate::cards::clickable;
 use crate::composer::who;
 use crate::icons::{self, Icon};
@@ -309,7 +309,6 @@ impl Root {
         let s = self.listed(key)?;
         let client = self.client(&key.0)?;
         let now = chrono::Utc::now().fixed_offset();
-        let mark = attention::mark(&key.0, s, Some(&self.seen));
         let card = div()
             .id("hover-card")
             .occlude()
@@ -331,7 +330,7 @@ impl Root {
                     Self::hide_card_later(cx);
                 }
             }))
-            .child(heading(s, mark, now))
+            .child(heading(s, now))
             .children(self.decision(key, s, &client, cx))
             .child(self.meta(&key.0, s))
             .child(self.footer(key, s, cx));
@@ -759,17 +758,10 @@ fn menu_row(id: String) -> Stateful<Div> {
 
 /// The card's title, what the session does in words, and its label's
 /// summary.
-fn heading(s: &SessionInfo, mark: Mark, now: ev_protocol::Time) -> Div {
-    let labelled = s.label.as_ref().filter(|l| !l.title.is_empty());
-    let title = match labelled {
-        Some(label) => label.title.clone(),
-        None if s.title.is_empty() => "No input yet".to_string(),
-        None => s.title.lines().next().unwrap_or_default().to_string(),
-    };
-    let color = match mark {
-        Mark::Approval | Mark::Question | Mark::Unread => theme::attention(),
-        Mark::Failed => theme::danger(),
-        Mark::Running | Mark::Quiet => theme::muted(),
+fn heading(s: &SessionInfo, now: ev_protocol::Time) -> Div {
+    let title = match s.display_title() {
+        "" => "No input yet".to_string(),
+        title => title.to_string(),
     };
     let summary = s
         .label
@@ -786,12 +778,10 @@ fn heading(s: &SessionInfo, mark: Mark, now: ev_protocol::Time) -> Div {
                 .line_clamp(2)
                 .child(title),
         )
-        .child(
-            div()
-                .text_color(color)
-                .line_clamp(3)
-                .child(attention::doing(s, now)),
-        )
+        .child(attention::status_line(
+            &attention::status(&attention::Facts::of(s), now),
+            13.,
+        ))
         .children(summary.map(|t| {
             div()
                 .text_size(px(META))
