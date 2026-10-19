@@ -246,7 +246,25 @@ func (m *Manager) scan() ([]string, map[string]*Session, error) {
 			ids = append(ids, id)
 		}
 	}
+	m.forget(ids, loaded)
 	return ids, loaded, nil
+}
+
+// forget drops what the caches hold of logs that are gone or loaded,
+// whose listings no longer come from the file.
+func (m *Manager) forget(ids []string, loaded map[string]*Session) {
+	stored := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if _, ok := loaded[id]; !ok {
+			stored[id] = true
+		}
+	}
+	m.tails.mu.Lock()
+	maps.DeleteFunc(m.tails.logs, func(id string, _ logTail) bool { return !stored[id] })
+	m.tails.mu.Unlock()
+	m.cache.mu.Lock()
+	maps.DeleteFunc(m.cache.logs, func(id string, _ cachedLog) bool { return !stored[id] })
+	m.cache.mu.Unlock()
 }
 
 // Loaded describes the loaded sessions, in no order. It never opens a
