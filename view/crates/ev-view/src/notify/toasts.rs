@@ -185,8 +185,9 @@ impl Render for Toasts {
                 Some(toast(t, n, inbox, &self.inbox, &me))
             })
             .collect();
-        div()
+        let stack = div()
             .id("toasts")
+            .debug_selector(|| "toasts".into())
             .absolute()
             .right(px(8.))
             .bottom(px(12.))
@@ -195,8 +196,10 @@ impl Render for Toasts {
             .flex_col()
             .gap_2()
             .on_hover(cx.listener(|toasts, on: &bool, _, _| toasts.hovered = *on))
-            .children(cards)
-            .into_any_element()
+            .children(cards);
+        // cached views lay out their root separately; anchor the stack
+        // inside a full-window container, not on that root.
+        div().size_full().relative().child(stack).into_any_element()
     }
 }
 
