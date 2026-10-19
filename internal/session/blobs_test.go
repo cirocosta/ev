@@ -95,6 +95,9 @@ func TestBlobsRefuseWhatTheyCannotKeep(t *testing.T) {
 	if _, err := b.put(make([]byte, MaxBlob+1)); err == nil {
 		t.Fatal("an oversized blob was stored")
 	}
+	if _, err := b.put(pngOf(t, maxSide+1, 1)); err == nil {
+		t.Fatal("an image wider than the limit was stored")
+	}
 	small := pngOf(t, 10, 10)
 	b.limit = int64(len(small)) + 10
 	first, err := b.put(small)

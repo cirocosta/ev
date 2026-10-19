@@ -242,16 +242,18 @@ that it holds the file and fills the rest from the bytes, so a client
 cannot misstate them. The user message that delivers the input carries
 the same list. The log names images and never holds their bytes.
 
-Each model request reads the files again and sends them as `input_image`
-parts with a data URL, after the message text. An image whose file is
-gone becomes a note in its place, so the session can go on. Compaction
+Each model request reads the files again and sends the latest 8 images
+as `input_image` parts with a data URL, after their message text; older
+images, and an image whose file is gone, become notes in their place, so
+requests stay small and the session can go on. Compaction
 counts an image as the provider bills it (170 tokens per 512-pixel tile
 after scaling, plus 85) and summarizes it as its name and size; a
 summarized image leaves the context. Clients download images with
 `GET /v1/sessions/{id}/blobs/{ref}`; the bytes never change.
 
-The server takes PNG, JPEG, and GIF, at most 8 MiB per image, 8 per
-input, and 128 MiB per session, uploads that no input names included.
+The server takes PNG, JPEG, and GIF, at most 8 MiB and 8192 pixels a
+side per image, 8 per input, and 128 MiB per session, uploads that no
+input names included.
 Clients scale large screenshots down before they upload them. The
 terminal shows each image as `[image: Screenshot 1, 1.2 MB]`.
 

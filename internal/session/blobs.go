@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -34,6 +35,8 @@ const (
 	// MaxAttachments bounds the attachments of one input.
 	MaxAttachments = 8
 	maxName        = 100
+	// maxSide bounds an image's width and height.
+	maxSide = 8192
 )
 
 var (
@@ -125,14 +128,7 @@ func (b *blobs) resolve(attachments []llm.Attachment) ([]llm.Attachment, error) 
 	}
 	var resolved []llm.Attachment
 	for _, given := range attachments {
-		data, err := b.get(given.Ref)
-		if errors.Is(err, ErrNotFound) {
-			return nil, fmt.Errorf("attachment %q was not uploaded to this session", given.Ref)
-		}
-		if err != nil {
-			return nil, err
-		}
-		a, err := describe(data)
+		a, err := b.stat(given.Ref)
 		if err != nil {
 			return nil, err
 		}
@@ -142,24 +138,57 @@ func (b *blobs) resolve(attachments []llm.Attachment) ([]llm.Attachment, error) 
 	return resolved, nil
 }
 
+// stat describes a stored attachment from its header, without reading
+// all of it.
+func (b *blobs) stat(ref string) (llm.Attachment, error) {
+	file, err := os.Open(filepath.Join(b.dir, ref))
+	if !validRef(ref) || errors.Is(err, fs.ErrNotExist) {
+		return llm.Attachment{}, fmt.Errorf("attachment %q was not uploaded to this session", ref)
+	}
+	if err != nil {
+		return llm.Attachment{}, err
+	}
+	defer func() { _ = file.Close() }() // read-only.
+	info, err := file.Stat()
+	if err != nil {
+		return llm.Attachment{}, err
+	}
+	return describeFrom(file, info.Size())
+}
+
 // describe reads the type, size, and dimensions of an image.
 func describe(data []byte) (llm.Attachment, error) {
-	mime := http.DetectContentType(data)
+	return describeFrom(bytes.NewReader(data), int64(len(data)))
+}
+
+// describeFrom reads the type and dimensions of an image of size bytes
+// from its header.
+func describeFrom(r io.ReadSeeker, size int64) (llm.Attachment, error) {
+	head := make([]byte, 512)
+	n, err := io.ReadFull(r, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return llm.Attachment{}, errImageFormat
+	}
+	mime := http.DetectContentType(head[:n])
 	switch mime {
 	case "image/png", "image/jpeg", "image/gif":
 	default:
 		return llm.Attachment{}, errImageFormat
 	}
-	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return llm.Attachment{}, err
+	}
+	config, _, err := image.DecodeConfig(r)
 	if err != nil {
 		return llm.Attachment{}, fmt.Errorf("%w: %w", errImageFormat, err)
 	}
-	return llm.Attachment{
-		Mime:   mime,
-		Size:   int64(len(data)),
-		Width:  config.Width,
-		Height: config.Height,
-	}, nil
+	if config.Width < 1 || config.Height < 1 || config.Width > maxSide || config.Height > maxSide {
+		return llm.Attachment{}, fmt.Errorf(
+			"an image may have at most %d pixels on a side",
+			maxSide,
+		)
+	}
+	return llm.Attachment{Mime: mime, Size: size, Width: config.Width, Height: config.Height}, nil
 }
 
 // cleanName keeps one short line of a name.

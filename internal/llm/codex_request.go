@@ -69,8 +69,9 @@ func (c *Codex) body(request Request) ([]byte, error) {
 	if c.effort != "" && c.effort != "auto" {
 		body.Reasoning = &responseReasoning{Effort: c.effort, Summary: "auto"}
 	}
+	images := &imageBudget{blob: request.Blob, skip: countImages(request.Messages) - maxImages}
 	for _, message := range request.Messages {
-		body.Input = append(body.Input, c.inputItems(message, request.Blob)...)
+		body.Input = append(body.Input, c.inputItems(message, images)...)
 	}
 	for _, tool := range request.Tools {
 		body.Tools = append(body.Tools, responseTool{
@@ -85,7 +86,7 @@ func (c *Codex) body(request Request) ([]byte, error) {
 
 // inputItems maps one message to replay items, then text and images,
 // then tool calls. replay is sent only to the model that produced it.
-func (c *Codex) inputItems(message Message, blob func(string) ([]byte, error)) []any {
+func (c *Codex) inputItems(message Message, images *imageBudget) []any {
 	var items []any
 	if message.Replay != nil && message.Replay.Model == c.model {
 		for _, item := range message.Replay.Items {
@@ -100,7 +101,7 @@ func (c *Codex) inputItems(message Message, blob func(string) ([]byte, error)) [
 			Output: &output,
 		})
 	}
-	if content := messageContent(message, blob); len(content) > 0 {
+	if content := messageContent(message, images); len(content) > 0 {
 		items = append(items, responseItem{
 			Type:    "message",
 			Role:    message.Role,
@@ -119,7 +120,7 @@ func (c *Codex) inputItems(message Message, blob func(string) ([]byte, error)) [
 }
 
 // messageContent is the text of a message, then its images.
-func messageContent(message Message, blob func(string) ([]byte, error)) []responsePart {
+func messageContent(message Message, images *imageBudget) []responsePart {
 	var content []responsePart
 	if message.Text != "" {
 		kind := "input_text"
@@ -129,19 +130,45 @@ func messageContent(message Message, blob func(string) ([]byte, error)) []respon
 		content = append(content, responsePart{Type: kind, Text: message.Text})
 	}
 	for _, a := range message.Attachments {
-		content = append(content, imagePart(a, blob))
+		content = append(content, images.part(a))
 	}
 	return content
 }
 
-// imagePart sends an attachment as an image the model sees. An image
-// whose bytes cannot be read becomes a note, so that one lost file does
-// not stop the session.
-func imagePart(a Attachment, blob func(string) ([]byte, error)) responsePart {
+// maxImages bounds the images of one request: the latest go as images,
+// older ones as notes, so that a long session's requests stay small.
+const maxImages = 8
+
+// imageBudget turns the attachments of a request into parts, the first
+// skip of them as notes.
+type imageBudget struct {
+	blob func(string) ([]byte, error)
+	skip int
+}
+
+func countImages(messages []Message) int {
+	n := 0
+	for _, m := range messages {
+		n += len(m.Attachments)
+	}
+	return n
+}
+
+// part sends an attachment as an image the model sees. An older image,
+// or one whose bytes cannot be read, becomes a note, so that one lost
+// file does not stop the session.
+func (b *imageBudget) part(a Attachment) responsePart {
+	if b.skip > 0 {
+		b.skip--
+		return responsePart{
+			Type: "input_text",
+			Text: fmt.Sprintf("[image %q was shown earlier and is left out now]", a.Name),
+		}
+	}
 	err := errors.New("no blob store")
-	if blob != nil {
+	if b.blob != nil {
 		var data []byte
-		if data, err = blob(a.Ref); err == nil {
+		if data, err = b.blob(a.Ref); err == nil {
 			return responsePart{
 				Type:     "input_image",
 				ImageURL: "data:" + a.Mime + ";base64," + base64.StdEncoding.EncodeToString(data),

@@ -334,10 +334,15 @@ func (h *handler) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, session.MaxBlob))
-	if err != nil {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
 		fail(w, http.StatusRequestEntityTooLarge, CodeInvalid, fmt.Errorf(
-			"an attachment may have at most %d MB: %w", session.MaxBlob>>20, err,
+			"an attachment may have at most %d MB", session.MaxBlob>>20,
 		))
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusBadRequest, CodeInvalid, fmt.Errorf("read the attachment: %w", err))
 		return
 	}
 	attachment, err := s.PutBlob(data)
