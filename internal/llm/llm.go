@@ -29,6 +29,21 @@ type Message struct {
 	// Replay holds opaque provider items, such as encrypted reasoning, that
 	// are sent back verbatim with this message to the same model.
 	Replay *Replay `json:"replay,omitzero"`
+	// Attachments are images of a user message. The message names them;
+	// their bytes stay in the session's blob store.
+	Attachments []Attachment `json:"attachments,omitzero"`
+}
+
+// Attachment is an image a user sent, named by Ref, the hex SHA-256 of
+// its bytes. Name is what the user called it; the server fills the
+// rest from the bytes.
+type Attachment struct {
+	Ref    string `json:"ref"`
+	Name   string `json:"name"`
+	Mime   string `json:"mime"`
+	Size   int64  `json:"size"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
 }
 
 // ToolCall is a model request to run a tool. Arguments is a JSON object.
@@ -58,6 +73,9 @@ type Request struct {
 	Instructions string
 	Messages     []Message
 	Tools        []ToolSpec
+	// Blob returns the bytes of an attachment by its ref; nil when the
+	// conversation has none.
+	Blob func(ref string) ([]byte, error)
 }
 
 // Usage counts the tokens of one response, or of several added up.

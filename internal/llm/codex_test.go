@@ -521,3 +521,35 @@ func TestCodexRetries(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestCodexSendsAttachmentsAsImages checks that a user message's images
+// go as input_image data URLs after its text, and that an image whose
+// bytes are gone becomes a note rather than a failed request.
+func TestCodexSendsAttachmentsAsImages(t *testing.T) {
+	codex := newCodex(t, ownedHome(t, "tok-1"), "", nil)
+	blob := func(ref string) ([]byte, error) {
+		if ref == "gone" {
+			return nil, errors.New("missing")
+		}
+		return []byte("PNG!"), nil
+	}
+	body, err := codex.body(Request{
+		Messages: []Message{{Role: User, Text: "look", Attachments: []Attachment{
+			{Ref: "a1", Name: "Screenshot 1", Mime: "image/png"},
+			{Ref: "gone", Name: "old.png", Mime: "image/png"},
+		}}},
+		Blob: blob,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, got["input"], `[{"type":"message","role":"user","content":[
+		{"type":"input_text","text":"look"},
+		{"type":"input_image","image_url":"data:image/png;base64,UE5HIQ=="},
+		{"type":"input_text","text":"[image \"old.png\" is no longer available: missing]"}
+	]}]`)
+}
