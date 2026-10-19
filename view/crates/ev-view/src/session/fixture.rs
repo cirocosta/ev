@@ -66,6 +66,7 @@ fn hunk(h: usize) -> Value {
 
 /// A session of `turns` turns, each a question with one image of its own,
 /// sized from wide to tall, and a short answer.
+#[cfg(feature = "perf")]
 pub fn image_session(turns: usize) -> Vec<Event> {
     let time = "2026-10-18T21:41:58Z";
     let mut values = vec![
@@ -103,11 +104,13 @@ pub fn image_session(turns: usize) -> Vec<Event> {
 }
 
 /// The ref of the image of turn `t`.
+#[cfg(feature = "perf")]
 pub fn image_ref(t: usize) -> String {
     format!("{t:064x}")
 }
 
 /// The size of the image of turn `t`: screenshots of many shapes.
+#[cfg(feature = "perf")]
 pub fn image_size(t: usize) -> (u32, u32) {
     [
         (2048, 1280),
