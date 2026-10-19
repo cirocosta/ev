@@ -24,7 +24,7 @@ use ev_protocol::{Answer, Change, Decision, Input, Meta, MetaChange, Parent, Que
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub use follow::Signal;
+pub use follow::{Signal, read_events};
 pub use http::Endpoint;
 pub use memory::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
 pub use notify::{
