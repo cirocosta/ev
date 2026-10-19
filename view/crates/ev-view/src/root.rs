@@ -97,6 +97,12 @@ pub struct Root {
     /// The row under the pointer, the session whose hover card shows,
     /// and whether the pointer is on that card.
     hover: Option<Key>,
+    /// The project header under the pointer, by id: the only one with a
+    /// memory button.
+    header_hover: Option<String>,
+    /// What the sidebar found that the empty pane shows, from the last
+    /// time the sidebar drew; the pane takes it.
+    facts: std::cell::RefCell<Option<Facts>>,
     card: Option<Key>,
     card_hovered: bool,
     /// The context menu's session, and where the pointer opened it.
@@ -213,6 +219,8 @@ impl Root {
             scroll_to: None,
             seen,
             hover: None,
+            header_hover: None,
+            facts: std::cell::RefCell::default(),
             card: None,
             card_hovered: false,
             menu: None,
@@ -811,12 +819,18 @@ impl Root {
             });
         }
         let keys = Keys::new(&all);
+        let needing = self.needing(&all);
+        // the empty pane draws after the sidebar and says the same.
+        *self.facts.borrow_mut() = Some(Facts {
+            waiting: needing,
+            start: self.start_of(&all, &keys),
+        });
         out.push(SideRow::new(
             0.,
             Side::Section {
                 projects: true,
                 open: !self.projects_folded,
-                needing: self.needing(&all),
+                needing,
             },
         ));
         let mut found = None;
@@ -1088,13 +1102,15 @@ impl Root {
         id: String,
         key: &str,
         (count, needing): (usize, usize),
-        open: bool,
+        (open, hovered): (bool, bool),
         cx: &mut Context<Self>,
         on_toggle: impl Fn(&mut Self) + 'static,
     ) -> AnyElement {
-        let group = format!("project-{id}");
         // a project keyed by its origin has memory; a local path has none.
-        let memory = (!key.starts_with('/') && key.contains('/')).then(|| {
+        let has_memory = !key.starts_with('/') && key.contains('/');
+        // only the header under the pointer builds its memory button, so
+        // the headers in view build no hidden ones.
+        let memory = (has_memory && hovered).then(|| {
             let key = key.to_string();
             clickable(gpui::ElementId::Name(format!("memory-{id}").into()))
                 .absolute()
@@ -1105,8 +1121,6 @@ impl Root {
                 .items_center()
                 .justify_center()
                 .rounded(px(4.))
-                .opacity(0.)
-                .group_hover(group.clone(), |b| b.opacity(1.))
                 .hover(|b| b.bg(theme::selected()))
                 .on_click(cx.listener(move |root, _, _, cx| root.show_memory(&key, cx)))
                 .child(crate::icons::icon(
@@ -1115,7 +1129,16 @@ impl Root {
                     theme::faint(),
                 ))
         });
+        let hover_id = id.clone();
         let header = clickable(gpui::ElementId::Name(id.into()))
+            .on_hover(cx.listener(move |root, on: &bool, _, cx| {
+                if *on {
+                    root.header_hover = Some(hover_id.clone());
+                } else if root.header_hover.as_ref() == Some(&hover_id) {
+                    root.header_hover = None;
+                }
+                cx.notify();
+            }))
             .flex()
             .items_center()
             .h(px(28.))
@@ -1141,14 +1164,16 @@ impl Root {
                 (needing > 0 && !open)
                     .then(|| div().ml_2().mr_1().child(attention::badge(needing))),
             )
-            .when(memory.is_some(), |h| h.child(div().w(px(20.)).flex_none()))
+            .when(has_memory, |h| h.child(div().w(px(20.)).flex_none()))
             .child(div().pl_2().child(chevron(open)));
-        div()
-            .group(group)
-            .relative()
-            .child(header)
-            .children(memory)
-            .into_any_element()
+        match memory {
+            Some(memory) => div()
+                .relative()
+                .child(header)
+                .child(memory)
+                .into_any_element(),
+            None => header.into_any_element(),
+        }
     }
 
     /// A project's sessions: the live ones, then a row that shows the
@@ -1250,18 +1275,34 @@ impl Root {
     /// default settings, and opens it.
     /// The main pane with no session open: what to do next, in a calm
     /// centered card, with the actions that help most right now.
+    /// The newest live project whose Auto choice can start a session, as
+    /// its key, machine and directory.
+    fn start_of(&self, all: &[Entry], keys: &Keys) -> Option<(String, String, String)> {
+        all.iter().filter(|e| !archived(e.1)).find_map(|e| {
+            let key = keys.of(e.1);
+            let choice = self.placements.projects.get(&key)?.auto()?;
+            Some((key, choice.machine.clone(), choice.cwd.clone()?))
+        })
+    }
+
     fn empty_state(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let all = self
-            .machines
-            .as_ref()
-            .map(|m| entries(m))
-            .unwrap_or_default();
+        // when the sidebar listed what the pane needs, only whether any
+        // session exists is left to know.
+        let all = if self.facts.borrow().is_some() {
+            Vec::new()
+        } else {
+            self.machines
+                .as_ref()
+                .map(|m| entries(m))
+                .unwrap_or_default()
+        };
+        let any = self.facts.borrow().is_some() || !all.is_empty();
         let (title, body) = match &self.machines {
             Err(_) => (
                 "No ev server",
                 "Start one with ev serve on this machine; the window finds it on its own.",
             ),
-            Ok(_) if all.is_empty() => (
+            Ok(_) if !any => (
                 "No sessions yet",
                 "Start a session in a project, here or on any machine of the cluster.",
             ),
@@ -1270,14 +1311,13 @@ impl Root {
                 "Pick a session from the sidebar, or start a new one.",
             ),
         };
-        // the newest live project whose Auto choice can start a session.
-        let keys = Keys::new(&all);
-        let start = all.iter().filter(|e| !archived(e.1)).find_map(|e| {
-            let key = keys.of(e.1);
-            let choice = self.placements.projects.get(&key)?.auto()?;
-            Some((key, choice.machine.clone(), choice.cwd.clone()?))
-        });
-        let waiting = self.needing(&all);
+        let Facts { waiting, start } = match self.facts.borrow_mut().take() {
+            Some(facts) => facts,
+            None => Facts {
+                waiting: self.needing(&all),
+                start: self.start_of(&all, &Keys::new(&all)),
+            },
+        };
         let mut actions = div().flex().items_center().gap_2();
         let mut caption = None;
         if let Some((key, machine, cwd)) = start {
@@ -1415,6 +1455,7 @@ impl Root {
 
     /// A project's header, which folds what `which` names.
     fn project_row(
+        &self,
         id: &str,
         key: &str,
         count: (usize, usize),
@@ -1423,11 +1464,12 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let which = which.clone();
+        let hovered = self.header_hover.as_deref() == Some(id);
         Self::project_header(
             id.to_string(),
             key,
             count,
-            open,
+            (open, hovered),
             cx,
             move |root| match &which {
                 Toggle::Project(key) => toggle(&mut root.opened_projects, key.clone()),
@@ -1480,7 +1522,7 @@ impl Root {
                 count,
                 open,
                 toggle,
-            } => Self::project_row(id, key, *count, *open, toggle, cx),
+            } => self.project_row(id, key, *count, *open, toggle, cx),
             Side::Archived { key, label, shown } => {
                 Self::archived_row(key, label.clone(), *shown, cx)
             }
@@ -1748,6 +1790,12 @@ const ROW_INSET: f32 = 8.;
 
 /// How far a group's rows sit in from their header's text.
 const INDENT: f32 = 16.;
+
+/// What the empty pane says of the listed sessions.
+struct Facts {
+    waiting: usize,
+    start: Option<(String, String, String)>,
+}
 
 /// A row of the sidebar's list. The list draws only the rows in view, so
 /// a row holds what draws it, not elements.
