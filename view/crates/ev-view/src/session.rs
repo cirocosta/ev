@@ -443,6 +443,7 @@ pub fn short(id: &str) -> &str {
     id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
 }
 
+mod anchoring;
 mod asking;
 mod attaching;
 mod bar;
@@ -457,6 +458,7 @@ mod listing;
 mod naming;
 #[cfg(feature = "perf")]
 pub mod perf;
+mod quoting;
 mod reviewing;
 mod rows;
 mod steering;
