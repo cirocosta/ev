@@ -1003,7 +1003,27 @@ pub struct Answer {
     pub takes: Option<&'static str>,
 }
 
+/// The lines of an approval's effect that show while it waits; a longer
+/// effect folds to them, with a link that shows the rest.
+const EFFECT_LINES: usize = 4;
+
+/// What an approval's effect shows: its first lines unless `full`, and
+/// how many lines it leaves out. A line that runs on wraps.
+pub fn effect_shown(effect: &str, full: bool) -> (String, usize) {
+    let effect = effect.trim();
+    let lines = effect.lines().count();
+    if full || lines <= EFFECT_LINES + 1 {
+        return (effect.to_string(), 0);
+    }
+    let shown = effect.lines().take(EFFECT_LINES).collect::<Vec<_>>();
+    (shown.join("\n"), lines - EFFECT_LINES)
+}
+
+/// An approval: its state and tool on one line; while it waits, what it
+/// would do, wrapped and folded to a few lines, and the buttons. A decided
+/// approval keeps one line, with the first line of its effect.
 pub fn approval(
+    (row, key, full): (usize, Key, bool),
     approval: &Approval,
     decision: Option<&Decision>,
     answer: Answer,
@@ -1014,6 +1034,19 @@ pub fn approval(
         Some(d) if !d.reason.is_empty() => (capitalize(&d.reason), theme::faint()),
         Some(_) => ("Denied".to_string(), theme::danger()),
         None => ("Waiting for approval".to_string(), theme::accent()),
+    };
+    let waiting = decision.is_none() && answer.open;
+    let summary = if waiting {
+        approval.tool.clone()
+    } else {
+        let effect = approval.effect.trim();
+        let first = effect.lines().next().unwrap_or_default();
+        let more = if effect.lines().nth(1).is_some() {
+            " ..."
+        } else {
+            ""
+        };
+        format!("{} \u{b7} {first}{more}", approval.tool)
     };
     let line = div()
         .flex()
@@ -1029,10 +1062,7 @@ pub fn approval(
                 .min_w_0()
                 .truncate()
                 .text_color(theme::muted())
-                .child(SharedString::from(format!(
-                    "{} · {}",
-                    approval.tool, approval.effect
-                ))),
+                .child(SharedString::from(summary)),
         );
     if decision.is_some() || !answer.open {
         return line.into_any_element();
@@ -1062,6 +1092,7 @@ pub fn approval(
             })
             .child(label)
     };
+    let effect = effect_block((row, key, full), &approval.effect, view);
     let mut actions = div()
         .ml(px(22.))
         .mt_1()
@@ -1091,8 +1122,46 @@ pub fn approval(
         .flex()
         .flex_col()
         .child(line)
+        .child(effect)
         .child(actions)
         .into_any_element()
+}
+
+/// What a waiting approval would do, in its own words, folded to a few
+/// lines with a link that shows the rest.
+fn effect_block(
+    (row, key, full): (usize, Key, bool),
+    effect: &str,
+    view: &Entity<SessionView>,
+) -> Div {
+    let (shown, hidden) = effect_shown(effect, full);
+    let long = hidden > 0 || (full && effect.trim().lines().count() > EFFECT_LINES + 1);
+    div()
+        .ml(px(22.))
+        .mr_2()
+        .text_size(px(theme::SMALL))
+        .text_color(theme::muted())
+        .font_family(theme::MONO)
+        .child(SharedString::from(shown))
+        .children(long.then(|| {
+            let view = view.clone();
+            div().pt_0p5().flex().child(
+                clickable(ElementId::NamedInteger("effect".into(), row as u64))
+                    .px_1()
+                    .mx(px(-4.))
+                    .rounded_sm()
+                    .font_family(theme::SANS)
+                    .text_xs()
+                    .text_color(theme::link())
+                    .hover(|b| b.bg(theme::hover()))
+                    .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_full(key, cx)))
+                    .child(if full {
+                        "Show less".to_string()
+                    } else {
+                        format!("Show all ({hidden} more lines)")
+                    }),
+            )
+        }))
 }
 
 pub fn capitalize(text: &str) -> String {
@@ -1124,6 +1193,27 @@ pub fn note(note: &Note) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_effect_folds_to_its_first_lines() {
+        let short = "run make test\nin /w";
+        assert_eq!(effect_shown(short, false), (short.to_string(), 0));
+        let long = (1..=9)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (shown, hidden) = effect_shown(&long, false);
+        assert_eq!(shown.lines().count(), EFFECT_LINES);
+        assert_eq!(hidden, 9 - EFFECT_LINES);
+        assert_eq!(effect_shown(&long, true), (long.clone(), 0));
+        // one line more than the fold shows whole: a link for one line
+        // saves nothing.
+        let five = (1..=5)
+            .map(|i| format!("l{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(effect_shown(&five, false).1, 0);
+    }
     use ev_protocol::{ToolCall, ToolResult};
     use serde_json::json;
 

@@ -2056,7 +2056,8 @@ impl SessionView {
                         takes: None,
                     },
                 };
-                cards::approval(approval, decision.as_ref(), answer, view)
+                let full = self.folds.full.contains(&key);
+                cards::approval((ix, key, full), approval, decision.as_ref(), answer, view)
             }
             Some(Item::Question {
                 question, answer, ..
@@ -2790,7 +2791,9 @@ fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
                 | u64::from(folds.calls.contains(&key)) << 1
                 | u64::from(folds.full.contains(&key)) << 2
         }
-        Some(Item::Approval { decision, .. }) => u64::from(decision.is_some()),
+        Some(Item::Approval { decision, .. }) => {
+            u64::from(decision.is_some()) | u64::from(folds.full.contains(&key)) << 1
+        }
         Some(Item::Question { answer, .. }) => {
             u64::from(answer.is_some()) | u64::from(folds.calls.contains(&key)) << 1
         }
@@ -3201,6 +3204,31 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    /// Showing all of an approval's effect changes its row's shape, so
+    /// the list measures it again rather than drawing it over the next.
+    #[test]
+    fn an_unfolded_effect_measures_its_row_again() {
+        let t = transcript("approval");
+        let (entry, item) = t
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(e, entry)| match entry {
+                Entry::Turn(turn) => turn
+                    .items
+                    .iter()
+                    .position(|i| matches!(i, Item::Approval { .. }))
+                    .map(|i| (e, i)),
+                Entry::Note(_) => None,
+            })
+            .expect("an approval");
+        let row = Row::Item(entry, item);
+        let mut folds = Folds::default();
+        let folded = shape(&t, &folds, &HashMap::new(), row);
+        folds.full.insert(Key::top(entry, item));
+        assert_ne!(shape(&t, &folds, &HashMap::new(), row), folded);
     }
 
     fn transcript(name: &str) -> Transcript {
