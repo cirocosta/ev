@@ -263,3 +263,29 @@ func tokenClaims(token string) (time.Time, string, error) {
 	}
 	return time.Unix(claims.Expires, 0), claims.Auth.AccountID, nil
 }
+
+// CodexCredentials gives the ChatGPT subscription credentials that the
+// Codex provider uses to other subscription services, such as voice.
+type CodexCredentials struct {
+	auth *codexAuth
+}
+
+// NewCodexCredentials reads credentials as NewCodex does: home is the ev
+// configuration directory, codexHome the Codex CLI directory.
+func NewCodexCredentials(home, codexHome string) *CodexCredentials {
+	client := &http.Client{
+		Transport: modelTransport(),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return &CodexCredentials{auth: &codexAuth{home: home, codexHome: codexHome, client: client}}
+}
+
+// Get returns an access token and its account, refreshing ev-owned
+// credentials when they expired or when force says the service rejected
+// them.
+func (c *CodexCredentials) Get(ctx context.Context, force bool) (token, account string, err error) {
+	credentials, err := c.auth.credentials(ctx, force)
+	return credentials.token, credentials.account, err
+}
