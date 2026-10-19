@@ -433,15 +433,14 @@ fn crumbs(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Option<Di
 
 /// The fill of a span of `kind`: calm, and quieter for what waits.
 fn color(kind: Kind) -> Rgba {
-    let with = |c: Rgba, a: f32| Rgba { a, ..c };
     match kind {
         Kind::Session | Kind::Turn => theme::selected(),
         Kind::Model => theme::model(),
-        Kind::Tool => with(theme::tool(), 0.85),
-        Kind::Subagent => with(theme::tool(), 0.45),
-        Kind::Approval => with(theme::accent(), 0.45),
-        Kind::Queued => with(theme::accent(), 0.2),
-        Kind::Compact => with(theme::model(), 0.55),
+        Kind::Tool => theme::fade(theme::tool(), 0.85),
+        Kind::Subagent => theme::fade(theme::tool(), 0.45),
+        Kind::Approval => theme::fade(theme::accent(), 0.45),
+        Kind::Queued => theme::fade(theme::accent(), 0.2),
+        Kind::Compact => theme::fade(theme::model(), 0.55),
     }
 }
 
@@ -651,10 +650,7 @@ fn paint_streaming(b: Bounds<Pixels>, row: usize, (x0, x1): (f32, f32), window: 
             b.origin + point(px(x0), px(y)),
             size(px(x1 - x0 - 1.), px(ROW - 1.)),
         ),
-        Rgba {
-            a: 0.35,
-            ..theme::raised()
-        },
+        theme::fade(theme::raised(), 0.35),
     );
     quad.corner_radii = gpui::Corners {
         top_right: px(3.),
@@ -686,10 +682,7 @@ fn paint_cached(
             b.origin + point(px(x0 + 2.), px(y)),
             size(px(width), px(1.5)),
         ),
-        Rgba {
-            a: 0.3,
-            ..theme::text()
-        },
+        theme::fade(theme::text(), 0.3),
     ));
 }
 

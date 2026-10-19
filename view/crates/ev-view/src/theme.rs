@@ -214,6 +214,11 @@ pub fn on_attention() -> Rgba {
     rgb(0x00ff_ffff)
 }
 
+/// `color` at `alpha`, for tints and washes over another fill.
+pub fn fade(color: Rgba, alpha: f32) -> Rgba {
+    Rgba { a: alpha, ..color }
+}
+
 /// The color of a part of a diagram.
 pub fn diagram(role: ev_mermaid::Role) -> Rgba {
     use ev_mermaid::Role;
