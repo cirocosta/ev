@@ -46,16 +46,24 @@ impl SessionView {
             return empty();
         };
         let entries = &self.transcript.entries;
-        let Some(Entry::Turn(turn)) = entries.get(row_entry(row)) else {
-            return match (row, entries.get(row_entry(row))) {
-                (Row::Note(_), Some(Entry::Note(note))) => pad(cards::note(note), 16.),
-                _ => empty(),
-            };
-        };
         let previous = ix
             .checked_sub(1)
             .and_then(|i| self.rows.get(i))
             .map(|r| r.0);
+        let Some(Entry::Turn(turn)) = entries.get(row_entry(row)) else {
+            return match (row, entries.get(row_entry(row))) {
+                (Row::Note(_), Some(Entry::Note(note))) => {
+                    let top = if self.spoken_row(previous) && spoken(note) {
+                        6.
+                    } else {
+                        16.
+                    };
+                    pad(cards::note(note), top)
+                }
+                (Row::Voice(_, line), _) => self.voice_line_row(line, previous),
+                _ => empty(),
+            };
+        };
         let body = match row {
             Row::Turn(entry) => {
                 let collapsed = (!self.folds.open.contains(&entry)).then(|| {
@@ -95,7 +103,7 @@ impl SessionView {
                 self.item_card(ix, Key::top(entry, item), turn.items.get(item), view)
             }
             Row::Stream(_, part) => self.stream_card(ix, part, view),
-            Row::Note(_) => empty(),
+            Row::Note(_) | Row::Voice(..) => empty(),
         };
         let top = self.spacing(row, previous);
         if let Row::Nested(..) = row {
@@ -213,17 +221,7 @@ impl SessionView {
                 input,
                 attachments,
                 ..
-            }) => {
-                let card = if let Some(review) = self.review_of(input) {
-                    self.review_prompt(ix, key, review, text, view)
-                } else {
-                    self.user_card(ix, key, text, attachments, view)
-                };
-                if top {
-                    return self.anchored(ix, whole, card, view);
-                }
-                card
-            }
+            }) => self.user_item(ix, key, (text, input, attachments), view),
             Some(Item::Assistant {
                 text,
                 interrupted,
@@ -297,6 +295,59 @@ impl SessionView {
             }
             Some(Item::Note(note)) => cards::note(note),
             None => div().into_any_element(),
+        }
+    }
+
+    /// A prompt of this session or of a child: a review reads as its
+    /// comments, and a voice delegation carries its mark.
+    fn user_item(
+        &self,
+        ix: usize,
+        key: Key,
+        (text, input, attachments): (&str, &str, &[ev_protocol::Attachment]),
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        let mut card = if let Some(review) = self.review_of(input) {
+            self.review_prompt(ix, key, review, text, view)
+        } else {
+            self.user_card(ix, key, text, attachments, view)
+        };
+        if key.call.is_some() {
+            return card;
+        }
+        if let Some(status) = self.delegation(input) {
+            card = div()
+                .flex()
+                .flex_col()
+                .child(card)
+                .child(crate::voice::delegation(&status))
+                .into_any_element();
+        }
+        let whole = review::Spot {
+            entry: key.entry,
+            item: key.item,
+            part: review::Part::Whole,
+        };
+        self.anchored(ix, whole, card, view)
+    }
+
+    /// A line being spoken, after every entry.
+    fn voice_line_row(&self, line: usize, previous: Option<Row>) -> AnyElement {
+        let Some(line) = self.voice_lines.get(line) else {
+            return div().into_any_element();
+        };
+        let top = if self.spoken_row(previous) { 6. } else { 16. };
+        pad(crate::voice::spoken(&line.role, &line.text, true), top)
+    }
+
+    /// Whether a row is a line of the voice, so the next one sits close.
+    fn spoken_row(&self, row: Option<Row>) -> bool {
+        match row {
+            Some(Row::Voice(..)) => true,
+            Some(Row::Note(e)) => {
+                matches!(self.transcript.entries.get(e), Some(Entry::Note(note)) if spoken(note))
+            }
+            _ => false,
         }
     }
 
@@ -535,6 +586,11 @@ fn pad(body: AnyElement, top: f32) -> AnyElement {
                 .child(body),
         )
         .into_any_element()
+}
+
+/// Whether a note is a line spoken in the voice.
+fn spoken(note: &ev_protocol::Note) -> bool {
+    matches!(note, ev_protocol::Note::Voice { voice, .. } if voice.action == ev_protocol::VOICE_UTTERANCE)
 }
 
 /// What the reader asked in a turn, shown when it is folded.

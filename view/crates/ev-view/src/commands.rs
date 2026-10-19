@@ -2,6 +2,7 @@
 //! suggest, as a cheap filter over a short list.
 
 use crate::goal::Stand;
+use crate::session::Here;
 
 /// A command the message box runs instead of sending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,11 +16,12 @@ pub enum Command {
     Unfold,
     Timeline,
     Goal,
+    Voice,
     Help,
 }
 
 /// Every command, by name, with a line that says what it does.
-pub const COMMANDS: [(Command, &str, &str); 10] = [
+pub const COMMANDS: [(Command, &str, &str); 11] = [
     (Command::New, "/new", "Start a session in this directory"),
     (
         Command::Model,
@@ -33,6 +35,7 @@ pub const COMMANDS: [(Command, &str, &str); 10] = [
         "/goal",
         "Keep working toward an objective until Jev verifies it",
     ),
+    (Command::Voice, "/voice", "Talk to this session"),
     (Command::Fold, "/fold", "Fold every turn"),
     (Command::Unfold, "/unfold", "Unfold every turn"),
     (Command::Timeline, "/timeline", "Show or hide the timeline"),
@@ -83,6 +86,8 @@ pub struct Choices<'a> {
     pub effort: &'a str,
     /// Where the session's goal stands, if it has one.
     pub goal: Option<Stand>,
+    /// Where the voice stands on the session.
+    pub voice: Here,
 }
 
 /// The suggestions for the text of the box, best first; `None` when the
@@ -93,9 +98,12 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
         return None;
     }
     let Some((name, arg)) = rest.split_once(' ') else {
-        return Some(commands(rest));
+        return Some(commands(rest, choices.voice));
     };
     let (command, ..) = COMMANDS.iter().find(|(_, n, _)| n[1..] == *name)?;
+    if *command == Command::Voice {
+        return Some(voice_suggestions(arg.trim(), choices.voice));
+    }
     if !command.takes_choice() {
         return None;
     }
@@ -176,8 +184,29 @@ fn goal_suggestions(arg: &str, stand: Option<Stand>) -> Vec<Suggestion> {
     out
 }
 
-fn commands(typed: &str) -> Vec<Suggestion> {
-    ranked(COMMANDS.iter(), typed, |(_, name, _)| &name[1..])
+/// What `/voice` offers: starting it here, or muting and ending it.
+fn voice_suggestions(arg: &str, here: Here) -> Vec<Suggestion> {
+    let actions: &[(&str, &str)] = match here {
+        Here::Off => &[("on", "Start talking to this session")],
+        Here::Live => &[("mute", "Mute the microphone"), ("off", "End the voice")],
+        Here::Muted => &[
+            ("unmute", "Unmute the microphone"),
+            ("off", "End the voice"),
+        ],
+    };
+    ranked(actions.iter(), arg, |(name, _)| name)
+        .into_iter()
+        .map(|(name, detail)| Suggestion {
+            label: format!("/voice {name}"),
+            detail: (*detail).to_string(),
+            pick: Pick::With(Command::Voice, (*name).to_string()),
+            current: false,
+        })
+        .collect()
+}
+
+fn commands(typed: &str, voice: Here) -> Vec<Suggestion> {
+    let mut out: Vec<Suggestion> = ranked(COMMANDS.iter(), typed, |(_, name, _)| &name[1..])
         .into_iter()
         .map(|&(command, name, detail)| Suggestion {
             label: name.to_string(),
@@ -189,7 +218,14 @@ fn commands(typed: &str) -> Vec<Suggestion> {
             },
             current: false,
         })
-        .collect()
+        .collect();
+    // while the voice is on here, its chip offers what can be done to it.
+    if voice != Here::Off
+        && let Some(at) = out.iter().position(|s| s.pick == Pick::Run(Command::Voice))
+    {
+        out.splice(at..=at, voice_suggestions("", voice));
+    }
+    out
 }
 
 /// The items whose key starts with `typed`, then those that hold it,
@@ -224,6 +260,7 @@ mod tests {
             model: "gpt-5",
             effort: "low",
             goal: None,
+            voice: Here::Off,
         }
     }
 
@@ -248,7 +285,15 @@ mod tests {
         assert_eq!(labels("/old").unwrap(), ["/fold", "/unfold"]);
         assert_eq!(
             labels("/e").unwrap(),
-            ["/effort", "/new", "/model", "/timeline", "/close", "/help"]
+            [
+                "/effort",
+                "/new",
+                "/model",
+                "/voice",
+                "/timeline",
+                "/close",
+                "/help"
+            ]
         );
         assert_eq!(labels("/MO").unwrap(), ["/model"]);
         assert_eq!(labels("/xyz").unwrap(), Vec::<String>::new());
@@ -289,6 +334,31 @@ mod tests {
         assert_eq!(s[0].pick, Pick::With(Command::Goal, "resume".into()));
         let s = suggest("/goal edit Ship it", &paused).unwrap();
         assert_eq!(s[0].pick, Pick::With(Command::Goal, "edit Ship it".into()));
+    }
+
+    #[test]
+    fn voice_starts_or_offers_its_controls() {
+        let off = choices(&[], &[]);
+        let s = suggest("/voi", &off).unwrap();
+        assert_eq!(s[0].pick, Pick::Run(Command::Voice));
+        let live = Choices {
+            voice: Here::Live,
+            ..choices(&[], &[])
+        };
+        let s = suggest("/voi", &live).unwrap();
+        let labels: Vec<_> = s.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["/voice mute", "/voice off"]);
+        let s = suggest("/voice of", &live).unwrap();
+        assert_eq!(s[0].pick, Pick::With(Command::Voice, "off".into()));
+        let muted = Choices {
+            voice: Here::Muted,
+            ..choices(&[], &[])
+        };
+        assert_eq!(
+            suggest("/voice ", &muted).unwrap()[0].label,
+            "/voice unmute"
+        );
+        assert_eq!(suggest("/voice ", &off).unwrap()[0].label, "/voice on");
     }
 
     #[test]

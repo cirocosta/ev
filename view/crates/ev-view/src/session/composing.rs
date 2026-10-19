@@ -190,6 +190,17 @@ impl SessionView {
         // a review reads as its count, not as the text the model reads.
         let text = |input: &Input| match &input.review {
             Some(r) => format!("Review: {}", review::count(r.comments.len())),
+            None if input
+                .voice
+                .as_ref()
+                .is_some_and(|v| !v.human.trim().is_empty()) =>
+            {
+                input
+                    .voice
+                    .as_ref()
+                    .map(|v| v.human.clone())
+                    .unwrap_or_default()
+            }
             None if input.text.is_empty() => images(input.attachments.len()),
             None => input.text.clone(),
         };
@@ -222,7 +233,7 @@ impl SessionView {
     }
 
     /// Makes the suggestions for what the box holds.
-    fn suggest(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn suggest(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).text().to_string();
         let (model, effort) = self.picked();
         let choices = commands::Choices {
@@ -231,6 +242,7 @@ impl SessionView {
             model: &model,
             effort: &effort,
             goal: self.goal_status(),
+            voice: self.voice_here(cx),
         };
         self.slash.items = commands::suggest(&text, &choices);
         self.slash.text = text;
@@ -340,6 +352,7 @@ impl SessionView {
             (Command::Unfold, _) => self.fold_all(false, cx),
             (Command::Timeline, _) => self.toggle_timeline(cx),
             (Command::Goal, Some(value)) => self.change_goal(&value, claim),
+            (Command::Voice, value) => self.voice_command(value.as_deref(), cx),
             _ => {}
         }
     }
@@ -474,6 +487,7 @@ impl SessionView {
             },
             chips,
             attachments: self.attachment_row(view),
+            voice: self.voice_bar(view, cx),
             control: self.control(),
             waiting: self.waiting(),
             notice: self.notice.clone(),

@@ -1282,6 +1282,11 @@ pub fn capitalize(text: &str) -> String {
 }
 
 pub fn note(note: &Note) -> AnyElement {
+    if let Note::Voice { voice, .. } = note
+        && voice.action == ev_protocol::VOICE_UTTERANCE
+    {
+        return crate::voice::spoken(&voice.role, &voice.text, false);
+    }
     let text = match note {
         Note::Discard { text, reason, .. } => format!("Discarded {text:?}: {reason}"),
         Note::Compact { .. } => "Earlier messages compacted for the model".into(),

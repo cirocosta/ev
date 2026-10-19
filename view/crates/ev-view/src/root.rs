@@ -137,6 +137,8 @@ pub struct Root {
     center: Entity<Center>,
     /// The inbox's events and the window's activation.
     subscriptions: Vec<Subscription>,
+    /// The voice of the local server, and its meter over the window.
+    voice: Option<Entity<crate::voice::Voice>>,
     /// A view that stands in for a session in tests.
     #[cfg(test)]
     probe: Option<gpui::AnyView>,
@@ -147,7 +149,24 @@ impl Root {
     pub fn new(open: Option<String>, cx: &mut Context<Self>) -> Self {
         let mut root = Self::with_feed(open, feed::machines(), Seen::load(), cx);
         root.prefs = Preferences::load();
+        root.follow_voice(cx);
         root
+    }
+
+    /// Follows the local server's voice for the whole window; the sidebar
+    /// redraws when it starts, moves, or stops.
+    fn follow_voice(&mut self, cx: &mut Context<Self>) {
+        use crate::voice::{Voice, VoiceEvent, VoiceHub};
+        let endpoint = ev_client::Endpoint::Socket(ev_client::default_socket());
+        let hub = cx.new(|cx| Voice::new(endpoint, cx));
+        cx.set_global(VoiceHub(hub.clone()));
+        self.subscriptions
+            .push(cx.subscribe(&hub, |_, _, e: &VoiceEvent, cx| {
+                if *e == VoiceEvent::Changed {
+                    cx.notify();
+                }
+            }));
+        self.voice = Some(hub);
     }
 
     /// A window fed listings by `rx`, with `seen` as what it showed.
@@ -166,23 +185,7 @@ impl Root {
         let toasts = cx.new(|cx| Toasts::new(inbox.clone(), cx));
         let bell = cx.new(|cx| Bell::new(inbox.clone(), cx));
         let center = cx.new(|cx| Center::new(inbox.clone(), cx));
-        let inbox_events = vec![
-            cx.subscribe(&inbox, |root, _, event: &InboxEvent, cx| {
-                root.inbox_event(event, cx);
-            }),
-            // a dragged edge moves the sidebar and the bell; the
-            // inspector's edge leaves the root alone.
-            cx.observe_global::<crate::layout::Panes>({
-                let mut width = crate::layout::Panes::sidebar_width(cx);
-                move |_, cx| {
-                    let now = crate::layout::Panes::sidebar_width(cx);
-                    if (now - width).abs() > 0.1 {
-                        width = now;
-                        cx.notify();
-                    }
-                }
-            }),
-        ];
+        let inbox_events = Self::inbox_events(&inbox, cx);
         let task = cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
                 let applied = this.update(cx, |root, cx| {
@@ -193,6 +196,7 @@ impl Root {
                             .collect();
                     }
                     root.machines = update;
+                    root.tell_voice(cx);
                     root.follow_notifications(cx);
                     root.replace();
                     root.mark_shown(cx);
@@ -255,10 +259,33 @@ impl Root {
             bell,
             center,
             subscriptions: inbox_events,
+            voice: None,
             #[cfg(test)]
             probe: None,
             _machines: task,
         }
+    }
+
+    /// What the root hears from the inbox, and from the panes as an edge
+    /// is dragged.
+    fn inbox_events(inbox: &Entity<Inbox>, cx: &mut Context<Self>) -> Vec<Subscription> {
+        vec![
+            cx.subscribe(inbox, |root, _, event: &InboxEvent, cx| {
+                root.inbox_event(event, cx);
+            }),
+            // a dragged edge moves the sidebar and the bell; the
+            // inspector's edge leaves the root alone.
+            cx.observe_global::<crate::layout::Panes>({
+                let mut width = crate::layout::Panes::sidebar_width(cx);
+                move |_, cx| {
+                    let now = crate::layout::Panes::sidebar_width(cx);
+                    if (now - width).abs() > 0.1 {
+                        width = now;
+                        cx.notify();
+                    }
+                }
+            }),
+        ]
     }
 
     /// Follows the window's activation, so that what the reader sees is
@@ -283,6 +310,18 @@ impl Root {
 
     fn sync_focus(&self, cx: &mut Context<Self>) {
         self.tell_focus(None, cx);
+    }
+
+    /// Tells the voice the name of this machine, so that it can say where
+    /// a remote session runs.
+    fn tell_voice(&self, cx: &mut Context<Self>) {
+        let (Some(hub), Ok(machines)) = (&self.voice, &self.machines) else {
+            return;
+        };
+        if let Some(local) = machines.iter().find(|m| m.server.local) {
+            let name = local.server.machine.clone();
+            hub.update(cx, |v, _| v.local = name);
+        }
     }
 
     /// Follows the notifications of each listed machine.

@@ -182,6 +182,12 @@ pub struct SessionView {
     attaching: attaching::Attaching,
     /// Jev's verdicts on the turns, shown under each turn's end.
     jev: crate::jev::Verdicts,
+    /// The window's voice and the subscriptions to it.
+    voice: Option<(Entity<crate::voice::Voice>, [Subscription; 2])>,
+    /// The lines being spoken in the voice on this session.
+    voice_lines: Vec<ev_client::VoiceLine>,
+    /// The status of the work the voice delegated here, by input id.
+    voice_requests: HashMap<String, String>,
 }
 
 /// The reader asked to continue the session as Jev's verdict suggests,
@@ -240,6 +246,7 @@ impl SessionView {
         Self::fetch_models(client.clone(), cx);
         Self::fetch_verdicts(client.clone(), id.clone(), cx);
         let editor_events = Self::box_events(&editor, cx);
+        let voice = Self::voice_events(cx);
         Self {
             machine,
             id,
@@ -292,6 +299,9 @@ impl SessionView {
             changing,
             attaching,
             jev: crate::jev::Verdicts::default(),
+            voice,
+            voice_lines: Vec::new(),
+            voice_requests: HashMap::new(),
         }
     }
 
@@ -348,8 +358,9 @@ impl SessionView {
             open_tools: &self.open_tools,
             closed: &self.closed_sections,
             memory: self.memory.as_ref().map(|(panel, _)| panel),
+            voice: self.voice_line(cx),
         };
-        Some(inspector::render(&details, view, width))
+        Some(inspector::render(details, view, width))
     }
 
     fn render_traced(
@@ -377,6 +388,9 @@ impl SessionView {
             .size_full()
             .on_action(cx.listener(|view, _: &ToggleChanges, window, cx| {
                 view.toggle_changes(window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &crate::voice::ToggleVoice, _, cx| {
+                view.toggle_voice(cx);
             }))
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 view.attach_paths(paths.paths(), cx);
@@ -447,12 +461,14 @@ mod reviewing;
 mod rows;
 mod steering;
 mod strip;
+mod voicing;
 
 use composing::{Confirm, PLACEHOLDER, Slash};
 pub use naming::{Described, Field, Naming};
 use rows::{Folds, Row, ToolCache};
 use steering::Steering;
 use strip::Strip;
+pub use voicing::Here;
 
 /// The events of a session that edits `edits` files, each a diff of
 /// `hunks` hunks, for tests.

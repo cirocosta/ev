@@ -158,6 +158,12 @@ impl Client {
         self.send("/v1/voice", action)
     }
 
+    /// Appends a voice event to a session's log, as the server that runs
+    /// the voice does for a session on another machine.
+    pub fn append_voice(&self, session: &str, voice: &ev_protocol::Voice) -> Result<(), Error> {
+        self.post(&format!("/v1/sessions/{session}/voice"), voice)
+    }
+
     /// Delivers the voice's frames, the state first on each connection,
     /// reconnecting when the connection drops, until the handler breaks
     /// or the server refuses, as one without voice does with 404.

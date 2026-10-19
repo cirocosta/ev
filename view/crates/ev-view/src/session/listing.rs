@@ -5,7 +5,7 @@
 use ev_protocol::{Entry, Item};
 use gpui::{Context, ListOffset, Pixels, px};
 
-use super::rows::{Row, TestRow, row_entry, rows_with, runs, shape, stream_rows};
+use super::rows::{Row, TestRow, row_entry, rows_with, runs, shape, stream_rows, voice_rows};
 use super::{Key, SessionView, flip};
 use crate::tools;
 
@@ -53,7 +53,8 @@ impl SessionView {
             let shape = shape(&self.transcript, &self.folds, &self.children, row)
                 ^ self.draft_shape(row)
                 ^ self.comment_shape(row)
-                ^ self.verdict_shape(row);
+                ^ self.verdict_shape(row)
+                ^ self.voice_shape(row);
             (row, shape)
         })
         .collect();
@@ -63,6 +64,7 @@ impl SessionView {
             &self.streamed,
             &mut self.stream_markdown,
         ));
+        rows.extend(voice_rows(&self.transcript, &self.voice_lines));
         if reset {
             self.list.reset(rows.len());
         } else {
@@ -139,25 +141,47 @@ impl SessionView {
     /// blocks that became final and the last one. Text frames change no
     /// other row.
     pub(super) fn restream(&mut self) {
-        let start = self
-            .rows
-            .iter()
-            .position(|(row, _)| matches!(row, Row::Stream(..)))
-            .unwrap_or(self.rows.len());
         let new = stream_rows(
             &self.transcript,
             &self.folds,
             &self.streamed,
             &mut self.stream_markdown,
         );
-        let old = &self.rows[start..];
+        let voice = self.tail_start(|row| matches!(row, Row::Voice(..)));
+        let start = self
+            .rows
+            .iter()
+            .position(|(row, _)| matches!(row, Row::Stream(..)))
+            .unwrap_or(voice);
+        self.replace_tail(start, voice, new);
+    }
+
+    /// Measures the rows of the lines being spoken again: a line that
+    /// grew, one that started, or one whose final words landed.
+    pub(super) fn revoice(&mut self) {
+        let new = voice_rows(&self.transcript, &self.voice_lines);
+        let start = self.tail_start(|row| matches!(row, Row::Voice(..)));
+        self.replace_tail(start, self.rows.len(), new);
+    }
+
+    /// Where the rows that `tail` matches start, at the end of the list.
+    fn tail_start(&self, tail: impl Fn(&Row) -> bool) -> usize {
+        self.rows
+            .iter()
+            .position(|(row, _)| tail(row))
+            .unwrap_or(self.rows.len())
+    }
+
+    /// Replaces the rows from `start` to `end` with `new`, measuring only
+    /// those after their common start.
+    fn replace_tail(&mut self, start: usize, end: usize, new: Vec<(Row, u64)>) {
+        let old = &self.rows[start..end];
         let same = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
         if same == old.len() && same == new.len() {
             return;
         }
-        self.splice(start + same..self.rows.len(), &new[same..]);
-        self.rows.truncate(start);
-        self.rows.extend(new);
+        self.splice(start + same..end, &new[same..]);
+        self.rows.splice(start..end, new);
     }
 
     /// Shows or hides a tool call's output, or a subagent's child.

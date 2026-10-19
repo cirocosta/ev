@@ -91,6 +91,8 @@ pub struct Composer<'a> {
     pub chips: Chips<'a>,
     /// The images that go with the next message, as chips.
     pub attachments: Option<AnyElement>,
+    /// The voice's bar, while the voice is on the session.
+    pub voice: Option<AnyElement>,
     pub control: Control,
     pub waiting: Vec<Waiting>,
     pub notice: Option<String>,
@@ -169,6 +171,7 @@ impl Composer<'_> {
             column
                 .children(self.attachments)
                 .children(chips)
+                .children(self.voice)
                 .child(field)
                 .child(footer),
         )
