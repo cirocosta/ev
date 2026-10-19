@@ -82,29 +82,6 @@ fn takes(s: &SessionInfo, client: &Client) -> Option<&'static str> {
 }
 
 impl Root {
-    /// The listed session `key` names.
-    pub(super) fn listed(&self, (machine, id): &Key) -> Option<&SessionInfo> {
-        self.machines
-            .as_ref()
-            .ok()?
-            .iter()
-            .filter(|m| m.server.machine == *machine)
-            .filter_map(|m| m.sessions.as_ref().ok())
-            .flatten()
-            .find(|s| s.id == *id)
-    }
-
-    fn listed_mut(&mut self, (machine, id): &Key) -> Option<&mut SessionInfo> {
-        self.machines
-            .as_mut()
-            .ok()?
-            .iter_mut()
-            .filter(|m| m.server.machine == *machine)
-            .filter_map(|m| m.sessions.as_mut().ok())
-            .flatten()
-            .find(|s| s.id == *id)
-    }
-
     /// The pointer entered or left a session's row: its card shows after
     /// a rest, or at once when another card already shows.
     pub(super) fn hovered(&mut self, key: Hover, on: bool, cx: &mut Context<Self>) {
@@ -310,17 +287,14 @@ impl Root {
 
     /// Shows what an action changed until the next listing says so.
     fn applied(&mut self, key: &Key, act: &Act, cx: &mut Context<Self>) {
-        if *act == Act::Archive {
-            self.mark_closed(&key.0, &key.1);
-            if self.shows_card(key) {
-                self.hide_card(cx);
-            }
-            return;
+        if *act == Act::Archive && self.shows_card(key) {
+            self.hide_card(cx);
         }
         let Some(s) = self.listed_mut(key) else {
             return;
         };
         match act {
+            Act::Archive => s.status = "closed".into(),
             Act::Approve(_) | Act::Deny(_) => {
                 s.approval = None;
                 s.status = "running".into();
