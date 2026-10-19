@@ -55,21 +55,27 @@ pub(super) fn nest<'a>(entries: &[Entry<'a>]) -> (Vec<Entry<'a>>, Vec<Entry<'a>>
 /// `2 running, 1 shell`; empty when nothing runs or keeps a shell. What
 /// waits shows as a blue count beside it.
 pub(super) fn activity(sessions: &[SessionInfo]) -> String {
-    let count = |status: &str| sessions.iter().filter(|s| s.status == status).count();
-    let shells: usize = sessions
+    let running = sessions.iter().filter(|s| s.status == "running").count();
+    let shells = open_shells(sessions);
+    [(running, "running"), (shells, shells_noun(shells))]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, name)| format!("{n} {name}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// How many shells the sessions that are still open keep.
+pub(super) fn open_shells(sessions: &[SessionInfo]) -> usize {
+    sessions
         .iter()
-        .filter(|s| s.status != "closed")
+        .filter(|s| !archived(s))
         .map(|s| s.shells as usize)
-        .sum();
-    [
-        (count("running"), "running"),
-        (shells, if shells == 1 { "shell" } else { "shells" }),
-    ]
-    .into_iter()
-    .filter(|(n, _)| *n > 0)
-    .map(|(n, name)| format!("{n} {name}"))
-    .collect::<Vec<_>>()
-    .join(", ")
+        .sum()
+}
+
+pub(super) fn shells_noun(n: usize) -> &'static str {
+    if n == 1 { "shell" } else { "shells" }
 }
 
 /// One machine's sessions by project, named as the sidebar names them.

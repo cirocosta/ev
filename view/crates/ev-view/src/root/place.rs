@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use super::Root;
+use super::card::META;
 use super::listing::project_name;
 use crate::attention;
 use crate::cards::clickable;
@@ -18,7 +19,6 @@ use crate::placement::{self, Choice};
 use crate::theme;
 
 const MENU_WIDTH: f32 = 380.;
-const META: f32 = 12.;
 
 impl Root {
     /// Places every project again from the last listing and the
