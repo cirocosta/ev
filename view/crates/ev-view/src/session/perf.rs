@@ -242,15 +242,24 @@ fn session_rename(cx: &mut App) -> Vec<Duration> {
     let events = long();
     let last = events.last().map_or(0, |e| e.seq);
     let window = open(cx, &events);
-    let frames = bench::frames_after(cx, window, 120, |view, i, cx| {
-        let field = if i % 2 == 0 { "title" } else { "description" };
-        let e = serde_json::from_value(json!({
-            "seq": last + 1 + i as u64, "time": "2026-10-19T10:00:00Z", "type": "meta",
-            "meta": {field: format!("Renamed {i}"), "client": "perf"},
-        }))
-        .expect("a meta event");
-        view.apply(vec![Followed::Signal(Signal::Event(Box::new(e)))], cx);
-    });
+    bench::draw(cx, window);
+    let frames = (0..120_u64)
+        .map(|i| {
+            let field = if i % 2 == 0 { "title" } else { "description" };
+            let e = serde_json::from_value(json!({
+                "seq": last + 1 + i, "time": "2026-10-19T10:00:00Z", "type": "meta",
+                "meta": {field: format!("Renamed {i}"), "client": "perf"},
+            }))
+            .expect("a meta event");
+            let start = Instant::now();
+            window
+                .update(cx, |view, _, cx| {
+                    view.apply(vec![Followed::Signal(Signal::Event(Box::new(e)))], cx);
+                })
+                .unwrap();
+            start.elapsed() + bench::draw(cx, window)
+        })
+        .collect();
     bench::close(cx, window);
     frames
 }
