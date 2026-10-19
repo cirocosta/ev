@@ -50,6 +50,7 @@ type State struct {
 	// and memoryOrder their ids in the order they were added.
 	memory      map[string]Fact
 	memoryOrder []string
+	voice       voiceFold
 }
 
 var appliers = map[string]func(*State, Event) error{
@@ -69,6 +70,7 @@ var appliers = map[string]func(*State, Event) error{
 	TypeSettings:  (*State).applySettings,
 	TypeMeta:      (*State).applyMeta,
 	TypeMemory:    (*State).applyMemory,
+	TypeVoice:     (*State).applyVoice,
 }
 
 // Apply folds the next persisted event into the state. Events must arrive
@@ -202,6 +204,9 @@ func (s *State) applyInput(e Event) error {
 	}
 	s.seen[input.ID] = true
 	s.queue = append(s.queue, *input)
+	if s.Title == "" && input.Voice != nil {
+		s.Title = Title(input.Voice.Human)
+	}
 	if s.Title == "" {
 		s.Title = Title(input.Text)
 	}
@@ -234,6 +239,9 @@ func (s *State) applyMessage(e Event) error {
 		return fmt.Errorf("message delivers input %s that is not queued", m.Input)
 	}
 	s.Messages = append(s.Messages, *m)
+	if m.Voice {
+		s.voice.pending = ""
+	}
 	s.rememberCall(m)
 	if m.Role == llm.Tool && !m.Failed && m.Facts != nil && m.Facts.Plan != nil {
 		s.Plan = m.Facts.Plan

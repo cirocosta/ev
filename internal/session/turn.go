@@ -32,8 +32,9 @@ func (s *Session) startTurnLocked() {
 		_ = s.discardLocked("no turn could start: " + err.Error())
 		return
 	}
-	// memory is context for the input, so it comes first; a turn runs
-	// without it rather than not at all.
+	// what was said and what is remembered are context for the input, so
+	// they come first; a turn runs without them rather than not at all.
+	_ = s.voiceContextLocked()
 	_ = s.recallLocked(queue[0].Text, false)
 	err = s.deliverLocked(queue[0])
 	ctx, cancel := context.WithCancel(context.Background())
@@ -253,6 +254,10 @@ func (t *turn) Record(message event.Message) error {
 func (t *turn) Steer() (bool, error) {
 	t.s.mu.Lock()
 	defer t.s.mu.Unlock()
+	// a voice discussion that ended is context, not input to answer.
+	if err := t.s.voiceContextLocked(); err != nil {
+		return false, err
+	}
 	delivered := false
 	for _, input := range t.s.state.Queue() {
 		if input.Mode != event.Steer {

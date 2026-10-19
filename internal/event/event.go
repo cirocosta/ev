@@ -89,6 +89,7 @@ type Event struct {
 	Goal      *GoalChange `json:"goal,omitzero"`
 	Meta      *MetaChange `json:"meta,omitzero"`
 	Memory    *Version    `json:"memory,omitzero"`
+	Voice     *Voice      `json:"voice,omitzero"`
 
 	ChildActivity *ChildActivity `json:"child_activity,omitzero"`
 	Status        *Status        `json:"status,omitzero"`
@@ -180,14 +181,15 @@ type Settings struct {
 
 // Input is text a client submitted. ID is chosen by the client, so that a
 // retried submission is recognized. Input that carries a review has the
-// review's text, which the server writes. Attachments are images the
-// client uploaded to the session first; the server fills all but their
-// names.
+// review's text, which the server writes, and so has input that a voice
+// conversation delegated. Attachments are images the client uploaded to
+// the session first; the server fills all but their names.
 type Input struct {
 	ID          string           `json:"id"`
 	Text        string           `json:"text"`
 	Mode        string           `json:"mode"`
 	Review      *Review          `json:"review,omitzero"`
+	Voice       *VoiceInput      `json:"voice,omitzero"`
 	Attachments []llm.Attachment `json:"attachments,omitzero"`
 }
 
@@ -222,6 +224,9 @@ type Message struct {
 	Memory *Recall `json:"memory,omitzero"`
 	// Skill marks instructions ev loaded for an explicit skill mention.
 	Skill string `json:"skill,omitzero"`
+	// Voice marks a user message that ev wrote with what was said in a
+	// voice conversation that ended; its text starts with VoiceHeader.
+	Voice bool `json:"voice,omitzero"`
 }
 
 // Mark kinds. An ev: link of another kind is recorded as invalid, so that
