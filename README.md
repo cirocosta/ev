@@ -78,14 +78,197 @@ ev stop                    # stop the local server
 `--permissions ask` asks before each command, write, and edit. The
 default, `full-access`, does not ask.
 
+## Configured projects
+
+Use a configured project to start each task in a new, independent Git
+workspace instead of your existing checkout. Git must be installed on the
+executing server, and that server must have access to the repository.
+Add a `projects` object to that server's `~/.ev/settings.json`
+(`$EV_HOME/settings.json` when set), keeping any other settings:
+
+```json
+{
+  "projects": {
+    "app": {
+      "repository": "https://github.com/example/app.git",
+      "base_branch": "main"
+    }
+  }
+}
+```
+
+Replace the example repository with yours. Each alias requires exactly
+`repository` and `base_branch`; there is no checkout path to configure.
+Aliases are 1-64 ASCII letters, digits, dots, underscores, or dashes and
+must start with a letter or digit. Repository endpoints can use HTTPS,
+SSH (including `git@host:path`), an absolute local path, or a local
+`file:///` URL. Do not put passwords or tokens in endpoints. Git
+credentials and SSH access belong on the executing server. The base is
+a branch name such as `main` or `release/next`, not a tag, commit, or
+`refs/` path. Both fields are required; unknown project fields and
+invalid or duplicate JSON keys are errors.
+
+### List and start
+
+Run these commands in a terminal after configuring `app`:
+
+```sh
+ev projects                         # this server's configured catalog
+ev projects show app                # inspect one alias
+ev --project app                    # new workspace from its default base
+ev --project app --base release/next # use another remote branch
+ev sessions --project app           # sessions with the same repository key
+```
+
+Catalog rows show the machine, alias, repository endpoint, default base
+branch, and canonical repository key. The key groups repositories; it is
+not the Git endpoint used to fetch. Session filtering resolves the alias
+on the selected server, then matches that key. Without `--remote`, the
+filter also includes reachable tailnet sessions, as `ev sessions` does.
+
+For another machine, configure the project there, then select that
+server explicitly. The same alias can mean different repositories on
+different servers, so inspect it before starting:
+
+```sh
+ev projects --remote xps
+ev projects show app --remote xps
+ev --remote xps --project app
+ev --remote xps --project app --base release/next
+ev sessions --remote xps --project app
+```
+
+These examples assume `xps` is a reachable tailnet machine or saved
+remote, and `release/next` exists in the selected repository. The
+executing server owns the catalog, Git authentication, default session
+settings, fetch, and workspace. Client settings do not configure remote
+projects. `--model`, `--effort`, and `--permissions` override the executing
+server's defaults for a new project session.
+
+Creation prints the target and a full session ID, then progress and the
+ready workspace path, task branch (`ev/task/ID`), and selected commit.
+The session cannot execute until provisioning is recorded as ready.
+Each new attempt fetches the selected branch; a failed fetch does not
+silently use an old cached commit.
+
+### Resume and retry
+
+Plain `ev`, `ev --cwd DIR`, and existing cwd sessions keep their current
+behavior. They do not provision a project volume. Resume a ready project
+session by ID with `ev resume ID` (or `ev resume --remote xps ID`), not by
+adding `--project`. Replace `ID` with the session ID. Bare `ev resume`
+still finds the latest session in the current directory; it does not
+select a project alias.
+
+If creation fails, disconnects, or loses its result, use the retry command
+printed by ev. For example, with the full ID from that attempt:
+
+```sh
+ev --project-retry ID
+ev --remote xps --project-retry ID
+```
+
+Use only the line for the original target. Creation never retries
+automatically. The CLI saves the request before sending it in the
+client's `$EV_STATE/project-requests/ID.json`, without environment
+variables. Retry requires that saved request, the full ID, the original
+remote name, and the original transport endpoint. It preserves the
+original alias, repository target, settings, and whether a base override
+was supplied; it does not resolve a replacement from the current catalog.
+Once the server has recorded intent, its recorded target and base branch
+remain authoritative. Once it records a selected commit, retry reuses
+that commit even if the branch moves. A ready retry verifies the existing
+workspace without resetting edits, the index, commits, or a changed branch.
+Changing settings or remapping a remote is not a way to retarget a retry.
+
+Project creation flags have these limits:
+
+- `--project` and `--cwd` are mutually exclusive, even with an empty cwd.
+- `--base` requires `--project`. Project, base, and retry values must not
+  be empty.
+- `--project-retry` cannot be combined with `--project`, `--base`,
+  `--cwd`, `--model`, `--effort`, or `--permissions`; it uses the saved request.
+- `ev ask` and `ev resume` reject `--project`, `--base`, and
+  `--project-retry`. `ev sessions` accepts only `--project` from those
+  flags, as a filter. Other subcommands do not accept project creation flags.
+- Managed creation requires an interactive terminal. Redirected or piped
+  prompt invocations that become ask mode do not support project flags.
+- Terminal `/new` creates another cwd session in the same directory,
+  not another volume. In a managed workspace, it retains that workspace's
+  recorded discovery boundary. Start `ev --project app` for a fresh volume.
+
+### Storage, limits, and inspection
+
+A volume is a directory containing a working tree and a complete private
+`.git`, not a mounted disk or a linked Git worktree. Workspaces have
+independent files, objects, refs, index, and configuration. They do not
+use alternates, shared hardlinks, or another checkout's Git administration.
+The selected commit's full ancestry is available locally. Acquisition
+caches and reusable seeds accelerate creation but are not needed to keep
+a ready workspace's history usable.
+
+On macOS, ev attempts copy-on-write (COW) cloning for each regular file.
+Unsupported cloning and cross-device copies fall back to ordinary copies;
+other copy errors fail visibly. Linux uses ordinary copies. COW is an
+optional copy optimization, not a promise of faster end-to-end creation.
+Neither independent Git storage nor COW is a sandbox: tools still run as
+the server user under the session's permission mode.
+
+The current materialization recipe, `git-copy-v1`, supports SHA-1 Git
+repositories with full history and raw file blobs. It does not support
+shallow or promisor/partial history, submodule gitlinks, Git LFS, or
+checkout conversions such as text/EOL, encoding, and ident attributes.
+External checkout filters and hooks do not run; required filters are
+rejected. Do not use this path for repositories that need those transforms.
+Tree size, depth, path, and administration checks can also reject a
+repository. The recipe identity binds the endpoint, selected commit,
+object format, and content policy, not the alias or COW availability.
+
+The executing server stores workspaces under
+`$EV_STATE/managed/workspaces/ID`, acquisition repositories under
+`managed/repositories/`, reusable seeds under `managed/seeds/`, and
+publication stages and ownership records under `managed/staging/` and
+`managed/owners/`. Closing a session or stopping the server does not remove
+these resources. There is no automatic garbage collection or supported
+cleanup command for them.
+
+If provisioning reports a missing workspace, conflicting ownership, or
+an incomplete or unknown stage, preserve the resources and session log
+and inspect them manually. Retry does not adopt arbitrary directories,
+overwrite unknown destinations, reset work, or delete incomplete data.
+After stopping active work, use the ready path printed by ev for
+read-only inspection, for example (set `WORKSPACE` to that absolute path):
+
+```sh
+WORKSPACE=/absolute/path/printed/by/ev
+GIT_OPTIONAL_LOCKS=0 git -C "$WORKSPACE" status --short
+GIT_OPTIONAL_LOCKS=0 git -C "$WORKSPACE" log -1 --oneline
+```
+
+Do not edit ownership markers, seeds, caches, or journal events to force
+recovery. Keep any uncommitted work and commits before considering manual
+removal. Session logs are the authority for managed identity and readiness,
+not the current catalog or a directory name alone. Project instruction and
+skill discovery stops at the recorded workspace root; personal ev
+instructions and skills still apply.
+
+Use compatible current clients and executing servers. An older server
+without project capability is an error, not permission to create in a
+personal cwd instead. New managed events require a binary that understands
+them. Historical linked-worktree managed layouts remain inspectable but
+are unsupported for execution, retry, and provisioning; there is no
+automatic migration or fallback backend. Preserve that data and use a
+compatible binary for inspection rather than downgrading in place.
+
 ## Skills
 
 Skills are reusable instructions in `SKILL.md` files. Put personal skills
 under `~/.ev/skills` (`EV_HOME/skills` when set), and project skills under
 `.ev/skills` or `skills`. ev also discovers project skills under
 `.gx/skills`, `.agents/skills`, `.codex/skills`, `.claude/skills`,
-`.opencode/skills`, `.claw/skills`, and `.fx/skills`. It searches the
-session directory and its ancestors below the server user's home.
+`.opencode/skills`, `.claw/skills`, and `.fx/skills`. For ordinary cwd sessions, it searches the
+session directory and its ancestors below the server user's home. In a
+managed workspace, project discovery stops at its recorded root.
 Only the native ev directory is searched for personal skills.
 
 For example, save this as `.ev/skills/review/SKILL.md`:
@@ -232,7 +415,9 @@ ev keeps its state in `$EV_STATE` (default `~/.local/state/ev`): the local
 socket, the server lock and log, the server token, the remotes, one log
 per session in `sessions/`, the results of routines in `routines/`, your
 routines in `routines.json`, notifications in `notifications.json`, and
-the machine and project facts in `memory/`. ev-view keeps its own files
+the machine and project facts in `memory/`. Configured projects also use
+`managed/` on the executing server and `project-requests/` on the CLI
+client (see [Configured projects](#configured-projects)). ev-view keeps its own files
 there too: `view-layout.json`, `view-seen.json`, `view-placement.json`,
 `view-notifications.json`, and review drafts in `view-reviews/`. ev reads
 `~/.ev/settings.json`, `~/.ev/models.json`, `~/.ev/AGENTS.md`, the
@@ -249,8 +434,10 @@ part in them. It follows the system's light or dark appearance; set
 
 ![The sidebar with Projects, Routines, and Cluster, and the hover card of a session](docs/images/ev-view-sidebar.png)
 
-- **Projects**: the checkouts of one repository, on any machine, form
-  one project, named by its `origin` remote. Each session is one line:
+- **Projects**: sessions and configured aliases for one canonical repository,
+  on any machine, form one project. Unconfigured checkouts group by their
+  `origin` remote. Configured projects remain visible with no sessions or
+  with only closed sessions. Each session is one line:
   a dot, its title, its subagent count, and how long ago it changed.
   Subagent sessions fold under their parent. Closed sessions fold under
   "N archived", and closed projects under "N archived projects".
@@ -263,9 +450,23 @@ part in them. It follows the system's light or dark appearance; set
   Rename, and Archive (and Stop while a turn runs). When an approval or
   a question waits, answer it in the card. Right-click a session for
   the same actions and Mark as Read or Unread.
-- **New session**: under each project. Auto picks an online machine
-  with a checkout of the project, and prefers free memory and low load.
-  Alt-click or right-click to choose the machine.
+- **New session**: under each project. For a configured project, Auto
+  selects an eligible online server from its catalog; no existing checkout
+  is required. Placement considers preference, recency, free memory, and
+  load. Aliases for the same repository group across machines; the lexical
+  first alias on each server is the deterministic target. Unconfigured
+  projects still use existing checkouts. Alt-click or right-click to choose
+  the machine.
+- **Project provisioning**: the sidebar, starter, placement menu, machine
+  card, and composer `/new` use managed creation for configured projects.
+  Progress identifies the target and machine; readiness shows the workspace,
+  branch, and commit. Cancel stops the attempt; Retry retains the original
+  ID, server endpoint, repository target, and resolved settings. This retry
+  state lasts only in the current viewer process and a deliberate new
+  attempt replaces it. Catalog or capability failures disable placement and
+  appear in machine cards. A known managed project never falls back to a
+  personal cwd when its catalog disappears; refresh the catalog or upgrade
+  the executing server.
 - **Routines**: your scheduled prompts, with their next run, Run now,
   on or off, and Edit. New routine opens the editor.
 - **Cluster**: each machine with its own sessions. Click a machine for

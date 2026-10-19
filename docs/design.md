@@ -28,13 +28,60 @@ flowchart LR
     T --> X["tools + shells"]
 ```
 
+## Configured project workspaces
+
+The executing server reads project aliases from its settings. A client pins
+an alias, canonical repository key, endpoint hash, settings, and a fresh
+session ID before requesting creation. Repository keys group sessions and
+memory; endpoint hashes preserve the exact Git routing target. Neither is
+a substitute for the other. See the README's
+[Configured projects](../README.md#configured-projects) for setup and commands.
+
+A managed session starts as an inert `session` intent. Its journal records
+the endpoint, base ref, workspace path, task branch, request hash, and
+materialization kind. The server durably records the selected commit and
+recipe in `workspace_base` before materializing it, then records bounded
+instruction and skill discovery in `workspace_ready` before exposing a
+runnable session. The existing event fold is the authority for intent,
+selection, readiness, and failure. There is no separate state snapshot.
+A retry with the same ID must match the original request; recorded intent
+and selection do not change with the current catalog or branch tip.
+
+The `git-copy-v1` recipe creates a standalone Git seed with the selected
+commit's full ancestry, then an independent workspace with private Git
+administration. It does not use linked worktrees, alternates, or shared
+hardlinks. Recipe identity includes the endpoint, commit, object format,
+and raw-blob content policy. macOS per-file COW cloning is optional;
+ordinary copies have the same ownership and content semantics. Neither
+method isolates commands from the server user's filesystem.
+
+Owned staging and no-replace publication prevent an attempt from replacing
+an unknown destination. Ownership records and the selected recipe must
+agree with the journal during recovery. A ready workspace is verified as
+owned, not required to remain pristine: edits, index changes, branch
+changes, and commits survive retry and resume. Unknown or incomplete
+resources require manual inspection; ev does not reset, adopt, delete, or
+automatically garbage-collect them. Old managed linked-worktree layouts
+have no automatic migration and are refused for execution and retry.
+
+Clients check project capability before managed creation and never replace
+it with a cwd request on an old or unavailable server. CLI retry requests
+are durable client-side input, not session state. Viewer retry input is
+retained only for the current viewer process. Both require explicit retry.
+Ordinary cwd sessions remain supported; a new cwd session inside a managed
+workspace inherits its recorded discovery owner and root instead of
+creating another volume or consulting the current catalog for authority.
+
 ## The log
 
 Each event has a sequence number, a time, a type, and one payload.
 
 | Event | Meaning |
 |---|---|
-| `session` | first event: id, directory, project instructions, settings |
+| `session` | first event: id, directory, settings, and ordinary instructions or an inert managed workspace intent |
+| `workspace_base` | the selected managed Git commit and materialization recipe |
+| `workspace_ready` | managed provisioning completed, with bounded instruction and skill discovery |
+| `workspace_error` | managed provisioning failed; the original intent and any selected base remain |
 | `input` | accepted input with a client-chosen id, a mode (steer or queue), and any attachments |
 | `discard` | queued input that will not run, with the reason |
 | `turn.start`, `turn.end` | a turn opens and closes (done, interrupted, error) |
