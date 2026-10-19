@@ -4,8 +4,8 @@ use std::fmt;
 use crate::event::{
     Approval, Compact, Event, Input, Message, Plan, QUEUE, Question, ROLE_TOOL, STEER, Session,
     TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT,
-    TYPE_MESSAGE, TYPE_QUESTION, TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
-    Usage,
+    TYPE_MESSAGE, TYPE_META, TYPE_QUESTION, TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END,
+    TYPE_TURN_START, Usage,
 };
 
 const TITLE_CHARS: usize = 80;
@@ -17,7 +17,10 @@ const TITLE_CHARS: usize = 80;
 #[derive(Debug, Clone, Default)]
 pub struct State {
     pub session: Session,
+    /// The start of the first input; `meta.title`, when set, wins.
     pub title: String,
+    /// The title and description people set.
+    pub meta: crate::event::Meta,
     pub messages: Vec<Message>,
     pub compact: Compact,
     /// The open turn, `None` while the session is idle.
@@ -86,6 +89,13 @@ impl State {
                 Ok(())
             }
             TYPE_SETTINGS => self.apply_settings(e),
+            TYPE_META => match &e.meta {
+                Some(c) if c.title.is_some() || c.description.is_some() => {
+                    self.meta.edit(c, e.time);
+                    Ok(())
+                }
+                _ => Err("missing meta".into()),
+            },
             // a type from a newer server carries nothing this fold
             // needs: step over it, as the viewer cannot do better.
             _ => Ok(()),

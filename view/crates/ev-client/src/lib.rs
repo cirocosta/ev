@@ -13,7 +13,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ev_protocol::{Answer, Change, Decision, Input, Parent, Question, Time};
+use ev_protocol::{Answer, Change, Decision, Input, Meta, MetaChange, Parent, Question, Time};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -152,6 +152,9 @@ pub struct SessionInfo {
     /// What the server's label routine last wrote of the session.
     #[serde(default)]
     pub label: Option<Label>,
+    /// The title and description people set, which win over the label's.
+    #[serde(default)]
+    pub meta: Option<Meta>,
     /// The progress of the session's latest plan, from servers that list
     /// it.
     #[serde(default)]
@@ -182,9 +185,28 @@ pub struct SessionInfo {
 }
 
 impl SessionInfo {
+    /// The title a person set, else the label's; `None` when neither is,
+    /// and a client falls back on `title`, the start of the first input.
+    pub fn named(&self) -> Option<&str> {
+        let person = self.meta.as_ref().and_then(|m| m.title.as_ref());
+        person
+            .map(|e| e.text.as_str())
+            .or_else(|| self.label.as_ref().map(|l| l.title.as_str()))
+            .filter(|t| !t.is_empty())
+    }
+
+    /// The title a person set, the label's, or the first line of the first
+    /// input, which may be empty.
+    pub fn display_title(&self) -> &str {
+        self.named()
+            .unwrap_or_else(|| self.title.lines().next().unwrap_or_default())
+    }
+
     /// Whether the last turn failed.
     pub fn failed(&self) -> bool {
-        self.ended.as_ref().is_some_and(|e| e.status == "failed")
+        self.ended
+            .as_ref()
+            .is_some_and(|e| ev_protocol::turn_failed(&e.status))
     }
 }
 
@@ -252,6 +274,10 @@ fn is_404(err: &Error) -> bool {
 pub struct Label {
     #[serde(default)]
     pub title: String,
+    /// What the session is for, in a sentence or two; empty from older
+    /// servers.
+    #[serde(default)]
+    pub description: String,
     #[serde(default)]
     pub summary: String,
     /// One of `working`, `waiting`, `done`, `blocked`.
@@ -456,6 +482,13 @@ impl Client {
     pub fn configure(&self, session: &str, change: &Change) -> Result<(), Error> {
         let body = encode(change)?;
         self.post(&format!("/v1/sessions/{session}/settings"), &body)
+    }
+
+    /// Sets a session's title or description, which needs no control:
+    /// `None` keeps a field and an empty one clears it.
+    pub fn set_meta(&self, session: &str, change: &MetaChange) -> Result<(), Error> {
+        let body = encode(change)?;
+        self.post(&format!("/v1/sessions/{session}/meta"), &body)
     }
 
     /// The models and efforts a session may switch to; empty lists from a
@@ -674,6 +707,37 @@ mod tests {
             serde_json::to_string(&request).unwrap(),
             r#"{"id":"a","cwd":"/w","effort":"high"}"#
         );
+    }
+
+    #[test]
+    fn a_person_s_title_wins_over_the_label() {
+        let listed = |meta: &str| -> SessionInfo {
+            serde_json::from_str(&format!(
+                r#"{{"id":"a","cwd":"/w","title":"fix it\nnow","status":"idle",
+                "updated":"2026-10-19T10:00:00Z",
+                "label":{{"title":"Auto","description":"For tabs.","summary":"s","state":"done"}}
+                {meta}}}"#
+            ))
+            .unwrap()
+        };
+        let named = listed(
+            r#","meta":{"title":{"text":"Mine","client":"v","time":"2026-10-19T10:00:00Z"}}"#,
+        );
+        assert_eq!(named.display_title(), "Mine");
+        let labelled = listed("");
+        assert_eq!(labelled.display_title(), "Auto");
+        assert_eq!(labelled.label.as_ref().unwrap().description, "For tabs.");
+        let plain = SessionInfo {
+            label: None,
+            ..labelled
+        };
+        assert_eq!(plain.display_title(), "fix it");
+        // a cleared field is sent empty; a kept one is left out.
+        let change = MetaChange {
+            title: Some(String::new()),
+            ..MetaChange::default()
+        };
+        assert_eq!(serde_json::to_string(&change).unwrap(), r#"{"title":""}"#);
     }
 
     #[test]

@@ -2115,6 +2115,7 @@ mod tests {
             }),
             repo: repo.into(),
             label: None,
+            meta: None,
             plan: None,
             model: String::new(),
             effort: String::new(),
