@@ -10,7 +10,7 @@ use gpui::{
 use super::card;
 use super::listing::{Entry, activity, archived, project_name};
 use super::machine_card;
-use super::sidebar::{At, SIDE_PAD, Side, Toggle, toggle};
+use super::sidebar::{Archive, At, Group, SIDE_PAD, Side, toggle};
 use super::{Key, Root};
 use crate::attention::{self, Mark};
 use crate::cards::{chevron, clickable};
@@ -109,21 +109,11 @@ impl Root {
         cx: &mut Context<Self>,
         on_toggle: impl Fn(&mut Self) + 'static,
     ) -> AnyElement {
-        clickable(gpui::ElementId::Name(format!("section/{label}").into()))
-            .mt_3()
-            .flex()
-            .items_center()
-            .h(px(24.))
-            .px_2()
-            .rounded_md()
-            .text_xs()
-            .text_color(theme::faint())
-            .hover(|h| h.bg(theme::hover()))
+        section_row(label)
             .on_click(cx.listener(move |root, _, _, cx| {
                 on_toggle(root);
                 cx.notify();
             }))
-            .child(label)
             .child(div().flex_1())
             // the rows' dots say it while the section is open.
             .children((needing > 0 && !open).then(|| div().mr_1().child(attention::badge(needing))))
@@ -131,22 +121,23 @@ impl Root {
             .into_any_element()
     }
 
-    /// A project's header, which folds its sessions.
-    pub(super) fn project_header(
-        id: String,
-        key: &str,
+    /// A project's header, which folds its group's sessions.
+    pub(super) fn project_row(
+        &self,
+        group: &Group,
         (count, needing): (usize, usize),
-        (open, hovered): (bool, bool),
+        open: bool,
         cx: &mut Context<Self>,
-        on_toggle: impl Fn(&mut Self) + 'static,
     ) -> AnyElement {
+        let key = group.key.as_str();
         // a project keyed by its origin has memory; a local path has none.
         let has_memory = !key.starts_with('/') && key.contains('/');
         // only the header under the pointer builds its memory button, so
         // the headers in view build no hidden ones.
+        let hovered = self.header_hover.as_ref() == Some(group);
         let memory = (has_memory && hovered).then(|| {
             let key = key.to_string();
-            clickable(gpui::ElementId::Name(format!("memory-{id}").into()))
+            clickable(gpui::ElementId::Name(format!("memory/{group}").into()))
                 .absolute()
                 .right(px(28.))
                 .top(px(5.))
@@ -157,18 +148,14 @@ impl Root {
                 .rounded(px(4.))
                 .hover(|b| b.bg(theme::selected()))
                 .on_click(cx.listener(move |root, _, _, cx| root.show_memory(&key, cx)))
-                .child(crate::icons::icon(
-                    crate::icons::Icon::Bookmark,
-                    11.,
-                    theme::faint(),
-                ))
+                .child(icons::icon(Icon::Bookmark, 11., theme::faint()))
         });
-        let hover_id = id.clone();
-        let header = clickable(gpui::ElementId::Name(id.into()))
+        let (hover, toggled) = (group.clone(), group.clone());
+        let header = clickable(gpui::ElementId::Name(format!("project/{group}").into()))
             .on_hover(cx.listener(move |root, on: &bool, _, cx| {
                 if *on {
-                    root.header_hover = Some(hover_id.clone());
-                } else if root.header_hover.as_ref() == Some(&hover_id) {
+                    root.header_hover = Some(hover.clone());
+                } else if root.header_hover.as_ref() == Some(&hover) {
                     root.header_hover = None;
                 }
                 cx.notify();
@@ -181,7 +168,7 @@ impl Root {
             .text_sm()
             .hover(|h| h.bg(theme::hover()))
             .on_click(cx.listener(move |root, _, _, cx| {
-                on_toggle(root);
+                toggle(&mut root.opened, toggled.clone());
                 cx.notify();
             }))
             .child(div().min_w_0().truncate().child(project_name(key)))
@@ -215,32 +202,20 @@ impl Root {
     /// starts where Auto places it; its chevron, a right click, or an
     /// Option-click opens the placement menu instead.
     pub(super) fn new_row(
-        key: &str,
+        group: &Group,
         (machine, s): Entry,
-        project: Option<&str>,
         auto: Option<&(String, String)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (machine, cwd) = auto
             .cloned()
             .unwrap_or((machine.to_string(), s.cwd.clone()));
-        let target = project.map(|_| machine.clone());
-        let project = project.map(str::to_string);
+        let project = group.machine.is_none().then(|| group.key.clone());
+        let target = project.as_ref().map(|_| machine.clone());
         let (clicked, pressed) = (project.clone(), project.clone());
-        clickable(gpui::ElementId::Name(key.to_string().into()))
+        let id = format!("new/{group}");
+        dashed_row(gpui::ElementId::Name(id.clone().into()), "New session")
             .group("new-row")
-            .flex()
-            .items_center()
-            .h(px(24.))
-            .my(px(2.))
-            .px_2()
-            .rounded_md()
-            .border_1()
-            .border_dashed()
-            .border_color(gpui::transparent_black())
-            .text_xs()
-            .text_color(theme::faint())
-            .hover(|h| h.border_color(theme::border()).text_color(theme::muted()))
             .on_click(cx.listener(move |root, e: &gpui::ClickEvent, window, cx| {
                 // a right click opens the menu on its way down.
                 if !e.standard_click() {
@@ -261,26 +236,19 @@ impl Root {
                     }),
                 )
             })
-            .child(
-                div()
-                    .w(px(14.))
-                    .flex_none()
-                    .child(icons::icon(Icon::Plus, 11., theme::faint())),
-            )
-            .child("New session")
-            .children(project.map(|project| Self::place_button(key, project, target, cx)))
+            .children(project.map(|project| Self::place_button(&id, project, target, cx)))
             .into_any_element()
     }
 
     /// A faint row that shows or hides what was archived under it.
     pub(super) fn archived_row(
-        key: &str,
+        archive: &Archive,
         label: String,
         shown: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let toggled = key.to_string();
-        clickable(gpui::ElementId::Name(format!("archived/{key}").into()))
+        let toggled = archive.clone();
+        clickable(gpui::ElementId::Name(format!("archived/{archive}").into()))
             .flex()
             .items_center()
             .h(px(24.))
@@ -296,33 +264,6 @@ impl Root {
             .child(label)
             .child(div().ml_1().child(chevron(shown)))
             .into_any_element()
-    }
-
-    /// A project's header, which folds what `which` names.
-    pub(super) fn project_row(
-        &self,
-        id: &str,
-        key: &str,
-        count: (usize, usize),
-        open: bool,
-        which: &Toggle,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let which = which.clone();
-        let hovered = self.header_hover.as_deref() == Some(id);
-        Self::project_header(
-            id.to_string(),
-            key,
-            count,
-            (open, hovered),
-            cx,
-            move |root| match &which {
-                Toggle::Project(key) => toggle(&mut root.opened_projects, key.clone()),
-                Toggle::Machine(machine, key) => {
-                    toggle(&mut root.opened, (machine.clone(), key.clone()));
-                }
-            },
-        )
     }
 
     /// Draws row `ix` of the sidebar's list.
@@ -351,33 +292,22 @@ impl Root {
                 .child(notice.clone())
                 .into_any_element(),
             Side::Message(text, danger) => message(text, *danger),
-            Side::Section {
-                projects: true,
-                open,
-                needing,
-            } => Self::section_header("Projects", *open, *needing, cx, |root| {
-                root.projects_folded = !root.projects_folded;
-            }),
-            Side::Section { open, .. } => Self::section_header("Cluster", *open, 0, cx, |root| {
+            Side::Projects { open, needing } => {
+                Self::section_header("Projects", *open, *needing, cx, |root| {
+                    root.projects_folded = !root.projects_folded;
+                })
+            }
+            Side::Cluster { open } => Self::section_header("Cluster", *open, 0, cx, |root| {
                 root.cluster_folded = !root.cluster_folded;
             }),
-            Side::Project {
-                id,
-                key,
-                count,
-                open,
-                toggle,
-            } => self.project_row(id, key, *count, *open, toggle, cx),
-            Side::Archived { key, label, shown } => {
-                Self::archived_row(key, label.clone(), *shown, cx)
-            }
-            Side::New {
-                key,
-                at,
-                project,
-                auto,
-            } => match entry(*at) {
-                Some(entry) => Self::new_row(key, entry, project.as_deref(), auto.as_ref(), cx),
+            Side::Project { group, count, open } => self.project_row(group, *count, *open, cx),
+            Side::Archived {
+                archive,
+                label,
+                shown,
+            } => Self::archived_row(archive, label.clone(), *shown, cx),
+            Side::New { group, at, auto } => match entry(*at) {
+                Some(entry) => Self::new_row(group, entry, auto.as_ref(), cx),
                 None => div().into_any_element(),
             },
             Side::Session {
@@ -613,4 +543,45 @@ fn message(text: &str, danger: bool) -> AnyElement {
         .text_color(color)
         .child(text.to_string())
         .into_any_element()
+}
+
+/// The header of a section, such as Projects, before what follows its
+/// label.
+pub(super) fn section_row(label: &'static str) -> gpui::Stateful<Div> {
+    clickable(gpui::ElementId::Name(format!("section/{label}").into()))
+        .mt_3()
+        .flex()
+        .items_center()
+        .h(px(24.))
+        .px_2()
+        .rounded_md()
+        .text_xs()
+        .text_color(theme::faint())
+        .hover(|h| h.bg(theme::hover()))
+        .child(label)
+}
+
+/// A delicate row that starts something, such as a session, outlined in
+/// dashes only under the pointer.
+pub(super) fn dashed_row(id: gpui::ElementId, label: &'static str) -> gpui::Stateful<Div> {
+    clickable(id)
+        .flex()
+        .items_center()
+        .h(px(24.))
+        .my(px(2.))
+        .px_2()
+        .rounded_md()
+        .border_1()
+        .border_dashed()
+        .border_color(gpui::transparent_black())
+        .text_xs()
+        .text_color(theme::faint())
+        .hover(|h| h.border_color(theme::border()).text_color(theme::muted()))
+        .child(
+            div()
+                .w(px(14.))
+                .flex_none()
+                .child(icons::icon(Icon::Plus, 11., theme::faint())),
+        )
+        .child(label)
 }

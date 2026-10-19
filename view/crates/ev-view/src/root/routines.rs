@@ -9,6 +9,7 @@ use gpui::{AnyElement, Context, Entity, Subscription, Window, div, prelude::*, p
 
 use super::Root;
 use super::listing::{Entry, Keys, entries};
+use super::rows::{dashed_row, section_row};
 use super::sidebar::{INDENT, Located, Side, SideRow, toggle};
 use crate::attention::{self, Mark};
 use crate::cards::{chevron, clickable};
@@ -76,21 +77,11 @@ impl Root {
     }
 
     pub(super) fn routines_header(open: bool, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        clickable("section/Routines")
-            .mt_3()
-            .flex()
-            .items_center()
-            .h(px(24.))
-            .px_2()
-            .rounded_md()
-            .text_xs()
-            .text_color(theme::faint())
-            .hover(|h| h.bg(theme::hover()))
+        section_row("Routines")
             .on_click(cx.listener(|root, _, _, cx| {
                 root.routine_folds.folded = !root.routine_folds.folded;
                 cx.notify();
             }))
-            .child("Routines")
             .children((count > 0 && !open).then(|| div().ml_1p5().child(count.to_string())))
             .child(div().flex_1())
             .child(chevron(open))
@@ -99,27 +90,8 @@ impl Root {
 
     /// A delicate row that writes a routine, as "New session" starts one.
     pub(super) fn new_routine_row(cx: &mut Context<Self>) -> AnyElement {
-        clickable("new-routine")
-            .flex()
-            .items_center()
-            .h(px(24.))
-            .my(px(2.))
-            .px_2()
-            .rounded_md()
-            .border_1()
-            .border_dashed()
-            .border_color(gpui::transparent_black())
-            .text_xs()
-            .text_color(theme::faint())
-            .hover(|h| h.border_color(theme::border()).text_color(theme::muted()))
+        dashed_row("new-routine".into(), "New routine")
             .on_click(cx.listener(|root, _, window, cx| root.open_editor(None, window, cx)))
-            .child(
-                div()
-                    .w(px(14.))
-                    .flex_none()
-                    .child(icons::icon(Icon::Plus, 11., theme::faint())),
-            )
-            .child("New routine")
             .into_any_element()
     }
 
