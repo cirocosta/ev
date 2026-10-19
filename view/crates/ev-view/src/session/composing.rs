@@ -209,7 +209,7 @@ impl SessionView {
             efforts: &self.models.efforts,
             model: &model,
             effort: &effort,
-            goal: &self.goal_status(),
+            goal: self.goal_status(),
         };
         self.slash.items = commands::suggest(&text, &choices);
         self.slash.text = text;

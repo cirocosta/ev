@@ -3,7 +3,7 @@
 //! turns used of its budget, and Jev's verdicts, with Pause, Resume,
 //! Edit, and Clear.
 
-use ev_protocol::{Goal, Verdict};
+use ev_protocol::{GOAL_AUDITING, GOAL_PAUSED, GOAL_VERIFIED, GOAL_WORKING, Goal, Verdict};
 use gpui::{Div, Entity, FontWeight, Rgba, Stateful, div, prelude::*, px, relative};
 
 use crate::cards::clickable;
@@ -11,24 +11,54 @@ use crate::icons::{self, Icon};
 use crate::session::SessionView;
 use crate::theme;
 
-/// How a goal stands, in a word and a color; a working goal whose turn
-/// ended waits for Jev.
-pub fn status(goal: &Goal, running: bool) -> (&'static str, &'static str, Rgba) {
-    match goal.status.as_str() {
-        "working" | "auditing" if !running => ("auditing", "Jev is checking", theme::faint()),
-        "working" | "auditing" => ("working", "Working", theme::accent()),
-        "verified" => ("verified", "Verified", theme::added()),
-        "paused" => ("paused", "Paused", theme::attention()),
-        _ => ("cleared", "Cleared", theme::faint()),
+/// Where a goal stands, as its line shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stand {
+    Working,
+    /// The goal works, but its turn ended: Jev checks it.
+    Auditing,
+    Verified,
+    Paused,
+    Cleared,
+}
+
+impl Stand {
+    pub fn of(goal: &Goal, running: bool) -> Self {
+        match goal.status.as_str() {
+            GOAL_WORKING | GOAL_AUDITING if !running => Stand::Auditing,
+            GOAL_WORKING | GOAL_AUDITING => Stand::Working,
+            GOAL_VERIFIED => Stand::Verified,
+            GOAL_PAUSED => Stand::Paused,
+            _ => Stand::Cleared,
+        }
+    }
+
+    /// Whether the goal is under way: working, or waiting for Jev.
+    pub fn active(self) -> bool {
+        matches!(self, Stand::Working | Stand::Auditing)
+    }
+
+    /// The stand in a word and a color.
+    fn look(self) -> (&'static str, Rgba) {
+        match self {
+            Stand::Auditing => ("Jev is checking", theme::faint()),
+            Stand::Working => ("Working", theme::accent()),
+            Stand::Verified => ("Verified", theme::added()),
+            Stand::Paused => ("Paused", theme::attention()),
+            Stand::Cleared => ("Cleared", theme::faint()),
+        }
     }
 }
 
 /// The goal line, with its verdicts when `history` is open.
 pub fn line(goal: &Goal, running: bool, history: bool, view: &Entity<SessionView>) -> Div {
-    let (key, word, color) = status(goal, running);
-    let actions = match key {
-        "working" | "auditing" => vec![("pause", "Pause"), ("edit", "Edit"), ("clear", "Clear")],
-        "paused" => vec![("resume", "Resume"), ("edit", "Edit"), ("clear", "Clear")],
+    let stand = Stand::of(goal, running);
+    let (word, color) = stand.look();
+    let actions = match stand {
+        Stand::Working | Stand::Auditing => {
+            vec![("pause", "Pause"), ("edit", "Edit"), ("clear", "Clear")]
+        }
+        Stand::Paused => vec![("resume", "Resume"), ("edit", "Edit"), ("clear", "Clear")],
         _ => vec![("clear", "Clear")],
     };
     let toggle = view.clone();
@@ -103,7 +133,7 @@ pub fn line(goal: &Goal, running: bool, history: bool, view: &Entity<SessionView
                 .child(goal.objective.clone()),
         )
         .child(progress(goal, color));
-    if let Some(note) = note(goal, key) {
+    if let Some(note) = note(goal, stand) {
         body = body.child(
             div()
                 .text_size(px(12.))
@@ -119,12 +149,12 @@ pub fn line(goal: &Goal, running: bool, history: bool, view: &Entity<SessionView
 }
 
 /// Why it paused or how it ended, or what Jev said last.
-fn note(goal: &Goal, key: &str) -> Option<String> {
-    if !goal.reason.is_empty() && key != "working" {
+fn note(goal: &Goal, stand: Stand) -> Option<String> {
+    if !goal.reason.is_empty() && stand != Stand::Working {
         return Some(goal.reason.clone());
     }
     goal.last()
-        .filter(|_| key == "working" || key == "auditing")
+        .filter(|_| stand.active())
         .map(|v| format!("Jev, last turn: {}", lower(&v.reason)))
 }
 
