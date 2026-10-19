@@ -82,6 +82,7 @@ icons! {
     Play => "play",
     Repeat => "repeat",
     Target => "target",
+    PanelLeft => "panel-left",
     PanelRight => "panel-right",
     Mic => "mic",
     MicOff => "mic-off",

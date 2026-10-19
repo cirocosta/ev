@@ -477,6 +477,8 @@ fn sidebar_toggle_stays_reachable_after_collapsing(cx: &mut TestAppContext) {
         let bounds = cx
             .debug_bounds("sidebar-toggle")
             .expect("toggle stays visible");
+        assert_eq!(bounds.size, gpui::size(gpui::px(29.), gpui::px(21.)));
+        assert_eq!(bounds.center().y, gpui::px(crate::theme::BAR / 2.));
         assert!(bounds.origin.x >= gpui::px(0.));
         if expected != 0. {
             let page = cx.debug_bounds("main-page").expect("the page drew");
