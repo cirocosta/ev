@@ -262,7 +262,7 @@ pub fn all(machines: &[MachineSessions], preferred: &HashMap<String, String>) ->
     configured.extend(
         all.iter()
             .filter(|(_, s)| s.workspace.is_some())
-            .map(|(_, s)| keys.of(s)),
+            .map(|&entry| keys.of(entry)),
     );
     configured.sort();
     configured.dedup();
@@ -289,7 +289,7 @@ pub fn all(machines: &[MachineSessions], preferred: &HashMap<String, String>) ->
         dirs.sort_by_key(|(m, _)| {
             (
                 all.iter()
-                    .position(|(host, s)| host == m && keys.of(s) == key)
+                    .position(|(host, s)| host == m && keys.of((host, s)) == key)
                     .unwrap_or(usize::MAX),
                 *m,
             )
@@ -317,7 +317,7 @@ fn session_dirs<'a>(all: &[Entry<'a>], keys: &Keys) -> Vec<(String, Checkouts<'a
     let mut found: Vec<(String, Checkouts)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for &(machine, s) in all {
-        let key = keys.of(s);
+        let key = keys.of((machine, s));
         let i = *index.entry(key.clone()).or_insert_with(|| {
             found.push((key, Vec::new()));
             found.len() - 1

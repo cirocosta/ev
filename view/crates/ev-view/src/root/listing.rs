@@ -169,7 +169,7 @@ pub(super) fn live_count(members: &[Entry]) -> usize {
 pub(super) fn by_project<'a>(sessions: &[Entry<'a>], keys: &Keys) -> Vec<(String, Vec<Entry<'a>>)> {
     let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
     for &entry in sessions {
-        let key = keys.of(entry.1);
+        let key = keys.of(entry);
         match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, members)) => members.push(entry),
             None => groups.push((key, vec![entry])),
@@ -209,28 +209,56 @@ pub(super) fn configured_groups<'a>(
 /// The project a session belongs to: its repository's origin remote, or,
 /// from servers that do not report one, the repository another session
 /// in the same directory reports, or that directory.
-pub(crate) struct Keys(HashMap<String, String>);
+pub const NO_PROJECT: &str = "ev:no-project";
+
+pub(crate) struct Keys {
+    repositories: HashMap<String, String>,
+    empty_paths: HashSet<(String, String)>,
+}
 
 impl Keys {
     pub(crate) fn new(entries: &[Entry]) -> Self {
-        Self(
-            entries
-                .iter()
-                .filter(|(_, s)| !s.repo.is_empty())
-                .map(|(_, s)| (path_key(&s.cwd), s.repo.clone()))
-                .collect(),
-        )
+        let repositories = entries
+            .iter()
+            .filter(|(_, s)| !s.repo.is_empty())
+            .map(|(_, s)| (path_key(&s.cwd), s.repo.clone()))
+            .collect();
+        let empty_paths = entries
+            .iter()
+            .filter(|(_, s)| {
+                s.workspace
+                    .as_ref()
+                    .is_some_and(|w| w.materialization == "empty-v1")
+            })
+            .map(|(machine, s)| (machine.to_string(), path_key(&s.cwd)))
+            .collect();
+        Self {
+            repositories,
+            empty_paths,
+        }
     }
 
-    pub(crate) fn of(&self, s: &SessionInfo) -> String {
+    pub(crate) fn of(&self, (machine, s): Entry) -> String {
+        if s.workspace
+            .as_ref()
+            .is_some_and(|w| w.materialization == "empty-v1")
+        {
+            return NO_PROJECT.into();
+        }
         if let Some(w) = s.workspace.as_ref().filter(|w| !w.repository.is_empty()) {
             return w.repository.clone();
+        }
+        let path = path_key(&s.cwd);
+        if self
+            .empty_paths
+            .contains(&(machine.to_string(), path.clone()))
+        {
+            return NO_PROJECT.into();
         }
         if !s.repo.is_empty() {
             return s.repo.clone();
         }
-        let path = path_key(&s.cwd);
-        self.0.get(&path).cloned().unwrap_or(path)
+        self.repositories.get(&path).cloned().unwrap_or(path)
     }
 }
 
@@ -278,8 +306,8 @@ pub(super) fn trail(
     }
     parents.reverse();
     Trail {
-        project: top.map(|(_, s)| {
-            let key = keys.of(s);
+        project: top.map(|entry| {
+            let key = keys.of(entry);
             let name = project_name(&key);
             (key, name)
         }),
@@ -335,6 +363,9 @@ pub(super) fn path_key(cwd: &str) -> String {
 
 /// A project by the last two parts of its key, such as `cirocosta/ev`.
 pub fn project_name(key: &str) -> String {
+    if key == NO_PROJECT {
+        return "No project".into();
+    }
     let parts: Vec<&str> = key.trim_end_matches('/').rsplit('/').take(2).collect();
     match parts.as_slice() {
         [name, parent] if !parent.is_empty() => format!("{parent}/{name}"),
@@ -379,6 +410,55 @@ mod tests {
             routine: None,
             goal: None,
         }
+    }
+
+    #[test]
+    fn empty_workspaces_and_same_volume_sessions_share_no_project_group() {
+        let mut first = session("one", "/managed/workspaces/one", "", None);
+        first.workspace = Some(ev_protocol::WorkspaceIntent {
+            materialization: "empty-v1".into(),
+            ..Default::default()
+        });
+        let derived = session("derived", &first.cwd, "", None);
+        let mut second = first.clone();
+        second.id = "two".into();
+        second.cwd = "/managed/workspaces/two".into();
+        let all = vec![("mac", &first), ("mac", &derived), ("mac", &second)];
+        let keys = Keys::new(&all);
+        for &entry in &all {
+            assert_eq!(keys.of(entry), NO_PROJECT);
+        }
+        assert_eq!(project_name(NO_PROJECT), "No project");
+        assert_eq!(by_project(&all, &keys).len(), 1);
+        let legacy = session("old", "/unmanaged", "", None);
+        assert_eq!(keys.of(("mac", &legacy)), "/unmanaged");
+    }
+
+    #[test]
+    fn empty_inheritance_is_machine_scoped_and_preserves_git_workspaces() {
+        let mut empty = session("empty", "/private/tmp/volume", "", None);
+        empty.workspace = Some(ev_protocol::WorkspaceIntent {
+            materialization: "empty-v1".into(),
+            ..Default::default()
+        });
+        let derived = session("derived", "/tmp/volume/", "", None);
+        let remote = session("remote", "/tmp/volume", "host/repo", None);
+        let mut git = session("git", "/tmp/volume", "", None);
+        git.workspace = Some(ev_protocol::WorkspaceIntent {
+            materialization: "git-v1".into(),
+            repository: "host/explicit".into(),
+            ..Default::default()
+        });
+        let all = [
+            ("mac", &empty),
+            ("mac", &derived),
+            ("xps", &remote),
+            ("mac", &git),
+        ];
+        let keys = Keys::new(&all);
+        assert_eq!(keys.of(("mac", &derived)), NO_PROJECT);
+        assert_eq!(keys.of(("xps", &remote)), "host/repo");
+        assert_eq!(keys.of(("mac", &git)), "host/explicit");
     }
 
     #[test]

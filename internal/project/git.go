@@ -15,8 +15,8 @@ import (
 	"github.com/cirocosta/ev/internal/event"
 )
 
-// Provisioner owns only Git resources, never session state or journals.
-// Callers must durably record intent and selected commit before Checkout.
+// Provisioner owns managed volumes, never session state or journals.
+// Callers must durably record intent (and a Git base when needed) before Checkout.
 type Provisioner struct {
 	root       string
 	mu         sync.Mutex
@@ -54,7 +54,7 @@ func NewProvisioner(root string) (*Provisioner, error) {
 // establishContainers creates the managed directories. Older layouts
 // also kept seeds/ and owners/; nothing reads them now.
 func establishContainers(resolved string) error {
-	for _, name := range []string{"repositories", "workspaces", "staging"} {
+	for _, name := range []string{"repositories", "workspaces", "staging", "empty-owners"} {
 		path := filepath.Join(resolved, name)
 		if err := os.Mkdir(path, 0o700); err != nil && !os.IsExist(err) {
 			return err
@@ -118,6 +118,9 @@ func (p *Provisioner) lockCache(ctx context.Context, w *event.WorkspaceIntent) (
 }
 
 func (p *Provisioner) binding(w *event.WorkspaceIntent) error {
+	if w.Materialization == "empty-v1" {
+		return p.emptyBinding(w)
+	}
 	if w.Materialization != materialization {
 		return errors.New(
 			"unsupported managed workspace layout; preserve data and inspect with a compatible binary",

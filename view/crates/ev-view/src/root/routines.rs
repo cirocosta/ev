@@ -354,7 +354,7 @@ impl Root {
             let s = self.listed(key)?;
             let machines = self.machines.as_ref().ok()?;
             let all = entries(machines);
-            Some(Keys::new(&all).of(s))
+            Some(Keys::new(&all).of((&key.0, s)))
         });
         let mut out = Vec::new();
         if let Some(placement) = project.and_then(|p| self.placements.projects.get(&p)) {

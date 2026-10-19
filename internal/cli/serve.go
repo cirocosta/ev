@@ -108,7 +108,7 @@ func (a *app) serverConfig(
 		auditGoal = jev.AuditGoal
 	}
 	hooks := sessionHooks{changed: changed(center, audits), auditGoal: auditGoal}
-	manager, store, err := a.manager(runtimes(offered), daemon, hooks)
+	manager, store, emptyWorkspaces, err := a.manager(runtimes(offered), daemon, hooks)
 	if err != nil {
 		return server.Config{}, nil, err
 	}
@@ -120,6 +120,7 @@ func (a *app) serverConfig(
 	runs, user := a.userRoutines(jobs, results, manager, defaults)
 	config := server.Config{
 		ProjectSettings: filepath.Join(a.paths.ConfigDir, "settings.json"),
+		EmptyWorkspaces: emptyWorkspaces,
 		Sessions:        manager, Defaults: defaults, Dir: dir, Build: a.build,
 		Results:       results,
 		Memory:        store,
@@ -194,10 +195,10 @@ func (a *app) manager(
 	runtimes func(event.Settings) (agent.Runtime, error),
 	daemon *tailnet.Daemon,
 	hooks sessionHooks,
-) (*session.Manager, *memory.Store, error) {
+) (*session.Manager, *memory.Store, bool, error) {
 	store, err := a.memoryStore()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	// a broken managed directory disables projects, not the server: cwd
 	// sessions keep working and project creation says why it cannot.
@@ -220,7 +221,7 @@ func (a *app) manager(
 		Changed:     hooks.changed,
 		AuditGoal:   hooks.auditGoal,
 	})
-	return manager, store, err
+	return manager, store, provisioner != nil, err
 }
 
 // memoryStore opens the machine and project facts under the state

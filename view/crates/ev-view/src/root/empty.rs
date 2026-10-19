@@ -16,7 +16,7 @@ impl Root {
         all.iter()
             .filter(|e| !archived(e.1))
             .find_map(|e| {
-                let key = keys.of(e.1);
+                let key = keys.of(*e);
                 let choice = self.placements.projects.get(&key)?.auto()?;
                 Some((
                     key,
@@ -66,7 +66,7 @@ impl Root {
             ),
             Ok(_) if !any => (
                 "No sessions yet",
-                "Start a session in a project, here or on any machine of the cluster.",
+                "Connect a project, or start fresh in an empty workspace on any machine.",
             ),
             Ok(_) => (
                 "No session open",
@@ -82,6 +82,7 @@ impl Root {
         };
         let mut actions = div().flex().items_center().gap_2();
         let mut caption = None;
+        let has_start = start.is_some();
         if let Some((key, machine, cwd)) = start {
             caption = Some(format!("in {} on {machine}", project_name(&key)));
             actions = actions.child(
@@ -92,6 +93,22 @@ impl Root {
                     .child(icons::icon(Icon::Plus, 13., theme::ground()))
                     .child("New session"),
             );
+        }
+        if !has_start && self.machines.as_ref().is_ok_and(|m| !m.is_empty()) {
+            actions = actions
+                .child(
+                    empty_button("empty-start", true)
+                        .on_click(cx.listener(|root, _, window, cx| {
+                            root.open_empty_session(None, window, cx);
+                        }))
+                        .child(icons::icon(Icon::Plus, 13., theme::ground()))
+                        .child("New session"),
+                )
+                .child(
+                    empty_button("empty-projects", false)
+                        .on_click(cx.listener(|root, _, _, cx| root.show_projects(cx)))
+                        .child("Manage projects"),
+                );
         }
         if waiting > 0 {
             actions = actions.child(

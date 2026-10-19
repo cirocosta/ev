@@ -16,12 +16,16 @@ pub struct ConfiguredProject {
 }
 
 /// Retain this entire request and its client for an explicit same-id retry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ProjectCreate {
     pub id: String,
     pub alias: String,
     pub repository: String,
     pub endpoint_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub empty: bool,
     pub settings: ev_protocol::Settings,
 }
 
@@ -66,7 +70,25 @@ impl Client {
             alias: target.alias.clone(),
             repository: target.repository_key.clone(),
             endpoint_hash: target.endpoint_hash.clone(),
+            base: Some(target.base_branch.clone()),
+            empty: false,
             settings: info.defaults,
+        })
+    }
+
+    /// Pin defaults for an empty managed volume, never a server cwd.
+    pub fn empty_request(&self) -> Result<ProjectCreate, Error> {
+        let info = self.info()?;
+        if !info.capabilities.iter().any(|c| c == "empty-workspaces") {
+            return Err(Error::Invalid(
+                "upgrade executing server for empty workspaces (no cwd fallback)".into(),
+            ));
+        }
+        Ok(ProjectCreate {
+            id: crate::new_input_id(),
+            empty: true,
+            settings: info.defaults,
+            ..ProjectCreate::default()
         })
     }
 
@@ -98,7 +120,9 @@ impl Client {
         }
         let info = read_stream(response.body, &request.id, &mut progress)?;
         if !info.workspace.as_ref().is_some_and(|w| {
-            w.repository == request.repository && w.endpoint_hash == request.endpoint_hash
+            w.repository == request.repository
+                && w.endpoint_hash == request.endpoint_hash
+                && (w.materialization == "empty-v1") == request.empty
         }) {
             return Err(Error::Decode(
                 "project result does not match pinned target".into(),
@@ -154,15 +178,25 @@ fn read_stream(
 /// The result when it names session `id` in a provisioned workspace.
 fn ready(info: Option<Box<SessionInfo>>, id: &str) -> Result<SessionInfo, Error> {
     info.filter(|info| {
-        let bound = info
-            .workspace
-            .as_ref()
-            .is_some_and(|w| w.id == id && w.path == info.cwd && !w.branch.is_empty());
-        let provisioned = info
-            .provisioning
-            .as_ref()
-            .is_some_and(|p| p.ready && !p.commit.is_empty());
-        info.id == id && !info.cwd.is_empty() && bound && provisioned
+        let bound = info.workspace.as_ref().is_some_and(|w| {
+            w.id == id
+                && w.path == info.cwd
+                && info.provisioning.as_ref().is_some_and(|p| {
+                    p.ready
+                        && if w.materialization == "empty-v1" {
+                            w.branch.is_empty()
+                                && p.commit.is_empty()
+                                && w.repository.is_empty()
+                                && w.endpoint.is_empty()
+                                && w.endpoint_hash.is_empty()
+                                && w.alias.is_empty()
+                                && w.base_ref.is_empty()
+                        } else {
+                            !w.branch.is_empty() && !p.commit.is_empty()
+                        }
+                })
+        });
+        info.id == id && !info.cwd.is_empty() && bound
     })
     .map(|info| *info)
     .ok_or_else(|| Error::Decode("invalid project ready binding".into()))
@@ -185,6 +219,15 @@ mod tests {
                 read_stream(bytes.as_slice(), "id", &mut |_| ControlFlow::Continue(())).is_err()
             );
         }
+    }
+
+    #[test]
+    fn stream_accepts_empty_ready_without_a_git_base() {
+        let raw = concat!(
+            "{\"type\":\"result\",\"result\":{\"id\":\"id\",\"cwd\":\"/w\",\"status\":\"idle\",\"updated\":\"2026-10-19T00:00:00Z\",",
+            "\"workspace\":{\"materialization\":\"empty-v1\",\"id\":\"id\",\"path\":\"/w\"},\"provisioning\":{\"ready\":true}}}\n"
+        );
+        assert!(read_stream(raw.as_bytes(), "id", &mut |_| ControlFlow::Continue(())).is_ok());
     }
 
     #[test]
@@ -277,6 +320,8 @@ mod tests {
         assert_eq!(requests[1], requests[2]);
         assert_eq!(requests[1].1["id"], request.id);
         assert_eq!(requests[1].1["endpoint_hash"], "pin");
+        assert_eq!(requests[1].1["base"], "main");
+        assert!(requests[1].1.get("empty").is_none());
         assert_eq!(requests[1].1["repository"], "host/repo");
         assert_eq!(requests[1].1["settings"]["model"], "first");
         assert!(
@@ -284,6 +329,36 @@ mod tests {
                 .iter()
                 .all(|(path, _)| !path.starts_with("POST /v1/sessions "))
         );
+    }
+
+    #[test]
+    fn empty_retry_keeps_the_id_and_never_uses_a_cwd_fallback() {
+        let info = r#"{"api":6,"capabilities":["empty-workspaces"],"defaults":{"model":"first"}}"#;
+        let (client, task) = server(vec![(200, info), (200, ""), (200, "")]);
+        let request = client.empty_request().unwrap();
+        for _ in 0..2 {
+            assert!(
+                client
+                    .create_project(&request, |_| ControlFlow::Continue(()))
+                    .is_err()
+            );
+        }
+        let requests = task.join().unwrap();
+        assert_eq!(requests[1], requests[2]);
+        assert_eq!(requests[1].0, "POST /v1/project-sessions HTTP/1.1");
+        assert_eq!(requests[1].1["empty"], true);
+        assert_eq!(requests[1].1["id"], request.id);
+        assert_eq!(requests[1].1["settings"]["model"], "first");
+        assert!(requests[1].1.get("base").is_none());
+        let (client, task) = server(vec![(200, r#"{"api":6,"capabilities":["projects"]}"#)]);
+        assert!(
+            client
+                .empty_request()
+                .unwrap_err()
+                .to_string()
+                .contains("empty workspaces")
+        );
+        assert_eq!(task.join().unwrap().len(), 1);
     }
 
     #[test]
@@ -300,6 +375,7 @@ mod tests {
             repository: "host/repo".into(),
             endpoint_hash: "pin".into(),
             settings: ev_protocol::Settings::default(),
+            ..ProjectCreate::default()
         };
         assert!(
             client
@@ -331,6 +407,7 @@ mod tests {
             repository: "host/repo".into(),
             endpoint_hash: "pin".into(),
             settings: ev_protocol::Settings::default(),
+            ..ProjectCreate::default()
         };
         let errors = [
             client.project_request(&target).unwrap_err(),

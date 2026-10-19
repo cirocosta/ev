@@ -32,6 +32,7 @@ mod notify;
 mod perf;
 mod placement;
 mod processes;
+mod project_manager;
 mod projects;
 mod question;
 mod record;

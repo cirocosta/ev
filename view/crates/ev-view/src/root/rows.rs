@@ -127,7 +127,8 @@ impl Root {
     ) -> AnyElement {
         let key = group.key.as_str();
         // a project keyed by its origin has memory; a local path has none.
-        let has_memory = !key.starts_with('/') && key.contains('/');
+        let has_memory =
+            key != super::listing::NO_PROJECT && !key.starts_with('/') && key.contains('/');
         // only the header under the pointer builds its memory button, so
         // the headers in view build no hidden ones.
         let hovered = self.header_hover.as_ref() == Some(group);
@@ -205,7 +206,8 @@ impl Root {
     ) -> AnyElement {
         let (machine, cwd) = new_target(group, entry, auto);
         let key = group.key.clone();
-        let project = group.machine.is_none().then(|| group.key.clone());
+        let project = (group.machine.is_none() && group.key != super::listing::NO_PROJECT)
+            .then(|| group.key.clone());
         let target = project.as_ref().map(|_| machine.clone());
         let (clicked, pressed) = (project.clone(), project.clone());
         let id = format!("new/{group}");
@@ -406,6 +408,14 @@ impl Root {
             },
             Side::Routines { open, count } => Self::routines_header(*open, *count, cx),
             Side::NewRoutine => Self::new_routine_row(cx),
+            Side::NewEmpty => dashed_row("new-empty-session".into(), "New session")
+                .on_click(
+                    cx.listener(|root, _, window, cx| root.open_empty_session(None, window, cx)),
+                )
+                .into_any_element(),
+            Side::ManageProjects => dashed_row("manage-projects".into(), "Manage projects")
+                .on_click(cx.listener(|root, _, _, cx| root.show_projects(cx)))
+                .into_any_element(),
             Side::Routine { mi, ri, open } => self.routine_row(*mi, *ri, *open, cx),
             Side::MachineError(mi) => div()
                 .px_2()

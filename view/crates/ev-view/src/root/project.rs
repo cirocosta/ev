@@ -36,6 +36,10 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if key == super::listing::NO_PROJECT {
+            self.open_empty_session(machine, window, cx);
+            return;
+        }
         let machine = machine.filter(|m| !m.is_empty());
         let Some(placement) = self
             .placements
@@ -74,6 +78,16 @@ impl Root {
             self.new_session(choice.machine, choice.cwd.unwrap_or(cwd), window, cx);
             return;
         };
+        self.prepare_managed(choice.machine, Some(target), window, cx);
+    }
+
+    pub(super) fn prepare_managed(
+        &mut self,
+        machine: String,
+        target: Option<ev_client::ConfiguredProject>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.project_preparing.is_some()
             || self.project_attempt.as_ref().is_some_and(|a| a.running)
         {
@@ -86,20 +100,27 @@ impl Root {
         if let Some(stopped) = self.project_attempt.take() {
             self.retained_projects.push(stopped);
         }
-        let Some(client) = self.client(&choice.machine) else {
-            self.notice = Some(format!("{} is not reachable", choice.machine));
+        let Some(client) = self.client(&machine) else {
+            self.notice = Some(format!("{machine} is not reachable"));
             cx.notify();
             return;
         };
         // resolve defaults off the terminal owner and retain them before POST.
-        let machine = choice.machine;
-        let label = format!("{}: {} on {}", target.alias, target.repository, machine);
+        let label = target.as_ref().map_or_else(
+            || format!("Empty workspace on {machine}"),
+            |target| format!("{}: {} on {}", target.alias, target.repository, machine),
+        );
         self.notice = Some(format!("Preparing {label}"));
         self.project_preparing = Some(cx.spawn_in(window, async move |this, cx| {
             let pinned = client.clone();
             let request = cx
                 .background_executor()
-                .spawn(async move { pinned.project_request(&target) })
+                .spawn(async move {
+                    match target {
+                        Some(target) => pinned.project_request(&target),
+                        None => pinned.empty_request(),
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |root, window, cx| {
                 root.project_preparing = None;
@@ -340,7 +361,7 @@ mod tests {
                     path,
                     serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default(),
                 ));
-                let info = r#"{"api":4,"machine":"host","capabilities":["projects"],"defaults":{"model":"first"}}"#;
+                let info = r#"{"api":4,"machine":"host","capabilities":["projects","empty-workspaces"],"defaults":{"model":"first"}}"#;
                 if project && requests.last().unwrap().0.starts_with("GET ") {
                     write!(
                         socket,
@@ -441,6 +462,7 @@ mod tests {
                         repository: "host/repo".into(),
                         endpoint_hash: "pin".into(),
                         settings: ev_protocol::Settings::default(),
+                        ..ProjectCreate::default()
                     },
                     cancel: Arc::new(AtomicBool::new(false)),
                     running: false,
@@ -470,6 +492,74 @@ mod tests {
             root.update(cx, |root, _| {
                 assert!(root.notice.is_none(), "late progress restored the notice");
             });
+        }
+    }
+
+    #[gpui::test]
+    fn empty_retry_keeps_original_remote_after_listing_changes(cx: &mut TestAppContext) {
+        let (client, task) = cwd_server(true, 3);
+        let (tx, rx) = async_channel::bounded(1);
+        drop(tx);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            );
+            let mut machines = super::super::fixture::listing(std::iter::empty());
+            machines[0].server.machine = "remote".into();
+            machines[0].server.local = false;
+            machines[0].server.client = client;
+            root.machines = Ok(machines);
+            root.replace();
+            root
+        });
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.prepare_managed("remote".into(), None, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            let attempt = root
+                .project_attempt
+                .as_ref()
+                .expect("failed creation stays retryable");
+            assert!(!attempt.running);
+            assert!(
+                root.notice
+                    .as_ref()
+                    .unwrap()
+                    .contains("Retry uses original ID")
+            );
+            assert!(root.selected.is_none());
+            // replacing discovery must not replace the attempt's executing client.
+            root.machines = Ok(super::super::fixture::listing(std::iter::empty()));
+            root.replace();
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| root.retry_project(window, cx));
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, _| {
+            assert!(!root.project_attempt.as_ref().unwrap().running);
+            assert!(root.selected.is_none());
+            assert!(
+                root.notice.as_ref().unwrap().contains("500"),
+                "retry must reach the original server: {:?}",
+                root.notice
+            );
+        });
+        // both POST responses arrived, so the server has no network work left.
+        let requests = task.join().unwrap();
+        assert_eq!(requests[0].0.trim(), "GET /v1/info HTTP/1.1");
+        for (path, body) in &requests[1..] {
+            assert_eq!(path.trim(), "POST /v1/project-sessions HTTP/1.1");
+            assert_eq!(body["empty"], true);
+            assert_eq!(body["settings"]["model"], "first");
+            assert!(body.get("cwd").is_none());
         }
     }
 
@@ -687,6 +777,7 @@ mod tests {
                     repository: "host/old".into(),
                     endpoint_hash: "old-pin".into(),
                     settings: ev_protocol::Settings::default(),
+                    ..ProjectCreate::default()
                 },
                 cancel: Arc::new(AtomicBool::new(false)),
                 running: false,
@@ -756,7 +847,7 @@ mod tests {
             root.project_attempt = Some(Attempt {
                 machine: "mac".into(), target: "host/repo on mac".into(),
                 client: Client::new(ev_client::Endpoint::Socket("/nonexistent".into()), "test"),
-                request: ProjectCreate { id: "original-id".into(), alias: "a".into(), repository: "host/repo".into(), endpoint_hash: "pin".into(), settings: ev_protocol::Settings::default() },
+                request: ProjectCreate { id: "original-id".into(), alias: "a".into(), repository: "host/repo".into(), endpoint_hash: "pin".into(), settings: ev_protocol::Settings::default(), ..ProjectCreate::default() },
                 cancel: Arc::new(AtomicBool::new(false)), running: false,
             });
             let client = root.project_attempt.as_ref().unwrap().client.clone();

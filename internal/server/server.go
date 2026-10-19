@@ -42,6 +42,8 @@ const (
 type Config struct {
 	Sessions        *session.Manager
 	ProjectSettings string
+	// EmptyWorkspaces reports that Sessions has a managed workspace provisioner.
+	EmptyWorkspaces bool
 	// Defaults are the settings of a session that requests none.
 	Defaults event.Settings
 	// Dir is the working directory of a session that requests none.
@@ -264,6 +266,8 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("GET /v1/machine", h.report)
 	mux.HandleFunc("GET /v1/projects", h.projects)
 	mux.HandleFunc("GET /v1/projects/{alias}", h.project)
+	mux.HandleFunc("PUT /v1/projects/{alias}", h.mutateProject)
+	mux.HandleFunc("DELETE /v1/projects/{alias}", h.mutateProject)
 	mux.HandleFunc("POST /v1/project-sessions", h.createProject)
 	mux.HandleFunc("POST /v1/sessions", h.create)
 	mux.HandleFunc("GET /v1/sessions", h.list)
@@ -357,7 +361,10 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 	}
 	var capabilities []string
 	if h.config.ProjectSettings != "" {
-		capabilities = []string{"projects"}
+		capabilities = []string{"projects", "project-management"}
+	}
+	if h.emptyWorkspaces() {
+		capabilities = append(capabilities, "empty-workspaces")
 	}
 	reply(
 		w,

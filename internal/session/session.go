@@ -215,9 +215,6 @@ func newSession(
 	}
 	if deps.Memory != nil {
 		tools = tools.Remembering(deps.Memory)
-		if project == "" {
-			project = deps.Memory.Project(cwd)
-		}
 	}
 	*s = Session{
 		followCtx: s.followCtx, followCancel: s.followCancel, changed: s.changed,

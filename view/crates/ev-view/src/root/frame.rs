@@ -96,6 +96,7 @@ impl Render for Root {
             .child(overlay(self.toasts.clone().into(), true))
             .child(overlay(self.center.clone().into(), true))
             .children(self.editing.as_ref().map(|e| e.editor.clone()))
+            .children(self.empty_session_dialog(cx))
             .children(menu)
             .children(placing)
             .when(crate::perf::tracing(), |root| {

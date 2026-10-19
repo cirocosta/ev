@@ -99,12 +99,12 @@ impl Root {
         let keys = Keys::new(&all);
         // a nested subagent shows under its parent, in the parent's project.
         let parent = all.iter().copied().find(|&p| is_child(entry, p));
-        let project = keys.of(parent.unwrap_or(entry).1);
+        let project = keys.of(parent.unwrap_or(entry));
         // a machine's own list nests only under a parent on that machine.
         let local = parent.filter(|(m, _)| *m == machine).unwrap_or(entry);
         let local = Group {
             machine: Some(machine.to_string()),
-            key: keys.of(local.1),
+            key: keys.of(local),
         };
         let project = Group::project(project);
         let closed = archived(parent.map_or(entry.1, |p| p.1));
@@ -258,10 +258,12 @@ impl Root {
             waiting: needing,
             start: self.start_of(&all, &keys),
         });
+        out.push(SideRow::new(0., Side::NewEmpty));
         let open = !self.projects_folded;
         out.push(SideRow::new(0., Side::Projects { open, needing }));
         let mut found = None;
         if !self.projects_folded {
+            out.push(SideRow::new(INDENT, Side::ManageProjects));
             let find = match place {
                 Some(Reveal::Project(key)) => Some(key.as_str()),
                 _ => None,
@@ -560,6 +562,8 @@ pub(super) enum Side {
         count: usize,
     },
     NewRoutine,
+    NewEmpty,
+    ManageProjects,
     /// A routine by the index of its machine and its index there.
     Routine {
         mi: usize,

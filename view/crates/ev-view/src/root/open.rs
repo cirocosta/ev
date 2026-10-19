@@ -23,6 +23,7 @@ pub(super) struct Wanted {
 /// A page the main pane shows instead of a session.
 pub(super) enum Page {
     Machine(Entity<MachineView>),
+    Projects(Entity<crate::project_manager::ProjectManager>),
     /// A project's memory.
     Memory(Entity<crate::memory::ProjectMemory>),
 }
@@ -32,6 +33,7 @@ impl Page {
         match self {
             Page::Machine(page) => page.clone().into(),
             Page::Memory(page) => page.clone().into(),
+            Page::Projects(page) => page.clone().into(),
         }
     }
 }
@@ -215,6 +217,41 @@ impl Root {
             }),
         ];
         self.show_page(Page::Machine(page), events, cx);
+    }
+
+    pub(super) fn show_projects(&mut self, cx: &mut Context<Self>) {
+        let Ok(machines) = &self.machines else { return };
+        let places = machines
+            .iter()
+            .map(|m| crate::project_manager::Place {
+                machine: m.server.machine.clone(),
+                client: m.server.client.clone(),
+                local: m.server.local,
+            })
+            .collect();
+        let page = self
+            .project_manager
+            .clone()
+            .filter(|page| page.read(cx).has_draft())
+            .unwrap_or_else(|| {
+                cx.new(|cx| crate::project_manager::ProjectManager::new(places, cx))
+            });
+        self.project_manager = Some(page.clone());
+        let events = vec![cx.subscribe(
+            &page,
+            |root, _, changed: &crate::project_manager::ProjectChanged, cx| {
+                if let Ok(machines) = &mut root.machines
+                    && let Some(machine) = machines
+                        .iter_mut()
+                        .find(|m| m.server.machine == changed.machine)
+                {
+                    machine.projects = Ok(changed.projects.clone());
+                }
+                root.replace();
+                cx.notify();
+            },
+        )];
+        self.show_page(Page::Projects(page), events, cx);
     }
 
     /// Shows a project's memory in place of the selected session, from

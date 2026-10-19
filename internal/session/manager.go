@@ -160,6 +160,8 @@ func (m *Manager) create(
 	projectKey := ""
 	if discovery != nil {
 		projectKey = discovery.Repository
+	} else if m.deps.Memory != nil {
+		projectKey = m.deps.Memory.Project(cwd)
 	}
 	s := newSession(m.deps, j, cwd, env, parent, projectKey)
 	s.blobs = newBlobs(m.blobDir(id))
@@ -313,7 +315,11 @@ func (m *Manager) load(id string) (*Session, error) {
 			"managed sessions must be recovered through the managed runtime gate",
 		)
 	}
-	s := newSession(m.deps, j, state.Session.Cwd, os.Environ(), state.Session.Parent, "")
+	projectKey := ""
+	if m.deps.Memory != nil {
+		projectKey = m.deps.Memory.Project(state.Session.Cwd)
+	}
+	s := newSession(m.deps, j, state.Session.Cwd, os.Environ(), state.Session.Parent, projectKey)
 	s.blobs = newBlobs(m.blobDir(id))
 	s.state, s.events = state, events
 	if err := s.recoverRuntimeState(); err != nil {

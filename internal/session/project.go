@@ -22,6 +22,7 @@ import (
 // ProjectRequest preserves raw override presence and the displayed target.
 // Environment is intentionally excluded from persisted request identity.
 type ProjectRequest struct {
+	Empty        bool           `json:"empty,omitzero"`
 	ID           string         `json:"id"`
 	Alias        string         `json:"alias"`
 	Base         *string        `json:"base,omitzero"`
@@ -53,6 +54,10 @@ func (m *Manager) CreateProject(
 	if request.Base != nil {
 		base := *request.Base
 		request.Base = &base
+	}
+	if request.Empty &&
+		(request.Alias != "" || request.Repository != "" || request.EndpointHash != "" || (request.Base != nil && *request.Base != "")) {
+		return nil, errors.New("empty workspace cannot include a Git target")
 	}
 	if !event.ValidID(request.ID) {
 		return nil, errors.New("invalid project session id")
@@ -131,6 +136,16 @@ func (m *Manager) initializeProject(
 		}
 	}()
 
+	if request.Empty {
+		return m.initializeEmpty(p, request)
+	}
+	return m.initializeGit(p, request)
+}
+
+func (m *Manager) initializeGit(
+	p *pendingJournal,
+	request ProjectRequest,
+) (*pendingJournal, error) {
 	catalog, err := project.Load(m.deps.ProjectSettings)
 	if err != nil {
 		return nil, err
@@ -188,7 +203,8 @@ func (m *Manager) provision(
 		return nil, err
 	}
 	defer func() { _ = p.close() }()
-	if p.state.Session.Workspace.Materialization != "git-copy-v1" {
+	if p.state.Session.Workspace.Materialization != "git-copy-v1" &&
+		p.state.Session.Workspace.Materialization != "empty-v1" {
 		return nil, errors.New(
 			"unsupported managed workspace layout; preserve data and inspect with a compatible binary",
 		)
@@ -214,6 +230,13 @@ func (m *Manager) provisionPending(
 	progress []chan<- string,
 ) error {
 	w := p.state.Session.Workspace
+	if w.Materialization == "empty-v1" {
+		notifyProject(progress, "creating empty managed workspace")
+		if err := m.deps.Projects.Checkout(ctx, w, "", ""); err != nil {
+			return err
+		}
+		return m.recordWorkspaceReady(ctx, p)
+	}
 	notifyProject(progress, "resolved project "+w.Alias+" repository "+w.Repository)
 	if p.state.Workspace.Commit == "" {
 		notifyProject(progress, "fetching and pinning base "+w.BaseRef)
@@ -243,6 +266,11 @@ func (m *Manager) provisionPending(
 		return err
 	}
 	notifyProject(progress, "workspace published; discovering instructions and recording readiness")
+	return m.recordWorkspaceReady(ctx, p)
+}
+
+func (m *Manager) recordWorkspaceReady(ctx context.Context, p *pendingJournal) error {
+	w := p.state.Session.Workspace
 	instructions := managedInstructions(w.Path, m.deps.ConfigDir)
 	catalog, warnings := skill.DiscoverManaged(w.Path, m.deps.ConfigDir)
 	for _, warning := range warnings {
@@ -297,10 +325,15 @@ func (m *Manager) cwdDiscovery(cwd string) (*event.DiscoveryContext, error) {
 	if err := m.deps.Projects.Verify(info.Workspace, info.Provisioning.RecipeKey); err != nil {
 		return nil, err
 	}
+	materialization := ""
+	if info.Workspace.Materialization == "empty-v1" {
+		materialization = "empty-v1"
+	}
 	return &event.DiscoveryContext{
-		Owner:      id,
-		Root:       root,
-		Repository: info.Workspace.Repository,
+		Materialization: materialization,
+		Owner:           id,
+		Root:            root,
+		Repository:      info.Workspace.Repository,
 	}, nil
 }
 
@@ -477,7 +510,8 @@ func recordedBinding(
 	if w == nil || owner.Provisioning == nil || !owner.Provisioning.Ready ||
 		w.ID != info.Discovery.Owner ||
 		w.Path != info.Discovery.Root ||
-		w.Repository != info.Discovery.Repository {
+		w.Repository != info.Discovery.Repository ||
+		(w.Materialization == "empty-v1") != (info.Discovery.Materialization == "empty-v1") {
 		return nil, nil, errors.New("managed discovery owner is not ready or its binding changed")
 	}
 
@@ -588,4 +622,29 @@ func notifyProject(listeners []chan<- string, message string) {
 		default:
 		}
 	}
+}
+
+func (m *Manager) initializeEmpty(
+	p *pendingJournal,
+	request ProjectRequest,
+) (*pendingJournal, error) {
+	path, err := m.deps.Projects.Path(request.ID)
+	if err != nil {
+		return nil, err
+	}
+	err = p.append(event.Event{Type: event.TypeSession, Session: &event.Session{
+		ID:       request.ID,
+		Cwd:      path,
+		Settings: request.Settings,
+		Workspace: &event.WorkspaceIntent{
+			Materialization: "empty-v1",
+			ID:              request.ID,
+			Path:            path,
+			RequestHash:     requestHash(request),
+		},
+	}})
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
 }

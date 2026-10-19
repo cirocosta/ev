@@ -27,6 +27,7 @@ mod place;
 mod project;
 mod routines;
 mod rows;
+mod setup;
 mod sidebar;
 
 use crate::attention::{self, Halos, Seen, Spots};
@@ -66,6 +67,8 @@ pub struct Root {
     project_attempt: Option<project::Attempt>,
     retained_projects: Vec<project::Attempt>,
     project_preparing: Option<Task<()>>,
+    empty_machine: Option<String>,
+    project_manager: Option<Entity<crate::project_manager::ProjectManager>>,
     session_events: Vec<Subscription>,
     /// The page shown instead of a session, and what the root hears
     /// from it.
@@ -243,6 +246,8 @@ impl Root {
             project_attempt: None,
             retained_projects: Vec::new(),
             project_preparing: None,
+            empty_machine: None,
+            project_manager: None,
             session_events: Vec::new(),
             page: None,
             page_events: Vec::new(),
@@ -315,6 +320,16 @@ impl Root {
     /// Whether an unsaved file draft must keep the app open; it says so
     /// in the sidebar.
     fn keep_drafts(&mut self, cx: &mut Context<Self>) -> bool {
+        if self
+            .project_manager
+            .as_ref()
+            .is_some_and(|page| page.read(cx).has_draft())
+        {
+            self.show_projects(cx);
+            self.notice = Some("Save or cancel the project draft before quitting".into());
+            cx.notify();
+            return true;
+        }
         if !self.has_dirty_files(cx) {
             return false;
         }

@@ -85,6 +85,20 @@ func (p *Provisioner) Checkout(
 	commit string,
 	recipe string,
 ) error {
+	if w.Materialization == "empty-v1" {
+		if commit != "" || recipe != "" {
+			return errors.New("empty workspace cannot have a Git recipe")
+		}
+		return p.checkoutEmpty(ctx, w)
+	}
+	return p.checkoutGit(ctx, w, commit, recipe)
+}
+
+func (p *Provisioner) checkoutGit(
+	ctx context.Context,
+	w *event.WorkspaceIntent,
+	commit, recipe string,
+) error {
 	if !commitPattern.MatchString(commit) || recipe != RecipeKey(w, commit) {
 		return errors.New("recorded materialization recipe changed")
 	}
@@ -198,6 +212,12 @@ func (p *Provisioner) copyHistory(
 
 // Verify permits user edits, staging, commits and branch changes after publication.
 func (p *Provisioner) Verify(w *event.WorkspaceIntent, recipe string) error {
+	if w.Materialization == "empty-v1" {
+		if recipe != "" {
+			return errors.New("empty workspace cannot have a Git recipe")
+		}
+		return p.verifyEmpty(w)
+	}
 	if err := p.binding(w); err != nil {
 		return err
 	}

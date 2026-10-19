@@ -16,7 +16,7 @@ const (
 	TypeWorkspaceError = "workspace_error"
 )
 
-// WorkspaceIntent is the immutable target recorded before Git side effects.
+// WorkspaceIntent is the immutable target recorded before filesystem side effects.
 // RequestHash fingerprints raw request presence/values, not current defaults
 // or environment secrets. EndpointHash identifies the full validated endpoint.
 type WorkspaceIntent struct {
@@ -74,22 +74,37 @@ func (s *State) Runnable() bool {
 func (w *WorkspaceIntent) check(info *Session) error {
 	if !ValidID(info.ID) || w.ID != info.ID || w.Path != info.Cwd ||
 		!filepath.IsAbs(w.Path) || filepath.Clean(w.Path) != w.Path ||
-		w.Branch != "ev/task/"+info.ID {
+		(w.Materialization != "empty-v1" && w.Branch != "ev/task/"+info.ID) {
 		return errors.New("workspace intent does not match session binding")
 	}
-	if w.Materialization != "" && w.Materialization != "git-copy-v1" {
-		return errors.New("unsupported workspace materialization")
-	}
-	if w.Alias == "" || w.Endpoint == "" || w.Repository == "" ||
-		!hexDigest(w.EndpointHash, 64) || !hexDigest(w.RequestHash, 64) ||
-		!strings.HasPrefix(w.BaseRef, "refs/heads/") || w.BaseRef == "refs/heads/" {
-		return errors.New("workspace intent is incomplete")
+	if err := w.checkTarget(); err != nil {
+		return err
 	}
 	if info.Parent != nil || info.Routine != nil || info.Instructions != "" ||
 		len(info.Skills) != 0 {
 		return errors.New(
 			"workspace intent cannot include a parent, routine or premature discovery",
 		)
+	}
+	return nil
+}
+
+func (w *WorkspaceIntent) checkTarget() error {
+	if w.Materialization != "" && w.Materialization != "git-copy-v1" &&
+		w.Materialization != "empty-v1" {
+		return errors.New("unsupported workspace materialization")
+	}
+	if w.Materialization == "empty-v1" {
+		if w.Alias != "" || w.Endpoint != "" || w.Repository != "" || w.EndpointHash != "" ||
+			w.BaseRef != "" ||
+			w.Branch != "" ||
+			!hexDigest(w.RequestHash, 64) {
+			return errors.New("empty workspace cannot include a Git target")
+		}
+	} else if w.Alias == "" || w.Endpoint == "" || w.Repository == "" ||
+		!hexDigest(w.EndpointHash, 64) || !hexDigest(w.RequestHash, 64) ||
+		!strings.HasPrefix(w.BaseRef, "refs/heads/") || w.BaseRef == "refs/heads/" {
+		return errors.New("workspace intent is incomplete")
 	}
 	return nil
 }
@@ -117,6 +132,9 @@ func (s *State) applyWorkspaceBase(e Event) error {
 	if err := s.pendingWorkspace(); err != nil {
 		return err
 	}
+	if s.Session.Workspace.Materialization == "empty-v1" {
+		return errors.New("empty workspace cannot select a Git base")
+	}
 	b := e.WorkspaceBase
 	if b == nil || s.Workspace.Commit != "" ||
 		(!hexDigest(b.Commit, 40) && !hexDigest(b.Commit, 64)) {
@@ -141,7 +159,7 @@ func (s *State) applyWorkspaceReady(e Event) error {
 	}
 	r := e.WorkspaceReady
 	w := s.Session.Workspace
-	if r == nil || s.Workspace.Commit == "" {
+	if r == nil || (s.Workspace.Commit == "" && w.Materialization != "empty-v1") {
 		return errors.New("workspace readiness requires a selected base")
 	}
 	if r.ID != w.ID || r.Path != w.Path || r.Branch != w.Branch || r.Commit != s.Workspace.Commit {
@@ -171,18 +189,26 @@ func (s *State) applyWorkspaceError(e Event) error {
 // DiscoveryContext identifies an owned workspace without provisioning another.
 // Only the executing manager may resolve it from its recorded owner binding.
 type DiscoveryContext struct {
-	Owner      string `json:"owner"`
-	Root       string `json:"root"`
-	Repository string `json:"repository"`
+	Materialization string `json:"materialization,omitzero"`
+	Owner           string `json:"owner"`
+	Root            string `json:"root"`
+	Repository      string `json:"repository"`
 }
 
 func (d *DiscoveryContext) check(cwd string) error {
 	rel, err := filepath.Rel(d.Root, cwd)
-	if !ValidID(d.Owner) || d.Repository == "" || !filepath.IsAbs(d.Root) ||
+	if !ValidID(d.Owner) || !d.validRepository() || !filepath.IsAbs(d.Root) ||
 		filepath.Clean(d.Root) != d.Root ||
 		err != nil ||
 		!filepath.IsLocal(rel) {
 		return errors.New("discovery context does not contain session cwd")
 	}
 	return nil
+}
+
+func (d *DiscoveryContext) validRepository() bool {
+	if d.Materialization == "empty-v1" {
+		return d.Repository == ""
+	}
+	return d.Materialization == "" && d.Repository != ""
 }

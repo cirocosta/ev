@@ -79,10 +79,6 @@ func (h *handler) project(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) createProject(w http.ResponseWriter, r *http.Request) {
-	if h.config.ProjectSettings == "" {
-		http.NotFound(w, r)
-		return
-	}
 	var request ProjectCreateRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	decoder := json.NewDecoder(r.Body)
@@ -93,6 +89,9 @@ func (h *handler) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		fail(w, 400, CodeInvalid, errors.New("trailing project request data"))
+		return
+	}
+	if !h.projectRequestSupported(w, r, request) {
 		return
 	}
 	if p := request.Settings.Provider; p != "" {
@@ -125,6 +124,39 @@ func (h *handler) createProject(w http.ResponseWriter, r *http.Request) {
 		terminal <- frame
 	}()
 	h.projectStream(ctx, w, terminal, progress)
+}
+
+func (h *handler) emptyWorkspaces() bool {
+	return h.config.EmptyWorkspaces && h.config.Sessions != nil
+}
+
+func (h *handler) projectRequestSupported(
+	w http.ResponseWriter,
+	r *http.Request,
+	request ProjectCreateRequest,
+) bool {
+	if !request.Empty {
+		if h.config.ProjectSettings != "" {
+			return true
+		}
+		http.NotFound(w, r)
+		return false
+	}
+	if !h.emptyWorkspaces() {
+		http.NotFound(w, r)
+		return false
+	}
+	if request.Alias != "" || request.Repository != "" || request.EndpointHash != "" ||
+		(request.Base != nil && *request.Base != "") {
+		fail(
+			w,
+			http.StatusBadRequest,
+			CodeInvalid,
+			errors.New("empty workspace cannot include a Git target"),
+		)
+		return false
+	}
+	return true
 }
 
 func (h *handler) projectStream(
