@@ -74,6 +74,7 @@ fn cases() -> Vec<&'static Case> {
         crate::session::perf::CASES,
         crate::root::perf::CASES,
         crate::memory::perf::CASES,
+        crate::processes::perf::CASES,
         crate::voice::perf::CASES,
         crate::file_editor::perf::CASES,
     ]

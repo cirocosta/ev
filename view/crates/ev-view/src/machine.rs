@@ -74,6 +74,7 @@ pub struct MachineView {
     /// Why the last poll failed.
     error: Option<String>,
     history: History,
+    pub(crate) commands: processes::Expanded,
     sessions: Result<Vec<SessionInfo>, String>,
     /// What the sessions did lately; `None` hides the section.
     activity: Option<Activity>,
@@ -111,6 +112,7 @@ impl MachineView {
             host: server.host.clone(),
             error: None,
             history: History::default(),
+            commands: processes::Expanded::default(),
             sessions,
             activity,
             report: None,
@@ -118,7 +120,32 @@ impl MachineView {
         }
     }
 
+    /// Supplies listener ownership to render fixtures without polling a server.
+    #[cfg(feature = "perf")]
+    pub(crate) fn commands_fixture(cx: &mut Context<Self>) -> Self {
+        let memory =
+            cx.new(|_| MemoryPanel::detached(crate::bench::offline_client(), Scope::Machine));
+        let memory_events = cx.subscribe(&memory, |_, _, _: &OpenSource, _| {});
+        Self {
+            machine: "fixture-machine".into(),
+            host: None,
+            error: None,
+            history: History::default(),
+            commands: processes::Expanded::default(),
+            sessions: Ok(Vec::new()),
+            activity: None,
+            report: None,
+            memory,
+            _memory_events: memory_events,
+            _poll: Task::ready(()),
+        }
+    }
+
     fn apply(&mut self, update: Health, cx: &mut Context<Self>) {
+        if let Ok(Some(report)) = &update.report {
+            self.commands
+                .retain(report.sessions.as_deref().unwrap_or_default());
+        }
         self.report = Some(update.report);
         match update.host {
             Ok(host) => {
@@ -371,7 +398,7 @@ impl MachineView {
         let shells = report.sessions.as_deref().unwrap_or_default();
         vec![
             projects::section(found, &self.names(found)),
-            processes::section(&self.machine, shells, now, cx),
+            processes::section(&self.machine, shells, &self.commands, now, cx),
         ]
     }
 }
