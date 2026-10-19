@@ -68,6 +68,15 @@ Clients check project capability before managed creation and never replace
 it with a cwd request on an old or unavailable server. CLI retry requests
 are durable client-side input, not session state. Viewer retry input is
 retained only for the current viewer process. Both require explicit retry.
+
+In the viewer, cancel requests that an active attempt stop; it keeps its identity.
+After it stops, "Retain for later; allow unrelated projects" leaves its ID,
+original target, settings, and retry control visible in the sidebar. It does
+not remove server artifacts. Unrelated repositories can then start; the same
+unresolved repository cannot get a new ID. Retry a retained row only after
+stopping and retaining any current attempt. Closing the window loses these
+in-memory retry inputs.
+
 Ordinary cwd sessions remain supported; a new cwd session inside a managed
 workspace inherits its recorded discovery owner and root instead of
 creating another volume or consulting the current catalog for authority.

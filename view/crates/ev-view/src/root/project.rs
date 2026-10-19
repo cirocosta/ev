@@ -15,7 +15,7 @@ pub(super) struct Attempt {
     client: Client,
     request: ProjectCreate,
     cancel: Arc<AtomicBool>,
-    running: bool,
+    pub(super) running: bool,
 }
 
 impl Attempt {
@@ -57,9 +57,15 @@ impl Root {
             self.new_session(choice.machine, choice.cwd.unwrap_or(cwd), window, cx);
             return;
         };
-        if self.project_preparing.is_some() || self.project_attempt.is_some() {
+        if self.project_preparing.is_some()
+            || self.project_attempt.is_some()
+            || self
+                .retained_projects
+                .iter()
+                .any(|a| a.request.repository == target.repository_key)
+        {
             self.notice = Some(
-                "A project attempt is retained; retry its original ID before starting another"
+                "A project attempt is retained; retry its original ID or retain the stopped attempt for unrelated projects"
                     .into(),
             );
             cx.notify();
@@ -132,6 +138,33 @@ impl Root {
             });
         })
         .detach();
+    }
+
+    pub(super) fn retain_project(&mut self, cx: &mut Context<Self>) {
+        if self.project_attempt.as_ref().is_some_and(|a| !a.running) {
+            self.retained_projects
+                .push(self.project_attempt.take().unwrap());
+            self.notice = Some("Attempt retained for this window only; server artifacts are not removed. Retry from its retained ID row".into());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn resume_project(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_attempt.is_some() || self.project_preparing.is_some() {
+            self.notice =
+                Some("Stop and retain the current attempt before retrying another".into());
+            cx.notify();
+            return;
+        }
+        if index < self.retained_projects.len() {
+            self.project_attempt = Some(self.retained_projects.remove(index));
+            self.retry_project(window, cx);
+        }
     }
 
     pub(super) fn cancel_project(&mut self, cx: &mut Context<Self>) {
@@ -246,7 +279,9 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
 
-    fn cwd_server() -> (
+    fn cwd_server(
+        project: bool,
+    ) -> (
         Client,
         std::thread::JoinHandle<Vec<(String, serde_json::Value)>>,
     ) {
@@ -281,11 +316,21 @@ mod tests {
                 reader.read_exact(&mut bytes).unwrap();
                 requests.push((
                     path,
-                    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default(),
                 ));
-                socket
-                    .write_all(b"HTTP/1.1 500 Error\r\nContent-Length: 0\r\n\r\n")
+                let info = r#"{"api":4,"machine":"host","capabilities":["projects"],"defaults":{"model":"first"}}"#;
+                if project && requests.last().unwrap().0.starts_with("GET ") {
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{info}",
+                        info.len()
+                    )
                     .unwrap();
+                } else {
+                    socket
+                        .write_all(b"HTTP/1.1 500 Error\r\nContent-Length: 0\r\n\r\n")
+                        .unwrap();
+                }
             }
             requests
         });
@@ -294,7 +339,7 @@ mod tests {
 
     #[gpui::test]
     fn composer_new_posts_same_cwd_and_settings_with_or_without_catalog(cx: &mut TestAppContext) {
-        let (client, task) = cwd_server();
+        let (client, task) = cwd_server(false);
         let (tx, rx) = async_channel::bounded(1);
         drop(tx);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -428,6 +473,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn retained_failed_a_allows_b_post_with_new_id(cx: &mut TestAppContext) {
+        let (client, task) = cwd_server(true);
+        let (tx, rx) = async_channel::bounded(1);
+        drop(tx);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            );
+            let mut machines = super::super::fixture::listing(std::iter::empty());
+            machines[0].server.client = client;
+            root.machines = Ok(machines);
+            root.project_attempt = Some(Attempt {
+                machine: "mac".into(),
+                target: "unreachable A".into(),
+                client: Client::new(ev_client::Endpoint::Socket("/nonexistent".into()), "test"),
+                request: ProjectCreate {
+                    id: "a-original".into(),
+                    alias: "old".into(),
+                    repository: "host/old".into(),
+                    endpoint_hash: "old-pin".into(),
+                    settings: ev_protocol::Settings::default(),
+                },
+                cancel: Arc::new(AtomicBool::new(false)),
+                running: false,
+            });
+            install_project(&mut root);
+            root
+        });
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.cancel_project(cx);
+                root.retain_project(cx);
+                root.start_project("host/repo", Some("mac"), String::new(), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let requests = task.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2].0.trim(), "POST /v1/project-sessions HTTP/1.1");
+        assert_ne!(requests[2].1["id"], "a-original");
+        assert_eq!(requests[2].1["repository"], "host/repo");
+        root.update(cx, |root, _| {
+            assert_eq!(root.retained_projects[0].request.id, "a-original");
+            assert_eq!(root.retained_projects[0].request.endpoint_hash, "old-pin");
+            assert_eq!(
+                root.project_attempt.as_ref().unwrap().request.id,
+                requests[2].1["id"].as_str().unwrap()
+            );
+        });
+    }
+
+    fn install_project(root: &mut Root) {
+        root.placements.projects.insert(
+            "host/repo".into(),
+            crate::placement::Placement {
+                choices: vec![crate::placement::Choice {
+                    machine: "mac".into(),
+                    cwd: None,
+                    online: true,
+                    load: None,
+                    why: "",
+                    preferred: false,
+                    project: Some(ev_client::ConfiguredProject {
+                        alias: "a".into(),
+                        repository: "https://host/repo".into(),
+                        base_branch: "main".into(),
+                        repository_key: "host/repo".into(),
+                        endpoint_hash: "pin".into(),
+                    }),
+                }],
+            },
+        );
+    }
+
+    #[gpui::test]
     fn retained_attempt_is_visible_without_navigation_notice(cx: &mut TestAppContext) {
         let (tx, rx) = async_channel::bounded(1);
         drop(tx);
@@ -450,33 +573,14 @@ mod tests {
             root.select("mac".into(), "another-session".into(), client, cx);
             assert!(root.notice.is_none());
             let (rows, _) = root.side_rows(None);
-            assert!(rows.iter().any(|r| matches!(&r.side, super::super::sidebar::Side::ProjectAttempt(s) if s.contains("original-id"))));
+            assert!(rows.iter().any(|r| matches!(&r.side, super::super::sidebar::Side::ProjectAttempt(s, _) if s.contains("original-id"))));
             root.notice = Some("Unrelated navigation message".into());
             let (rows, _) = root.side_rows(None);
-            assert!(rows.iter().any(|r| matches!(&r.side, super::super::sidebar::Side::ProjectAttempt(s) if s.contains("original-id"))));
+            assert!(rows.iter().any(|r| matches!(&r.side, super::super::sidebar::Side::ProjectAttempt(s, _) if s.contains("original-id"))));
         });
         cx.update(|window, cx| {
             root.update(cx, |root, cx| {
-                root.placements.projects.insert(
-                    "host/repo".into(),
-                    crate::placement::Placement {
-                        choices: vec![crate::placement::Choice {
-                            machine: "mac".into(),
-                            cwd: None,
-                            online: true,
-                            load: None,
-                            why: "",
-                            preferred: false,
-                            project: Some(ev_client::ConfiguredProject {
-                                alias: "a".into(),
-                                repository: "https://host/repo".into(),
-                                base_branch: "main".into(),
-                                repository_key: "host/repo".into(),
-                                endpoint_hash: "pin".into(),
-                            }),
-                        }],
-                    },
-                );
+                install_project(root);
                 root.start_project("host/repo", Some("mac"), String::new(), window, cx);
                 assert!(
                     root.project_preparing.is_none(),
@@ -486,7 +590,56 @@ mod tests {
                     root.project_attempt.as_ref().unwrap().request.id,
                     "original-id"
                 );
+                root.project_attempt.as_mut().unwrap().running = true;
+                root.cancel_project(cx);
+                root.retain_project(cx);
+                assert!(root.project_attempt.is_some(), "active cancellation cannot release identity");
+                assert!(root.project_attempt.as_ref().unwrap().cancel.load(Ordering::Relaxed));
+                root.project_attempt.as_mut().unwrap().running = false;
+                root.cancel_project(cx);
+                root.retain_project(cx);
+                assert!(
+                    root.project_attempt.is_none(),
+                    "explicit retain must free the creation slot"
+                );
+                assert_eq!(root.retained_projects[0].request.id, "original-id");
+                let (rows, _) = root.side_rows(None);
+                assert!(rows.iter().any(|r| matches!(&r.side, super::super::sidebar::Side::ProjectAttempt(s, Some(0)) if s.contains("original-id"))));
+                root.start_project("host/repo", Some("mac"), String::new(), window, cx);
+                assert!(root.project_preparing.is_none(), "same unresolved repository must not get another ID");
+                let mut unrelated = root.placements.projects["host/repo"].clone();
+                unrelated.choices[0].project.as_mut().unwrap().repository_key = "host/other".into();
+                root.placements.projects.insert("host/other".into(), unrelated);
+                root.machines = Ok(super::super::fixture::listing(std::iter::empty()));
+                root.start_project("host/other", Some("mac"), String::new(), window, cx);
+                assert!(root.project_preparing.is_some(), "unrelated B can reach its own preparation");
+                assert_eq!(root.retained_projects[0].request.id, "original-id");
             });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                assert!(root.project_preparing.is_none());
+                root.resume_project(0, window, cx);
+                let a = root.project_attempt.as_ref().unwrap();
+                assert_eq!(a.request.id, "original-id");
+                assert!(a.running);
+                let cancel = a.cancel.clone();
+                root.retry_project(window, cx);
+                assert!(
+                    Arc::ptr_eq(&cancel, &root.project_attempt.as_ref().unwrap().cancel),
+                    "duplicate retry must not start a worker"
+                );
+                assert!(root.retained_projects.is_empty());
+            });
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, _| {
+            assert!(!root.project_attempt.as_ref().unwrap().running);
+            assert_eq!(
+                root.project_attempt.as_ref().unwrap().request.id,
+                "original-id"
+            );
         });
     }
 }

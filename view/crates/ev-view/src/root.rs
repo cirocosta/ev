@@ -63,6 +63,7 @@ pub struct Root {
     /// Why the last request to open a session failed.
     notice: Option<String>,
     project_attempt: Option<project::Attempt>,
+    retained_projects: Vec<project::Attempt>,
     project_preparing: Option<Task<()>>,
     requested_new: Option<crate::session::RequestNew>,
     session_events: Vec<Subscription>,
@@ -183,9 +184,8 @@ impl Root {
         let me = cx.entity();
         let sidebar_view = cx.new(|cx| Part::new(&me, Root::draw_sidebar, cx));
         let empty_view = cx.new(|cx| Part::new(&me, Root::empty_state, cx));
-        let spots = Spots::default();
+        let (spots, inbox) = (Spots::default(), cx.new(|_| Inbox::new()));
         let halos = cx.new(|_| Halos::new(spots.clone()));
-        let inbox = cx.new(|_| Inbox::new());
         let toasts = cx.new(|cx| Toasts::new(inbox.clone(), cx));
         let bell = cx.new(|cx| Bell::new(inbox.clone(), cx));
         let center = cx.new(|cx| Center::new(inbox.clone(), cx));
@@ -226,6 +226,7 @@ impl Root {
             }),
             notice: None,
             project_attempt: None,
+            retained_projects: Vec::new(),
             project_preparing: None,
             requested_new: None,
             session_events: Vec::new(),
