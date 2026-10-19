@@ -102,6 +102,7 @@ Each event has a sequence number, a time, a type, and one payload.
 | `goal` | the session's goal is set, edited, paused, resumed, cleared, or audited |
 | `meta` | a person sets or clears the session's title or description |
 | `memory` | a person changed one of the session's facts, or moved one in or out (see Memory) |
+| `file.edit` | a person explicitly saved an existing file, outside an agent turn |
 | `close` | the session ended |
 
 A tool result message may carry `facts`: what the call did, for clients
@@ -392,6 +393,70 @@ the routine's. A log that is not loaded is read once, by its size and
 modification time, for its `meta` events and its last other event.
 An edit grows the log, so the label routine labels the session again
 on its next round; edits are rare enough that this costs little.
+
+## Native file editing
+
+The native editor reads and saves on the originating session's server,
+including when a reference comes from a remote subagent. Disk and network
+work runs outside the session lock and the UI owner; asynchronous UI
+replies carry a generation so an old reply cannot replace a new target.
+The draft is client memory, not session state or a durable snapshot.
+
+| Request | Effect |
+|---|---|
+| `GET /v1/sessions/ID/file?path=src%2Fmain.rs` | reads an existing session-relative file; returns `{"path", "content", "version"}` without requiring control |
+| `POST /v1/sessions/ID/file` | takes `{"path", "content", "version"}` with the opaque version returned by the read; requires `X-Ev-Client` control of an open session and returns the saved file with its new version |
+
+These endpoints use the server's usual authentication. The save decoder
+rejects unknown fields. Both the existing file and replacement must be
+UTF-8 and at most 1 MiB. Paths are relative, with no empty, `.` or `..`
+components, backslashes, symlinks, or case-insensitive `.git` components.
+On macOS and Linux, traversal starts at the canonical session directory
+and uses no-follow directory descriptors, pinning the parent for the
+replacement. Other server platforms refuse native editing.
+
+Reads and saves accept only regular files owned by the server's effective
+user, with one hard link and no setuid, setgid, sticky bits, extended
+attributes, or ACLs. macOS also rejects BSD flags; Linux rejects filesystem
+flags other than extents. If metadata cannot be verified, the operation
+fails closed. A save preserves ownership and ordinary permission bits;
+it does not attempt to copy unsupported metadata.
+
+A manager-wide work gate admits one human save only when no agent work
+or owned background shell remains on that server. While reserved, it
+blocks other saves and new work, including child and automatic turns.
+This deliberately covers other sessions and overlapping directories,
+but not other server processes or external tools. Filesystem work holds
+no session mutex; shutdown drains saves before closing logs.
+
+The version combines content, identity, ownership, mode, and modification
+time. Saving checks it, writes and syncs a temporary file in the pinned
+parent, revalidates the target, atomically renames the temporary file over
+it, and syncs the directory. A stale version returns HTTP 409 `conflict`;
+active server work returns 409 `busy`, and another controller returns
+409 `not_controller`. The client never retries saves automatically.
+
+After rename, the session appends `file.edit` with a `file_edit` payload:
+`client` and `edit` (absolute `path`, before/after content hashes, added
+and removed line counts, and the first baseline when at most 256 KiB).
+The fold marks the path touched and appends a model-facing user notice
+that the person saved it, with counts and the resulting hash, asking the
+model to read it before editing again. This is not an `input` or a
+`message` event and starts no turn. The notice reaches the model on a
+later turn; the event also feeds Changes and the transcript without a
+synthetic tool call.
+
+Atomic replacement is not a transaction with the event log. A crash
+between rename and append can leave saved content without a `file.edit`;
+there is no cross-resource rollback or automatic recovery of that event.
+After a committed rename, a journal failure returns HTTP 500
+`saved_unrecorded` or `saved_uncertain`; a directory-sync failure returns
+`saved_uncertain`. A lost response can also hide a successful save.
+Clients retain the draft and offer Copy Draft and Reload rather than
+assuming that an error means no write occurred. External writers are not
+locked: revalidation narrows, but cannot eliminate, the race between the
+last check and rename. The editor is not a general filesystem sandbox or
+a lock against unrelated processes.
 
 ## Processes
 
