@@ -5,8 +5,8 @@
 use ev_client::{Client, SessionInfo};
 use gpui::{AnyView, AppContext as _, Context, Entity, Subscription, Window};
 
-use super::Root;
 use super::listing::entries;
+use super::{Key, Root};
 use crate::attention::{self, Mark};
 use crate::crumbs::Reveal;
 use crate::machine::MachineView;
@@ -113,10 +113,7 @@ impl Root {
         self.open = None;
         self.notice = None;
         let key = (machine.clone(), id.clone());
-        // only a session holding an unsaved file draft stays open in the
-        // background; the others drop their streams as before.
-        self.retained
-            .retain(|k, view| *k == key || view.read(cx).file_blocks_close(cx));
+        self.drop_hidden(Some(&key), cx);
         let session = self
             .retained
             .entry(key)
@@ -248,8 +245,17 @@ impl Root {
         self.sync_focus(cx);
         self.session = None;
         self.session_events.clear();
+        self.drop_hidden(None, cx);
         self.notice = None;
         cx.notify();
+    }
+
+    /// Drops the views of sessions that no longer show, with their
+    /// streams, but `keep`: only a session holding an unsaved file draft
+    /// stays open in the background.
+    fn drop_hidden(&mut self, keep: Option<&Key>, cx: &mut Context<Self>) {
+        self.retained
+            .retain(|k, view| Some(k) == keep || view.read(cx).file_blocks_close(cx));
     }
 
     /// Hands the machine page the latest listing of its sessions.
