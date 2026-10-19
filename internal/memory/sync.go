@@ -92,5 +92,8 @@ func (s *Store) mergeable(v event.Version) bool {
 	if _, err := CheckText(v.Text); err != nil {
 		return false
 	}
+	if _, err := checkTags(v.Tags); err != nil || checkReason(v.Reason) != nil {
+		return false
+	}
 	return !s.known[versionKey(v)]
 }

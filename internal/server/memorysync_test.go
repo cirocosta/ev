@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/memory"
@@ -35,6 +37,15 @@ func TestSyncPullsProjectsThatDiffer(t *testing.T) {
 			return []Machine{{Name: "me", Self: true}, {Name: "xps", URL: server.URL}}, nil
 		},
 		report: func(err error) { t.Error(err) },
+	}
+	// a version this server refuses, as from an older server, keeps the
+	// digests apart; the project is not fetched again until the peer's
+	// versions change.
+	if _, err := peer.Put(event.Version{Fact: event.Fact{
+		ID: "m0123456789", Level: event.LevelProject, Scope: "github.com/c/ev",
+		Text: strings.Repeat("too long ", 50), Updated: time.Now(),
+	}, Change: event.ChangeAdd}); err != nil {
+		t.Fatal(err)
 	}
 	sync.once(t.Context())
 	sync.once(t.Context())
