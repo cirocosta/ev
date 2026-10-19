@@ -111,7 +111,9 @@ func (a *app) serverConfig(
 		Notifications: center,
 		Audits:        audits != nil,
 	}
-	return config, a.schedulers(settings, results, providers, audits, store, manager), nil
+	background := a.schedulers(settings, results, providers, audits, store, manager)
+	watchProposals(center, store, background)
+	return config, background, nil
 }
 
 // manager returns the session manager of a server and its memory store,
@@ -162,6 +164,44 @@ func machineName() string {
 	}
 	name, _, _ = strings.Cut(strings.ToLower(name), ".")
 	return name
+}
+
+// proposals tells the notifications what memory's consolidation
+// proposes for the user to decide.
+func proposals(center *notify.Center, store *memory.Store) {
+	open := store.Proposals()
+	if len(open) == 0 {
+		center.Proposals(0, "", "")
+		return
+	}
+	newest := open[len(open)-1]
+	center.Proposals(len(open), newest.ID, newest.Reason)
+}
+
+// watchProposals keeps the notification of memory's proposals as the
+// consolidation routine leaves them; nothing without memory.
+func watchProposals(center *notify.Center, store *memory.Store, background []*routine.Scheduler) {
+	if store == nil {
+		return
+	}
+	proposals(center, store)
+	for _, b := range background {
+		b.Done = chain(b.Done, func(r routine.Result) {
+			if r.Routine == routine.ConsolidateName {
+				proposals(center, store)
+			}
+		})
+	}
+}
+
+// chain calls both hooks of a result, either of which may be nil.
+func chain(first, then func(routine.Result)) func(routine.Result) {
+	return func(r routine.Result) {
+		if first != nil {
+			first(r)
+		}
+		then(r)
+	}
 }
 
 // changed tells the notifications of each change of a session, and

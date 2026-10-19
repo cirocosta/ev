@@ -27,6 +27,9 @@ const (
 	KindSubagents = "subagents"
 	KindJev       = "jev"
 	KindMachine   = "machine"
+	// KindMemory says that memory's consolidation proposes changes for
+	// the user to decide.
+	KindMemory = "memory"
 )
 
 // Levels say how loudly a client may show a notification: an important
@@ -127,6 +130,9 @@ func SessionSlot(id string) string { return "session/" + id }
 
 // SubagentSlot names the slot that counts a parent's finished subagents.
 func SubagentSlot(parent string) string { return "subagents/" + parent }
+
+// MemorySlot names the slot of memory's open proposals.
+const MemorySlot = "memory/proposals"
 
 // MachineSlot names the slot of a machine.
 func MachineSlot(name string) string { return "machine/" + name }

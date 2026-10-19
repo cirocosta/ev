@@ -517,6 +517,7 @@ or `machine/NAME`.
 | `jev` | Jev found the turn `not_done` or `uncertain` | important | continue (steers with Jev's reason), dismiss |
 | `subagents` | subagents ended after their parent's turn stopped waiting for them | quiet | |
 | `machine` | a machine with a server missed two discoveries in a row, and its return | important, normal | |
+| `memory` | memory's consolidation proposes facts to forget or promote (`memory/proposals`, counting the open ones) | normal | |
 
 A notification has an `id`, `kind`, `level`, `title`, `detail`,
 `target` (session, machine, directory, repository), `actions` (each with

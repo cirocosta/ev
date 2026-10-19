@@ -327,6 +327,29 @@ func (c *Center) machineLocked(name string, online bool) {
 	})
 }
 
+// Proposals tells the center how many proposals of memory's
+// consolidation are open, and the newest one's id and words; none
+// empties the slot, and a newer proposal raises it again.
+func (c *Center) Proposals(open int, newest, words string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if open == 0 {
+		c.setLocked(MemorySlot, nil)
+		return
+	}
+	title := "1 memory proposal"
+	if open > 1 {
+		title = fmt.Sprintf("%d memory proposals", open)
+	}
+	c.setLocked(MemorySlot, &Notification{
+		Kind:   KindMemory,
+		Level:  LevelNormal,
+		Title:  title,
+		Detail: join("Consolidation suggests facts to forget or promote", oneLine(words, 160)),
+		State:  "proposal:" + newest,
+	})
+}
+
 // setLocked puts next in slot, or empties the slot when next is nil. A
 // new state raises the notification again, unread; the same state with
 // other words updates it quietly; a dismissed state stays away.

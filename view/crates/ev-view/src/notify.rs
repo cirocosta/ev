@@ -555,6 +555,7 @@ pub fn look(n: &Notification) -> (Icon, Rgba) {
         ("finished", "verified") => (Icon::BadgeCheck, theme::added()),
         ("finished", _) => (Icon::CircleCheck, theme::muted()),
         ("subagents", _) => (Icon::Users, theme::muted()),
+        ("memory", _) => (Icon::ListChecks, theme::accent()),
         ("machine", _) if n.important() => (Icon::WifiOff, theme::danger()),
         ("machine", _) => (Icon::Wifi, theme::added()),
         _ => (Icon::Circle, theme::muted()),
