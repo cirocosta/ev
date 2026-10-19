@@ -4,9 +4,8 @@ package project
 
 import "errors"
 
-func cloneRegular(src, dst *unixDir, name string) (bool, error) { return false, nil }
-func publishDirectory(from, to string) error {
+func renameNoReplace(string, string) error {
 	return errors.New(
-		"managed volume publication requires no-replace rename support on this platform",
+		"managed workspace publication requires no-replace rename support on this platform",
 	)
 }

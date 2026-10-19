@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,7 +21,6 @@ type Provisioner struct {
 	root       string
 	mu         sync.Mutex
 	locks      map[string]chan struct{}
-	copyOnly   bool
 	checkpoint func(string) error
 }
 
@@ -54,8 +51,10 @@ func NewProvisioner(root string) (*Provisioner, error) {
 	return &Provisioner{root: resolved, locks: make(map[string]chan struct{})}, nil
 }
 
+// establishContainers creates the managed directories. Older layouts
+// also kept seeds/ and owners/; nothing reads them now.
 func establishContainers(resolved string) error {
-	for _, name := range []string{"repositories", "workspaces", "seeds", "staging", "owners"} {
+	for _, name := range []string{"repositories", "workspaces", "staging"} {
 		path := filepath.Join(resolved, name)
 		if err := os.Mkdir(path, 0o700); err != nil && !os.IsExist(err) {
 			return err
@@ -86,17 +85,19 @@ func plainDirectory(path string) error {
 	return nil
 }
 
-func (p *Provisioner) lock(ctx context.Context, hash string) (func(), error) {
+// lock serializes work on one managed resource, within this process and
+// across processes sharing the managed root, through a lock file at path.
+func (p *Provisioner) lock(ctx context.Context, path string) (func(), error) {
 	p.mu.Lock()
-	ch := p.locks[hash]
+	ch := p.locks[path]
 	if ch == nil {
 		ch = make(chan struct{}, 1)
-		p.locks[hash] = ch
+		p.locks[path] = ch
 	}
 	p.mu.Unlock()
 	select {
 	case ch <- struct{}{}:
-		release, err := lockRepository(ctx, filepath.Join(p.root, "repositories", hash+".lock"))
+		release, err := lockFile(ctx, path)
 		if err != nil {
 			<-ch
 			return nil, err
@@ -108,9 +109,17 @@ func (p *Provisioner) lock(ctx context.Context, hash string) (func(), error) {
 	}
 }
 
-func (p *Provisioner) binding(w *event.WorkspaceIntent) (string, error) {
-	if w.Materialization != "git-copy-v1" {
-		return "", errors.New(
+func (p *Provisioner) cache(w *event.WorkspaceIntent) string {
+	return filepath.Join(p.root, "repositories", w.EndpointHash+".git")
+}
+
+func (p *Provisioner) lockCache(ctx context.Context, w *event.WorkspaceIntent) (func(), error) {
+	return p.lock(ctx, filepath.Join(p.root, "repositories", w.EndpointHash+".lock"))
+}
+
+func (p *Provisioner) binding(w *event.WorkspaceIntent) error {
+	if w.Materialization != materialization {
+		return errors.New(
 			"unsupported managed workspace layout; preserve data and inspect with a compatible binary",
 		)
 	}
@@ -119,32 +128,29 @@ func (p *Provisioner) binding(w *event.WorkspaceIntent) (string, error) {
 		BaseBranch: strings.TrimPrefix(w.BaseRef, "refs/heads/"),
 	}
 	if err := d.Validate(w.Alias); err != nil {
-		return "", err
+		return err
 	}
 	path, err := p.Path(w.ID)
 	if err != nil || path != w.Path || w.EndpointHash != d.EndpointHash() ||
 		w.Repository != d.Identity() ||
 		w.Branch != "ev/task/"+w.ID {
-		return "", errors.New("managed binding does not match owned paths and endpoint")
+		return errors.New("managed binding does not match owned paths and endpoint")
 	}
-	if err := privateDirectory(filepath.Join(p.root, "workspaces")); err != nil {
-		return "", err
-	}
-	return filepath.Join(p.root, "repositories", w.EndpointHash+".git"), nil
+	return privateDirectory(filepath.Join(p.root, "workspaces"))
 }
 
 // Select fetches the exact remote branch. Failed fetches never use stale refs.
 func (p *Provisioner) Select(ctx context.Context, w *event.WorkspaceIntent) (string, error) {
-	repo, err := p.binding(w)
-	if err != nil {
+	if err := p.binding(w); err != nil {
 		return "", err
 	}
-	unlock, err := p.lock(ctx, w.EndpointHash)
+	unlock, err := p.lockCache(ctx, w)
 	if err != nil {
 		return "", err
 	}
 	defer unlock()
-	if err = ensureRepository(ctx, repo, w.Endpoint); err != nil {
+	repo := p.cache(w)
+	if err = p.ensureRepository(ctx, repo, w.Endpoint); err != nil {
 		return "", err
 	}
 	ref := "refs/remotes/origin/" + strings.TrimPrefix(w.BaseRef, "refs/heads/")
@@ -164,75 +170,26 @@ func (p *Provisioner) Select(ctx context.Context, w *event.WorkspaceIntent) (str
 		return "", err
 	}
 	commit = strings.TrimSpace(commit)
-	if _, err := git(ctx, repo, "update-ref", "refs/ev/keep/"+w.ID, commit); err != nil {
-		return "", err
-	}
 	if len(commit) != 40 {
 		return "", errors.New("unsupported Git object format; SHA-1 required")
 	}
-	if err := safeAdmin(ctx, repo); err != nil {
+	if _, err := git(ctx, repo, "update-ref", "refs/ev/keep/"+w.ID, commit); err != nil {
 		return "", err
 	}
-	if err := p.syncAcquisition(ctx, repo); err != nil {
+	// the caller records the commit next: its objects must survive a crash.
+	if err := syncTree(repo); err != nil {
 		return "", err
 	}
-	return commit, nil
+	return commit, syncDirectory(filepath.Dir(repo))
 }
 
-func (p *Provisioner) syncAcquisition(ctx context.Context, repo string) error {
-	if err := p.barrier("acquisition"); err != nil {
-		return err
-	}
-	if err := p.syncAcquisitionContents(ctx, repo); err != nil {
-		return err
-	}
-	if err := p.barrier("acquisition-sync-parent"); err != nil {
-		return err
-	}
-	return syncDirectory(filepath.Dir(repo))
-}
-
-func ensureRepository(ctx context.Context, path, endpoint string) error {
+func (p *Provisioner) ensureRepository(ctx context.Context, path, endpoint string) error {
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
-		if err := initializeRepository(ctx, path, endpoint); err != nil {
+		if err := p.initializeRepository(ctx, path, endpoint); err != nil {
 			return err
 		}
 	}
-
 	return validateRepository(ctx, path, endpoint)
-}
-
-// Checkout materializes only the recorded selection, never a moving branch.
-func (p *Provisioner) Checkout(
-	ctx context.Context,
-	w *event.WorkspaceIntent,
-	commit string,
-	recipe string,
-) error {
-	key := RecipeKey(w, commit)
-	if recipe != key {
-		return errors.New("recorded materialization recipe changed")
-	}
-	if _, err := p.binding(w); err != nil {
-		return err
-	}
-	if _, err := os.Lstat(w.Path); err == nil {
-		if err := p.Verify(ctx, w, recipe); err != nil {
-			return err
-		}
-		return p.syncPublished(ctx, w.Path)
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	return p.materialize(ctx, w, commit, key)
-}
-
-// Verify permits user edits, staging, commits and branch changes after publication.
-func (p *Provisioner) Verify(ctx context.Context, w *event.WorkspaceIntent, recipe string) error {
-	if _, err := p.binding(w); err != nil {
-		return err
-	}
-	return verifyPublished(ctx, w, recipe)
 }
 
 // git keeps authentication/routing config but strips repository/config injection.
@@ -318,12 +275,19 @@ func (b *boundedOutput) Write(data []byte) (int, error) {
 	return b.Buffer.Write(data)
 }
 
-func runGit(ctx context.Context, dir string, env, args []string) (string, error) {
+// command runs git in its own process group, so that cancellation also
+// ends the helpers it starts.
+func command(ctx context.Context, dir string, env, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir, cmd.Env = dir, env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func runGit(ctx context.Context, dir string, env, args []string) (string, error) {
+	cmd := command(ctx, dir, env, args)
 	var out boundedOutput
 	cmd.Stdout = &out
 	// Never expose stderr, which can contain credentials from helpers.
@@ -331,34 +295,14 @@ func runGit(ctx context.Context, dir string, env, args []string) (string, error)
 	return out.String(), err
 }
 
-// freshStaging creates path's empty staging directory. A leftover one
-// has ambiguous initialization state: never adopt or delete it. Callers
-// hold the endpoint's lock, so it is what an interrupted initialization
-// left; set it aside and start over.
-func freshStaging(path string) (string, error) {
+func (p *Provisioner) initializeRepository(ctx context.Context, path, endpoint string) error {
 	staging := path + ".pending"
-	err := os.Mkdir(staging, 0o700)
-	if os.IsExist(err) {
-		aside := path + ".abandoned-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-		if err := os.Rename(staging, aside); err != nil {
-			return "", fmt.Errorf("set aside interrupted repository staging: %w", err)
-		}
-		err = os.Mkdir(staging, 0o700)
-	}
-	if err != nil {
-		return "", fmt.Errorf("managed repository staging is unavailable: %w", err)
-	}
-	return staging, nil
-}
-
-func initializeRepository(ctx context.Context, path, endpoint string) error {
-	staging, err := freshStaging(path)
-	if err != nil {
+	if err := freshStage(staging); err != nil {
 		return err
 	}
 	if _, err := git(
 		ctx,
-		"",
+		filepath.Dir(path),
 		"init",
 		"--bare",
 		"--object-format=sha1",
@@ -373,22 +317,7 @@ func initializeRepository(ctx context.Context, path, endpoint string) error {
 	if _, err := git(ctx, staging, "config", "ev.managed", "1"); err != nil {
 		return err
 	}
-	if err := syncTree(ctx, staging); err != nil {
-		return err
-	}
-	if err := publishDirectory(staging, path); err != nil {
-		return err
-	}
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	err = dir.Sync()
-	_ = dir.Close()
-	if err != nil {
-		return err
-	}
-	return nil
+	return p.publish(staging, path)
 }
 
 // Boundary resolves a cwd to the deterministic workspace ID, not to authority.
@@ -430,57 +359,60 @@ func checkFilter(ctx context.Context, dir string, env, prefix []string, key stri
 	return nil
 }
 
-func lockRepository(ctx context.Context, path string) (func(), error) {
-	d, err := openDirectory(filepath.Dir(path))
+func lockFile(ctx context.Context, path string) (func(), error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	defer d.close()
-	file, err := openRegularAt(d, filepath.Base(path), syscall.O_CREAT|syscall.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := waitRepositoryLock(ctx, file); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return func() { _ = file.Close() }, nil
-}
-
-func waitRepositoryLock(ctx context.Context, file *os.File) error {
 	for {
 		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
-			return nil
+			return func() { _ = file.Close() }, nil
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			return err
+			_ = file.Close()
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			_ = file.Close()
+			return nil, ctx.Err()
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
 }
 
+// validateRepository checks that path is the managed cache of endpoint.
 func validateRepository(ctx context.Context, path, endpoint string) error {
 	if err := privateDirectory(path); err != nil {
 		return err
 	}
-	if err := safeAdmin(ctx, path); err != nil {
+	if err := safeAdmin(path); err != nil {
 		return err
 	}
-	marker, err := git(ctx, path, "config", "--local", "--get", "ev.managed")
-	if err != nil || strings.TrimSpace(marker) != "1" {
+	out, err := git(
+		ctx,
+		path,
+		"config",
+		"--local",
+		"--null",
+		"--get-regexp",
+		`^(core\.bare|ev\.managed|remote\.origin\.url)$`,
+	)
+	if err != nil {
 		return errors.New("unowned managed cache; inspect it manually")
 	}
-	bare, err := git(ctx, path, "rev-parse", "--is-bare-repository")
-	if err != nil || strings.TrimSpace(bare) != "true" {
-		return errors.New("managed cache is not a bare repository; inspect it manually")
+	config := map[string]string{}
+	for entry := range strings.SplitSeq(out, "\x00") {
+		key, value, _ := strings.Cut(entry, "\n")
+		config[key] = value
 	}
-	endpointRead, err := git(ctx, path, "config", "--local", "--get", "remote.origin.url")
-	if err != nil || strings.TrimSpace(endpointRead) != endpoint {
+	switch {
+	case config["ev.managed"] != "1":
+		return errors.New("unowned managed cache; inspect it manually")
+	case config["core.bare"] != "true":
+		return errors.New("managed cache is not a bare repository; inspect it manually")
+	case config["remote.origin.url"] != endpoint:
 		return errors.New("managed cache endpoint changed; inspect it manually")
 	}
 	return nil

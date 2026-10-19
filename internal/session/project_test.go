@@ -568,7 +568,6 @@ func TestManagedChildRequiresRecordedReadyOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := verifyManagedBinding(
-		context.Background(),
 		&deps,
 		child.state.Session,
 		child.state.Workspace,

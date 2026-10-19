@@ -98,13 +98,13 @@ func TestProvisionSelectedBaseAndReconcile(t *testing.T) {
 	if _, err := p.Select(ctx, w); err == nil {
 		t.Fatal("stale fetch accepted")
 	}
-	if err := p.Verify(ctx, w, RecipeKey(w, selected)); err != nil {
+	if err := p.Verify(w, RecipeKey(w, selected)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(w.Path, w.Path+".missing"); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Verify(ctx, w, RecipeKey(w, selected)); err == nil {
+	if err := p.Verify(w, RecipeKey(w, selected)); err == nil {
 		t.Fatal("missing workspace accepted")
 	}
 }
@@ -140,7 +140,7 @@ func TestProvisionRejectsSymlinkAndSetsAsideStaging(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), w.Path); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Verify(context.Background(), w, ""); err == nil {
+	if err := p.Verify(w, ""); err == nil {
 		t.Fatal("symlink accepted")
 	}
 	staging := filepath.Join(p.root, "repositories", w.EndpointHash+".git.pending")
@@ -151,7 +151,7 @@ func TestProvisionRejectsSymlinkAndSetsAsideStaging(t *testing.T) {
 	if _, err := p.Select(context.Background(), w); err != nil {
 		t.Fatal(err)
 	}
-	aside, err := filepath.Glob(staging[:len(staging)-len(".pending")] + ".abandoned-*")
+	aside, err := filepath.Glob(staging + ".abandoned-*")
 	if err != nil || len(aside) != 1 {
 		t.Fatalf("abandoned staging = %v (%v)", aside, err)
 	}

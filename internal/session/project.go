@@ -202,7 +202,7 @@ func (m *Manager) provision(
 		return nil, err
 	}
 	w := p.state.Session.Workspace
-	if err = m.deps.Projects.Verify(ctx, w, p.state.Workspace.RecipeKey); err != nil {
+	if err = m.deps.Projects.Verify(w, p.state.Workspace.RecipeKey); err != nil {
 		return nil, err
 	}
 	return m.publishManaged(p, env)
@@ -274,9 +274,7 @@ func (s *Session) verifyWorkspace() error {
 	if info.Workspace == nil && info.Discovery == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err := verifyManagedBinding(ctx, s.deps, info, selected)
+	_, err := verifyManagedBinding(s.deps, info, selected)
 	return err
 }
 
@@ -296,9 +294,7 @@ func (m *Manager) cwdDiscovery(cwd string) (*event.DiscoveryContext, error) {
 		info.Workspace.Path != root {
 		return nil, errors.New("cwd has no recorded ready managed owner; retry project creation")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := m.deps.Projects.Verify(ctx, info.Workspace, info.Provisioning.RecipeKey); err != nil {
+	if err := m.deps.Projects.Verify(info.Workspace, info.Provisioning.RecipeKey); err != nil {
 		return nil, err
 	}
 	return &event.DiscoveryContext{
@@ -340,8 +336,6 @@ func (m *Manager) existingManaged(id string) (*Session, bool, error) {
 }
 
 func (m *Manager) resumeManaged(id string) (*Session, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -355,10 +349,10 @@ func (m *Manager) resumeManaged(id string) (*Session, error) {
 		m.mu.Unlock()
 		return s, nil
 	}
-	a := &projectAttempt{cancel: cancel, done: make(chan struct{})}
+	a := &projectAttempt{cancel: func() {}, done: make(chan struct{})}
 	m.pending[id] = a
 	m.mu.Unlock()
-	s, err := m.recoverRuntime(ctx, id)
+	s, err := m.recoverRuntime(id)
 	m.mu.Lock()
 	delete(m.pending, id)
 	a.session, a.err = s, err
@@ -367,7 +361,7 @@ func (m *Manager) resumeManaged(id string) (*Session, error) {
 	return s, err
 }
 
-func (m *Manager) recoverRuntime(_ context.Context, id string) (*Session, error) {
+func (m *Manager) recoverRuntime(id string) (*Session, error) {
 	p, err := recoverPending(m.path(id))
 	if err != nil {
 		return nil, err
@@ -491,7 +485,6 @@ func recordedBinding(
 }
 
 func verifyManagedBinding(
-	ctx context.Context,
 	deps *Deps,
 	info event.Session,
 	selected *event.WorkspaceState,
@@ -510,7 +503,7 @@ func verifyManagedBinding(
 	if progress == nil {
 		return nil, errors.New("missing selected workspace recipe")
 	}
-	if err := deps.Projects.Verify(ctx, w, progress.RecipeKey); err != nil {
+	if err := deps.Projects.Verify(w, progress.RecipeKey); err != nil {
 		return nil, err
 	}
 	return w, nil

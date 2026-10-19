@@ -9,9 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -19,73 +17,67 @@ import (
 )
 
 func TestVolumeIndependentHistory(t *testing.T) {
-	for _, copyOnly := range []bool{true, false} {
-		t.Run(fmt.Sprintf("ordinary-copy=%v", copyOnly), func(t *testing.T) {
-			p, w, _ := fixture(t)
-			p.copyOnly = copyOnly
-			ctx := context.Background()
-			fixtureGit(t, w.Endpoint, "commit", "--allow-empty", "-m", "ancestor2")
-			fixtureGit(t, w.Endpoint, "commit", "--allow-empty", "-m", "ancestor3")
-			base, err := p.Select(ctx, w)
-			if err != nil {
-				t.Fatal(err)
-			}
-			start := time.Now()
-			if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("cold seed+workspace: %s", time.Since(start))
-			sibling := *w
-			sibling.ID = strings.Repeat("b", 32)
-			sibling.Branch = "ev/task/" + sibling.ID
-			sibling.Path, _ = p.Path(sibling.ID)
-			// Fresh IDs fetch even when the immutable seed already exists.
-			if _, err := p.Select(ctx, &sibling); err != nil {
-				t.Fatal(err)
-			}
-			start = time.Now()
-			if err := p.Checkout(ctx, &sibling, base, RecipeKey(&sibling, base)); err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("warm seed workspace: %s", time.Since(start))
-			seed := filepath.Join(p.root, "seeds", RecipeKey(w, base), "tree")
-			assertIndependentFiles(t, seed, w.Path, sibling.Path)
-			if err := os.WriteFile(
-				filepath.Join(w.Path, "file"),
-				[]byte("private edits"),
-				0o600,
-			); err != nil {
-				t.Fatal(err)
-			}
-			fixtureGit(t, w.Path, "add", "file")
-			fixtureGit(t, w.Path, "commit", "-m", "private commit")
-			fixtureGit(t, w.Path, "checkout", "-b", "private-branch")
-			fixtureGit(t, w.Path, "config", "user.name", "private identity")
-			if got := fixtureGit(t, sibling.Path, "rev-parse", "HEAD"); got != base {
-				t.Fatal("sibling ref changed")
-			}
-			data, err := os.ReadFile(filepath.Join(sibling.Path, "file"))
-			if err != nil || string(data) != "original" {
-				t.Fatal("sibling bytes changed")
-			}
-			for _, path := range []string{filepath.Join(p.root, "repositories"), filepath.Join(p.root, "seeds"), w.Endpoint} {
-				if err := os.RemoveAll(path); err != nil {
-					t.Fatal(err)
-				}
-			}
-			// Ready verification and offline Git do not need any cache containers.
-			for _, intent := range []*event.WorkspaceIntent{w, &sibling} {
-				if err := p.Verify(ctx, intent, RecipeKey(intent, base)); err != nil {
-					t.Fatal(err)
-				}
-				if got := fixtureGit(t, intent.Path, "rev-list", "--count", base); got != "3" {
-					t.Fatalf("history incomplete: %s", got)
-				}
-				fixtureGit(t, intent.Path, "diff", base+"^", base)
-				fixtureGit(t, intent.Path, "branch", "offline", base+"~2")
-				fixtureGit(t, intent.Path, "commit", "--allow-empty", "-m", "offline")
-			}
-		})
+	p, w, _ := fixture(t)
+	ctx := context.Background()
+	fixtureGit(t, w.Endpoint, "commit", "--allow-empty", "-m", "ancestor2")
+	fixtureGit(t, w.Endpoint, "commit", "--allow-empty", "-m", "ancestor3")
+	base, err := p.Select(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("cold workspace: %s", time.Since(start))
+	sibling := *w
+	sibling.ID = strings.Repeat("b", 32)
+	sibling.Branch = "ev/task/" + sibling.ID
+	sibling.Path, _ = p.Path(sibling.ID)
+	// fresh IDs fetch even when the cache already holds the base.
+	if _, err := p.Select(ctx, &sibling); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	if err := p.Checkout(ctx, &sibling, base, RecipeKey(&sibling, base)); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("warm workspace: %s", time.Since(start))
+	assertIndependentFiles(t, p.cache(w), w.Path, sibling.Path)
+	if err := os.WriteFile(
+		filepath.Join(w.Path, "file"),
+		[]byte("private edits"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, w.Path, "add", "file")
+	fixtureGit(t, w.Path, "commit", "-m", "private commit")
+	fixtureGit(t, w.Path, "checkout", "-b", "private-branch")
+	fixtureGit(t, w.Path, "config", "user.name", "private identity")
+	if got := fixtureGit(t, sibling.Path, "rev-parse", "HEAD"); got != base {
+		t.Fatal("sibling ref changed")
+	}
+	data, err := os.ReadFile(filepath.Join(sibling.Path, "file"))
+	if err != nil || string(data) != "original" {
+		t.Fatal("sibling bytes changed")
+	}
+	for _, path := range []string{filepath.Join(p.root, "repositories"), w.Endpoint} {
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Ready verification and offline Git do not need any cache containers.
+	for _, intent := range []*event.WorkspaceIntent{w, &sibling} {
+		if err := p.Verify(intent, RecipeKey(intent, base)); err != nil {
+			t.Fatal(err)
+		}
+		if got := fixtureGit(t, intent.Path, "rev-list", "--count", base); got != "3" {
+			t.Fatalf("history incomplete: %s", got)
+		}
+		fixtureGit(t, intent.Path, "diff", base+"^", base)
+		fixtureGit(t, intent.Path, "branch", "offline", base+"~2")
+		fixtureGit(t, intent.Path, "commit", "--allow-empty", "-m", "offline")
 	}
 }
 
@@ -115,52 +107,8 @@ func assertIndependentFiles(t *testing.T, paths ...string) {
 	}
 }
 
-func TestNativeCloneAndCopyTimings(t *testing.T) {
-	p, _, _ := fixture(t)
-	src := canonicalTemp(t)
-	data := make([]byte, 8<<20)
-	for i := range data {
-		data[i] = byte(i * 31)
-	}
-	if err := os.WriteFile(filepath.Join(src, "large"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, copyOnly := range []bool{false, true} {
-		p.copyOnly = copyOnly
-		dst := canonicalTemp(t)
-		start := time.Now()
-		stats, err := p.copyTree(context.Background(), src, dst)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf(
-			"copyOnly=%v cloned=%d copied=%d bytes=%d elapsed=%s os=%s",
-			copyOnly,
-			stats.cloned,
-			stats.copied,
-			stats.bytes,
-			time.Since(start),
-			runtime.GOOS,
-		)
-		if runtime.GOOS == "darwin" && !copyOnly && stats.cloned == 0 {
-			t.Skip("filesystem does not support clonefile; native proof unavailable")
-		}
-		if copyOnly && stats.cloned != 0 {
-			t.Fatal("ordinary override cloned")
-		}
-		assertIndependentFiles(t, src, dst)
-		if err := os.WriteFile(filepath.Join(dst, "large"), []byte("changed"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		info, err := os.Stat(filepath.Join(src, "large"))
-		if err != nil || info.Size() != int64(len(data)) {
-			t.Fatal("clone write changed source")
-		}
-	}
-}
-
 func TestVolumePublicationCheckpoints(t *testing.T) {
-	for _, phase := range []string{"claim", "seed-mkdir", "seed-marker", "seed-sync", "seed-rename", "workspace-mkdir", "workspace-marker", "workspace-sync", "workspace-rename"} {
+	for _, phase := range []string{"built", "published"} {
 		t.Run(phase, func(t *testing.T) {
 			p, w, _ := fixture(t)
 			ctx := context.Background()
@@ -187,10 +135,10 @@ func TestVolumePublicationCheckpoints(t *testing.T) {
 			if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.Verify(ctx, w, RecipeKey(w, base)); err != nil {
+			if err := p.Verify(w, RecipeKey(w, base)); err != nil {
 				t.Fatal(err)
 			}
-			if strings.HasSuffix(phase, "mkdir") {
+			if phase == "built" {
 				assertSetAside(t, p)
 			}
 		})
@@ -201,47 +149,9 @@ func TestVolumePublicationCheckpoints(t *testing.T) {
 // deleted, before the retry rebuilt it.
 func assertSetAside(t *testing.T, p *Provisioner) {
 	t.Helper()
-	aside, err := filepath.Glob(filepath.Join(p.root, "staging", "abandoned-*"))
+	aside, err := filepath.Glob(filepath.Join(p.root, "staging", "*.abandoned-*"))
 	if err != nil || len(aside) != 1 {
 		t.Fatalf("abandoned stages = %v (%v)", aside, err)
-	}
-}
-
-func TestVolumeCorruptCompletedStageRefused(t *testing.T) {
-	for _, kind := range []string{"seed", "workspace"} {
-		t.Run(kind, func(t *testing.T) {
-			p, w, _ := fixture(t)
-			ctx := context.Background()
-			base, err := p.Select(ctx, w)
-			if err != nil {
-				t.Fatal(err)
-			}
-			p.checkpoint = func(phase string) error {
-				if phase == kind+"-marker" {
-					return errors.New("stop before recursive sync")
-				}
-				return nil
-			}
-			if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err == nil {
-				t.Fatal("injection missed")
-			}
-			p.checkpoint = nil
-			o := p.owner(w, base, RecipeKey(w, base), kind)
-			path := o.Stage
-			if kind == "seed" {
-				path = filepath.Join(path, "tree")
-			}
-			if err := os.WriteFile(
-				filepath.Join(path, "file"),
-				[]byte("truncated"),
-				0o600,
-			); err != nil {
-				t.Fatal(err)
-			}
-			if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err == nil {
-				t.Fatal("corrupted stage accepted")
-			}
-		})
 	}
 }
 
@@ -253,7 +163,7 @@ func TestPublishedRetryPreservesDirtyIndexAndBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.checkpoint = func(phase string) error {
-		if phase == "workspace-rename" {
+		if phase == "published" {
 			return errors.New("lost publication response")
 		}
 		return nil
@@ -291,7 +201,7 @@ func TestPublicationDoesNotReplaceEmptyDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.checkpoint = func(phase string) error {
-		if phase == "workspace-sync" {
+		if phase == "built" {
 			return os.Mkdir(w.Path, 0o700)
 		}
 		return nil
@@ -302,24 +212,6 @@ func TestPublicationDoesNotReplaceEmptyDestination(t *testing.T) {
 	entries, err := os.ReadDir(w.Path)
 	if err != nil || len(entries) != 0 {
 		t.Fatal("unexpected destination was touched")
-	}
-}
-
-func TestAcquisitionBarrierStopsSelection(t *testing.T) {
-	p, w, _ := fixture(t)
-	injected := errors.New("acquisition sync unavailable")
-	p.checkpoint = func(phase string) error {
-		if phase == "acquisition" {
-			return injected
-		}
-		return nil
-	}
-	if _, err := p.Select(context.Background(), w); !errors.Is(err, injected) {
-		t.Fatalf("selected without barrier: %v", err)
-	}
-	entries, err := os.ReadDir(filepath.Join(p.root, "seeds"))
-	if err != nil || len(entries) != 0 {
-		t.Fatal("materialized before selection durability")
 	}
 }
 
@@ -344,47 +236,12 @@ func TestUnsupportedHistoricalLayoutUntouched(t *testing.T) {
 	); err == nil {
 		t.Fatal("historical checkout accepted")
 	}
-	if err := p.Verify(context.Background(), w, ""); err == nil {
+	if err := p.Verify(w, ""); err == nil {
 		t.Fatal("historical execution accepted")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "retain" {
 		t.Fatal("historical data touched")
-	}
-}
-
-func TestSeedReuseDoesNotWrite(t *testing.T) {
-	p, w, _ := fixture(t)
-	ctx := context.Background()
-	base, err := p.Select(ctx, w)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
-		t.Fatal(err)
-	}
-	seed := p.owner(w, base, RecipeKey(w, base), "seed")
-	before := map[string]time.Time{}
-	err = filepath.Walk(seed.Destination, func(path string, info os.FileInfo, err error) error {
-		if err == nil {
-			before[path] = info.ModTime()
-		}
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := p.ensureSeed(ctx, w, seed); err != nil {
-		t.Fatal(err)
-	}
-	err = filepath.Walk(seed.Destination, func(path string, info os.FileInfo, err error) error {
-		if err == nil && before[path] != info.ModTime() {
-			t.Errorf("seed modified: %s", path)
-		}
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -410,37 +267,6 @@ func TestMaterializationRejectsConversionsAndGitlinks(t *testing.T) {
 				t.Fatal("conversion accepted")
 			}
 		})
-	}
-}
-
-func TestCopyCancellationAndSymlinks(t *testing.T) {
-	p, _, _ := fixture(t)
-	src := canonicalTemp(t)
-	dst := canonicalTemp(t)
-	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(src, "external")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.copyTree(context.Background(), src, dst); err != nil {
-		t.Fatal(err)
-	}
-	target, err := os.Readlink(filepath.Join(dst, "external"))
-	if err != nil || target != outside {
-		t.Fatal("symlink text changed")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := p.copyTree(ctx, src, canonicalTemp(t)); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancellation: %v", err)
-	}
-	if err := os.Mkdir(filepath.Join(src, ".git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(src, ".git", "objects")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.copyTree(context.Background(), src, canonicalTemp(t)); err == nil {
-		t.Fatal("admin symlink copied")
 	}
 }
 
@@ -489,7 +315,7 @@ func TestVolumeProcessInterruption(t *testing.T) {
 		}
 		t.Fatal("process checkpoint missed")
 	}
-	for _, phase := range []string{"seed-mkdir", "seed-marker", "seed-rename", "workspace-marker", "workspace-rename"} {
+	for _, phase := range []string{"built", "published"} {
 		t.Run(phase, func(t *testing.T) {
 			p, w, _ := fixture(t)
 			ctx := context.Background()
@@ -543,10 +369,10 @@ func TestVolumeProcessInterruption(t *testing.T) {
 			if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.Verify(ctx, w, RecipeKey(w, base)); err != nil {
+			if err := p.Verify(w, RecipeKey(w, base)); err != nil {
 				t.Fatal(err)
 			}
-			if phase == "seed-mkdir" {
+			if phase == "built" {
 				assertSetAside(t, p)
 			}
 		})
@@ -563,8 +389,8 @@ func TestWorkspaceMarkerMustMatchSelectedRecipe(t *testing.T) {
 	if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(w.Path, ".git", "ev-owner.json")
-	o, err := recordRead(path)
+	path := ownerPath(w.Path)
+	o, err := readOwner(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +403,7 @@ func TestWorkspaceMarkerMustMatchSelectedRecipe(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Verify(ctx, w, RecipeKey(w, base)); err == nil {
+	if err := p.Verify(w, RecipeKey(w, base)); err == nil {
 		t.Fatal("marker replaced selected event authority")
 	}
 }
@@ -608,8 +434,8 @@ func TestMaterializationIgnoresHostDefaults(t *testing.T) {
 	if err != nil || strings.TrimSpace(format) != "sha1" {
 		t.Fatalf("host changed object format: %q %v", format, err)
 	}
-	if err := pristineGit(ctx, w.Path, base); err != nil {
-		t.Fatal(err)
+	if got := fixtureGit(t, w.Path, "rev-parse", "HEAD"); got != base {
+		t.Fatalf("HEAD = %s, want %s", got, base)
 	}
 }
 
@@ -642,24 +468,6 @@ func TestAcquisitionRefSymlinkRejectedBeforeFetch(t *testing.T) {
 	}
 }
 
-func TestAcquisitionSyncErrorsSuppressSelection(t *testing.T) {
-	for _, phase := range []string{"acquisition-sync-objects", "acquisition-sync-refs", "acquisition-sync-repository", "acquisition-sync-parent"} {
-		t.Run(phase, func(t *testing.T) {
-			p, w, _ := fixture(t)
-			p.checkpoint = func(at string) error {
-				if at == phase {
-					return syscall.EIO
-				}
-				return nil
-			}
-			commit, err := p.Select(context.Background(), w)
-			if commit != "" || !errors.Is(err, syscall.EIO) {
-				t.Fatalf("selection escaped failed %s: %q %v", phase, commit, err)
-			}
-		})
-	}
-}
-
 func TestWorkspaceIsConfiguredAsAClone(t *testing.T) {
 	p, w, _ := fixture(t)
 	ctx := context.Background()
@@ -683,11 +491,15 @@ func TestWorkspaceIsConfiguredAsAClone(t *testing.T) {
 			t.Fatalf("%s = %q, want %q", key, got, want)
 		}
 	}
+	refs := fixtureGit(t, w.Path, "for-each-ref", "--format=%(refname)")
+	if refs != "refs/heads/"+w.Branch+"\nrefs/remotes/origin/main" {
+		t.Fatalf("refs = %q", refs)
+	}
 	if out, err := exec.Command("git", "-C", w.Path, "config", "--local", "--get", "core.hooksPath").
 		Output(); err == nil {
 		t.Fatalf("hooks disabled: %q", out)
 	}
-	if err := p.Verify(ctx, w, RecipeKey(w, base)); err != nil {
+	if err := p.Verify(w, RecipeKey(w, base)); err != nil {
 		t.Fatal(err)
 	}
 	// an agent's ordinary work keeps the workspace valid.
@@ -696,7 +508,43 @@ func TestWorkspaceIsConfiguredAsAClone(t *testing.T) {
 	}
 	fixtureGit(t, w.Path, "commit", "-qam", "work")
 	fixtureGit(t, w.Path, "fetch", "-q", "origin")
-	if err := p.Verify(ctx, w, RecipeKey(w, base)); err != nil {
+	if err := p.Verify(w, RecipeKey(w, base)); err != nil {
 		t.Fatalf("verify after a commit and a fetch: %v", err)
+	}
+}
+
+// TestVerifyAcceptsOlderOwnerRecords keeps workspaces of the earlier
+// seed-based layout resumable: their records carry stage, destination
+// and digest fields.
+func TestVerifyAcceptsOlderOwnerRecords(t *testing.T) {
+	p, w, _ := fixture(t)
+	ctx := context.Background()
+	base, err := p.Select(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipe := RecipeKey(w, base)
+	if err := p.Checkout(ctx, w, base, recipe); err != nil {
+		t.Fatal(err)
+	}
+	older, err := json.Marshal(map[string]string{
+		"kind":        "workspace",
+		"id":          w.ID,
+		"request":     w.RequestHash,
+		"endpoint":    w.Endpoint,
+		"commit":      base,
+		"recipe":      recipe,
+		"stage":       filepath.Join(p.root, "staging", "workspace-"+w.ID),
+		"destination": w.Path,
+		"digest":      strings.Repeat("d", 64),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ownerPath(w.Path), older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Verify(w, recipe); err != nil {
+		t.Fatal(err)
 	}
 }
