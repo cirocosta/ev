@@ -10,6 +10,7 @@ mod http;
 mod memory;
 mod notify;
 mod routines;
+mod voice;
 
 use std::fmt;
 use std::io::{BufRead, Read};
@@ -27,6 +28,7 @@ pub use notify::{
     Action, Notification, NotifySignal, Target, Verdict, VerdictEvidence, VerdictUsage,
 };
 pub use routines::{LastRun, Preview, Routine, RoutineRun, RoutineSpec, Schedule};
+pub use voice::*;
 
 /// The API versions whose read endpoints this client understands.
 pub const APIS: [u32; 3] = [3, 4, 5];
