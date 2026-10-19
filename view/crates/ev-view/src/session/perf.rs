@@ -24,6 +24,8 @@ use crate::{flame, summary, tools};
 pub const CASES: &[Case] = &[
     // opening a long session should feel instant.
     Case::new("model.load", 150_000, load),
+    // the replay that opening it feeds the view: fold, rows and summary.
+    Case::new("session.open", 150_000, session_open),
     // half a frame at 120 Hz, leaving the rest to layout and paint.
     Case::new("model.update.live", 4_000, |_| updates(Mode::Live)),
     Case::new("model.update.open", 4_000, |_| updates(Mode::Open)),
@@ -123,28 +125,57 @@ fn load(_: &mut App) -> Vec<Duration> {
         .collect()
 }
 
-/// A session view fed `events`, with every turn open, as a reader who
-/// unfolds what they read.
-pub(crate) fn session_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
-    let batch = std::iter::once(Followed::Signal(Signal::Connected))
+fn session_open(cx: &mut App) -> Vec<Duration> {
+    let events = long();
+    (0..5)
+        .map(|_| {
+            let batch = replay(&events);
+            let mut took = Duration::ZERO;
+            let view = cx.new(|cx| {
+                let mut view = fed(cx);
+                let start = Instant::now();
+                view.apply(batch, cx);
+                took = start.elapsed();
+                view
+            });
+            drop(view);
+            took
+        })
+        .collect()
+}
+
+/// What following a session delivers for `events`.
+fn replay(events: &[Event]) -> Vec<Followed> {
+    std::iter::once(Followed::Signal(Signal::Connected))
         .chain(
             events
                 .iter()
                 .map(|e| Followed::Signal(Signal::Event(Box::new(e.clone())))),
         )
-        .collect();
+        .collect()
+}
+
+/// A session view on a feed that stays open while it lives, as a follow
+/// does.
+fn fed(cx: &mut gpui::Context<SessionView>) -> SessionView {
     let (tx, rx) = async_channel::unbounded();
-    // the feed stays open while the view lives, as a follow does.
     std::mem::forget(tx);
+    SessionView::with_feed(
+        "perf".into(),
+        "perf".into(),
+        bench::offline_client(),
+        crate::subagent::Clients::default(),
+        rx,
+        cx,
+    )
+}
+
+/// A session view fed `events`, with every turn open, as a reader who
+/// unfolds what they read.
+pub(crate) fn session_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
+    let batch = replay(events);
     cx.new(|cx| {
-        let mut view = SessionView::with_feed(
-            "perf".into(),
-            "perf".into(),
-            bench::offline_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut view = fed(cx);
         view.apply(batch, cx);
         let turns = view.turn_entries();
         view.folds.open.extend(turns);
