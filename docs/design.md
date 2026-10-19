@@ -35,7 +35,7 @@ Each event has a sequence number, a time, a type, and one payload.
 | Event | Meaning |
 |---|---|
 | `session` | first event: id, directory, project instructions, settings |
-| `input` | accepted input with a client-chosen id and a mode (steer or queue) |
+| `input` | accepted input with a client-chosen id, a mode (steer or queue), and any attachments |
 | `discard` | queued input that will not run, with the reason |
 | `turn.start`, `turn.end` | a turn opens and closes (done, interrupted, error) |
 | `message` | one conversation message: user, assistant, or tool result |
@@ -228,6 +228,32 @@ The client picks the input id and retries with it until the server
 answers. The fold remembers every accepted id, so a retry, even after a
 server restart, cannot run input twice. The terminal shows queued rows from
 the log, not from what it typed.
+
+### Attachments
+
+An input may carry images as `attachments`. A client first uploads each
+image to the server that runs the session, which may be on another
+machine, with `POST /v1/sessions/{id}/blobs` and the image as the body.
+The server keeps it as a file named by the hex SHA-256 of its bytes in
+`<id>.blobs/` next to the log, and answers its description: `ref` (the
+hash), `mime`, `size`, `width`, and `height`. The input then names each
+image by `ref` with a `name`, such as `Screenshot 1`; the server checks
+that it holds the file and fills the rest from the bytes, so a client
+cannot misstate them. The user message that delivers the input carries
+the same list. The log names images and never holds their bytes.
+
+Each model request reads the files again and sends them as `input_image`
+parts with a data URL, after the message text. An image whose file is
+gone becomes a note in its place, so the session can go on. Compaction
+counts an image as the provider bills it (170 tokens per 512-pixel tile
+after scaling, plus 85) and summarizes it as its name and size; a
+summarized image leaves the context. Clients download images with
+`GET /v1/sessions/{id}/blobs/{ref}`; the bytes never change.
+
+The server takes PNG, JPEG, and GIF, at most 8 MiB per image, 8 per
+input, and 128 MiB per session, uploads that no input names included.
+Clients scale large screenshots down before they upload them. The
+terminal shows each image as `[image: Screenshot 1, 1.2 MB]`.
 
 ## Turns
 
