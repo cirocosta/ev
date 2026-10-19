@@ -17,10 +17,10 @@ func TestTwoStoresConverge(t *testing.T) {
 	if n, err := xps.Merge(mac.ProjectVersions(project)); err != nil || n != 1 {
 		t.Fatalf("merged %d, %v", n, err)
 	}
-	if _, err := xps.Change(f.ID, Edit{Forgotten: ptr(true)}, event.FactSource{}); err != nil {
+	if _, err := xps.Change(f.ID, Edit{Forgotten: new(true)}, event.FactSource{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mac.Change(f.ID, Edit{Text: ptr("Run make check test before committing.")},
+	if _, err := mac.Change(f.ID, Edit{Text: new("Run make check test before committing.")},
 		event.FactSource{}); err != nil {
 		t.Fatal(err)
 	}

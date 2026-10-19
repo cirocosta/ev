@@ -34,8 +34,6 @@ func add(t *testing.T, s *Store, level, scope, text string) event.Fact {
 	return v.Fact
 }
 
-func ptr[T any](v T) *T { return &v }
-
 // TestStoreKeepsEveryVersionAcrossARestart edits, forgets, and restores
 // a fact, then reloads the files, torn last line and all.
 func TestStoreKeepsEveryVersionAcrossARestart(t *testing.T) {
@@ -46,12 +44,12 @@ func TestStoreKeepsEveryVersionAcrossARestart(t *testing.T) {
 	by := event.FactSource{Client: "t"}
 	if _, err := s.Change(
 		f.ID,
-		Edit{Text: ptr("Run make fmt check test; lint needs v2.")},
+		Edit{Text: new("Run make fmt check test; lint needs v2.")},
 		by,
 	); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Change(f.ID, Edit{Forgotten: ptr(true), Reason: "obsolete"}, by); err != nil {
+	if _, err := s.Change(f.ID, Edit{Forgotten: new(true), Reason: "obsolete"}, by); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.Facts(event.LevelProject, project, false); len(got) != 0 {
@@ -157,7 +155,7 @@ func TestNewerVersionsWinWhateverTheClock(t *testing.T) {
 	}
 	if _, err := s.Change(
 		theirs.ID,
-		Edit{Text: ptr("Changed here, behind.")},
+		Edit{Text: new("Changed here, behind.")},
 		event.FactSource{},
 	); err != nil {
 		t.Fatal(err)
