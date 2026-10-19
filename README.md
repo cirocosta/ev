@@ -223,6 +223,8 @@ part in them. It follows the system's light or dark appearance; set
   on or off, and Edit. New routine opens the editor.
 - **Cluster**: each machine with its own sessions. Click a machine for
   its load, memory, background processes, projects, and facts.
+- **Width**: drag the sidebar's right edge to resize it, from 200 to 480
+  points; a double click sets it back. The sidebar does not hide.
 - **Cmd-J** opens the next session that waits on you. With no session
   open, the window offers New session and "N waiting on you".
 
@@ -315,8 +317,9 @@ The inspector on the right reads top to bottom:
 
 Drag its left edge to resize it; drag it narrow to hide it. The panel
 button at the end of the session bar, Cmd-Shift-I, and View > Toggle
-Inspector show or hide it. ev-view keeps the width, and whether the
-inspector shows, in `$EV_STATE/view-layout.json`.
+Inspector show or hide it. ev-view keeps the widths of the inspector and
+the sidebar, and whether the inspector shows, in
+`$EV_STATE/view-layout.json`.
 
 ### Notifications
 
