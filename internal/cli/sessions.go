@@ -23,6 +23,9 @@ import (
 
 // create starts a session on t as o describes.
 func (a *app) create(ctx context.Context, t target, o *options) (session.Info, error) {
+	if o.project != "" || o.projectRetry != "" {
+		return a.createProject(ctx, t, o)
+	}
 	request := server.CreateRequest{
 		ID:          event.NewID(),
 		Model:       o.model,
@@ -148,6 +151,9 @@ func (a *app) sessions(ctx context.Context, args []string) error {
 	infos, err := t.client.List(ctx)
 	if err != nil {
 		return err
+	}
+	if o.project != "" {
+		return a.projectSessions(ctx, t, &o, infos)
 	}
 	if o.remote != "" {
 		return writeSessions(a.io.Out, tag(t.name, infos))
