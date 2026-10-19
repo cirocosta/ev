@@ -448,6 +448,21 @@ func Sort(facts []event.Fact) {
 	})
 }
 
+// Tidied returns, for each fact whose newest version a routine wrote,
+// the routine's reason, so that a client can show the change and offer
+// to undo it.
+func (s *Store) Tidied() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string)
+	for id, i := range s.latest {
+		if v := s.versions[i]; v.By.Routine != "" && !v.Forgotten {
+			out[id] = cmp.Or(v.Reason, v.Change)
+		}
+	}
+	return out
+}
+
 // History returns every version of the fact with id, oldest first.
 func (s *Store) History(id string) []event.Version {
 	s.mu.Lock()

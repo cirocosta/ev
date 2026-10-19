@@ -27,6 +27,9 @@ type MemoryReply struct {
 	Epoch   string       `json:"epoch"`
 	Machine string       `json:"machine,omitzero"`
 	Project string       `json:"project,omitzero"`
+	// Tidied holds the reason of consolidation's last change of a fact,
+	// by fact id.
+	Tidied map[string]string `json:"tidied,omitzero"`
 }
 
 // AddFactRequest adds a fact as a person. A session fact names its
@@ -85,6 +88,7 @@ func (h *handler) memoryList(w http.ResponseWriter, r *http.Request) {
 	all := query.Get("all") == "1"
 	out := MemoryReply{
 		Seq: store.Seq(), Epoch: store.Epoch, Machine: store.Machine, Facts: []event.Fact{},
+		Tidied: store.Tidied(),
 	}
 	level, scope := query.Get("level"), query.Get("scope")
 	if id := query.Get("session"); id != "" {
