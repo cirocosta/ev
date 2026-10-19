@@ -305,7 +305,7 @@ func survivorFirst(ids []string, in func(string) (event.Fact, bool)) ([]string, 
 func (c *Consolidate) mergeInto(ids []string, text, reason string) bool {
 	forget, restore := true, false
 	for _, id := range ids[1:] {
-		edit := memory.Edit{Forgotten: &forget, Reason: "merged into " + ids[0]}
+		edit := memory.Edit{Forgotten: &forget, Reason: memory.MergedInto + ids[0]}
 		_, _ = c.Store.Change(id, edit, by)
 	}
 	if _, err := c.Store.Change(ids[0], memory.Edit{Text: &text, Reason: reason}, by); err != nil {
