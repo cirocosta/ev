@@ -478,6 +478,26 @@ func (s *Store) Tidied(ids []string) map[string]Tidy {
 	return out
 }
 
+// Replaced returns, for each fact of ids that a routine forgot by
+// merging it into another, the fact it went into.
+func (s *Store) Replaced(ids []string) map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string)
+	for _, id := range ids {
+		i, ok := s.latest[id]
+		if !ok {
+			continue
+		}
+		v := s.versions[i]
+		if into, merged := strings.CutPrefix(v.Reason, MergedInto); merged && v.Forgotten &&
+			v.By.Routine != "" {
+			out[id] = into
+		}
+	}
+	return out
+}
+
 // MergedInto starts the reason of a fact that a merge forgot.
 const MergedInto = "merged into "
 

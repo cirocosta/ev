@@ -30,6 +30,9 @@ type MemoryReply struct {
 	// Tidied holds the reason of consolidation's last change of a fact,
 	// by fact id.
 	Tidied map[string]memory.Tidy `json:"tidied,omitzero"`
+	// Replaced holds, for each forgotten fact listed that consolidation
+	// merged into another, that fact's id.
+	Replaced map[string]string `json:"replaced,omitzero"`
 }
 
 // AddFactRequest adds a fact as a person. A session fact names its
@@ -120,12 +123,21 @@ func (h *handler) memoryList(w http.ResponseWriter, r *http.Request) {
 			errors.New("level is session, project, or machine; or give a session"))
 		return
 	}
+	explain(store, &out, all)
+	reply(w, out)
+}
+
+// explain says which listed facts consolidation changed last and, of
+// the forgotten ones listed with all, which it merged into another.
+func explain(store *memory.Store, out *MemoryReply, all bool) {
 	ids := make([]string, len(out.Facts))
 	for i, f := range out.Facts {
 		ids[i] = f.ID
 	}
 	out.Tidied = store.Tidied(ids)
-	reply(w, out)
+	if all {
+		out.Replaced = store.Replaced(ids)
+	}
 }
 
 func (h *handler) memoryAdd(w http.ResponseWriter, r *http.Request) {
