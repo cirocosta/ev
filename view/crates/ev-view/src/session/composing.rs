@@ -2,14 +2,14 @@
 //! and the model and effort picked for the next message.
 
 use ev_client::Client;
-use ev_protocol::Input;
-use gpui::{AnyElement, Context, Entity};
+use ev_protocol::{Input, QUEUE, STEER};
+use gpui::{AnyElement, Context, Entity, Subscription};
 
 use super::steering::{Outcome, has_control};
 use super::{NewSession, OpenSession, SessionView};
 use crate::commands::{self, Command, Pick, Suggestion};
 use crate::composer::{self, Chips, Choice, Composer, Picker, Waiting};
-use crate::editor::EditorEvent;
+use crate::editor::{Editor, EditorEvent};
 use crate::review;
 /// What a second Enter does while another client has control: take
 /// control and send, or take control and run a command.
@@ -30,6 +30,26 @@ pub(super) struct Slash {
 }
 
 impl SessionView {
+    /// Keys of the box: Enter sends, Esc stops the turn, and while the
+    /// box holds a command, keys pick among its suggestions. The send
+    /// button and the suggestions follow what the box holds.
+    pub(super) fn box_events(editor: &Entity<Editor>, cx: &mut Context<Self>) -> [Subscription; 2] {
+        [
+            cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
+                EditorEvent::Pasted => view.attach_pasted(cx),
+                _ if view.slash.items.is_some() => view.slash_key(*e, cx),
+                EditorEvent::Send => view.send(false, false, cx),
+                EditorEvent::Queue => view.send(true, false, cx),
+                EditorEvent::Interrupt => view.escape(cx),
+                EditorEvent::Complete | EditorEvent::Move(_) => {}
+            }),
+            cx.observe(editor, |view, _, cx| {
+                view.edited(cx);
+                cx.notify();
+            }),
+        ]
+    }
+
     /// Says in the empty box what Enter does: steer while a turn runs.
     pub(super) fn sync_placeholder(&self, cx: &mut Context<Self>) {
         let placeholder = if self.transcript.state.turn.is_some() {
@@ -101,7 +121,7 @@ impl SessionView {
         let input = Input {
             id,
             text,
-            mode: if queue { "queue" } else { "steer" }.into(),
+            mode: if queue { QUEUE } else { STEER }.into(),
             review,
             attachments,
         };
@@ -177,7 +197,7 @@ impl SessionView {
             text: text(input),
         });
         let queued = self.transcript.state.queue().iter().map(|input| Waiting {
-            label: if running && input.mode == "steer" {
+            label: if running && input.mode == STEER {
                 "Steering"
             } else {
                 "Queued"

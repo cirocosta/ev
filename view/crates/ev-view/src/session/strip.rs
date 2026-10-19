@@ -1,0 +1,101 @@
+//! The timeline panel over the transcript: its model, built while it
+//! shows, laid out over a few frames, and dropped when the transcript or
+//! a child changes.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{AnyElement, Context, Entity, Window};
+
+use super::SessionView;
+use crate::flame;
+use crate::timeline;
+
+/// Whether the timeline panel shows, and what it draws.
+#[derive(Default)]
+pub(super) struct Strip {
+    pub(super) open: bool,
+    /// The model the panel draws, and whether it holds the graph rather
+    /// than the chart.
+    model: RefCell<Option<(bool, Rc<flame::Model>)>>,
+    /// The finished turns the timeline laid out, kept across rebuilds.
+    memo: RefCell<flame::Memo>,
+}
+
+impl Strip {
+    /// Drops the model, so the next frame builds it again from what it
+    /// can keep of this one.
+    pub(super) fn drop_model(&self) {
+        if let Some((false, model)) = self.model.take() {
+            self.memo.borrow_mut().recycle(model);
+        }
+    }
+
+    /// Forgets the turns laid out, for a log replayed from its start.
+    pub(super) fn forget(&self) {
+        self.memo.take();
+    }
+
+    /// Whether the model still has turns to lay out.
+    pub(super) fn laying_out(&self) -> bool {
+        self.model
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, model)| model.pending > 0)
+    }
+}
+
+impl SessionView {
+    pub(super) fn toggle_timeline(&mut self, cx: &mut Context<Self>) {
+        self.strip.open = !self.strip.open;
+        self.strip.drop_model();
+        self.sync_children(cx);
+        cx.notify();
+    }
+
+    /// What the timeline panel draws, while it shows.
+    pub fn flame_model(&self) -> Option<Rc<flame::Model>> {
+        if !self.strip.open {
+            return None;
+        }
+        let mut cache = self.strip.model.borrow_mut();
+        let graph = self.panel.graph;
+        if cache.as_ref().is_none_or(|(built, _)| *built != graph) {
+            let children: flame::Children = self
+                .children
+                .iter()
+                .map(|(call, child)| (*call, &child.transcript))
+                .collect();
+            let now = chrono::Utc::now().fixed_offset();
+            let _trace = crate::perf::span("flame build");
+            let memo = &mut self.strip.memo.borrow_mut();
+            let model = flame::build_within(
+                &self.transcript,
+                &children,
+                now,
+                memo,
+                graph,
+                Some(LAY_BUDGET),
+            );
+            *cache = Some((graph, Rc::new(model)));
+        }
+        cache.as_ref().map(|(_, model)| Rc::clone(model))
+    }
+
+    /// The timeline panel, while it shows. A long session lays out over a
+    /// few frames: each lays out what it has time for and asks for the
+    /// next.
+    pub(super) fn timeline(&self, view: &Entity<Self>, window: &mut Window) -> Option<AnyElement> {
+        if self.strip.laying_out() {
+            self.strip.drop_model();
+        }
+        let model = self.flame_model()?;
+        if self.strip.laying_out() {
+            crate::perf::next_frame(window);
+        }
+        Some(timeline::render(&self.panel, &model, view))
+    }
+}
+
+/// How long a frame may spend laying out the turns of the timeline.
+const LAY_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);

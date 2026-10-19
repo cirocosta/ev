@@ -42,6 +42,19 @@ impl Steering {
         self.frames += 1;
     }
 
+    /// Forgets the stop once its turn ended, and the decision once its
+    /// approval no longer waits.
+    pub(super) fn settle(&mut self, state: &ev_protocol::State) {
+        if self.stopping.is_some() && self.stopping != state.turn {
+            self.stopping = None;
+        }
+        if self.deciding.is_some()
+            && self.deciding.as_ref() != state.approval.as_ref().map(|a| &a.id)
+        {
+            self.deciding = None;
+        }
+    }
+
     /// Notes a refusal: another client took control, which it did not name.
     pub(super) fn taken(&mut self) {
         self.controller = UNKNOWN.into();
