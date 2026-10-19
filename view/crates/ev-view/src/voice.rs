@@ -18,6 +18,8 @@ mod bar;
 #[cfg(debug_assertions)]
 mod fake;
 mod meter;
+#[cfg(feature = "perf")]
+pub mod perf;
 
 pub use bar::{Bar, bar, delegation, inspector_line, sidebar_mark, spoken};
 pub use meter::{Levels, Meter, slot};
@@ -132,6 +134,31 @@ impl Voice {
         }
     }
 
+    /// A hub that follows no server, fed frames by `signal`, for perf
+    /// cases and tests.
+    #[cfg(any(test, feature = "perf"))]
+    pub fn offline(cx: &mut Context<Self>) -> Self {
+        let levels = Rc::new(Cell::new(Levels::default()));
+        let meter = cx.new(|_| Meter::new(levels.clone()));
+        Self {
+            endpoint: Endpoint::Socket("/nonexistent/ev-view-voice.sock".into()),
+            state: VoiceState::default(),
+            supported: Some(true),
+            lines: Vec::new(),
+            requests: HashMap::new(),
+            speaking: false,
+            quiet_since: None,
+            problem: None,
+            busy: false,
+            local: String::new(),
+            levels,
+            meter,
+            _follow: Task::ready(()),
+            #[cfg(debug_assertions)]
+            fake: None,
+        }
+    }
+
     fn follow(endpoint: &Endpoint, cx: &mut Context<Self>) -> Task<()> {
         let client = Client::new(endpoint.clone(), ev_client::new_client_id());
         crate::feed::deliver(
@@ -139,7 +166,7 @@ impl Voice {
             cx,
             |voice, signal, cx| match signal {
                 Ok(signal) => voice.signal(signal, cx),
-                Err(why) => voice.unfollowed(&why, cx),
+                Err(_) => voice.unfollowed(cx),
             },
         )
     }
@@ -192,12 +219,11 @@ impl Voice {
     }
 
     /// The follow ended for good, as against a server without voice.
-    fn unfollowed(&mut self, why: &str, cx: &mut Context<Self>) {
+    fn unfollowed(&mut self, cx: &mut Context<Self>) {
         self.supported = Some(false);
         if self.state.attached() {
             self.set_state(VoiceState::default(), cx);
         }
-        let _ = why;
     }
 
     fn frame(&mut self, frame: VoiceFrame, cx: &mut Context<Self>) {
@@ -437,6 +463,73 @@ pub fn friendly(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn frame(cx: &mut gpui::TestAppContext, hub: &Entity<Voice>, frame: VoiceFrame) {
+        hub.update(cx, |v, cx| v.signal(VoiceSignal::Frame(frame), cx));
+    }
+
+    fn line(id: &str, text: &str, done: bool) -> VoiceFrame {
+        VoiceFrame::Line(VoiceLine {
+            id: id.into(),
+            role: "user".into(),
+            text: text.into(),
+            done,
+        })
+    }
+
+    /// Partial lines replace each other; the final one leaves the lines
+    /// and is told as spoken on the voice's session. Speech from the
+    /// speaker reads as speaking until a pause.
+    #[gpui::test]
+    fn lines_and_levels_follow_the_frames(cx: &mut gpui::TestAppContext) {
+        let hub = cx.new(Voice::offline);
+        let spoken = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = spoken.clone();
+        cx.update(|cx| {
+            cx.subscribe(&hub, move |_, e: &VoiceEvent, _| {
+                heard.borrow_mut().push(e.clone());
+            })
+            .detach();
+        });
+        let live = VoiceState {
+            status: VOICE_LIVE.into(),
+            machine: "air".into(),
+            session: "s1".into(),
+            ..VoiceState::default()
+        };
+        frame(cx, &hub, VoiceFrame::State(live));
+        frame(cx, &hub, line("u1", "run", false));
+        frame(cx, &hub, line("u1", "run the tests", false));
+        hub.read_with(cx, |v, _| {
+            assert_eq!(v.lines.len(), 1);
+            assert_eq!(v.lines[0].text, "run the tests");
+            assert!(v.on("air", "s1").is_some() && v.on("air", "s2").is_none());
+            assert_eq!(v.word(), "Listening");
+        });
+        frame(cx, &hub, line("u1", "run the tests ", true));
+        hub.read_with(cx, |v, _| assert_eq!(v.lines, []));
+        assert!(spoken.borrow().contains(&VoiceEvent::Spoken {
+            machine: "air".into(),
+            session: "s1".into(),
+            role: "user".into(),
+            text: "run the tests".into(),
+        }));
+        frame(cx, &hub, VoiceFrame::Level { mic: 0., out: 0.5 });
+        hub.read_with(cx, |v, _| assert_eq!(v.word(), "Speaking"));
+        let error = VoiceState {
+            status: VOICE_ERROR.into(),
+            error: "microphone access denied".into(),
+            machine: "air".into(),
+            session: "s1".into(),
+            ..VoiceState::default()
+        };
+        frame(cx, &hub, VoiceFrame::State(error));
+        hub.read_with(cx, |v, _| {
+            assert!(!v.speaking && v.lines.is_empty());
+            let problem = v.problem_on("air", "s1").expect("a problem");
+            assert!(problem.text.contains("Microphone"));
+        });
+    }
 
     #[test]
     fn errors_say_what_to_do() {
