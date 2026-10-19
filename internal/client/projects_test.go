@@ -87,9 +87,14 @@ func TestProjectStreamProgressAndResult(t *testing.T) {
 			server.ProjectFrame{
 				Type: "result",
 				Result: &session.Info{
-					ID:        id,
-					Cwd:       "/workspace",
-					Workspace: &event.WorkspaceIntent{ID: id, Path: "/workspace"},
+					ID:  id,
+					Cwd: "/workspace",
+					Workspace: &event.WorkspaceIntent{
+						ID:           id,
+						Path:         "/workspace",
+						Repository:   "github.com/test/repo",
+						EndpointHash: "pinned",
+					},
 					Provisioning: &event.WorkspaceState{
 						Ready:  true,
 						Commit: strings.Repeat("c", 40),
@@ -100,8 +105,9 @@ func TestProjectStreamProgressAndResult(t *testing.T) {
 	}))
 	defer ts.Close()
 	c, _ := Remote(ts.URL, "", "test")
-	request := server.ProjectCreateRequest{}
-	request.ID = id
+	request := server.ProjectCreateRequest{ProjectRequest: session.ProjectRequest{
+		ID: id, Repository: "github.com/test/repo", EndpointHash: "pinned",
+	}}
 	frames := 0
 	got, err := c.CreateProject(
 		context.Background(),
@@ -225,5 +231,48 @@ func TestProjectResultRequiresReadyBinding(t *testing.T) {
 	)
 	if err == nil {
 		t.Fatal("accepted result without workspace binding")
+	}
+}
+
+func TestProjectResultRejectsDifferentTarget(t *testing.T) {
+	request := server.ProjectCreateRequest{ProjectRequest: session.ProjectRequest{
+		ID: strings.Repeat("a", 32), Repository: "github.com/test/repo", EndpointHash: "pinned",
+	}}
+	for _, field := range []string{"repository", "endpoint"} {
+		t.Run(field, func(t *testing.T) {
+			workspace := event.WorkspaceIntent{
+				ID: request.ID, Path: "/workspace",
+				Repository: request.Repository, EndpointHash: request.EndpointHash,
+			}
+			if field == "repository" {
+				workspace.Repository = "github.com/other/repo"
+			} else {
+				workspace.EndpointHash = "other"
+			}
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				enc := json.NewEncoder(w)
+				if r.URL.Path == "/v1/info" {
+					_ = enc.Encode(server.Info{API: server.API, Capabilities: []string{"projects"}})
+					return
+				}
+				_ = enc.Encode(server.ProjectFrame{Type: "result", Result: &session.Info{
+					ID:        request.ID,
+					Cwd:       workspace.Path,
+					Workspace: &workspace,
+					Provisioning: &event.WorkspaceState{
+						Ready:  true,
+						Commit: strings.Repeat("c", 40),
+					},
+				}})
+			}))
+			defer ts.Close()
+			c, err := Remote(ts.URL, "", "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.CreateProject(context.Background(), request, nil); err == nil {
+				t.Fatal("accepted project result for a different pinned target")
+			}
+		})
 	}
 }

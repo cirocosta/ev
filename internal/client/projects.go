@@ -62,7 +62,17 @@ func (c *Client) CreateProject(
 		data, _ := io.ReadAll(io.LimitReader(response.Body, maxResponse))
 		return session.Info{}, responseError(response.StatusCode, data)
 	}
-	return readProjectStream(response.Body, request.ID, progress)
+	info, err := readProjectStream(response.Body, request.ID, progress)
+	if err != nil {
+		return session.Info{}, err
+	}
+	if info.Workspace.Repository != request.Repository ||
+		info.Workspace.EndpointHash != request.EndpointHash {
+		return session.Info{}, errors.New(
+			"project result does not match pinned target; check the executing server",
+		)
+	}
+	return info, nil
 }
 
 func readProjectStream(
