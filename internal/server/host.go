@@ -22,6 +22,8 @@ type Host struct {
 	Sessions Counts `json:"sessions"`
 	Shells   int    `json:"shells"`
 	Dir      string `json:"dir"`
+	// Checkouts are the git work trees in Dir and two levels under it.
+	Checkouts []Checkout `json:"checkouts,omitzero"`
 }
 
 // Counts counts the loaded sessions of a server by status.

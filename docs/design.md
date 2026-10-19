@@ -374,8 +374,11 @@ and the result says how to wait for it again (`session=<id>`). After a
 crash, an open subagent call names its child the same way.
 
 To choose a machine, the model calls the `machines` tool. `/v1/info`
-carries host facts (OS, architecture, CPUs, load, memory, and session
-counts), which discovery reads in the same probe that finds the server; the
+carries host facts (OS, architecture, CPUs, load, memory, session counts,
+and the git checkouts in the server's directory and two levels under it,
+each with its origin remote), which discovery reads in the same probe that
+finds the server. The checkouts come from reading `.git` files, not from
+git, and a scan is reused for a minute; the
 server remembers where each machine answered and reuses a list for 5
 seconds, so the call stays cheap. The instructions recommend other
 machines only for work that needs no local state.

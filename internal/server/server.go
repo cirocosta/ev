@@ -142,10 +142,11 @@ func Handler(config Config, trusted bool, token string) http.Handler {
 // the server and pass the client's environment to its sessions.
 func routes(config Config, trusted bool) http.Handler {
 	h := &handler{
-		config:  config,
-		trusted: trusted,
-		repos:   newRepos(),
-		reports: &machineCache{},
+		config:    config,
+		trusted:   trusted,
+		repos:     newRepos(),
+		reports:   &machineCache{},
+		checkouts: &checkoutCache{},
 	}
 	// only trusted clients list machines.
 	if config.Tailnet != nil && trusted {
@@ -210,6 +211,8 @@ type handler struct {
 	repos *repos
 	// reports reuses the last report of /v1/machine for a moment.
 	reports *machineCache
+	// checkouts reuses the last scan of the server's directory.
+	checkouts *checkoutCache
 }
 
 func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
@@ -228,7 +231,9 @@ func (h *handler) host() *Host {
 	if h.config.Sessions != nil {
 		infos = h.config.Sessions.Loaded()
 	}
-	return newHost(h.config.Dir, readMachine(), infos)
+	host := newHost(h.config.Dir, readMachine(), infos)
+	host.Checkouts = h.checkouts.get(h.config.Dir)
+	return host
 }
 
 // report describes the shells and projects of this server; it runs ps
