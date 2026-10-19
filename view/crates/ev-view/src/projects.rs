@@ -122,7 +122,11 @@ fn project_row(p: &Project, name: &str) -> Div {
         )
         .child(branch)
         .child(changes.text_right())
-        .child(cell(SESSIONS, sessions).text_right().text_color(theme::faint()))
+        .child(
+            cell(SESSIONS, sessions)
+                .text_right()
+                .text_color(theme::faint()),
+        )
 }
 
 fn branch(git: &ev_client::Git) -> Div {
