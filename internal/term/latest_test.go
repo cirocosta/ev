@@ -9,44 +9,6 @@ import (
 	"github.com/cirocosta/ev/internal/llm"
 )
 
-func TestLatestToolLifecycle(t *testing.T) {
-	var out bytes.Buffer
-	e := NewEditor(&out, 40, 0)
-	v := NewView(e, ViewOptions{})
-	apply := func(m *event.Message) {
-		t.Helper()
-		if err := v.Apply(event.Event{Type: event.TypeMessage, Message: m}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	apply(
-		&event.Message{
-			Role:      llm.Assistant,
-			ToolCalls: []llm.ToolCall{{ID: "a", Name: "read", Arguments: []byte(`{"path":"foo"}`)}},
-		},
-	)
-	if !strings.Contains(e.latest, "foo") {
-		t.Fatal("call not expanded")
-	}
-	apply(&event.Message{Role: llm.Tool, ToolCallID: "a", Text: "complete result"})
-	if !strings.Contains(e.latest, "complete result") {
-		t.Fatal("result not expanded")
-	}
-	if err := v.Apply(event.Event{Type: event.TypeTurnEnd, TurnEnd: &event.TurnEnd{}}); err != nil {
-		t.Fatal(err)
-	}
-	if e.latest == "" {
-		t.Fatal("turn end removed result")
-	}
-	apply(&event.Message{Role: llm.Assistant, Text: "all assistant prose\nsecond line"})
-	if e.latest != "" {
-		t.Fatal("prose did not replace result")
-	}
-	if !strings.Contains(out.String(), "all assistant prose\r\nsecond line") {
-		t.Fatal("lost prose")
-	}
-}
-
 func TestLatestRowsBounded(t *testing.T) {
 	var out bytes.Buffer
 	e := NewEditor(&out, 20, 8)
@@ -99,11 +61,11 @@ func TestLatestReplayAndReplacement(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if strings.Contains(first.String(), "shell") {
-		t.Fatal("latest summary committed early")
+	if !strings.Contains(first.String(), "shell") {
+		t.Fatal("tool summary not committed")
 	}
-	if !strings.Contains(first.expanded, "hi") {
-		t.Fatal("missing shell output")
+	if first.expanded != "" {
+		t.Fatal("tool output expanded")
 	}
 	var replay latestSink
 	r := NewView(&replay, ViewOptions{})
@@ -123,13 +85,6 @@ func TestLatestReplayAndReplacement(t *testing.T) {
 	}
 	if strings.Count(first.String(), "shell") != 1 || first.expanded != "" {
 		t.Fatal("final summary not committed exactly once")
-	}
-}
-
-func TestStructuredResultKeepsNumbers(t *testing.T) {
-	got := resultText(llm.ToolCall{}, `{"id":9007199254740993}`)
-	if !strings.Contains(got, "9007199254740993") || !strings.Contains(got, "\n  ") {
-		t.Fatal(got)
 	}
 }
 
@@ -157,7 +112,7 @@ func TestLatestNarrowScreen(t *testing.T) {
 	}
 }
 
-func TestShellPollArgumentsRemainVisible(t *testing.T) {
+func TestShellPollArgumentsStayCollapsed(t *testing.T) {
 	var s latestSink
 	v := NewView(&s, ViewOptions{})
 	err := v.Apply(
@@ -178,7 +133,7 @@ func TestShellPollArgumentsRemainVisible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(s.expanded, `"action": "poll"`) || !strings.Contains(s.expanded, "30000") {
+	if s.expanded != "" {
 		t.Fatal(s.expanded)
 	}
 }

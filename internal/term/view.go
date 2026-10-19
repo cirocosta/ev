@@ -3,7 +3,6 @@
 package term
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,10 +36,8 @@ type View struct {
 	color    bool
 	markdown func(string) string
 
-	pending   string
-	pendingID string
-	calls     map[string]llm.ToolCall
-	lastTime  time.Time
+	calls    map[string]llm.ToolCall
+	lastTime time.Time
 	// steps are the step texts of the plan last printed in full.
 	steps string
 	// asked is the question that waits for an answer, nil when none does.
@@ -123,9 +120,6 @@ func (v *View) message(m *event.Message, at time.Time) error {
 }
 
 func (v *View) userLine(text string, attachments []llm.Attachment) error {
-	if err := v.flush(); err != nil {
-		return err
-	}
 	var images strings.Builder
 	for _, a := range attachments {
 		images.WriteString("\n" + v.style(grey, "  "+attachmentLabel(a)))
@@ -157,10 +151,7 @@ func (v *View) assistant(m *event.Message) error {
 	}
 	text := strings.TrimSpace(Unmark(m.Text, m.Marks))
 	if text == "" {
-		return v.showCalls(m.ToolCalls)
-	}
-	if err := v.flush(); err != nil {
-		return err
+		return nil
 	}
 	if v.markdown != nil {
 		text = v.markdown(text)
@@ -174,7 +165,7 @@ func (v *View) assistant(m *event.Message) error {
 	if err != nil {
 		return err
 	}
-	return v.showCalls(m.ToolCalls)
+	return nil
 }
 
 // toolResult prints one line per tool call: name, outcome, elapsed time,
@@ -192,16 +183,6 @@ func (v *View) toolResult(m *event.Message, at time.Time) error {
 	if hint := tool.CallHint(call); hint != "" {
 		line += " " + v.style(grey, Sanitize(hint))
 	}
-	if live, ok := v.out.(interface{ SetLatest(string) }); ok {
-		if v.pendingID != m.ToolCallID {
-			if err := v.flush(); err != nil {
-				return err
-			}
-		}
-		v.pending, v.pendingID = line, m.ToolCallID
-		live.SetLatest(line + "\n" + resultText(call, m.Text))
-		return nil
-	}
 	if _, err := fmt.Fprintln(v.out, line); err != nil {
 		return err
 	}
@@ -214,9 +195,6 @@ func (v *View) toolResult(m *event.Message, at time.Time) error {
 // plan prints a plan as a checklist when its steps change, and as one
 // line of progress when only their status does.
 func (v *View) plan(p *event.Plan) error {
-	if err := v.flush(); err != nil {
-		return err
-	}
 	done, total, current := p.Progress()
 	head := v.style(bold, "plan") + " " + oneLine(p.Title) +
 		v.style(grey, fmt.Sprintf(" (%d/%d)", done, total))
@@ -287,9 +265,6 @@ func (v *View) turnEnd(end *event.TurnEnd) error {
 }
 
 func (v *View) line(color, text string) error {
-	if err := v.flush(); err != nil {
-		return err
-	}
 	_, err := fmt.Fprintln(v.out, v.style(color, Sanitize(text)))
 	return err
 }
@@ -353,55 +328,6 @@ func Sanitize(text string) string {
 	}, text)
 }
 
-// flush commits only the summary; expanded content belongs to the live region.
-func (v *View) flush() error {
-	if v.pending == "" {
-		return nil
-	}
-	v.out.(interface{ SetLatest(string) }).SetLatest("")
-	text := v.pending
-	v.pending, v.pendingID = "", ""
-	_, err := fmt.Fprintln(v.out, text)
-	return err
-}
-
-func (v *View) showCalls(calls []llm.ToolCall) error {
-	live, ok := v.out.(interface{ SetLatest(string) })
-	if !ok {
-		return nil
-	}
-	for _, call := range calls {
-		if call.Name == tool.PlanTool {
-			continue
-		}
-		if err := v.flush(); err != nil {
-			return err
-		}
-		v.pending = v.style(bold, Sanitize(call.Name)) + " " + Sanitize(tool.CallHint(call))
-		v.pendingID = call.ID
-		live.SetLatest(v.pending + "\n" + resultText(llm.ToolCall{}, string(call.Arguments)))
-	}
-	return nil
-}
-
-func resultText(call llm.ToolCall, text string) string {
-	if call.Name == "shell" {
-		var observation shell.Observation
-		if json.Unmarshal([]byte(text), &observation) == nil && observation.ID != "" {
-			text = observation.Output
-			if observation.Truncated {
-				text = "[tool output truncated]\n" + text
-			}
-			return Sanitize(text)
-		}
-	}
-	var pretty bytes.Buffer
-	if json.Indent(&pretty, []byte(text), "", "  ") == nil {
-		text = pretty.String()
-	}
-	return Sanitize(text)
-}
-
 // streamTail is how much of the streamed text the live region keeps; it
 // shows only the last rows that fit.
 const streamTail = 8 << 10
@@ -426,9 +352,6 @@ func (v *View) stream() error {
 		return nil
 	}
 	if !v.streaming {
-		if err := v.flush(); err != nil {
-			return err
-		}
 		v.streaming = true
 	}
 	live.SetLatest(ansi.Wrap(Sanitize(tail(text)), max(live.Width()-1, 1), ""))
@@ -451,8 +374,8 @@ func tail(text string) string {
 	return text
 }
 
-// Close commits the final summary when detaching or switching sessions.
-func (v *View) Close() error { return v.flush() }
+// Close finishes rendering when detaching or switching sessions.
+func (v *View) Close() error { return nil }
 
 // childActivity deliberately does not touch the parent's calls or clock.
 func (v *View) childActivity(a *event.ChildActivity) error {

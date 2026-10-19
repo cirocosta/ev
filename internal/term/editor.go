@@ -101,7 +101,7 @@ func (e *Editor) Width() int { return e.width }
 // The setters below change what the live region shows from the next
 // Draw on, so that a caller changing several of them draws once.
 
-// SetLatest replaces the expanded tool item above the status and composer.
+// SetLatest replaces streamed assistant text above the status and composer.
 func (e *Editor) SetLatest(text string) { e.latest = text; e.Draw() }
 
 // SetStatus shows text on the status row; empty hides it.

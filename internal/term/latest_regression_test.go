@@ -7,7 +7,7 @@ import (
 	"github.com/cirocosta/ev/internal/llm"
 )
 
-func TestLatestResultExpanded(t *testing.T) {
+func TestToolResultStaysCollapsed(t *testing.T) {
 	var s latestSink
 	v := NewView(&s, ViewOptions{})
 	if err := v.Apply(
@@ -29,7 +29,7 @@ func TestLatestResultExpanded(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if s.expanded == "" {
-		t.Fatal("latest result is not expanded")
+	if s.expanded != "" {
+		t.Fatal("tool result expanded automatically")
 	}
 }
