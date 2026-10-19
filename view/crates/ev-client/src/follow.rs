@@ -45,7 +45,7 @@ impl Client {
         mut handle: impl FnMut(Signal) -> ControlFlow<()>,
     ) -> Result<(), Error> {
         if session.is_empty() || !session.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err(Error::Decode(format!("invalid session id {session:?}")));
+            return Err(Error::Invalid(format!("invalid session id {session:?}")));
         }
         let mut delay = FIRST_DELAY;
         loop {

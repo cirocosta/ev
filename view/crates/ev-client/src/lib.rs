@@ -48,6 +48,9 @@ pub enum Error {
         text: String,
     },
     Decode(String),
+    /// The request could not be made, such as for a server URL this
+    /// client does not support.
+    Invalid(String),
 }
 
 impl fmt::Display for Error {
@@ -56,6 +59,7 @@ impl fmt::Display for Error {
             Error::Io(err) => write!(f, "{err}"),
             Error::Refused { status, text, .. } => write!(f, "{text} ({status})"),
             Error::Decode(text) => write!(f, "unexpected response: {text}"),
+            Error::Invalid(text) => write!(f, "{text}"),
         }
     }
 }
@@ -464,7 +468,7 @@ impl Client {
             .strip_prefix("http://")
             .map(|rest| rest.trim_end_matches('/'))
             .filter(|addr| !addr.is_empty() && !addr.contains('/'))
-            .ok_or_else(|| Error::Decode(format!("unsupported server URL {url:?}")))?;
+            .ok_or_else(|| Error::Invalid(format!("unsupported server URL {url:?}")))?;
         Ok(Self::new(Endpoint::Tcp(addr.to_string()), id))
     }
 
@@ -773,7 +777,7 @@ pub struct Server {
 pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
     let info = local.info()?;
     if !APIS.contains(&info.api) {
-        return Err(Error::Decode(format!(
+        return Err(Error::Invalid(format!(
             "the local ev server speaks API {}, and ev-view understands {APIS:?}; update one of them",
             info.api
         )));
