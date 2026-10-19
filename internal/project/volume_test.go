@@ -667,3 +667,30 @@ func fixtureGitInput(t *testing.T, dir, input string, args ...string) string {
 	}
 	return strings.TrimSpace(string(out))
 }
+
+func TestCheckoutRefusesCaseCollisions(t *testing.T) {
+	for _, paths := range [][]string{{"README", "readme"}, {"A", "a/file"}} {
+		seen := map[string]string{}
+		if collides(paths[0], seen) || !collides(paths[1], seen) {
+			t.Fatalf("collision %v missed", paths)
+		}
+	}
+	p, w, _ := fixture(t)
+	if folds, err := caseInsensitive(p.root); err != nil || !folds {
+		t.Skip("case-sensitive filesystem")
+	}
+	blob := fixtureGitInput(t, w.Endpoint, "x\n", "hash-object", "-w", "--stdin")
+	tree := fixtureGitInput(
+		t, w.Endpoint, "100644 blob "+blob+"\tREADME\n100644 blob "+blob+"\treadme\n", "mktree",
+	)
+	commit := fixtureGit(t, w.Endpoint, "commit-tree", "-m", "collision", tree)
+	fixtureGit(t, w.Endpoint, "update-ref", "refs/heads/main", commit)
+	ctx := context.Background()
+	base, err := p.Select(ctx, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); !errors.Is(err, errCollision) {
+		t.Fatalf("checkout = %v, want a collision", err)
+	}
+}

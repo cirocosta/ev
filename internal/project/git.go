@@ -238,14 +238,19 @@ func (b *boundedOutput) Write(data []byte) (int, error) {
 	return b.Buffer.Write(data)
 }
 
-// runGit runs git in its own process group, so that cancellation also
+// command runs git in its own process group, so that cancellation also
 // ends the helpers it starts.
-func runGit(ctx context.Context, dir string, env, args []string) (string, error) {
+func command(ctx context.Context, dir string, env, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir, cmd.Env = dir, env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func runGit(ctx context.Context, dir string, env, args []string) (string, error) {
+	cmd := command(ctx, dir, env, args)
 	var out boundedOutput
 	cmd.Stdout = &out
 	// Never expose stderr, which can contain credentials from helpers.
