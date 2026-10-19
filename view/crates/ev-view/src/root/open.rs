@@ -112,7 +112,14 @@ impl Root {
         // a newer choice replaces a request still waiting for its session.
         self.open = None;
         self.notice = None;
-        let session = cx.new(|cx| SessionView::new(machine, id, client, self.clients.clone(), cx));
+        let key = (machine.clone(), id.clone());
+        let session = self
+            .retained
+            .entry(key)
+            .or_insert_with(|| {
+                cx.new(|cx| SessionView::new(machine, id, client, self.clients.clone(), cx))
+            })
+            .clone();
         self.session_events = vec![
             cx.subscribe(&session, |root, _, request: &OpenSession, cx| {
                 root.open_session(request, cx);

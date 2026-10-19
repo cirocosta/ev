@@ -23,6 +23,7 @@ pub struct Source {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Step {
     pub source: usize,
+    pub human: bool,
     pub entry: usize,
     pub item: usize,
     pub added: u64,
@@ -97,11 +98,7 @@ pub fn build(sources: Vec<Source>, transcripts: &[&Transcript]) -> Changes {
                 changes.groups.len() - 1
             });
         for (entry, e) in t.entries.iter().enumerate() {
-            let Entry::Turn(turn) = e else { continue };
-            for (item, i) in turn.items.iter().enumerate() {
-                let Some((path, added, removed)) = edit(i) else {
-                    continue;
-                };
+            for (item, path, added, removed, human) in entry_edits(e) {
                 let file = *files.entry((group, path.to_string())).or_insert_with(|| {
                     changes.files.push(File {
                         group,
@@ -122,6 +119,7 @@ pub fn build(sources: Vec<Source>, transcripts: &[&Transcript]) -> Changes {
                 }
                 f.steps.push(Step {
                     source,
+                    human,
                     entry,
                     item,
                     added,
@@ -144,6 +142,32 @@ pub fn build(sources: Vec<Source>, transcripts: &[&Transcript]) -> Changes {
         changes.rows.push(Row::File(ix));
     }
     changes
+}
+
+fn entry_edits(entry: &Entry) -> Vec<(usize, &str, u64, u64, bool)> {
+    match entry {
+        Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) => {
+            vec![(0, &edit.edit.path, edit.edit.added, edit.edit.removed, true)]
+        }
+        Entry::Turn(turn) => turn
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(item, i)| {
+                if let Item::Note(ev_protocol::Note::FileEdit { edit, .. }) = i {
+                    return Some((
+                        item,
+                        edit.edit.path.as_str(),
+                        edit.edit.added,
+                        edit.edit.removed,
+                        true,
+                    ));
+                }
+                edit(i).map(|(path, added, removed)| (item, path, added, removed, false))
+            })
+            .collect(),
+        Entry::Note(_) => Vec::new(),
+    }
 }
 
 /// The path and line counts of a file change that took effect.
@@ -199,6 +223,27 @@ mod tests {
             label: session.into(),
             cwd: cwd.into(),
         }
+    }
+
+    #[test]
+    fn human_first_changes_have_their_own_steps_and_source_authority() {
+        let mut events = crate::session::diff_events(0, 0);
+        events.truncate(1);
+        let edit = serde_json::from_value(serde_json::json!({
+            "seq":2,"time":"2026-10-19T10:00:00Z","type":"file.edit",
+            "file_edit":{"client":"person","edit":{"path":"/w/a.rs","added":3,"removed":2,
+            "before_hash":"a".repeat(16),"after_hash":"b".repeat(16)}}
+        }))
+        .unwrap();
+        events.push(edit);
+        let transcript = Transcript::from_events(&events);
+        let changes = build(vec![source("child", "/w", Some((2, 4)))], &[&transcript]);
+        assert_eq!(changes.files.len(), 1);
+        assert_eq!(changes.files[0].short, "a.rs");
+        assert_eq!(changes.files[0].added, 3);
+        assert!(changes.files[0].steps[0].human);
+        assert_eq!(changes.sources[0].call, Some((2, 4)));
+        assert_eq!(changes.sources[0].session, "child");
     }
 
     #[test]

@@ -492,6 +492,8 @@ impl Builder {
     fn open_link(&mut self, dest: &str) {
         let span = if dest.starts_with(EV) {
             dest.starts_with(REF).then_some(Span::Ref(self.at))
+        } else if !dest.contains("://") && !dest.starts_with("mailto:") {
+            Some(Span::Ref(self.at))
         } else {
             Some(Span::Link)
         };

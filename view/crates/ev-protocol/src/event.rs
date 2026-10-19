@@ -20,6 +20,7 @@ pub const TYPE_COMPACT: &str = "compact";
 pub const TYPE_CLOSE: &str = "close";
 pub const TYPE_SETTINGS: &str = "settings";
 pub const TYPE_META: &str = "meta";
+pub const TYPE_FILE_EDIT: &str = "file.edit";
 pub const TYPE_MEMORY: &str = "memory";
 /// A voice attachment started or ended, or a final line was spoken.
 pub const TYPE_VOICE: &str = "voice";
@@ -68,6 +69,8 @@ pub struct Event {
     pub session: Option<Session>,
     #[serde(default)]
     pub delegation: Option<Box<DelegationChange>>,
+    #[serde(default)]
+    pub file_edit: Option<Box<FileEdit>>,
     #[serde(default)]
     pub input: Option<Input>,
     #[serde(default)]
@@ -610,6 +613,9 @@ pub struct EditFacts {
     /// The content before and after the change, by hash.
     pub before_hash: String,
     pub after_hash: String,
+    /// The bounded first version retained by the server for net changes.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub before: String,
 }
 
 /// How a session changed one file, from before its first change to now:
@@ -618,6 +624,8 @@ pub struct EditFacts {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct FileChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub human_edits: Option<u32>,
     pub path: String,
     pub edits: u64,
     pub created: bool,
@@ -1059,4 +1067,19 @@ impl DelegationState {
     pub fn terminal(&self) -> bool {
         matches!(self.status.as_str(), "done" | "error" | "interrupted")
     }
+}
+
+/// A human save, distinct from a model tool call.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct FileEdit {
+    pub client: String,
+    pub edit: EditFacts,
+}
+
+/// Exact UTF-8 file bytes and an opaque optimistic concurrency token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileContent {
+    pub path: String,
+    pub content: String,
+    pub version: String,
 }

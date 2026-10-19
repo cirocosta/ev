@@ -183,6 +183,7 @@ pub struct SessionView {
     reviewing: reviewing::Reviewing,
     /// The Changes view: the files the session and its children changed.
     changing: changing::Changing,
+    files: files::Files,
     /// Images on their way with the next message, and the thumbnails of
     /// those sent.
     attaching: attaching::Attaching,
@@ -304,6 +305,7 @@ impl SessionView {
             _panes: cx.observe_global::<crate::layout::Panes>(|_, cx| cx.notify()),
             reviewing,
             changing,
+            files: files::Files::default(),
             attaching,
             jev: crate::jev::Verdicts::default(),
             voice,
@@ -383,7 +385,9 @@ impl SessionView {
         let inspector = self.inspector(&view, cx);
         let bar = self.bar(title, width, cx);
         let strip = self.timeline(&view, window);
-        let transcript = if self.changing.open {
+        let transcript = if let Some(pane) = self.file_pane(window, cx) {
+            pane
+        } else if self.changing.open {
             self.render_changes(&view)
         } else {
             self.transcript_list(&view).into_any_element()
@@ -457,6 +461,7 @@ mod bar;
 mod changing;
 mod composing;
 mod drawing;
+mod files;
 #[cfg(any(test, feature = "perf"))]
 mod fixture;
 mod following;

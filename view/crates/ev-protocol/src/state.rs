@@ -79,6 +79,7 @@ impl State {
         let result = match e.kind.as_str() {
             crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
+            crate::TYPE_FILE_EDIT => self.apply_file_edit(e),
             TYPE_INPUT => self.apply_input(e),
             TYPE_DISCARD => self.apply_discard(e),
             TYPE_TURN_START => self.apply_turn_start(e),
@@ -195,6 +196,17 @@ impl State {
             }
             _ => return Err("unknown delegation action".into()),
         }
+        Ok(())
+    }
+
+    fn apply_file_edit(&mut self, e: &Event) -> Result<(), String> {
+        let f = e.file_edit.as_ref().ok_or("missing file edit")?;
+        if self.closed || self.turn.is_some() || f.client.is_empty() || f.edit.path.is_empty() {
+            return Err("file edit needs a client and an idle open session".into());
+        }
+        check_file_edit(&f.edit)?;
+        // the server adds a context message for the model.
+        self.messages += 1;
         Ok(())
     }
 
@@ -434,6 +446,38 @@ pub fn title(text: &str) -> String {
         .flat_map(|(i, word)| (i != 0).then_some(' ').into_iter().chain(word.chars()))
         .take(TITLE_CHARS)
         .collect()
+}
+
+fn check_file_edit(edit: &crate::EditFacts) -> Result<(), String> {
+    let clean_path = edit.path == "/"
+        || (edit.path.starts_with('/')
+            && edit.path[1..]
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != ".."));
+    if !clean_path || edit.created {
+        return Err("invalid file edit facts".into());
+    }
+    if !valid_content_hash(&edit.before_hash) || !valid_content_hash(&edit.after_hash) {
+        return Err("file edit needs content hashes".into());
+    }
+    if edit.before.len() > 256 << 10 {
+        return Err("invalid file edit baseline".into());
+    }
+    if !edit.before.is_empty() {
+        use sha2::{Digest as _, Sha256};
+        let hash = format!("{:x}", Sha256::digest(edit.before.as_bytes()));
+        if hash[..16] != edit.before_hash {
+            return Err("file edit baseline hash mismatch".into());
+        }
+    }
+    Ok(())
+}
+
+fn valid_content_hash(hash: &str) -> bool {
+    hash.len() == 16
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn valid_id(id: &str) -> bool {

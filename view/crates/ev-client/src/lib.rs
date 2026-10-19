@@ -5,6 +5,7 @@
 //!
 //! Calls block, so the viewer runs them on threads of their own.
 
+mod file;
 mod follow;
 mod http;
 mod memory;
