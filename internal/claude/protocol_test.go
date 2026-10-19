@@ -186,6 +186,17 @@ func TestProtocolResult(t *testing.T) {
 		!strings.Contains(err.Error(), "auth status") {
 		t.Fatal(err)
 	}
+	p = &protocol{}
+	_, _, err = p.consume(
+		context.Background(),
+		[]byte(
+			`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Prompt is too long"}`,
+		),
+	)
+	if err == nil || !strings.Contains(err.Error(), "error_during_execution") ||
+		!strings.Contains(err.Error(), "Prompt is too long") {
+		t.Fatal(err)
+	}
 }
 
 func TestProtocolTextBlockIdentity(t *testing.T) {
