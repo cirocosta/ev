@@ -131,7 +131,7 @@ impl State {
 
     fn apply_goal(&mut self, e: &Event) -> Result<(), String> {
         let change = e.goal.as_ref().ok_or("missing goal")?;
-        if change.action == "set" {
+        if change.action == crate::GOAL_SET {
             self.goal = Some(crate::Goal::set(change, e.seq));
             return Ok(());
         }
