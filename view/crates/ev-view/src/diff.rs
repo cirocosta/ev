@@ -349,6 +349,9 @@ pub struct Extra {
     pub button: Option<gpui::Stateful<Div>>,
     pub selected: bool,
     pub below: Vec<AnyElement>,
+    /// Says when the pointer comes and goes, for a `button` built only
+    /// while it is over the line; without it, `button` shows on hover.
+    pub on_hover: Option<crate::comments::OnHover>,
 }
 
 /// Line `ix` of `diff` as a row of the transcript.
@@ -365,15 +368,16 @@ pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge, extra: Extra) 
         Some(Line::More(more)) => note_line(diff, format!("{more} more lines not recorded")),
         None => div(),
     };
-    let line = div()
-        .group(crate::comments::GROUP)
-        .relative()
-        .child(scroller(diff, id, body))
-        .children(
-            extra
-                .button
-                .map(|b| div().absolute().top(px(1.)).left(px(4.)).child(b)),
-        );
+    let line = div().id(ElementId::NamedChild(Box::new(id.clone()), "line".into()));
+    let line = match extra.on_hover {
+        Some(on_hover) => line.on_hover(on_hover),
+        None => line.group(crate::comments::GROUP),
+    };
+    let line = line.relative().child(scroller(diff, id, body)).children(
+        extra
+            .button
+            .map(|b| div().absolute().top(px(1.)).left(px(4.)).child(b)),
+    );
     let below = (!extra.below.is_empty()).then(|| div().px_2().children(extra.below));
     frame(edge, div().child(line).children(below)).into_any_element()
 }
