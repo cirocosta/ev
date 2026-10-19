@@ -292,9 +292,9 @@
       "samples": 200
     },
     "voice.level": {
-      "p50_us": 172,
-      "p95_us": 180,
-      "max_us": 205,
+      "p50_us": 166,
+      "p95_us": 175,
+      "max_us": 1471,
       "samples": 200,
       "provisional": true
     },

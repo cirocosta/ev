@@ -879,4 +879,15 @@ fn a_spoken_line_waits_for_its_utterance() {
     ));
     assert_eq!(t.entries.len(), 3, "an utterance nobody heard is added");
     assert_eq!(pending(&t), 1);
+    // the voice reports a line the log already recorded: it shows once.
+    t.spoken(
+        "2026-10-19T10:00:04Z".parse().unwrap(),
+        "assistant",
+        "Something else.",
+    );
+    assert_eq!(
+        t.entries.len(),
+        3,
+        "a line the log recorded first shows once"
+    );
 }

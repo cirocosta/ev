@@ -200,7 +200,7 @@ impl SessionView {
             let view = view.clone();
             Box::new(move |cx: &mut gpui::App| view.update(cx, super::SessionView::toggle_voice))
         };
-        voice::bar(
+        let bar = voice::bar(
             voice::Bar {
                 hub,
                 machine: &self.machine,
@@ -208,7 +208,11 @@ impl SessionView {
                 retry,
             },
             cx,
-        )
+        );
+        if bar.is_none() {
+            hub.read(cx).meter.read(cx).slot.set(None);
+        }
+        bar
     }
 
     /// How far the work of a voice delegation is: how the turn that took
