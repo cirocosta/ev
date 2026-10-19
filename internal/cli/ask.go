@@ -51,12 +51,23 @@ func (a *app) runAsk(ctx context.Context, c *client.Client, id, prompt string) e
 	input := event.Input{ID: event.NewID(), Mode: event.Queue, Text: prompt}
 	view := term.NewView(a.io.Err, term.ViewOptions{})
 	submitted := false
+	var state event.State
 	err := c.Follow(ctx, client.FollowOptions{Session: id, Claim: true}, func(e event.Event) error {
+		var foldErr error
+		if e.Seq != 0 {
+			foldErr = state.Apply(e)
+		}
+		if foldErr != nil {
+			return foldErr
+		}
 		if e.Type == event.TypeLive && !submitted {
 			submitted = true
 			return c.Submit(ctx, id, input)
 		}
-		return a.askEvent(ctx, c, id, input.ID, view, e)
+		if err := a.askEvent(ctx, c, id, input.ID, view, e); err != nil {
+			return err
+		}
+		return askFinished(&state, e)
 	})
 	if errors.Is(err, errAnswered) {
 		return nil
@@ -67,7 +78,7 @@ func (a *app) runAsk(ctx context.Context, c *client.Client, id, prompt string) e
 var errAnswered = errors.New("answered")
 
 // askEvent prints the answer to stdout and everything else to stderr, and
-// ends the stream when the turn ends or the input is dropped.
+// reports failed turns or dropped input. runAsk decides when work is done.
 func (a *app) askEvent(
 	ctx context.Context,
 	c *client.Client,
@@ -88,13 +99,8 @@ func (a *app) askEvent(
 		})
 	case e.Type == event.TypeDiscard && e.Discard.Input == input:
 		return fmt.Errorf("the input did not run: %s", e.Discard.Reason)
-	case e.Type == event.TypeMessage && e.Message.Role == llm.Assistant && e.Message.Text != "":
-		if len(e.Message.ToolCalls) == 0 {
-			_, err := fmt.Fprintln(a.io.Out, strings.TrimSpace(e.Message.Text))
-			return err
-		}
-	case e.Type == event.TypeMessage && e.Message.Role == llm.User:
-		return nil
+	case e.Type == event.TypeMessage:
+		return a.askMessage(view, e)
 	case e.Type == event.TypeTurnEnd:
 		if err := view.Apply(e); err != nil {
 			return err
@@ -102,7 +108,26 @@ func (a *app) askEvent(
 		if e.TurnEnd.Status != event.Done {
 			return errTurnFailed
 		}
+		return nil
+	}
+	return view.Apply(e)
+}
+
+func askFinished(state *event.State, e event.Event) error {
+	if e.Type == event.TypeTurnEnd && !state.DelegationWorking() {
 		return errAnswered
+	}
+	return nil
+}
+
+func (a *app) askMessage(view *term.View, e event.Event) error {
+	m := e.Message
+	if m.Role == llm.User && m.Delegation == "" {
+		return nil
+	}
+	if m.Role == llm.Assistant && m.Text != "" && len(m.ToolCalls) == 0 {
+		_, err := fmt.Fprintln(a.io.Out, strings.TrimSpace(m.Text))
+		return err
 	}
 	return view.Apply(e)
 }

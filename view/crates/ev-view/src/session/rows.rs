@@ -435,7 +435,18 @@ pub(super) fn wanted_children(
         for (item, i) in turn.items.iter().enumerate() {
             let Item::Tool(tool) = i else { continue };
             let Some(child) = &tool.child else { continue };
-            let running = live && turn.end.is_none() && tool.result.is_none();
+            let durable = t.state.delegations.iter().find(|d| d.call == tool.call.id);
+            if durable.is_none()
+                && t.state.delegations.iter().any(|d| {
+                    child.session.starts_with(&d.child) || d.child.starts_with(&child.session)
+                })
+            {
+                continue;
+            }
+            let running = live
+                && durable.map_or(turn.end.is_none() && tool.result.is_none(), |d| {
+                    !d.terminal()
+                });
             // the Changes view shows what every child changed.
             if running || changes || folds.calls.contains(&Key::top(entry, item)) {
                 wanted.push(((entry, item), child.clone()));
@@ -611,7 +622,13 @@ fn run_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
 fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
     match turn.items.get(key.item) {
         Some(Item::Tool(tool)) => {
-            u64::from(tool.result.is_some())
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::hash::DefaultHasher::new();
+            if tool.call.name == "subagent" {
+                tool.result.as_ref().map(|r| &r.text).hash(&mut hash);
+            }
+            (hash.finish() & !7)
+                | u64::from(tool.result.is_some())
                 | u64::from(folds.calls.contains(&key)) << 1
                 | u64::from(folds.full.contains(&key)) << 2
         }

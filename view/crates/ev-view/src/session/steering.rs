@@ -177,9 +177,10 @@ impl SessionView {
     /// Stops the running turn, taking control first when another client
     /// has it; the button that calls this says so.
     pub fn interrupt(&mut self, cx: &mut Context<Self>) {
-        let Some(turn) = self.transcript.state.turn.clone() else {
+        if !self.transcript.state.can_stop() {
             return;
-        };
+        }
+        let turn = self.transcript.state.turn.clone().unwrap_or_default();
         self.steering.stopping = Some(turn.clone());
         self.notice = None;
         let claim = self.takes().is_some();

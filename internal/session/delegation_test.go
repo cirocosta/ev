@@ -1,0 +1,218 @@
+package session
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/tool"
+)
+
+type blockingDelegate struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingDelegate) Machines(context.Context, tool.Call) (string, error) { return "", nil }
+
+func (b *blockingDelegate) Run(
+	ctx context.Context,
+	_ tool.Call,
+	_ tool.SubagentRequest,
+) tool.Result {
+	close(b.started)
+	select {
+	case <-b.release:
+		return tool.Result{Text: "child finished"}
+	case <-ctx.Done():
+		return tool.Result{Failed: true, Text: ctx.Err().Error()}
+	}
+}
+
+func TestDelegationDoesNotBlockSteering(t *testing.T) {
+	b := &blockingDelegate{make(chan struct{}), make(chan struct{})}
+	h := newHarnessWith(t, b, call(tool.SubagentTool, `{"task":"work"}`), say("steering handled"))
+	s := h.create(event.FullAccess)
+	sub := subscribe(t, s)
+	submit(t, s, "a", event.Queue, "delegate")
+	<-b.started
+	defer close(b.release)
+	submit(t, s, "a", event.Steer, "change direction")
+	timer := time.NewTimer(300 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case e := <-sub.C:
+			if e.Type == event.TypeTurnEnd {
+				return
+			}
+		case <-timer.C:
+			t.Fatal("steering blocked behind child completion")
+		}
+	}
+}
+
+func TestDelegationWaitYieldsWithoutCancelingChild(t *testing.T) {
+	b := &blockingDelegate{make(chan struct{}), make(chan struct{})}
+	h := newHarnessWith(t, b)
+	s := h.create(event.FullAccess)
+	s.mu.Lock()
+	child := event.ChildID(s.state.Session.ID, "launch")
+	err := s.appendLocked(
+		event.Event{
+			Type: event.TypeDelegation,
+			Delegation: &event.Delegation{
+				Action:      "start",
+				Child:       child,
+				Call:        "launch",
+				Task:        "work",
+				Permissions: event.FullAccess,
+				Status:      "starting",
+			},
+		},
+	)
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &delegator{s: s, transport: b}
+	if err := d.update(child, "unreachable", "", "offline"); err != nil {
+		t.Fatal(err)
+	}
+	before := s.snapshot().LastSeq
+	if err := d.update(child, "unreachable", "", "still offline"); err != nil {
+		t.Fatal(err)
+	}
+	if after := s.snapshot().LastSeq; after != before {
+		t.Fatal("repeated unreachable observation appended an event")
+	}
+	s.mu.Lock()
+	err = s.appendLocked(
+		event.Event{
+			Type:  event.TypeInput,
+			Input: &event.Input{ID: "queued", Mode: event.Queue, Text: "later"},
+		},
+	)
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan tool.Result, 1)
+	go func() { done <- d.wait(t.Context(), child) }()
+	select {
+	case result := <-done:
+		t.Fatalf("wait yielded to unconsumable queued input: %+v", result)
+	case <-time.After(50 * time.Millisecond):
+	}
+	s.mu.Lock()
+	err = s.appendLocked(
+		event.Event{
+			Type:  event.TypeInput,
+			Input: &event.Input{ID: "steering", Mode: event.Steer, Text: "change"},
+		},
+	)
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-done:
+		if result.Failed {
+			t.Fatal(result.Text)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("wait ignored steering")
+	}
+	if state := s.snapshot(); state.DelegationActive() != 1 {
+		t.Fatal("steering stopped the child")
+	}
+}
+
+func TestIdleChildApprovalRequiresExplicitDecision(t *testing.T) {
+	h := newHarness(t)
+	s := h.create(event.FullAccess)
+	sub := subscribe(t, s)
+	result := make(chan bool, 1)
+	host := &turn{s: s, delegation: "child"}
+	go func() {
+		ok, _ := host.Approve(
+			t.Context(),
+			llm.ToolCall{ID: "child-call", Name: "shell"},
+			"child needs permission",
+		)
+		result <- ok
+	}()
+	approval := await(t, sub, event.TypeApproval).Approval
+	if approval.Delegation != "child" {
+		t.Fatal("approval lost delegation")
+	}
+	select {
+	case <-result:
+		t.Fatal("child approval inherited parent full access")
+	default:
+	}
+	if err := s.Decide("a", event.Decision{Approval: approval.ID, Approved: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !<-result {
+		t.Fatal("explicit approval not relayed")
+	}
+}
+
+type resolvedDelegate struct {
+	blockingDelegate
+	calls int
+}
+
+func (b *resolvedDelegate) Observe(
+	_ context.Context,
+	c tool.Call,
+	_ tool.SubagentRequest,
+) tool.Result {
+	b.calls++
+	if err := c.ChildStarted(event.SubagentFacts{Machine: "resolved-local"}); err != nil {
+		return delegateFailure(err)
+	}
+	return tool.Result{
+		Failed: true,
+		Text:   "invalid cwd",
+		Facts:  &event.Facts{Subagent: &event.SubagentFacts{Status: event.Failed}},
+	}
+}
+
+func (b *resolvedDelegate) Stop(context.Context, tool.Call, tool.SubagentRequest) tool.Result {
+	return tool.Result{}
+}
+
+func TestDelegationPersistsResolvedMachineAndStopsOnLaunchFailure(t *testing.T) {
+	b := &resolvedDelegate{}
+	h := newHarnessWith(t, b)
+	s := h.create(event.FullAccess)
+	child := event.ChildID(s.snapshot().Session.ID, "launch")
+	s.mu.Lock()
+	err := s.appendLocked(event.Event{Type: event.TypeDelegation, Delegation: &event.Delegation{
+		Action:      "start",
+		Child:       child,
+		Call:        "launch",
+		Task:        "work",
+		Permissions: event.FullAccess,
+		Status:      "starting",
+	}})
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &delegator{s: s, transport: b}
+	initial := s.snapshot()
+	d.follow(*initial.Delegation(child), tool.Call{Session: initial.Session.ID})
+	if b.calls != 1 {
+		t.Fatalf("terminal launch retried %d times", b.calls)
+	}
+	state := s.snapshot()
+	got := state.Delegation(child)
+	if got.Machine != "resolved-local" || got.Status != event.Failed {
+		t.Fatalf("lost resolved machine or terminal failure: %+v", got)
+	}
+}

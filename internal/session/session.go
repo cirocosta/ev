@@ -46,8 +46,12 @@ type Session struct {
 	env   []string
 	tools *tool.Set
 	// project is the project key of the session's directory, read once.
-	project string
-	turns   sync.WaitGroup
+	project      string
+	turns        sync.WaitGroup
+	followers    sync.WaitGroup
+	followCtx    context.Context
+	followCancel context.CancelFunc
+	changed      chan struct{}
 	// approving holds a token while an approval waits, so that approvals
 	// wait one at a time and a canceled one stops waiting for its turn. It
 	// is taken before mu.
@@ -192,10 +196,13 @@ func newSession(
 	project string,
 ) *Session {
 	shells := shell.New(env)
+	s := &Session{}
+	s.followCtx, s.followCancel = context.WithCancel(context.Background())
+	s.changed = make(chan struct{})
 	// a child session never starts subagents of its own
 	var subagents tool.Subagents
 	if deps.Subagents != nil && parent == nil {
-		subagents = deps.Subagents
+		subagents = &delegator{s: s, transport: deps.Subagents}
 	}
 	tools := tool.New(cwd, shells, subagents)
 	// a child session has no reader to answer questions.
@@ -208,7 +215,8 @@ func newSession(
 			project = deps.Memory.Project(cwd)
 		}
 	}
-	return &Session{
+	*s = Session{
+		followCtx: s.followCtx, followCancel: s.followCancel, changed: s.changed,
 		deps:    deps,
 		project: project,
 		journal: j,
@@ -220,6 +228,7 @@ func newSession(
 		approving: make(chan struct{}, 1),
 		asking:    make(chan struct{}, 1),
 	}
+	return s
 }
 
 // Info returns a summary of the session.
@@ -502,8 +511,13 @@ func (s *Session) Interrupt(client, turn string) error {
 	if err := s.actionLocked(client); err != nil {
 		return err
 	}
-	if s.state.Turn == turn && s.cancel != nil {
-		s.cancel()
+	if s.state.Turn == turn {
+		if err := s.pauseDelegationsLocked(); err != nil {
+			return err
+		}
+		if s.cancel != nil {
+			s.cancel()
+		}
 	}
 	return nil
 }
@@ -616,6 +630,7 @@ func (s *Session) shutdown() error {
 func (s *Session) stop() {
 	s.mu.Lock()
 	s.closing = true
+	s.followCancel()
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -624,6 +639,7 @@ func (s *Session) stop() {
 	}
 	s.mu.Unlock()
 	s.turns.Wait()
+	s.followers.Wait()
 	s.shells.Close()
 }
 
@@ -671,6 +687,8 @@ func (s *Session) appendWithin(e event.Event, limit int64) error {
 		s.broken = err
 		return err
 	}
+	close(s.changed)
+	s.changed = make(chan struct{})
 	s.broadcastLocked(e)
 	if s.deps.Changed != nil && notable(e.Type) {
 		s.deps.Changed(s.state.Session.ID, e.Type)
@@ -693,7 +711,7 @@ func durable(kind string) bool {
 	switch kind {
 	case event.TypeSession, event.TypeInput, event.TypeGoal, event.TypeDecision, event.TypeTurnEnd,
 		event.TypeClose, event.TypeApproval, event.TypeQuestion, event.TypeAnswer,
-		event.TypeMeta, event.TypeMemory:
+		event.TypeMeta, event.TypeMemory, event.TypeDelegation:
 		return true
 	}
 	return false

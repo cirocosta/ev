@@ -78,6 +78,8 @@ func (v *View) Apply(e event.Event) error {
 	}
 	var err error
 	switch e.Type {
+	case event.TypeDelegation:
+		err = v.delegation(e.Delegation)
 	case event.TypeChildActivity:
 		err = v.childActivity(e.ChildActivity)
 	case event.TypeMessage:
@@ -123,6 +125,11 @@ func (v *View) message(m *event.Message, at time.Time) error {
 		human := v.spoken[m.Input]
 		delete(v.spoken, m.Input)
 		return v.userLine("(voice) "+human, nil)
+	case m.Delegation != "":
+		if err := v.line(grey, "subagent result "+oneLine(event.Short(m.Delegation))); err != nil {
+			return err
+		}
+		return v.line(grey, m.Text)
 	case m.Role == llm.User:
 		return v.userLine(m.Text, m.Attachments)
 	case m.Role == llm.Assistant:
@@ -444,4 +451,18 @@ func recallLine(r *event.Recall) string {
 		text += fmt.Sprintf(", %d forgotten since", n)
 	}
 	return text
+}
+
+func (v *View) delegation(d *event.Delegation) error {
+	if d == nil {
+		return nil
+	}
+	if d.Action == "pause" {
+		return v.line(grey, "autonomous continuation paused")
+	}
+	label := "subagent " + oneLine(event.Short(d.Child))
+	if d.Machine != "" {
+		label += " on " + oneLine(d.Machine)
+	}
+	return v.line(grey, label+": "+oneLine(d.Status))
 }

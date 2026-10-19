@@ -304,6 +304,7 @@ impl Transcript {
                     self.met(MemoryUse::new(&v.fact));
                 }
             }
+            crate::TYPE_DELEGATION => self.overlay_delegations(e.time),
             TYPE_APPROVAL => self.approval(e),
             TYPE_DECISION => self.decision(e),
             TYPE_QUESTION => self.question(e),
@@ -531,15 +532,24 @@ impl Transcript {
         // once their items are in place.
         let remembers = m.memory.is_some() || m.facts.as_ref().is_some_and(|f| f.memory.is_some());
         let memory = remembers.then(|| m.clone());
+        let tool = m.role == ROLE_TOOL;
         self.add_message(time, m);
         if let Some(m) = memory {
             self.index_memory(&m);
+        }
+        // a spawn's call shows its delegation's latest state.
+        if tool {
+            self.overlay_delegations(time);
         }
     }
 
     fn add_message(&mut self, time: Time, m: Message) {
         // generated context is not a message from the person.
-        if !m.skill.is_empty() || m.voice || m.text.starts_with(crate::event::VOICE_HEADER) {
+        if !m.skill.is_empty()
+            || !m.delegation.is_empty()
+            || m.voice
+            || m.text.starts_with(crate::event::VOICE_HEADER)
+        {
             return;
         }
         let parent = &self.state.session.id;
@@ -590,11 +600,63 @@ impl Transcript {
         }
     }
 
+    fn overlay_delegations(&mut self, time: Time) {
+        if self.state.delegations.is_empty() {
+            return;
+        }
+        for entry in &mut self.entries {
+            let Entry::Turn(turn) = entry else { continue };
+            for item in &mut turn.items {
+                let Item::Tool(tool) = item else { continue };
+                let Some(d) = self
+                    .state
+                    .delegations
+                    .iter()
+                    .find(|d| d.call == tool.call.id)
+                else {
+                    if tool.child.as_ref().is_some_and(|child| {
+                        self.state
+                            .delegations
+                            .iter()
+                            .any(|d| d.child.starts_with(&child.session))
+                    }) {
+                        tool.child = None;
+                    }
+                    continue;
+                };
+                tool.child = Some(Child {
+                    session: d.child.clone(),
+                    machine: d.machine.clone(),
+                });
+                tool.result = Some(ToolResult {
+                    time,
+                    text: format!(
+                        "{}{}\n\n{}",
+                        d.status,
+                        if d.paused && !d.delivered {
+                            " (paused)"
+                        } else {
+                            ""
+                        },
+                        d.text
+                    ),
+                    failed: d.status == "error",
+                    interrupted: d.status == "interrupted",
+                    facts: None,
+                    run: None,
+                });
+            }
+        }
+    }
+
     fn approval(&mut self, e: &Event) {
         let Some(approval) = e.approval.clone() else {
             return;
         };
-        if let Some(turn) = self.open_turn() {
+        if let Some(turn) = self.entries.iter_mut().rev().find_map(|e| match e {
+            Entry::Turn(t) => Some(t),
+            Entry::Note(_) => None,
+        }) {
             turn.items.push(Item::Approval {
                 time: e.time,
                 approval,
@@ -608,8 +670,16 @@ impl Transcript {
         let Some(decision) = e.decision.clone() else {
             return;
         };
-        let Some(turn) = self.open_turn() else { return };
-        for item in turn.items.iter_mut().rev() {
+        for item in self
+            .entries
+            .iter_mut()
+            .rev()
+            .filter_map(|e| match e {
+                Entry::Turn(t) => Some(t),
+                Entry::Note(_) => None,
+            })
+            .flat_map(|t| t.items.iter_mut().rev())
+        {
             if let Item::Approval {
                 approval,
                 decision: slot,

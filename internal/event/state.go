@@ -15,8 +15,9 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
-	Session   Session
-	Workspace *WorkspaceState
+	Session     Session
+	Workspace   *WorkspaceState
+	Delegations []DelegationState
 	// Title is the start of the first input; Meta.Title, when set, wins.
 	Title string
 	// Meta is the title and description people set.
@@ -59,6 +60,7 @@ var appliers = map[string]func(*State, Event) error{
 	TypeWorkspaceBase:  (*State).applyWorkspaceBase,
 	TypeWorkspaceReady: (*State).applyWorkspaceReady,
 	TypeWorkspaceError: (*State).applyWorkspaceError,
+	TypeDelegation:     (*State).applyDelegation,
 	TypeGoal:           (*State).applyGoal,
 	TypeInput:          (*State).applyInput,
 	TypeDiscard:        (*State).applyDiscard,
@@ -223,6 +225,9 @@ func (s *State) applyInput(e Event) error {
 	}
 	s.seen[input.ID] = true
 	s.queue = append(s.queue, *input)
+	for i := range s.Delegations {
+		s.Delegations[i].Paused = false
+	}
 	if s.Title == "" && input.Voice != nil {
 		s.Title = Title(input.Voice.Human)
 	}
@@ -254,24 +259,37 @@ func (s *State) applyMessage(e Event) error {
 		return fmt.Errorf("missing message")
 	case s.Turn == "":
 		return fmt.Errorf("message outside a turn")
+	case m.Delegation != "" && !s.validDelegationMessage(m):
+		return fmt.Errorf("invalid delegation delivery")
 	case m.Input != "" && !s.dequeue(m.Input):
 		return fmt.Errorf("message delivers input %s that is not queued", m.Input)
+	}
+	if m.Delegation != "" {
+		s.Delegation(m.Delegation).Delivered = true
 	}
 	s.Messages = append(s.Messages, *m)
 	if m.Voice {
 		s.voice.pending = ""
 	}
 	s.rememberCall(m)
-	if m.Role == llm.Tool && !m.Failed && m.Facts != nil && m.Facts.Plan != nil {
+	s.rememberToolFacts(m)
+	return nil
+}
+
+func (s *State) rememberToolFacts(m *Message) {
+	if m.Role != llm.Tool || m.Facts == nil {
+		return
+	}
+	if !m.Failed && m.Facts.Plan != nil {
 		s.Plan = m.Facts.Plan
 	}
-	if m.Role == llm.Tool && m.Facts != nil && m.Facts.Edit != nil {
-		if s.touched == nil {
-			s.touched = make(map[string]bool)
-		}
-		s.touched[m.Facts.Edit.Path] = true
+	if m.Facts.Edit == nil {
+		return
 	}
-	return nil
+	if s.touched == nil {
+		s.touched = make(map[string]bool)
+	}
+	s.touched[m.Facts.Edit.Path] = true
 }
 
 // Touched reports whether a tool of the session changed the file at path.
@@ -280,7 +298,7 @@ func (s *State) Touched(path string) bool {
 }
 
 func (s *State) applyApproval(e Event) error {
-	if e.Approval == nil || s.Turn == "" || s.Approval != nil {
+	if e.Approval == nil || (s.Turn == "" && e.Approval.Delegation == "") || s.Approval != nil {
 		return fmt.Errorf("approval outside a turn or while another waits")
 	}
 	approval := *e.Approval
@@ -320,7 +338,10 @@ func (s *State) applyTurnEnd(e Event) error {
 	if e.TurnEnd == nil || s.Turn == "" || s.Turn != e.TurnEnd.ID {
 		return fmt.Errorf("end of a turn that is not open")
 	}
-	s.Turn, s.Approval, s.Question = "", nil, nil
+	s.Turn, s.Question = "", nil
+	if s.Approval != nil && s.Approval.Delegation == "" {
+		s.Approval = nil
+	}
 	end := *e.TurnEnd
 	s.Ended, s.EndTime = &end, e.Time
 	return nil
@@ -374,4 +395,15 @@ func checkSession(info *Session) error {
 		return info.Workspace.check(info)
 	}
 	return nil
+}
+
+func (s *State) validDelegationMessage(m *Message) bool {
+	d := s.Delegation(m.Delegation)
+	return d != nil && d.Terminal() && !d.Delivered && m.Role == llm.User && m.Input == "" &&
+		m.Text == DelegationText(*d)
+}
+
+// DelegationText attributes child data explicitly in model context.
+func DelegationText(d DelegationState) string {
+	return fmt.Sprintf("Subagent %s on %s (%s):\n%s", d.Child, d.Machine, d.Status, d.Text)
 }

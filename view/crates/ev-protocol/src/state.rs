@@ -16,6 +16,7 @@ const TITLE_CHARS: usize = 80;
 #[derive(Debug, Clone, Default)]
 pub struct State {
     pub session: Session,
+    pub delegations: Vec<crate::DelegationState>,
     /// The start of the first input; `meta.title`, when set, wins.
     pub title: String,
     /// The title and description people set.
@@ -76,6 +77,7 @@ impl State {
             )));
         }
         let result = match e.kind.as_str() {
+            crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
             TYPE_INPUT => self.apply_input(e),
             TYPE_DISCARD => self.apply_discard(e),
@@ -130,6 +132,72 @@ impl State {
         self.seen.contains(id)
     }
 
+    pub fn can_stop(&self) -> bool {
+        self.turn.is_some()
+            || self
+                .delegations
+                .iter()
+                .any(|d| !d.paused && (!d.terminal() || !d.delivered))
+    }
+
+    fn apply_delegation(&mut self, e: &Event) -> Result<(), String> {
+        let c = e.delegation.as_ref().ok_or("missing delegation")?;
+        match c.action.as_str() {
+            "pause" => {
+                for d in &mut self.delegations {
+                    d.paused = true;
+                }
+            }
+            "start" => {
+                if c.child != crate::child_id(&self.session.id, &c.call)
+                    || !matches!(c.permissions.as_str(), "ask" | "full-access")
+                    || c.call.is_empty()
+                    || c.task.is_empty()
+                    || c.status != "starting"
+                    || self
+                        .delegations
+                        .iter()
+                        .any(|d| d.child == c.child || d.call == c.call)
+                {
+                    return Err("invalid delegation start".into());
+                }
+                self.delegations.push(crate::DelegationState {
+                    child: c.child.clone(),
+                    call: c.call.clone(),
+                    machine: c.machine.clone(),
+                    task: c.task.clone(),
+                    cwd: c.cwd.clone(),
+                    permissions: c.permissions.clone(),
+                    status: c.status.clone(),
+                    ..Default::default()
+                });
+            }
+            "update" => {
+                if !matches!(
+                    c.status.as_str(),
+                    "starting" | "running" | "unreachable" | "done" | "error" | "interrupted"
+                ) {
+                    return Err("invalid delegation status".into());
+                }
+                let d = self
+                    .delegations
+                    .iter_mut()
+                    .find(|d| d.child == c.child)
+                    .ok_or("unknown delegation")?;
+                if d.terminal() {
+                    return Err("delegation already terminal".into());
+                }
+                d.status.clone_from(&c.status);
+                d.text.clone_from(&c.text);
+                if !c.machine.is_empty() {
+                    d.machine.clone_from(&c.machine);
+                }
+            }
+            _ => return Err("unknown delegation action".into()),
+        }
+        Ok(())
+    }
+
     fn apply_goal(&mut self, e: &Event) -> Result<(), String> {
         let change = e.goal.as_ref().ok_or("missing goal")?;
         if change.action == crate::GOAL_SET {
@@ -182,6 +250,9 @@ impl State {
         }
         self.seen.insert(input.id.clone());
         self.queue.push(input.clone());
+        for d in &mut self.delegations {
+            d.paused = false;
+        }
         if self.title.is_empty()
             && let Some(voice) = &input.voice
         {
@@ -216,6 +287,26 @@ impl State {
         if self.turn.is_none() {
             return Err("message outside a turn".into());
         }
+        if !message.delegation.is_empty() {
+            let child = self
+                .delegations
+                .iter()
+                .find(|d| d.child == message.delegation);
+            if message.role != crate::ROLE_USER
+                || !message.input.is_empty()
+                || child.is_none_or(|d| {
+                    !d.terminal()
+                        || d.delivered
+                        || message.text
+                            != format!(
+                                "Subagent {} on {} ({}):\n{}",
+                                d.child, d.machine, d.status, d.text
+                            )
+                })
+            {
+                return Err("message must deliver a pending terminal delegation result".into());
+            }
+        }
         if !message.input.is_empty() && !self.dequeue(&message.input) {
             return Err(format!(
                 "message delivers input {} that is not queued",
@@ -228,13 +319,22 @@ impl State {
         {
             self.plan = Some(plan.clone());
         }
+        if let Some(child) = self
+            .delegations
+            .iter_mut()
+            .find(|d| d.child == message.delegation)
+        {
+            child.delivered = true;
+        }
         self.messages += 1;
         Ok(())
     }
 
     fn apply_approval(&mut self, e: &Event) -> Result<(), String> {
         match &e.approval {
-            Some(a) if self.turn.is_some() && self.approval.is_none() => {
+            Some(a)
+                if self.approval.is_none() && (self.turn.is_some() || !a.delegation.is_empty()) =>
+            {
                 self.approval = Some(a.clone());
                 Ok(())
             }
@@ -285,7 +385,13 @@ impl State {
         match &e.turn_end {
             Some(end) if self.turn.as_deref() == Some(end.id.as_str()) => {
                 self.turn = None;
-                self.approval = None;
+                if self
+                    .approval
+                    .as_ref()
+                    .is_some_and(|a| a.delegation.is_empty())
+                {
+                    self.approval = None;
+                }
                 self.question = None;
                 self.usage.add(end.usage);
                 Ok(())

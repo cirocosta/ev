@@ -1,8 +1,13 @@
 package cli
 
 import (
+	"bytes"
+	"context"
+	"strings"
 	"testing"
 
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/term"
 	"github.com/cirocosta/ev/internal/voice"
 )
 
@@ -42,5 +47,32 @@ func TestVoiceStatusIsQuiet(t *testing.T) {
 	}
 	if got := clip("abcdefgh", 3); got != "...fgh" {
 		t.Fatalf("clip = %q", got)
+	}
+}
+
+func TestAttachmentVoiceAndDelegationStatusCoexist(t *testing.T) {
+	for _, turn := range []string{"", "turn"} {
+		t.Run("turn="+turn, func(t *testing.T) {
+			var out bytes.Buffer
+			u := &ui{app: &app{}, editor: term.NewEditor(&out, 240, 24)}
+			s := newAttachment(context.Background(), u, parentID, "")
+			s.state.Turn = turn
+			s.state.Delegations = []event.DelegationState{{Child: childID, Status: "starting"}}
+			s.voice.state = voice.State{Status: voice.StatusLive, Session: parentID}
+			s.drawStatus()
+			got := out.String()
+			for _, want := range []string{"Voice live", "1 background child"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("status missing %q: %q", want, got)
+				}
+			}
+			want := "Esc to pause continuation"
+			if turn != "" {
+				want = "Esc to interrupt"
+			}
+			if !strings.Contains(got, want) {
+				t.Errorf("status missing %q: %q", want, got)
+			}
+		})
 	}
 }

@@ -40,7 +40,16 @@ impl SessionView {
         let _trace = crate::perf::span("apply");
         let mut reset = false;
         // events change only the last entry or add entries.
-        let from = self.transcript.entries.len().saturating_sub(1);
+        let lifecycle = batch.iter().any(|m| matches!(m, Followed::Signal(Signal::Event(e)) if matches!(e.kind.as_str(), ev_protocol::TYPE_DELEGATION | ev_protocol::TYPE_APPROVAL | ev_protocol::TYPE_DECISION)));
+        let from = if lifecycle {
+            0
+        } else {
+            self.transcript.entries.len().saturating_sub(1)
+        };
+        if lifecycle {
+            self.summary_memo = summary::Memo::default();
+            self.tool_views.borrow_mut().clear();
+        }
         // a batch of text frames changes only the streaming row.
         let mut only_text = true;
         let mut streamed = false;

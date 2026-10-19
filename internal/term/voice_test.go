@@ -44,3 +44,41 @@ func TestViewShowsVoiceAsWhatWasSaid(t *testing.T) {
 		t.Errorf("printed model-facing text:\n%s", got)
 	}
 }
+
+func TestViewVoiceAndDelegationMessagesCoexist(t *testing.T) {
+	var out bytes.Buffer
+	v := NewView(&out, ViewOptions{})
+	for _, e := range []event.Event{
+		{Type: event.TypeInput, Input: &event.Input{
+			ID: "spoken", Voice: &event.VoiceInput{Request: "request", Human: "check the child result"},
+		}},
+		{Type: event.TypeMessage, Message: &event.Message{
+			Message: llm.Message{Role: llm.User, Text: "model-facing voice request"}, Input: "spoken",
+		}},
+		{Type: event.TypeMessage, Message: &event.Message{
+			Message: llm.Message{Role: llm.User, Text: "child found the regression"}, Delegation: "child",
+		}},
+		{Type: event.TypeMessage, Message: &event.Message{
+			Message: llm.Message{Role: llm.User, Text: "model-facing voice transcript"}, Voice: true,
+		}},
+		{Type: event.TypeMessage, Message: &event.Message{Message: llm.Message{Role: llm.User, Text: "continue"}}},
+	} {
+		if err := v.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := out.String()
+	for _, want := range []string{
+		"> (voice) check the child result", "subagent result child",
+		"child found the regression", "voice discussion added to the context", "> continue",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"model-facing", "> child found the regression"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("unexpected %q in:\n%s", unwanted, got)
+		}
+	}
+}

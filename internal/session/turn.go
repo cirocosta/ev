@@ -20,7 +20,7 @@ var errRestarted = errors.New("the server restarted during this turn")
 // turn runs on its own goroutine.
 func (s *Session) startTurnLocked() {
 	queue := s.state.Queue()
-	if s.closing || s.broken != nil || len(queue) == 0 {
+	if s.closing || s.broken != nil || (len(queue) == 0 && !s.state.DelegationPending()) {
 		return
 	}
 	id := event.NewID()
@@ -32,11 +32,17 @@ func (s *Session) startTurnLocked() {
 		_ = s.discardLocked("no turn could start: " + err.Error())
 		return
 	}
-	// what was said and what is remembered are context for the input, so
-	// they come first; a turn runs without them rather than not at all.
+	// voice and memory are context, so they come before the input or result.
 	_ = s.voiceContextLocked()
-	_ = s.recallLocked(queue[0].Text, false)
-	err = s.deliverLocked(queue[0])
+	if len(queue) > 0 {
+		_ = s.recallLocked(queue[0].Text, false)
+		err = s.deliverLocked(queue[0])
+		if err == nil {
+			_, err = s.deliverDelegationsLocked(true)
+		}
+	} else {
+		_, err = s.deliverDelegationsLocked(false)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	s.turns.Add(1)
@@ -127,7 +133,7 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 			}}),
 		)
 	}
-	if approval := s.state.Approval; approval != nil {
+	if approval := s.state.Approval; approval != nil && approval.Delegation == "" {
 		err = errors.Join(
 			err,
 			s.endLocked(event.Event{Type: event.TypeDecision, Decision: &event.Decision{
@@ -158,7 +164,8 @@ var _ agent.Host = (*turn)(nil)
 
 // turn is the agent host of a running turn.
 type turn struct {
-	s *Session
+	delegation string
+	s          *Session
 }
 
 // textInterval is the most often a session sends streamed text, so
@@ -268,7 +275,8 @@ func (t *turn) Steer() (bool, error) {
 		}
 		delivered = true
 	}
-	return delivered, nil
+	children, err := t.s.deliverDelegationsLocked(false)
+	return delivered || children, err
 }
 
 // Approve asks for a decision on call in ask mode. Concurrent calls wait
@@ -281,14 +289,18 @@ func (t *turn) Approve(ctx context.Context, call llm.ToolCall, effect string) (b
 		return false, ctx.Err()
 	}
 	t.s.mu.Lock()
-	if t.s.state.Session.Settings.Permissions != event.Ask {
+	if t.s.closing || ctx.Err() != nil {
+		t.s.mu.Unlock()
+		return false, context.Canceled
+	}
+	if t.delegation == "" && t.s.state.Session.Settings.Permissions != event.Ask {
 		t.s.mu.Unlock()
 		return true, nil
 	}
 	id := event.NewID()
 	decision := make(chan bool, 1)
 	err := t.s.appendLocked(event.Event{Type: event.TypeApproval, Approval: &event.Approval{
-		ID: id, CallID: call.ID, Tool: call.Name, Effect: effect,
+		ID: id, CallID: call.ID, Tool: call.Name, Effect: effect, Delegation: t.delegation,
 	}})
 	if err == nil {
 		t.s.decision = decision

@@ -17,7 +17,7 @@ impl SessionView {
     /// The bar along the top: where the session sits, what it is doing,
     /// and the view's controls, in a window `width` wide.
     pub(super) fn bar(&self, title: String, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        let running = self.transcript.state.turn.is_some();
+        let running = self.transcript.state.can_stop();
         let room = width
             - crate::layout::Panes::sidebar_width(cx)
             - crate::layout::Panes::inspector_width(cx);
@@ -146,7 +146,7 @@ impl SessionView {
             "approval"
         } else if state.question.is_some() {
             "question"
-        } else if state.turn.is_some() {
+        } else if state.can_stop() {
             "running"
         } else {
             "idle"
@@ -173,7 +173,11 @@ impl SessionView {
         };
         let facts = crate::attention::Facts {
             status,
-            activity: &self.activity,
+            activity: if state.turn.is_none() && state.can_stop() {
+                "background work"
+            } else {
+                &self.activity
+            },
             started: last.filter(|t| t.end.is_none()).map(|t| t.start),
             ended: last
                 .and_then(|t| t.end.as_ref())
@@ -199,7 +203,7 @@ impl SessionView {
 
     /// About how much of the bar its status and buttons take.
     fn controls_width(&self) -> f32 {
-        let stop = if self.transcript.state.turn.is_some() {
+        let stop = if self.transcript.state.can_stop() {
             90.
         } else {
             0.
@@ -241,6 +245,7 @@ impl SessionView {
             }
             Connection::Live if s.turn.is_some() => "running".into(),
             Connection::Live if s.closed => "closed".into(),
+            Connection::Live if s.can_stop() => "background work".into(),
             Connection::Live => "idle".into(),
             Connection::Lost(why) => format!("reconnecting: {why}"),
             Connection::Ended(None) => "closed".into(),
@@ -301,4 +306,89 @@ fn bar_button(id: &'static str, active: bool) -> Stateful<Div> {
         })
         .when(active, |b| b.bg(theme::selected()))
         .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn with_background(mut check: impl FnMut(&mut SessionView, &mut Context<SessionView>)) {
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(), "test".into(), client,
+                crate::subagent::Clients::default(), rx, cx,
+            );
+            for (kind, payload) in [
+                ("session", json!({"id":"parent","cwd":"/tmp"})),
+                ("turn.start", json!({"id":"turn"})),
+                ("message", json!({"role":"assistant","tool_calls":[{"id":"call","name":"subagent","arguments":{"task":"work"}}]})),
+                ("delegation", json!({"action":"start","child":ev_protocol::child_id("parent", "call"),"call":"call","task":"work","permissions":"ask","status":"starting"})),
+                ("message", json!({"role":"tool","tool_call_id":"call","text":"handle"})),
+                ("turn.end", json!({"id":"turn","status":"done"})),
+            ] {
+                apply(&mut view, cx, kind, payload);
+            }
+            view.connection = Connection::Live;
+            check(&mut view, cx);
+            view
+        });
+    }
+
+    fn apply(
+        view: &mut SessionView,
+        cx: &mut Context<SessionView>,
+        kind: &str,
+        payload: serde_json::Value,
+    ) {
+        let mut event = json!({"seq":view.transcript.state.last_seq + 1,"time":"2026-10-18T10:00:00Z","type":kind});
+        event[kind.replace('.', "_")] = payload;
+        view.apply(
+            vec![crate::feed::Followed::Signal(ev_client::Signal::Event(
+                Box::new(serde_json::from_value(event).unwrap()),
+            ))],
+            cx,
+        );
+    }
+
+    #[test]
+    fn background_children_are_explicit_on_both_status_surfaces() {
+        with_background(|view, _| {
+            assert!(view.transcript.state.turn.is_none());
+            assert!(view.transcript.state.can_stop());
+            assert_eq!(view.status(), "background work");
+            let line = view.state_line();
+            assert_eq!(line.word, "Running");
+            assert_eq!(line.detail, "background work");
+        });
+    }
+
+    #[test]
+    fn lifecycle_refreshes_completed_turn_summary() {
+        with_background(|view, cx| {
+            for (kind, payload) in [
+                (
+                    "delegation",
+                    json!({"action":"update","child":ev_protocol::child_id("parent", "call"),"status":"running"}),
+                ),
+                ("delegation", json!({"action":"pause"})),
+                (
+                    "delegation",
+                    json!({"action":"update","child":ev_protocol::child_id("parent", "call"),"status":"done","text":"result"}),
+                ),
+            ] {
+                apply(view, cx, kind, payload);
+                assert_eq!(
+                    view.summary,
+                    crate::summary::summarize(&view.transcript, chrono::Utc::now().fixed_offset())
+                );
+            }
+        });
+    }
 }

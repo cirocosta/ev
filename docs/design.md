@@ -463,26 +463,46 @@ resume or close a session wherever it is.
 ## Subagents
 
 A subagent is an ordinary session with a `parent` link (session, machine,
-and tool call) in its `session` event. The `subagent` tool creates it
-through the same client that `ev --remote` uses, on the local socket or on
-a machine that discovery found, submits the task, and follows the child's
-events until the task's turn ends; the result is the child's last answer,
-capped at 16 KiB.
+and tool call) in its `session` event. The parent session, not its current
+turn, owns the delegation. The `subagent` tool records a durable launch
+intent and promptly returns the child's handle. A session-owned observer
+creates the child through the same client that `ev --remote` uses, on the
+local socket or on a machine that discovery found, submits the task, and
+follows its events. Network work does not block the session's state owner.
 
 The child's id is derived from the parent session and the tool call, and
-the task's input id from the child's id, so a call that is retried after a
-crash or a dropped connection finds the same child and submits nothing new.
-Consecutive `subagent` calls in one response run in parallel, at most 4,
-and their results are recorded in call order. Calls beyond four in one
-batch fail without starting a child; they do not wait for a slot. A child
-cannot start subagents (depth 1).
+the task's input id from the child's id, so recovery or a dropped
+connection finds the same child without submitting a second task. At most
+4 children may be active per parent across turns, including unreachable
+children. A launch beyond that limit fails without starting a child; it
+does not wait for a slot. A child cannot start subagents (depth 1).
 
-The parent's turn owns its children: interrupting it interrupts them, and a
-child's approval in ask mode is asked in the parent and the answer sent to
-the child. Two minutes without a connection end the call as `unreachable`,
-and 30 minutes end it as `timeout`; the child keeps running in both cases,
-and the result says how to wait for it again (`session=<id>`). After a
-crash, an open subagent call names its child the same way.
+The observer records status and the original task's final answer, capped
+at 16 KiB, in delegation events. Later child turns do not replace that
+result. The parent receives completed results as messages at a safe turn
+boundary, or in a new continuation turn when idle. Delivery is recorded in
+the event log so a result is not delivered twice. The viewer uses durable
+child status rather than treating the launch call's return as completion.
+
+Passing `session=<full-owned-child-id>` without a task waits for up to one
+minute. The wait yields to pending `Steer` input; cancellation or timeout
+ends only the wait, not the child. Completion is delivered separately.
+Stopping a child requires `action=stop` with its owned session id, or an
+explicit interrupt in the child session. Interrupting the parent pauses
+automatic result delivery and continuation, but does not stop its children.
+
+Recovery also pauses automatic delivery before restarting observers for
+unfinished tasks. New accepted user input clears the pause for existing
+children, so both waiting results and later completions can trigger automatic
+delivery and continuation. Duplicate input does not clear the pause.
+Observation retries transient
+failures with backoff; an unreachable child remains active rather than
+being treated as finished.
+
+A child's approval in ask mode is persisted in the parent and its decision
+relayed to the child, even when the parent has no open turn. `ev ask` stays
+attached while eligible child work or undelivered results remain, through
+the parent's final continuation.
 
 To choose a machine, the model calls the `machines` tool. `/v1/info`
 carries host facts (OS, architecture, CPUs, load, memory, session counts,

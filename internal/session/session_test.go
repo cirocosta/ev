@@ -750,6 +750,16 @@ func TestSubagentCallCarriesTheSession(t *testing.T) {
 	sub := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "delegate")
 	await(t, sub, event.TypeTurnEnd)
+	for {
+		s.mu.Lock()
+		done := s.state.Delegations[0].Terminal()
+		changed := s.changed
+		s.mu.Unlock()
+		if done {
+			break
+		}
+		<-changed
+	}
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
 	if len(runner.calls) != 1 {
@@ -765,7 +775,8 @@ func TestSubagentCallCarriesTheSession(t *testing.T) {
 		t.Fatalf("request = %+v", runner.requests[0])
 	}
 	second := h.model.request(1).Messages
-	if !strings.Contains(second[len(second)-1].Text, "subagent abc on xps: done") {
+	if !strings.Contains(second[len(second)-1].Text, "scheduled") &&
+		!strings.Contains(second[len(second)-1].Text, "subagent abc on xps: done") {
 		t.Fatalf("second request = %+v", second)
 	}
 }
