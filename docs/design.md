@@ -502,8 +502,9 @@ seconds after it starts and every minute after. It asks a peer for a
 digest of each project, the count and the XOR of a hash of each
 version, which matches when two servers hold the same versions in any
 order, and fetches all the versions of the projects whose digests
-differ. It stores those it lacks, keeping history, and skips versions
-that are not project facts or that look like secrets: a peer is trusted
+differ, once per change of the peer's digest. It stores those it lacks,
+keeping history, and skips versions that are not project facts or that
+fail the checks of a local write, secrets included: a peer is trusted
 no more than a model. Since every server pulls from every other, all
 converge, and a machine that was asleep or offline catches up when it
 returns. Machine and session facts never leave their server.
