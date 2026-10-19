@@ -111,7 +111,7 @@ impl Child {
                 Followed::Signal(Signal::Event(e)) => match e.kind.as_str() {
                     TYPE_STATUS => self.activity = e.status.map(|s| s.activity).unwrap_or_default(),
                     TYPE_LIVE => self.activity = e.live.unwrap_or_default().status.activity,
-                    _ => self.transcript.push(&e),
+                    _ => self.transcript.push_owned(e),
                 },
                 Followed::Ended(Some(why)) if why.ends_with("(404)") => {
                     self.retry_at = Some(Instant::now() + RETRY_AFTER);

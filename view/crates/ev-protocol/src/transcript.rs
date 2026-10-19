@@ -245,8 +245,28 @@ impl Transcript {
     /// Adds the next event. Live frames are ignored; an event the fold
     /// refuses becomes an error note.
     pub fn push(&mut self, e: &Event) {
+        if self.fold(e)
+            && let Some(m) = &e.message
+        {
+            self.message(e.time, m.clone());
+        }
+    }
+
+    /// Adds the next event as [`Transcript::push`] does, moving its
+    /// message into the transcript rather than copying it.
+    pub fn push_owned(&mut self, mut e: Box<Event>) {
+        if self.fold(&e)
+            && let Some(m) = e.message.take()
+        {
+            self.message(e.time, m);
+        }
+    }
+
+    /// Adds all of the event but its message, and reports whether the
+    /// fold took a message that is still to be added.
+    fn fold(&mut self, e: &Event) -> bool {
         if !e.persisted() {
-            return;
+            return false;
         }
         // the discarded input leaves the queue when it is applied, so read
         // its text first.
@@ -259,7 +279,7 @@ impl Transcript {
             // shows.
             self.state.skip(e.seq);
             self.note(Note::Error(err));
-            return;
+            return false;
         }
         match e.kind.as_str() {
             TYPE_INPUT => {
@@ -278,10 +298,7 @@ impl Transcript {
                 }
             }
             TYPE_TURN_START => self.start_turn(e),
-            TYPE_MESSAGE => {
-                self.message(e);
-                self.index_memory(e);
-            }
+            TYPE_MESSAGE => return true,
             TYPE_MEMORY => {
                 if let Some(v) = &e.memory {
                     self.met(MemoryUse::new(&v.fact));
@@ -313,17 +330,13 @@ impl Transcript {
             TYPE_CLOSE => self.note(Note::Close { time: e.time }),
             _ => {}
         }
+        false
     }
 
     /// Notes the facts that a memory message or a memory call's result
     /// showed or wrote: the last item of the open turn, or the call whose
     /// result just arrived.
-    fn index_memory(&mut self, e: &Event) {
-        let Some(m) = &e.message else { return };
-        // most messages carry no memory: they cost nothing here.
-        if m.memory.is_none() && m.facts.as_ref().is_none_or(|f| f.memory.is_none()) {
-            return;
-        }
+    fn index_memory(&mut self, m: &Message) {
         let entry = self.entries.len().saturating_sub(1);
         let Some(Entry::Turn(turn)) = self.entries.last() else {
             return;
@@ -512,8 +525,19 @@ impl Transcript {
         }));
     }
 
-    fn message(&mut self, e: &Event) {
-        let Some(m) = &e.message else { return };
+    /// Adds a message, then notes the memory it showed or wrote.
+    fn message(&mut self, time: Time, m: Message) {
+        // most messages carry no memory; the few that do are read again
+        // once their items are in place.
+        let remembers = m.memory.is_some() || m.facts.as_ref().is_some_and(|f| f.memory.is_some());
+        let memory = remembers.then(|| m.clone());
+        self.add_message(time, m);
+        if let Some(m) = memory {
+            self.index_memory(&m);
+        }
+    }
+
+    fn add_message(&mut self, time: Time, m: Message) {
         // generated context is not a message from the person.
         if !m.skill.is_empty() || m.voice || m.text.starts_with(crate::event::VOICE_HEADER) {
             return;
@@ -526,38 +550,38 @@ impl Transcript {
         match m.role.as_str() {
             ROLE_USER if m.memory.is_some() || m.text.starts_with(MEMORY_HEADER) => {
                 turn.items.push(Item::Memory {
-                    time: e.time,
-                    recall: m.memory.clone().unwrap_or_default(),
+                    time,
+                    recall: m.memory.unwrap_or_default(),
                 });
             }
             ROLE_USER => turn.items.push(Item::User {
-                time: e.time,
-                text: prompt(voice, m),
-                input: m.input.clone(),
-                attachments: m.attachments.clone(),
+                time,
+                text: spoken(voice, &m).map_or(m.text, str::to_string),
+                input: m.input,
+                attachments: m.attachments,
             }),
-            ROLE_TOOL => attach_result(turn, e.time, m),
+            ROLE_TOOL => attach_result(turn, time, m),
             ROLE_ASSISTANT => {
                 let first =
                     (!m.text.is_empty() || !m.tool_calls.is_empty()).then_some(turn.items.len());
                 turn.calls.push(Response {
-                    time: e.time,
+                    time,
                     item: first,
                     call: m.call,
                 });
                 if !m.text.is_empty() {
                     turn.items.push(Item::Assistant {
-                        time: e.time,
-                        text: m.text.clone(),
+                        time,
+                        text: m.text,
                         interrupted: m.interrupted,
-                        marks: m.marks.clone(),
+                        marks: m.marks,
                     });
                 }
-                for call in &m.tool_calls {
+                for call in m.tool_calls {
                     turn.items.push(Item::Tool(ToolCallItem {
-                        time: e.time,
-                        child: child(parent, call),
-                        call: call.clone(),
+                        time,
+                        child: child(parent, &call),
+                        call,
                         result: None,
                     }));
                 }
@@ -648,15 +672,14 @@ impl Transcript {
 const RECORDED: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
 const RECORDED_LINES: usize = 8;
 
-/// What the person asked in a user message: for a voice delegation,
-/// which the model reads wrapped in context, their own words.
-fn prompt(voice: &HashMap<String, VoiceInput>, m: &Message) -> String {
-    let human = (!m.input.is_empty())
+/// The person's own words for a user message that delegates from voice,
+/// which the model reads wrapped in context.
+fn spoken<'a>(voice: &'a HashMap<String, VoiceInput>, m: &Message) -> Option<&'a str> {
+    (!m.input.is_empty())
         .then(|| voice.get(&m.input))
         .flatten()
         .map(|v| v.human.trim())
-        .filter(|h| !h.is_empty());
-    human.unwrap_or(&m.text).to_string()
+        .filter(|h| !h.is_empty())
 }
 
 fn open_turn(entries: &mut [Entry]) -> Option<&mut Turn> {
@@ -666,13 +689,13 @@ fn open_turn(entries: &mut [Entry]) -> Option<&mut Turn> {
     }
 }
 
-fn attach_result(turn: &mut Turn, time: Time, m: &Message) {
+fn attach_result(turn: &mut Turn, time: Time, m: Message) {
     let result = ToolResult {
         time,
-        text: m.text.clone(),
+        text: m.text,
         failed: m.failed,
         interrupted: m.interrupted,
-        facts: m.facts.clone().map(Box::new),
+        facts: m.facts,
         run: m.run,
     };
     for item in turn.items.iter_mut().rev() {
