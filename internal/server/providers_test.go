@@ -91,6 +91,13 @@ func TestConfigureBringsTheProvidersModel(t *testing.T) {
 	if got := settingsOf(t, manager, id); got.Provider != "claude" || got.Model != "default" {
 		t.Errorf("settings = %+v", got)
 	}
+	// back to the provider of sessions that name none, with its default.
+	if w := post(t, h, path, event.Change{Provider: "codex"}); w.Code != http.StatusOK {
+		t.Fatalf("configure: %d %s", w.Code, w.Body)
+	}
+	if got := settingsOf(t, manager, id); got.Provider != "codex" || got.Model != "a" {
+		t.Errorf("settings = %+v", got)
+	}
 	if w := post(t, h, path, event.Change{Provider: "nope"}); w.Code != http.StatusBadRequest {
 		t.Errorf("unknown provider: %d %s", w.Code, w.Body)
 	}

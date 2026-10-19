@@ -95,6 +95,12 @@ func (h *handler) createProject(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, CodeInvalid, errors.New("trailing project request data"))
 		return
 	}
+	if p := request.Settings.Provider; p != "" {
+		if _, err := h.catalog().listed(p); err != nil {
+			fail(w, 400, CodeInvalid, err)
+			return
+		}
+	}
 	// the manager bounds provisioning; a client that leaves cancels it.
 	ctx := r.Context()
 	env := os.Environ()
