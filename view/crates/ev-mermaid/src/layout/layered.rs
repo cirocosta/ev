@@ -119,10 +119,6 @@ pub struct Options {
     pub edge_sep: f64,
     pub rank_sep: f64,
     pub port_sep: f64,
-    /// Route edges at right angles, each on a track of its own.
-    pub tracks: bool,
-    /// Draw every edge straight from point to point.
-    pub straight: bool,
     /// The caller sets the ends on one side of a node apart itself.
     pub apart: bool,
     /// The room that the marker at the head of an edge takes.
@@ -142,9 +138,6 @@ const PORT_PITCH: f64 = 16.;
 const MIN_PITCH: f64 = 8.;
 const MIN_SLOPE: f64 = 0.125;
 const MAX_GAP: f64 = 3.;
-const TRACK_MARGIN: f64 = 18.;
-const TRACK_PITCH: f64 = 10.;
-const TRACK_SPREAD: f64 = 14.;
 pub(super) const LEVEL_WIDE: f64 = 2.;
 const LEVEL_MARGIN: f64 = 28.;
 const LEVEL_PITCH: f64 = 12.;
@@ -511,18 +504,14 @@ pub fn layered(nodes: &mut [LNode], edges: &mut [LEdge], opt: &Options) -> Size 
     // other edge has a label or a twin; its bends move onto the line
     // between their ends, and those that get there leave the route.
     let mut on_line = vec![false; n];
-    if let Some(empty) = &empty
-        && !opt.tracks
-    {
+    if let Some(empty) = &empty {
         let sep = if opt.apart { 0. } else { opt.edge_sep };
         straighten(&g, &mut xs, empty, &first_dummy, &span, sep, &mut on_line);
     }
-    if !opt.tracks {
-        past_labels(&g, &mut xs, &first_dummy, &span, opt.edge_sep, &mut on_line);
-    }
+    past_labels(&g, &mut xs, &first_dummy, &span, opt.edge_sep, &mut on_line);
 
     let mut piece_start = vec![0usize; m + 1];
-    let mut pieces = (opt.tracks || (spreads && !opt.straight)).then(Pieces::default);
+    let mut pieces = spreads.then(Pieces::default);
     let mut track_count = vec![0i32; max_rank + 1];
     if let Some(pieces) = pieces.as_mut() {
         for ei in 0..m {
@@ -541,7 +530,7 @@ pub fn layered(nodes: &mut [LNode], edges: &mut [LEdge], opt: &Options) -> Size 
             // rank of labels.
             let twin = bends.clone().any(|d| {
                 let bare = empty.as_ref().is_some_and(|e| e[g.rank[d]]);
-                !opt.tracks && bare != on_line[d]
+                bare != on_line[d]
             });
             if twin {
                 continue;
@@ -621,7 +610,7 @@ pub fn layered(nodes: &mut [LNode], edges: &mut [LEdge], opt: &Options) -> Size 
         between[g.rank[i]] = false;
     }
     for r in 1..max_rank {
-        if opt.tracks || !between[r] || (heads[r] != 1 && heads[r] != 2) {
+        if !between[r] || (heads[r] != 1 && heads[r] != 2) {
             continue;
         }
         let down = heads[r] == 1;
@@ -629,17 +618,6 @@ pub fn layered(nodes: &mut [LNode], edges: &mut [LEdge], opt: &Options) -> Size 
         gap_under[r - 1] += if down { -shift } else { shift };
         gap_under[r] += if down { shift } else { -shift };
     }
-    let margin = if opt.tracks {
-        TRACK_MARGIN
-    } else {
-        LEVEL_MARGIN
-    };
-    let least_pitch = if opt.tracks { TRACK_PITCH } else { LEVEL_PITCH };
-    let most_pitch = if opt.tracks {
-        TRACK_SPREAD
-    } else {
-        LEVEL_PITCH
-    };
     let mut below = vec![0usize; max_rank + 1];
     if let Some(pieces) = pieces.as_mut() {
         let is_empty = |r: usize| empty.as_ref().is_some_and(|e| e[r]);
@@ -661,11 +639,12 @@ pub fn layered(nodes: &mut [LNode], edges: &mut [LEdge], opt: &Options) -> Size 
             pieces.wide.push(wide);
         }
         let mut tall = vec![0.; max_rank + 1];
-        assign_tracks(pieces, &mut track_count, !opt.tracks, &room, &mut tall);
+        assign_tracks(pieces, &mut track_count, &room, &mut tall);
         for r in 0..max_rank {
             if track_count[r] > 0 {
-                gap_under[r] +=
-                    (2. * margin + f64::from(track_count[r] - 1) * least_pitch - room[r]).max(0.);
+                gap_under[r] += (2. * LEVEL_MARGIN + f64::from(track_count[r] - 1) * LEVEL_PITCH
+                    - room[r])
+                    .max(0.);
             } else if tall[r] > 0. {
                 gap_under[r] += ((MAX_GAP * opt.rank_sep).min(tall[r]) - room[r]).max(0.);
             }
@@ -685,7 +664,7 @@ pub fn layered(nodes: &mut [LNode], edges: &mut [LEdge], opt: &Options) -> Size 
     // the part of its rank an edge runs straight through at a bend: a bare
     // bend beside labels keeps to the middle half.
     let inset = |d: usize| {
-        if g.kind[d] == Kind::Dummy && between[g.rank[d]] && !opt.tracks {
+        if g.kind[d] == Kind::Dummy && between[g.rank[d]] {
             (band_bottom[g.rank[d]] - band_top[g.rank[d]]) / 4.
         } else {
             0.
@@ -695,13 +674,9 @@ pub fn layered(nodes: &mut [LNode], edges: &mut [LEdge], opt: &Options) -> Size 
         let r = pieces.rank[piece];
         let top = band_bottom[r];
         let bottom = band_top[below[r]];
-        let count = if opt.tracks {
-            track_count[r]
-        } else {
-            pieces.levels[piece]
-        };
+        let count = pieces.levels[piece];
         let pitch = if count > 1 {
-            most_pitch.min((bottom - top - 2. * margin) / f64::from(count - 1))
+            LEVEL_PITCH.min((bottom - top - 2. * LEVEL_MARGIN) / f64::from(count - 1))
         } else {
             0.
         };
@@ -761,7 +736,7 @@ pub fn layered(nodes: &mut [LNode], edges: &mut [LEdge], opt: &Options) -> Size 
             .filter(|_| piece_start[ei + 1] > piece_start[ei])
         {
             for k in piece_start[ei]..piece_start[ei + 1] {
-                if pieces.track[k] >= 0 && (opt.tracks || pieces.wide[k]) {
+                if pieces.track[k] >= 0 && pieces.wide[k] {
                     let across = track_y(pieces, k, pieces.track[k]);
                     pts.extend([pieces.from[k] - min_x, across, pieces.to[k] - min_x, across]);
                 } else if pieces.track[k] > 0 {

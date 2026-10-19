@@ -92,15 +92,10 @@ impl Spans<'_> {
     }
 }
 
-/// Gives the pieces of one gap in `list` their tracks, and each the
-/// number of tracks its group takes. Returns the number of tracks.
-fn lay(
-    s: &Spans<'_>,
-    list: &mut [usize],
-    track: &mut [i32],
-    levels: &mut [i32],
-    curved: bool,
-) -> i32 {
+/// Gives the pieces of one gap in `list` their levels, counted from
+/// the first of their group, and each the number of levels its group
+/// takes.
+fn lay(s: &Spans<'_>, list: &mut [usize], track: &mut [i32], levels: &mut [i32]) {
     // the pieces that reach furthest go first, so that those of one fan
     // nest.
     list.sort_by(|&a, &b| {
@@ -204,11 +199,8 @@ fn lay(
     for (i, &k) in list.iter().enumerate() {
         let root = find(&mut group, i);
         levels[k] = last[&root] - first[&root] + 1;
-        if curved {
-            track[k] -= first[&root];
-        }
+        track[k] -= first[&root];
     }
-    rows.len() as i32
 }
 
 /// Samples piece `k` as a plain S across a gap `h` high.
@@ -249,18 +241,11 @@ fn nearest(s: &Spans<'_>, a: usize, b: usize, height: f64) -> f64 {
     reach(&line_a, &line_b).min(reach(&line_b, &line_a))
 }
 
-/// Gives every piece that does not run straight a track across its gap,
-/// and counts the tracks of each gap. With `curved`, tracks are levels
-/// for curves to turn onto, and only pieces that would run along or too
-/// near another get one. `tall` receives the height that a gap whose
-/// curves mostly cross should have instead of levels.
-pub fn assign_tracks(
-    pieces: &mut Pieces,
-    track_count: &mut [i32],
-    curved: bool,
-    room: &[f64],
-    tall: &mut [f64],
-) {
+/// Gives the pieces that would run along or too near another a level
+/// across their gap for their curves to turn onto, and counts the levels
+/// of each gap. `tall` receives the height that a gap whose curves
+/// mostly cross should have instead of levels.
+pub fn assign_tracks(pieces: &mut Pieces, track_count: &mut [i32], room: &[f64], tall: &mut [f64]) {
     let total = pieces.from.len();
     pieces.track = vec![-1; total];
     pieces.levels = vec![0; total];
@@ -291,16 +276,12 @@ pub fn assign_tracks(
     let levels = &mut pieces.levels;
     let wide = &pieces.wide;
     for r in rank_order {
-        let mut all = by_rank.remove(&r).unwrap_or_default();
-        if !curved {
-            track_count[r] = lay(&s, &mut all, track, levels, curved);
-            continue;
-        }
+        let all = by_rank.remove(&r).unwrap_or_default();
         if all.len() > MAX_WEIGHED {
             continue;
         }
         let mut far: Vec<usize> = all.iter().copied().filter(|&k| wide[k]).collect();
-        lay(&s, &mut far, track, levels, curved);
+        lay(&s, &mut far, track, levels);
         let mut level: Vec<usize> = Vec::new();
         let mut in_level: HashSet<usize> = HashSet::new();
         for &k in &far {
@@ -369,7 +350,7 @@ pub fn assign_tracks(
             .copied()
             .filter(|&k| in_level.contains(&k) || (!wide[k] && beside(k)))
             .collect();
-        lay(&s, &mut members, track, levels, curved);
+        lay(&s, &mut members, track, levels);
         track_count[r] = members.iter().map(|&k| levels[k]).max().unwrap_or(0);
     }
 }
