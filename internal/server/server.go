@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/memory"
 	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/tailnet"
@@ -59,6 +60,8 @@ type Config struct {
 	// Models are the models a client may pick for a session, the default
 	// first.
 	Models []string
+	// Memory keeps the machine and project facts; nil when memory is off.
+	Memory *memory.Store
 }
 
 // Info describes a server.
@@ -171,6 +174,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/shutdown", h.shutdown)
 	mux.HandleFunc("GET /v1/machines", h.machines)
 	mux.HandleFunc("GET /v1/activity", h.activity)
+	h.memoryRoutes(mux)
 	return mux
 }
 

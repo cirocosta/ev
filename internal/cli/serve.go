@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/memory"
 	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
@@ -45,17 +47,7 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	}
 	defaults := a.paths.defaults(a.io.Getenv)
 	providers := a.providers()
-	manager, err := session.NewManager(session.Deps{
-		Dir:       a.paths.sessions(),
-		Provider:  providers,
-		Window:    a.paths.window,
-		UserHome:  a.paths.UserHome,
-		ConfigDir: a.paths.ConfigDir,
-		Subagents: subagent.New(a.paths.socket()),
-		Tailnet:   daemon.Available,
-
-		Annotations: a.paths.annotations(a.io.Getenv),
-	})
+	manager, store, err := a.manager(providers, daemon)
 	if err != nil {
 		return err
 	}
@@ -63,8 +55,8 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	options := server.Options{
 		Config: server.Config{
 			Sessions: manager, Defaults: defaults, Dir: dir, Build: a.build,
-			Results: results,
-			Models:  a.paths.models(defaults, a.paths.routines(a.io.Getenv).Model),
+			Results: results, Memory: store,
+			Models: a.paths.models(defaults, a.paths.routines(a.io.Getenv).Model),
 		},
 		Routines: a.scheduler(results, providers),
 		Lock:     a.paths.lock(),
@@ -86,6 +78,42 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		return nil
 	}
 	return err
+}
+
+// manager returns the session manager of a server and its memory store,
+// nil when memory is off.
+func (a *app) manager(
+	providers func(event.Settings) (llm.Provider, error),
+	daemon *tailnet.Daemon,
+) (*session.Manager, *memory.Store, error) {
+	store, err := a.memoryStore()
+	if err != nil {
+		return nil, nil, err
+	}
+	manager, err := session.NewManager(session.Deps{
+		Dir:       a.paths.sessions(),
+		Provider:  providers,
+		Window:    a.paths.window,
+		UserHome:  a.paths.UserHome,
+		ConfigDir: a.paths.ConfigDir,
+		Subagents: subagent.New(a.paths.socket()),
+		Tailnet:   daemon.Available,
+
+		Annotations: a.paths.annotations(a.io.Getenv),
+		Memory:      store,
+	})
+	return manager, store, err
+}
+
+// memoryStore opens the machine and project facts under the state
+// directory, or returns nil when memory is off.
+func (a *app) memoryStore() (*memory.Store, error) {
+	if !a.paths.memory(a.io.Getenv) {
+		return nil, nil
+	}
+	hostname, _ := os.Hostname()
+	name, _, _ := strings.Cut(strings.ToLower(hostname), ".")
+	return memory.Open(filepath.Join(a.paths.State, "memory"), name)
 }
 
 // announce tells the user how to connect a client to this server.

@@ -136,6 +136,16 @@ func (p paths) annotations(getenv func(string) string) bool {
 	return file.Annotations || getenv("EV_ANNOTATIONS") == "on"
 }
 
+// memory reports whether sessions keep memory: on unless
+// ~/.ev/settings.json says "memory": false or EV_MEMORY=off.
+func (p paths) memory(getenv func(string) string) bool {
+	var file struct {
+		Memory *bool `json:"memory"`
+	}
+	readJSON(filepath.Join(p.ConfigDir, "settings.json"), &file)
+	return (file.Memory == nil || *file.Memory) && getenv("EV_MEMORY") != "off"
+}
+
 // readJSON decodes an optional config file into v; a missing or invalid
 // file leaves v as it is.
 func readJSON(path string, v any) {

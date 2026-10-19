@@ -120,6 +120,16 @@ appear in the parent, such as
 `approve subagent on xps 9c0d11aa2b3c: run make test? [y/N]`. Subagents
 cannot start subagents.
 
+## Memory
+
+The model keeps short facts that save work later, with a `memory` tool,
+at three levels: the session (it outlives compaction), the project (every
+checkout of the repository, on every machine), and the machine
+(toolchains, paths, quirks). A pitfall one session solved, such as "tests
+need `TZ=UTC`", reaches the next session in that project at its first
+turn. ev refuses facts that look like secrets. To turn memory off, set
+`"memory": false` in `~/.ev/settings.json`, or `EV_MEMORY=off`.
+
 ## Routines
 
 The server labels your sessions as they run: a cheap model
@@ -134,7 +144,8 @@ true}` in `~/.ev/settings.json`, or `EV_ROUTINES=off`, to stop it, and
 
 ev keeps its state in `$EV_STATE` (default `~/.local/state/ev`): the local
 socket, the server lock and log, the server token, the remotes, one log
-per session in `sessions/`, and the results of routines in `routines/`. It reads `~/.ev/settings.json`,
+per session in `sessions/`, the results of routines in `routines/`, and the
+machine and project facts in `memory/`. It reads `~/.ev/settings.json`,
 `~/.ev/models.json`, `~/.ev/AGENTS.md`, and the `AGENTS.md` files of your
 projects, and never changes them. `$EV_HOME` moves `~/.ev`.
 
