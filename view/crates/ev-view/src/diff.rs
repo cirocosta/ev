@@ -13,6 +13,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, div, prelude::FluentBuilder, px,
 };
 
+use crate::border;
 use crate::cards;
 use crate::theme;
 
@@ -319,7 +320,7 @@ pub fn shown(diff: &Diff, full: bool) -> (usize, usize) {
 }
 
 /// A row of the diff's box, hung from the rule under its call's mark.
-fn frame(edge: Edge, body: impl IntoElement) -> Div {
+fn frame(edge: Edge, body: impl IntoElement) -> impl IntoElement {
     let inner = div()
         .border_x_1()
         .border_color(theme::border())
@@ -328,14 +329,16 @@ fn frame(edge: Edge, body: impl IntoElement) -> Div {
         .when(edge.first, |b| b.border_t_1().rounded_t(px(8.)).pt_1())
         .when(edge.last, |b| b.border_b_1().rounded_b(px(8.)).pb_1())
         .child(body);
-    div()
-        .ml(px(cards::MARK_CENTER))
-        .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
-        .border_l_1()
-        .border_color(theme::border())
-        .when(edge.first, Styled::pt_1)
-        .when(edge.last, Styled::pb_2)
-        .child(inner)
+    border::single(
+        div()
+            .ml(px(cards::MARK_CENTER))
+            .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
+            .border_l_1()
+            .border_color(theme::border())
+            .when(edge.first, Styled::pt_1)
+            .when(edge.last, Styled::pb_2)
+            .child(border::single(inner)),
+    )
 }
 
 /// What a line's row adds to the line: the button that opens a comment
@@ -359,18 +362,24 @@ pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge, extra: Extra) 
         Some(line) => line_body(diff, line),
         None => div(),
     };
-    let line = div().id(ElementId::NamedChild(Box::new(id.clone()), "line".into()));
+    // the line takes the wheel itself: its body needs no id of its own.
+    let line = div()
+        .id(ElementId::NamedChild(Box::new(id), "line".into()))
+        .on_scroll_wheel(sideways(diff));
     let line = match extra.on_hover {
         Some(on_hover) => line.on_hover(on_hover),
         None => line.group(crate::comments::GROUP),
     };
-    let line = line.relative().child(scroller(diff, id, body)).children(
+    let line = line.relative().child(body).children(
         extra
             .button
             .map(|b| div().absolute().top(px(1.)).left(px(4.)).child(b)),
     );
-    let below = (!extra.below.is_empty()).then(|| div().px_2().children(extra.below));
-    frame(edge, div().child(line).children(below)).into_any_element()
+    if extra.below.is_empty() {
+        return frame(edge, line).into_any_element();
+    }
+    let below = div().px_2().children(extra.below);
+    frame(edge, div().child(line).child(below)).into_any_element()
 }
 
 /// One line of a diff as it reads, without its row's frame.
@@ -435,8 +444,16 @@ pub fn block(diff: &Rc<Diff>, id: &str, full: bool) -> Div {
 /// Scrolls the code of every row of a diff sideways together, on a
 /// sideways swipe or Shift with the wheel.
 fn scroller(diff: &Rc<Diff>, id: ElementId, body: Div) -> impl IntoElement {
+    body.id(id).on_scroll_wheel(sideways(diff))
+}
+
+/// What a wheel does over a line of `diff`: a sideways swipe, or Shift
+/// with the wheel, scrolls the code of every row.
+fn sideways(
+    diff: &Rc<Diff>,
+) -> impl Fn(&gpui::ScrollWheelEvent, &mut gpui::Window, &mut gpui::App) + 'static {
     let diff = Rc::clone(diff);
-    body.id(id).on_scroll_wheel(move |e, window, cx| {
+    move |e, window, cx| {
         let delta = e.delta.pixel_delta(px(LINE));
         let (x, y) = (f32::from(delta.x), f32::from(delta.y));
         let x = if e.modifiers.shift && x == 0. { y } else { x };
@@ -452,7 +469,7 @@ fn scroller(diff: &Rc<Diff>, id: ElementId, body: Div) -> impl IntoElement {
             window.refresh();
         }
         cx.stop_propagation();
-    })
+    }
 }
 
 /// The width of a line number column.
@@ -484,15 +501,17 @@ fn number(diff: &Diff, n: Option<u64>) -> Div {
 
 /// The bar at the left of a changed line: solid when added, dashed when
 /// removed.
-fn bar(kind: Kind) -> Div {
+fn bar(kind: Kind) -> AnyElement {
     let bar = div().w(px(3.)).h_full().flex_none();
     match kind {
-        Kind::Added => bar.bg(theme::added()),
-        Kind::Removed => bar
-            .border_l_2()
-            .border_dashed()
-            .border_color(theme::removed()),
-        Kind::Context => bar,
+        Kind::Added => bar.bg(theme::added()).into_any_element(),
+        Kind::Removed => border::single(
+            bar.border_l_2()
+                .border_dashed()
+                .border_color(theme::removed()),
+        )
+        .into_any_element(),
+        Kind::Context => bar.into_any_element(),
     }
 }
 

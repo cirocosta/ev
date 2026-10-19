@@ -10,6 +10,7 @@ use gpui::{
     ParentElement, SharedString, Stateful, Styled, div, prelude::*, px, relative,
 };
 
+use crate::border;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
 use crate::theme;
@@ -613,13 +614,15 @@ pub fn tests(
 
 /// A row under a call, hung from a thin rule under its mark.
 pub fn hang(body: impl IntoElement) -> AnyElement {
-    div()
-        .ml(px(MARK_CENTER))
-        .pl(px(MARK_WIDTH - MARK_CENTER - 1.))
-        .border_l_1()
-        .border_color(theme::border())
-        .child(body)
-        .into_any_element()
+    border::single(
+        div()
+            .ml(px(MARK_CENTER))
+            .pl(px(MARK_WIDTH - MARK_CENTER - 1.))
+            .border_l_1()
+            .border_color(theme::border())
+            .child(body),
+    )
+    .into_any_element()
 }
 
 /// The width of the column that holds a test row's icon.
@@ -803,7 +806,7 @@ pub fn plan(
             .child(plan.goal.clone())
     });
     card.children(goal)
-        .child(
+        .child(border::single(
             div()
                 .ml(px(MARK_CENTER))
                 .pl(px(MARK_WIDTH - MARK_CENTER - 1.))
@@ -817,7 +820,7 @@ pub fn plan(
                         .enumerate()
                         .map(|(i, step)| steps(i, plan_step(step))),
                 ),
-        )
+        ))
         .into_any_element()
 }
 
@@ -1013,7 +1016,7 @@ fn expanded_body(
     row: usize,
     full: bool,
     show_all: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> Div {
+) -> border::Single {
     // output hangs from a thin rule under its mark, as a quote does.
     let panel = div()
         .ml(px(MARK_CENTER))
@@ -1060,11 +1063,11 @@ fn expanded_body(
             command,
             output: out,
         } => {
-            let content = panel_box.child(
+            let content = panel_box.child(border::single(
                 output_block(command_text(command), theme::text())
                     .border_b_1()
                     .border_color(theme::border()),
-            );
+            ));
             if empty(out) {
                 content.child(output_block("no output".into(), theme::faint()))
             } else {
@@ -1081,13 +1084,15 @@ fn expanded_body(
                     .on_click(move |e, w, cx| show_diff(e, w, cx))
                     .child(format!("Show all ({hidden} more lines)"))
             });
-            return panel
-                .child(block)
-                .children(link.map(|l| div().flex().child(l)));
+            return border::single(
+                panel
+                    .child(block)
+                    .children(link.map(|l| div().flex().child(l))),
+            );
         }
     };
     // the box fits its output, as a code block in a message does.
-    panel.child(div().flex().child(content))
+    border::single(panel.child(div().flex().child(content)))
 }
 
 fn command_text(command: &str) -> String {
@@ -1391,7 +1396,7 @@ pub fn recalled(
                         ))),
                 )
         });
-        card = card.child(
+        card = card.child(border::single(
             div()
                 .ml(px(MARK_CENTER))
                 .pl(px(MARK_WIDTH - MARK_CENTER))
@@ -1400,7 +1405,7 @@ pub fn recalled(
                 .flex()
                 .flex_col()
                 .children(facts),
-        );
+        ));
     }
     card.into_any_element()
 }
