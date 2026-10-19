@@ -41,6 +41,8 @@ pub struct Attaching {
 
 impl Attaching {
     pub fn new(cx: &mut Context<SessionView>) -> Self {
+        // textures stay in every window's atlas until dropped.
+        cx.on_release(|view, cx| view.attaching.free(cx)).detach();
         Self {
             pending: Vec::new(),
             pasted: 0,
@@ -51,6 +53,21 @@ impl Attaching {
             preview: None,
             opened: 0,
             focus: cx.focus_handle(),
+        }
+    }
+
+    /// Frees the textures of every thumbnail and chip from the GPU.
+    fn free(&mut self, cx: &mut gpui::App) {
+        let thumbs = self.thumbs.drain().filter_map(|(_, loaded)| match loaded {
+            Loaded::Ready(thumb) => Some(thumb),
+            Loaded::Loading | Loaded::Failed => None,
+        });
+        for thumb in thumbs {
+            cx.drop_image(thumb.image, None);
+            cx.drop_image(thumb.icon, None);
+        }
+        for icon in self.pending.drain(..).filter_map(|p| p.icon) {
+            cx.drop_image(icon, None);
         }
     }
 
@@ -336,7 +353,14 @@ impl SessionView {
     }
 
     pub fn remove_attachment(&mut self, key: u64, cx: &mut Context<Self>) {
-        self.attaching.pending.retain(|p| p.key != key);
+        let Some(at) = self.attaching.pending.iter().position(|p| p.key == key) else {
+            return;
+        };
+        let removed = self.attaching.pending.remove(at);
+        // an uploaded image's icon stays for the transcript; others go.
+        if let (Some(icon), false) = (removed.icon, matches!(removed.state, Upload::Ready(_))) {
+            cx.drop_image(icon, None);
+        }
         self.notice = None;
         cx.notify();
     }
