@@ -1,9 +1,30 @@
 ---
-status: draft
+status: partially implemented
 created: 2026-10-19
 ---
 
 # Annotations: marks in the model's answers
+
+## Current implementation
+
+This is a historical proposal and evaluation record, not the current API
+specification. The implementation ships only part of the proposal:
+
+- Opt-in server-side `ref` and file marks are implemented. Enable them with
+  `"annotations": true` in `~/.ev/settings.json` or `EV_ANNOTATIONS=on`.
+- `ref` resolves shell results, not subagent ids. It uses post-compaction
+  history: the latest run and subsequent polls/stops, or the latest matching
+  result alone if the run is no longer present.
+- The recorded schema uses `invalid` for a rejected mark, not the proposed
+  `valid` flag. See `internal/event/event.go` and `internal/mark/mark.go`, or
+  [the current design](../design.md#the-log), for the shipped fields.
+- The terminal displays `ev:` links as plain words and retains file links;
+  the tags and footer described below are not implemented.
+- Uncertainty kinds (`unsure`, `assume`, `decide`) remain parked and are
+  rejected as unsupported. Their cards and resolution events/endpoint below
+  are proposals, not shipped functionality.
+
+The original proposal and research follow unchanged.
 
 ## Summary
 

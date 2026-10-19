@@ -1,10 +1,15 @@
 ---
-status: ready
+status: implemented
 created: 2026-10-18
 updated: 2026-10-18
 ---
 
 # Subagents on any machine
+
+**Status: implemented; historical PRD.** The problem statement, plan, and
+progress log below describe the original work. Unchecked acceptance items
+are not evidence of completed verification. See [the current design](../design.md#subagents)
+and `internal/subagent` for the shipped behavior.
 
 ## 1. Purpose
 

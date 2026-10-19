@@ -2,6 +2,11 @@
 
 ## Checks
 
+Install Go 1.27.1 or newer (see `go.mod`) and
+[golangci-lint v2](https://golangci-lint.run/docs/welcome/install/), built
+with a Go version that supports this module. Both `make fmt` and
+`make check` require `golangci-lint` on `PATH`; they do not install it.
+
 ```sh
 make fmt check test
 make view-check view-test   # after changes under view/
@@ -66,14 +71,16 @@ body. The command:
   a few cases rather than every run of one;
 - fails when a case's p95 is more than 30% (or the case's own
   tolerance) and 50 us over `view/perf-baseline.json`, when its max
-  doubles and grows by 1 ms (a new class of slow frames), or when its
+  more than doubles and grows by more than 1 ms, with at least 20 samples
+  in both runs (a new class of slow frames), or when its
   p95 is over the case's absolute budget;
 - waits up to 30 s when the 1-minute load (`sysctl vm.loadavg`) is over
   3, then only warns about regressions and budgets, as it does when the
   load rises over 4 during the run: other builds make the numbers
   meaningless;
-- only warns against baseline entries marked `provisional`: those were
-  recorded on a busy machine;
+- only warns about baseline p95/max regressions for entries marked
+  `provisional`: those were recorded on a busy machine. Absolute budgets
+  still fail on a quiet machine;
 - holds `/tmp/ev-perf.lock` (the directory holds its pid) so that two
   runs on one machine, from any checkout, never overlap. Scripts that
   time the viewer some other way take the same lock.
