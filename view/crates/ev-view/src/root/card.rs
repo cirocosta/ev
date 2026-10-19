@@ -29,7 +29,7 @@ const CARD_WIDTH: f32 = 316.;
 const META: f32 = 12.;
 
 /// What a card or menu can do to a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Act {
     Open,
     Approve(String),
@@ -46,8 +46,7 @@ pub enum Act {
 }
 
 impl Act {
-    /// The action's name among those of one session, for arming and
-    /// sending state.
+    /// The action's name among those of one session, for element ids.
     fn name(&self) -> String {
         match self {
             Act::Open => "open".into(),
@@ -170,7 +169,6 @@ impl Root {
         let (Some(s), Some(client)) = (self.listed(&key).cloned(), self.client(&key.0)) else {
             return;
         };
-        let name = format!("{}/{}/{}", key.0, key.1, act.name());
         let claim = act.needs_control() && takes(&s, &client).is_some();
         // archiving stops what runs in the session and its subagents, so
         // it asks first, as taking control does.
@@ -178,8 +176,8 @@ impl Root {
             && self.archive_tree(&key).iter().any(|(k, s)| {
                 s.status == "running" || self.client(&k.0).is_some_and(|c| takes(s, &c).is_some())
             });
-        if (claim || stops) && self.armed.as_ref() != Some(&name) {
-            self.armed = Some(name);
+        if (claim || stops) && !self.is_armed(&key, &act) {
+            self.armed = Some((key, act));
             cx.notify();
             return;
         }
@@ -218,11 +216,10 @@ impl Root {
                         continue;
                     };
                     let claim = takes(&s, &client).is_some();
-                    let name = format!("{}/{}/archive", k.0, k.1);
-                    self.send(k, Act::Archive, name, claim, client, cx);
+                    self.send(k, Act::Archive, claim, client, cx);
                 }
             }
-            act => self.send(key, act, name, claim, client, cx),
+            act => self.send(key, act, claim, client, cx),
         }
     }
 
@@ -251,16 +248,9 @@ impl Root {
 
     /// Sends an action to the session's server, taking control first when
     /// `claim`, and shows its effect before the next listing does.
-    fn send(
-        &mut self,
-        key: Key,
-        act: Act,
-        name: String,
-        claim: bool,
-        client: Client,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.sending.insert(name.clone()) {
+    fn send(&mut self, key: Key, act: Act, claim: bool, client: Client, cx: &mut Context<Self>) {
+        let pending = (key.clone(), act.clone());
+        if !self.sending.insert(pending.clone()) {
             return;
         }
         self.menu = None;
@@ -278,7 +268,7 @@ impl Root {
                 })
                 .await;
             let _ = this.update(cx, |root, cx| {
-                root.sending.remove(&name);
+                root.sending.remove(&pending);
                 match result {
                     Ok(()) => root.applied(&key, &act, cx),
                     Err(err) => {
@@ -433,10 +423,7 @@ impl Root {
         } else {
             return None;
         }
-        let armed = self
-            .armed
-            .as_ref()
-            .is_some_and(|a| a.starts_with(&format!("{}/{}/", key.0, key.1)));
+        let armed = self.armed.as_ref().is_some_and(|(k, _)| k == key);
         let note = match takes(s, client) {
             Some(who) if armed => Some(format!(
                 "{} has control; click again to take it",
@@ -582,12 +569,17 @@ impl Root {
         )
     }
 
+    /// Whether `act` on `key` waits for a second click.
+    pub(super) fn is_armed(&self, key: &Key, act: &Act) -> bool {
+        self.armed
+            .as_ref()
+            .is_some_and(|(k, a)| k == key && a == act)
+    }
+
+    /// Whether `act` on `key` is on its way, and whether it is armed.
     fn state(&self, key: &Key, act: &Act) -> (bool, bool) {
-        let name = format!("{}/{}/{}", key.0, key.1, act.name());
-        (
-            self.sending.contains(&name),
-            self.armed.as_ref() == Some(&name),
-        )
+        let busy = self.sending.iter().any(|(k, a)| k == key && a == act);
+        (busy, self.is_armed(key, act))
     }
 
     /// A solid button that decides: the primary one in attention blue.

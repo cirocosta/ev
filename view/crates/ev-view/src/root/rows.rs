@@ -426,8 +426,8 @@ impl Root {
             .then(|| self.card(&key, cx))
             .flatten();
         let unread = mark == Mark::Unread;
+        let armed = self.is_armed(&key, &card::Act::Archive);
         let (hover_key, menu_key) = (key.clone(), key);
-        let armed = self.armed.as_deref() == Some(&format!("{machine}/{}/archive", s.id));
         let archive = (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx));
         let stale = self.stale(&machine);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
