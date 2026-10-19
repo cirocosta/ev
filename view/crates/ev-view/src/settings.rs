@@ -1,6 +1,10 @@
 //! Local disk settings; independent of the selected server.
 mod store;
-use crate::{editor::Editor, theme};
+use crate::{
+    editor::Editor,
+    icons::{self, Icon},
+    theme,
+};
 use gpui::{
     App, Bounds, Context, Entity, Focusable, Global, Subscription, TitlebarOptions, Window,
     WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::*, px, size,
@@ -21,11 +25,11 @@ pub fn open(cx: &mut App) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(620.), px(700.)),
+                size(px(580.), px(520.)),
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Settings (local)".into()),
+                title: Some("Settings".into()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -37,48 +41,96 @@ pub fn open(cx: &mut App) {
         Err(e) => eprintln!("Settings: {e}"),
     }
 }
+enum SettingsEvent {
+    CloseSaved,
+    RestoreFocus,
+}
+impl gpui::EventEmitter<SettingsEvent> for Settings {}
+const EFFORT_LABELS: [&str; 5] = ["Use default", "Minimal", "Low", "Medium", "High"];
+const EFFORTS: [&str; 5] = ["", "minimal", "low", "medium", "high"];
+// these independent flags describe the form, disk operation, and transient UI.
+#[allow(clippy::struct_excessive_bools)]
 struct Settings {
     scroll: gpui::ScrollHandle,
+    model_scroll: gpui::ScrollHandle,
+    menu_height: gpui::Pixels,
     fields: Vec<Entity<Editor>>,
     controls: Vec<gpui::FocusHandle>,
     off: bool,
     snapshot: Option<store::Snapshot>,
     status: String,
-    path_label: String,
+    conflict: bool,
+    confirming: bool,
+    close_after_save: bool,
+    effort_open: bool,
+    model_open: Option<usize>,
+    model_index: usize,
+    models: Vec<String>,
+    effort_index: usize,
     busy: bool,
     _subscriptions: Vec<Subscription>,
 }
 impl Settings {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fields: Vec<_> = (0..4)
-            .map(|_| cx.new(|cx| Editor::new("Inherit (blank)", cx).single_line()))
+            .map(|_| cx.new(|cx| Editor::new("Use default", cx).single_line()))
             .collect();
-        window.focus(&fields[0].focus_handle(cx));
+
         let mut subscriptions = Vec::new();
-        for field in &fields {
-            subscriptions.push(cx.observe(field, |_, _, cx| cx.notify()));
+        for (index, field) in fields.iter().enumerate() {
+            subscriptions.push(cx.observe(field, move |this, _, cx| {
+                if this.model_open == Some(index) {
+                    this.model_index = this.models.len() + 1;
+                }
+                cx.notify();
+            }));
         }
+        subscriptions.push(cx.subscribe_in(
+            &cx.entity(),
+            window,
+            |this, _, event: &SettingsEvent, window, cx| match event {
+                SettingsEvent::CloseSaved => window.remove_window(),
+                SettingsEvent::RestoreFocus => {
+                    if let Some(handle) = this.handles(cx).first() {
+                        window.focus(handle);
+                    }
+                }
+            },
+        ));
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, Settings::allow_close).unwrap_or(true)
         });
         let mut this = Self {
             scroll: gpui::ScrollHandle::new(),
-            controls: (0..4).map(|_| cx.focus_handle()).collect(),
+            model_scroll: gpui::ScrollHandle::new(),
+            menu_height: px(260.),
+            controls: (0..10).map(|_| cx.focus_handle()).collect(),
             fields,
             off: false,
             snapshot: None,
             status: String::new(),
-            path_label: "Locating local settings...".into(),
+            conflict: false,
+            confirming: false,
+            close_after_save: false,
+            effort_open: false,
+            model_open: None,
+            model_index: 0,
+            models: Vec::new(),
+            effort_index: 0,
             busy: false,
             _subscriptions: subscriptions,
         };
+        window.focus(&this.controls[4]);
         this.load(cx);
         this
     }
     fn allow_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.busy || self.dirty(cx) {
-            self.status = "Save or discard edits before closing.".into();
+            self.confirming = true;
+            self.effort_open = false;
+            self.model_open = None;
+            self.sync_enabled(cx);
             cx.notify();
             false
         } else {
@@ -99,42 +151,233 @@ impl Settings {
     }
     fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.busy = busy;
-        for field in &self.fields {
-            field.update(cx, |editor, cx| editor.set_enabled(!busy, cx));
+        self.sync_enabled(cx);
+        cx.notify();
+    }
+    fn handles(&self, cx: &App) -> Vec<gpui::FocusHandle> {
+        if self.busy {
+            return Vec::new();
+        }
+        if self.confirming {
+            let mut handles = vec![self.controls[7].clone(), self.controls[8].clone()];
+            if self.dirty(cx) {
+                handles.push(self.controls[9].clone());
+            }
+            return handles;
+        }
+        let mut h = Vec::new();
+        if self.snapshot.is_some() {
+            h.push(self.controls[4].clone());
+            h.push(self.controls[5].clone());
+            h.push(self.controls[0].clone());
+            if !self.off {
+                h.push(self.controls[6].clone());
+                h.push(self.fields[3].focus_handle(cx));
+            }
+        }
+        if self.conflict || self.snapshot.is_none() {
+            h.push(self.controls[2].clone());
+        }
+        h.push(self.controls[3].clone());
+        if self.snapshot.is_some() && self.dirty(cx) {
+            h.push(self.controls[1].clone());
+        }
+        h
+    }
+    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if event.keystroke.modifiers.platform && key == "s" {
+            self.save(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.model_menu_key(key, window, cx) || self.effort_menu_key(key, window, cx) {
+            return;
+        }
+        self.form_key(event, window, cx);
+    }
+    fn model_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(field) = self.model_open
+            && matches!(key, "up" | "down" | "enter" | "escape" | "tab")
+        {
+            let count = self.models.len() + 2;
+            match key {
+                "up" => self.model_index = (self.model_index + count - 1) % count,
+                "down" => self.model_index = (self.model_index + 1) % count,
+                "enter" => self.select_model(field, window, cx),
+                _ => self.dismiss_model(window, cx),
+            }
+            self.model_scroll.scroll_to_item(self.model_index);
+            cx.notify();
+            cx.stop_propagation();
+            return true;
+        }
+        false
+    }
+    fn effort_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.effort_open && matches!(key, "up" | "down" | "enter" | "escape") {
+            match key {
+                "up" => self.effort_index = (self.effort_index + 4) % 5,
+                "down" => self.effort_index = (self.effort_index + 1) % 5,
+                "enter" => self.select_effort(self.effort_index, cx),
+                _ => self.effort_open = false,
+            }
+            window.focus(&self.controls[5]);
+            cx.notify();
+            cx.stop_propagation();
+            return true;
+        }
+        false
+    }
+    fn form_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let handles = self.handles(cx);
+        if handles.is_empty() {
+            return;
+        }
+        if key == "tab" {
+            self.focus_next(event.keystroke.modifiers.shift, window, cx);
+        } else if matches!(key, "space" | "enter")
+            || (key == "down" && self.controls[5].is_focused(window))
+        {
+            self.activate_focused(window, cx);
+        } else if key == "escape" {
+            self.confirming = false;
+            self.sync_enabled(cx);
+            if let Some(handle) = self.handles(cx).first() {
+                window.focus(handle);
+            }
+            cx.notify();
+        }
+    }
+    fn activate_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.controls.iter().position(|h| h.is_focused(window)) {
+            self.activate(i, window, cx);
+            cx.stop_propagation();
+        }
+    }
+    fn focus_next(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let handles = self.handles(cx);
+        let focused = handles.iter().position(|h| h.is_focused(window));
+        self.effort_open = false;
+        let next = match focused {
+            Some(i) if reverse => (i + handles.len() - 1) % handles.len(),
+            Some(i) => (i + 1) % handles.len(),
+            None if reverse => handles.len() - 1,
+            None => 0,
+        };
+        window.focus(&handles[next]);
+        cx.stop_propagation();
+    }
+    fn activate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .controls
+            .get(i)
+            .is_some_and(|handle| self.handles(cx).contains(handle))
+        {
+            return;
+        }
+        match i {
+            0 => self.toggle_updates(window, cx),
+            1 => self.save(cx),
+            2 => self.load(cx),
+            3 => {
+                if self.allow_close(cx) {
+                    window.remove_window();
+                }
+            }
+            4 | 6 => self.open_model(if i == 4 { 0 } else { 2 }, window, cx),
+            5 => {
+                self.model_open = None;
+                self.effort_open = !self.effort_open;
+                self.effort_index = EFFORTS
+                    .iter()
+                    .position(|v| *v == self.fields[1].read(cx).text())
+                    .unwrap_or(0);
+            }
+            7 => {
+                self.confirming = false;
+                self.sync_enabled(cx);
+                window.focus(&self.controls[4]);
+            }
+            8 => self.discard_and_close(window, cx),
+            9 => {
+                self.close_after_save = true;
+                self.save(cx);
+            }
+            _ => {}
         }
         cx.notify();
     }
-    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let handles: Vec<_> = self
-            .fields
+    fn toggle_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.off && self.changed_invalid_budget(cx) {
+            self.status = "Fix runs per hour before disabling automatic updates.".into();
+            window.focus(&self.fields[3].focus_handle(cx));
+            cx.notify();
+            return;
+        }
+        self.off = !self.off;
+        self.sync_enabled(cx);
+    }
+    fn open_model(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.effort_open = false;
+        self.model_open = Some(field);
+        self.model_index = self
+            .models
             .iter()
-            .map(|f| f.focus_handle(cx))
-            .chain(self.controls.iter().cloned())
-            .collect();
-        let focused = handles.iter().position(|h| h.is_focused(window));
-        let key = event.keystroke.key.as_str();
-        if key == "tab" {
-            let next = match focused {
-                Some(i) if event.keystroke.modifiers.shift => {
-                    (i + handles.len() - 1) % handles.len()
-                }
-                Some(i) => (i + 1) % handles.len(),
-                None => 0,
-            };
-            window.focus(&handles[next]);
-            cx.stop_propagation();
-        } else if matches!(key, "space" | "enter") && focused.is_some_and(|i| i >= 4) {
-            match focused.unwrap() {
-                4 if !self.busy => {
-                    self.off = !self.off;
-                    cx.notify();
-                }
-                5 => self.save(cx),
-                6 => self.load(cx),
-                7 => self.discard_and_close(window, cx),
-                _ => {}
-            }
-            cx.stop_propagation();
+            .position(|v| v == self.fields[field].read(cx).text())
+            .map_or_else(
+                || {
+                    if self.fields[field].read(cx).text().trim().is_empty() {
+                        0
+                    } else {
+                        self.models.len() + 1
+                    }
+                },
+                |i| i + 1,
+            );
+        self.model_scroll.scroll_to_item(self.model_index);
+        window.focus(&self.fields[field].focus_handle(cx));
+    }
+    fn dismiss_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.model_open.take() {
+            window.focus(&self.controls[if field == 0 { 4 } else { 6 }]);
+        }
+        cx.notify();
+    }
+    fn select_model(&mut self, field: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let value = if self.model_index == 0 {
+            String::new()
+        } else if let Some(value) = self.models.get(self.model_index - 1) {
+            value.clone()
+        } else {
+            self.fields[field].read(cx).text().to_string()
+        };
+        self.fields[field].update(cx, |e, cx| e.set_text(&value, cx));
+        self.dismiss_model(window, cx);
+    }
+    fn select_effort(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.fields[1].update(cx, |e, cx| e.set_text(EFFORTS[i], cx));
+        self.effort_open = false;
+    }
+    fn changed_invalid_budget(&self, cx: &App) -> bool {
+        let value = self.fields[3].read(cx).text().trim();
+        let changed = self
+            .snapshot
+            .as_ref()
+            .is_none_or(|s| s.form.budget != value);
+        changed && !value.is_empty() && value.parse::<i64>().ok().is_none_or(|n| n <= 0)
+    }
+    fn sync_enabled(&mut self, cx: &mut Context<Self>) {
+        for (i, field) in self.fields.iter().enumerate() {
+            let enabled =
+                !(self.busy || self.confirming || self.snapshot.is_none() || (self.off && i >= 2));
+            field.update(cx, |e, cx| e.set_enabled(enabled, cx));
         }
     }
     fn form(&self, cx: &App) -> store::Form {
@@ -151,17 +394,19 @@ impl Settings {
             return;
         }
         self.set_busy(true, cx);
-        let task = cx.background_executor().spawn(async {
-            match store::path() {
-                Ok(path) => (path.display().to_string(), store::load(path)),
-                Err(error) => ("Settings path unavailable".into(), Err(error)),
-            }
+        let path = self.snapshot.as_ref().map(|snapshot| snapshot.path.clone());
+        let task = cx.background_executor().spawn(async move {
+            let snapshot = path.map_or_else(store::path, Ok).and_then(store::load);
+            let models = snapshot
+                .as_ref()
+                .map_or_else(|_| Vec::new(), |s| store::models(&s.path));
+            (snapshot, models)
         });
         cx.spawn(async move |this, cx| {
-            let (path, result) = task.await;
+            let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.path_label = path;
-                this.finish(result, cx);
+                this.models = result.1;
+                this.finish(result.0, cx);
             });
         })
         .detach();
@@ -180,22 +425,29 @@ impl Settings {
                 }
                 self.off = f.off;
                 self.snapshot = Some(snapshot);
-                self.status = "Loaded from disk".into();
+                self.status.clear();
+                self.conflict = false;
+                self.confirming = false;
             }
             Err(e) => self.status = e,
         }
+        self.sync_enabled(cx);
         cx.notify();
     }
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || !self.dirty(cx) {
             return;
         }
         let Some(snapshot) = self.snapshot.clone() else {
             return;
         };
         let form = self.form(cx);
-        if let Err(e) = store::validate(&form) {
+        if let Err(e) = store::validate_changes(&snapshot.form, &form) {
             self.status = e;
+            self.close_after_save = false;
+            self.confirming = false;
+            self.sync_enabled(cx);
+            cx.emit(SettingsEvent::RestoreFocus);
             cx.notify();
             return;
         }
@@ -210,9 +462,20 @@ impl Settings {
                 match result {
                     Ok(snapshot) => {
                         this.finish(Ok(snapshot), cx);
-                        this.status = "Saved. Restart the local ev server to apply.".into();
+                        this.status = "Saved. Restart the local server to apply.".into();
+                        if this.close_after_save {
+                            this.close_after_save = false;
+                            cx.emit(SettingsEvent::CloseSaved);
+                        }
                     }
-                    Err(error) => this.status = error,
+                    Err(error) => {
+                        this.conflict = error == "Settings changed on disk. Reload before saving";
+                        this.close_after_save = false;
+                        this.status = error;
+                        this.confirming = false;
+                        this.sync_enabled(cx);
+                        cx.emit(SettingsEvent::RestoreFocus);
+                    }
                 }
                 cx.notify();
             });
@@ -221,41 +484,310 @@ impl Settings {
     }
 }
 impl Settings {
-    fn form_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let labels = [
-            "New-session model",
-            "New-session effort",
-            "Background routines model",
-            "Background hourly budget",
-        ];
-        let fields = self.fields.iter().zip(labels).map(|(field, label)| {
-            let input = div()
-                .border_1()
-                .border_color(theme::border())
-                .p_2()
-                .child(field.clone());
-            div().flex().flex_col().gap_1().child(label).child(input)
-        });
-        let scope = "Saves this machine only. Restart the local server to apply. Existing sessions and remote servers are unchanged.";
-        let inheritance =
-            "Blank fields inherit server defaults. Environment overrides may still win.";
-        let content = div()
+    fn button(
+        &self,
+        id: usize,
+        label: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(("settings-action", id))
+            .track_focus(&self.controls[id])
+            .px_3()
+            .py_1p5()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus(|s| s.border_color(theme::accent()))
+            .text_color(if enabled {
+                theme::text()
+            } else {
+                theme::faint()
+            })
+            .when(enabled, |s| {
+                s.cursor_pointer().hover(|s| s.bg(theme::hover()))
+            })
+            .when(enabled && matches!(id, 1 | 9), |s| {
+                s.bg(theme::accent()).text_color(gpui::rgb(0x0020_1708))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if enabled {
+                    window.focus(&this.controls[id]);
+                    this.activate(id, window, cx);
+                }
+            }))
+            .child(label.to_string())
+    }
+    fn row(&self, i: usize, label: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let enabled =
+            !(self.busy || self.confirming || self.snapshot.is_none() || (self.off && i >= 2));
+        let control = div()
+            .id(("settings-field", i))
+            .track_focus(&self.fields[i].focus_handle(cx))
+            .w(px(238.))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .bg(theme::panel())
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(enabled, |s| s.focus(|s| s.border_color(theme::accent())))
+            .child(div().flex_1().min_w_0().child(self.fields[i].clone()));
+        let mut row = div().flex().flex_col().gap_1().child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .text_color(if enabled {
+                    theme::text()
+                } else {
+                    theme::faint()
+                })
+                .child(label.to_string())
+                .child(control),
+        );
+        let value = self.fields[i].read(cx).text();
+        if i == 3
+            && !value.trim().is_empty()
+            && value.trim().parse::<i64>().ok().is_none_or(|n| n <= 0)
+        {
+            row = row.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme::danger())
+                    .text_right()
+                    .child("Enter a positive whole number, or use default."),
+            );
+        }
+        if i != 3 && value.chars().any(char::is_control) {
+            row = row.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme::danger())
+                    .text_right()
+                    .child("Enter a single-line model ID."),
+            );
+        }
+        row
+    }
+    fn model_picker(&self, field: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let enabled =
+            !(self.busy || self.confirming || self.snapshot.is_none() || (field == 2 && self.off));
+        let value = self.fields[field].read(cx).text().to_string();
+        let mut picker = div().relative().w(px(238.)).min_w_0().child(
+            self.button(if field == 0 { 4 } else { 6 }, "", enabled, cx)
+                .w_full()
+                .min_w_0()
+                .bg(theme::panel())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(if value.is_empty() {
+                            "Use default".to_string()
+                        } else {
+                            value.clone()
+                        }),
+                )
+                .child(icons::icon(Icon::ChevronDown, 14., theme::muted())),
+        );
+        if self.model_open == Some(field) {
+            picker = picker.child(gpui::deferred(
+                gpui::anchored()
+                    .snap_to_window()
+                    .child(self.model_menu(field, cx)),
+            ));
+        }
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .text_color(if enabled {
+                theme::text()
+            } else {
+                theme::faint()
+            })
+            .child("Model")
+            .child(picker)
+    }
+    fn model_menu(&self, field: usize, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let value = self.fields[field].read(cx).text().to_string();
+        let options = std::iter::once("Use default".to_string())
+            .chain(self.models.iter().cloned())
+            .chain(std::iter::once("Use custom model ID".to_string()));
+        div()
+            .id("settings-model-menu")
+            .debug_selector(|| "settings-model-menu".into())
+            .w(px(300.))
+            .max_h(self.menu_height)
             .flex()
             .flex_col()
-            .gap_3()
-            .p_6()
-            .child(div().text_xl().child("Local settings"))
+            .p_1()
+            .rounded_lg()
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.dismiss_model(window, cx)))
             .child(
                 div()
-                    .min_w_0()
-                    .overflow_x_hidden()
-                    .child(self.path_label.clone()),
+                    .px_3()
+                    .py_2()
+                    .text_size(px(11.))
+                    .text_color(theme::muted())
+                    .child("Choose a local model or enter a custom ID"),
             )
-            .child(inheritance)
-            .children(fields)
-            .child(self.routines_toggle(cx))
-            .child("Includes labels, consolidation and Jev; not user-scheduled routines.")
-            .child(scope);
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(theme::panel())
+                    .child(self.fields[field].clone()),
+            )
+            .child(
+                div()
+                    .id(("model-options", field))
+                    .min_h_0()
+                    .max_h((self.menu_height - px(88.)).max(px(24.)))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.model_scroll)
+                    .children(options.enumerate().map(|(index, label)| {
+                        let selected = if index == 0 {
+                            value.is_empty()
+                        } else {
+                            self.models.get(index - 1).is_some_and(|v| v == &value)
+                        };
+                        div()
+                            .id(("model-option", index))
+                            .debug_selector(move || format!("settings-model-option-{index}"))
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .when(index == self.model_index, |s| s.bg(theme::selected()))
+                            .hover(|s| s.bg(theme::hover()))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.model_index = index;
+                                this.select_model(field, window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(label),
+                            )
+                            .when(selected, |s| {
+                                s.child(icons::icon(Icon::Check, 14., theme::accent()))
+                            })
+                    })),
+            )
+    }
+    fn effort(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let value = self.fields[1].read(cx).text().to_string();
+        let label = EFFORT_LABELS[EFFORTS.iter().position(|v| *v == value).unwrap_or(0)];
+        let mut picker = div().relative().w(px(238.)).child(
+            self.button(
+                5,
+                label,
+                !self.busy && !self.confirming && self.snapshot.is_some(),
+                cx,
+            )
+            .w_full()
+            .bg(theme::panel())
+            .flex()
+            .justify_between()
+            .child(icons::icon(Icon::ChevronDown, 14., theme::muted())),
+        );
+        if self.effort_open {
+            picker = picker.child(gpui::deferred(
+                gpui::anchored().snap_to_window().child(
+                    div()
+                        .id("settings-effort-menu")
+                        .debug_selector(|| "settings-effort-menu".into())
+                        .w(px(238.))
+                        .max_h(self.menu_height)
+                        .overflow_y_scroll()
+                        .p_1()
+                        .rounded_md()
+                        .bg(theme::raised())
+                        .border_1()
+                        .border_color(theme::border())
+                        .shadow_md()
+                        .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                            this.effort_open = false;
+                            window.focus(&this.controls[5]);
+                            cx.notify();
+                        }))
+                        .children(EFFORTS.iter().enumerate().map(|(i, value)| {
+                            div()
+                                .id(("effort-option", i))
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .when(i == self.effort_index, |s| s.bg(theme::selected()))
+                                .hover(|s| s.bg(theme::hover()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    window.focus(&this.controls[5]);
+                                    this.select_effort(i, cx);
+                                    cx.notify();
+                                }))
+                                .flex()
+                                .justify_between()
+                                .child(EFFORT_LABELS[i])
+                                .when(*value == self.fields[1].read(cx).text(), |s| {
+                                    s.child(icons::icon(Icon::Check, 14., theme::accent()))
+                                })
+                                .into_any_element()
+                        })),
+                ),
+            ));
+        }
+        div()
+            .flex()
+            .justify_between()
+            .items_center()
+            .child("Reasoning effort")
+            .child(picker)
+    }
+    fn section_heading(title: &str, description: &str) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title.to_string()),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::muted())
+                    .child(description.to_string()),
+            )
+    }
+    fn form_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("settings-form")
             .debug_selector(|| "settings-form".into())
@@ -263,96 +795,156 @@ impl Settings {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(content)
+            .child(
+                div()
+                    .p_8()
+                    .pt_5()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(Self::section_heading(
+                                "Sessions",
+                                "Defaults for new sessions.",
+                            ))
+                            .child(self.model_picker(0, cx))
+                            .child(self.effort(cx)),
+                    )
+                    .child(
+                        div()
+                            .pt_6()
+                            .border_t_1()
+                            .border_color(theme::border())
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(Self::section_heading(
+                                "Background work",
+                                "Session titles, summaries, and memory consolidation.",
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .id("automatic-updates-label")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.activate(0, window, cx);
+                                            }))
+                                            .child("Automatic updates"),
+                                    )
+                                    .child(self.routines_toggle(cx)),
+                            )
+                            .child(self.model_picker(2, cx))
+                            .child(self.row(3, "Runs per hour", cx)),
+                    ),
+            )
     }
     fn routines_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = if self.off {
-            "[ ] Background routines enabled"
-        } else {
-            "[x] Background routines enabled"
-        };
         div()
             .id("routines-enabled")
             .track_focus(&self.controls[0])
+            .w(px(36.))
+            .h(px(22.))
+            .p(px(3.))
+            .rounded_full()
             .border_1()
-            .border_color(theme::border())
-            .focus(|s| s.border_color(theme::accent()))
+            .border_color(gpui::transparent_black())
+            .focus(|s| s.border_color(theme::text()))
+            .bg(if self.off {
+                theme::selected()
+            } else {
+                theme::accent()
+            })
+            .flex()
+            .items_center()
+            .when(!self.off, gpui::Styled::justify_end)
+            .when(
+                self.busy || self.confirming || self.snapshot.is_none(),
+                |s| s.opacity(0.4),
+            )
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.controls[0]);
-                if !this.busy {
-                    this.off = !this.off;
-                    cx.notify();
-                }
+                this.activate(0, window, cx);
             }))
-            .child(label)
+            .child(div().size(px(14.)).rounded_full().bg(theme::raised()))
     }
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = !self.busy;
         div()
             .id("settings-footer")
             .debug_selector(|| "settings-footer".into())
             .flex_none()
-            .p_4()
+            .px_8()
+            .py_4()
+            .border_t_1()
+            .border_color(theme::border())
             .flex()
             .flex_col()
             .gap_2()
-            .child(if self.busy {
-                "Working..."
-            } else if self.dirty(cx) {
-                "Unsaved changes"
-            } else {
-                "No unsaved changes"
-            })
-            .child(self.status.clone())
-            .child(
+            .child(div().text_size(px(11.)).text_color(theme::muted()).child(
+                if self.status.is_empty() {
+                    "Applies to this Mac after restarting the local server.".to_string()
+                } else {
+                    self.status.clone()
+                },
+            ))
+            .child(if self.confirming {
                 div()
                     .flex()
-                    .gap_4()
+                    .flex_col()
+                    .gap_2()
+                    .child("Save changes before closing?")
                     .child(
                         div()
-                            .id("save-settings")
-                            .track_focus(&self.controls[1])
-                            .border_1()
-                            .border_color(theme::border())
-                            .focus(|s| s.border_color(theme::accent()))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                window.focus(&this.controls[1]);
-                                this.save(cx);
-                            }))
-                            .child("Save"),
+                            .flex()
+                            .justify_end()
+                            .gap_1()
+                            .child(self.button(7, "Keep editing", enabled, cx))
+                            .child(self.button(8, "Discard", enabled, cx))
+                            .child(self.button(9, "Save", enabled && self.dirty(cx), cx)),
                     )
-                    .child(
-                        div()
-                            .id("reload-settings")
-                            .track_focus(&self.controls[2])
-                            .border_1()
-                            .border_color(theme::border())
-                            .focus(|s| s.border_color(theme::accent()))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                window.focus(&this.controls[2]);
-                                this.load(cx);
-                            }))
-                            .child("Reload (discard edits)"),
-                    ),
-            )
-            .child(
-                div()
-                    .id("discard-close-settings")
-                    .track_focus(&self.controls[3])
-                    .border_1()
-                    .border_color(theme::border())
-                    .focus(|s| s.border_color(theme::accent()))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| this.discard_and_close(window, cx)))
-                    .child("Discard edits and close"),
-            )
+            } else {
+                div().flex().items_center().justify_end().child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .when(self.conflict || self.snapshot.is_none(), |s| {
+                            s.child(self.button(
+                                2,
+                                if self.conflict { "Reload" } else { "Retry" },
+                                enabled,
+                                cx,
+                            ))
+                        })
+                        .child(self.button(3, "Cancel", enabled, cx))
+                        .child(self.button(
+                            1,
+                            "Save",
+                            enabled && self.snapshot.is_some() && self.dirty(cx),
+                            cx,
+                        )),
+                )
+            })
     }
 }
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::set_appearance(window.appearance());
+        self.menu_height = (window.viewport_size().height - px(24.))
+            .min(px(260.))
+            .max(px(100.));
         div()
+            .font_family(theme::SANS)
+            .text_size(px(13.))
             .size_full()
             .bg(theme::ground())
             .text_color(theme::text())
@@ -385,24 +977,137 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
         view.update(cx, |this, cx| this.finish(store::load(path.clone()), cx));
+        view.update(cx, |this, _| this.model_open = Some(0));
+        cx.update(|window, cx| window.focus(&view.read(cx).fields[0].focus_handle(cx)));
         (view, cx, path)
+    }
+    #[gpui::test]
+    fn default_window_fits_all_settings_without_scrolling(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        cx.simulate_resize(size(px(580.), px(520.)));
+        view.update(cx, |this, cx| {
+            this.model_open = None;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        view.update(cx, |this, _| {
+            assert_eq!(this.scroll.max_offset().height, px(0.));
+        });
+    }
+    #[gpui::test]
+    fn unrelated_save_keeps_disabled_inherited_budget(cx: &mut TestAppContext) {
+        let (view, cx, path) = fixture(cx);
+        std::fs::write(&path, r#"{"routines":{"off":true,"budget":0}}"#).unwrap();
+        view.update(cx, |this, cx| this.finish(store::load(path.clone()), cx));
+        cx.simulate_input("new-model");
+        cx.simulate_keystrokes("cmd-s");
+        cx.run_until_parked();
+        let saved = store::load(path.clone()).unwrap();
+        assert_eq!(saved.form.model, "new-model");
+        assert_eq!(saved.form.budget, "0");
+        std::fs::remove_file(path).unwrap();
+    }
+    #[gpui::test]
+    fn escape_confirmation_restores_visible_focus(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        cx.simulate_input("unsaved");
+        view.update(cx, |this, cx| {
+            assert!(!this.allow_close(cx));
+        });
+        cx.update(|window, cx| window.focus(&view.read(cx).controls[8]));
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| assert!(view.read(cx).controls[4].is_focused(window)));
+        cx.update(|window, cx| view.update(cx, |this, cx| this.activate(8, window, cx)));
+        cx.cx.update(|cx| assert_eq!(cx.windows().len(), 1));
+    }
+    #[gpui::test]
+    fn opening_custom_model_preserves_value(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        cx.simulate_input("custom/not-in-catalog");
+        cx.simulate_keystrokes("escape enter enter");
+        view.update(cx, |this, cx| {
+            assert_eq!(this.form(cx).model, "custom/not-in-catalog");
+        });
+    }
+    #[gpui::test]
+    fn invalid_budget_cannot_be_hidden_by_toggle(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        view.update(cx, |this, cx| {
+            this.model_open = None;
+            this.fields[3].update(cx, |e, cx| e.set_text("invalid", cx));
+        });
+        cx.update(|window, cx| view.update(cx, |this, cx| this.activate(0, window, cx)));
+        view.update(cx, |this, cx| {
+            assert!(!this.off);
+            assert_eq!(this.form(cx).budget, "invalid");
+            assert!(this.status.contains("before disabling"));
+        });
+    }
+    #[gpui::test]
+    fn keyboard_model_selection_scrolls_into_view(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        view.update(cx, |this, _| {
+            this.models = (0..40).map(|i| format!("model-{i}")).collect();
+        });
+        cx.simulate_keystrokes("escape enter");
+        cx.update(|window, cx| window.draw(cx).clear());
+        for _ in 0..30 {
+            cx.simulate_keystrokes("down");
+            cx.update(|window, cx| window.draw(cx).clear());
+        }
+        let menu = cx.debug_bounds("settings-model-menu").unwrap();
+        let active = cx.debug_bounds("settings-model-option-30").unwrap();
+        assert!(active.top() >= menu.top());
+        assert!(active.bottom() <= menu.bottom());
+        view.update(cx, |this, _| assert!(this.model_scroll.offset().y < px(0.)));
+    }
+    #[gpui::test]
+    fn effort_menu_stays_in_short_window(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        cx.simulate_resize(size(px(420.), px(300.)));
+        view.update(cx, |this, cx| {
+            this.model_open = None;
+            this.effort_open = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let menu = cx
+            .debug_bounds("settings-effort-menu")
+            .expect("effort menu bounds");
+        assert!(menu.top() >= px(0.) && menu.bottom() <= px(300.));
+        assert!(menu.left() >= px(0.) && menu.right() <= px(420.));
+    }
+    #[gpui::test]
+    fn background_model_menu_stays_in_window(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        for (width, height) in [(580., 520.), (420., 300.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            view.update(cx, |this, cx| {
+                this.model_open = Some(2);
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            let menu = cx.debug_bounds("settings-model-menu").expect("menu bounds");
+            assert!(menu.top() >= px(0.) && menu.bottom() <= px(height));
+            assert!(menu.left() >= px(0.) && menu.right() <= px(width));
+        }
     }
     #[gpui::test]
     fn keyboard_can_edit_toggle_save_and_reverse(cx: &mut TestAppContext) {
         let (view, cx, path) = fixture(cx);
         cx.simulate_input("keyboard-model");
-        cx.simulate_keystrokes("tab tab tab tab space");
+        cx.simulate_keystrokes("tab tab tab space");
         view.update(cx, |this, _| assert!(this.off));
-        cx.simulate_keystrokes("tab enter");
+        cx.simulate_keystrokes("tab tab enter");
         cx.run_until_parked();
         let saved = store::load(path.clone()).unwrap();
         assert_eq!(saved.form.model, "keyboard-model");
         assert!(saved.form.off);
-        cx.simulate_keystrokes("shift-tab enter");
+        cx.simulate_keystrokes("shift-tab shift-tab enter");
         view.update(cx, |this, _| assert!(!this.off));
         cx.simulate_keystrokes("shift-tab");
         cx.update(|window, cx| {
-            assert!(view.read(cx).fields[3].focus_handle(cx).is_focused(window));
+            assert!(view.read(cx).controls[5].is_focused(window));
         });
         std::fs::remove_file(path).unwrap();
     }
@@ -410,11 +1115,9 @@ mod tests {
     fn saving_canonical_budget_leaves_form_clean_and_allows_close(cx: &mut TestAppContext) {
         let (view, cx, path) = fixture(cx);
         for budget in ["01", "+1"] {
-            cx.simulate_keystrokes("tab tab tab");
             view.update(cx, |this, cx| {
-                this.fields[3].update(cx, |editor, cx| editor.set_text("", cx));
+                this.fields[3].update(cx, |editor, cx| editor.set_text(budget, cx));
             });
-            cx.simulate_input(budget);
             view.update(cx, |this, cx| {
                 assert!(this.dirty(cx));
                 assert!(!this.allow_close(cx));
@@ -427,7 +1130,6 @@ mod tests {
                 assert!(!this.dirty(cx));
                 assert!(this.allow_close(cx));
             });
-            cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
         }
         std::fs::remove_file(path).unwrap();
     }
@@ -452,19 +1154,16 @@ mod tests {
         }
     }
     #[gpui::test]
-    fn form_scrolls_above_pinned_footer_with_long_paths(cx: &mut TestAppContext) {
+    fn form_scrolls_above_pinned_footer(cx: &mut TestAppContext) {
         let (view, cx, _) = fixture(cx);
-        view.update(cx, |this, cx| {
-            this.path_label = format!("/{}settings.json", "long-directory/".repeat(100));
-            cx.notify();
-        });
-        for (width, height) in [(620., 700.), (420., 400.)] {
+
+        for (width, height) in [(580., 520.), (420., 300.)] {
             cx.simulate_resize(size(px(width), px(height)));
             cx.update(|window, cx| window.draw(cx).clear());
             let form = cx.debug_bounds("settings-form").unwrap();
             let footer = cx.debug_bounds("settings-footer").unwrap();
             assert!(form.size.height > px(0.));
-            if height < 700. {
+            if height < 520. {
                 view.update(cx, |this, _| {
                     assert!(this.scroll.max_offset().height > px(0.));
                 });
@@ -480,10 +1179,171 @@ mod tests {
         cx.simulate_input("unsaved");
         view.update(cx, |this, cx| {
             assert!(!this.allow_close(cx));
-            assert!(this.status.contains("discard"));
+            assert!(this.confirming);
         });
-        cx.simulate_keystrokes("shift-tab enter");
+        cx.update(|window, cx| window.focus(&view.read(cx).controls[8]));
+        cx.simulate_keystrokes("enter");
         cx.cx.update(|cx| assert!(cx.windows().is_empty()));
+    }
+    #[gpui::test]
+    fn effort_picker_keyboard_commits_and_escape_preserves(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        cx.simulate_keystrokes("tab tab enter down down enter");
+        view.update(cx, |this, cx| {
+            assert_eq!(this.form(cx).effort, "low");
+            assert!(!this.effort_open);
+        });
+        cx.simulate_keystrokes("enter down escape");
+        view.update(cx, |this, cx| assert_eq!(this.form(cx).effort, "low"));
+        cx.simulate_keystrokes("enter up up enter");
+        view.update(cx, |this, cx| assert_eq!(this.form(cx).effort, ""));
+    }
+    #[gpui::test]
+    fn disabled_background_retains_values_and_skips_focus(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        view.update(cx, |this, cx| {
+            this.fields[2].update(cx, |e, cx| e.set_text("custom-background", cx));
+            this.fields[3].update(cx, |e, cx| e.set_text("123", cx));
+        });
+        cx.simulate_keystrokes("tab tab tab space tab");
+        cx.update(|window, cx| {
+            let this = view.read(cx);
+            assert!(this.off);
+            assert!(this.controls[3].is_focused(window));
+            assert_eq!(this.form(cx).routine_model, "custom-background");
+            assert_eq!(this.form(cx).budget, "123");
+        });
+    }
+    #[gpui::test]
+    fn close_save_waits_for_success_and_conflict_keeps_edits(cx: &mut TestAppContext) {
+        let (view, cx, path) = fixture(cx);
+        cx.simulate_input("custom-model");
+        std::fs::write(&path, "{}").unwrap();
+        view.update(cx, |this, cx| {
+            assert!(!this.allow_close(cx));
+        });
+        cx.update(|window, cx| window.focus(&view.read(cx).controls[9]));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.update(cx, |this, cx| {
+            assert!(this.conflict);
+            assert!(!this.close_after_save);
+            assert_eq!(this.form(cx).model, "custom-model");
+            assert!(!this.confirming);
+        });
+        cx.cx.update(|cx| assert_eq!(cx.windows().len(), 1));
+        cx.update(|window, cx| {
+            let this = view.read(cx);
+            assert!(this.handles(cx).iter().any(|h| h.is_focused(window)));
+        });
+        std::fs::remove_file(&path).unwrap();
+        view.update(cx, |this, cx| {
+            this.close_after_save = true;
+            this.save(cx);
+        });
+        cx.run_until_parked();
+        cx.cx.update(|cx| assert!(cx.windows().is_empty()));
+        assert_eq!(
+            store::load(path.clone()).unwrap().form.model,
+            "custom-model"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+    #[gpui::test]
+    fn command_save_and_default_reset(cx: &mut TestAppContext) {
+        let (view, cx, path) = fixture(cx);
+        cx.simulate_input("custom/model-id");
+        cx.simulate_keystrokes("cmd-s");
+        cx.run_until_parked();
+        assert_eq!(
+            store::load(path.clone()).unwrap().form.model,
+            "custom/model-id"
+        );
+        cx.simulate_keystrokes("tab enter down enter");
+        view.update(cx, |this, cx| assert_eq!(this.form(cx).model, ""));
+        cx.simulate_keystrokes("cmd-s");
+        cx.run_until_parked();
+        assert_eq!(store::load(path.clone()).unwrap().form.model, "");
+        std::fs::remove_file(path).unwrap();
+    }
+    #[gpui::test]
+    fn read_error_exposes_retry_and_disables_edits(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        view.update(cx, |this, cx| {
+            this.snapshot = None;
+            this.finish(Err("Cannot read settings".into()), cx);
+            assert_eq!(
+                this.handles(cx),
+                vec![this.controls[2].clone(), this.controls[3].clone()]
+            );
+        });
+        cx.simulate_input("blocked");
+        view.update(cx, |this, cx| assert_eq!(this.form(cx).model, ""));
+    }
+    #[gpui::test]
+    fn conflict_reload_replaces_edits_with_current_disk_snapshot(cx: &mut TestAppContext) {
+        let (view, cx, path) = fixture(cx);
+        cx.simulate_input("local-edit");
+        std::fs::write(&path, r#"{"model":"external-edit"}"#).unwrap();
+        view.update(cx, Settings::save);
+        cx.run_until_parked();
+        view.update(cx, |this, cx| {
+            assert!(this.conflict);
+            this.load(cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |this, cx| {
+            assert!(!this.conflict);
+            assert!(!this.dirty(cx));
+            assert_eq!(this.form(cx).model, "external-edit");
+        });
+        std::fs::remove_file(path).unwrap();
+    }
+    #[gpui::test]
+    fn model_menu_selects_local_default_and_custom_ids(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        view.update(cx, |this, _| {
+            this.models = vec!["provider/very-long-model-id".repeat(15)];
+        });
+        cx.simulate_keystrokes("tab enter down enter");
+        view.update(cx, |this, cx| {
+            assert_eq!(this.form(cx).model, this.models[0]);
+            assert!(this.model_open.is_none());
+        });
+        cx.simulate_keystrokes("enter up enter");
+        view.update(cx, |this, cx| assert_eq!(this.form(cx).model, ""));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("custom/new-id");
+        cx.simulate_keystrokes("enter");
+        view.update(cx, |this, cx| {
+            assert_eq!(this.form(cx).model, "custom/new-id");
+        });
+        cx.simulate_keystrokes("enter escape");
+        cx.update(|window, cx| assert!(view.read(cx).controls[4].is_focused(window)));
+    }
+    #[gpui::test]
+    fn close_save_validation_restores_editing(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        view.update(cx, |this, cx| {
+            this.fields[3].update(cx, |e, cx| e.set_text("invalid", cx));
+            assert!(!this.allow_close(cx));
+        });
+        cx.update(|window, cx| window.focus(&view.read(cx).controls[9]));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let this = view.read(cx);
+            assert!(!this.confirming);
+            assert!(!this.close_after_save);
+            assert_ne!(this.status, "");
+            assert!(this.handles(cx).iter().any(|h| h.is_focused(window)));
+            window.focus(&this.fields[3].focus_handle(cx));
+        });
+        view.update(cx, |this, cx| {
+            this.fields[3].update(cx, |e, cx| e.set_text("", cx));
+        });
+        cx.simulate_input("2");
+        view.update(cx, |this, cx| assert_eq!(this.form(cx).budget, "2"));
     }
     #[gpui::test]
     fn opening_settings_reuses_the_window(cx: &mut TestAppContext) {

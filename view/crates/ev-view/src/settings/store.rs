@@ -54,6 +54,25 @@ pub fn path() -> Result<PathBuf> {
         .ok_or("Cannot locate home directory")?;
     std::path::absolute(dir.join("settings.json")).map_err(|e| e.to_string())
 }
+// the local catalog offers choices, not a provider capability guarantee.
+pub fn models(settings: &Path) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Model {
+        id: String,
+    }
+    let entries = settings
+        .parent()
+        .and_then(|dir| fs::read(dir.join("models.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<Vec<Model>>(&bytes).ok())
+        .unwrap_or_default();
+    let mut models = Vec::new();
+    for entry in entries {
+        if !entry.id.trim().is_empty() && !models.contains(&entry.id) {
+            models.push(entry.id);
+        }
+    }
+    models
+}
 pub fn load(path: PathBuf) -> Result<Snapshot> {
     let bytes = read(&path)?;
     decode(path, bytes)
@@ -112,6 +131,22 @@ pub fn validate(form: &Form) -> Result<()> {
     }
     Ok(())
 }
+pub fn validate_changes(original: &Form, form: &Form) -> Result<()> {
+    let changed = |before: &String, after: &String| {
+        if before == after {
+            String::new()
+        } else {
+            after.clone()
+        }
+    };
+    validate(&Form {
+        model: changed(&original.model, &form.model),
+        effort: changed(&original.effort, &form.effort),
+        routine_model: changed(&original.routine_model, &form.routine_model),
+        budget: changed(&original.budget, &form.budget),
+        off: form.off,
+    })
+}
 pub fn save(snapshot: &Snapshot, form: &Form) -> Result<Snapshot> {
     save_with(snapshot, form, atomic)
 }
@@ -120,7 +155,7 @@ fn save_with(
     form: &Form,
     commit: impl FnOnce(&Snapshot, &[u8]) -> Result<()>,
 ) -> Result<Snapshot> {
-    validate(form)?;
+    validate_changes(&snapshot.form, form)?;
     let mut root = object(snapshot.bytes.as_deref().unwrap_or(b"{}"))?;
     let mut routines = nested(&root)?;
     if form.model != snapshot.form.model {
@@ -209,6 +244,34 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir.join("settings.json")
+    }
+    #[test]
+    fn unrelated_edit_preserves_nonpositive_inherited_budget() {
+        let path = fixture();
+        fs::write(&path, br#"{"routines":{"off":true,"budget":0}}"#).unwrap();
+        let snapshot = load(path.clone()).unwrap();
+        let mut form = snapshot.form.clone();
+        form.model = "custom".into();
+        let saved = save(&snapshot, &form).unwrap();
+        assert_eq!(saved.form.budget, "0");
+        form.budget = "-2".into();
+        assert!(save(&saved, &form).is_err());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn local_catalog_is_optional_and_deduplicated() {
+        let path = fixture();
+        assert_eq!(models(&path), Vec::<String>::new());
+        let catalog = path.with_file_name("models.json");
+        fs::write(
+            &catalog,
+            br#"[{"id":"custom","context_tokens":123},{"id":""},{"id":"custom"},{"id":"other"}]"#,
+        )
+        .unwrap();
+        assert_eq!(models(&path), ["custom", "other"]);
+        fs::write(&catalog, "not json").unwrap();
+        assert_eq!(models(&path), Vec::<String>::new());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
     #[test]
     fn save_keeps_its_own_bytes_after_another_writer_commits() {
