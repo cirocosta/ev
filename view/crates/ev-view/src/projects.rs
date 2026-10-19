@@ -69,6 +69,9 @@ pub fn cell_flex(text: impl Into<gpui::SharedString>) -> Div {
     div().flex_1().min_w_0().truncate().child(text.into())
 }
 
+/// Room for "12 · 3 active" in the Sessions column.
+const SESSIONS: f32 = 96.;
+
 fn table(projects: &[Project], names: &[String]) -> Div {
     if projects.is_empty() {
         return note("No sessions on this server");
@@ -78,7 +81,7 @@ fn table(projects: &[Project], names: &[String]) -> Div {
             .child(cell_flex("Project"))
             .child(cell(280., "Branch"))
             .child(cell(64., "Changes").text_right())
-            .child(cell(64., "Sessions").text_right()),
+            .child(cell(SESSIONS, "Sessions").text_right()),
     );
     for (p, name) in projects.iter().zip(names) {
         rows = rows.child(project_row(p, name));
@@ -119,7 +122,7 @@ fn project_row(p: &Project, name: &str) -> Div {
         )
         .child(branch)
         .child(changes.text_right())
-        .child(cell(64., sessions).text_right().text_color(theme::faint()))
+        .child(cell(SESSIONS, sessions).text_right().text_color(theme::faint()))
 }
 
 fn branch(git: &ev_client::Git) -> Div {
