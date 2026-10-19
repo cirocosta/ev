@@ -63,7 +63,9 @@ In a session:
 Commands: `/new`, `/resume [ID]`, `/close`, `/quit`, `/help`.
 `/model NAME` and `/effort LEVEL` change settings from the next turn on.
 `/goal OBJECTIVE` keeps the session working toward an objective (see
-[Goals](#goals)).
+[Goals](#goals)). `/voice` starts a spoken conversation with the session
+through the Mac's microphone; the voice delegates work to the session and
+speaks its results (see [docs/voice.md](docs/voice.md)).
 
 ```sh
 ev sessions                # list sessions
