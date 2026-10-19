@@ -702,6 +702,11 @@ func TestStatusCountsWaitingCalls(t *testing.T) {
 	statusEvery = 20 * time.Millisecond
 	w := newWorld(t)
 	ctx, cancel := context.WithCancel(t.Context())
+	// both calls end before the test does: their status rows read
+	// statusEvery, which the deferred restore writes, and they use the
+	// world that the cleanups close.
+	var calls sync.WaitGroup
+	defer calls.Wait()
 	defer cancel()
 	rows := make(chan string, 256)
 	session := event.NewID()
@@ -714,7 +719,7 @@ func TestStatusCountsWaitingCalls(t *testing.T) {
 			default:
 			}
 		}
-		go w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block"})
+		calls.Go(func() { w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block"}) })
 	}
 	deadline := time.After(10 * time.Second)
 	for {
