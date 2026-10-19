@@ -148,7 +148,7 @@ func (c *Consolidate) scope(id string) (scope, error) {
 	}
 	for key := range c.Store.Digests() {
 		if "project-"+hash(key) == id {
-			return scope{facts: c.Store.Facts(event.LevelProject, key, false)}, nil
+			return scope{facts: c.Store.Facts(event.LevelProject, key, false), project: key}, nil
 		}
 	}
 	if s, ok := c.session(id); ok {
@@ -346,10 +346,7 @@ func (c *Consolidate) propose(s scope, plan Consolidation, in func(string) (even
 	}
 	for _, f := range plan.Forget {
 		if fact, ok := in(f.ID); ok && !fact.Pinned {
-			record(memory.Proposal{
-				Kind: memory.ProposeForget, Fact: f.ID, Session: s.session,
-				Text: fact.Text, Reason: f.Reason,
-			})
+			record(forgetProposal(fact, s.session, f.Reason))
 		}
 	}
 	for _, p := range plan.Promote {
@@ -363,6 +360,19 @@ func (c *Consolidate) propose(s scope, plan Consolidation, in func(string) (even
 		}
 	}
 	return n
+}
+
+// forgetProposal proposes to forget fact, naming where its card shows:
+// its session, or its level and, for a project, the project.
+func forgetProposal(fact event.Fact, session, reason string) memory.Proposal {
+	p := memory.Proposal{
+		Kind: memory.ProposeForget, Fact: fact.ID, Session: session,
+		Level: fact.Level, Text: fact.Text, Reason: reason,
+	}
+	if fact.Level == event.LevelProject {
+		p.Scope = fact.Scope
+	}
+	return p
 }
 
 func (c *Consolidate) record(p memory.Proposal) bool {
