@@ -326,8 +326,8 @@ the sidebar, and whether the inspector shows, in
 - The bell at the top of the sidebar opens the notification center:
   approvals, questions, failed turns, finished turns you did not watch,
   finished subagents, machines that go offline or come back, routine
-  runs, goals, Jev verdicts, and memory suggestions. Each has its actions, such as Approve, Deny, Retry, or
-  Continue. Opening one opens its session; Mark all read clears the
+  runs, goals, Jev verdicts, and memory suggestions. Each has its
+  actions, such as Approve, Deny, Retry, or Continue. Opening one opens its session; Mark all read clears the
   count.
 - Toasts show at the bottom right while the window is open, and stay
   while the pointer rests on them. Important ones with actions stay
