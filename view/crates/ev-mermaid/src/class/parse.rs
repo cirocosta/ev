@@ -810,7 +810,6 @@ impl Parser<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)] // one switch, as in the parser it ports
     fn statement(&mut self) -> Res<()> {
         let t = self.t();
         match t {
