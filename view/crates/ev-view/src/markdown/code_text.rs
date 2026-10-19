@@ -22,7 +22,7 @@ pub struct CodeText {
 }
 
 /// How far the fill reaches past the code on each side.
-const PAD_X: f32 = 2.;
+pub const PAD_X: f32 = 2.;
 /// The fill's height, as a share of the font size.
 const FILL: f32 = 1.3;
 

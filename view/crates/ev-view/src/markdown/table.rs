@@ -424,6 +424,11 @@ fn cell_text(cell: &Inline, base: Face, color: Rgba) -> StyledText {
     StyledText::new(cell.text.clone()).with_runs(runs)
 }
 
+/// How far a table's scroller reaches past its columns on each side:
+/// at least as far as a code fill reaches past its text.
+const BLEED: f32 = super::code_text::PAD_X;
+const _: () = assert!(BLEED >= super::code_text::PAD_X);
+
 /// A cell's text with its code on the fill prose gives it.
 fn filled(cell: &Inline, base: Face, color: Rgba) -> super::code_text::CodeText {
     let code = cell
@@ -497,6 +502,10 @@ pub(super) fn render(
     let mut scroller = div()
         .id(ElementId::NamedInteger("table".into(), hasher.finish()))
         .max_w_full()
+        // the scroller clips: it reaches into the margin by as much as a
+        // code fill reaches past its text, so the first column's shows.
+        .ml(px(-BLEED))
+        .px(px(BLEED))
         .overflow_x_scroll()
         .line_height(gpui::relative(1.5));
     // a vertical scroll over the table moves the transcript, not the table.

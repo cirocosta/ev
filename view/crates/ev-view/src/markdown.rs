@@ -296,6 +296,18 @@ impl Builder {
     }
 
     fn start(&mut self, tag: Tag<'_>) {
+        // a tight list item holds its text without a paragraph: a block
+        // that starts inside it, such as a nested list, ends that text.
+        if matches!(
+            tag,
+            Tag::List(_)
+                | Tag::BlockQuote(_)
+                | Tag::CodeBlock(_)
+                | Tag::Heading { .. }
+                | Tag::Table(_)
+        ) {
+            self.flush_inline();
+        }
         match tag {
             Tag::Heading { level, .. } => self.heading = Some(level as u8),
             Tag::CodeBlock(kind) => {
@@ -1006,6 +1018,26 @@ mod tests {
             .iter()
             .map(|(r, s)| (&inline.text[r.clone()], *s))
             .collect()
+    }
+
+    /// A list nested right under a tight item's text, without a blank
+    /// line, is a list of its own after that text, as GitHub draws it.
+    #[test]
+    fn a_nested_list_ends_its_items_text() {
+        let blocks = parse("- Run `make view-perf`.\n  1. nested item\n- next\n");
+        let Block::List { items, .. } = &blocks[0] else {
+            panic!("not a list: {blocks:?}");
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(paragraph(&items[0]).text, "Run make view-perf.");
+        match &items[0][1] {
+            Block::List { start, items } => {
+                assert_eq!(*start, Some(1));
+                assert_eq!(paragraph(&items[0]).text, "nested item");
+            }
+            other => panic!("not a nested list: {other:?}"),
+        }
+        assert_eq!(paragraph(&items[1]).text, "next");
     }
 
     #[test]
