@@ -1194,8 +1194,9 @@ impl SessionView {
 
     /// Has the list measure the rows in `range` again, now `new`. The
     /// list would move a reader scrolled inside them to their start: one
-    /// on a row that stays, or inside the streaming rows, whose text only
-    /// grew or became its message, stays where they were.
+    /// on a row that stays, though it changed, or inside the streaming
+    /// rows, whose text only grew or became its message, stays where they
+    /// were.
     fn splice(&self, range: std::ops::Range<usize>, new: &[(Row, u64)]) {
         let top = self.list.logical_scroll_top();
         let keep = match self.rows.get(top.item_ix) {
@@ -1204,10 +1205,15 @@ impl SessionView {
                 item_ix: range.start,
                 offset_in_item: self.offset_below(range.start, top),
             }),
-            Some(old) => new.iter().position(|row| row == old).map(|at| ListOffset {
-                item_ix: range.start + at,
-                offset_in_item: top.offset_in_item,
-            }),
+            // a row that stays, even when it grew, such as by a comment
+            // under one of its blocks, keeps the reader's place in it.
+            Some((old, _)) => new
+                .iter()
+                .position(|(row, _)| row == old)
+                .map(|at| ListOffset {
+                    item_ix: range.start + at,
+                    offset_in_item: top.offset_in_item,
+                }),
             None => None,
         };
         self.list.splice(range, new.len());

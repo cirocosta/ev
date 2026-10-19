@@ -983,6 +983,96 @@ mod tests {
         }
     }
 
+    /// A view in a window of a session whose one answer is `paragraphs`
+    /// long paragraphs.
+    fn long_answer(
+        cx: &mut gpui::TestAppContext,
+        paragraphs: usize,
+    ) -> (Entity<SessionView>, &mut gpui::VisualTestContext) {
+        let text = (0..paragraphs)
+            .map(|i| format!("Paragraph {i} about rivers. {}", "Water moves. ".repeat(40)))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let events: Vec<ev_protocol::Event> = [
+            serde_json::json!({"type": "session", "session": {"id": "s", "cwd": "/w",
+                "settings": {"model": "m", "permissions": "full-access"}}}),
+            serde_json::json!({"type": "input", "input": {"id": "i", "text": "Essay", "mode": "queue"}}),
+            serde_json::json!({"type": "turn.start", "turn_start": {"id": "t"}}),
+            serde_json::json!({"type": "message", "message": {"role": "user", "text": "Essay", "input": "i"}}),
+            serde_json::json!({"type": "message", "message": {"role": "assistant", "text": text}}),
+            serde_json::json!({"type": "turn.end", "turn_end": {"id": "t", "status": "done"}}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut v)| {
+            v["seq"] = (i as u64 + 1).into();
+            v["time"] = "2026-10-19T00:00:00Z".into();
+            serde_json::from_value(v).unwrap()
+        })
+        .collect();
+        cx.add_window_view(move |_, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.reviewing.drafts = review::Drafts::load_from(None);
+            let batch = events
+                .into_iter()
+                .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
+                .collect();
+            view.apply(batch, cx);
+            let turns = view.turn_entries();
+            view.folds.open.extend(turns);
+            view.relayout(true);
+            view
+        })
+    }
+
+    /// Opening a comment in the middle of a long answer keeps the reader
+    /// where they were: the answer is one row, which grows under them.
+    #[test]
+    fn a_comment_inside_a_long_answer_keeps_the_reader_in_place() {
+        let mut cx = gpui::TestAppContext::single();
+        let (view, cx) = long_answer(&mut cx, 40);
+        let answer = view.update(cx, |v, cx| {
+            cx.notify();
+            v.rows
+                .iter()
+                .position(|(row, _)| matches!(row, super::Row::Item(_, 1)))
+                .unwrap()
+        });
+        let at = gpui::ListOffset {
+            item_ix: answer,
+            offset_in_item: gpui::px(900.),
+        };
+        view.update(cx, |v, cx| {
+            v.list.scroll_to(at);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            v.toggle_draft("text:t:1:12");
+            v.relayout(false);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let top = view.read_with(cx, |v, _| v.list.logical_scroll_top());
+        assert_eq!(
+            (top.item_ix, top.offset_in_item),
+            (at.item_ix, at.offset_in_item)
+        );
+    }
+
     #[test]
     fn paths_read_from_the_session_directory() {
         assert_eq!(relative("/w/src/a.rs", "/w"), "src/a.rs");
