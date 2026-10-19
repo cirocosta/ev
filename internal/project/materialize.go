@@ -12,12 +12,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/cirocosta/ev/internal/event"
 )
+
+var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 const (
 	materialization = "git-copy-v1"
@@ -82,7 +85,7 @@ func (p *Provisioner) Checkout(
 	commit string,
 	recipe string,
 ) error {
-	if recipe != RecipeKey(w, commit) {
+	if !commitPattern.MatchString(commit) || recipe != RecipeKey(w, commit) {
 		return errors.New("recorded materialization recipe changed")
 	}
 	if err := p.binding(w); err != nil {
@@ -94,10 +97,7 @@ func (p *Provisioner) Checkout(
 		return err
 	}
 	defer unlock()
-	if _, err := os.Lstat(w.Path); err == nil {
-		// an earlier attempt published it: make that rename durable.
-		return syncDirectory(filepath.Dir(w.Path))
-	} else if !os.IsNotExist(err) {
+	if published, err := p.published(w, recipe); published || err != nil {
 		return err
 	}
 	if err := freshStage(stage); err != nil {
@@ -107,6 +107,20 @@ func (p *Provisioner) Checkout(
 		return err
 	}
 	return p.publish(stage, w.Path)
+}
+
+// published reports whether an earlier attempt published the workspace,
+// and makes that rename durable. Whatever is at its path must verify.
+func (p *Provisioner) published(w *event.WorkspaceIntent, recipe string) (bool, error) {
+	if _, err := os.Lstat(w.Path); os.IsNotExist(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if err := p.Verify(w, recipe); err != nil {
+		return false, err
+	}
+	return true, syncPath(filepath.Dir(w.Path))
 }
 
 // build makes an independent clone of the cache at commit in stage.
@@ -150,7 +164,9 @@ func (p *Provisioner) build(
 
 // copyHistory clones the cache into stage without a checkout. A local
 // clone copies the cache's object files, which fetch already verified,
-// instead of repacking them; it holds the cache's lock against a fetch.
+// instead of repacking them: the workspace gets every base fetched from
+// the endpoint, not only the pinned one. It holds the cache's lock
+// against a fetch.
 func (p *Provisioner) copyHistory(
 	ctx context.Context,
 	w *event.WorkspaceIntent,
@@ -188,7 +204,9 @@ func (p *Provisioner) Verify(w *event.WorkspaceIntent, recipe string) error {
 	if err := plainDirectory(w.Path); err != nil {
 		return err
 	}
-	if err := safeAdmin(filepath.Join(w.Path, ".git")); err != nil {
+	// the agent's own git work may make it shallow or add replacements;
+	// only shared administration breaks its independence.
+	if err := independentAdmin(filepath.Join(w.Path, ".git")); err != nil {
 		return err
 	}
 	o, err := readOwner(ownerPath(w.Path))

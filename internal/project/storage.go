@@ -14,12 +14,8 @@ import (
 	"time"
 )
 
-// syncDirectory makes the entries of a directory durable. Like the files
-// it syncs, it uses fsync, not a full device flush.
-func syncDirectory(path string) error {
-	return syncPath(path)
-}
-
+// syncPath makes a file, or the entries of a directory, durable with
+// fsync, not a full device flush.
 func syncPath(path string) error {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -83,26 +79,38 @@ func (p *Provisioner) publish(stage, dest string) error {
 	if err := p.barrier("published"); err != nil {
 		return err
 	}
-	if err := syncDirectory(filepath.Dir(stage)); err != nil {
+	if err := syncPath(filepath.Dir(stage)); err != nil {
 		return err
 	}
-	return syncDirectory(filepath.Dir(dest))
+	return syncPath(filepath.Dir(dest))
 }
 
 // safeAdmin refuses Git administration that shares or hides history:
-// linked administration, alternates, grafts, replacements, and shallow or
-// partial clones. Its object and ref stores must be real directories.
+// independentAdmin's checks, plus grafts, replacements, and shallow or
+// partial clones.
 func safeAdmin(path string) error {
-	if err := adminDirectories(path); err != nil {
+	if err := independentAdmin(path); err != nil {
 		return err
 	}
-	if err := sharedAdmin(path); err != nil {
+	if err := absent(path, "shallow", "info/grafts", "refs/replace"); err != nil {
 		return err
+	}
+	packs, err := os.ReadDir(filepath.Join(path, "objects", "pack"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, pack := range packs {
+		if strings.HasSuffix(pack.Name(), ".promisor") {
+			return errSharedAdmin
+		}
 	}
 	return inspectPackedRefs(filepath.Join(path, "packed-refs"))
 }
 
-func adminDirectories(path string) error {
+// independentAdmin refuses Git administration linked to another one or
+// borrowing its objects. Its object and ref stores must be real
+// directories.
+func independentAdmin(path string) error {
 	for _, dir := range []string{"", "objects", "refs"} {
 		if err := plainDirectory(filepath.Join(path, dir)); err != nil {
 			return err
@@ -113,26 +121,23 @@ func adminDirectories(path string) error {
 			return err
 		}
 	}
-	return nil
+	return absent(
+		path,
+		"commondir",
+		"gitdir",
+		"objects/info/alternates",
+		"objects/info/http-alternates",
+	)
 }
 
 var errSharedAdmin = errors.New("shared or partial Git administration is unsupported")
 
-func sharedAdmin(path string) error {
-	for _, name := range []string{"commondir", "gitdir", "shallow", "info/grafts", "objects/info/alternates", "objects/info/http-alternates", "refs/replace"} {
+func absent(path string, names ...string) error {
+	for _, name := range names {
 		if _, err := os.Lstat(filepath.Join(path, name)); err == nil {
 			return errSharedAdmin
 		} else if !os.IsNotExist(err) {
 			return err
-		}
-	}
-	packs, err := os.ReadDir(filepath.Join(path, "objects", "pack"))
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	for _, pack := range packs {
-		if strings.HasSuffix(pack.Name(), ".promisor") {
-			return errSharedAdmin
 		}
 	}
 	return nil
