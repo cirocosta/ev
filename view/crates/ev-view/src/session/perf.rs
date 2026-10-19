@@ -36,6 +36,8 @@ pub const CASES: &[Case] = &[
     // a long table takes about 0.3 ms to parse and lay out.
     Case::new("table.layout", 2_000, table_layout),
     Case::new("table.stream", 1_000, table_stream),
+    // large answers: prose, lists, quotes, tables, and long code blocks.
+    Case::new("markdown.scroll", 8_333, markdown_scroll),
     // frames: a frame at 120 Hz is 8.3 ms, all of it for the slowest.
     Case::new("transcript.first_frame", 50_000, transcript_first_frame),
     Case::new("transcript.scroll", 8_333, transcript_scroll),
@@ -696,6 +698,53 @@ fn long_answer(sections: usize) -> String {
         );
         answer
     })
+}
+
+/// An answer as large as a long one gets: sections of prose, lists and
+/// short code, a 30-row table, a 300-line code block, and long
+/// paragraphs.
+fn large_answer() -> String {
+    let mut answer = long_answer(8);
+    answer.push_str(&table_answer(30));
+    answer.push_str("\n```rust\n");
+    for i in 0..300 {
+        let _ = writeln!(
+            answer,
+            "    let value_{i} = compute(value, {i}); // step {i}"
+        );
+    }
+    answer.push_str("```\n\n");
+    for i in 0..20 {
+        let _ = write!(
+            answer,
+            "Paragraph {i} says what the change does and why, with `code`, **bold** \
+             words, and a [link](https://example.com/{i}), long enough to wrap over \
+             three or four lines of the transcript column, as long answers do.\n\n"
+        );
+    }
+    answer
+}
+
+/// Frames as the reader scrolls up through 4 large answers, then back.
+fn markdown_scroll(cx: &mut App) -> Vec<Duration> {
+    let events = super::fixture::answer_session(4, &large_answer());
+    let window = open(cx, &events);
+    bench::draw(cx, window);
+    let frames = (0..SCROLL_FRAMES)
+        .map(|i| {
+            let step = if i < SCROLL_FRAMES / 2 {
+                -SCROLL_STEP
+            } else {
+                SCROLL_STEP
+            };
+            window
+                .update(cx, |view, _, _| view.list.scroll_by(px(step)))
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
 }
 
 /// What the reader has open while events arrive.

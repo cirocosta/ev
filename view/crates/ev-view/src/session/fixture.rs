@@ -103,6 +103,41 @@ pub fn image_session(turns: usize) -> Vec<Event> {
         .collect()
 }
 
+/// A session of `turns` turns, each a short question and `answer`.
+#[cfg(feature = "perf")]
+pub fn answer_session(turns: usize, answer: &str) -> Vec<Event> {
+    let time = "2026-10-18T21:41:58Z";
+    let mut values = vec![
+        json!({"type": "session", "session": {"id": "a115", "cwd": "/w",
+        "settings": {"model": "m", "permissions": "full-access"}}}),
+    ];
+    for t in 0..turns {
+        let input = format!("i{t}");
+        values.push(
+            json!({"type": "input", "input": {"id": input, "text": "Explain it.",
+            "mode": "queue"}}),
+        );
+        values.push(json!({"type": "turn.start", "turn_start": {"id": format!("t{t}")}}));
+        values.push(json!({"type": "message", "message": {"role": "user",
+            "text": "Explain it.", "input": input}}));
+        values.push(json!({"type": "message", "message": {"role": "assistant",
+            "text": answer}}));
+        values.push(
+            json!({"type": "turn.end", "turn_end": {"id": format!("t{t}"),
+            "status": "done"}}),
+        );
+    }
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut v)| {
+            v["seq"] = (i as u64 + 1).into();
+            v["time"] = time.into();
+            serde_json::from_value(v).unwrap()
+        })
+        .collect()
+}
+
 /// The ref of the image of turn `t`.
 #[cfg(feature = "perf")]
 pub fn image_ref(t: usize) -> String {
