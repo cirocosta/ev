@@ -21,7 +21,7 @@ pub use parse::{Class, Config, Diagram, End, Member};
 use crate::draw::{self, GROUP_PAD, HAIRLINE, rect, text_items};
 use crate::label::{self, Label, decode_entities};
 use crate::layout::compound::{self, CEdge, CNode, Dir, RoutePoint};
-use crate::layout::layered::Options;
+use crate::layout::layered::{Options, Size};
 use crate::route::{self, Marker, circle};
 use crate::scene::{Anchor, Font, Item, Measure, Paint, Role, Scene, Seg, Stroke, Weight, pt};
 use crate::shapes::{RADIUS, end_side};
@@ -350,7 +350,6 @@ fn class_view(c: &Class, hide_empty: bool, measure: &dyn Measure) -> View {
 }
 
 /// Lays out a parsed class diagram.
-#[allow(clippy::too_many_lines)] // a port of one function, kept whole to compare
 pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
     let (gnodes, gedges) = graph(d);
     let n = gnodes.len();
@@ -361,10 +360,94 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
             children[p] += 1;
         }
     }
-    // namespaces an edge may cross into are made wide enough for the
-    // title to sit beside it.
-    let mut crossed = vec![false; n];
-    for e in &gedges {
+    let crossed = crossed_groups(&gnodes, &gedges);
+    let mut views: Vec<View> = Vec::with_capacity(n);
+    let mut cnodes: Vec<CNode> = Vec::with_capacity(n);
+    for (i, g) in gnodes.iter().enumerate() {
+        let (view, mut c) = size_node(d, g, children[i] > 0, crossed[i], measure);
+        c.parent = g.parent;
+        c.seq = i;
+        views.push(view);
+        cnodes.push(c);
+    }
+    let (mut cedges, mut edges) =
+        layout_edges(&gnodes, &gedges, &mut views, &mut cnodes, root_dir, measure);
+
+    let lettered = edges
+        .start_room
+        .iter()
+        .chain(&edges.end_room)
+        .any(|&r| r > 0.);
+    let options = Options {
+        node_sep: NODE_SEP,
+        edge_sep: EDGE_SEP,
+        rank_sep: if lettered { RANK_SEP + 16. } else { RANK_SEP },
+        port_sep: 20.,
+        apart: true,
+        ..Options::default()
+    };
+    let size = compound::layout(&mut cnodes, &mut cedges, root_dir, &options);
+    spread_ends(&mut cedges, &cnodes, &views, &mut edges);
+    for (i, ce) in cedges.iter_mut().enumerate() {
+        run_out(&mut ce.route, edges.starts[i], edges.start_room[i], true);
+        run_out(&mut ce.route, edges.ends[i], edges.end_room[i], false);
+    }
+    let cards = place_cards(&gedges, &cedges, &cnodes, &views, &edges, size);
+
+    let ox = PAD - cards.min_x;
+    let oy = PAD - cards.min_y;
+    let drawing = Drawing {
+        gnodes: &gnodes,
+        gedges: &gedges,
+        views: &views,
+        cnodes: &cnodes,
+        edges: &edges,
+        ox,
+        oy,
+    };
+    let nodes = drawing.nodes(&cedges);
+    let mut lines = drawing.edges(&mut cedges, &cards.loop_at);
+    let laid_cards: Vec<_> = cards
+        .list
+        .iter()
+        .map(|(t, x, y)| (t.clone(), x + ox, y + oy))
+        .collect();
+    for (card, x, y) in cards.list {
+        lines.labels.push(draw::text(
+            x + ox,
+            y + oy,
+            card,
+            TINY,
+            Role::Muted,
+            Anchor::Middle,
+        ));
+    }
+    Laid {
+        scene: Scene {
+            width: f32_of((cards.max_x - cards.min_x + 2. * PAD).ceil()),
+            height: f32_of((cards.max_y - cards.min_y + 2. * PAD).ceil()),
+            items: nodes
+                .clusters
+                .into_iter()
+                .chain(lines.edges)
+                .chain(nodes.struck)
+                .chain(lines.labels)
+                .chain(nodes.shapes)
+                .collect(),
+        },
+        nodes: nodes.laid,
+        groups: nodes.laid_groups,
+        paths: lines.paths,
+        labels: lines.laid_labels,
+        cards: laid_cards,
+    }
+}
+
+/// The namespaces an edge may cross into, which are made wide enough
+/// for the title to sit beside it.
+fn crossed_groups(gnodes: &[GNode], gedges: &[GEdge]) -> Vec<bool> {
+    let mut crossed = vec![false; gnodes.len()];
+    for e in gedges {
         let (Some(s), Some(t)) = (e.source, e.target) else {
             continue;
         };
@@ -383,86 +466,100 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
             }
         }
     }
+    crossed
+}
 
-    let mut views: Vec<View> = Vec::with_capacity(n);
-    let mut cnodes: Vec<CNode> = Vec::with_capacity(n);
-    for (i, g) in gnodes.iter().enumerate() {
-        let (view, mut c) = match g.kind {
-            Kind::Group(_) => {
-                let label = label::layout(&g.label, TITLE, measure, 4000.);
-                if children[i] > 0 {
-                    let mut c = draw::titled_group(&label);
-                    if crossed[i] {
-                        c.min_w += (label.width + 24.).min(240.);
-                    }
-                    (
-                        View {
-                            label,
-                            ..View::default()
-                        },
-                        c,
-                    )
-                } else {
-                    let w = (label.width + 2. * GROUP_PAD).max(80.);
-                    let h = label.height + 2. * GROUP_PAD;
-                    (
-                        View {
-                            label,
-                            w,
-                            h,
-                            ..View::default()
-                        },
-                        CNode::new(w, h),
-                    )
-                }
-            }
-            Kind::Class(k) => {
-                let view = class_view(&d.classes[k], d.config.hide_empty, measure);
-                let c = CNode::new(view.w, view.h);
-                (view, c)
-            }
-            Kind::Note(_) => {
-                let label = label::layout_markdown(&g.label, SMALL, measure, 260.);
-                let w = (label.width + 2. * PAD_X).max(40.);
-                let h = label.height + 2. * TITLE_PAD;
-                (
-                    View {
-                        label,
-                        w,
-                        h,
-                        ..View::default()
-                    },
-                    CNode::new(w, h),
-                )
-            }
-            Kind::Interface(_) => {
-                let label = label::layout(&g.label, SMALL, measure, 200.);
-                let w = label.width.max(12.) + 4.;
-                let h = label.height.max(12.);
-                (
-                    View {
-                        label,
-                        w,
-                        h,
-                        ..View::default()
-                    },
-                    CNode::new(w, h),
-                )
-            }
+/// What is drawn for a node and its layout node, sized around its text.
+fn size_node(
+    d: &Diagram,
+    g: &GNode,
+    has_members: bool,
+    crossed: bool,
+    measure: &dyn Measure,
+) -> (View, CNode) {
+    let boxed = |label: Label, w: f64, h: f64| {
+        let view = View {
+            label,
+            w,
+            h,
+            ..View::default()
         };
-        c.parent = g.parent;
-        c.seq = i;
-        views.push(view);
-        cnodes.push(c);
+        (view, CNode::new(w, h))
+    };
+    match g.kind {
+        Kind::Group(_) => {
+            let label = label::layout(&g.label, TITLE, measure, 4000.);
+            if !has_members {
+                let w = (label.width + 2. * GROUP_PAD).max(80.);
+                let h = label.height + 2. * GROUP_PAD;
+                return boxed(label, w, h);
+            }
+            let mut c = draw::titled_group(&label);
+            if crossed {
+                c.min_w += (label.width + 24.).min(240.);
+            }
+            let view = View {
+                label,
+                ..View::default()
+            };
+            (view, c)
+        }
+        Kind::Class(k) => {
+            let view = class_view(&d.classes[k], d.config.hide_empty, measure);
+            let c = CNode::new(view.w, view.h);
+            (view, c)
+        }
+        Kind::Note(_) => {
+            let label = label::layout_markdown(&g.label, SMALL, measure, 260.);
+            let w = (label.width + 2. * PAD_X).max(40.);
+            let h = label.height + 2. * TITLE_PAD;
+            boxed(label, w, h)
+        }
+        Kind::Interface(_) => {
+            let label = label::layout(&g.label, SMALL, measure, 200.);
+            let w = label.width.max(12.) + 4.;
+            let h = label.height.max(12.);
+            boxed(label, w, h)
+        }
     }
+}
 
-    let mut cedges: Vec<CEdge> = Vec::new();
-    let mut drawn: Vec<&GEdge> = Vec::new();
-    let mut labels: Vec<Label> = Vec::new();
-    let mut start_room: Vec<f64> = Vec::new();
-    let mut end_room: Vec<f64> = Vec::new();
-    // edges leave one side of a class and arrive at the other, so a class
-    // with many of them is widened until they and their end text fit.
+/// The edges laid out, by layout edge: the graph edge each draws, its
+/// label, the width of the text at each end (0 without), and the side
+/// each end meets with whether its text goes after the line.
+struct Edges {
+    drawn: Vec<usize>,
+    labels: Vec<Label>,
+    start_room: Vec<f64>,
+    end_room: Vec<f64>,
+    starts: Vec<Option<(usize, bool)>>,
+    ends: Vec<Option<(usize, bool)>>,
+}
+
+/// The layout's edges, between the nodes both their ends name. A self
+/// loop widens its class to hold it; in a diagram that runs down, a
+/// class that many edges leave or reach is widened until they and their
+/// end text fit.
+fn layout_edges(
+    gnodes: &[GNode],
+    gedges: &[GEdge],
+    views: &mut [View],
+    cnodes: &mut [CNode],
+    root_dir: Dir,
+    measure: &dyn Measure,
+) -> (Vec<CEdge>, Edges) {
+    let n = gnodes.len();
+    let mut cedges = Vec::new();
+    let mut edges = Edges {
+        drawn: Vec::new(),
+        labels: Vec::new(),
+        start_room: Vec::new(),
+        end_room: Vec::new(),
+        starts: Vec::new(),
+        ends: Vec::new(),
+    };
+    // per node: how many edges leave, the widest text at their ends, and
+    // the same for the edges that arrive.
     let mut crowd = vec![0f64; n * 4];
     let mut meet = |item: usize, slot: usize, room: f64| {
         crowd[item * 4 + slot] += 1.;
@@ -470,7 +567,7 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
             crowd[item * 4 + slot + 1] = room;
         }
     };
-    for e in &gedges {
+    for (k, e) in gedges.iter().enumerate() {
         let (Some(s), Some(t)) = (e.source, e.target) else {
             continue;
         };
@@ -489,15 +586,16 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
             meet(s, 0, sw);
             meet(t, 2, ew);
         }
-        start_room.push(sw);
-        end_room.push(ew);
+        edges.start_room.push(sw);
+        edges.end_room.push(ew);
         let mut c = CEdge::new(s, t);
         (c.label_w, c.label_h) = draw::label_room(&label);
         cedges.push(c);
-        drawn.push(e);
-        labels.push(label);
+        edges.drawn.push(k);
+        edges.labels.push(label);
     }
-
+    edges.starts = vec![None; cedges.len()];
+    edges.ends = vec![None; cedges.len()];
     if root_dir.vertical() {
         for i in 0..n {
             if !matches!(gnodes[i].kind, Kind::Class(_)) {
@@ -518,36 +616,27 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
             }
         }
     }
+    (cedges, edges)
+}
 
-    let lettered = start_room.iter().chain(&end_room).any(|&r| r > 0.);
-    let options = Options {
-        node_sep: NODE_SEP,
-        edge_sep: EDGE_SEP,
-        rank_sep: if lettered { RANK_SEP + 16. } else { RANK_SEP },
-        port_sep: 20.,
-        apart: true,
-        ..Options::default()
-    };
-    let size = compound::layout(&mut cnodes, &mut cedges, root_dir, &options);
-
-    // every edge reaches the middle of a side; where several share a side
-    // they spread along it in the order of where they come from.
+/// Brings every edge to the middle of the side it meets; where several
+/// share a side they spread along it in the order of where they come
+/// from. Records the side each end meets in `edges`.
+fn spread_ends(cedges: &mut [CEdge], cnodes: &[CNode], views: &[View], edges: &mut Edges) {
     let mut sides: HashMap<usize, Vec<EndAt>> = HashMap::new();
     let mut side_order: Vec<usize> = Vec::new();
-    let mut starts: Vec<Option<(usize, bool)>> = vec![None; cedges.len()];
-    let mut ends: Vec<Option<(usize, bool)>> = vec![None; cedges.len()];
-    for i in 0..cedges.len() {
-        let (src, dst) = (cedges[i].src, cedges[i].dst);
-        if src == dst || cedges[i].route.len() < 2 {
+    for (i, ce) in cedges.iter_mut().enumerate() {
+        let (src, dst) = (ce.src, ce.dst);
+        if src == dst || ce.route.len() < 2 {
             continue;
         }
-        let last = cedges[i].route.len() - 1;
+        let last = ce.route.len() - 1;
         for (item, at, room, first) in [
-            (src, 0, start_room[i], true),
-            (dst, last, end_room[i], false),
+            (src, 0, edges.start_room[i], true),
+            (dst, last, edges.end_room[i], false),
         ] {
             let c = &cnodes[item];
-            let route = &mut cedges[i].route;
+            let route = &mut ce.route;
             let Some(side) = end_side(route[at].x, route[at].y, c.x, c.y, c.w, c.h) else {
                 continue;
             };
@@ -576,153 +665,175 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
                 after,
             });
             if first {
-                starts[i] = Some((side, after));
+                edges.starts[i] = Some((side, after));
             } else {
-                ends[i] = Some((side, after));
+                edges.ends[i] = Some((side, after));
             }
         }
     }
-    // whether a point lies on the border of a namespace around a node.
-    let on_border = |item: usize, x: f64, y: f64| {
-        let mut g = cnodes[item].parent;
-        let mut hops = 0;
-        while let Some(at) = g {
-            if hops >= 10_000 {
-                break;
-            }
-            let c = &cnodes[at];
-            let (dx, dy) = ((x - c.x).abs(), (y - c.y).abs());
-            if ((dy - c.h / 2.).abs() < 0.5 && dx <= c.w / 2. + 0.5)
-                || ((dx - c.w / 2.).abs() < 0.5 && dy <= c.h / 2. + 0.5)
-            {
-                return true;
-            }
-            g = c.parent;
-            hops += 1;
-        }
-        false
-    };
     let mut gaps: Vec<f64> = Vec::new();
     for key in side_order {
         let Some(mut list) = sides.remove(&key) else {
             continue;
         };
-        if list.len() < 2 {
-            continue;
+        if list.len() >= 2 {
+            spread_side(cedges, cnodes, views, key, &mut list, &mut gaps);
         }
-        let item = key >> 2;
-        let across = key & 1 == 1;
-        let length = if across { views[item].h } else { views[item].w };
-        list.sort_by(|a, b| a.toward.total_cmp(&b.toward).then(a.edge.cmp(&b.edge)));
-        let mut total = 0.;
-        gaps.resize(list.len().max(gaps.len()), 0.);
-        for j in 0..list.len() - 1 {
-            let (a, b) = (&list[j], &list[j + 1]);
-            let mut gap = if across { 20. } else { 24. };
-            if a.room > 0. && a.after {
-                gap += if across { TINY_HEIGHT + 6. } else { a.room };
-            }
-            if b.room > 0. && !b.after {
-                gap += if across { TINY_HEIGHT + 6. } else { b.room };
-            }
-            gaps[j] = gap;
-            total += gap;
+    }
+}
+
+/// Spreads the ends in `list`, which meet side `key & 3` of node
+/// `key >> 2`, along the side, leaving room for their text.
+fn spread_side(
+    cedges: &mut [CEdge],
+    cnodes: &[CNode],
+    views: &[View],
+    key: usize,
+    list: &mut [EndAt],
+    gaps: &mut Vec<f64>,
+) {
+    let item = key >> 2;
+    let across = key & 1 == 1;
+    let length = if across { views[item].h } else { views[item].w };
+    list.sort_by(|a, b| a.toward.total_cmp(&b.toward).then(a.edge.cmp(&b.edge)));
+    let mut total = 0.;
+    gaps.resize(list.len().max(gaps.len()), 0.);
+    for j in 0..list.len() - 1 {
+        let (a, b) = (&list[j], &list[j + 1]);
+        let mut gap = if across { 20. } else { 24. };
+        if a.room > 0. && a.after {
+            gap += if across { TINY_HEIGHT + 6. } else { a.room };
         }
-        let scale = f64::min(1., (length - 24.) / total);
-        if scale <= 0. {
-            continue;
+        if b.room > 0. && !b.after {
+            gap += if across { TINY_HEIGHT + 6. } else { b.room };
         }
-        let center = if across {
-            cnodes[item].y
+        gaps[j] = gap;
+        total += gap;
+    }
+    let scale = f64::min(1., (length - 24.) / total);
+    if scale <= 0. {
+        return;
+    }
+    let center = if across {
+        cnodes[item].y
+    } else {
+        cnodes[item].x
+    };
+    let get = |p: &RoutePoint| if across { p.y } else { p.x };
+    let set = |p: &mut RoutePoint, v: f64| {
+        if across {
+            p.y = v;
         } else {
-            cnodes[item].x
-        };
-        let mut at = center - total * scale / 2.;
-        for (j, end) in list.iter().enumerate() {
-            let route = &mut cedges[end.edge].route;
-            let get = |p: &RoutePoint| if across { p.y } else { p.x };
-            let set = |p: &mut RoutePoint, v: f64| {
-                if across {
-                    p.y = v;
-                } else {
-                    p.x = v;
-                }
-            };
-            // an edge that crosses the border of the node's namespace close
-            // by runs straight to it.
-            let forward = end.at == 0;
-            let first = if forward { 1 } else { end.at - 1 };
-            let mut border = None;
-            let mut k = first;
-            loop {
-                if (get(&route[k]) - get(&route[first])).abs() >= 0.5 {
-                    break;
-                }
-                if on_border(item, route[k].x, route[k].y) {
-                    border = Some(k);
-                    break;
-                }
-                if forward {
-                    if k + 1 >= route.len() {
-                        break;
-                    }
-                    k += 1;
-                } else {
-                    if k == 0 {
-                        break;
-                    }
-                    k -= 1;
-                }
-            }
-            if let Some(b) = border
-                && (get(&route[first]) - at).abs() <= 24.
-            {
-                let (lo, hi) = if forward { (first, b) } else { (b, first) };
-                for p in &mut route[lo..=hi] {
-                    set(p, at);
-                }
-            }
-            set(&mut route[end.at], at);
-            at += gaps[j] * scale;
+            p.x = v;
         }
-    }
-
-    // an end with text runs straight for the length of the text.
-    let straighten =
-        |route: &mut Vec<RoutePoint>, end: Option<(usize, bool)>, room: f64, first: bool| {
-            let Some((side, _)) = end else { return };
-            if room <= 0. {
-                return;
+    };
+    let mut at = center - total * scale / 2.;
+    for (j, end) in list.iter().enumerate() {
+        let route = &mut cedges[end.edge].route;
+        // an edge that crosses the border of the node's namespace close
+        // by runs straight to it.
+        let forward = end.at == 0;
+        let first = if forward { 1 } else { end.at - 1 };
+        let mut border = None;
+        let mut k = first;
+        loop {
+            if (get(&route[k]) - get(&route[first])).abs() >= 0.5 {
+                break;
             }
-            let across = side & 1 == 1;
-            let at = if first { 0 } else { route.len() - 1 };
-            let next = if first { 1 } else { at - 1 };
-            let along = |p: &RoutePoint| if across { p.x } else { p.y };
-            let reach = (along(&route[next]) - along(&route[at])).abs();
-            let length = f64::min(
-                if across { room + 10. } else { TINY_HEIGHT + 6. },
-                reach * 0.35,
-            );
-            if length < 4. {
-                return;
+            if on_border(cnodes, item, route[k].x, route[k].y) {
+                border = Some(k);
+                break;
             }
-            let mut point = route[at];
-            let sign = if side == 0 || side == 3 { -1. } else { 1. };
-            if across {
-                point.x += sign * length;
+            if forward {
+                if k + 1 >= route.len() {
+                    break;
+                }
+                k += 1;
             } else {
-                point.y += sign * length;
+                if k == 0 {
+                    break;
+                }
+                k -= 1;
             }
-            route.insert(if first { 1 } else { at }, point);
-        };
-    for i in 0..cedges.len() {
-        straighten(&mut cedges[i].route, starts[i], start_room[i], true);
-        straighten(&mut cedges[i].route, ends[i], end_room[i], false);
+        }
+        if let Some(b) = border
+            && (get(&route[first]) - at).abs() <= 24.
+        {
+            let (lo, hi) = if forward { (first, b) } else { (b, first) };
+            for p in &mut route[lo..=hi] {
+                set(p, at);
+            }
+        }
+        set(&mut route[end.at], at);
+        at += gaps[j] * scale;
     }
+}
 
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (0f64, 0f64, size.width, size.height);
-    let mut cards: Vec<(String, f64, f64)> = Vec::new();
-    let mut card = |raw: &str, w: f64, x: f64, y: f64, side: usize, after: bool| {
+/// Whether `(x, y)` lies on the border of a namespace around `item`.
+fn on_border(cnodes: &[CNode], item: usize, x: f64, y: f64) -> bool {
+    let mut g = cnodes[item].parent;
+    let mut hops = 0;
+    while let Some(at) = g {
+        if hops >= 10_000 {
+            break;
+        }
+        let c = &cnodes[at];
+        let (dx, dy) = ((x - c.x).abs(), (y - c.y).abs());
+        if ((dy - c.h / 2.).abs() < 0.5 && dx <= c.w / 2. + 0.5)
+            || ((dx - c.w / 2.).abs() < 0.5 && dy <= c.h / 2. + 0.5)
+        {
+            return true;
+        }
+        g = c.parent;
+        hops += 1;
+    }
+    false
+}
+
+/// Makes an end with text, at the start of `route` or its end, run
+/// straight for the length of the text.
+fn run_out(route: &mut Vec<RoutePoint>, end: Option<(usize, bool)>, room: f64, first: bool) {
+    let Some((side, _)) = end else { return };
+    if room <= 0. {
+        return;
+    }
+    let across = side & 1 == 1;
+    let at = if first { 0 } else { route.len() - 1 };
+    let next = if first { 1 } else { at - 1 };
+    let along = |p: &RoutePoint| if across { p.x } else { p.y };
+    let reach = (along(&route[next]) - along(&route[at])).abs();
+    let length = f64::min(
+        if across { room + 10. } else { TINY_HEIGHT + 6. },
+        reach * 0.35,
+    );
+    if length < 4. {
+        return;
+    }
+    let mut point = route[at];
+    let sign = if side == 0 || side == 3 { -1. } else { 1. };
+    if across {
+        point.x += sign * length;
+    } else {
+        point.y += sign * length;
+    }
+    route.insert(if first { 1 } else { at }, point);
+}
+
+/// The cardinalities at the ends of edges, the bounds of the drawing
+/// with them, and the number of each self loop on its class.
+struct Cards {
+    list: Vec<(String, f64, f64)>,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    loop_at: Vec<usize>,
+}
+
+impl Cards {
+    /// Places the text `raw`, `w` wide, beside an end at `(x, y)` on
+    /// `side`, before or `after` its line.
+    fn add(&mut self, raw: &str, w: f64, (x, y): (f64, f64), side: usize, after: bool) {
         if raw.is_empty() {
             return;
         }
@@ -734,264 +845,269 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
             cx += if after { 1. } else { -1. } * (9. + w / 2.);
             cy += if side == 0 { -1. } else { 1. } * (3. + TINY_HEIGHT / 2.);
         }
-        cards.push((decode_entities(raw), cx, cy));
-        min_x = min_x.min(cx - w / 2.);
-        max_x = max_x.max(cx + w / 2.);
-        min_y = min_y.min(cy - TINY_HEIGHT / 2.);
-        max_y = max_y.max(cy + TINY_HEIGHT / 2.);
+        self.list.push((decode_entities(raw), cx, cy));
+        self.min_x = self.min_x.min(cx - w / 2.);
+        self.max_x = self.max_x.max(cx + w / 2.);
+        self.min_y = self.min_y.min(cy - TINY_HEIGHT / 2.);
+        self.max_y = self.max_y.max(cy + TINY_HEIGHT / 2.);
+    }
+}
+
+fn place_cards(
+    gedges: &[GEdge],
+    cedges: &[CEdge],
+    cnodes: &[CNode],
+    views: &[View],
+    edges: &Edges,
+    size: Size,
+) -> Cards {
+    let mut cards = Cards {
+        list: Vec::new(),
+        min_x: 0.,
+        min_y: 0.,
+        max_x: size.width,
+        max_y: size.height,
+        loop_at: vec![0; cedges.len()],
     };
     let mut loop_seen: HashMap<usize, usize> = HashMap::new();
-    let mut loop_at = vec![0usize; cedges.len()];
-    for i in 0..cedges.len() {
-        let ce = &cedges[i];
-        let e = drawn[i];
+    for (i, ce) in cedges.iter().enumerate() {
+        let e = &gedges[edges.drawn[i]];
+        let (start_room, end_room) = (edges.start_room[i], edges.end_room[i]);
         if ce.src == ce.dst {
             let k = loop_seen.entry(ce.src).or_insert(0);
-            loop_at[i] = *k;
+            cards.loop_at[i] = *k;
             #[allow(clippy::cast_precision_loss)] // few loops on a class
             let spread = (views[ce.src].h / 2. - 4.).min(8. + *k as f64 * 6.);
             *k += 1;
             let c = &cnodes[ce.src];
             let x = c.x + views[ce.src].w / 2.;
-            card(&e.title1, start_room[i], x, c.y - spread, 1, false);
-            card(&e.title2, end_room[i], x, c.y + spread, 1, true);
+            cards.add(&e.title1, start_room, (x, c.y - spread), 1, false);
+            cards.add(&e.title2, end_room, (x, c.y + spread), 1, true);
         } else if ce.route.len() >= 2 {
-            let last = ce.route.len() - 1;
-            let (fs, fa) = starts[i].unwrap_or((2, true));
-            let (ts, ta) = ends[i].unwrap_or((0, true));
-            card(
-                &e.title1,
-                start_room[i],
-                ce.route[0].x,
-                ce.route[0].y,
-                fs,
-                fa,
-            );
-            card(
-                &e.title2,
-                end_room[i],
-                ce.route[last].x,
-                ce.route[last].y,
-                ts,
-                ta,
-            );
+            let (first, last) = (ce.route[0], ce.route[ce.route.len() - 1]);
+            let (fs, fa) = edges.starts[i].unwrap_or((2, true));
+            let (ts, ta) = edges.ends[i].unwrap_or((0, true));
+            cards.add(&e.title1, start_room, (first.x, first.y), fs, fa);
+            cards.add(&e.title2, end_room, (last.x, last.y), ts, ta);
         }
     }
+    cards
+}
 
-    let ox = PAD - min_x;
-    let oy = PAD - min_y;
-    let width = (max_x - min_x + 2. * PAD).ceil();
-    let height = (max_y - min_y + 2. * PAD).ceil();
+/// A laid out diagram to draw, moved by `(ox, oy)`.
+struct Drawing<'a> {
+    gnodes: &'a [GNode],
+    gedges: &'a [GEdge],
+    views: &'a [View],
+    cnodes: &'a [CNode],
+    edges: &'a Edges,
+    ox: f64,
+    oy: f64,
+}
 
-    let crossings = if gnodes
-        .first()
-        .is_some_and(|g| matches!(g.kind, Kind::Group(_)))
-    {
-        draw::crossings(&cedges)
-    } else {
-        HashMap::new()
-    };
+/// The nodes drawn, by layer: namespaces, the titles that go over the
+/// edges, and classes, notes, and interfaces; and where each went.
+struct DrawnNodes {
+    clusters: Vec<Item>,
+    struck: Vec<Item>,
+    shapes: Vec<Item>,
+    laid: Vec<(String, f64, f64, f64, f64)>,
+    laid_groups: Vec<(String, f64, f64, f64, f64)>,
+}
 
-    let mut clusters = Vec::new();
-    let mut struck = Vec::new();
-    let mut nodes_out = Vec::new();
-    let mut laid_nodes = Vec::new();
-    let mut laid_groups = Vec::new();
-    for (i, g) in gnodes.iter().enumerate() {
-        let c = &cnodes[i];
-        let view = &views[i];
-        let (x, y) = (c.x + ox, c.y + oy);
-        let (w, h) = if c.is_group {
-            (c.w, c.h)
+/// The edges drawn, their labels, and where each went.
+struct DrawnEdges {
+    edges: Vec<Item>,
+    labels: Vec<Item>,
+    paths: Vec<Vec<Seg>>,
+    laid_labels: Vec<(f64, f64)>,
+}
+
+impl Drawing<'_> {
+    fn nodes(&self, cedges: &[CEdge]) -> DrawnNodes {
+        let (ox, oy) = (self.ox, self.oy);
+        let crossings = if self
+            .gnodes
+            .first()
+            .is_some_and(|g| matches!(g.kind, Kind::Group(_)))
+        {
+            draw::crossings(cedges)
         } else {
-            (view.w, view.h)
+            HashMap::new()
         };
-        match g.kind {
-            Kind::Group(_) => {
-                laid_groups.push((g.id.clone(), x - w / 2., y - h / 2., w, h));
-                clusters.push(draw::group_frame(x - w / 2., y - h / 2., w, h, RADIUS));
-                let title_x = if c.is_group {
-                    draw::title_x(c, view.label.width, &crossings)
-                } else {
-                    c.x
-                };
-                let title_y = y - h / 2. + 8. + view.label.height / 2.;
-                let title = text_items(&view.label, title_x + ox, title_y, Role::Muted);
-                if c.is_group && title_crossed(c, view.label.width, title_x, &crossings) {
-                    // a title an edge runs through sits on a patch of its
-                    // namespace's color, over the edges.
-                    let mut depth = 1;
-                    let mut p = g.parent;
-                    while let Some(at) = p {
-                        if depth >= 8 {
-                            break;
-                        }
-                        depth += 1;
-                        p = gnodes[at].parent;
+        let mut out = DrawnNodes {
+            clusters: Vec::new(),
+            struck: Vec::new(),
+            shapes: Vec::new(),
+            laid: Vec::new(),
+            laid_groups: Vec::new(),
+        };
+        for (i, g) in self.gnodes.iter().enumerate() {
+            let c = &self.cnodes[i];
+            let view = &self.views[i];
+            let (x, y) = (c.x + ox, c.y + oy);
+            let (w, h) = if c.is_group {
+                (c.w, c.h)
+            } else {
+                (view.w, view.h)
+            };
+            match g.kind {
+                Kind::Group(_) => {
+                    out.laid_groups
+                        .push((g.id.clone(), x - w / 2., y - h / 2., w, h));
+                    out.clusters
+                        .push(draw::group_frame(x - w / 2., y - h / 2., w, h, RADIUS));
+                    let title_x = if c.is_group {
+                        draw::title_x(c, view.label.width, &crossings)
+                    } else {
+                        c.x
+                    };
+                    let title_y = y - h / 2. + 8. + view.label.height / 2.;
+                    let title = text_items(&view.label, title_x + ox, title_y, Role::Muted);
+                    if c.is_group && title_crossed(c, view.label.width, title_x, &crossings) {
+                        out.struck
+                            .extend(self.struck_patch(g, view, title_x + ox, title_y));
+                        out.struck.extend(title);
+                    } else {
+                        out.clusters.extend(title);
                     }
-                    let (pw, ph) = (view.label.width + 6., SIZE + 2.);
-                    let (px, py) = (title_x + ox - pw / 2., title_y - ph / 2.);
-                    struck.push(rect(
-                        px,
-                        py,
-                        pw,
-                        ph,
-                        2.,
-                        Some(Paint::solid(Role::Canvas)),
-                        None,
-                    ));
-                    struck.push(rect(
-                        px,
-                        py,
-                        pw,
-                        ph,
-                        2.,
-                        Some(Paint {
-                            role: Role::SurfaceAlt,
-                            alpha: 1. - 0.5f32.powi(depth),
-                        }),
-                        None,
-                    ));
-                    struck.extend(title);
-                } else {
-                    clusters.extend(title);
+                }
+                Kind::Class(_) => {
+                    out.laid.push((g.id.clone(), x, y, w, h));
+                    draw_class(view, x, y, &mut out.shapes);
+                }
+                Kind::Note(_) => {
+                    out.laid.push((g.id.clone(), x, y, w, h));
+                    draw_note(view, x, y, &mut out.shapes);
+                }
+                Kind::Interface(_) => {
+                    out.laid.push((g.id.clone(), x, y, w, h));
+                    out.shapes.extend(text_items(&view.label, x, y, Role::Text));
                 }
             }
-            Kind::Class(_) => {
-                laid_nodes.push((g.id.clone(), x, y, w, h));
-                draw_class(view, x, y, &mut nodes_out);
-            }
-            Kind::Note(_) => {
-                laid_nodes.push((g.id.clone(), x, y, w, h));
-                let (r, t) = (w / 2., -h / 2.);
-                let alt = Some(Paint::solid(Role::SurfaceAlt));
-                nodes_out.push(Item::Path {
-                    segs: vec![
-                        Seg::Move(pt(x - r, y + t)),
-                        Seg::Line(pt(x + r - FOLD, y + t)),
-                        Seg::Line(pt(x + r, y + t + FOLD)),
-                        Seg::Line(pt(x + r, y - t)),
-                        Seg::Line(pt(x - r, y - t)),
-                        Seg::Close,
-                    ],
-                    fill: alt,
-                    stroke: HAIRLINE,
-                });
-                nodes_out.push(Item::Path {
-                    segs: vec![
-                        Seg::Move(pt(x + r - FOLD, y + t)),
-                        Seg::Line(pt(x + r - FOLD, y + t + FOLD)),
-                        Seg::Line(pt(x + r, y + t + FOLD)),
-                    ],
-                    fill: None,
-                    stroke: HAIRLINE,
-                });
-                nodes_out.extend(text_items(&view.label, x, y, Role::Text));
-            }
-            Kind::Interface(_) => {
-                laid_nodes.push((g.id.clone(), x, y, w, h));
-                nodes_out.extend(text_items(&view.label, x, y, Role::Text));
-            }
         }
+        out
     }
 
-    let mut edges_out = Vec::new();
-    let mut labels_out = Vec::new();
-    let mut paths = Vec::new();
-    let mut laid_labels = Vec::new();
-    for i in 0..cedges.len() {
-        let e = drawn[i];
-        let label = &labels[i];
-        let (start_trim, end_trim) = (trim(e.start), trim(e.end));
-        let ce = &mut cedges[i];
-        let path = if ce.src == ce.dst {
-            let c = &cnodes[ce.src];
-            let view = &views[ce.src];
-            #[allow(clippy::cast_precision_loss)] // few loops on a class
-            let k = loop_at[i] as f64;
-            let x = c.x + ox + view.w / 2.;
-            let y = c.y + oy;
-            let spread = (view.h / 2. - 4.).min(8. + k * 6.);
-            let reach = LOOP + k * 8.;
-            ce.label_x = c.x + view.w / 2. + reach + 4. + ce.label_w / 2.;
-            ce.label_y = c.y;
-            route::EdgePath {
-                segs: vec![
-                    Seg::Move(pt(x + start_trim, y - spread)),
-                    Seg::Cubic(
-                        pt(x + reach + start_trim, y - spread),
-                        pt(x + reach + end_trim, y + spread),
-                        pt(x + end_trim, y + spread),
-                    ),
-                ],
-                start: (x, y - spread, -1., 0.),
-                end: (x, y + spread, -1., 0.),
+    /// The patch of its namespace's color that a title an edge runs
+    /// through sits on, over the edges, centered at `(x, y)`.
+    fn struck_patch(&self, g: &GNode, view: &View, x: f64, y: f64) -> [Item; 2] {
+        let mut depth = 1;
+        let mut p = g.parent;
+        while let Some(at) = p {
+            if depth >= 8 {
+                break;
             }
-        } else {
-            for p in &mut ce.route {
-                p.x += ox;
-                p.y += oy;
-            }
-            route::route_path(&ce.route, start_trim, end_trim, None, None)
-        };
-        let dash = match e.pattern {
-            Pattern::Solid => None,
-            Pattern::Dashed => Some((6., 4.)),
-            Pattern::Dotted => Some((2., 4.)),
-        };
-        edges_out.push(Item::Path {
-            segs: path.segs.clone(),
-            fill: None,
-            stroke: Some(Stroke {
-                role: Role::Line,
-                width: 1.,
-                dash,
-            }),
-        });
-        let (sx, sy, sdx, sdy) = path.start;
-        let (ex, ey, edx, edy) = path.end;
-        marker(e.start, sx, sy, sdx, sdy, &mut edges_out);
-        marker(e.end, ex, ey, edx, edy, &mut edges_out);
-        paths.push(path.segs);
-        if label.width > 0. {
-            let (x, y) = (ce.label_x + ox, ce.label_y + oy);
-            laid_labels.push((x, y));
-            labels_out.extend(draw::edge_label(label, x, y));
+            depth += 1;
+            p = self.gnodes[at].parent;
         }
-    }
-    let laid_cards: Vec<_> = cards
-        .iter()
-        .map(|(t, x, y)| (t.clone(), x + ox, y + oy))
-        .collect();
-    for (card, x, y) in cards {
-        labels_out.push(draw::text(
-            x + ox,
-            y + oy,
-            card,
-            TINY,
-            Role::Muted,
-            Anchor::Middle,
-        ));
+        let (pw, ph) = (view.label.width + 6., SIZE + 2.);
+        let (px, py) = (x - pw / 2., y - ph / 2.);
+        let tint = Paint {
+            role: Role::SurfaceAlt,
+            alpha: 1. - 0.5f32.powi(depth),
+        };
+        [
+            rect(px, py, pw, ph, 2., Some(Paint::solid(Role::Canvas)), None),
+            rect(px, py, pw, ph, 2., Some(tint), None),
+        ]
     }
 
-    Laid {
-        scene: Scene {
-            width: f32_of(width),
-            height: f32_of(height),
-            items: clusters
-                .into_iter()
-                .chain(edges_out)
-                .chain(struck)
-                .chain(labels_out)
-                .chain(nodes_out)
-                .collect(),
-        },
-        nodes: laid_nodes,
-        groups: laid_groups,
-        paths,
-        labels: laid_labels,
-        cards: laid_cards,
+    fn edges(&self, cedges: &mut [CEdge], loop_at: &[usize]) -> DrawnEdges {
+        let (ox, oy) = (self.ox, self.oy);
+        let mut out = DrawnEdges {
+            edges: Vec::new(),
+            labels: Vec::new(),
+            paths: Vec::new(),
+            laid_labels: Vec::new(),
+        };
+        for (i, ce) in cedges.iter_mut().enumerate() {
+            let e = &self.gedges[self.edges.drawn[i]];
+            let label = &self.edges.labels[i];
+            let (start_trim, end_trim) = (trim(e.start), trim(e.end));
+            let path = if ce.src == ce.dst {
+                let c = &self.cnodes[ce.src];
+                let view = &self.views[ce.src];
+                #[allow(clippy::cast_precision_loss)] // few loops on a class
+                let k = loop_at[i] as f64;
+                let x = c.x + ox + view.w / 2.;
+                let y = c.y + oy;
+                let spread = (view.h / 2. - 4.).min(8. + k * 6.);
+                let reach = LOOP + k * 8.;
+                ce.label_x = c.x + view.w / 2. + reach + 4. + ce.label_w / 2.;
+                ce.label_y = c.y;
+                route::EdgePath {
+                    segs: vec![
+                        Seg::Move(pt(x + start_trim, y - spread)),
+                        Seg::Cubic(
+                            pt(x + reach + start_trim, y - spread),
+                            pt(x + reach + end_trim, y + spread),
+                            pt(x + end_trim, y + spread),
+                        ),
+                    ],
+                    start: (x, y - spread, -1., 0.),
+                    end: (x, y + spread, -1., 0.),
+                }
+            } else {
+                for p in &mut ce.route {
+                    p.x += ox;
+                    p.y += oy;
+                }
+                route::route_path(&ce.route, start_trim, end_trim, None, None)
+            };
+            let dash = match e.pattern {
+                Pattern::Solid => None,
+                Pattern::Dashed => Some((6., 4.)),
+                Pattern::Dotted => Some((2., 4.)),
+            };
+            out.edges.push(Item::Path {
+                segs: path.segs.clone(),
+                fill: None,
+                stroke: Some(Stroke {
+                    role: Role::Line,
+                    width: 1.,
+                    dash,
+                }),
+            });
+            let (sx, sy, sdx, sdy) = path.start;
+            let (ex, ey, edx, edy) = path.end;
+            marker(e.start, sx, sy, sdx, sdy, &mut out.edges);
+            marker(e.end, ex, ey, edx, edy, &mut out.edges);
+            out.paths.push(path.segs);
+            if label.width > 0. {
+                let (x, y) = (ce.label_x + ox, ce.label_y + oy);
+                out.laid_labels.push((x, y));
+                out.labels.extend(draw::edge_label(label, x, y));
+            }
+        }
+        out
     }
+}
+
+fn draw_note(view: &View, x: f64, y: f64, out: &mut Vec<Item>) {
+    let (r, t) = (view.w / 2., -view.h / 2.);
+    out.push(Item::Path {
+        segs: vec![
+            Seg::Move(pt(x - r, y + t)),
+            Seg::Line(pt(x + r - FOLD, y + t)),
+            Seg::Line(pt(x + r, y + t + FOLD)),
+            Seg::Line(pt(x + r, y - t)),
+            Seg::Line(pt(x - r, y - t)),
+            Seg::Close,
+        ],
+        fill: Some(Paint::solid(Role::SurfaceAlt)),
+        stroke: HAIRLINE,
+    });
+    out.push(Item::Path {
+        segs: vec![
+            Seg::Move(pt(x + r - FOLD, y + t)),
+            Seg::Line(pt(x + r - FOLD, y + t + FOLD)),
+            Seg::Line(pt(x + r, y + t + FOLD)),
+        ],
+        fill: None,
+        stroke: HAIRLINE,
+    });
+    out.extend(text_items(&view.label, x, y, Role::Text));
 }
 
 /// Whether an edge that enters at the top runs through a title placed at
