@@ -146,9 +146,10 @@ pub struct Details<'a> {
     pub summary: &'a Summary,
     /// The state, first of the session's facts.
     pub status: &'a Status,
-    /// What the session is for, and its editor while it is edited.
+    /// The resolved title and description, and the active editor.
+    pub title: Described,
     pub description: Option<Described>,
-    pub describing: Option<&'a Naming>,
+    pub naming: Option<&'a Naming>,
     pub label: Option<&'a ev_client::Label>,
     pub machine: &'a str,
     /// Session titles by id, for linked sessions.
@@ -179,7 +180,12 @@ pub fn render(mut d: Details, view: &Entity<SessionView>, width: f32) -> AnyElem
         .flex()
         .flex_col()
         .gap_4()
-        .child(section.make("Description", None, || description(d, view)))
+        .child(section.make("Title", None, || {
+            metadata(Field::Title, Some(&d.title), d.naming, view)
+        }))
+        .child(section.make("Description", None, || {
+            metadata(Field::Description, d.description.as_ref(), d.naming, view)
+        }))
         .child(section.make("Session", None, || session(d, voice)))
         .children(
             d.transcript
@@ -293,21 +299,25 @@ fn plan(plan: &ev_protocol::Plan) -> Vec<AnyElement> {
     rows
 }
 
-/// What the session is for: a person's words or the label's, which a
-/// click opens for editing, with where they came from; or the editor.
-fn description(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
-    if let Some(naming) = d.describing {
-        return describing(naming);
+/// A title or description, its origin and reset, or its in-place editor.
+fn metadata(
+    field: Field,
+    value: Option<&Described>,
+    naming: Option<&Naming>,
+    view: &Entity<SessionView>,
+) -> Vec<AnyElement> {
+    if let Some(naming) = naming.filter(|n| n.field == field && n.inspector) {
+        return naming_editor(naming);
     }
     let edit = {
         let view = view.clone();
         move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
-            view.update(cx, |view, cx| view.start_naming(Field::Description, cx));
+            view.update(cx, |view, cx| view.start_naming_at(field, true, cx));
         }
     };
-    let Some(described) = &d.description else {
+    let Some(described) = value else {
         return vec![
-            clickable("describe")
+            clickable(ElementId::Name(format!("add-{}", field.noun()).into()))
                 .mx(px(-6.))
                 .px(px(6.))
                 .py_0p5()
@@ -315,11 +325,12 @@ fn description(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
                 .text_color(theme::faint())
                 .hover(|t| t.bg(theme::hover()).text_color(theme::muted()))
                 .on_click(edit)
-                .child("Add a description")
+                .child(format!("Add a {}", field.noun()))
                 .into_any_element(),
         ];
     };
-    let text = clickable("description")
+    let text = clickable(field.noun())
+        .debug_selector(move || format!("inspector-{}", field.noun()))
         .mx(px(-6.))
         .px(px(6.))
         .py_0p5()
@@ -340,23 +351,27 @@ fn description(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
             .child("Edited")
             .child(div().mx_1().child("\u{b7}"))
             .child(
-                clickable("reset-description")
+                clickable(ElementId::Name(format!("reset-{}", field.noun()).into()))
                     .text_color(theme::faint())
                     .hover(|t| t.text_color(theme::text()))
                     .on_click(move |_, _, cx| {
-                        view.update(cx, |view, cx| view.reset_meta(Field::Description, cx));
+                        view.update(cx, |view, cx| view.reset_meta(field, cx));
                     })
                     .child("Reset to auto"),
             )
             .into_any_element()
     } else {
-        note("Auto-generated")
+        note(if field == Field::Title {
+            "Automatic"
+        } else {
+            "Auto-generated"
+        })
     };
     vec![text, origin]
 }
 
-/// The description's editor, with its keys and why a save failed.
-fn describing(naming: &Naming) -> Vec<AnyElement> {
+/// The metadata editor, with its keys and why a save failed.
+fn naming_editor(naming: &Naming) -> Vec<AnyElement> {
     let border = if naming.error.is_some() {
         theme::danger()
     } else {
@@ -364,6 +379,7 @@ fn describing(naming: &Naming) -> Vec<AnyElement> {
     };
     let mut rows = vec![
         div()
+            .debug_selector(|| "inspector-naming".into())
             .mx(px(-6.))
             .px(px(6.))
             .py_1()

@@ -1,5 +1,5 @@
-//! Naming the session: its title in the bar and its description in the
-//! inspector, edited in place. An edit needs no control, since it changes
+//! Naming the session: its title in the bar or inspector and its
+//! description in the inspector, edited in place. An edit needs no control, since it changes
 //! no turn; the server records a meta event that the stream brings back.
 
 use ev_protocol::MetaChange;
@@ -28,7 +28,7 @@ impl Field {
         }
     }
 
-    fn noun(self) -> &'static str {
+    pub(crate) fn noun(self) -> &'static str {
         match self {
             Field::Title => "title",
             Field::Description => "description",
@@ -39,6 +39,8 @@ impl Field {
 /// A title or description being edited.
 pub struct Naming {
     pub field: Field,
+    /// The surface that opened this editor; only it mounts the editor.
+    pub inspector: bool,
     pub editor: Entity<Editor>,
     /// The edit is on its way to the server.
     pub saving: bool,
@@ -50,7 +52,7 @@ pub struct Naming {
     _events: Subscription,
 }
 
-/// Where a description comes from: a person or the label routine.
+/// Where a title or description comes from: a person or the label routine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Described {
     pub text: String,
@@ -107,8 +109,13 @@ impl SessionView {
 
     /// Opens `field` for editing, holding what it shows now.
     pub fn start_naming(&mut self, field: Field, cx: &mut Context<Self>) {
+        self.start_naming_at(field, false, cx);
+    }
+
+    /// Opens an editor on the surface that requested it, even after replay.
+    pub fn start_naming_at(&mut self, field: Field, inspector: bool, cx: &mut Context<Self>) {
         if !self.replayed {
-            self.pending_naming = Some(field);
+            self.pending_naming = Some((field, inspector));
             return;
         }
         let text = self.current(field);
@@ -125,6 +132,7 @@ impl SessionView {
         });
         self.naming = Some(Naming {
             field,
+            inspector,
             editor,
             saving: false,
             error: None,
@@ -243,8 +251,9 @@ impl SessionView {
     /// The last crumb: the title, which a click opens for editing, or its
     /// editor.
     pub(super) fn title_crumb(&self, title: String, view: &Entity<Self>) -> AnyElement {
-        if let Some(naming) = self.naming_of(Field::Title) {
+        if let Some(naming) = self.naming_of(Field::Title).filter(|n| !n.inspector) {
             return div()
+                .debug_selector(|| "crumb-naming".into())
                 .flex_1()
                 .min_w(px(160.))
                 .max_w(px(480.))
@@ -269,6 +278,7 @@ impl SessionView {
         }
         let view = view.clone();
         clickable(ElementId::Name("crumb-title".into()))
+            .debug_selector(|| "crumb-title".into())
             .min_w(px(96.))
             .truncate()
             .px_1()
@@ -299,6 +309,91 @@ mod tests {
         }))
         .unwrap();
         Followed::Signal(Signal::Event(Box::new(e)))
+    }
+
+    #[gpui::test]
+    fn sidebar_title_opens_its_own_editor(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            let batch = crate::session::diff_events(1, 1)
+                .into_iter()
+                .map(|e| Followed::Signal(Signal::Event(Box::new(e))))
+                .collect();
+            view.apply(batch, cx);
+            view.replayed = true;
+            view.label = Some(ev_client::Label {
+                title: "Auto title".into(),
+                ..ev_client::Label::default()
+            });
+            view
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let title = cx.debug_bounds("inspector-title").expect("sidebar title");
+        cx.simulate_click(title.center(), gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        view.update(cx, |v, cx| {
+            let naming = v.naming_of(Field::Title).expect("title editor");
+            assert_eq!(naming.editor.read(cx).text(), "Auto title");
+        });
+        assert!(cx.debug_bounds("inspector-naming").is_some());
+        assert!(cx.debug_bounds("crumb-naming").is_none());
+        cx.simulate_keystrokes("escape");
+        view.update(cx, |v, _| {
+            assert!(v.naming.is_none());
+            assert_eq!(v.title(), "Auto title");
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let title = cx.debug_bounds("crumb-title").expect("top-bar title");
+        cx.simulate_click(title.center(), gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("crumb-naming").is_some());
+        view.update(cx, |v, _| {
+            assert!(!v.naming_of(Field::Title).unwrap().inspector);
+        });
+        // saving unchanged text closes the editor without changing metadata.
+        cx.simulate_keystrokes("enter");
+        view.update(cx, |v, _| assert!(v.naming.is_none()));
+        view.update(cx, |v, cx| {
+            for inspector in [true, false] {
+                v.replayed = false;
+                v.start_naming_at(Field::Title, inspector, cx);
+                assert!(v.naming.is_none());
+                let live = serde_json::from_value(serde_json::json!({
+                    "type": "live", "time": "2026-10-19T10:00:00Z"
+                }))
+                .unwrap();
+                v.apply(
+                    vec![
+                        meta_event(
+                            v.transcript.state.last_seq + 1,
+                            Some("Replayed title"),
+                            None,
+                        ),
+                        Followed::Signal(Signal::Event(Box::new(live))),
+                    ],
+                    cx,
+                );
+                let naming = v.naming_of(Field::Title).unwrap();
+                assert_eq!(naming.inspector, inspector);
+                assert_eq!(naming.editor.read(cx).text(), "Replayed title");
+                v.cancel_naming(cx);
+            }
+        });
     }
 
     #[test]
