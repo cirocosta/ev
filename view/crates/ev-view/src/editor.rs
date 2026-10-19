@@ -114,7 +114,20 @@ pub enum EditorEvent {
     Pasted,
 }
 
+enum Lines {
+    Single,
+    Multiple,
+}
+
+#[derive(Clone, Copy)]
+enum Editing {
+    Enabled,
+    Disabled,
+}
+
 pub struct Editor {
+    lines: Lines,
+    editing: Editing,
     focus: FocusHandle,
     text: String,
     placeholder: SharedString,
@@ -147,6 +160,8 @@ impl Focusable for Editor {
 impl Editor {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
+            lines: Lines::Multiple,
+            editing: Editing::Enabled,
             focus: cx.focus_handle(),
             text: String::new(),
             placeholder: placeholder.into(),
@@ -160,6 +175,21 @@ impl Editor {
             suggesting: false,
             pasted: None,
         }
+    }
+
+    /// Rejects newlines from typing, paste, and input methods.
+    pub fn single_line(mut self) -> Self {
+        self.lines = Lines::Single;
+        self
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.editing = if enabled {
+            Editing::Enabled
+        } else {
+            Editing::Disabled
+        };
+        cx.notify();
     }
 
     /// Lets Cmd-V with an image hand it to the owner; other boxes ignore
@@ -603,6 +633,11 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.editing, Editing::Disabled)
+            || (matches!(self.lines, Lines::Single) && text.chars().any(char::is_control))
+        {
+            return;
+        }
         let range = self.replaced_range(range.as_ref());
         self.text.replace_range(range.clone(), text);
         self.revision += 1;
@@ -622,6 +657,11 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.editing, Editing::Disabled)
+            || (matches!(self.lines, Lines::Single) && text.chars().any(char::is_control))
+        {
+            return;
+        }
         let range = self.replaced_range(range.as_ref());
         self.text.replace_range(range.clone(), text);
         self.revision += 1;

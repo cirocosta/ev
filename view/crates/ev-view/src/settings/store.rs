@@ -1,0 +1,348 @@
+use serde_json::value::RawValue;
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+static NEXT: AtomicU64 = AtomicU64::new(0);
+type Object = BTreeMap<String, Box<RawValue>>;
+type Result<T> = std::result::Result<T, String>;
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Form {
+    pub model: String,
+    pub effort: String,
+    pub routine_model: String,
+    pub budget: String,
+    pub off: bool,
+}
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub path: PathBuf,
+    bytes: Option<Vec<u8>>,
+    pub form: Form,
+}
+fn object(bytes: &[u8]) -> Result<Object> {
+    serde_json::from_slice(bytes).map_err(|e| format!("Invalid settings object: {e}"))
+}
+fn nested(root: &Object) -> Result<Object> {
+    root.get("routines")
+        .map_or_else(|| Ok(Object::new()), |v| object(v.get().as_bytes()))
+}
+fn text(root: &Object, key: &str) -> Result<String> {
+    root.get(key).map_or_else(
+        || Ok(String::new()),
+        |v| serde_json::from_str(v.get()).map_err(|_| format!("{key} must be a string")),
+    )
+}
+fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() || !m.is_file() => {
+            Err("Settings must be a regular file, not a symlink".into())
+        }
+        Ok(_) => fs::read(path).map(Some).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+pub fn path() -> Result<PathBuf> {
+    let dir = std::env::var_os("EV_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".ev")))
+        .ok_or("Cannot locate home directory")?;
+    std::path::absolute(dir.join("settings.json")).map_err(|e| e.to_string())
+}
+pub fn load(path: PathBuf) -> Result<Snapshot> {
+    let bytes = read(&path)?;
+    decode(path, bytes)
+}
+fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
+    let root = object(bytes.as_deref().unwrap_or(b"{}"))?;
+    let routines = nested(&root)?;
+    let off = routines.get("off").map_or(Ok(false), |v| {
+        serde_json::from_str(v.get()).map_err(|_| "routines.off must be boolean".to_string())
+    })?;
+    let budget = routines.get("budget").map_or(Ok(String::new()), |v| {
+        serde_json::from_str::<i64>(v.get())
+            .map(|n| n.to_string())
+            .map_err(|_| "routines.budget must be an integer".to_string())
+    })?;
+    let form = Form {
+        model: text(&root, "model")?,
+        effort: text(&root, "effort")?,
+        routine_model: text(&routines, "model")?,
+        budget,
+        off,
+    };
+    Ok(Snapshot { path, bytes, form })
+}
+fn set(map: &mut Object, key: &str, value: &str) {
+    if value.trim().is_empty() {
+        map.remove(key);
+    } else {
+        map.insert(
+            key.into(),
+            RawValue::from_string(serde_json::to_string(value.trim()).unwrap()).unwrap(),
+        );
+    }
+}
+pub fn validate(form: &Form) -> Result<()> {
+    if [&form.model, &form.effort, &form.routine_model]
+        .iter()
+        .any(|s| s.chars().any(char::is_control))
+    {
+        return Err("Use single-line model and effort values".into());
+    }
+    if !form.effort.trim().is_empty()
+        && !["minimal", "low", "medium", "high"].contains(&form.effort.trim())
+    {
+        return Err("Effort must be blank, minimal, low, medium, or high".into());
+    }
+    if !form.budget.trim().is_empty()
+        && form
+            .budget
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .is_none_or(|n| n <= 0)
+    {
+        return Err("Hourly budget must be a positive integer or blank".into());
+    }
+    Ok(())
+}
+pub fn save(snapshot: &Snapshot, form: &Form) -> Result<Snapshot> {
+    save_with(snapshot, form, atomic)
+}
+fn save_with(
+    snapshot: &Snapshot,
+    form: &Form,
+    commit: impl FnOnce(&Snapshot, &[u8]) -> Result<()>,
+) -> Result<Snapshot> {
+    validate(form)?;
+    let mut root = object(snapshot.bytes.as_deref().unwrap_or(b"{}"))?;
+    let mut routines = nested(&root)?;
+    if form.model != snapshot.form.model {
+        set(&mut root, "model", &form.model);
+    }
+    if form.effort != snapshot.form.effort {
+        set(&mut root, "effort", &form.effort);
+    }
+    if form.routine_model != snapshot.form.routine_model {
+        set(&mut routines, "model", &form.routine_model);
+    }
+    if form.budget != snapshot.form.budget {
+        if form.budget.trim().is_empty() {
+            routines.remove("budget");
+        } else {
+            routines.insert(
+                "budget".into(),
+                RawValue::from_string(form.budget.trim().parse::<i64>().unwrap().to_string())
+                    .unwrap(),
+            );
+        }
+    }
+    if form.off != snapshot.form.off {
+        routines.insert(
+            "off".into(),
+            RawValue::from_string(form.off.to_string()).unwrap(),
+        );
+    }
+    if form.routine_model != snapshot.form.routine_model
+        || form.budget != snapshot.form.budget
+        || form.off != snapshot.form.off
+    {
+        root.insert(
+            "routines".into(),
+            RawValue::from_string(serde_json::to_string(&routines).unwrap()).unwrap(),
+        );
+    }
+    let bytes = serde_json::to_vec_pretty(&root).map_err(|e| e.to_string())?;
+    commit(snapshot, &bytes)?;
+    decode(snapshot.path.clone(), Some(bytes))
+}
+fn atomic(snapshot: &Snapshot, bytes: &[u8]) -> Result<()> {
+    let parent = snapshot
+        .path
+        .parent()
+        .ok_or("Settings path has no parent")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let temp = parent.join(format!(
+        ".settings-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp).map_err(|e| e.to_string())?;
+    let result = (|| {
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        // optimistic comparison, not a filesystem compare-and-swap.
+        if read(&snapshot.path)? != snapshot.bytes {
+            return Err("Settings changed on disk. Reload before saving".into());
+        }
+        fs::rename(&temp, &snapshot.path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> PathBuf {
+        static ID: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ev-settings-test-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("settings.json")
+    }
+    #[test]
+    fn save_keeps_its_own_bytes_after_another_writer_commits() {
+        let path = fixture();
+        let snapshot = load(path.clone()).unwrap();
+        let form = Form {
+            model: "ours".into(),
+            ..Form::default()
+        };
+        let saved = save_with(&snapshot, &form, |snapshot, bytes| {
+            atomic(snapshot, bytes)?;
+            fs::write(&snapshot.path, br#"{"model":"theirs"}"#).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(saved.form, form);
+        assert!(save(&saved, &form).unwrap_err().contains("changed on disk"));
+        assert_eq!(load(path.clone()).unwrap().form.model, "theirs");
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn preserves_unknown_numbers_and_nested_fields() {
+        let path = fixture();
+        fs::write(&path, br#"{"huge":123456789012345678901234567890,"model":"old","routines":{"jev":{"on":true},"custom":1.234567890123456789}}"#).unwrap();
+        let snapshot = load(path.clone()).unwrap();
+        let mut form = snapshot.form.clone();
+        form.model = "custom-model".into();
+        form.budget = "12".into();
+        save(&snapshot, &form).unwrap();
+        let bytes = fs::read_to_string(&path).unwrap();
+        assert!(bytes.contains("123456789012345678901234567890"));
+        assert!(bytes.contains("1.234567890123456789"));
+        assert!(bytes.contains("\"jev\""));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn creates_removes_overrides_and_detects_conflicts() {
+        let path = fixture();
+        let snapshot = load(path.clone()).unwrap();
+        let mut form = snapshot.form.clone();
+        form.model = "custom".into();
+        let saved = save(&snapshot, &form).unwrap();
+        assert!(path.exists());
+        assert!(save(&snapshot, &Form::default()).is_err());
+        let cleared = save(&saved, &Form::default()).unwrap();
+        assert!(
+            !object(cleared.bytes.as_ref().unwrap())
+                .unwrap()
+                .contains_key("model")
+        );
+        fs::write(&path, b"{ }\n").unwrap();
+        assert!(save(&cleared, &Form::default()).is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(save(&cleared, &Form::default()).is_err());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn rejects_malformed_and_conflicting_structures() {
+        let path = fixture();
+        for bytes in [
+            "{",
+            "[]",
+            "null",
+            "{\"routines\":[]}",
+            "{\"routines\":null}",
+            "{\"model\":42}",
+            "{\"routines\":{\"off\":1}}",
+        ] {
+            fs::write(&path, bytes).unwrap();
+            assert!(load(path.clone()).is_err(), "{bytes}");
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn validates_server_supported_efforts() {
+        for effort in ["", "minimal", "low", "medium", "high", " high "] {
+            assert!(
+                validate(&Form {
+                    effort: effort.into(),
+                    ..Form::default()
+                })
+                .is_ok(),
+                "{effort:?}"
+            );
+        }
+        for effort in ["none", "xhigh", "unknown", "HIGH", "high\n"] {
+            assert!(
+                validate(&Form {
+                    effort: effort.into(),
+                    ..Form::default()
+                })
+                .is_err(),
+                "{effort:?}"
+            );
+        }
+    }
+    #[test]
+    fn validates_positive_integer_budget() {
+        for budget in ["-1", "0", "1.5", "abc", "9223372036854775808"] {
+            assert!(
+                validate(&Form {
+                    budget: budget.into(),
+                    ..Form::default()
+                })
+                .is_err()
+            );
+        }
+        for budget in ["", "1", " 60 "] {
+            assert!(
+                validate(&Form {
+                    budget: budget.into(),
+                    model: "custom/provider-id".into(),
+                    ..Form::default()
+                })
+                .is_ok()
+            );
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_and_writes_private_files() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let path = fixture();
+        let target = path.with_extension("target");
+        fs::write(&target, "{}").unwrap();
+        symlink(&target, &path).unwrap();
+        assert!(load(path.clone()).is_err());
+        fs::remove_file(&path).unwrap();
+        let snapshot = load(path.clone()).unwrap();
+        save(&snapshot, &Form::default()).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
