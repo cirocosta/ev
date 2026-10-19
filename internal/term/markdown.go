@@ -1,18 +1,12 @@
 package term
 
 import (
-	"regexp"
 	"strings"
 
 	"charm.land/glamour/v2"
 
 	"github.com/cirocosta/ev/internal/event"
 )
-
-// padding matches the spaces glamour pads each line with to the wrap
-// width. Kept, they make every line wrap in two when the terminal gets
-// narrower and reflows.
-var padding = regexp.MustCompile(`(?m)(?:\x1b\[[0-9;]*m| )+$`)
 
 // Markdown returns a renderer of complete assistant messages for the
 // width that width returns. It falls back to plain text when rendering
@@ -37,8 +31,61 @@ func Markdown(width func() int) func(string) string {
 		if err != nil {
 			return Sanitize(text)
 		}
-		return padding.ReplaceAllString(strings.Trim(rendered, "\n"), "\x1b[m")
+		return unpad(strings.Trim(rendered, "\n"))
 	}
+}
+
+// unpad replaces the spaces and SGR sequences that end each line with
+// one reset. glamour pads each line with spaces to the wrap width;
+// kept, they make every line wrap in two when the terminal gets
+// narrower and reflows.
+func unpad(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	for {
+		line, rest, more := strings.Cut(text, "\n")
+		if kept := trimPadding(line); len(kept) < len(line) {
+			b.WriteString(kept)
+			b.WriteString("\x1b[m")
+		} else {
+			b.WriteString(line)
+		}
+		if !more {
+			return b.String()
+		}
+		b.WriteByte('\n')
+		text = rest
+	}
+}
+
+// trimPadding removes the spaces and SGR sequences that end line.
+func trimPadding(line string) string {
+	for {
+		if rest, ok := strings.CutSuffix(line, " "); ok {
+			line = rest
+		} else if rest, ok := cutSGR(line); ok {
+			line = rest
+		} else {
+			return line
+		}
+	}
+}
+
+// cutSGR removes the SGR sequence, ESC [ digits and semicolons m, that
+// ends line.
+func cutSGR(line string) (string, bool) {
+	body, ok := strings.CutSuffix(line, "m")
+	if !ok {
+		return line, false
+	}
+	start := strings.LastIndexFunc(
+		body,
+		func(r rune) bool { return r != ';' && (r < '0' || r > '9') },
+	)
+	if start < 0 || !strings.HasSuffix(body[:start+1], "\x1b[") {
+		return line, false
+	}
+	return body[:start-1], true
 }
 
 // Unmark replaces each ev: link of text with its words, which the
