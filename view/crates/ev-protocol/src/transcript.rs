@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use crate::event::{
     Answer, Approval, Attachment, Decision, Event, Fact, Facts, MEMORY_HEADER, MEMORY_SEARCH, Mark,
-    ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Recall, Review, Run,
+    Message, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Recall, Review, Run,
     TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT,
     TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, Time, ToolCall,
     TurnEnd,
@@ -24,25 +24,6 @@ pub struct Transcript {
     pub memory: Vec<MemoryUse>,
 }
 
-/// One sight of a fact in a message, before it joins the index.
-struct Met {
-    fact: Fact,
-    recalled: Option<(usize, usize)>,
-    written: Option<(usize, usize)>,
-    action: String,
-}
-
-impl Met {
-    fn recalled(fact: &Fact, at: Option<(usize, usize)>) -> Self {
-        Self {
-            fact: fact.clone(),
-            recalled: at,
-            written: None,
-            action: String::new(),
-        }
-    }
-}
-
 /// How a session met one fact: the fact as its log last showed it, where
 /// a memory message or search first showed it to the model, and where a
 /// memory call of the session last wrote it, by entry and item.
@@ -53,6 +34,24 @@ pub struct MemoryUse {
     pub written: Option<(usize, usize)>,
     /// The action of that last memory call: add, update, or forget.
     pub action: String,
+}
+
+impl MemoryUse {
+    fn new(fact: &Fact) -> Self {
+        Self {
+            fact: fact.clone(),
+            recalled: None,
+            written: None,
+            action: String::new(),
+        }
+    }
+
+    fn recalled(fact: &Fact, at: (usize, usize)) -> Self {
+        Self {
+            recalled: Some(at),
+            ..Self::new(fact)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -98,9 +97,14 @@ impl Turn {
         })
     }
 
+    /// The turn's end, or `now` while it runs.
+    pub fn end_time(&self, now: Time) -> Time {
+        self.end.as_ref().map_or(now, |(time, _)| *time)
+    }
+
     /// The time from the start to the end, or to `now` while it runs.
     pub fn duration(&self, now: Time) -> chrono::Duration {
-        self.end.as_ref().map_or(now, |(time, _)| *time) - self.start
+        self.end_time(now) - self.start
     }
 }
 
@@ -207,8 +211,8 @@ pub enum Note {
     Close {
         time: Time,
     },
-    /// An event this viewer does not know or that broke the fold. The rest
-    /// of the log is still shown.
+    /// An event this viewer could not read or that broke the fold. The
+    /// rest of the log is still shown.
     Error(FoldError),
 }
 
@@ -235,17 +239,18 @@ impl Transcript {
             Some(input.text.clone())
         });
         if let Err(err) = self.state.apply(e) {
-            // step over an event that the fold refused, such as a type from
-            // a newer server, so the rest still shows.
+            // step over an event that the fold refused, so the rest still
+            // shows.
             self.state.skip(e.seq);
             self.note(Note::Error(err));
             return;
         }
         match e.kind.as_str() {
             TYPE_INPUT => {
-                if let Some(input) = e.input.as_ref().filter(|i| i.review.is_some()) {
-                    let review = input.review.clone().unwrap_or_default();
-                    self.reviews.push((input.id.clone(), review));
+                if let Some(input) = &e.input
+                    && let Some(review) = &input.review
+                {
+                    self.reviews.push((input.id.clone(), review.clone()));
                 }
             }
             TYPE_TURN_START => self.start_turn(e),
@@ -255,7 +260,7 @@ impl Transcript {
             }
             TYPE_MEMORY => {
                 if let Some(v) = &e.memory {
-                    self.met(&v.fact, None, None);
+                    self.met(MemoryUse::new(&v.fact));
                 }
             }
             TYPE_APPROVAL => self.approval(e),
@@ -296,17 +301,16 @@ impl Transcript {
             return;
         }
         let entry = self.entries.len().saturating_sub(1);
-        let Some(Entry::Turn(turn)) = self
-            .entries
-            .last()
-            .filter(|e| matches!(e, Entry::Turn(turn) if turn.end.is_none()))
-        else {
+        let Some(Entry::Turn(turn)) = self.entries.last() else {
             return;
         };
-        let mut met: Vec<Met> = Vec::new();
+        if turn.end.is_some() {
+            return;
+        }
+        let mut met: Vec<MemoryUse> = Vec::new();
         if let Some(recall) = &m.memory {
-            let at = Some((entry, turn.items.len().saturating_sub(1)));
-            met.extend(recall.facts.iter().map(|f| Met::recalled(f, at)));
+            let at = (entry, turn.items.len().saturating_sub(1));
+            met.extend(recall.facts.iter().map(|f| MemoryUse::recalled(f, at)));
         }
         let call = turn
             .items
@@ -315,50 +319,36 @@ impl Transcript {
         if let (Some(item), Some(facts)) = (call, m.facts.as_ref().and_then(|f| f.memory.as_ref()))
             && !m.failed
         {
-            let at = Some((entry, item));
+            let at = (entry, item);
             for f in &facts.facts {
                 met.push(if facts.action == MEMORY_SEARCH {
-                    Met::recalled(f, at)
+                    MemoryUse::recalled(f, at)
                 } else {
-                    Met {
-                        fact: f.clone(),
-                        recalled: None,
-                        written: at,
+                    MemoryUse {
+                        written: Some(at),
                         action: facts.action.clone(),
+                        ..MemoryUse::new(f)
                     }
                 });
             }
         }
         for m in met {
-            self.met(&m.fact, m.recalled, m.written);
-            if !m.action.is_empty()
-                && let Some(u) = self.memory.iter_mut().find(|u| u.fact.id == m.fact.id)
-            {
-                u.action = m.action;
-            }
+            self.met(m);
         }
     }
 
-    /// Keeps the newest sight of a fact and where the session first saw
-    /// it and last wrote it.
-    fn met(
-        &mut self,
-        fact: &Fact,
-        recalled: Option<(usize, usize)>,
-        written: Option<(usize, usize)>,
-    ) {
-        match self.memory.iter_mut().find(|u| u.fact.id == fact.id) {
-            Some(u) => {
-                u.fact = fact.clone();
-                u.recalled = u.recalled.or(recalled);
-                u.written = written.or(u.written);
-            }
-            None => self.memory.push(MemoryUse {
-                fact: fact.clone(),
-                recalled,
-                written,
-                action: String::new(),
-            }),
+    /// Keeps the newest sight of a fact, where the session first saw it,
+    /// and where and how it last wrote it.
+    fn met(&mut self, seen: MemoryUse) {
+        let Some(u) = self.memory.iter_mut().find(|u| u.fact.id == seen.fact.id) else {
+            self.memory.push(seen);
+            return;
+        };
+        u.fact = seen.fact;
+        u.recalled = u.recalled.or(seen.recalled);
+        u.written = seen.written.or(u.written);
+        if !seen.action.is_empty() {
+            u.action = seen.action;
         }
     }
 
@@ -377,10 +367,7 @@ impl Transcript {
     }
 
     fn open_turn(&mut self) -> Option<&mut Turn> {
-        match self.entries.last_mut() {
-            Some(Entry::Turn(turn)) if turn.end.is_none() => Some(turn),
-            _ => None,
-        }
+        open_turn(&mut self.entries)
     }
 
     fn note(&mut self, note: Note) {
@@ -407,8 +394,10 @@ impl Transcript {
 
     fn message(&mut self, e: &Event) {
         let Some(m) = &e.message else { return };
-        let parent = self.state.session.id.clone();
-        let Some(turn) = self.open_turn() else { return };
+        let parent = &self.state.session.id;
+        let Some(turn) = open_turn(&mut self.entries) else {
+            return;
+        };
         match m.role.as_str() {
             ROLE_USER if m.memory.is_some() || m.text.starts_with(MEMORY_HEADER) => {
                 turn.items.push(Item::Memory {
@@ -442,7 +431,7 @@ impl Transcript {
                 for call in &m.tool_calls {
                     turn.items.push(Item::Tool(ToolCallItem {
                         time: e.time,
-                        child: child(&parent, call),
+                        child: child(parent, call),
                         call: call.clone(),
                         result: None,
                     }));
@@ -529,7 +518,14 @@ impl Transcript {
     }
 }
 
-fn attach_result(turn: &mut Turn, time: Time, m: &crate::event::Message) {
+fn open_turn(entries: &mut [Entry]) -> Option<&mut Turn> {
+    match entries.last_mut() {
+        Some(Entry::Turn(turn)) if turn.end.is_none() => Some(turn),
+        _ => None,
+    }
+}
+
+fn attach_result(turn: &mut Turn, time: Time, m: &Message) {
     let result = ToolResult {
         time,
         text: m.text.clone(),
