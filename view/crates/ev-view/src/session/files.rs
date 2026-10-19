@@ -135,7 +135,7 @@ impl SessionView {
     }
 
     fn loaded_file(&mut self, file: FileContent, line: usize, cx: &mut Context<Self>) {
-        let editor = cx.new(|cx| FileEditor::new(file.path, file.content, line, cx));
+        let editor = cx.new(|cx| FileEditor::new(file.content, line, cx));
         self.files.subscription = Some(cx.subscribe(&editor, |view, _, event, cx| match event {
             FileEditorEvent::Save => view.save_file(cx),
             FileEditorEvent::Changed => {

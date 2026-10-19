@@ -11,8 +11,8 @@ use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style, TextAlign, TextRun,
-    UTF16Selection, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+    MouseUpEvent, PaintQuad, Pixels, Point, Style, TextAlign, TextRun, UTF16Selection, Window,
+    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -115,14 +115,11 @@ pub struct FileEditor {
     horizontal: usize,
     visible_rows: usize,
     focus: FocusHandle,
-    _path: SharedString,
     selected: Range<usize>,
     reversed: bool,
     /// text an input method is composing.
     marked: Option<Range<usize>>,
     shaped: Option<Shaped>,
-    /// counts changes to the text, so a layout of older text is not used.
-    revision: u64,
     selecting: bool,
     /// where a run of up and down moves aims, so it keeps its column.
     goal: Option<Pixels>,
@@ -139,41 +136,45 @@ impl Focusable for FileEditor {
     }
 }
 
-/// The grapheme boundary before `offset`.
-fn previous_grapheme(text: &str, offset: usize) -> usize {
-    text[..offset]
-        .grapheme_indices(true)
-        .next_back()
-        .map_or(0, |(i, _)| i)
-}
-
-/// The grapheme boundary after `offset`.
-fn next_grapheme(text: &str, offset: usize) -> usize {
-    text[offset..]
-        .grapheme_indices(true)
-        .nth(1)
-        .map_or(text.len(), |(i, _)| offset + i)
-}
-
 /// Lines longer than this, in bytes, count characters for the status.
 const LONG_LINE: usize = 16 * 1024;
 
+/// The width of the line numbers left of the text.
+const GUTTER: Pixels = px(56.);
+
 impl FileEditor {
+    pub fn new(content: String, line: usize, cx: &mut Context<Self>) -> Self {
+        let mut editor = Self {
+            baseline: String::new(),
+            buffer: Buffer::default(),
+            first_line: 0,
+            horizontal: 0,
+            visible_rows: 25,
+            focus: cx.focus_handle(),
+            selected: 0..0,
+            reversed: false,
+            marked: None,
+            shaped: None,
+            selecting: false,
+            goal: None,
+            goal_column: None,
+            reveal_pending: true,
+            text_width: px(0.),
+        };
+        editor.replace(content, line, cx);
+        editor
+    }
+
     fn status(&self) -> String {
         let cursor = self.cursor();
-        let row = self.buffer.text[..cursor]
-            .bytes()
-            .filter(|b| *b == b'\n')
-            .count()
-            + 1;
-        let before = &self.buffer.text[line_start(&self.buffer.text, cursor)..cursor];
+        let before = &self.text()[self.buffer.line_start(cursor)..cursor];
         // a long line (minified JSON) counts characters, a fast scan, not
         // graphemes, on each frame.
         let column = if before.len() > LONG_LINE {
             before.chars().count()
         } else {
             before.graphemes(true).count()
-        } + 1;
+        };
         format!(
             "{} {}  {}  {}:{}",
             self.buffer.status(),
@@ -183,23 +184,13 @@ impl FileEditor {
                 "NORMAL"
             },
             if self.dirty() { "[+]" } else { "" },
-            row,
-            column
+            self.buffer.row(cursor) + 1,
+            column + 1
         )
     }
 
-    pub fn new(
-        path: impl Into<SharedString>,
-        content: String,
-        line: usize,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut editor = Self::empty(path, cx);
-        editor.replace(content, line, cx);
-        editor
-    }
     pub fn dirty(&self) -> bool {
-        self.buffer.text != self.baseline
+        self.text() != self.baseline
     }
     pub fn saved(&mut self, content: String, cx: &mut Context<Self>) {
         self.baseline = content;
@@ -209,31 +200,30 @@ impl FileEditor {
         window.focus(&self.focus);
     }
     pub fn replace(&mut self, content: String, line: usize, cx: &mut Context<Self>) {
-        if self.buffer.text != content {
+        if self.text() != content {
             cx.emit(FileEditorEvent::Changed);
         }
         self.baseline.clone_from(&content);
         self.buffer = Buffer::new(content);
         self.buffer.goto(line);
         self.selected = self.buffer.cursor..self.buffer.cursor;
-        self.first_line = self.buffer.text[..self.buffer.cursor]
-            .bytes()
-            .filter(|b| *b == b'\n')
-            .count();
+        self.first_line = self.buffer.row(self.buffer.cursor);
         self.marked = None;
         self.goal = None;
         self.goal_column = None;
         self.selecting = false;
+        // a new buffer counts its revisions from zero again.
         self.shaped = None;
         self.reversed = false;
         self.horizontal = 0;
         self.reveal();
-        self.revision += 1;
         cx.notify();
     }
+    pub fn text(&self) -> &str {
+        self.buffer.text()
+    }
     fn sync_command(&mut self, key: &str, cx: &mut Context<Self>) {
-        let before =
-            matches!(key, "x" | "d" | "o" | "O" | "u" | "ctrl-r").then(|| self.buffer.text.clone());
+        let revision = self.buffer.revision();
         self.buffer.cursor = self.cursor();
         if matches!(key, "u" | "ctrl-r") && self.buffer.insert {
             self.buffer.escape();
@@ -244,8 +234,7 @@ impl FileEditor {
         if save {
             cx.emit(FileEditorEvent::Save);
         }
-        if before.is_some_and(|text| text != self.buffer.text) {
-            self.revision += 1;
+        if self.buffer.revision() != revision {
             cx.emit(FileEditorEvent::Changed);
         }
         self.reveal();
@@ -253,10 +242,7 @@ impl FileEditor {
     }
     fn reveal(&mut self) {
         self.reveal_pending = true;
-        let row = self.buffer.text[..self.cursor()]
-            .bytes()
-            .filter(|b| *b == b'\n')
-            .count();
+        let row = self.buffer.row(self.cursor());
         if row < self.first_line {
             self.first_line = row;
         } else if row >= self.first_line + self.visible_rows {
@@ -264,35 +250,18 @@ impl FileEditor {
         }
     }
     /// measure fresh text, including input that has not been painted yet.
-    fn reveal_horizontal(
-        &mut self,
-        window: &mut Window,
-        style: &gpui::TextStyle,
-        font_size: Pixels,
-    ) {
+    fn reveal_horizontal(&mut self, window: &mut Window, style: &gpui::TextStyle) {
         if !self.reveal_pending {
             return;
         }
         self.reveal_pending = false;
         let cursor = self.cursor();
-        let start = line_start(&self.buffer.text, cursor);
-        let column = self.buffer.text[start..cursor].graphemes(true).count();
+        let start = self.buffer.line_start(cursor);
+        let column = self.text()[start..cursor].graphemes(true).count();
         self.horizontal = self.horizontal.min(column).max(column.saturating_sub(255));
-        let original = &self.buffer.text[start..line_end(&self.buffer.text, cursor)];
+        let original = &self.text()[start..self.buffer.line_end(cursor)];
         let (display, map) = display_segment(original, self.horizontal);
-        let text: SharedString = display.into();
-        let run = TextRun {
-            len: text.len(),
-            font: style.font(),
-            color: style.color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let Some(line) = shape(window, &text, &[run], font_size, None)
-            .into_iter()
-            .next()
-        else {
+        let Some(line) = shape(window, style, display, style.color) else {
             return;
         };
         let local = cursor - start;
@@ -300,9 +269,8 @@ impl FileEditor {
             .iter()
             .find(|(original, _)| *original == local)
             .map_or(0, |(_, i)| *i);
-        let width = if self.buffer.insert { px(1.5) } else { px(8.) };
         let excess =
-            line.unwrapped_layout.x_for_index(index) - (self.text_width - width).max(px(0.));
+            line.unwrapped_layout.x_for_index(index) - (self.text_width - self.caret()).max(px(0.));
         if excess > px(0.) {
             let advance = map
                 .iter()
@@ -311,6 +279,11 @@ impl FileEditor {
                 .unwrap_or(column - self.horizontal);
             self.horizontal += advance;
         }
+    }
+
+    /// the width of the cursor: a bar while inserting, else a block.
+    fn caret(&self) -> Pixels {
+        if self.buffer.insert { px(1.5) } else { px(8.) }
     }
 
     /// moves the viewport by a scroll wheel's movement: three rows, or
@@ -324,8 +297,7 @@ impl FileEditor {
         if movement.y > px(0.) {
             self.first_line = self.first_line.saturating_sub(3);
         } else if movement.y < px(0.) {
-            self.first_line =
-                (self.first_line + 3).min(self.buffer.text.bytes().filter(|b| *b == b'\n').count());
+            self.first_line = (self.first_line + 3).min(self.buffer.rows() - 1);
         }
         cx.notify();
     }
@@ -337,45 +309,13 @@ impl FileEditor {
         self.marked = None;
         cx.notify();
     }
-    fn empty(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
-        Self {
-            baseline: String::new(),
-            buffer: Buffer::default(),
-            first_line: 0,
-            horizontal: 0,
-            visible_rows: 25,
-            focus: cx.focus_handle(),
-            _path: placeholder.into(),
-            selected: 0..0,
-            reversed: false,
-            marked: None,
-            shaped: None,
-            revision: 0,
-            selecting: false,
-            goal: None,
-            goal_column: None,
-            reveal_pending: true,
-            text_width: px(0.),
-        }
-    }
 
-    pub fn text(&self) -> &str {
-        &self.buffer.text
-    }
-
-    /// the layout of the text as it is now; none while the placeholder
-    /// shows or before the text is drawn again after a change.
+    /// the layout of the text as it is now; none before the text is drawn
+    /// again after a change.
     fn shaped(&self) -> Option<&Shaped> {
-        self.shaped.as_ref().filter(|s| s.revision == self.revision)
-    }
-
-    /// an offset made safe to slice at: within the text, on a character.
-    fn clamp(&self, offset: usize) -> usize {
-        let mut offset = offset.min(self.buffer.text.len());
-        while !self.buffer.text.is_char_boundary(offset) {
-            offset -= 1;
-        }
-        offset
+        self.shaped
+            .as_ref()
+            .filter(|s| s.revision == self.buffer.revision())
     }
 
     fn cursor(&self) -> usize {
@@ -411,46 +351,48 @@ impl FileEditor {
         cx.notify();
     }
 
-    // boundaries come from the text next to the offset: segmenting from
-    // the far end of a large file cost about 10 ms a keystroke.
-    fn previous_boundary(&self, offset: usize) -> usize {
-        previous_grapheme(&self.buffer.text, offset)
+    /// moves the cursor, or with `select` extends the selection, to `to`.
+    fn go(&mut self, to: usize, select: bool, cx: &mut Context<Self>) {
+        if select {
+            self.select_to(to, cx);
+        } else {
+            self.move_to(to, cx);
+        }
     }
 
-    fn next_boundary(&self, offset: usize) -> usize {
-        next_grapheme(&self.buffer.text, offset)
+    fn previous_boundary(&self) -> usize {
+        self.buffer.previous_at(self.cursor())
+    }
+
+    fn next_boundary(&self) -> usize {
+        self.buffer.next_at(self.cursor())
     }
 
     /// the offset one row above or below the cursor, in the column the
     /// moves started in.
     fn vertical(&mut self, down: bool) -> usize {
         let cursor = self.cursor();
-        let start = line_start(&self.buffer.text, cursor);
-        let column = self.buffer.text[start..cursor].graphemes(true).count();
+        let start = self.buffer.line_start(cursor);
+        let column = self.text()[start..cursor].graphemes(true).count();
         let preferred = *self.goal_column.get_or_insert(column);
-        let Some(target) = adjacent_line(&self.buffer.text, cursor, down) else {
+        let Some(target) = self.buffer.adjacent(cursor, down) else {
             return cursor;
         };
         if column == preferred {
             self.capture_vertical_goal(start, cursor);
         }
         if let Some(shaped) = self.shaped()
-            && let Some((_, top, _)) = shaped.lines.iter().find(|(s, _, _)| *s == target)
+            && let Some(line) = shaped.lines.iter().find(|l| l.start == target)
             && let Some(x) = self.goal
         {
-            return self.clamp(shaped.index(point(x, *top)));
+            return self.buffer.clamp_offset(shaped.index(point(x, line.top)));
         }
-        let end = line_end(&self.buffer.text, target);
-        target
-            + self.buffer.text[target..end]
-                .grapheme_indices(true)
-                .nth(preferred)
-                .map_or(end - target, |(i, _)| i)
+        self.buffer.column_offset(target, preferred)
     }
 
     fn capture_vertical_goal(&mut self, start: usize, cursor: usize) {
         if let Some(shaped) = self.shaped()
-            && shaped.lines.iter().any(|(s, _, _)| *s == start)
+            && shaped.lines.iter().any(|l| l.start == start)
         {
             let x = shaped.position(cursor).x;
             self.goal.get_or_insert(x);
@@ -459,7 +401,7 @@ impl FileEditor {
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         let to = if self.selected.is_empty() {
-            self.previous_boundary(self.cursor())
+            self.previous_boundary()
         } else {
             self.selected.start
         };
@@ -468,7 +410,7 @@ impl FileEditor {
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
         let to = if self.selected.is_empty() {
-            self.next_boundary(self.cursor())
+            self.next_boundary()
         } else {
             self.selected.end
         };
@@ -481,86 +423,30 @@ impl FileEditor {
         let to = self.vertical(down);
         let goal = self.goal;
         let column = self.goal_column;
-        if select {
-            self.select_to(to, cx);
-        } else {
-            self.move_to(to, cx);
-        }
+        self.go(to, select, cx);
         self.goal = goal;
         self.goal_column = column;
     }
 
-    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
-        self.step_row(false, false, cx);
+    fn word_left(&mut self, select: bool, cx: &mut Context<Self>) {
+        self.go(previous_word(self.text(), self.cursor()), select, cx);
     }
 
-    fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
-        self.step_row(true, false, cx);
+    fn word_right(&mut self, select: bool, cx: &mut Context<Self>) {
+        self.go(next_word(self.text(), self.cursor()), select, cx);
     }
 
-    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(previous_word(&self.buffer.text, self.cursor()), cx);
+    fn line_start(&mut self, select: bool, cx: &mut Context<Self>) {
+        self.go(self.buffer.line_start(self.cursor()), select, cx);
     }
 
-    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(next_word(&self.buffer.text, self.cursor()), cx);
-    }
-
-    fn line_start_action(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(line_start(&self.buffer.text, self.cursor()), cx);
-    }
-
-    fn line_end_action(&mut self, _: &LineEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(line_end(&self.buffer.text, self.cursor()), cx);
-    }
-
-    fn text_start(&mut self, _: &TextStart, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
-    }
-
-    fn text_end(&mut self, _: &TextEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.buffer.text.len(), cx);
-    }
-
-    fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.previous_boundary(self.cursor()), cx);
-    }
-
-    fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.next_boundary(self.cursor()), cx);
-    }
-
-    fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.step_row(false, true, cx);
-    }
-
-    fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.step_row(true, true, cx);
-    }
-
-    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(previous_word(&self.buffer.text, self.cursor()), cx);
-    }
-
-    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(next_word(&self.buffer.text, self.cursor()), cx);
-    }
-
-    fn select_line_start(&mut self, _: &SelectLineStart, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(line_start(&self.buffer.text, self.cursor()), cx);
-    }
-
-    fn select_line_end(&mut self, _: &SelectLineEnd, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(line_end(&self.buffer.text, self.cursor()), cx);
-    }
-
-    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_everything(cx);
+    fn line_end(&mut self, select: bool, cx: &mut Context<Self>) {
+        self.go(self.buffer.line_end(self.cursor()), select, cx);
     }
 
     /// selects all the text, so that typing replaces it.
     pub fn select_everything(&mut self, cx: &mut Context<Self>) {
-        self.selected = 0..self.buffer.text.len();
+        self.selected = 0..self.text().len();
         self.reversed = false;
         cx.notify();
     }
@@ -575,42 +461,22 @@ impl FileEditor {
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if !self.buffer.insert {
-            self.sync_command(
-                if self.buffer.status().starts_with(':') {
-                    "backspace"
-                } else {
-                    "h"
-                },
-                cx,
-            );
+            let key = if self.buffer.status().starts_with(':') {
+                "backspace"
+            } else {
+                "h"
+            };
+            self.sync_command(key, cx);
             return;
         }
-        self.delete_to(self.previous_boundary(self.cursor()), window, cx);
+        self.delete_to(self.previous_boundary(), window, cx);
     }
 
-    fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        self.delete_to(self.next_boundary(self.cursor()), window, cx);
-    }
-
-    fn delete_word_left(
-        &mut self,
-        _: &DeleteWordLeft,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.delete_to(previous_word(&self.buffer.text, self.cursor()), window, cx);
-    }
-
-    fn delete_to_line_start(
-        &mut self,
-        _: &DeleteToLineStart,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let start = line_start(&self.buffer.text, self.cursor());
+    fn delete_to_line_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self.buffer.line_start(self.cursor());
         // at the start of a line, join it to the one above.
         let start = if start == self.cursor() {
-            self.previous_boundary(start)
+            self.previous_boundary()
         } else {
             start
         };
@@ -625,32 +491,32 @@ impl FileEditor {
         }
     }
 
+    /// replaces the selection with `text`, entering insert mode first.
+    fn insert_from_clipboard(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.buffer.insert {
+            self.buffer.cursor = self.cursor();
+            self.buffer.enter();
+        }
+        self.replace_text_in_range(None, text, window, cx);
+    }
+
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            if !self.buffer.insert {
-                self.buffer.cursor = self.cursor();
-                self.buffer.enter();
-            }
-            self.replace_text_in_range(None, &text, window, cx);
+            self.insert_from_clipboard(&text, window, cx);
         }
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected.is_empty() {
-            let text = self.buffer.text[self.selected.clone()].to_string();
+            let text = self.text()[self.selected.clone()].to_string();
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected.is_empty() {
-            let text = self.buffer.text[self.selected.clone()].to_string();
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            if !self.buffer.insert {
-                self.buffer.cursor = self.cursor();
-                self.buffer.enter();
-            }
-            self.replace_text_in_range(None, "", window, cx);
+            self.copy(&Copy, window, cx);
+            self.insert_from_clipboard("", window, cx);
         }
     }
 
@@ -660,11 +526,7 @@ impl FileEditor {
             return;
         };
         self.selecting = true;
-        if e.modifiers.shift {
-            self.select_to(offset, cx);
-        } else {
-            self.move_to(offset, cx);
-        }
+        self.go(offset, e.modifiers.shift, cx);
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -681,26 +543,22 @@ impl FileEditor {
 
     /// the offset nearest a point in the window.
     fn offset_at(&self, at: Point<Pixels>) -> Option<usize> {
-        if self.buffer.text.is_empty() {
+        if self.text().is_empty() {
             return Some(0);
         }
         let shaped = self.shaped()?;
         let local = at - shaped.bounds.origin;
         if local.y < px(0.) {
-            return Some(shaped.lines.first().map_or(0, |(start, _, _)| *start));
+            return Some(shaped.lines.first().map_or(0, |l| l.start));
         }
-        Some(self.clamp(shaped.index(local)))
+        Some(self.buffer.clamp_offset(shaped.index(local)))
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
-        self.buffer.text[..offset.min(self.buffer.text.len())]
+        self.text()[..offset.min(self.text().len())]
             .chars()
             .map(char::len_utf16)
             .sum()
-    }
-
-    fn offset_from_utf16(&self, offset: usize) -> usize {
-        utf16_to_byte(&self.buffer.text, offset)
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
@@ -708,16 +566,35 @@ impl FileEditor {
     }
 
     fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
+        utf16_to_byte(self.text(), range.start)..utf16_to_byte(self.text(), range.end)
     }
 
-    /// the range an input method replaces: the one it names, else the
-    /// marked text, else the selection.
-    fn replaced_range(&self, range: Option<&Range<usize>>) -> Range<usize> {
-        range
-            .map(|range| self.range_from_utf16(range))
+    /// replaces what an input method names (else the marked text, else the
+    /// selection) with `text`, and returns where `text` now is. in normal
+    /// mode the text runs as commands instead.
+    fn input(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        if !self.buffer.insert {
+            for key in text.chars() {
+                self.sync_command(key.encode_utf8(&mut [0; 4]), cx);
+            }
+            return None;
+        }
+        let range = range
+            .map(|range| self.range_from_utf16(&range))
             .or(self.marked.clone())
-            .unwrap_or(self.selected.clone())
+            .unwrap_or(self.selected.clone());
+        if self.buffer.splice(range.clone(), text) {
+            cx.emit(FileEditorEvent::Changed);
+        }
+        self.reversed = false;
+        self.reveal();
+        cx.notify();
+        Some(range.start..range.start + text.len())
     }
 }
 
@@ -731,7 +608,7 @@ impl EntityInputHandler for FileEditor {
     ) -> Option<String> {
         let range = self.range_from_utf16(&range);
         actual.replace(self.range_to_utf16(&range));
-        Some(self.buffer.text[range].to_string())
+        Some(self.text()[range].to_string())
     }
 
     fn selected_text_range(
@@ -761,26 +638,12 @@ impl EntityInputHandler for FileEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.buffer.insert {
-            for key in text.chars() {
-                self.sync_command(&key.to_string(), cx);
-            }
-            return;
+        if let Some(inserted) = self.input(range, text, cx) {
+            self.selected = inserted.end..inserted.end;
+            self.marked = None;
+            self.goal = None;
+            self.goal_column = None;
         }
-        let range = self.replaced_range(range.as_ref());
-        if self.buffer.text[range.clone()] != *text {
-            cx.emit(FileEditorEvent::Changed);
-        }
-        self.buffer.text.replace_range(range.clone(), text);
-        self.revision += 1;
-        let end = range.start + text.len();
-        self.selected = end..end;
-        self.reversed = false;
-        self.marked = None;
-        self.goal = None;
-        self.goal_column = None;
-        self.reveal();
-        cx.notify();
     }
 
     fn replace_and_mark_text_in_range(
@@ -791,26 +654,14 @@ impl EntityInputHandler for FileEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.buffer.insert {
-            for key in text.chars() {
-                self.sync_command(&key.to_string(), cx);
-            }
-            return;
+        if let Some(inserted) = self.input(range, text, cx) {
+            let at = inserted.start;
+            // the input method places the selection within the marked text.
+            self.selected = selected.map_or(inserted.end..inserted.end, |s| {
+                at + utf16_to_byte(text, s.start)..at + utf16_to_byte(text, s.end)
+            });
+            self.marked = (!text.is_empty()).then_some(inserted);
         }
-        let range = self.replaced_range(range.as_ref());
-        if self.buffer.text[range.clone()] != *text {
-            cx.emit(FileEditorEvent::Changed);
-        }
-        self.buffer.text.replace_range(range.clone(), text);
-        self.revision += 1;
-        self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
-        // the input method places the selection within the marked text.
-        self.selected = selected.map_or(range.start + text.len()..range.start + text.len(), |s| {
-            range.start + utf16_to_byte(text, s.start)..range.start + utf16_to_byte(text, s.end)
-        });
-        self.reversed = false;
-        self.reveal();
-        cx.notify();
     }
 
     fn bounds_for_range(
@@ -876,81 +727,64 @@ fn next_word(text: &str, offset: usize) -> usize {
         .map_or(text.len(), |(i, word)| offset + i + word.len())
 }
 
-fn line_start(text: &str, offset: usize) -> usize {
-    text[..offset].rfind('\n').map_or(0, |i| i + 1)
+/// a line of text as last drawn.
+struct Line {
+    /// the offset of its first byte in the text.
+    start: usize,
+    top: Pixels,
+    layout: WrappedLine,
+    /// (offset in the line, index in the layout) at each grapheme, then
+    /// at the end of what shows.
+    map: Vec<(usize, usize)>,
 }
 
-fn adjacent_line(text: &str, cursor: usize, down: bool) -> Option<usize> {
-    if down {
-        let end = line_end(text, cursor);
-        (end < text.len()).then_some(end + 1)
-    } else {
-        let start = line_start(text, cursor);
-        start.checked_sub(1).map(|end| line_start(text, end))
-    }
-}
-
-fn line_end(text: &str, offset: usize) -> usize {
-    text[offset..].find('\n').map_or(text.len(), |i| offset + i)
-}
-
-/// the text as last drawn: each line with its first byte and its top.
+/// the text as last drawn: the lines in view.
 struct Shaped {
-    maps: std::collections::BTreeMap<usize, Vec<(usize, usize)>>,
     revision: u64,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
-    lines: Vec<(usize, Pixels, WrappedLine)>,
+    lines: Vec<Line>,
 }
 
 impl Shaped {
-    fn line_of(&self, offset: usize) -> Option<&(usize, Pixels, WrappedLine)> {
-        self.lines
-            .iter()
-            .rev()
-            .find(|(start, _, _)| *start <= offset)
-    }
-
     /// where an offset sits, from the top left of the text. an offset at
     /// a wrap starts the next row.
     fn position(&self, offset: usize) -> Point<Pixels> {
-        let Some((start, top, line)) = self.line_of(offset) else {
+        let Some(line) = self.lines.iter().rev().find(|l| l.start <= offset) else {
             return point(px(0.), px(0.));
         };
-        let local = self
-            .maps
-            .get(start)
-            .and_then(|map| {
-                map.iter()
-                    .rev()
-                    .find(|(original, _)| *original <= offset - start)
-            })
+        let local = line
+            .map
+            .iter()
+            .rev()
+            .find(|(original, _)| *original <= offset - line.start)
             .map_or(0, |(_, display)| *display)
-            .min(line.len());
-        point(line.unwrapped_layout.x_for_index(local), *top)
+            .min(line.layout.len());
+        point(line.layout.unwrapped_layout.x_for_index(local), line.top)
     }
 
     /// the offset nearest a point, from the top left of the text.
     fn index(&self, at: Point<Pixels>) -> usize {
-        let Some((start, top, line)) = self
+        let Some(line) = self
             .lines
             .iter()
             .rev()
-            .find(|(_, top, _)| *top <= at.y)
+            .find(|l| l.top <= at.y)
             .or(self.lines.first())
         else {
             return 0;
         };
-        let _ = top;
         let index = line
+            .layout
             .unwrapped_layout
             .closest_index_for_x(at.x)
-            .min(line.len());
-        start
-            + self
-                .maps
-                .get(start)
-                .and_then(|map| map.iter().rev().find(|(_, display)| *display <= index))
+            .min(line.layout.len());
+        line.start
+            + line
+                .map
+                .iter()
+                .rev()
+                .find(|(_, display)| *display <= index)
                 .map_or(0, |(original, _)| *original)
     }
 
@@ -977,18 +811,55 @@ impl Shaped {
     }
 }
 
+/// lays out one line of text in the style's font, unwrapped.
 fn shape(
     window: &mut Window,
-    text: &SharedString,
-    runs: &[TextRun],
-    font_size: Pixels,
-    width: Option<Pixels>,
-) -> Vec<WrappedLine> {
+    style: &gpui::TextStyle,
+    text: String,
+    color: gpui::Hsla,
+) -> Option<WrappedLine> {
+    let run = TextRun {
+        len: text.len(),
+        font: style.font(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = style.font_size.to_pixels(window.rem_size());
     window
         .text_system()
-        .shape_text(text.clone(), font_size, runs, width, None)
-        .map(|lines| lines.into_iter().collect())
-        .unwrap_or_default()
+        .shape_text(text.into(), size, &[run], None, None)
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+/// the text with tabs expanded to four-column stops, from grapheme `skip`
+/// for at most 256 graphemes, and the map from offsets in `text` to
+/// offsets in what shows, which keeps hit testing on the original bytes.
+fn display_segment(text: &str, skip: usize) -> (String, Vec<(usize, usize)>) {
+    let mut display = String::new();
+    let mut map = Vec::new();
+    let mut column = text.graphemes(true).take(skip).fold(0, |column, g| {
+        column + if g == "\t" { 4 - column % 4 } else { 1 }
+    });
+    for (offset, grapheme) in text.grapheme_indices(true).skip(skip).take(256) {
+        map.push((offset, display.len()));
+        if grapheme == "\t" {
+            let spaces = 4 - column % 4;
+            display.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else {
+            display.push_str(grapheme);
+            column += 1;
+        }
+    }
+    let end = map.last().map_or(text.len(), |(original, _)| {
+        original + text[*original..].graphemes(true).next().map_or(0, str::len)
+    });
+    map.push((end, display.len()));
+    (display, map)
 }
 
 struct FileEditorElement {
@@ -1012,49 +883,31 @@ impl IntoElement for FileEditorElement {
 impl FileEditorElement {
     fn overlays(&self, shaped: Shaped, cx: &App) -> Painted {
         let editor = self.editor.read(cx);
-        let bounds = shaped.bounds;
-        let line_height = shaped.line_height;
+        let origin = shaped.bounds.origin;
         let (cursor, mut selection) = if editor.selected.is_empty() {
-            let at = if editor.buffer.text.is_empty() {
+            let at = if editor.text().is_empty() {
                 point(px(0.), px(0.))
             } else {
                 shaped.position(editor.cursor())
             };
-            let width = if editor.buffer.insert {
-                px(1.5)
-            } else {
-                px(8.)
-            };
-            let caret = Bounds::new(bounds.origin + at, size(width, line_height));
-            (
-                Some(fill(
-                    caret,
-                    gpui::Hsla::from(theme::accent()).opacity(if editor.buffer.insert {
-                        1.
-                    } else {
-                        0.4
-                    }),
-                )),
-                Vec::new(),
-            )
+            let caret = Bounds::new(origin + at, size(editor.caret(), shaped.line_height));
+            let opacity = if editor.buffer.insert { 1. } else { 0.4 };
+            let color = gpui::Hsla::from(theme::accent()).opacity(opacity);
+            (Some(fill(caret, color)), Vec::new())
         } else {
             let color = gpui::Hsla::from(theme::link()).opacity(0.25);
             let rects = shaped
                 .cover(&editor.selected)
                 .into_iter()
-                .map(|r| fill(Bounds::new(bounds.origin + r.origin, r.size), color))
+                .map(|r| fill(Bounds::new(origin + r.origin, r.size), color))
                 .collect();
             (None, rects)
         };
         if let Some(marked) = editor.marked.as_ref() {
             selection.extend(shaped.cover(marked).into_iter().map(|rect| {
-                fill(
-                    Bounds::new(
-                        bounds.origin + rect.origin + point(px(0.), rect.size.height - px(1.)),
-                        size(rect.size.width, px(1.)),
-                    ),
-                    theme::accent(),
-                )
+                let under = point(px(0.), rect.size.height - px(1.));
+                let line = Bounds::new(origin + rect.origin + under, size(rect.size.width, px(1.)));
+                fill(line, theme::accent())
             }));
         }
         Painted {
@@ -1082,22 +935,22 @@ impl Element for FileEditorElement {
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
         window: &mut Window,
-        cx: &mut App,
+        _: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let _ = cx;
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let id = window.request_measured_layout(style, |known, available, _, _| {
-            let width = known.width.unwrap_or_else(|| match available.width {
-                AvailableSpace::Definite(w) => w,
-                _ => px(600.),
-            });
+            let definite = |space, fallback| match space {
+                AvailableSpace::Definite(length) => length,
+                _ => px(fallback),
+            };
             size(
-                width,
-                known.height.unwrap_or_else(|| match available.height {
-                    AvailableSpace::Definite(h) => h,
-                    _ => px(550.),
-                }),
+                known
+                    .width
+                    .unwrap_or_else(|| definite(available.width, 600.)),
+                known
+                    .height
+                    .unwrap_or_else(|| definite(available.height, 550.)),
             )
         });
         (id, ())
@@ -1113,67 +966,41 @@ impl Element for FileEditorElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let style = window.text_style();
-        let font_size = style.font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let rows = ((bounds.size.height / line_height).ceil() as usize).clamp(1, 256);
+        let width = (bounds.size.width - GUTTER).max(px(0.));
         self.editor.update(cx, |editor, _| {
             editor.visible_rows = rows;
-            let width = (bounds.size.width - px(56.)).max(px(0.));
             editor.reveal_pending |= editor.text_width != width;
             editor.text_width = width;
-            editor.reveal_horizontal(window, &style, font_size);
+            editor.reveal_horizontal(window, &style);
         });
         let editor = self.editor.read(cx);
-        let horizontal = editor.horizontal;
-        let mut offset = 0;
-        let visible: Vec<_> = editor
-            .buffer
-            .text
-            .split('\n')
-            .enumerate()
-            .filter_map(|(row, line)| {
-                let start = offset;
-                offset += line.len() + 1;
-                (row >= editor.first_line && row < editor.first_line + rows)
-                    .then(|| (start, line.to_string()))
-            })
-            .collect();
-        let revision = editor.revision;
+        let buffer = &editor.buffer;
+        let last = (editor.first_line + rows).min(buffer.rows());
         let mut lines = Vec::new();
-        let mut maps = std::collections::BTreeMap::new();
         let mut top = px(0.);
-        for (start, original) in visible {
-            let (display, map) = display_segment(&original, horizontal);
-            let text: SharedString = display.into();
-            let run = TextRun {
-                len: text.len(),
-                font: style.font(),
-                color: style.color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            if let Some(line) = shape(window, &text, &[run], font_size, None)
-                .into_iter()
-                .next()
-            {
-                lines.push((start, top, line));
-                maps.insert(start, map);
+        for row in editor.first_line.min(last)..last {
+            let start = buffer.row_start(row);
+            let original = &buffer.text()[start..buffer.row_end(row)];
+            let (display, map) = display_segment(original, editor.horizontal);
+            if let Some(layout) = shape(window, &style, display, style.color) {
+                lines.push(Line {
+                    start,
+                    top,
+                    layout,
+                    map,
+                });
                 top += line_height;
             }
         }
-        let bounds = Bounds::new(
-            bounds.origin + point(px(56.), px(0.)),
-            size(
-                (bounds.size.width - px(56.)).max(px(0.)),
-                bounds.size.height,
-            ),
-        );
         let shaped = Shaped {
-            maps,
-            revision,
-            bounds,
+            revision: buffer.revision(),
+            bounds: Bounds::new(
+                bounds.origin + point(GUTTER, px(0.)),
+                size(width, bounds.size.height),
+            ),
             line_height,
             lines,
         };
@@ -1190,7 +1017,10 @@ impl Element for FileEditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus = self.editor.read(cx).focus.clone();
+        let editor = self.editor.read(cx);
+        let focus = editor.focus.clone();
+        let first = editor.first_line;
+        let current = editor.cursor();
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.editor.clone()),
@@ -1203,60 +1033,28 @@ impl Element for FileEditorElement {
             return;
         };
         let style = window.text_style();
-        let first = self.editor.read(cx).first_line;
-        let current = self.editor.read(cx).cursor();
-        for (row, (start, top, line)) in shaped.lines.iter().enumerate() {
-            if *start <= current
+        let height = shaped.line_height;
+        for (row, line) in shaped.lines.iter().enumerate() {
+            let origin = shaped.bounds.origin + point(px(0.), line.top);
+            if line.start <= current
                 && shaped
                     .lines
                     .get(row + 1)
-                    .is_none_or(|(next, _, _)| *next > current)
+                    .is_none_or(|next| next.start > current)
             {
                 window.paint_quad(fill(
-                    Bounds::new(
-                        shaped.bounds.origin + point(px(0.), *top),
-                        size(shaped.bounds.size.width, shaped.line_height),
-                    ),
+                    Bounds::new(origin, size(shaped.bounds.size.width, height)),
                     gpui::Hsla::from(theme::link()).opacity(0.08),
                 ));
             }
-            let number: SharedString = format!("{:>5}", first + row + 1).into();
-            let run = TextRun {
-                len: number.len(),
-                font: style.font(),
-                color: theme::faint().into(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            if let Some(gutter) = shape(
-                window,
-                &number,
-                &[run],
-                style.font_size.to_pixels(window.rem_size()),
-                None,
-            )
-            .first()
-            {
-                let _ = gutter.paint(
-                    bounds.origin + point(px(0.), *top),
-                    shaped.line_height,
-                    TextAlign::Left,
-                    Some(bounds),
-                    window,
-                    cx,
-                );
+            let number = format!("{:>5}", first + row + 1);
+            if let Some(gutter) = shape(window, &style, number, theme::faint().into()) {
+                let at = bounds.origin + point(px(0.), line.top);
+                let _ = gutter.paint(at, height, TextAlign::Left, Some(bounds), window, cx);
             }
-
-            let origin = shaped.bounds.origin + point(px(0.), *top);
-            let _ = line.paint(
-                origin,
-                shaped.line_height,
-                TextAlign::Left,
-                Some(bounds),
-                window,
-                cx,
-            );
+            let _ = line
+                .layout
+                .paint(origin, height, TextAlign::Left, Some(bounds), window, cx);
         }
         if focus.is_focused(window)
             && let Some(cursor) = painted.cursor.take()
@@ -1280,38 +1078,48 @@ impl Render for FileEditor {
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
-            .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(Self::delete_word_left))
-            .on_action(cx.listener(Self::delete_to_line_start))
+            .on_action(cx.listener(|e, _: &Delete, window, cx| {
+                e.delete_to(e.next_boundary(), window, cx);
+            }))
+            .on_action(cx.listener(|e, _: &DeleteWordLeft, window, cx| {
+                e.delete_to(previous_word(e.text(), e.cursor()), window, cx);
+            }))
+            .on_action(cx.listener(|e, _: &DeleteToLineStart, window, cx| {
+                e.delete_to_line_start(window, cx);
+            }))
             .on_action(cx.listener(Self::left))
             .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(Self::up))
-            .on_action(cx.listener(Self::down))
-            .on_action(cx.listener(Self::word_left))
-            .on_action(cx.listener(Self::word_right))
-            .on_action(cx.listener(Self::line_start_action))
-            .on_action(cx.listener(Self::line_end_action))
-            .on_action(cx.listener(Self::text_start))
-            .on_action(cx.listener(Self::text_end))
-            .on_action(cx.listener(Self::select_left))
-            .on_action(cx.listener(Self::select_right))
-            .on_action(cx.listener(Self::select_up))
-            .on_action(cx.listener(Self::select_down))
-            .on_action(cx.listener(Self::select_word_left))
-            .on_action(cx.listener(Self::select_word_right))
-            .on_action(cx.listener(Self::select_line_start))
-            .on_action(cx.listener(Self::select_line_end))
-            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(|e, _: &Up, _, cx| e.step_row(false, false, cx)))
+            .on_action(cx.listener(|e, _: &Down, _, cx| e.step_row(true, false, cx)))
+            .on_action(cx.listener(|e, _: &WordLeft, _, cx| e.word_left(false, cx)))
+            .on_action(cx.listener(|e, _: &WordRight, _, cx| e.word_right(false, cx)))
+            .on_action(cx.listener(|e, _: &LineStart, _, cx| e.line_start(false, cx)))
+            .on_action(cx.listener(|e, _: &LineEnd, _, cx| e.line_end(false, cx)))
+            .on_action(cx.listener(|e, _: &TextStart, _, cx| e.move_to(0, cx)))
+            .on_action(cx.listener(|e, _: &TextEnd, _, cx| e.move_to(e.text().len(), cx)))
+            .on_action(cx.listener(|e, _: &SelectLeft, _, cx| {
+                e.select_to(e.previous_boundary(), cx);
+            }))
+            .on_action(cx.listener(|e, _: &SelectRight, _, cx| {
+                e.select_to(e.next_boundary(), cx);
+            }))
+            .on_action(cx.listener(|e, _: &SelectUp, _, cx| e.step_row(false, true, cx)))
+            .on_action(cx.listener(|e, _: &SelectDown, _, cx| e.step_row(true, true, cx)))
+            .on_action(cx.listener(|e, _: &SelectWordLeft, _, cx| e.word_left(true, cx)))
+            .on_action(cx.listener(|e, _: &SelectWordRight, _, cx| e.word_right(true, cx)))
+            .on_action(cx.listener(|e, _: &SelectLineStart, _, cx| e.line_start(true, cx)))
+            .on_action(cx.listener(|e, _: &SelectLineEnd, _, cx| e.line_end(true, cx)))
+            .on_action(cx.listener(|e, _: &SelectAll, _, cx| e.select_everything(cx)))
             .on_action(cx.listener(Self::newline))
-            .on_action(cx.listener(|editor, _: &Tab, window, cx| {
-                if editor.buffer.insert {
-                    editor.replace_text_in_range(None, "\t", window, cx);
+            .on_action(cx.listener(|e, _: &Tab, window, cx| {
+                if e.buffer.insert {
+                    e.replace_text_in_range(None, "\t", window, cx);
                 }
             }))
             .on_action(cx.listener(|_, _: &Save, _, cx| cx.emit(FileEditorEvent::Save)))
             .on_action(cx.listener(Self::escape_mode))
-            .on_action(cx.listener(|editor, _: &Undo, _, cx| editor.sync_command("u", cx)))
-            .on_action(cx.listener(|editor, _: &Redo, _, cx| editor.sync_command("ctrl-r", cx)))
+            .on_action(cx.listener(|e, _: &Undo, _, cx| e.sync_command("u", cx)))
+            .on_action(cx.listener(|e, _: &Redo, _, cx| e.sync_command("ctrl-r", cx)))
             .on_key_down(
                 cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
                     if !editor.buffer.insert
@@ -1357,6 +1165,7 @@ mod tests {
     fn local_grapheme_boundaries_match_a_whole_text_scan() {
         let text = "ab\u{301}c \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} d\r\ne\u{301}\u{301}f";
         let all: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+        let buffer = Buffer::new(text.into());
         for offset in all.iter().copied().chain([text.len()]) {
             let before = all
                 .iter()
@@ -1369,8 +1178,8 @@ mod tests {
                 .find(|i| **i > offset)
                 .copied()
                 .unwrap_or(text.len());
-            assert_eq!(previous_grapheme(text, offset), before, "before {offset}");
-            assert_eq!(next_grapheme(text, offset), after, "after {offset}");
+            assert_eq!(buffer.previous_at(offset), before, "before {offset}");
+            assert_eq!(buffer.next_at(offset), after, "after {offset}");
         }
     }
 
@@ -1381,9 +1190,10 @@ mod tests {
         assert_eq!(next_word(text, 9), 14);
         assert_eq!(previous_word(text, 15), 9, "back across the newline");
         assert_eq!(next_word(text, 14), 19, "on across the newline");
-        assert_eq!(line_start(text, 17), 15);
-        assert_eq!(line_end(text, 2), 14);
-        assert_eq!(line_end(text, 17), text.len());
+        let buffer = Buffer::new(text.into());
+        assert_eq!(buffer.line_start(17), 15);
+        assert_eq!(buffer.line_end(2), 14);
+        assert_eq!(buffer.line_end(17), text.len());
     }
 
     #[test]
@@ -1396,36 +1206,6 @@ mod tests {
     }
 }
 
-/// tab stops use four columns; byte maps preserve native hit testing.
-#[cfg(test)]
-fn display_line(text: &str) -> (String, Vec<(usize, usize)>) {
-    display_segment(text, 0)
-}
-
-fn display_segment(text: &str, skip: usize) -> (String, Vec<(usize, usize)>) {
-    let mut display = String::new();
-    let mut map = Vec::new();
-    let mut column = text.graphemes(true).take(skip).fold(0, |column, g| {
-        column + if g == "\t" { 4 - column % 4 } else { 1 }
-    });
-    for (offset, grapheme) in text.grapheme_indices(true).skip(skip).take(256) {
-        map.push((offset, display.len()));
-        if grapheme == "\t" {
-            let spaces = 4 - column % 4;
-            display.extend(std::iter::repeat_n(' ', spaces));
-            column += spaces;
-        } else {
-            display.push_str(grapheme);
-            column += 1;
-        }
-    }
-    let end = map.last().map_or(text.len(), |(original, _)| {
-        original + text[*original..].graphemes(true).next().map_or(0, str::len)
-    });
-    map.push((end, display.len()));
-    (display, map)
-}
-
 #[cfg(test)]
 mod native_tests {
     use super::*;
@@ -1434,8 +1214,7 @@ mod native_tests {
     #[gpui::test]
     fn focused_native_input_groups_history_and_preserves_newer_typing(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(bindings()));
-        let (editor, cx) =
-            cx.add_window_view(|_, cx| FileEditor::new("test.txt", "old".into(), 1, cx));
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("old".into(), 1, cx));
         cx.update(|window, cx| window.focus(&editor.read(cx).focus));
         cx.simulate_keystrokes("i");
         cx.simulate_input("new");
@@ -1453,7 +1232,7 @@ mod native_tests {
 
     #[test]
     fn tabs_preserve_original_byte_offsets() {
-        let (text, map) = display_line("a\t😀");
+        let (text, map) = display_segment("a\t😀", 0);
         assert_eq!(text, "a   😀");
         assert_eq!(map, vec![(0, 0), (1, 1), (2, 4), (6, 8)]);
         assert_eq!(display_segment("short", 100).1, vec![(5, 0)]);
@@ -1469,8 +1248,7 @@ mod boundary_tests {
     #[gpui::test]
     fn save_commands_and_noop_input_emit_only_their_events(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(bindings()));
-        let (editor, cx) =
-            cx.add_window_view(|_, cx| FileEditor::new("file", "same".into(), 1, cx));
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("same".into(), 1, cx));
         let events = Rc::new(RefCell::new(Vec::new()));
         let observed = events.clone();
         cx.update(|window, cx| {
@@ -1500,7 +1278,7 @@ mod boundary_tests {
 
     #[gpui::test]
     fn native_composition_uses_utf16_and_undoes_as_one_block(cx: &mut TestAppContext) {
-        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("file", "😀".into(), 1, cx));
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("😀".into(), 1, cx));
         cx.update(|window, cx| {
             editor.update(cx, |editor, cx| {
                 editor.sync_command("a", cx);
@@ -1522,14 +1300,14 @@ mod boundary_tests {
         let mut content = row.repeat(1024 * 1024 / row.len());
         content.push_str(&"x".repeat(1024 * 1024 - content.len()));
         assert_eq!(content.len(), 1024 * 1024);
-        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("large", content, 1, cx));
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(content, 1, cx));
         cx.update(|window, cx| window.focus(&editor.read(cx).focus));
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
             let shaped = editor.shaped.as_ref().expect("viewport painted");
             assert!(shaped.lines.len() <= editor.visible_rows);
             assert!(shaped.lines.len() < 256);
-            assert!(shaped.maps.values().all(|map| map.len() <= 257));
+            assert!(shaped.lines.iter().all(|l| l.map.len() <= 257));
         });
     }
 }
@@ -1540,8 +1318,7 @@ mod hit_tests {
 
     #[gpui::test]
     fn clicking_after_a_tab_positions_at_the_original_unicode_byte(gcx: &mut gpui::TestAppContext) {
-        let (editor, cx) =
-            gcx.add_window_view(|_, cx| FileEditor::new("file", "a\t😀z".into(), 1, cx));
+        let (editor, cx) = gcx.add_window_view(|_, cx| FileEditor::new("a\t😀z".into(), 1, cx));
         cx.update(|window, cx| window.focus(&editor.read(cx).focus));
         cx.run_until_parked();
         let at = editor.read_with(cx, |editor, _| {
@@ -1567,12 +1344,12 @@ mod hit_tests {
     #[gpui::test]
     fn a_single_mebibyte_line_does_not_shape_a_mebibyte(gcx: &mut gpui::TestAppContext) {
         let (editor, cx) =
-            gcx.add_window_view(|_, cx| FileEditor::new("file", "x".repeat(1024 * 1024), 1, cx));
+            gcx.add_window_view(|_, cx| FileEditor::new("x".repeat(1024 * 1024), 1, cx));
         cx.run_until_parked();
         editor.read_with(cx, |editor, _| {
             let shaped = editor.shaped.as_ref().unwrap();
             assert_eq!(shaped.lines.len(), 1);
-            assert!(shaped.lines[0].2.len() <= 256);
+            assert!(shaped.lines[0].layout.len() <= 256);
         });
     }
 }
@@ -1631,8 +1408,7 @@ mod review_regressions {
 
     #[gpui::test]
     fn narrow_viewport_reveals_new_tabs_and_wide_text(cx: &mut gpui::TestAppContext) {
-        let (editor, cx) =
-            cx.add_window_view(|_, cx| FileEditor::new("file", String::new(), 1, cx));
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(String::new(), 1, cx));
         cx.update(|window, cx| {
             for text in [
                 "abcdefghijklmnopqrstuvwxyz",
@@ -1641,7 +1417,7 @@ mod review_regressions {
             ] {
                 editor.update(cx, |editor, cx| {
                     editor.buffer.insert = true;
-                    editor.selected = 0..editor.buffer.text.len();
+                    editor.selected = 0..editor.text().len();
                     editor.replace_text_in_range(None, text, window, cx);
                 });
                 let mut element = FileEditorElement {
@@ -1661,16 +1437,15 @@ mod review_regressions {
                     shaped.position(cursor).x + px(1.5) <= shaped.bounds.size.width,
                     "cursor must fit after shaping {text:?}"
                 );
-                assert!(shaped.maps.values().all(|map| map.len() <= 257));
+                assert!(shaped.lines.iter().all(|l| l.map.len() <= 257));
             }
         });
     }
 
     #[gpui::test]
     fn up_at_first_visible_row_is_not_beginning_of_file(cx: &mut gpui::TestAppContext) {
-        let (editor, cx) = cx.add_window_view(|_, cx| {
-            FileEditor::new("file", "abcdef\nabcdef\nabcdef".into(), 2, cx)
-        });
+        let (editor, cx) =
+            cx.add_window_view(|_, cx| FileEditor::new("abcdef\nabcdef\nabcdef".into(), 2, cx));
         cx.run_until_parked();
         editor.update(cx, |editor, cx| {
             editor.buffer.insert = true;
@@ -1683,9 +1458,8 @@ mod review_regressions {
 
     #[gpui::test]
     fn input_before_repaint_moves_to_adjacent_line(cx: &mut gpui::TestAppContext) {
-        let (editor, cx) = cx.add_window_view(|_, cx| {
-            FileEditor::new("file", "abcdef\nabcdef\nabcdef".into(), 1, cx)
-        });
+        let (editor, cx) =
+            cx.add_window_view(|_, cx| FileEditor::new("abcdef\nabcdef\nabcdef".into(), 1, cx));
         cx.run_until_parked();
         cx.update(|window, cx| {
             editor.update(cx, |editor, cx| {
@@ -1703,9 +1477,8 @@ mod review_regressions {
 
     #[gpui::test]
     fn viewport_edges_and_stale_shapes_keep_adjacent_lines(cx: &mut gpui::TestAppContext) {
-        let (editor, cx) = cx.add_window_view(|_, cx| {
-            FileEditor::new("file", "abcdef\nxy\nabcdef\nabcdef".into(), 1, cx)
-        });
+        let (editor, cx) =
+            cx.add_window_view(|_, cx| FileEditor::new("abcdef\nxy\nabcdef\nabcdef".into(), 1, cx));
         cx.run_until_parked();
         editor.update(cx, |editor, cx| {
             editor.buffer.insert = true;
@@ -1714,7 +1487,7 @@ mod review_regressions {
             editor.step_row(true, true, cx);
             assert_eq!(editor.cursor(), 9);
             assert_eq!(editor.selected, 4..9);
-            editor.revision += 1;
+            editor.shaped.as_mut().unwrap().revision = u64::MAX;
             editor.step_row(true, false, cx);
             assert_eq!(editor.cursor(), 14);
             editor.step_row(false, true, cx);
