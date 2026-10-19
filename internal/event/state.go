@@ -191,19 +191,18 @@ func edit(old *Edited, text *string, client string, at time.Time) *Edited {
 }
 
 func (s *State) applySession(e Event) error {
-	if e.Session == nil || e.Session.ID == "" {
-		return fmt.Errorf("missing session")
-	}
-	if err := e.Session.Parent.Check(); err != nil {
+	if err := checkSession(e.Session); err != nil {
 		return err
 	}
 	if e.Session.Workspace != nil {
-		if err := e.Session.Workspace.check(e.Session); err != nil {
-			return err
-		}
 		s.Workspace = &WorkspaceState{}
 	}
+
 	s.Session = *e.Session
+	if e.Session.Discovery != nil {
+		discovery := *e.Session.Discovery
+		s.Session.Discovery = &discovery
+	}
 	if e.Session.Workspace != nil {
 		intent := *e.Session.Workspace
 		s.Session.Workspace = &intent
@@ -356,4 +355,23 @@ func Title(text string) string {
 		title = title[:titleRunes]
 	}
 	return string(title)
+}
+
+func checkSession(info *Session) error {
+	if info == nil || info.ID == "" {
+		return fmt.Errorf("missing session")
+	}
+	if err := info.Parent.Check(); err != nil {
+		return err
+	}
+	if info.Discovery != nil && info.Workspace != nil {
+		return errors.New("managed intent cannot include inherited discovery")
+	}
+	if info.Discovery != nil {
+		return info.Discovery.check(info.Cwd)
+	}
+	if info.Workspace != nil {
+		return info.Workspace.check(info)
+	}
+	return nil
 }

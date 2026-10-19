@@ -1,0 +1,129 @@
+package session
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/cirocosta/ev/internal/event"
+)
+
+// ErrProvisioning reports a recorded intent which is not yet runnable.
+var ErrProvisioning = errors.New(
+	"workspace provisioning is incomplete; retry the original creation request",
+)
+
+const maxProvisioningBytes = 1 << 20
+
+// pendingJournal belongs to exactly one creation attempt, never a Session.
+// After any uncertain write it must be closed and recovered, not reused.
+type pendingJournal struct {
+	journal *journal
+	state   event.State
+	events  []event.Event
+	broken  error
+	syncDir func() error
+}
+
+func syncDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.Sync()
+}
+
+// recoverPending repairs only while the caller holds the exclusive reservation.
+// Readable recovered bytes are not authority until both sync barriers succeed.
+func recoverPending(path string) (*pendingJournal, error) {
+	j, events, err := openJournal(path)
+	if err != nil {
+		return nil, err
+	}
+	return recoverJournal(j, events, func() error { return syncDirectory(filepath.Dir(path)) })
+}
+
+func recoverJournal(
+	j *journal,
+	events []event.Event,
+	syncDir func() error,
+) (*pendingJournal, error) {
+	var err error
+	p := &pendingJournal{journal: j, events: events, syncDir: syncDir}
+	for _, e := range events {
+		if err = p.state.Apply(e); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = j.file.Sync()
+	}
+	if err == nil {
+		err = p.syncDir()
+	}
+	if err != nil {
+		_ = j.close()
+		return nil, err
+	}
+	return p, nil
+}
+
+func createPending(path string) (*pendingJournal, error) {
+	j, err := createJournal(path)
+	if err != nil {
+		return nil, err
+	}
+	return &pendingJournal{
+		journal: j,
+		syncDir: func() error { return syncDirectory(filepath.Dir(path)) },
+	}, nil
+}
+
+func (p *pendingJournal) append(e event.Event) error {
+	if p.broken != nil {
+		return p.broken
+	}
+	e.Seq, e.Time = p.state.LastSeq+1, time.Now()
+	// Validate through the one fold before writing, but never expose the new
+	// state unless the file and directory barriers have both succeeded.
+	var next event.State
+	for _, prior := range p.events {
+		if err := next.Apply(prior); err != nil {
+			return err
+		}
+	}
+	if err := next.Apply(e); err != nil {
+		return err
+	}
+	data, err := encode(e)
+	if err != nil {
+		return err
+	}
+	if err = p.journal.fits(len(data), maxProvisioningBytes); err != nil {
+		return err
+	}
+	if err = p.journal.write(data, true); err == nil {
+		err = p.syncDir()
+	}
+	if err != nil {
+		p.broken = fmt.Errorf(
+			"workspace journal durability is uncertain; retry the original request: %w",
+			err,
+		)
+		_ = p.journal.close()
+		return p.broken
+	}
+	p.state = next
+	p.events = append(p.events, e)
+	return nil
+}
+
+func (p *pendingJournal) close() error {
+	if p.broken != nil {
+		return nil
+	}
+	return p.journal.close()
+}

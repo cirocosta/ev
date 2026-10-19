@@ -55,7 +55,7 @@ type peeked struct {
 // describe reads a log that is not loaded: its tail, then its start
 // until the first input.
 func (m *Manager) describe(id string) (Info, error) {
-	file, err := os.Open(m.path(id))
+	file, err := openReadLog(m.path(id))
 	if err != nil {
 		return Info{}, err
 	}
@@ -71,7 +71,9 @@ func (m *Manager) describe(id string) (Info, error) {
 	// the last event's time, as a loaded session reports: the file's
 	// time moves when nothing happened, and reordered listings.
 	info.Updated = tail.last.Time
-	readHead(file, &info)
+	if err := peekPrefix(file, &info); err != nil {
+		return Info{}, err
+	}
 	if t := tail.meta.Title; t != nil {
 		info.Title = t.Text
 	}
@@ -82,28 +84,6 @@ func (m *Manager) describe(id string) (Info, error) {
 		info.Ended = ended(tail.last.TurnEnd, tail.last.Time)
 	}
 	return info, nil
-}
-
-// readHead fills info from the start of a log: its session event and
-// its first input.
-func readHead(r io.Reader, info *Info) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(nil, maxLogBytes)
-	for scanner.Scan() && info.Title == "" {
-		var e event.Event
-		if json.Unmarshal(scanner.Bytes(), &e) != nil {
-			return
-		}
-		switch {
-		case e.Session != nil:
-			info.Cwd = e.Session.Cwd
-			info.Parent = e.Session.Parent
-			info.Routine = e.Session.Routine
-			info.Model, info.Effort = e.Session.Settings.Model, e.Session.Settings.Effort
-		case e.Input != nil:
-			info.Title = event.Title(e.Input.Text)
-		}
-	}
 }
 
 // logTail is the meta a log's edits fold to and its last event that is
@@ -188,4 +168,55 @@ func lineType(line []byte) []byte {
 		return nil
 	}
 	return kind
+}
+
+func peekPrefix(r io.Reader, info *Info) error {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(nil, maxLogBytes)
+	var prefix event.State
+	var prefixBytes int
+	for scanner.Scan() && info.Title == "" {
+		var e event.Event
+		if json.Unmarshal(scanner.Bytes(), &e) != nil {
+			break
+		}
+		prefixBytes += len(scanner.Bytes())
+		if err := foldProvisioning(&prefix, info, e, prefixBytes); err != nil {
+			return err
+		}
+		info.header(e)
+	}
+	return scanner.Err()
+}
+
+func foldProvisioning(prefix *event.State, info *Info, e event.Event, n int) error {
+	managed := prefix.Session.Workspace != nil || (e.Session != nil && e.Session.Workspace != nil)
+	if !managed || prefix.Runnable() {
+		return nil
+	}
+	if n > maxProvisioningBytes {
+		return errors.New("managed provisioning prefix exceeds limit")
+	}
+	if err := prefix.Apply(e); err != nil {
+		return err
+	}
+	info.managed(*prefix)
+	return nil
+}
+
+func (info *Info) header(e event.Event) {
+	switch {
+	case e.Session != nil:
+		info.Cwd = e.Session.Cwd
+		info.Parent = e.Session.Parent
+		info.Routine = e.Session.Routine
+		info.Model, info.Effort = e.Session.Settings.Model, e.Session.Settings.Effort
+		if e.Session.Discovery != nil {
+			discovery := *e.Session.Discovery
+			info.Discovery = &discovery
+			info.Repo = discovery.Repository
+		}
+	case e.Input != nil:
+		info.Title = event.Title(e.Input.Text)
+	}
 }

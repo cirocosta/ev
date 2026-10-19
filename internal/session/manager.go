@@ -16,6 +16,7 @@ import (
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/memory"
+	"github.com/cirocosta/ev/internal/project"
 	"github.com/cirocosta/ev/internal/shell"
 	"github.com/cirocosta/ev/internal/skill"
 	"github.com/cirocosta/ev/internal/tool"
@@ -23,6 +24,10 @@ import (
 
 // Deps are what sessions need from their server.
 type Deps struct {
+	// Projects owns managed Git resources; nil disables project creation.
+	Projects *project.Provisioner
+	// ProjectSettings is read once for each new managed creation.
+	ProjectSettings string
 	// Dir holds one log file per session.
 	Dir string
 	// Provider returns the model provider for settings.
@@ -65,6 +70,7 @@ type Manager struct {
 
 	mu       sync.Mutex
 	sessions map[string]*Session
+	pending  map[string]*projectAttempt
 	closed   bool
 }
 
@@ -77,6 +83,7 @@ func NewManager(deps Deps) (*Manager, error) {
 		deps:     &deps,
 		started:  time.Now(),
 		sessions: make(map[string]*Session),
+		pending:  make(map[string]*projectAttempt),
 	}, nil
 }
 
@@ -118,14 +125,17 @@ func (m *Manager) create(
 	if err := validCreate(id, cwd, parent); err != nil {
 		return nil, err
 	}
-	instructions := projectInstructions(cwd, m.deps.UserHome, m.deps.ConfigDir)
-	catalog, warnings := skill.Discover(cwd, m.deps.UserHome, m.deps.ConfigDir)
-	for _, warning := range warnings {
-		instructions += "\nSkill discovery warning (skipped): " + warning
+	discovery, instructions, catalog, err := m.creationDiscovery(cwd)
+	if err != nil {
+		return nil, err
 	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if s, err := m.getLocked(id); !errors.Is(err, ErrNotFound) {
+		if s != nil && s.Info().Workspace != nil {
+			return nil, errors.New("session id belongs to a managed project request")
+		}
 		return s, err
 	}
 	if err := m.checkParentLocked(parent); err != nil {
@@ -135,7 +145,11 @@ func (m *Manager) create(
 	if err != nil {
 		return nil, err
 	}
-	s := newSession(m.deps, j, cwd, env, parent)
+	projectKey := ""
+	if discovery != nil {
+		projectKey = discovery.Repository
+	}
+	s := newSession(m.deps, j, cwd, env, parent, projectKey)
 	s.blobs = newBlobs(m.blobDir(id))
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,6 +161,7 @@ func (m *Manager) create(
 		Settings:     settings,
 		Parent:       parent,
 		Routine:      links.Routine,
+		Discovery:    discovery,
 	}})
 	if err != nil {
 		_ = j.close()
@@ -188,6 +203,30 @@ func (m *Manager) checkParentLocked(parent *event.Parent) error {
 
 // Get returns a session, loading it from disk when needed.
 func (m *Manager) Get(id string) (*Session, error) {
+	if !event.ValidID(id) {
+		return nil, ErrNotFound
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, ErrClosed
+	}
+	if m.pending[id] != nil {
+		m.mu.Unlock()
+		return nil, ErrProvisioning
+	}
+	s := m.sessions[id]
+	m.mu.Unlock()
+	if s != nil {
+		return s, s.verifyWorkspace()
+	}
+	managed, err := m.isManaged(id)
+	if err != nil {
+		return nil, err
+	}
+	if managed {
+		return m.resumeManaged(id)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.getLocked(id)
@@ -196,6 +235,9 @@ func (m *Manager) Get(id string) (*Session, error) {
 func (m *Manager) getLocked(id string) (*Session, error) {
 	if m.closed {
 		return nil, ErrClosed
+	}
+	if m.pending[id] != nil {
+		return nil, ErrProvisioning
 	}
 	if s, ok := m.sessions[id]; ok {
 		return s, nil
@@ -235,21 +277,24 @@ func (m *Manager) load(id string) (*Session, error) {
 			return nil, fmt.Errorf("session %s: %w", id, err)
 		}
 	}
-	s := newSession(m.deps, j, state.Session.Cwd, os.Environ(), state.Session.Parent)
+	if !state.Runnable() {
+		_ = j.close()
+		return nil, ErrProvisioning
+	}
+	if state.Session.Workspace != nil || state.Session.Discovery != nil {
+		_ = j.close()
+		return nil, errors.New(
+			"managed sessions must be recovered through the managed runtime gate",
+		)
+	}
+	s := newSession(m.deps, j, state.Session.Cwd, os.Environ(), state.Session.Parent, "")
 	s.blobs = newBlobs(m.blobDir(id))
 	s.state, s.events = state, events
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.Turn != "" {
-		err = s.endTurnLocked(s.state.Turn, llm.Usage{}, errRestarted)
-	}
-	err = errors.Join(err, s.discardLocked("the server restarted before it ran"))
-	// nobody may be watching: a goal waits for its reader to resume it.
-	s.pauseGoalLocked("The server restarted")
-	if err != nil {
+	if err := s.recoverRuntimeState(); err != nil {
 		_ = j.close()
 		return nil, err
 	}
+
 	return s, nil
 }
 
@@ -389,7 +434,14 @@ func (m *Manager) Shutdown() error {
 	m.mu.Lock()
 	m.closed = true
 	sessions := slices.Collect(maps.Values(m.sessions))
+	attempts := slices.Collect(maps.Values(m.pending))
+	for _, a := range attempts {
+		a.cancel()
+	}
 	m.mu.Unlock()
+	for _, a := range attempts {
+		<-a.done
+	}
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
@@ -414,4 +466,28 @@ func (m *Manager) path(id string) string {
 // blobDir holds the attachments of a session, next to its log.
 func (m *Manager) blobDir(id string) string {
 	return filepath.Join(m.deps.Dir, id+".blobs")
+}
+
+func (m *Manager) creationDiscovery(
+	cwd string,
+) (*event.DiscoveryContext, string, []skill.Skill, error) {
+	discovery, err := m.cwdDiscovery(cwd)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	var instructions string
+	var catalog []skill.Skill
+	var warnings []string
+	if discovery != nil {
+		instructions = managedInstructions(discovery.Root, m.deps.ConfigDir)
+		catalog, warnings = skill.DiscoverManaged(discovery.Root, m.deps.ConfigDir)
+	} else {
+		instructions = projectInstructions(cwd, m.deps.UserHome, m.deps.ConfigDir)
+		catalog, warnings = skill.Discover(cwd, m.deps.UserHome, m.deps.ConfigDir)
+	}
+	for _, warning := range warnings {
+		instructions += "\nSkill discovery warning (skipped): " + warning
+	}
+
+	return discovery, instructions, catalog, nil
 }

@@ -24,6 +24,9 @@ type GoalAuditor func(ctx context.Context, events []event.Event, goal event.Goal
 // resuming an idle goal sends the next chunk's words, so that work
 // starts at once.
 func (s *Session) Goal(client string, change event.GoalChange) error {
+	if err := s.verifyWorkspace(); err != nil {
+		return err
+	}
 	if err := event.CheckGoal(change); err != nil {
 		return err
 	}
