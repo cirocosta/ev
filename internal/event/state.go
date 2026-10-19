@@ -157,8 +157,11 @@ func (s *State) OpenCalls() []llm.ToolCall {
 
 func (s *State) applySettings(e Event) error {
 	c := e.Settings
-	if c == nil || c.Model == "" && c.Effort == "" {
+	if c == nil || *c == (Change{}) {
 		return errors.New("missing settings")
+	}
+	if c.Provider != "" {
+		s.Session.Settings.Provider = c.Provider
 	}
 	if c.Model != "" {
 		s.Session.Settings.Model = c.Model

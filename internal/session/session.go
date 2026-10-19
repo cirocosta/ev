@@ -417,8 +417,8 @@ func (s *Session) prepare(input event.Input) (event.Input, error) {
 	return input, err
 }
 
-// Configure switches the model or effort from the next turn on. A change
-// to the current settings records nothing.
+// Configure switches the provider, model, or effort from the next turn
+// on. A change to the current settings records nothing.
 func (s *Session) Configure(client string, change event.Change) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -426,6 +426,9 @@ func (s *Session) Configure(client string, change event.Change) error {
 		return err
 	}
 	current := s.state.Session.Settings
+	if change.Provider == current.Provider {
+		change.Provider = ""
+	}
 	if change.Model == current.Model {
 		change.Model = ""
 	}

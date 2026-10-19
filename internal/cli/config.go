@@ -72,17 +72,22 @@ func (p paths) remotes() string  { return filepath.Join(p.State, "remotes.json")
 func (p paths) sessions() string { return filepath.Join(p.State, "sessions") }
 
 // defaults returns the session settings from ~/.ev/settings.json and the
-// EV_MODEL and EV_EFFORT variables.
+// EV_PROVIDER, EV_MODEL, and EV_EFFORT variables. The model defaults to
+// the provider's default.
 func (p paths) defaults(getenv func(string) string) event.Settings {
-	settings := event.Settings{
-		Model: defaultModel, Effort: defaultEffort, Permissions: event.FullAccess,
-	}
+	settings := event.Settings{Effort: defaultEffort, Permissions: event.FullAccess}
 	var file struct {
-		Model  string `json:"model"`
-		Effort string `json:"effort"`
+		Provider string `json:"provider"`
+		Model    string `json:"model"`
+		Effort   string `json:"effort"`
 	}
 	readJSON(filepath.Join(p.ConfigDir, "settings.json"), &file)
-	settings.Model = cmp.Or(getenv("EV_MODEL"), file.Model, settings.Model)
+	settings.Provider = cmp.Or(getenv("EV_PROVIDER"), file.Provider)
+	if settings.Provider == codex {
+		// sessions that name no provider run with codex.
+		settings.Provider = ""
+	}
+	settings.Model = cmp.Or(getenv("EV_MODEL"), file.Model, providerDefault(settings.Provider))
 	settings.Effort = cmp.Or(getenv("EV_EFFORT"), file.Effort, settings.Effort)
 	return settings
 }
@@ -179,25 +184,31 @@ func readJSON(path string, v any) {
 	}
 }
 
-// models lists the models clients may pick: the default, the models of
-// ~/.ev/models.json, and the routines' model.
+// models lists the codex models clients may pick: the default, the
+// models of ~/.ev/models.json, and the routines' model.
 func (p paths) models(defaults event.Settings, routine string) []string {
 	var file []struct {
 		ID string `json:"id"`
 	}
 	readJSON(filepath.Join(p.ConfigDir, "models.json"), &file)
-	models := []string{defaults.Model}
+	models := []string{defaultModel}
+	if defaults.Provider == "" {
+		models[0] = defaults.Model
+	}
 	for _, m := range file {
 		models = append(models, m.ID)
 	}
-	models = append(models, defaultModel, routine)
-	var unique []string
+	return unique(append(models, defaultModel, routine))
+}
+
+func unique(models []string) []string {
+	var out []string
 	for _, m := range models {
-		if m != "" && !slices.Contains(unique, m) {
-			unique = append(unique, m)
+		if m != "" && !slices.Contains(out, m) {
+			out = append(out, m)
 		}
 	}
-	return unique
+	return out
 }
 
 // window returns the context size of model from ~/.ev/models.json.
