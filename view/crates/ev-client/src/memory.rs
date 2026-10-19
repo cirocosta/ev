@@ -1,14 +1,13 @@
 //! Memory: the facts a server keeps for sessions, a machine, and
 //! projects, and the proposals of its consolidation.
 
-use std::fmt::Write as _;
 use std::io::BufRead;
 use std::ops::ControlFlow;
 
 use ev_protocol::{Fact, Time, Version};
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, ended, optional};
+use crate::{Client, Error, ended, escape, optional};
 
 /// Facts as a server lists them: those of a level and scope, or those a
 /// session sees, with the store's sequence number and load to watch
@@ -167,22 +166,6 @@ impl Client {
     }
 }
 
-/// Escapes a query value: project keys hold slashes and dots.
-fn escape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for b in value.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                out.push(char::from(b));
-            }
-            _ => {
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +181,5 @@ mod tests {
             serde_json::to_string(&change).unwrap(),
             r#"{"pinned":true,"session":"s"}"#
         );
-        assert_eq!(escape("github.com/c/ev ok&"), "github.com/c/ev%20ok%26");
     }
 }

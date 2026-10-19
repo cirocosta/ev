@@ -1,7 +1,6 @@
 //! Session-rooted file reads and optimistic saves. Saves are never retried.
-use crate::{Client, Error};
+use crate::{Client, Error, escape};
 use ev_protocol::FileContent;
-use std::fmt::Write as _;
 
 impl Client {
     pub fn file(&self, session: &str, path: &str) -> Result<FileContent, Error> {
@@ -19,18 +18,6 @@ fn file_path(session: &str, path: &str) -> String {
         escape(session),
         escape(path)
     )
-}
-
-fn escape(value: &str) -> String {
-    let mut out = String::new();
-    for b in value.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(char::from(b));
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
 }
 
 #[cfg(test)]
