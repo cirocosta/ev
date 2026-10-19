@@ -29,6 +29,8 @@ pub(super) enum Step {
 /// One row of the transcript list.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Row {
+    Setup(usize),
+    SetupDetails(usize),
     Turn(usize),
     Item(usize, usize),
     /// A run of tool calls that starts at an item, shown as one line.
@@ -94,6 +96,7 @@ pub(super) enum DiffLine {
 /// What a reader opened or folded.
 #[derive(Debug, Default)]
 pub(super) struct Folds {
+    pub(super) setup: HashSet<usize>,
     /// Tool calls whose output, or child, shows.
     pub(super) calls: HashSet<Key>,
     /// Runs of calls shown one per line, by their first item.
@@ -296,6 +299,13 @@ pub(super) fn rows_with(
     for (entry, e) in t.entries.iter().enumerate().skip(from) {
         let turn = match e {
             Entry::Turn(turn) => turn,
+            Entry::Setup(_) => {
+                rows.push(Row::Setup(entry));
+                if folds.setup.contains(&entry) {
+                    rows.push(Row::SetupDetails(entry));
+                }
+                continue;
+            }
             Entry::Note(_) => {
                 rows.push(Row::Note(entry));
                 continue;
@@ -481,6 +491,24 @@ pub(super) fn shape(
     children: &HashMap<(usize, usize), Child>,
     row: Row,
 ) -> u64 {
+    if let Some(Entry::Setup(setup)) = t.entries.get(row_entry(row)) {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::hash::DefaultHasher::new();
+        (
+            setup.start,
+            setup.end,
+            setup.failed,
+            &setup.commit,
+            &setup.path,
+            &setup.branch,
+            &setup.repository,
+            &setup.base_ref,
+            setup.error.as_ref().map(|e| (&e.phase, &e.message)),
+        )
+            .hash(&mut hash);
+        folds.setup.contains(&row_entry(row)).hash(&mut hash);
+        return hash.finish();
+    }
     let Some(Entry::Turn(turn)) = t.entries.get(row_entry(row)) else {
         return 0;
     };
@@ -510,7 +538,13 @@ pub(super) fn shape(
             }),
         // relayout gives the streaming rows their own shapes; a diff
         // row's place is part of the row.
-        Row::TurnEnd(_) | Row::Note(_) | Row::Stream(..) | Row::Diff(_) | Row::Voice(..) => 0,
+        Row::Setup(_)
+        | Row::SetupDetails(_)
+        | Row::TurnEnd(_)
+        | Row::Note(_)
+        | Row::Stream(..)
+        | Row::Diff(_)
+        | Row::Voice(..) => 0,
     }
 }
 
@@ -655,7 +689,9 @@ fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
 
 pub(super) fn row_entry(row: Row) -> usize {
     match row {
-        Row::Turn(e)
+        Row::Setup(e)
+        | Row::SetupDetails(e)
+        | Row::Turn(e)
         | Row::Item(e, _)
         | Row::Run(e, _)
         | Row::Nested(e, _)
@@ -712,7 +748,7 @@ mod tests {
                     .iter()
                     .position(|i| matches!(i, Item::Approval { .. }))
                     .map(|i| (e, i)),
-                Entry::Note(_) => None,
+                Entry::Note(_) | Entry::Setup(_) => None,
             })
             .expect("an approval");
         let row = Row::Item(entry, item);
@@ -747,7 +783,7 @@ mod tests {
                     .iter()
                     .position(|i| matches!(i, Item::Tool(tool) if tool.child.is_some()))
                     .map(|item| (entry, item)),
-                Entry::Note(_) => None,
+                Entry::Note(_) | Entry::Setup(_) => None,
             })
             .expect("the fixture has a subagent call")
     }
@@ -875,7 +911,7 @@ mod tests {
             .filter_map(|row| match row {
                 Row::Item(e, i) => match &t.entries[e] {
                     Entry::Turn(turn) => turn.items.get(i),
-                    Entry::Note(_) => None,
+                    Entry::Note(_) | Entry::Setup(_) => None,
                 },
                 _ => None,
             })
@@ -1228,5 +1264,121 @@ mod tests {
             .map(|(_, b)| b.1)
             .collect();
         assert_eq!(changed, [hash], "only the diagram's row changes");
+    }
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+
+    struct SetupDisclosure {
+        view: gpui::Entity<super::super::SessionView>,
+        setup: ev_protocol::Setup,
+    }
+
+    impl gpui::Render for SetupDisclosure {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            crate::cards::setup(
+                0,
+                0,
+                &self.setup,
+                self.view.read(cx).folds.setup.contains(&0),
+                &self.view,
+            )
+        }
+    }
+
+    #[test]
+    fn setup_is_collapsed_until_opened() {
+        let event = serde_json::from_value(serde_json::json!({
+            "seq":1,"time":"2026-10-18T12:00:00Z","type":"session",
+            "session":{"id":"s","cwd":"/work","settings":{"model":"m","permissions":"full-access"},"workspace":{"repository":"repo","base_ref":"main","alias":"origin","endpoint":"local","endpoint_hash":"hash","request_hash":"hash","id":"s","path":"/work","branch":"ev/task/s"}}
+        }))
+        .unwrap();
+        let t = Transcript::from_events(&[event]);
+        let mut folds = Folds::default();
+        let rows = |folds: &Folds| rows_with(&t, folds, &HashMap::new(), &ToolCache::default(), 0);
+        assert_eq!(rows(&folds), [Row::Setup(0)]);
+        folds.setup.insert(0);
+        assert_eq!(rows(&folds), [Row::Setup(0), Row::SetupDetails(0)]);
+    }
+    #[test]
+    fn setup_toggle_remeasures_the_view() {
+        use gpui::AppContext as _;
+        let mut cx = gpui::TestAppContext::single();
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = super::super::SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            let session = serde_json::from_value(serde_json::json!({
+                "seq":1,"time":"2026-10-18T12:00:00Z","type":"session",
+                "session":{"id":"test","cwd":"/work","workspace":{"repository":"repo","base_ref":"main","alias":"origin","endpoint":"local","endpoint_hash":"hash","request_hash":"hash","id":"test","path":"/work","branch":"ev/task/test"}}
+            })).unwrap();
+            view.transcript.push(&session);
+            view.relayout(false);
+            view
+        });
+        view.update(&mut cx, |v, cx| {
+            assert_eq!(v.rows.len(), 1);
+            v.toggle_setup(0, cx);
+            assert_eq!(v.rows.len(), 2);
+            assert_eq!(v.rows[1].0, Row::SetupDetails(0));
+            v.transcript.unreadable(2, "broken event".into());
+            v.transcript.unreadable(3, "another broken event".into());
+            v.relayout(false);
+            for (seq, kind, payload) in [
+                (4, "workspace_base", serde_json::json!({"commit":"def","recipe_key":"recipe"})),
+                (5, "workspace_error", serde_json::json!({"phase":"volume","message":"disk full"})),
+                (6, "workspace_ready", serde_json::json!({"id":"test","path":"/work","branch":"ev/task/test","commit":"def"})),
+            ] {
+                let before = v.rows[1].1;
+                let mut event = serde_json::json!({"seq":seq,"time":"2026-10-18T12:00:04Z","type":kind});
+                event[kind] = payload;
+                let event = serde_json::from_value(event).unwrap();
+                v.apply(vec![crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event)))], cx);
+                assert_ne!(before, v.rows[1].1, "{kind} must refresh expanded setup past unreadable entries");
+            }
+            v.toggle_setup(0, cx);
+            assert_eq!(v.rows.len(), 3);
+        });
+        let setup = view.update(&mut cx, |v, _| {
+            v.transcript
+                .entries
+                .iter()
+                .find_map(|entry| {
+                    if let Entry::Setup(setup) = entry {
+                        Some(setup.as_ref().clone())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap()
+        });
+        let (_, visual) = cx.add_window_view(|_, _| SetupDisclosure {
+            view: view.clone(),
+            setup,
+        });
+        visual.update(|window, cx| {
+            window.draw(cx).clear();
+            window.focus_next();
+        });
+        visual.simulate_keystrokes("enter");
+        view.update(visual, |v, _| assert!(v.folds.setup.contains(&0)));
+        visual.simulate_keystrokes("space");
+        view.update(visual, |v, _| assert!(!v.folds.setup.contains(&0)));
     }
 }

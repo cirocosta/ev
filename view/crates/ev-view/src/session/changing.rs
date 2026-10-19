@@ -136,7 +136,7 @@ impl SessionView {
     fn item(&self, entry: usize, item: usize) -> Option<&Item> {
         match self.transcript.entries.get(entry)? {
             Entry::Turn(turn) => turn.items.get(item),
-            Entry::Note(_) => None,
+            Entry::Note(_) | Entry::Setup(_) => None,
         }
     }
 

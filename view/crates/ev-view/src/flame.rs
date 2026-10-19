@@ -331,7 +331,7 @@ fn turn_nodes(t: &Transcript, now: Time) -> Vec<Node> {
         .enumerate()
         .filter_map(|(entry, e)| match e {
             Entry::Turn(turn) => Some((entry, turn)),
-            Entry::Note(_) => None,
+            Entry::Note(_) | Entry::Setup(_) => None,
         })
         .enumerate()
         .map(|(i, (entry, turn))| turn_node(turn, entry, i + 1, &turn.steps(now), None, now))

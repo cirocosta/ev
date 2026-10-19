@@ -1480,3 +1480,188 @@ mod tests {
         assert_eq!(command_text("  echo ok\n"), "$ echo ok");
     }
 }
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+
+    #[test]
+    fn setup_steps_only_confirm_recorded_success() {
+        let mut setup = ev_protocol::Setup {
+            start: chrono::Utc::now().fixed_offset(),
+            end: None,
+            repository: "repo".into(),
+            base_ref: "main".into(),
+            path: "/work".into(),
+            branch: "ev/task/s".into(),
+            commit: "abc".into(),
+            failed: false,
+            error: None,
+        };
+        assert_eq!(setup_status(&setup), "pending");
+        let pending = setup_steps(&setup);
+        assert!(pending[0].starts_with("Selected base commit"));
+        assert!(!pending[0].contains("repo"));
+        assert!(!pending[1].contains("/work"));
+        assert!(pending[1].starts_with("Pending"));
+        assert!(pending[2].starts_with("Pending"));
+        setup.end = Some(setup.start);
+        assert_eq!(setup_status(&setup), "ready");
+        assert!(setup_steps(&setup)[1].starts_with("Created independent workspace volume"));
+        assert!(setup_steps(&setup)[2].starts_with("Loaded instructions and skills"));
+        setup.failed = true;
+        assert_eq!(setup_status(&setup), "failed");
+        assert!(setup_steps(&setup)[1].starts_with("Not completed"));
+        assert!(setup_steps(&setup)[2].starts_with("Not completed"));
+    }
+}
+
+pub(crate) fn setup_status(setup: &ev_protocol::Setup) -> &'static str {
+    if setup.failed {
+        "failed"
+    } else if setup.end.is_some() {
+        "ready"
+    } else {
+        "pending"
+    }
+}
+
+pub(crate) fn setup_steps(setup: &ev_protocol::Setup) -> [String; 3] {
+    let base = if setup.commit.is_empty() {
+        "Pending base commit"
+    } else {
+        "Selected base commit"
+    };
+    let ready = setup.end.is_some() && !setup.failed;
+    let pending = if setup.failed {
+        "Not completed"
+    } else {
+        "Pending"
+    };
+    let volume = if ready {
+        "Created independent workspace volume".to_string()
+    } else {
+        format!("{pending}: independent workspace volume")
+    };
+    let instructions = if ready {
+        "Loaded instructions and skills".to_string()
+    } else {
+        format!("{pending}: instructions and skills")
+    };
+    [base.to_string(), volume, instructions]
+}
+
+pub fn setup(
+    row: usize,
+    entry: usize,
+    setup: &ev_protocol::Setup,
+    open: bool,
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    let keyboard_view = view.clone();
+    let view = view.clone();
+    let color = if setup.failed {
+        theme::danger()
+    } else {
+        theme::muted()
+    };
+    let duration = setup
+        .end
+        .map(|end| format!("{}s", (end - setup.start).num_seconds()));
+    call_line(ElementId::NamedInteger("setup".into(), row as u64))
+        .focusable()
+        .tab_index(0)
+        .focus(|s| s.bg(theme::hover()))
+        .on_key_down(move |event, _, cx| {
+            if setup_toggle_key(&event.keystroke.key) {
+                cx.stop_propagation();
+                keyboard_view.update(cx, |v, cx| v.toggle_setup(entry, cx));
+            }
+        })
+        .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_setup(entry, cx)))
+        .child(mark(&Status::Done, Icon::ListChecks))
+        .child(div().text_color(color).child("Session setup"))
+        .child(
+            div()
+                .ml_2()
+                .text_color(theme::faint())
+                .child(setup_status(setup)),
+        )
+        .children(duration.map(|text| div().ml_2().text_color(theme::faint()).child(text)))
+        .child(disclosure(open))
+        .into_any_element()
+}
+
+fn setup_toggle_key(key: &str) -> bool {
+    matches!(key, "enter" | "space")
+}
+
+fn setup_detail(label: &'static str, value: &str) -> Option<Div> {
+    (!value.is_empty()).then(|| {
+        div()
+            .min_w_0()
+            .w_full()
+            .whitespace_normal()
+            .text_color(theme::muted())
+            .child(format!("{label}: {value}"))
+    })
+}
+
+fn setup_step(setup: &ev_protocol::Setup, index: usize, step: String) -> Div {
+    let confirmed = if index == 0 {
+        !setup.commit.is_empty()
+    } else {
+        setup.end.is_some() && !setup.failed
+    };
+    let icon = if confirmed {
+        Icon::CircleCheck
+    } else {
+        Icon::Circle
+    };
+    div()
+        .flex()
+        .items_start()
+        .py_1()
+        .child(mark(&Status::Done, icon))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_color(theme::text()).child(step))
+                .when(index == 0, |s| {
+                    s.children(setup_detail("Repository", &setup.repository))
+                        .children(setup_detail("Base", &setup.base_ref))
+                        .children(setup_detail("Commit", &setup.commit))
+                })
+                .when(index == 1, |s| {
+                    s.children(setup_detail("Location", &setup.path))
+                        .children(setup_detail("Branch", &setup.branch))
+                }),
+        )
+}
+
+pub fn setup_details(setup: &ev_protocol::Setup) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .text_size(px(theme::SMALL))
+        .text_color(theme::muted())
+        .children(
+            setup_steps(setup)
+                .into_iter()
+                .enumerate()
+                .map(|(index, step)| setup_step(setup, index, step)),
+        )
+        .children(setup.error.as_ref().map(|error| {
+            div()
+                .min_w_0()
+                .whitespace_normal()
+                .py_1()
+                .text_color(theme::danger())
+                .child(format!("{}: {}", error.phase, error.message))
+        }))
+        .into_any_element()
+}

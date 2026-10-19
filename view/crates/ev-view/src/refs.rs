@@ -68,7 +68,7 @@ pub fn find_call<'a>(
                     Item::Tool(call) if call.call.id == id => Some((e, i, call)),
                     _ => None,
                 }),
-            Entry::Note(_) => None,
+            Entry::Note(_) | Entry::Setup(_) => None,
         })
 }
 

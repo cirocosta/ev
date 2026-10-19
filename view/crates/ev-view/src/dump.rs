@@ -25,12 +25,34 @@ pub fn render(t: &Transcript) -> String {
                 number += 1;
                 render_turn(&mut out, number, turn);
             }
+            Entry::Setup(setup) => render_setup(&mut out, setup),
             Entry::Note(note) => {
                 let _ = writeln!(out, "{}\n", note_line(note));
             }
         }
     }
     out
+}
+
+fn render_setup(out: &mut String, setup: &ev_protocol::Setup) {
+    let _ = writeln!(out, "Session setup: {}", crate::cards::setup_status(setup));
+    for step in crate::cards::setup_steps(setup) {
+        let _ = writeln!(out, "  {step}");
+    }
+    for (label, value) in [
+        ("Repository", &setup.repository),
+        ("Base", &setup.base_ref),
+        ("Location", &setup.path),
+        ("Branch", &setup.branch),
+        ("Commit", &setup.commit),
+    ] {
+        if !value.is_empty() {
+            let _ = writeln!(out, "  {label}: {value}");
+        }
+    }
+    if let Some(error) = &setup.error {
+        let _ = writeln!(out, "  {}: {}", error.phase, error.message);
+    }
 }
 
 fn render_turn(out: &mut String, number: usize, turn: &Turn) {

@@ -476,8 +476,12 @@ part in them. It follows the system's light or dark appearance; set
   card use managed creation for configured projects. Composer `/new` starts
   a session in the same directory with the selected settings, including in
   managed workspaces; the server retains the recorded discovery boundary.
-  Progress identifies the target and machine; readiness shows the workspace,
-  branch, and commit. Cancel stops the attempt; Retry retains the original
+  Progress identifies the target and machine. Successful creation opens the
+  session and clears the sidebar notice. A collapsed **Session setup** row in
+  the transcript expands to show the selected base, workspace volume location,
+  task branch, commit, and instruction discovery. These details come from the
+  session log and remain available when you reopen it. Cancel stops the attempt;
+  Retry retains the original
   ID, server endpoint, repository target, and resolved settings. This retry
   state lasts only in the current viewer process, stays visible after
   navigation, and must resolve before another project attempt can start.
