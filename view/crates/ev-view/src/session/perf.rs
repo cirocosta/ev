@@ -73,6 +73,9 @@ pub const CASES: &[Case] = &[
     // after a fold.
     Case::new("diff.scroll", 8_333, diff_scroll),
     Case::new("diff.relayout", 4_000, diff_relayout),
+    // a child's status changes while the diffs show: the event and the
+    // relayout it causes, which may change any spawn card.
+    Case::new("delegation.update", 4_000, delegation_update),
     // a comment card added to a diff line, or removed: the relayout,
     // which measures only that row again, and the frame after it.
     Case::new("comment.toggle", 8_333, comment_toggle),
@@ -269,6 +272,41 @@ fn diff_relayout(cx: &mut App) -> Vec<Duration> {
                 super::flip(&mut view.folds.calls, calls[i % calls.len()]);
                 let start = Instant::now();
                 view.relayout(false);
+                start.elapsed()
+            })
+            .collect()
+    })
+}
+
+/// Status changes of a child of the diff session, each applied as the
+/// stream delivers it.
+fn delegation_update(cx: &mut App) -> Vec<Duration> {
+    let view = diff_view(cx);
+    view.update(cx, |view, cx| {
+        let parent = view.transcript.state.session.id.clone();
+        let mut seq = view.transcript.state.last_seq;
+        let mut change = |action: &str, status: &str| {
+            seq += 1;
+            let e: Event = serde_json::from_value(json!({
+                "seq": seq, "time": "2026-10-18T21:42:00Z", "type": "delegation",
+                "delegation": {"action": action, "child": ev_protocol::child_id(&parent, "spawn"),
+                    "call": "spawn", "task": "Look", "cwd": "/w",
+                    "permissions": "full-access", "status": status}
+            }))
+            .unwrap();
+            vec![Followed::Signal(Signal::Event(Box::new(e)))]
+        };
+        view.apply(change("start", "starting"), cx);
+        assert_eq!(
+            view.transcript.state.delegations.len(),
+            1,
+            "the child starts"
+        );
+        (0..120)
+            .map(|i| {
+                let batch = change("update", if i % 2 == 0 { "running" } else { "unreachable" });
+                let start = Instant::now();
+                view.apply(batch, cx);
                 start.elapsed()
             })
             .collect()
