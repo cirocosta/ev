@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -88,24 +87,6 @@ func TestNativeFileSecurity(t *testing.T) {
 	}
 }
 
-func TestNativeFileReservationBlocksStarts(t *testing.T) {
-	h := newHarness(t)
-	s := h.create(event.FullAccess)
-	if err := h.manager.deps.work.reserve(); err != nil {
-		t.Fatal(err)
-	}
-	defer h.manager.deps.work.releaseSave()
-	err := s.Submit("owner", event.Input{ID: event.NewID(), Mode: event.Queue, Text: "start"})
-	if !errors.Is(err, ErrBusy) {
-		t.Fatalf("submit: %v", err)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.state.Queue()) != 0 || s.state.Turn != "" {
-		t.Fatal("work stranded or started")
-	}
-}
-
 func TestNativeFileSaveAfterCommitJournalFailure(t *testing.T) {
 	h := newHarness(t)
 	s := h.create(event.FullAccess)
@@ -184,77 +165,6 @@ func TestNativeFileRecoveryNeverWritesAndBoundsBaseline(t *testing.T) {
 	}
 }
 
-func TestNativeFileSaveBusyDuringOtherSessionAndBackgroundShell(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	h := newHarness(t, hold("working", started, release))
-	worker := h.create(event.FullAccess)
-	editor := h.create(event.FullAccess)
-	submit(t, worker, "owner", event.Queue, "work")
-	<-started
-	if _, err := editor.beginSave("owner"); !errors.Is(err, ErrBusy) {
-		t.Fatalf("active session: %v", err)
-	}
-	close(release)
-	worker.turns.Wait()
-	// A real tool starts this shell while the turn's work lease is held.
-	if err := h.manager.deps.work.start(); err != nil {
-		t.Fatal(err)
-	}
-	observation, err := worker.shells.Run(
-		context.Background(),
-		"(sleep 30; printf background > note) >/dev/null 2>&1 &",
-		h.dir,
-		200*time.Millisecond,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker.releaseWork()
-	if _, err := editor.beginSave("owner"); !errors.Is(err, ErrBusy) {
-		if err == nil {
-			editor.deps.work.releaseSave()
-			editor.saves.Done()
-		}
-		t.Fatalf("background shell: %v", err)
-	}
-	if _, err := worker.shells.Stop(context.Background(), observation.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		_, err := editor.beginSave("owner")
-		if err == nil {
-			editor.deps.work.releaseSave()
-			editor.saves.Done()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("lease never released: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func TestNativeFileReservationBlocksAutomaticGoalWork(t *testing.T) {
-	h := newHarness(t)
-	s := h.create(event.FullAccess)
-	if err := h.manager.deps.work.reserve(); err != nil {
-		t.Fatal(err)
-	}
-	defer h.manager.deps.work.releaseSave()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.queueLocked("automatic continuation"); !errors.Is(err, ErrBusy) {
-		t.Fatalf("automatic input: %v", err)
-	}
-	s.state.Goal = &event.GoalState{ID: event.NewID(), Status: event.GoalWorking}
-	s.startAuditLocked(s.state.Goal, "turn")
-	if s.auditing || len(s.state.Queue()) != 0 || s.state.Turn != "" {
-		t.Fatal("automatic work bypassed reservation")
-	}
-}
-
 func TestNativeFileJournalWriteFailureIsSavedUncertain(t *testing.T) {
 	h := newHarness(t)
 	s := h.create(event.FullAccess)
@@ -308,8 +218,7 @@ func TestNativeFileShutdownDrainsSaveBeforeClosingJournal(t *testing.T) {
 	default:
 	}
 	err := s.recordSave("owner", humanEdit(filepath.Join(h.dir, "note"), "before", "after"), nil)
-	s.deps.work.releaseSave()
-	s.saves.Done()
+	s.endSave()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,68 +227,49 @@ func TestNativeFileShutdownDrainsSaveBeforeClosingJournal(t *testing.T) {
 	}
 }
 
-func TestNativeFileCommonTurnStartDiscardsInsteadOfStranding(t *testing.T) {
+func TestNativeFileSaveHoldsTurnsBackAndStartsThemAfter(t *testing.T) {
 	h := newHarness(t)
 	s := h.create(event.FullAccess)
+	if _, err := s.beginSave("owner"); err != nil {
+		t.Fatal(err)
+	}
+	// input during a save is accepted, not refused or discarded.
+	if err := s.Submit(
+		"owner",
+		event.Input{ID: event.NewID(), Mode: event.Queue, Text: "start"},
+	); err != nil {
+		t.Fatalf("submit during a save: %v", err)
+	}
+	s.mu.Lock()
+	waiting := len(s.state.Queue()) == 1 && s.state.Turn == ""
+	s.mu.Unlock()
+	if !waiting {
+		t.Fatal("a turn started during the save, or the input was lost")
+	}
+	s.endSave()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	input := event.Input{ID: event.NewID(), Mode: event.Queue, Text: "automatic"}
-	if err := s.appendLocked(event.Event{Type: event.TypeInput, Input: &input}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.deps.work.reserve(); err != nil {
-		t.Fatal(err)
-	}
-	defer s.deps.work.releaseSave()
-	if err := s.startTurnLocked(); !errors.Is(err, ErrBusy) {
-		t.Fatalf("start: %v", err)
-	}
-	if s.state.Turn != "" || len(s.state.Queue()) != 0 {
-		t.Fatal("common start bypassed reservation or stranded input")
+	if len(s.state.Queue()) != 0 && s.state.Turn == "" {
+		t.Fatal("the waiting input never started its turn")
 	}
 }
 
-func TestNativeFileSaveWaitsForBackgroundGroupExit(t *testing.T) {
+func TestNativeFileSaveWaitsOnlyForItsOwnSession(t *testing.T) {
 	h := newHarness(t)
-	worker := h.create(event.FullAccess)
-	editor := h.create(event.FullAccess)
-	if err := os.WriteFile(filepath.Join(h.dir, "note"), []byte("before"), 0o600); err != nil {
-		t.Fatal(err)
+	busy := h.create(event.FullAccess)
+	idle := h.create(event.FullAccess)
+	busy.mu.Lock()
+	busy.state.Turn = event.NewID()
+	busy.mu.Unlock()
+	if _, err := busy.beginSave("owner"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("save during a turn: %v", err)
 	}
-	if err := worker.deps.work.start(); err != nil {
-		t.Fatal(err)
+	// another session's turn does not hold a save back.
+	if _, err := idle.beginSave("owner"); err != nil {
+		t.Fatalf("save beside another session's turn: %v", err)
 	}
-	observation, err := worker.shells.Run(
-		t.Context(),
-		"(sleep 1; printf background > note) >/dev/null 2>&1 &",
-		h.dir,
-		200*time.Millisecond,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker.releaseWork()
-	if _, err := editor.SaveFile("owner", File{Path: "note"}); !errors.Is(err, ErrBusy) {
-		t.Fatalf("save with background writer: %v", err)
-	}
-	finished, err := worker.shells.Poll(t.Context(), observation.ID, 5*time.Second)
-	if err != nil || finished.Running {
-		t.Fatalf("background group never finished: %+v, %v", finished, err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		opened, err := editor.ReadFile("note")
-		if err != nil || opened.Content != "background" {
-			t.Fatalf("background write: %+v, %v", opened, err)
-		}
-		opened.Content = "human"
-		_, err = editor.SaveFile("owner", opened)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, ErrBusy) || time.Now().After(deadline) {
-			t.Fatalf("save after group exit: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	idle.endSave()
+	busy.mu.Lock()
+	busy.state.Turn = ""
+	busy.mu.Unlock()
 }

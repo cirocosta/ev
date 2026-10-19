@@ -53,6 +53,9 @@ type Session struct {
 	followCancel context.CancelFunc
 	changed      chan struct{}
 	saves        sync.WaitGroup
+	// saving holds turns back while a human save of this session runs;
+	// the save starts them when it ends.
+	saving bool
 	// approving holds a token while an approval waits, so that approvals
 	// wait one at a time and a canceled one stops waiting for its turn. It
 	// is taken before mu.
@@ -382,14 +385,11 @@ func (s *Session) Submit(client string, input event.Input) error {
 			"input needs an id of 32 lowercase hex characters and a mode of steer or queue",
 		)
 	}
-	if s.deps.work.busy() {
-		return ErrBusy
-	}
 	if err := s.appendLocked(event.Event{Type: event.TypeInput, Input: &input}); err != nil {
 		return err
 	}
 	if s.state.Turn == "" {
-		return s.startTurnLocked()
+		s.startTurnLocked()
 	}
 	return nil
 }

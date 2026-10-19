@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -267,24 +266,9 @@ func (d *delegator) update(child, status, machine, text string) error {
 		},
 	)
 	if err == nil && s.state.Turn == "" {
-		s.deliverLaterLocked()
+		s.startTurnLocked()
 	}
 	return err
-}
-
-// deliverLaterLocked starts the turn that delivers results; while a file
-// save holds the server's work, it tries again shortly.
-func (s *Session) deliverLaterLocked() {
-	if !errors.Is(s.startTurnLocked(), ErrBusy) {
-		return
-	}
-	time.AfterFunc(time.Second, func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if !s.closing && s.state.Turn == "" && s.state.DelegationPending() {
-			s.deliverLaterLocked()
-		}
-	})
 }
 
 func (s *Session) pauseDelegationsLocked() error {

@@ -18,14 +18,11 @@ var errRestarted = errors.New("the server restarted during this turn")
 
 // startTurnLocked opens a turn that delivers the first queued input. The
 // turn runs on its own goroutine.
-func (s *Session) startTurnLocked() error {
+func (s *Session) startTurnLocked() {
 	queue := s.state.Queue()
-	if s.closing || s.broken != nil || (len(queue) == 0 && !s.state.DelegationPending()) {
-		return nil
-	}
-	if err := s.deps.work.start(); err != nil {
-		_ = s.discardLocked(err.Error())
-		return err
+	if s.closing || s.broken != nil || s.saving ||
+		(len(queue) == 0 && !s.state.DelegationPending()) {
+		return
 	}
 	id := event.NewID()
 	err := s.appendLocked(
@@ -34,8 +31,7 @@ func (s *Session) startTurnLocked() error {
 	if err != nil {
 		// no turn can start, so queued input would wait forever.
 		_ = s.discardLocked("no turn could start: " + err.Error())
-		s.deps.work.end()
-		return nil
+		return
 	}
 	// voice and memory are context, so they come before the input or result.
 	_ = s.voiceContextLocked()
@@ -52,7 +48,6 @@ func (s *Session) startTurnLocked() error {
 	s.cancel = cancel
 	s.turns.Add(1)
 	go s.runTurn(ctx, id, err)
-	return nil
 }
 
 func (s *Session) deliverLocked(input event.Input) error {
@@ -64,7 +59,6 @@ func (s *Session) deliverLocked(input event.Input) error {
 
 func (s *Session) runTurn(ctx context.Context, id string, err error) {
 	defer s.turns.Done()
-	defer s.releaseWork()
 	var usage llm.Usage
 	if err == nil {
 		usage, err = s.loop(ctx)
@@ -74,7 +68,7 @@ func (s *Session) runTurn(ctx context.Context, id string, err error) {
 	s.cancel = nil
 	// a failed append marks the session broken; nothing more can be recorded.
 	_ = s.endTurnLocked(id, usage, err)
-	_ = s.startTurnLocked()
+	s.startTurnLocked()
 	s.afterTurnLocked()
 }
 
