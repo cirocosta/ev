@@ -6,14 +6,15 @@ use std::time::{Duration, Instant};
 
 use ev_client::{Activity, Counts, Host, MachineReport, Project, Server, SessionInfo};
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Styled,
-    Task, Window, div, prelude::*, px, relative,
+    AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, IntoElement,
+    ParentElement, Render, Styled, Subscription, Task, Window, div, prelude::*, px, relative,
 };
 
 use crate::activity;
 use crate::cards::{clickable, drag_region};
 use crate::crumbs::{self, Reveal};
 use crate::feed::{self, Health};
+use crate::memory::{MemoryPanel, OpenSource, Scope};
 use crate::processes;
 use crate::projects;
 use crate::root::{machine_projects, project_name};
@@ -76,6 +77,9 @@ pub struct MachineView {
     /// What runs on the machine; `Ok(None)` from a server without the
     /// report, `None` before the first answer.
     report: Option<Result<Option<MachineReport>, String>>,
+    /// The machine's facts.
+    memory: Entity<MemoryPanel>,
+    _memory_events: Subscription,
     _poll: Task<()>,
 }
 
@@ -97,7 +101,22 @@ impl MachineView {
                 }
             }
         });
+        let memory = cx.new(|cx| {
+            MemoryPanel::new(
+                server.client.clone(),
+                Scope::Machine(server.machine.clone()),
+                cx,
+            )
+        });
+        let memory_events = cx.subscribe(&memory, |_, _, open: &OpenSource, cx| {
+            cx.emit(OpenSession {
+                machine: open.machine.clone(),
+                session: open.session.clone(),
+            });
+        });
         Self {
+            memory,
+            _memory_events: memory_events,
             machine: server.machine.clone(),
             host: server.host.clone(),
             error: None,
@@ -388,6 +407,14 @@ impl Render for MachineView {
             body = body.child(activity::section(&self.machine, a, cx));
         }
         body = body.children(self.introspection(cx));
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(projects::heading("Memory", String::new()))
+                .child(div().text_sm().child(self.memory.clone())),
+        );
         body = body.child(self.sessions(cx));
         div()
             .size_full()

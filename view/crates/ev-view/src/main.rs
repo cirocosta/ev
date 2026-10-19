@@ -24,6 +24,7 @@ mod jev;
 mod machine;
 mod mark;
 mod markdown;
+mod memory;
 mod notify;
 mod perf;
 mod placement;

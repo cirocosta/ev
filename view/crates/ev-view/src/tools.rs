@@ -96,6 +96,15 @@ fn full_hint(call: &ToolCall) -> String {
             None => path.to_string(),
         },
         "write_file" | "edit_file" => path.to_string(),
+        "memory" => [
+            argument(call, "text"),
+            argument(call, "query"),
+            argument(call, "id"),
+        ]
+        .into_iter()
+        .find(|a| !a.is_empty())
+        .unwrap_or_default()
+        .to_string(),
         "glob_files" => in_path(argument(call, "pattern"), path),
         "grep_files" => in_path(argument(call, "query"), path),
         "subagent" => {
@@ -355,6 +364,17 @@ pub fn details(call: &ToolCall, result: Option<&ToolResult>) -> Vec<(String, Ton
             .map(|text| vec![(text, Tone::Faint)])
             .unwrap_or_default(),
         "grep_files" | "glob_files" => vec![(search(call, result), Tone::Faint)],
+        "memory" => facts
+            .and_then(|f| f.memory.as_ref())
+            .map(|m| match m.action.as_str() {
+                "search" => vec![(lines_of(m.facts.len(), "fact", "facts"), Tone::Faint)],
+                _ => m
+                    .facts
+                    .iter()
+                    .map(|f| (f.level.clone(), Tone::Faint))
+                    .collect(),
+            })
+            .unwrap_or_default(),
         "shell" => facts
             .and_then(|f| f.shell.as_ref())
             .filter(|s| s.duration_ms >= SLOW_MS && !s.background)
@@ -465,7 +485,28 @@ pub fn call_verb<'a>(call: &'a ToolCall, result: Option<&ToolResult>) -> &'a str
     if created {
         return "Created";
     }
+    if call.name == "memory" {
+        return memory_verb(argument(call, "action"));
+    }
     verb(&call.name)
+}
+
+/// What a memory call did, by its action.
+pub fn memory_verb(action: &str) -> &'static str {
+    match action {
+        "add" => "Remembered",
+        "update" => "Updated memory",
+        "forget" => "Forgot",
+        _ => "Searched memory",
+    }
+}
+
+/// Whether a call wrote to memory, which the transcript shows on its own
+/// line rather than folded among other calls.
+pub fn writes_memory(call: &ToolCall, result: Option<&ToolResult>) -> bool {
+    call.name == "memory"
+        && argument(call, "action") != "search"
+        && result.is_some_and(|r| !r.failed && !r.interrupted)
 }
 
 /// What a call did, as a past-tense verb.
@@ -481,6 +522,10 @@ pub fn verb(name: &str) -> &str {
         "machines" => "Listed machines",
         other => other,
     }
+}
+
+fn lines_of(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// A run of calls in a few words, such as `ran 3 commands, read 2
@@ -507,6 +552,7 @@ pub fn tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
                 "edit_file" => ("changed", "file", "files"),
                 "grep_files" => ("searched", "time", "times"),
                 "subagent" => ("started", "subagent", "subagents"),
+                "memory" => ("used memory", "time", "times"),
                 other => return format!("{other} {n}x"),
             };
             format!("{verb} {n} {}", if n == 1 { one } else { many })

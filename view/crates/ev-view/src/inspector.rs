@@ -115,6 +115,9 @@ pub struct Details<'a> {
     /// Tools whose calls show, by name.
     pub open_tools: &'a HashSet<String>,
     pub closed: &'a HashSet<&'static str>,
+    /// The facts the session met and its own; `None` until the replay
+    /// is in.
+    pub memory: Option<&'a Entity<crate::memory::MemoryPanel>>,
 }
 
 pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
@@ -144,6 +147,14 @@ pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
                 .map(|l| section.make("Summary", None, about(l))),
         )
         .child(section.make("Session", None, session(d.transcript, d.machine)));
+    if let Some(memory) = d.memory {
+        let count = Some(d.transcript.memory.len()).filter(|n| *n > 0);
+        let panel = div()
+            .text_size(px(13.))
+            .child(memory.clone())
+            .into_any_element();
+        body = body.child(section.make("Memory", count, vec![panel]));
+    }
     if summary.activity.iter().any(|(_, ms)| *ms > 0) {
         body = body.child(section.make("Activity", None, vec![activity(summary)]));
     }

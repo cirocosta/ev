@@ -25,6 +25,7 @@ use crate::feed::{self, Followed};
 use crate::flame;
 use crate::inspector;
 use crate::markdown::{self, Block, Growing};
+use crate::memory;
 use crate::question::{self, Asking, Draft};
 use crate::refs;
 use crate::review;
@@ -311,6 +312,9 @@ pub struct SessionView {
     /// The stream has replayed the log and now sends events as they
     /// happen; a turn that starts from then on opens.
     replayed: bool,
+    /// The facts the session met and its own, shown in the inspector.
+    memory: Option<Entity<memory::MemoryPanel>>,
+    memory_events: Vec<Subscription>,
     _follow: Task<()>,
     _worker: Task<()>,
     _editor: [Subscription; 2],
@@ -470,6 +474,8 @@ impl SessionView {
             deciding: None,
             asking,
             replayed: false,
+            memory: None,
+            memory_events: Vec::new(),
             label: None,
             naming: None,
             pending_naming: None,
@@ -712,8 +718,40 @@ impl SessionView {
             .update(cx, |editor, _| editor.set_placeholder(placeholder));
         self.tell_named(cx);
         self.load_thumbs(cx);
+        self.sync_memory(cx);
         self.keep_tail();
         cx.notify();
+    }
+
+    /// Hands the memory panel what the log says of the facts the session
+    /// met; the panel starts once the replay is in, so a reconnect does
+    /// not list facts for an empty log.
+    fn sync_memory(&mut self, cx: &mut Context<Self>) {
+        if !self.replayed {
+            return;
+        }
+        let panel = if let Some(panel) = &self.memory {
+            panel.clone()
+        } else {
+            let scope = memory::Scope::Session(self.id.clone());
+            let client = self.client.clone();
+            let panel = cx.new(|cx| memory::MemoryPanel::new(client, scope, cx));
+            self.memory_events = vec![
+                cx.subscribe(&panel, |view, _, jump: &memory::JumpTo, cx| {
+                    view.jump((jump.0, jump.1), cx);
+                }),
+                cx.subscribe(&panel, |_, _, open: &memory::OpenSource, cx| {
+                    cx.emit(OpenSession {
+                        machine: open.machine.clone(),
+                        session: open.session.clone(),
+                    });
+                }),
+            ];
+            self.memory = Some(panel.clone());
+            panel
+        };
+        let uses = &self.transcript.memory;
+        panel.update(cx, |panel, cx| panel.set_uses(uses, cx));
     }
 
     /// Tells the window of a new title or description, once the replay
@@ -2230,6 +2268,12 @@ impl SessionView {
                 }
                 card
             }
+            Some(Item::Memory { recall, .. }) => {
+                let toggle = view.clone();
+                cards::recalled(ix, recall, self.folds.calls.contains(&key), move |cx| {
+                    toggle.update(cx, |v, cx| v.toggle(key, cx));
+                })
+            }
             Some(Item::Note(note)) => cards::note(note),
             None => div().into_any_element(),
         }
@@ -2491,7 +2535,8 @@ fn nest(body: AnyElement) -> AnyElement {
 /// questions, and a test run that failed shows its failures.
 fn joins_runs(item: &Item) -> bool {
     matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
-        && !tools::has_diff(&tool.call, tool.result.as_ref()))
+        && !tools::has_diff(&tool.call, tool.result.as_ref())
+        && !tools::writes_memory(&tool.call, tool.result.as_ref()))
         && test_facts(Some(item)).is_none_or(|t| t.totals.failed == 0)
 }
 
@@ -2950,6 +2995,7 @@ fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
             u64::from(answer.is_some()) | u64::from(folds.calls.contains(&key)) << 1
         }
         Some(Item::User { .. }) => u64::from(folds.full.contains(&key)),
+        Some(Item::Memory { .. }) => u64::from(folds.calls.contains(&key)),
         // a diagram shown as source is as tall as its source.
         Some(Item::Assistant { .. }) => folds
             .sources
@@ -3257,6 +3303,7 @@ impl SessionView {
                 titles: &self.titles,
                 open_tools: &self.open_tools,
                 closed: &self.closed_sections,
+                memory: self.memory.as_ref(),
             },
             &view,
         );
