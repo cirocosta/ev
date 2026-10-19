@@ -82,6 +82,13 @@
       "max_us": 2255,
       "samples": 200
     },
+    "goal.audit": {
+      "p50_us": 1615,
+      "p95_us": 1876,
+      "max_us": 4165,
+      "samples": 40,
+      "provisional": true
+    },
     "images.chip": {
       "p50_us": 658,
       "p95_us": 671,
