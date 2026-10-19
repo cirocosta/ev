@@ -12,6 +12,7 @@ import (
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/memory"
 )
 
 func pngOf(t *testing.T, width, height int) []byte {
@@ -129,5 +130,46 @@ func TestSubmitRefusesAttachmentsItDoesNotHave(t *testing.T) {
 	}
 	if countType(s, event.TypeInput) != 0 {
 		t.Fatal("refused input was recorded")
+	}
+}
+
+// TestAFactAndAnImageReachTheModelTogether starts a turn with memory to
+// recall and an image: the memory message comes first, then the user's
+// message with its text and image.
+func TestAFactAndAnImageReachTheModelTogether(t *testing.T) {
+	h, store := newMemoryHarness(t, say("a gray square, and yes"))
+	if _, err := store.Add(memory.Draft{
+		Level: event.LevelProject,
+		Scope: testProject,
+		Text:  "Screenshots come from the staging app.",
+	}, event.FactSource{Client: "person"}, false); err != nil {
+		t.Fatal(err)
+	}
+	s := h.create(event.FullAccess)
+	sub := subscribe(t, s)
+	stored, err := s.PutBlob(pngOf(t, 40, 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.Submit("a", event.Input{
+		ID: event.NewID(), Mode: event.Queue, Text: "is this staging?",
+		Attachments: []llm.Attachment{{Ref: stored.Ref, Name: "Screenshot 1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	await(t, sub, event.TypeTurnEnd)
+	messages := h.model.request(0).Messages
+	recalled := memoryMessages(messages)
+	if len(recalled) != 1 || !strings.Contains(recalled[0], "staging app") {
+		t.Fatalf("recalled %q", recalled)
+	}
+	last := messages[len(messages)-1]
+	if last.Text != "is this staging?" || len(last.Attachments) != 1 ||
+		last.Attachments[0].Ref != stored.Ref {
+		t.Fatalf("the user's message = %+v", last)
+	}
+	if !event.IsMemory(messages[len(messages)-2].Text) {
+		t.Fatalf("memory does not come right before the input: %+v", messages)
 	}
 }
