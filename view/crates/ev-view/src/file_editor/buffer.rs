@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::Range;
 
@@ -14,9 +15,54 @@ struct Edit {
     inserted: String,
 }
 
+impl Edit {
+    fn texts(&self, undo: bool) -> (&str, &str) {
+        if undo {
+            (&self.inserted, &self.removed)
+        } else {
+            (&self.removed, &self.inserted)
+        }
+    }
+}
+
+/// simultaneous edits, ordered and disjoint in pre-patch byte coordinates.
+/// history keeps only changed bytes; unchanged gaps are copied during replay.
+struct Patch {
+    edits: Vec<Edit>,
+}
+
+impl Patch {
+    fn replacement<'a>(&'a self, text: &str, undo: bool) -> (Range<usize>, Cow<'a, str>) {
+        if let [edit] = self.edits.as_slice() {
+            let (from, to) = edit.texts(undo);
+            return (edit.at..edit.at + from.len(), Cow::Borrowed(to));
+        }
+        let start = self.edits[0].at;
+        let mut end = start;
+        let mut removed = 0;
+        let mut inserted = 0;
+        let mut replacement = String::new();
+        for edit in &self.edits {
+            let at = if undo {
+                edit.at - removed + inserted
+            } else {
+                edit.at
+            };
+            let (from, to) = edit.texts(undo);
+            debug_assert!(end <= at, "patch edits must be ordered and disjoint");
+            replacement.push_str(&text[end..at]);
+            replacement.push_str(to);
+            end = at + from.len();
+            removed += edit.removed.len();
+            inserted += edit.inserted.len();
+        }
+        (start..end, Cow::Owned(replacement))
+    }
+}
+
 /// What one undo reverts: an insert block, or one normal command.
 struct Step {
-    edits: Vec<Edit>,
+    patches: Vec<Patch>,
     /// where the cursor goes back to on undo, and on to on redo.
     before: usize,
     after: usize,
@@ -25,27 +71,28 @@ struct Step {
 impl Step {
     fn at(cursor: usize) -> Self {
         Self {
-            edits: Vec::new(),
+            patches: Vec::new(),
             before: cursor,
             after: cursor,
         }
     }
 
-    /// adds an edit, folding it into the last one when it replaces the end
-    /// of what that one inserted, as typing, backspacing and composing do.
-    fn push(&mut self, edit: Edit) {
-        if let Some(last) = self.edits.last_mut()
+    /// folds adjacent typing, backspacing and composing into one edit,
+    /// without coalescing across a simultaneous block patch.
+    fn push(&mut self, patch: Patch) {
+        if let Some(last) = self.patches.last_mut()
+            && let ([last], [edit]) = (last.edits.as_mut_slice(), patch.edits.as_slice())
             && edit.at >= last.at
             && edit.at + edit.removed.len() == last.at + last.inserted.len()
         {
             last.inserted.truncate(edit.at - last.at);
             last.inserted.push_str(&edit.inserted);
             if last.removed == last.inserted {
-                self.edits.pop();
+                self.patches.pop();
             }
             return;
         }
-        self.edits.push(edit);
+        self.patches.push(patch);
     }
 }
 
@@ -202,7 +249,7 @@ impl Buffer {
             .fold(0, |col, g| col + Self::column_width(g, col))
     }
 
-    fn column_width(grapheme: &str, column: usize) -> usize {
+    pub(super) fn column_width(grapheme: &str, column: usize) -> usize {
         if grapheme == "\t" { 4 - column % 4 } else { 1 }
     }
 
@@ -258,9 +305,7 @@ impl Buffer {
             _ => Vec::new(),
         };
         self.enter();
-        for range in ranges.iter().rev() {
-            self.splice(range.clone(), "");
-        }
+        self.splice_many(&ranges, "");
         self.cursor = ranges[0].start;
         if mode == VisualMode::Block && key == "c" {
             self.block_insert = Some(BlockInsert {
@@ -404,14 +449,46 @@ impl Buffer {
             inserted: text.to_owned(),
         };
         self.replace(range, text);
+        self.record(Patch { edits: vec![edit] });
+        true
+    }
+
+    /// generated block edits have no first-row input tracking of their own.
+    fn splice_many(&mut self, ranges: &[Range<usize>], text: &str) {
+        let edits = ranges
+            .iter()
+            .filter(|range| self.text[(*range).clone()] != *text)
+            .map(|range| Edit {
+                at: range.start,
+                removed: self.text[range.clone()].to_owned(),
+                inserted: text.to_owned(),
+            })
+            .collect::<Vec<_>>();
+        if edits.is_empty() {
+            return;
+        }
+        let patch = Patch { edits };
+        let (range, replacement) = patch.replacement(&self.text, false);
+        if self.text[range.clone()] == *replacement {
+            return;
+        }
+        self.replace(range, &replacement);
+        self.record(patch);
+    }
+
+    fn apply_patch(&mut self, patch: &Patch, undo: bool) {
+        let (range, text) = patch.replacement(&self.text, undo);
+        self.replace(range, &text);
+    }
+
+    fn record(&mut self, patch: Patch) {
         if let Some(step) = self.block.as_mut() {
-            step.push(edit);
+            step.push(patch);
         } else {
             let mut step = Step::at(self.cursor);
-            step.push(edit);
+            step.push(patch);
             self.commit(step);
         }
-        true
     }
 
     fn track_block_insert(&mut self, range: &Range<usize>, text: &str) {
@@ -430,10 +507,15 @@ impl Buffer {
             return;
         };
         let text = self.text[block.at..block.end].to_owned();
-        for (row, column) in block.targets.into_iter().rev() {
-            let at = self.row_start(row) + column;
-            self.splice(at..at, &text);
-        }
+        let ranges = block
+            .targets
+            .into_iter()
+            .map(|(row, column)| {
+                let at = self.row_start(row) + column;
+                at..at
+            })
+            .collect::<Vec<_>>();
+        self.splice_many(&ranges, &text);
     }
 
     /// replaces text without recording it, keeping line starts in step.
@@ -446,15 +528,17 @@ impl Buffer {
             .collect();
         let after = first + starts.len();
         self.lines.splice(first..last, starts);
-        for start in &mut self.lines[after..] {
-            *start = *start - range.len() + text.len();
+        if range.len() != text.len() {
+            for start in &mut self.lines[after..] {
+                *start = *start - range.len() + text.len();
+            }
         }
         self.text.replace_range(range, text);
         self.revision += 1;
     }
 
     fn commit(&mut self, step: Step) {
-        if step.edits.is_empty() || self.cancels(&step) {
+        if step.patches.is_empty() || self.cancels(&step) {
             return;
         }
         if self.undo.len() >= HISTORY {
@@ -464,16 +548,15 @@ impl Buffer {
         self.redo.clear();
     }
 
-    /// whether a step's edits leave the text as it was. one edit that
-    /// would is already dropped; edits apart from each other are rare
-    /// enough to check on a copy.
+    /// no-op patches are dropped before recording; sequential patches can cancel.
     fn cancels(&self, step: &Step) -> bool {
-        if step.edits.len() < 2 {
+        if step.patches.len() < 2 {
             return false;
         }
         let mut text = self.text.clone();
-        for e in step.edits.iter().rev() {
-            text.replace_range(e.at..e.at + e.inserted.len(), &e.removed);
+        for patch in step.patches.iter().rev() {
+            let (range, replacement) = patch.replacement(&text, true);
+            text.replace_range(range, &replacement);
         }
         text == self.text
     }
@@ -539,8 +622,8 @@ impl Buffer {
             let Some(mut step) = self.redo.pop() else {
                 return;
             };
-            for e in &step.edits {
-                self.replace(e.at..e.at + e.removed.len(), &e.inserted);
+            for patch in &step.patches {
+                self.apply_patch(patch, false);
             }
             step.before = std::mem::replace(&mut self.cursor, step.after);
             self.undo.push_back(step);
@@ -548,8 +631,8 @@ impl Buffer {
             let Some(mut step) = self.undo.pop_back() else {
                 return;
             };
-            for e in step.edits.iter().rev() {
-                self.replace(e.at..e.at + e.inserted.len(), &e.removed);
+            for patch in step.patches.iter().rev() {
+                self.apply_patch(patch, true);
             }
             step.after = std::mem::replace(&mut self.cursor, step.before);
             self.redo.push(step);
@@ -896,16 +979,20 @@ mod history_tests {
         }
         b.escape();
         let step = b.undo.back().unwrap();
-        assert_eq!(step.edits.len(), 1);
-        assert_eq!(step.edits[0].inserted, "a".repeat(50));
+        assert_eq!(step.patches.len(), 1);
+        assert_eq!(step.patches[0].edits.len(), 1);
+        assert_eq!(step.patches[0].edits[0].inserted, "a".repeat(50));
         b.undo(false);
         assert_eq!(b.text, text);
         // a deleted line keeps only that line.
         b.change(Buffer::delete_line);
-        assert_eq!(b.undo.back().unwrap().edits[0].removed.len(), 1 << 20);
+        assert_eq!(
+            b.undo.back().unwrap().patches[0].edits[0].removed.len(),
+            1 << 20
+        );
         b.undo(false);
         b.command("x");
-        assert_eq!(b.undo.back().unwrap().edits[0].removed, "x");
+        assert_eq!(b.undo.back().unwrap().patches[0].edits[0].removed, "x");
     }
 
     #[test]
@@ -1213,3 +1300,7 @@ mod review_viewport_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "buffer/batch_tests.rs"]
+mod batch_tests;

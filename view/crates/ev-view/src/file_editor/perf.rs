@@ -1,13 +1,12 @@
-//! Cases for `ev-view perf` of the native file editor on a 1 MiB file:
-//! frames as the reader types in the middle of it, and frames as the
-//! reader scrolls through it.
+//! Native editor frames, whole-file block edits, and long-line mapping.
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext as _, EntityInputHandler, WindowHandle, point, px};
+use unicode_segmentation::UnicodeSegmentation as _;
 
-use super::FileEditor;
+use super::{FileEditor, display_segment};
 use crate::bench::{self, Case};
 
 pub const CASES: &[Case] = &[
@@ -17,6 +16,12 @@ pub const CASES: &[Case] = &[
     Case::new("editor.scroll", 8_333, editor_scroll),
     // a selection spanning the file must still paint only the viewport.
     Case::new("editor.visual_block", 8_333, editor_visual_block),
+    Case::new("editor.block_delete", 8_333, |cx| block_edit(cx, "d")),
+    Case::new("editor.block_change", 8_333, |cx| block_edit(cx, "c")),
+    Case::new("editor.block_undo", 8_333, |cx| block_edit(cx, "u")),
+    Case::new("editor.block_redo", 8_333, |cx| block_edit(cx, "ctrl-r")),
+    // prefix traversal remains linear; this isolates it from shaping.
+    Case::new("editor.long_line_map", 8_333, long_line_map),
 ];
 
 const FRAMES: usize = 200;
@@ -103,4 +108,55 @@ fn editor_scroll(cx: &mut App) -> Vec<Duration> {
         .collect();
     bench::close(cx, window);
     frames
+}
+
+/// Each sample starts with a fresh whole-file selection; setup is untimed.
+/// Change includes first-row typing and Escape-time replication/commit.
+fn block_edit(cx: &mut App, key: &str) -> Vec<Duration> {
+    let source = source();
+    let window = window(cx, 1);
+    let samples = (0..20)
+        .map(|_| {
+            window
+                .update(cx, |editor, _, cx| {
+                    editor.replace(source.clone(), 1, cx);
+                    editor.sync_command("ctrl-v", cx);
+                    editor.sync_command("G", cx);
+                    if matches!(key, "u" | "ctrl-r") {
+                        editor.sync_command("d", cx);
+                    }
+                    if key == "ctrl-r" {
+                        editor.sync_command("u", cx);
+                    }
+                })
+                .unwrap();
+            bench::draw(cx, window);
+            let start = Instant::now();
+            window
+                .update(cx, |editor, window, cx| {
+                    editor.sync_command(key, cx);
+                    if key == "c" {
+                        editor.replace_text_in_range(None, "NEW", window, cx);
+                        editor.sync_command("escape", cx);
+                    }
+                })
+                .unwrap();
+            start.elapsed() + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    samples
+}
+
+/// A 768 KiB Unicode/tab line, with the viewport near its far end.
+fn long_line_map(_: &mut App) -> Vec<Duration> {
+    let text = "abcd\t😀e\u{301}".repeat(1 << 16);
+    let skip = text.graphemes(true).count() - 128;
+    (0..20)
+        .map(|_| {
+            let start = Instant::now();
+            std::hint::black_box(display_segment(std::hint::black_box(&text), skip));
+            start.elapsed()
+        })
+        .collect()
 }

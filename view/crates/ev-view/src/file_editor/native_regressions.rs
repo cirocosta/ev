@@ -1,0 +1,245 @@
+use super::*;
+
+#[gpui::test]
+fn delete_key_in_normal_mode_deletes(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_keystrokes("delete");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "bc"));
+}
+
+#[gpui::test]
+fn typing_replaces_native_selection_in_normal_mode(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("hello");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "hello"));
+}
+
+#[gpui::test]
+fn visual_arrow_motion_updates_selection(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_keystrokes("v right cmd-c");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "ab");
+}
+
+#[gpui::test]
+fn paste_normalizes_to_document_newlines_and_undoes(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    for newline in ["\n", "\r\n"] {
+        for clipboard_newline in ["\n", "\r\n"] {
+            let original = format!("a{newline}b");
+            let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(original.clone(), 1, cx));
+            cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+            cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                "x{clipboard_newline}y{clipboard_newline}"
+            )));
+            cx.simulate_keystrokes("cmd-v");
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.text(), format!("x{newline}y{newline}{original}"));
+            });
+            cx.simulate_keystrokes("escape u");
+            editor.read_with(cx, |editor, _| assert_eq!(editor.text(), original));
+        }
+    }
+}
+
+#[gpui::test]
+fn viewport_resize_keeps_cursor_visible(cx: &mut gpui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("a\n".repeat(30), 1, cx));
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.visible_rows = 25;
+            editor.sync_command("G", cx);
+        });
+        let mut element = FileEditorElement {
+            editor: editor.clone(),
+        };
+        let painted = element.prepaint(
+            None,
+            None,
+            Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(200.), window.line_height() * 3.),
+            ),
+            &mut (),
+            window,
+            cx,
+        );
+        assert!(
+            painted.cursor.is_some(),
+            "resize must keep active cursor visible"
+        );
+    });
+}
+
+#[gpui::test]
+fn marked_navigation_finalizes_composition(cx: &mut gpui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("ab".into(), 1, cx));
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.sync_command("i", cx);
+            editor.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx);
+            editor.move_to(editor.text().len(), cx);
+            editor.replace_text_in_range(None, "X", window, cx);
+            assert_eq!(editor.text(), "にabX");
+        });
+    });
+}
+
+#[gpui::test]
+fn vim_motion_resets_native_vertical_goal(cx: &mut gpui::TestAppContext) {
+    let (editor, cx) =
+        cx.add_window_view(|_, cx| FileEditor::new("abcdef\nabcdef\nabcdef".into(), 1, cx));
+    editor.update(cx, |editor, cx| {
+        editor.sync_command("i", cx);
+        editor.move_to(4, cx);
+        editor.step_row(true, false, cx);
+        assert_eq!(editor.cursor(), 11);
+        editor.sync_command("escape", cx);
+        editor.sync_command("0", cx);
+        editor.sync_command("i", cx);
+        assert_eq!(editor.cursor(), 7);
+        editor.step_row(true, false, cx);
+        assert_eq!(editor.cursor(), 14, "down should keep the new column zero");
+    });
+}
+
+#[gpui::test]
+fn native_deletion_finishes_one_undo_step(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    for (keys, expected) in [
+        ("delete", "bc def"),
+        ("$ alt-backspace", "abc f"),
+        ("$ cmd-backspace", "f"),
+        ("cmd-a backspace", ""),
+        ("cmd-a delete", ""),
+    ] {
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc def".into(), 1, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+        cx.simulate_keystrokes(keys);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.text(), expected, "{keys}");
+            assert!(!editor.buffer.insert);
+        });
+        cx.simulate_keystrokes("u");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.text(), "abc def", "{keys}");
+        });
+    }
+}
+
+#[gpui::test]
+fn empty_selection_normal_input_still_runs_vim_commands(cx: &mut gpui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc def".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_input("0x");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "bc def"));
+}
+
+#[gpui::test]
+fn selected_keydown_replaces_instead_of_running_commands(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_keystrokes("cmd-a h");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), "h"));
+    cx.simulate_keystrokes("escape u");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), "abc"));
+}
+
+#[gpui::test]
+fn native_selection_and_paste_finalize_marked_text(cx: &mut gpui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("😀ab".into(), 1, cx));
+    cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.replace_text_in_range(Some(0..2), "に", window, cx);
+            assert_eq!(e.text(), "にab");
+            e.move_to(0, cx);
+            e.replace_and_mark_text_in_range(None, "本", None, window, cx);
+            e.select_to(e.text().len(), cx);
+            assert!(e.marked.is_none());
+            e.replace_text_in_range(None, "X", window, cx);
+            assert_eq!(e.text(), "本X");
+            e.move_to(0, cx);
+            e.replace_and_mark_text_in_range(None, "語", None, window, cx);
+            e.insert_from_clipboard("!", window, cx);
+            assert_eq!(e.text(), "語!本X");
+        });
+    });
+}
+
+#[test]
+fn long_display_segment_retains_tabs_graphemes_and_byte_map() {
+    let text = "a\te\u{301}😀".repeat(300);
+    for skip in [0, 1, 2, 255, 600, 1199, 1200, 1300] {
+        let mut column = 0;
+        let mut expected = String::new();
+        let mut map = Vec::new();
+        let mut end = text.len();
+        for (i, (offset, g)) in text.grapheme_indices(true).enumerate().take(skip + 256) {
+            let width = if g == "\t" { 4 - column % 4 } else { 1 };
+            if i >= skip {
+                map.push((offset, expected.len()));
+                if g == "\t" {
+                    expected.extend(std::iter::repeat_n(' ', width));
+                } else {
+                    expected.push_str(g);
+                }
+                end = offset + g.len();
+            }
+            column += width;
+        }
+        map.push((end, expected.len()));
+        assert_eq!(display_segment(&text, skip), (expected, map), "skip {skip}");
+    }
+}
+
+#[gpui::test]
+fn unchanged_viewport_height_preserves_intentional_scroll(cx: &mut gpui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("a\n".repeat(30), 1, cx));
+    cx.update(|window, cx| {
+        editor.update(cx, |e, _| {
+            e.visible_rows = 3;
+            e.first_line = 10;
+        });
+        let mut element = FileEditorElement {
+            editor: editor.clone(),
+        };
+        element.prepaint(
+            None,
+            None,
+            Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(200.), window.line_height() * 3.),
+            ),
+            &mut (),
+            window,
+            cx,
+        );
+        assert_eq!(editor.read(cx).first_line, 10);
+    });
+}
+
+#[gpui::test]
+fn selecting_does_not_enter_insert_and_command_backspace_still_edits_command(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_keystrokes("cmd-a");
+    editor.read_with(cx, |e, _| assert!(!e.buffer.insert));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input(":w");
+    cx.simulate_keystrokes("backspace");
+    editor.read_with(cx, |e, _| {
+        assert_eq!(e.buffer.status(), ":");
+        assert_eq!(e.text(), "abc");
+    });
+}
