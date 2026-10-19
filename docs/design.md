@@ -474,6 +474,36 @@ each session's label. The `routines` object of `~/.ev/settings.json`
 sets `model`, `budget`, and `off`; `EV_ROUTINES=off` and
 `EV_ROUTINE_MODEL` override it.
 
+### The user's routines
+
+A routine of the user is a prompt that runs on a schedule as a session
+of its own: `id`, `name`, `prompt`, `schedule`, the `cwd` it runs in
+(the server fills the `repo` of its checkout), `model` and `effort`
+(empty for the server's), and `enabled`. A schedule is a five-field cron
+expression (minute, hour, day of month, month, day of week, with `*`,
+lists, ranges, steps, and day and month names) in the server's time
+zone, or an interval of at least 5 minutes (`"every": "6h"`). A routine
+lives on the machine it runs on, in `$EV_STATE/routines.json`, so it
+runs while that machine does, whatever client is open; a client that
+places a project's routine by Auto chooses the machine when it saves.
+
+A background routine of its own (budget: 30 runs an hour) runs each
+due routine: its next time counts from its last run or its last change,
+whichever is later, and each due slot is a target, so it runs once; a
+routine whose slots passed while no server ran runs once when the server
+is back. A run creates a session whose `session` event names the
+routine (`routine`: `id`, `name`), which listings carry, and sends the
+prompt; Jev audits it as any other session when it is on, and its end
+is a notification of kind `routine` (or `failed`) whoever watches.
+
+| Request | Effect |
+|---|---|
+| `GET /v1/routines` | each routine with its schedule in words (`describe`), its `next` run, and its `last`: `time`, `session`, and `error` |
+| `POST /v1/routines` | adds or replaces the routine of the body's `id` |
+| `POST /v1/routines/delete` | `{"id"}`; its sessions stay |
+| `POST /v1/routines/run` | `{"id"}` runs it now, whatever its schedule |
+| `POST /v1/routines/preview` | `{"schedule"}`: `describe` and the next three runs, or `error` |
+
 ### Jev
 
 Jev is gx's independent completion auditor (`jev-1.14.0` on the

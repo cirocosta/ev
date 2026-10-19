@@ -37,7 +37,7 @@ type Options struct {
 	Ready func(tailnet string)
 	// Routines run in the background while the server does, each with
 	// its own budget.
-	Routines []*routine.Scheduler
+	Background []*routine.Scheduler
 	// Report receives errors of background work, such as a failed memory
 	// sync with a peer; nil drops them.
 	Report func(error)
@@ -104,7 +104,7 @@ func Run(ctx context.Context, o Options) error {
 
 // background runs the routines and the notifications until ctx ends.
 func background(ctx context.Context, wg *sync.WaitGroup, o Options) {
-	for _, r := range o.Routines {
+	for _, r := range o.Background {
 		wg.Go(func() { r.Run(ctx) })
 	}
 	if o.Notifications != nil {

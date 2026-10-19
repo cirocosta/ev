@@ -30,6 +30,8 @@ const (
 	// KindMemory says that memory's consolidation proposes changes for
 	// the user to decide.
 	KindMemory = "memory"
+	// KindRoutine is a run of a routine of the user that finished.
+	KindRoutine = "routine"
 )
 
 // Levels say how loudly a client may show a notification: an important
@@ -249,7 +251,7 @@ func failed(s session.Info) *Notification {
 	return &Notification{
 		Kind:   KindFailed,
 		Level:  LevelImportant,
-		Title:  "Turn failed",
+		Title:  failedTitle(s),
 		Detail: join(Title(s), why),
 		State:  endState(s.Ended),
 		Actions: []Action{{
@@ -287,6 +289,9 @@ func finished(s session.Info, v *event.Verdict, prev *Notification) *Notificatio
 		}
 	}
 	shown := prev != nil && prev.State == state
+	if s.Routine != nil {
+		return ran(s, v, state)
+	}
 	if !shown && s.Watchers > 0 {
 		// whoever watched saw it end; a verdict that agrees adds nothing.
 		return settled(prev)
@@ -305,9 +310,39 @@ func finished(s session.Info, v *event.Verdict, prev *Notification) *Notificatio
 	}
 }
 
-// Title names a session as lists do: its label, its first line, or its
-// id.
+// ran is the notification of a routine's run that finished: whoever
+// watches, it ran on its own, so it always says so.
+func ran(s session.Info, v *event.Verdict, state string) *Notification {
+	detail := Title(s)
+	if s.Label != nil && s.Label.Title != "" {
+		detail = join(detail, s.Label.Title)
+	}
+	if v != nil {
+		detail = join(detail, "Jev verified the work")
+	}
+	return &Notification{
+		Kind:   KindRoutine,
+		Level:  LevelNormal,
+		Title:  "Routine finished",
+		Detail: detail,
+		State:  state,
+		Jev:    v,
+	}
+}
+
+func failedTitle(s session.Info) string {
+	if s.Routine != nil {
+		return "Routine failed"
+	}
+	return "Turn failed"
+}
+
+// Title names a session as lists do: the routine that started it, its
+// label, its first line, or its id.
 func Title(s session.Info) string {
+	if s.Routine != nil && s.Routine.Name != "" {
+		return s.Routine.Name
+	}
 	if s.Label != nil && s.Label.Title != "" {
 		return s.Label.Title
 	}

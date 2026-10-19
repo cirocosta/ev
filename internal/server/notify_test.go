@@ -291,3 +291,135 @@ func jsonBody(t *testing.T, v any) *bytes.Reader {
 	}
 	return bytes.NewReader(data)
 }
+
+// TestRoutinesRunAsSessions saves a routine, previews schedules, runs
+// it now as a session that names it, and lists its last run; a run that
+// finishes is a notification, whoever watches.
+func TestRoutinesRunAsSessions(t *testing.T) {
+	center, err := notify.New(filepath.Join(t.TempDir(), "notifications.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &script{}
+	manager, err := session.NewManager(session.Deps{
+		Dir:      filepath.Join(t.TempDir(), "sessions"),
+		Provider: func(event.Settings) (llm.Provider, error) { return provider, nil },
+		Window:   func(string) int { return 100000 },
+		Changed:  func(id, _ string) { center.Changed(id) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	center.Sessions = manager
+	t.Cleanup(func() { _ = manager.Shutdown() })
+	results := routine.NewStore(t.TempDir())
+	jobs, err := routine.LoadJobs(filepath.Join(t.TempDir(), "routines.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := &routine.Runs{
+		Jobs:  jobs,
+		Store: results,
+		Start: func(_ context.Context, job routine.Job) (string, error) {
+			id := event.NewID()
+			s, err := manager.CreateRun(
+				id,
+				job.Cwd,
+				nil,
+				event.Settings{Model: "script", Permissions: event.FullAccess},
+				&event.RoutineRun{ID: job.ID, Name: job.Name},
+			)
+			if err != nil {
+				return "", err
+			}
+			return id, s.Submit(
+				"routine",
+				event.Input{ID: event.NewID(), Text: job.Prompt, Mode: event.Queue},
+			)
+		},
+	}
+	scheduler := &routine.Scheduler{Routines: []routine.Routine{runs}, Store: results, Budget: 5}
+	h := Handler(Config{
+		Sessions: manager, Dir: t.TempDir(), Results: results, Notifications: center,
+		Routines: &RoutinesConfig{Jobs: jobs, Runs: runs},
+	}, true, "")
+
+	w := post(
+		t,
+		h,
+		"/v1/routines/preview",
+		PreviewRequest{Schedule: routine.Schedule{Cron: "0 9 * * 1-5"}},
+	)
+	var preview Preview
+	if err := json.NewDecoder(w.Body).Decode(&preview); err != nil ||
+		preview.Describe != "every weekday at 9:00" || len(preview.Next) != 3 {
+		t.Fatalf("preview: %+v, %v", preview, err)
+	}
+	w = post(t, h, "/v1/routines/preview", PreviewRequest{Schedule: routine.Schedule{Cron: "nope"}})
+	if err := json.NewDecoder(w.Body).Decode(&preview); err != nil || preview.Error == "" {
+		t.Errorf("a bad schedule: %+v", preview)
+	}
+	job := routine.Job{
+		ID: strings.Repeat("a", 32), Name: "Review the queue", Prompt: "Review open PRs",
+		Schedule: routine.Schedule{Cron: "0 9 * * 1-5"}, Cwd: t.TempDir(), Enabled: true,
+	}
+	if w := post(t, h, "/v1/routines", job); w.Code != http.StatusOK {
+		t.Fatalf("put = %d %s", w.Code, w.Body)
+	}
+	if w := post(t, h, "/v1/routines", routine.Job{ID: job.ID}); w.Code != http.StatusBadRequest {
+		t.Errorf("an empty routine = %d", w.Code)
+	}
+	if w := post(t, h, "/v1/routines/run", RoutineRequest{ID: job.ID}); w.Code != http.StatusOK {
+		t.Fatalf("run = %d %s", w.Code, w.Body)
+	}
+	scheduler.Tick(context.Background())
+	list := getRoutines(t, h)
+	if len(list.Routines) != 1 || list.Routines[0].Last == nil ||
+		list.Routines[0].Last.Session == "" ||
+		list.Routines[0].Next == nil ||
+		list.Routines[0].Describe != "every weekday at 9:00" {
+		t.Fatalf("list: %+v", list)
+	}
+	info, err := manager.Describe(list.Routines[0].Last.Session)
+	if err != nil || info.Routine == nil || info.Routine.ID != job.ID {
+		t.Fatalf("the run's session: %+v, %v", info, err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		center.Refresh()
+		if n, ok := center.Get(notify.SessionSlot(info.ID)); ok && n.Kind == notify.KindRoutine {
+			if n.Title != "Routine finished" || !strings.HasPrefix(n.Detail, "Review the queue") {
+				t.Errorf("notification: %+v", n)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no notification: %+v", center.List())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if w := post(t, h, "/v1/routines/delete", RoutineRequest{ID: job.ID}); w.Code != http.StatusOK {
+		t.Fatalf("delete = %d", w.Code)
+	}
+	if w := post(
+		t,
+		h,
+		"/v1/routines/run",
+		RoutineRequest{ID: job.ID},
+	); w.Code != http.StatusNotFound {
+		t.Errorf("run a deleted routine = %d", w.Code)
+	}
+}
+
+func getRoutines(t *testing.T, h http.Handler) Routines {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/v1/routines", nil)
+	r.Header.Set(HeaderClient, "test")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var list Routines
+	if err := json.NewDecoder(w.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	return list
+}
