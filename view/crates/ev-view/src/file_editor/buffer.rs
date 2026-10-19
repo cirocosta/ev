@@ -226,7 +226,7 @@ impl Buffer {
     }
 
     fn commit(&mut self, step: Step) {
-        if step.edits.is_empty() {
+        if step.edits.is_empty() || self.cancels(&step) {
             return;
         }
         if self.undo.len() >= HISTORY {
@@ -234,6 +234,20 @@ impl Buffer {
         }
         self.undo.push_back(step);
         self.redo.clear();
+    }
+
+    /// whether a step's edits leave the text as it was. one edit that
+    /// would is already dropped; edits apart from each other are rare
+    /// enough to check on a copy.
+    fn cancels(&self, step: &Step) -> bool {
+        if step.edits.len() < 2 {
+            return false;
+        }
+        let mut text = self.text.clone();
+        for e in step.edits.iter().rev() {
+            text.replace_range(e.at..e.at + e.inserted.len(), &e.removed);
+        }
+        text == self.text
     }
 
     /// runs a normal command's edits as one undo step.
@@ -630,6 +644,22 @@ mod history_tests {
         b.undo(false);
         b.command("x");
         assert_eq!(b.undo.back().unwrap().edits[0].removed, "x");
+    }
+
+    #[test]
+    fn a_block_that_cancels_out_keeps_redo() {
+        let mut b = Buffer::new("abc".into());
+        b.command("x");
+        b.command("u");
+        b.command("i");
+        b.splice(0..0, "x");
+        b.splice(4..4, "y");
+        b.splice(0..1, "");
+        b.splice(3..4, "");
+        b.escape();
+        assert_eq!(b.undo.len(), 0);
+        b.command("ctrl-r");
+        assert_eq!(b.text, "bc");
     }
 
     #[test]

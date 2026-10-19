@@ -576,8 +576,9 @@ impl FileEditor {
     }
 
     /// replaces what an input method names (else the marked text, else the
-    /// selection) with `text`, and returns where `text` now is. in normal
-    /// mode the text runs as commands instead.
+    /// selection) with `text`, and returns where `text` now is, for the
+    /// caller to place the cursor and reveal it. in normal mode the text
+    /// runs as commands instead.
     fn input(
         &mut self,
         range: Option<Range<usize>>,
@@ -598,7 +599,6 @@ impl FileEditor {
             cx.emit(FileEditorEvent::Changed);
         }
         self.reversed = false;
-        self.reveal();
         cx.notify();
         Some(range.start..range.start + text.len())
     }
@@ -649,6 +649,7 @@ impl EntityInputHandler for FileEditor {
             self.marked = None;
             self.goal = None;
             self.goal_column = None;
+            self.reveal();
         }
     }
 
@@ -667,6 +668,7 @@ impl EntityInputHandler for FileEditor {
                 at + utf16_to_byte(text, s.start)..at + utf16_to_byte(text, s.end)
             });
             self.marked = (!text.is_empty()).then_some(inserted);
+            self.reveal();
         }
     }
 
@@ -1524,6 +1526,20 @@ mod review_regressions {
         cx.simulate_keystrokes("cmd-v escape");
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.text(), "ab\r\n1\r\n2x\r\ncd\r\n");
+        });
+    }
+
+    #[gpui::test]
+    fn enter_on_the_last_visible_row_scrolls_to_the_new_line(cx: &mut gpui::TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("a\nb\nc".into(), 3, cx));
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.visible_rows = 3;
+                editor.first_line = 0;
+                editor.sync_command("i", cx);
+                editor.replace_text_in_range(None, "\n", window, cx);
+                assert_eq!(editor.first_line, 1);
+            });
         });
     }
 }
