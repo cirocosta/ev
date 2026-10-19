@@ -154,7 +154,7 @@ silently use an old cached commit.
 ### Resume and retry
 
 Plain `ev`, `ev --cwd DIR`, and existing cwd sessions keep their current
-behavior. They do not provision a project volume. Resume a ready project
+behavior. They do not provision a project workspace. Resume a ready project
 session by ID with `ev resume ID` (or `ev resume --remote xps ID`), not by
 adding `--project`. Replace `ID` with the session ID. Bare `ev resume`
 still finds the latest session in the current directory; it does not
@@ -194,8 +194,8 @@ Project creation flags have these limits:
 - Managed creation requires an interactive terminal. Redirected or piped
   prompt invocations that become ask mode do not support project flags.
 - Terminal `/new` creates another cwd session in the same directory,
-  not another volume. In a managed workspace, it retains that workspace's
-  recorded discovery boundary. Start `ev --project app` for a fresh volume.
+  not another workspace. In a managed workspace, it retains that workspace's
+  recorded discovery boundary. Start `ev --project app` for a fresh workspace.
 
 ### Storage, limits, and inspection
 
@@ -215,10 +215,13 @@ user under the session's permission mode.
 The current materialization recipe, `git-copy-v1`, supports SHA-1 Git
 repositories with full history. It does not support shallow or
 promisor/partial history. Checkout applies the tree's attributes, such as
-text/EOL conversion, as any clone does. External filters and hooks do not
-run: Git LFS files stay pointer files and submodules stay empty
-directories. Git rejects tree paths that alias `.git`. The recipe identity
-binds the endpoint, selected commit, object format, and content policy,
+text/EOL conversion, as any clone does. Provisioning runs no external
+filters or hooks: Git LFS files start as pointer files and submodules as
+empty directories; later Git commands in the workspace use your own
+configuration. Git rejects tree paths that alias `.git`. On a
+case-insensitive filesystem, a tree with paths that differ only in case is
+rejected. No tree size limit applies beyond the creation timeout. The
+recipe identity binds the endpoint, selected commit, and object format,
 not the alias.
 
 The executing server stores workspaces under
@@ -230,8 +233,8 @@ longer reads them. Closing a session or stopping the server does not
 remove these resources. There is no automatic garbage collection or
 supported cleanup command for them.
 
-If provisioning reports a missing workspace, conflicting ownership, or
-an incomplete or unknown stage, preserve the resources and session log
+If provisioning reports a missing workspace, a path that is not an owned
+directory, or changed ownership, preserve the resources and session log
 and inspect them manually. Retry does not adopt arbitrary directories,
 overwrite unknown destinations, reset work, or delete incomplete data.
 After stopping active work, use the ready path printed by ev for
@@ -476,7 +479,7 @@ part in them. It follows the system's light or dark appearance; set
   managed workspaces; the server retains the recorded discovery boundary.
   Progress identifies the target and machine. Successful creation opens the
   session and clears the sidebar notice. A collapsed **Session setup** row in
-  the transcript expands to show the selected base, workspace volume location,
+  the transcript expands to show the selected base, workspace location,
   task branch, commit, and instruction discovery. These details come from the
   session log and remain available when you reopen it. Cancel stops the attempt;
   Retry retains the original

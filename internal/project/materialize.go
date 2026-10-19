@@ -1,6 +1,8 @@
 package project
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -142,6 +144,9 @@ func (p *Provisioner) build(
 		return errors.New("selected Git history is invalid or incomplete")
 	}
 	if err := configureWorkspace(ctx, stage, w, commit); err != nil {
+		return err
+	}
+	if err := refuseCollisions(ctx, stage, commit); err != nil {
 		return err
 	}
 	if _, err := fixedGit(ctx, stage, "read-tree", "--reset", "-u", "HEAD"); err != nil {
@@ -310,4 +315,73 @@ func fixedArgs(args ...string) []string {
 // attributes as any clone does.
 func fixedGit(ctx context.Context, dir string, args ...string) (string, error) {
 	return runGit(ctx, dir, fixedEnvironment(), fixedArgs(args...))
+}
+
+var errCollision = errors.New(
+	"the tree has paths that collide on this case-insensitive filesystem; use a case-sensitive volume",
+)
+
+// refuseCollisions refuses a tree whose paths differ only in case where
+// the filesystem folds case: checkout would silently drop one of them.
+func refuseCollisions(ctx context.Context, stage, commit string) error {
+	folds, err := caseInsensitive(filepath.Join(stage, ".git"))
+	if err != nil || !folds {
+		return err
+	}
+	cmd := command(
+		ctx,
+		stage,
+		fixedEnvironment(),
+		fixedArgs("ls-tree", "-r", "-z", "--name-only", "--full-tree", commit),
+	)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	collision := scanCollisions(out)
+	if collision != nil {
+		_ = cmd.Cancel()
+	}
+	return errors.Join(collision, cmd.Wait())
+}
+
+func scanCollisions(r io.Reader) error {
+	scan := bufio.NewScanner(r)
+	scan.Buffer(make([]byte, 4096), 1<<20)
+	scan.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if i := bytes.IndexByte(data, 0); i >= 0 {
+			return i + 1, data[:i], nil
+		}
+		if atEOF && len(data) > 0 {
+			return len(data), data, nil
+		}
+		return 0, nil, nil
+	})
+	seen := map[string]string{}
+	for scan.Scan() {
+		if collides(scan.Text(), seen) {
+			return errCollision
+		}
+	}
+	return scan.Err()
+}
+
+// collides records path and its leading directories by folded name and
+// reports whether one of them was seen with a different case.
+func collides(path string, seen map[string]string) bool {
+	for i := 0; i <= len(path); i++ {
+		if i < len(path) && path[i] != '/' {
+			continue
+		}
+		prefix := path[:i]
+		key := strings.ToLower(prefix)
+		if prior, ok := seen[key]; ok && prior != prefix {
+			return true
+		}
+		seen[key] = prefix
+	}
+	return false
 }
