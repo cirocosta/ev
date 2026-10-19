@@ -725,10 +725,13 @@ func validateTreePath(name string, seen map[string]string) error {
 
 func validateAttributes(attrs string) error {
 	for _, line := range strings.Split(attrs, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
+		fields, err := attributeFields(line)
+		if err != nil {
+			return err
 		}
-		for _, token := range strings.Fields(line) {
+		// macro definitions use the same attribute syntax as ordinary patterns.
+		// checking every definition also rejects conversions hidden behind macros.
+		for _, token := range fields {
 			if conversionAttribute(token) {
 				return errors.New(
 					"git attribute conversions are unsupported; use raw-blob attributes",
@@ -739,8 +742,50 @@ func validateAttributes(attrs string) error {
 	return nil
 }
 
+func attributeFields(line string) ([]string, error) {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return nil, nil
+	}
+	if line[0] != '"' {
+		fields := strings.Fields(line)
+		return fields[1:], nil
+	}
+	return quotedAttributeFields(line)
+}
+
+// quotedAttributeFields skips a C-quoted pattern before reading attributes.
+func quotedAttributeFields(line string) ([]string, error) {
+	end := quotedPatternEnd(line)
+	if end < 0 {
+		return nil, errors.New("unterminated Git attribute pattern")
+	}
+	if _, err := strconv.Unquote(line[:end+1]); err != nil {
+		return nil, err
+	}
+	suffix := line[end+1:]
+	if suffix != "" && suffix[0] != ' ' && suffix[0] != '\t' {
+		return nil, errors.New("invalid quoted Git attribute pattern")
+	}
+	return strings.Fields(suffix), nil
+}
+
+func quotedPatternEnd(line string) int {
+	for i := 1; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '"':
+			return i
+		}
+	}
+	return -1
+}
+
 func conversionAttribute(token string) bool {
-	token = strings.TrimLeft(token, "-!")
+	if strings.HasPrefix(token, "-") || strings.HasPrefix(token, "!") {
+		return false
+	}
 	key, _, _ := strings.Cut(token, "=")
 	return key == "text" || key == "eol" || key == "working-tree-encoding" || key == "ident" ||
 		key == "crlf" ||

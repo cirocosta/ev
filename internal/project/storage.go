@@ -1,6 +1,7 @@
 package project
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -366,10 +367,10 @@ func safeAdmin(ctx context.Context, path string) error {
 	}
 	defer d.close()
 	b := &copyBudget{}
-	return inspectAdmin(ctx, d, b, 0)
+	return inspectAdmin(ctx, d, b, 0, "")
 }
 
-func inspectAdmin(ctx context.Context, d *unixDir, b *copyBudget, depth int) error {
+func inspectAdmin(ctx context.Context, d *unixDir, b *copyBudget, depth int, prefix string) error {
 	if depth > 256 {
 		return errors.New("git administration depth exceeds limit")
 	}
@@ -385,7 +386,7 @@ func inspectAdmin(ctx context.Context, d *unixDir, b *copyBudget, depth int) err
 		if b.entries > 1000000 {
 			return errors.New("git administration entry limit exceeded")
 		}
-		if err := inspectAdminEntry(ctx, d, e.Name(), b, depth); err != nil {
+		if err := inspectAdminEntry(ctx, d, e.Name(), b, depth, prefix); err != nil {
 			return err
 		}
 	}
@@ -398,8 +399,10 @@ func inspectAdminEntry(
 	name string,
 	b *copyBudget,
 	depth int,
+	prefix string,
 ) error {
-	if forbiddenAdmin(name) {
+	relative := filepath.Join(prefix, name)
+	if forbiddenAdmin(relative) {
 		return errors.New("shared or partial Git administration is unsupported")
 	}
 	info, err := d.info(name)
@@ -412,19 +415,46 @@ func inspectAdminEntry(
 			return err
 		}
 		defer child.close()
-		return inspectAdmin(ctx, child, b, depth+1)
+		return inspectAdmin(ctx, child, b, depth+1, relative)
 	}
 	if !info.Mode().IsRegular() {
 		return errors.New("nonregular Git administration")
 	}
+	if relative == "packed-refs" {
+		return inspectPackedRefs(ctx, d)
+	}
 	return nil
 }
 
-func forbiddenAdmin(name string) bool {
-	return name == "alternates" || name == "commondir" || name == "gitdir" || name == "shallow" ||
-		name == "grafts" ||
-		name == "replace" ||
-		strings.HasSuffix(name, ".promisor")
+func inspectPackedRefs(ctx context.Context, d *unixDir) error {
+	f, err := openRegularAt(d, "packed-refs", unix.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	scan := bufio.NewScanner(&contextReader{ctx, f, 64 << 20})
+	for scan.Scan() {
+		_, ref, found := strings.Cut(scan.Text(), " ")
+		if found && strings.HasPrefix(ref, "refs/replace/") {
+			return errors.New("git replacement refs are unsupported")
+		}
+	}
+	return scan.Err()
+}
+
+func forbiddenAdmin(path string) bool {
+	switch filepath.ToSlash(path) {
+	case "commondir",
+		"gitdir",
+		"shallow",
+		"info/grafts",
+		"objects/info/alternates",
+		"objects/info/http-alternates",
+		"refs/replace":
+		return true
+	}
+	return filepath.ToSlash(filepath.Dir(path)) == "objects/pack" &&
+		strings.HasSuffix(path, ".promisor")
 }
 
 func (p *Provisioner) syncPublished(ctx context.Context, path string) error {
