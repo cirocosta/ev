@@ -755,6 +755,12 @@ A similar fact refuses an add or a change with status 409 and code
 which `epoch` names; a client that finds another epoch lists the facts
 again. Session facts change in their session's event stream.
 
+A listing also carries `tidied`, consolidation's last change of each
+listed fact (`reason`, and the facts a merge folded in, `merged`), and,
+with `all=1`, `replaced`: the fact each forgotten one was merged into.
+The notification of open proposals opens where their cards show: the
+session of a promotion, the project's memory, or the machine's.
+
 ## Packages
 
 | Package | Role |
