@@ -1261,4 +1261,54 @@ mod tests {
         assert_eq!(laid.paths.len(), 1);
         assert_eq!(laid.groups.len(), 1);
     }
+
+    #[test]
+    fn puts_a_crossed_namespace_title_over_the_edges() {
+        let src = "classDiagram\n  namespace Company.Engineering.Backend {\n    class Developer {\n      +writeCode()\n    }\n  }\n  namespace Company.Engineering.Frontend {\n    class Designer {\n      +createMockup()\n    }\n  }\n  namespace Company {\n    class CEO {\n      +makeDecisions()\n    }\n  }\n  CEO --> Developer : oversees\n  CEO --> Designer : oversees\n";
+        let lines = prepare(src).expect("prepares");
+        let d = parse(
+            &lines,
+            Config {
+                hierarchical: false,
+                hide_empty: false,
+            },
+        )
+        .expect("parses");
+        let items = layout(&d, &FixedWidth(0.6)).scene.items;
+        let title = items
+            .iter()
+            .position(
+                |i| matches!(i, Item::Text { text, .. } if text == "Company.Engineering.Frontend"),
+            )
+            .expect("the title is drawn");
+        let last_edge = items
+            .iter()
+            .rposition(|i| {
+                matches!(
+                    i,
+                    Item::Path {
+                        stroke: Some(Stroke {
+                            role: Role::Line,
+                            ..
+                        }),
+                        ..
+                    }
+                )
+            })
+            .expect("edges are drawn");
+        assert!(
+            title > last_edge,
+            "the struck title is drawn over the edges"
+        );
+        assert!(matches!(
+            items[title - 2],
+            Item::Rect {
+                fill: Some(Paint {
+                    role: Role::Canvas,
+                    ..
+                }),
+                ..
+            }
+        ));
+    }
 }
