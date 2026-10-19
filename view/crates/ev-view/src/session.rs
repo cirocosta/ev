@@ -502,6 +502,91 @@ impl SessionView {
         }
     }
 
+    /// The goal line atop the transcript, while there is a goal.
+    fn goal_line(&self, view: &Entity<Self>) -> Option<Div> {
+        let goal = self.transcript.state.goal.as_ref()?;
+        if goal.status == "cleared" {
+            return None;
+        }
+        let running = self.transcript.state.turn.is_some();
+        Some(crate::goal::line(goal, running, self.jev.goal_open, view))
+    }
+
+    /// Shows the goal's verdicts under the turns they judged.
+    fn sync_goal_verdicts(&mut self) {
+        if let Some(goal) = &self.transcript.state.goal {
+            for v in goal.audits.clone() {
+                self.jev.put(v);
+            }
+        }
+    }
+
+    /// How the goal stands for the box's suggestions: empty without one.
+    fn goal_status(&self) -> String {
+        let running = self.transcript.state.turn.is_some();
+        self.transcript
+            .state
+            .goal
+            .as_ref()
+            .map(|g| crate::goal::status(g, running).0.to_string())
+            .unwrap_or_default()
+    }
+
+    /// Acts on the goal from its line: Edit puts it in the box to change;
+    /// the others run as /goal does.
+    pub fn goal_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if action == "edit" {
+            let objective = self
+                .transcript
+                .state
+                .goal
+                .as_ref()
+                .map(|g| g.objective.clone())
+                .unwrap_or_default();
+            self.set_box(&format!("/goal edit {objective}"), cx);
+            self.focus_box(window, cx);
+            cx.notify();
+            return;
+        }
+        self.command(Command::Goal, Some(action.to_string()), cx);
+        cx.notify();
+    }
+
+    pub fn toggle_goal_history(&mut self, cx: &mut Context<Self>) {
+        self.jev.goal_open = !self.jev.goal_open;
+        cx.notify();
+    }
+
+    /// Sends a change of the goal: set, edit, pause, resume, or clear.
+    fn change_goal(&mut self, value: &str, claim: bool) {
+        let change = match value.split_once(' ') {
+            Some(("edit", objective)) => ev_protocol::GoalChange {
+                action: "edit".into(),
+                objective: objective.trim().to_string(),
+                ..ev_protocol::GoalChange::default()
+            },
+            _ if matches!(value, "pause" | "resume" | "clear") => ev_protocol::GoalChange {
+                action: value.to_string(),
+                ..ev_protocol::GoalChange::default()
+            },
+            _ => ev_protocol::GoalChange {
+                action: "set".into(),
+                objective: value.trim().to_string(),
+                ..ev_protocol::GoalChange::default()
+            },
+        };
+        self.run(
+            claim,
+            move |client, id| client.goal(id, &change),
+            |view, result, cx| {
+                if let Err(err) = result {
+                    view.failed("change the goal", &err);
+                    cx.notify();
+                }
+            },
+        );
+    }
+
     /// Asks the server for Jev's verdicts on the session's turns.
     fn fetch_verdicts(client: Client, id: String, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -700,6 +785,7 @@ impl SessionView {
             self.deciding = None;
         }
         self.sync_question(cx);
+        self.sync_goal_verdicts();
         // a child followed or dropped changes the rows of its call.
         let from = if self.sync_children(cx) { 0 } else { from };
         self.relayout_from(reset, from);
@@ -1721,6 +1807,7 @@ impl SessionView {
             efforts: &self.models.efforts,
             model: &model,
             effort: &effort,
+            goal: &self.goal_status(),
         };
         self.slash = commands::suggest(&text, &choices);
         self.slash_text = text;
@@ -1786,18 +1873,22 @@ impl SessionView {
     }
 
     fn command(&mut self, command: Command, value: Option<String>, cx: &mut Context<Self>) {
-        let needs_control = matches!(command, Command::Close | Command::Stop);
+        let needs_control = matches!(command, Command::Close | Command::Stop | Command::Goal);
         let claim = needs_control && matches!(self.control(), Control::Other(_));
         if claim && self.confirming != Some(command) {
             let Control::Other(client) = self.control() else {
                 return;
             };
-            self.set_box(command.name(), cx);
+            let again = match &value {
+                Some(value) => format!("{} {value}", command.name()),
+                None => command.name().to_string(),
+            };
+            self.set_box(&again, cx);
             self.confirming = Some(command);
-            let what = if command == Command::Close {
-                "close the session"
-            } else {
-                "stop the turn"
+            let what = match command {
+                Command::Close => "close the session",
+                Command::Goal => "change the goal",
+                _ => "stop the turn",
             };
             self.notice = Some(format!(
                 "{} has control. Press Enter again to take control and {what}.",
@@ -1818,6 +1909,7 @@ impl SessionView {
             (Command::Fold, _) => self.fold_all(true, cx),
             (Command::Unfold, _) => self.fold_all(false, cx),
             (Command::Timeline, _) => self.toggle_timeline(cx),
+            (Command::Goal, Some(value)) => self.change_goal(&value, claim),
             _ => {}
         }
     }
@@ -2045,6 +2137,9 @@ impl SessionView {
             Row::Turn(entry) => {
                 let collapsed = (!self.folds.open.contains(&entry)).then(|| {
                     let text = prompt(turn);
+                    if text.starts_with(crate::jev::RESUME) {
+                        return "Resumed the goal".to_string();
+                    }
                     match crate::jev::continuation(text) {
                         Some(reason) => format!(
                             "Continued after Jev \u{b7} {}",
@@ -3361,6 +3456,7 @@ impl SessionView {
                             .border_t_1()
                             .border_color(theme::border())
                             .child(div().pt_3().child(meta))
+                            .children(self.goal_line(&view))
                             .children(strip)
                             .child(transcript)
                             .child(composer),

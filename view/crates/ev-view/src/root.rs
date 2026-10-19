@@ -2373,6 +2373,7 @@ mod tests {
             question: None,
             jev: None,
             routine: None,
+            goal: None,
         }
     }
 

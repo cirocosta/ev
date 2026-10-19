@@ -21,6 +21,8 @@ pub struct Verdicts {
     open: HashSet<String>,
     /// Whether the session's notification offers Continue.
     pub can_continue: bool,
+    /// Whether the goal line lists the goal's verdicts.
+    pub goal_open: bool,
 }
 
 impl Verdicts {
@@ -81,8 +83,13 @@ const CONTINUATION: &str = "Jev, an independent completion auditor, reviewed you
 /// the reader wrote.
 pub fn continuation(text: &str) -> Option<&str> {
     let rest = text.strip_prefix(CONTINUATION)?;
-    Some(rest.split(". Inspect").next().unwrap_or(rest))
+    // the reason ends where the steer's own words start.
+    Some(rest.split(". ").next().unwrap_or(rest))
 }
+
+/// What the steer that resumes a goal starts with, as the server writes
+/// it.
+pub const RESUME: &str = "Resume working toward the goal: ";
 
 /// A turn that Jev's Continue started, in place of the reader's bubble:
 /// named, with the reason it gave.
@@ -110,6 +117,23 @@ pub fn continued(reason: &str) -> gpui::AnyElement {
                 .truncate()
                 .text_color(theme::muted())
                 .child(format!("\u{b7} {reason}")),
+        )
+        .into_any_element()
+}
+
+/// A turn that resumed a goal, in place of the steer the server wrote.
+pub fn resumed() -> gpui::AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_size(px(12.5))
+        .child(icons::icon(Icon::Target, 13., theme::attention()))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::attention())
+                .child("Resumed the goal"),
         )
         .into_any_element()
 }
