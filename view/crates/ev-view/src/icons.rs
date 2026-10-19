@@ -53,9 +53,10 @@ pub enum Icon {
     Undo,
     Play,
     Repeat,
+    Target,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 45] = [
+const ICONS: [(Icon, &str, &[u8]); 46] = [
     (
         Icon::Terminal,
         "terminal",
@@ -272,6 +273,11 @@ const ICONS: [(Icon, &str, &[u8]); 45] = [
         Icon::Repeat,
         "repeat",
         include_bytes!("../assets/icons/repeat.svg"),
+    ),
+    (
+        Icon::Target,
+        "target",
+        include_bytes!("../assets/icons/target.svg"),
     ),
 ];
 

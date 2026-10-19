@@ -190,6 +190,9 @@ pub fn user(
     if let Some(reason) = crate::jev::continuation(text) {
         return crate::jev::continued(reason);
     }
+    if text.starts_with(crate::jev::RESUME) {
+        return crate::jev::resumed();
+    }
     let lines = text.lines().count();
     let long = lines > PROMPT_LINES + 3;
     let shown = if long && !full {

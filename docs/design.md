@@ -574,6 +574,17 @@ raises an important one with Resume and Clear, and one that Jev verifies
 a normal one. In the terminal, `/goal OBJECTIVE` sets one, `/goal pause`,
 `resume`, and `clear` act on it, and `/goal` alone says how it stands.
 
+ev-view folds the goal from the same events and pins a goal line atop
+the transcript: the objective, its status (working, Jev checking,
+verified, paused), the turns used of its budget as a thin bar, why it
+paused or what Jev said last, and Jev's verdicts on each of its turns
+behind a disclosure, with Pause or Resume, Edit (which puts `/goal edit`
+and the objective in the message box), and Clear. Each verdict also
+shows under the end of the turn it judged; a turn that Jev's verdict or
+a resume started shows as such, not as the steer's words. `/goal` in the
+message box suggests the actions on the goal there is, or setting the
+words after it as the goal.
+
 ## Notifications
 
 The server brings to the user's attention what needs them, most of it

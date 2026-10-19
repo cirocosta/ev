@@ -87,6 +87,9 @@ pub const CASES: &[Case] = &[
     // above the box, then one that removes it.
     Case::new("images.scroll", 8_333, images_scroll),
     Case::new("images.chip", 8_333, images_chip),
+    // a goal's audit arriving over the long session: the fold moves the
+    // goal on, the turn's end shows Jev, and the goal line draws.
+    Case::new("goal.audit", 8_333, goal_audit),
 ];
 
 /// Copies of the recorded turns: 38001 events in 3000 turns, longer than
@@ -1217,6 +1220,41 @@ fn images_chip(cx: &mut App) -> Vec<Duration> {
                     } else {
                         view.attaching.pending.clear();
                     }
+                })
+                .unwrap();
+            start.elapsed() + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames that each follow one audit of a goal set on the long session.
+fn goal_audit(cx: &mut App) -> Vec<Duration> {
+    let mut events = (*long()).clone();
+    let last = events.last().map_or(0, |e| e.seq);
+    let set = serde_json::from_value(json!({
+        "seq": last + 1, "time": "2026-10-19T10:00:00Z", "type": "goal",
+        "goal": {"id": "g", "action": "set", "objective": "Ship the parser with tests", "budget": 50},
+    }))
+    .expect("a goal event");
+    events.push(set);
+    let window = open(cx, &events);
+    bench::draw(cx, window);
+    let frames = (0..40_u64)
+        .map(|i| {
+            let e = serde_json::from_value(json!({
+                "seq": last + 2 + i, "time": "2026-10-19T10:00:00Z", "type": "goal",
+                "goal": {"id": "g", "action": "audit", "verdict": {
+                    "turn": format!("t{i}"), "verdict": "not_done",
+                    "reason": "The checks the request calls for were not shown to pass",
+                }},
+            }))
+            .expect("an audit event");
+            let start = Instant::now();
+            window
+                .update(cx, |view, _, cx| {
+                    view.apply(vec![Followed::Signal(Signal::Event(Box::new(e)))], cx);
                 })
                 .unwrap();
             start.elapsed() + bench::draw(cx, window)

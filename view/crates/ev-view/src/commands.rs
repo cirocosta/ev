@@ -12,11 +12,12 @@ pub enum Command {
     Fold,
     Unfold,
     Timeline,
+    Goal,
     Help,
 }
 
 /// Every command, by name, with a line that says what it does.
-pub const COMMANDS: [(Command, &str, &str); 9] = [
+pub const COMMANDS: [(Command, &str, &str); 10] = [
     (Command::New, "/new", "Start a session in this directory"),
     (
         Command::Model,
@@ -25,6 +26,11 @@ pub const COMMANDS: [(Command, &str, &str); 9] = [
     ),
     (Command::Effort, "/effort", "Switch the reasoning effort"),
     (Command::Stop, "/stop", "Stop the running turn"),
+    (
+        Command::Goal,
+        "/goal",
+        "Keep working toward an objective until Jev verifies it",
+    ),
     (Command::Fold, "/fold", "Fold every turn"),
     (Command::Unfold, "/unfold", "Unfold every turn"),
     (Command::Timeline, "/timeline", "Show or hide the timeline"),
@@ -42,7 +48,7 @@ impl Command {
 
     /// Whether the command takes a choice after its name.
     fn takes_choice(self) -> bool {
-        matches!(self, Command::Model | Command::Effort)
+        matches!(self, Command::Model | Command::Effort | Command::Goal)
     }
 }
 
@@ -73,6 +79,8 @@ pub struct Choices<'a> {
     pub efforts: &'a [String],
     pub model: &'a str,
     pub effort: &'a str,
+    /// The status of the session's goal, empty without one.
+    pub goal: &'a str,
 }
 
 /// The suggestions for the text of the box, best first; `None` when the
@@ -88,6 +96,9 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     let (command, ..) = COMMANDS.iter().find(|(_, n, _)| n[1..] == *name)?;
     if !command.takes_choice() {
         return None;
+    }
+    if *command == Command::Goal {
+        return Some(goal_suggestions(arg.trim(), choices.goal));
     }
     let (options, current) = match command {
         Command::Model => (choices.models, choices.model),
@@ -108,6 +119,59 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
         })
         .collect();
     Some(suggestions)
+}
+
+/// What `/goal` offers: the actions on the goal there is, and setting
+/// the words written after it as the goal; always at least one, so that
+/// Enter never sends the command as a message.
+fn goal_suggestions(arg: &str, status: &str) -> Vec<Suggestion> {
+    let actions: &[(&str, &str)] = match status {
+        "working" | "auditing" => &[
+            ("pause", "Pause it after this turn"),
+            ("clear", "Clear the goal"),
+        ],
+        "paused" => &[
+            ("resume", "Resume work toward it"),
+            ("clear", "Clear the goal"),
+        ],
+        _ => &[],
+    };
+    let suggestion = |label: &str, detail: &str, value: String| Suggestion {
+        label: label.to_string(),
+        detail: detail.to_string(),
+        pick: Pick::With(Command::Goal, value),
+        current: false,
+    };
+    let mut out: Vec<Suggestion> = ranked(actions.iter(), arg, |(name, _)| name)
+        .into_iter()
+        .map(|(name, detail)| suggestion(name, detail, (*name).to_string()))
+        .collect();
+    if let Some(objective) = arg
+        .strip_prefix("edit ")
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+    {
+        out.insert(
+            0,
+            suggestion("Edit the goal", objective, format!("edit {objective}")),
+        );
+    } else if !arg.is_empty() && !actions.iter().any(|(name, _)| *name == arg) {
+        let label = if actions.is_empty() {
+            "Set the goal"
+        } else {
+            "Replace the goal"
+        };
+        out.push(suggestion(label, arg, arg.to_string()));
+    }
+    if out.is_empty() {
+        out.push(Suggestion {
+            label: "Write the objective".into(),
+            detail: "The session works toward it, turn after turn, until Jev verifies it".into(),
+            pick: Pick::Choose(Command::Goal),
+            current: false,
+        });
+    }
+    out
 }
 
 fn commands(typed: &str) -> Vec<Suggestion> {
@@ -157,6 +221,7 @@ mod tests {
             efforts,
             model: "gpt-5",
             effort: "low",
+            goal: "",
         }
     }
 
@@ -198,6 +263,30 @@ mod tests {
         let s = suggest("/model g", &choices(&models, &[])).unwrap();
         assert_eq!(s[0].pick, Pick::With(Command::Model, "gpt-5".into()));
         assert!(s[0].current);
+    }
+
+    #[test]
+    fn goals_set_and_act_from_the_box() {
+        let none = choices(&[], &[]);
+        let s = suggest("/goal ", &none).unwrap();
+        assert_eq!(
+            s[0].pick,
+            Pick::Choose(Command::Goal),
+            "a hint, never a send"
+        );
+        let s = suggest("/goal Add the parser", &none).unwrap();
+        assert_eq!(
+            s[0].pick,
+            Pick::With(Command::Goal, "Add the parser".into())
+        );
+        let paused = Choices {
+            goal: "paused",
+            ..choices(&[], &[])
+        };
+        let s = suggest("/goal re", &paused).unwrap();
+        assert_eq!(s[0].pick, Pick::With(Command::Goal, "resume".into()));
+        let s = suggest("/goal edit Ship it", &paused).unwrap();
+        assert_eq!(s[0].pick, Pick::With(Command::Goal, "edit Ship it".into()));
     }
 
     #[test]

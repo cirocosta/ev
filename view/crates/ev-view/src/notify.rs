@@ -566,6 +566,8 @@ pub fn look(n: &Notification) -> (Icon, Rgba) {
         ("subagents", _) => (Icon::Users, theme::muted()),
         ("memory", _) => (Icon::ListChecks, theme::accent()),
         ("routine", _) => (Icon::Repeat, theme::muted()),
+        ("goal", _) if n.important() => (Icon::Target, theme::attention()),
+        ("goal", _) => (Icon::BadgeCheck, theme::added()),
         ("machine", _) if n.important() => (Icon::WifiOff, theme::danger()),
         ("machine", _) => (Icon::Wifi, theme::added()),
         _ => (Icon::Circle, theme::muted()),
