@@ -1,14 +1,14 @@
 package server
 
 import (
-	"bufio"
-	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cirocosta/ev/internal/repo"
 )
 
 const (
@@ -89,73 +89,9 @@ func (s *scan) visit(path string, depth int) {
 // found reports whether path is a work tree, keeping it when it has an
 // origin and there is room.
 func (s *scan) found(path string) bool {
-	repo, ok := originAt(path)
-	if ok && repo != "" && len(s.out) < maxCheckouts {
-		s.out = append(s.out, Checkout{Dir: path, Repo: repo})
+	key, ok := repo.At(path)
+	if ok && key != "" && len(s.out) < maxCheckouts {
+		s.out = append(s.out, Checkout{Dir: path, Repo: key})
 	}
 	return ok
-}
-
-// originAt reports whether path is a git work tree and its normalized
-// origin remote, empty without one. A linked work tree's .git file
-// points into the main repository, whose config holds the remotes.
-func originAt(path string) (string, bool) {
-	gitDir := filepath.Join(path, ".git")
-	info, err := os.Stat(gitDir)
-	if err != nil {
-		return "", false
-	}
-	if !info.IsDir() {
-		gitDir = linkedGitDir(path, gitDir)
-		if gitDir == "" {
-			return "", true
-		}
-	}
-	config, err := os.ReadFile(filepath.Join(gitDir, "config"))
-	if err != nil {
-		return "", true
-	}
-	return normalizeRemote(originURL(config)), true
-}
-
-// linkedGitDir follows a .git file, "gitdir: <dir>", to the common
-// directory of the repository; empty when it cannot.
-func linkedGitDir(worktree, file string) string {
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return ""
-	}
-	dir, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
-	if !ok {
-		return ""
-	}
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(worktree, dir)
-	}
-	if common, err := os.ReadFile(filepath.Join(dir, "commondir")); err == nil {
-		c := strings.TrimSpace(string(common))
-		if !filepath.IsAbs(c) {
-			c = filepath.Join(dir, c)
-		}
-		return filepath.Clean(c)
-	}
-	return dir
-}
-
-// originURL finds url in the [remote "origin"] section of a git config.
-func originURL(config []byte) string {
-	scanner := bufio.NewScanner(bytes.NewReader(config))
-	origin := false
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "[") {
-			origin = strings.ReplaceAll(line, " ", "") == `[remote"origin"]`
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if origin && ok && strings.TrimSpace(key) == "url" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

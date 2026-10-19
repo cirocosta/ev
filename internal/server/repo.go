@@ -3,10 +3,10 @@ package server
 import (
 	"context"
 	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/cirocosta/ev/internal/repo"
 	"github.com/cirocosta/ev/internal/session"
 )
 
@@ -87,37 +87,5 @@ func originOf(dir string) string {
 	if err != nil {
 		return ""
 	}
-	return normalizeRemote(string(out))
-}
-
-// normalizeRemote names a remote by host and path, the same for its ssh
-// and https forms: git@github.com:a/b.git and https://github.com/a/b
-// are both github.com/a/b.
-func normalizeRemote(url string) string {
-	u := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(url), "/"), ".git")
-	if _, rest, ok := strings.Cut(u, "://"); ok {
-		host, path, _ := strings.Cut(rest, "/")
-		return joinRemote(host, path)
-	}
-	// scp-like syntax, [user@]host:path, has no slash before the colon.
-	if host, path, ok := strings.Cut(u, ":"); ok && host != "" && !strings.Contains(host, "/") {
-		return joinRemote(host, path)
-	}
-	return u
-}
-
-// joinRemote drops the user and port from host and joins it to path.
-func joinRemote(host, path string) string {
-	if i := strings.LastIndex(host, "@"); i >= 0 {
-		host = host[i+1:]
-	}
-	host, _, _ = strings.Cut(host, ":")
-	path = strings.Trim(path, "/")
-	if host == "" {
-		return "/" + path
-	}
-	if path == "" {
-		return strings.ToLower(host)
-	}
-	return strings.ToLower(host) + "/" + path
+	return repo.Normalize(string(out))
 }
