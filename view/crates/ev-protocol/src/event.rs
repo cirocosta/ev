@@ -160,10 +160,12 @@ pub struct Parent {
     pub call: String,
 }
 
-/// A switch of the model or the effort from the next turn on; an empty
-/// field keeps its value.
+/// A switch of the provider, the model, or the effort from the next turn
+/// on; an empty field keeps its value.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -219,8 +221,12 @@ pub struct Edited {
     pub time: Option<Time>,
 }
 
+/// Who runs a session's turns, with which model, and how tools are
+/// approved. An empty provider is codex, ev's own loop.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
     #[serde(default)]
     pub model: String,
     #[serde(default)]
