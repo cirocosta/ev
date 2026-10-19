@@ -29,6 +29,12 @@ Summarize the transcript you are given: the user's requests and constraints, dec
 files and commands involved, the current state of the work, open problems, and next steps.
 Keep exact names, paths, identifiers, and error messages. Answer with the summary only.`
 
+// replaySizer estimates the bytes of provider replay sent with a message.
+// providers without text replay need not implement it.
+type replaySizer interface {
+	ReplaySize(llm.Message) int
+}
+
 // compact summarizes all but the recent messages when the estimated size
 // of the next request reaches the threshold, or whenever force is set. A
 // loop without a Window never compacts. The summary's tokens count toward
@@ -39,11 +45,12 @@ func (l *Loop) compact(ctx context.Context, h Host, usage *llm.Usage, force bool
 	}
 	request := l.request(h)
 	usable := l.Window - min(8192, l.Window/4)
-	before := estimate(request)
+	replay, _ := l.Provider.(replaySizer)
+	before := estimate(request, replay)
 	if !force && before*100 < usable*compactPercent {
 		return nil
 	}
-	keep := keepFrom(request.Messages, usable*keepPercent/100)
+	keep := keepFrom(request.Messages, usable*keepPercent/100, replay)
 	if keep >= len(request.Messages) {
 		if force {
 			return errors.New("the conversation is too long to compact further")
@@ -74,18 +81,18 @@ func (l *Loop) compact(ctx context.Context, h Host, usage *llm.Usage, force bool
 		Summary:      summary,
 		Call:         event.NewModelCall(start, response),
 		BeforeTokens: before,
-		AfterTokens:  estimate(after),
+		AfterTokens:  estimate(after, replay),
 	}, keep)
 }
 
 // estimate approximates the tokens of a request at four bytes per token.
-func estimate(request llm.Request) int {
+func estimate(request llm.Request, replay replaySizer) int {
 	size := len(request.Instructions)
 	for _, t := range request.Tools {
 		size += len(t.Description) + len(t.Parameters)
 	}
 	for _, m := range request.Messages {
-		size += messageSize(m)
+		size += messageSize(m, replay)
 		for _, call := range m.ToolCalls {
 			size += len(call.Arguments) + len(call.Name)
 		}
@@ -95,8 +102,11 @@ func estimate(request llm.Request) int {
 
 // messageSize approximates the bytes of a message's text and images,
 // with room for its framing.
-func messageSize(m llm.Message) int {
+func messageSize(m llm.Message, replay replaySizer) int {
 	size := len(m.Text) + 64
+	if replay != nil {
+		size += replay.ReplaySize(m)
+	}
 	for _, a := range m.Attachments {
 		size += 4 * imageTokens(a.Width, a.Height)
 	}
@@ -120,11 +130,11 @@ func imageTokens(width, height int) int {
 
 // keepFrom returns how many trailing messages to keep: about tokens worth,
 // never starting with a tool result, whose call would be summarized away.
-func keepFrom(messages []llm.Message, tokens int) int {
+func keepFrom(messages []llm.Message, tokens int, replay replaySizer) int {
 	start := len(messages)
 	for size := 0; start > 0 && size < tokens*4; {
 		start--
-		size += messageSize(messages[start])
+		size += messageSize(messages[start], replay)
 	}
 	for start > 0 && messages[start].Role == llm.Tool {
 		start--

@@ -22,7 +22,7 @@ Commands:
   /resume [ID]    list sessions, or switch to one
   /close          end this session and leave
   /provider NAME [MODEL]
-                  switch what runs the turns (codex, claude) from the
+                  switch to codex, ai-model-router, or claude from the
                   next turn on, with its default model or MODEL
   /model NAME     switch the model from the next turn on
   /effort LEVEL   switch the reasoning effort from the next turn on

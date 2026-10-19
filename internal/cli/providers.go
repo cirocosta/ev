@@ -55,6 +55,7 @@ func (a *app) providers(
 				return claude.Runtime{Model: s.Model}, nil
 			},
 		},
+		a.routerProvider(),
 	}
 }
 
