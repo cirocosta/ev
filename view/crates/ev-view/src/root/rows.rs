@@ -285,7 +285,12 @@ impl Root {
                                 root.retry_project(window, cx);
                             })),
                     )
-                    .child(
+                },
+            )
+            .when(
+                retained.is_none() && self.project_attempt.as_ref().is_some_and(|a| a.running),
+                |row| {
+                    row.child(
                         div()
                             .id("project-cancel")
                             .cursor_pointer()
@@ -304,6 +309,13 @@ impl Root {
                             .child("Retain for later; allow unrelated projects")
                             .on_click(cx.listener(|root, _, _, cx| root.retain_project(cx))),
                     )
+                    .child(
+                        div()
+                            .id("project-discard")
+                            .cursor_pointer()
+                            .child("Discard")
+                            .on_click(cx.listener(|root, _, _, cx| root.discard_project(None, cx))),
+                    )
                 },
             )
             .when_some(retained, |row, index| {
@@ -314,6 +326,15 @@ impl Root {
                         .child("Retry retained ID")
                         .on_click(cx.listener(move |root, _, window, cx| {
                             root.resume_project(index, window, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .id(("project-discard-retained", index))
+                        .cursor_pointer()
+                        .child("Discard")
+                        .on_click(cx.listener(move |root, _, _, cx| {
+                            root.discard_project(Some(index), cx);
                         })),
                 )
             })
@@ -338,7 +359,13 @@ impl Root {
             ))
         };
         let body = match &row.side {
-            Side::Notice(notice) => message(notice, false),
+            Side::Notice(notice) => div()
+                .px_2()
+                .pb_2()
+                .text_xs()
+                .text_color(theme::accent())
+                .child(notice.clone())
+                .into_any_element(),
             Side::ProjectAttempt(notice, retained) => {
                 self.project_attempt_row(notice, *retained, cx)
             }

@@ -36,13 +36,30 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(placement) = self.placements.projects.get(key) else {
+        let machine = machine.filter(|m| !m.is_empty());
+        let Some(placement) = self
+            .placements
+            .projects
+            .get(key)
+            .filter(|p| p.choices.iter().any(|c| c.project.is_some()))
+        else {
+            // a project no server configures starts where it always did:
+            // in the row's directory, or where Auto places it.
             if let Some(machine) = machine {
                 self.new_session(machine.to_string(), cwd, window, cx);
+            } else if let Some(choice) = self
+                .placements
+                .projects
+                .get(key)
+                .and_then(|p| p.auto())
+                .cloned()
+            {
+                let cwd = choice.cwd.unwrap_or(cwd);
+                self.new_session(choice.machine, cwd, window, cx);
             }
             return;
         };
-        let choice = machine.filter(|m| !m.is_empty()).map_or_else(
+        let choice = machine.map_or_else(
             || placement.auto(),
             |m| placement.choices.iter().find(|c| c.machine == m),
         );
@@ -58,20 +75,20 @@ impl Root {
             return;
         };
         if self.project_preparing.is_some()
-            || self.project_attempt.is_some()
-            || self
-                .retained_projects
-                .iter()
-                .any(|a| a.request.repository == target.repository_key)
+            || self.project_attempt.as_ref().is_some_and(|a| a.running)
         {
-            self.notice = Some(
-                "A project attempt is retained; retry its original ID or retain the stopped attempt for unrelated projects"
-                    .into(),
-            );
+            self.notice = Some("A project session is still being prepared".into());
             cx.notify();
             return;
         }
+        // a stopped attempt stays retryable under its ID; a new start is a
+        // new attempt with a new ID, as `ev --project` is.
+        if let Some(stopped) = self.project_attempt.take() {
+            self.retained_projects.push(stopped);
+        }
         let Some(client) = self.client(&choice.machine) else {
+            self.notice = Some(format!("{} is not reachable", choice.machine));
+            cx.notify();
             return;
         };
         // resolve defaults off the terminal owner and retain them before POST.
@@ -111,7 +128,6 @@ impl Root {
     pub(super) fn request_new(
         &mut self,
         request: crate::session::RequestNew,
-        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // /new preserves the edited cwd; the server restores its recorded discovery bound.
@@ -138,6 +154,22 @@ impl Root {
             });
         })
         .detach();
+    }
+
+    /// Forgets a stopped attempt: the current one, or retained row
+    /// `index`. Its server artifacts stay where they are.
+    pub(super) fn discard_project(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        match index {
+            Some(index) if index < self.retained_projects.len() => {
+                self.retained_projects.remove(index);
+            }
+            None if self.project_attempt.as_ref().is_some_and(|a| !a.running) => {
+                self.project_attempt = None;
+            }
+            _ => return,
+        }
+        self.notice = None;
+        cx.notify();
     }
 
     pub(super) fn retain_project(&mut self, cx: &mut Context<Self>) {
@@ -366,7 +398,7 @@ mod tests {
             root
         });
         for mode in 0..3 {
-            cx.update(|window, cx| {
+            cx.update(|_, cx| {
                 root.update(cx, |root, cx| {
                     root.notice = None;
                     if mode != 0 {
@@ -391,7 +423,6 @@ mod tests {
                                 permissions: "allow".into(),
                             },
                         },
-                        window,
                         cx,
                     );
                     assert!(
@@ -409,6 +440,58 @@ mod tests {
             assert_eq!(body["model"], "picked");
             assert_eq!(body["effort"], "high");
             assert_eq!(body["permissions"], "allow");
+        }
+    }
+
+    #[gpui::test]
+    fn unconfigured_project_starts_in_the_rows_directory(cx: &mut TestAppContext) {
+        let (client, task) = cwd_server(false);
+        let (tx, rx) = async_channel::bounded(1);
+        drop(tx);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            );
+            let mut source = super::super::fixture::session(0);
+            source.cwd = "/u/ws/pr-1".into();
+            source.repo = "host/repo".into();
+            let mut machines = super::super::fixture::listing(std::iter::once(source));
+            machines[0].server.client = client;
+            root.machines = Ok(machines);
+            root.replace();
+            // a checkout elsewhere must not move a machine row's session.
+            root.placements.projects.insert(
+                "host/repo".into(),
+                crate::placement::Placement {
+                    choices: vec![crate::placement::Choice {
+                        machine: "mac".into(),
+                        cwd: Some("/u/ev".into()),
+                        online: true,
+                        load: None,
+                        why: "",
+                        preferred: false,
+                        project: None,
+                    }],
+                },
+            );
+            root
+        });
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                root.update(cx, |root, cx| {
+                    root.notice = None;
+                    root.start_project("host/repo", Some("mac"), "/u/ws/pr-1".into(), window, cx);
+                    assert!(root.notice.is_none(), "{:?}", root.notice);
+                });
+            });
+            cx.run_until_parked();
+        }
+        for (path, body) in task.join().unwrap() {
+            assert_eq!(path.trim(), "POST /v1/sessions HTTP/1.1");
+            assert_eq!(body["cwd"], "/u/ws/pr-1");
         }
     }
 
@@ -581,38 +664,29 @@ mod tests {
         cx.update(|window, cx| {
             root.update(cx, |root, cx| {
                 install_project(root);
+                root.machines = Ok(super::super::fixture::listing(std::iter::empty()));
+                root.project_attempt.as_mut().unwrap().running = true;
                 root.start_project("host/repo", Some("mac"), String::new(), window, cx);
                 assert!(
                     root.project_preparing.is_none(),
-                    "must not allocate a duplicate request"
+                    "no new attempt while one runs"
                 );
-                assert_eq!(
-                    root.project_attempt.as_ref().unwrap().request.id,
-                    "original-id"
-                );
-                root.project_attempt.as_mut().unwrap().running = true;
                 root.cancel_project(cx);
                 root.retain_project(cx);
                 assert!(root.project_attempt.is_some(), "active cancellation cannot release identity");
                 assert!(root.project_attempt.as_ref().unwrap().cancel.load(Ordering::Relaxed));
                 root.project_attempt.as_mut().unwrap().running = false;
-                root.cancel_project(cx);
-                root.retain_project(cx);
-                assert!(
-                    root.project_attempt.is_none(),
-                    "explicit retain must free the creation slot"
+                root.start_project("host/repo", Some("mac"), String::new(), window, cx);
+                assert!(root.project_preparing.is_some(), "a new start is a new attempt");
+                assert!(root.project_attempt.is_none());
+                assert_eq!(
+                    root.retained_projects[0].request.id, "original-id",
+                    "the stopped attempt stays retryable"
                 );
-                assert_eq!(root.retained_projects[0].request.id, "original-id");
                 let (rows, _) = root.side_rows(None);
                 assert!(rows.iter().any(|r| matches!(&r.side, super::super::sidebar::Side::ProjectAttempt(s, Some(0)) if s.contains("original-id"))));
                 root.start_project("host/repo", Some("mac"), String::new(), window, cx);
-                assert!(root.project_preparing.is_none(), "same unresolved repository must not get another ID");
-                let mut unrelated = root.placements.projects["host/repo"].clone();
-                unrelated.choices[0].project.as_mut().unwrap().repository_key = "host/other".into();
-                root.placements.projects.insert("host/other".into(), unrelated);
-                root.machines = Ok(super::super::fixture::listing(std::iter::empty()));
-                root.start_project("host/other", Some("mac"), String::new(), window, cx);
-                assert!(root.project_preparing.is_some(), "unrelated B can reach its own preparation");
+                assert_eq!(root.retained_projects.len(), 1, "no second attempt while one prepares");
                 assert_eq!(root.retained_projects[0].request.id, "original-id");
             });
         });
@@ -634,11 +708,16 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        root.update(cx, |root, _| {
+        root.update(cx, |root, cx| {
             assert!(!root.project_attempt.as_ref().unwrap().running);
             assert_eq!(
                 root.project_attempt.as_ref().unwrap().request.id,
                 "original-id"
+            );
+            root.discard_project(None, cx);
+            assert!(
+                root.project_attempt.is_none(),
+                "a stopped attempt can be discarded"
             );
         });
     }
