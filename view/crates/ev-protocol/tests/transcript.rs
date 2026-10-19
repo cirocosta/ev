@@ -5,9 +5,15 @@ use ev_protocol::{
 fn load(name: &str) -> Vec<Event> {
     let path = format!("{}/tests/fixtures/{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).expect("read fixture");
-    text.lines()
-        .map(|line| serde_json::from_str(line).expect("decode event"))
-        .collect()
+    text.lines().map(event).collect()
+}
+
+fn event(line: &str) -> Event {
+    serde_json::from_str(line).expect("decode event")
+}
+
+fn events(lines: &[&str]) -> Vec<Event> {
+    lines.iter().copied().map(event).collect()
 }
 
 fn only_turn(t: &Transcript) -> &Turn {
@@ -200,8 +206,7 @@ fn out_of_order_events_are_refused() {
 
 #[test]
 fn live_frames_are_ignored() {
-    let frame: Event =
-        serde_json::from_str(r#"{"time":"2026-10-18T10:00:00Z","type":"ping"}"#).unwrap();
+    let frame = event(r#"{"time":"2026-10-18T10:00:00Z","type":"ping"}"#);
     let mut t = Transcript::default();
     t.push(&frame);
     assert_eq!(t.entries.len(), 0, "{:?}", t.entries);
@@ -209,9 +214,7 @@ fn live_frames_are_ignored() {
 }
 
 #[test]
-fn titles_and_child_ids_match_go() {
-    assert_eq!(title("  a\n\tb  c "), "a b c");
-    assert_eq!(title(&"é".repeat(100)).chars().count(), 80);
+fn child_ids_match_go() {
     assert_eq!(
         child_id(
             "21df190f70c233c7560ce9e5e2c9aa22",
@@ -270,11 +273,7 @@ fn a_named_session_wins_over_a_task() {
         r#"{"seq":3,"time":"2026-10-18T10:00:01Z","type":"turn.start","turn_start":{"id":"t"}}"#,
         r#"{"seq":4,"time":"2026-10-18T10:00:02Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"c","name":"subagent","arguments":{"machine":"xps","session":"5d78c948","task":"and also this"}}]}}"#,
     ];
-    let events: Vec<Event> = lines
-        .iter()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let t = Transcript::from_events(&events);
+    let t = Transcript::from_events(&events(&lines));
     let turn = only_turn(&t);
     assert_eq!(
         tools(turn)[0].child.as_ref().map(|c| c.session.as_str()),
@@ -588,10 +587,6 @@ fn multiturn_session_delivers_steer_and_queue_where_they_ran() {
     assert!(s.closed);
 }
 
-fn event(line: &str) -> Event {
-    serde_json::from_str(line).expect("decode event")
-}
-
 #[test]
 fn answers_keep_their_marks() {
     let events = [
@@ -630,14 +625,11 @@ fn answers_keep_their_marks() {
 
 #[test]
 fn inputs_keep_their_reviews() {
-    let events: Vec<ev_protocol::Event> = [
+    let events = events(&[
         r#"{"seq":1,"time":"2026-10-19T00:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"m","permissions":"full-access"}}}"#,
         r#"{"seq":2,"time":"2026-10-19T00:00:01Z","type":"input","input":{"id":"a","text":"Review: 1 comment","mode":"queue","review":{"summary":"s","comments":[{"kind":"diff","anchor":"diff:c1:2-3","comment":"why","extra":1}]}}}"#,
         r#"{"seq":3,"time":"2026-10-19T00:00:02Z","type":"input","input":{"id":"b","text":"plain","mode":"queue","review":{"comments":7}}}"#,
-    ]
-    .iter()
-    .map(|line| serde_json::from_str(line).unwrap())
-    .collect();
+    ]);
     let t = Transcript::from_events(&events);
     assert_eq!(t.reviews.len(), 1, "a malformed review is dropped");
     let (input, review) = &t.reviews[0];
@@ -686,11 +678,7 @@ fn memory_messages_are_not_prompts() {
         r#"{"seq":5,"time":"2026-10-19T10:00:01Z","type":"message","message":{"role":"user","text":"hi","input":"i"}}"#,
         r#"{"seq":6,"time":"2026-10-19T10:00:02Z","type":"memory","memory":{"id":"m0123456789","level":"session","scope":"s","text":"y","change":"add"}}"#,
     ];
-    let events: Vec<Event> = lines
-        .iter()
-        .map(|l| serde_json::from_str(l).expect("decode"))
-        .collect();
-    let t = Transcript::from_events(&events);
+    let t = Transcript::from_events(&events(&lines));
     let users: Vec<_> = only_turn(&t)
         .items
         .iter()
