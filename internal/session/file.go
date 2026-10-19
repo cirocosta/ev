@@ -30,6 +30,10 @@ func (e *SavedError) Unwrap() error { return e.Cause }
 
 // ReadFile permits watchers to open a current file without control.
 func (s *Session) ReadFile(path string) (File, error) {
+	// a managed session's files are its workspace's while it is intact.
+	if err := s.verifyWorkspace(); err != nil {
+		return File{}, err
+	}
 	s.mu.Lock()
 	cwd := s.state.Session.Cwd
 	s.mu.Unlock()
@@ -41,18 +45,22 @@ func (s *Session) ReadFile(path string) (File, error) {
 	return h.Read()
 }
 
-// SaveFile reserves the entire manager before filesystem work, without holding
-// the session owner over that work. Shutdown drains saves before closing logs.
+// SaveFile writes a human edit of an idle session. Saves on a server run
+// one at a time, without holding the session over the filesystem work;
+// turns that would start meanwhile wait for it. Shutdown drains saves
+// before closing logs.
 func (s *Session) SaveFile(client string, file File) (File, error) {
 	if len(file.Content) > nativefile.MaxSize || !utf8.ValidString(file.Content) {
 		return File{}, errors.New("save UTF-8 content of at most 1 MiB")
+	}
+	if err := s.verifyWorkspace(); err != nil {
+		return File{}, err
 	}
 	cwd, err := s.beginSave(client)
 	if err != nil {
 		return File{}, err
 	}
-	defer s.saves.Done()
-	defer s.deps.work.releaseSave()
+	defer s.endSave()
 	h, err := nativefile.Open(cwd, file.Path)
 	if err != nil {
 		return File{}, err
@@ -111,11 +119,26 @@ func (s *Session) beginSave(client string) (string, error) {
 	if s.deps.work == nil {
 		return "", errors.New("file saves require a session manager")
 	}
+	// the log takes a human edit only between turns.
+	if s.state.Turn != "" {
+		return "", ErrBusy
+	}
 	if err := s.deps.work.reserve(); err != nil {
 		return "", err
 	}
+	s.saving = true
 	s.saves.Add(1)
 	return s.state.Session.Cwd, nil
+}
+
+// endSave lets the server save again and starts the turn that waited.
+func (s *Session) endSave() {
+	s.deps.work.release()
+	s.mu.Lock()
+	s.saving = false
+	s.startTurnLocked()
+	s.mu.Unlock()
+	s.saves.Done()
 }
 
 func humanEdit(path, before, after string) event.EditFacts {

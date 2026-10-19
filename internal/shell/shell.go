@@ -77,7 +77,6 @@ type process struct {
 	// keeps the pipe open can delay it past the exit.
 	drained chan struct{}
 
-	// done covers live members of the original process group, not only bash.
 	// exitCode and ended are set before done is closed.
 	exitCode int
 	ended    time.Time
@@ -266,11 +265,6 @@ func (p *process) append(data []byte) {
 func (p *process) wait(cmd *exec.Cmd) {
 	_ = cmd.Wait()
 	p.exitCode = cmd.ProcessState.ExitCode()
-	// bash can exit while asynchronous jobs still write files, even when
-	// they close stdout. keep ownership until the live group is gone.
-	for groupRunning(p.pgid) {
-		time.Sleep(25 * time.Millisecond)
-	}
 	p.ended = time.Now()
 	close(p.done)
 }

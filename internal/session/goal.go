@@ -48,19 +48,12 @@ func (s *Session) Goal(client string, change event.GoalChange) error {
 	if err := s.appendLocked(event.Event{Type: event.TypeGoal, Goal: &change}); err != nil {
 		return err
 	}
-	err := s.startGoalLocked(change)
-	if err != nil {
-		s.pauseGoalLocked(err.Error())
-	}
-	return err
+	return s.startGoalLocked(change)
 }
 
 // goalIDLocked names the goal a change is for: a new one, or the
 // session's, which must still be there to change.
 func (s *Session) goalIDLocked(change *event.GoalChange) error {
-	if (change.Action == event.GoalSet || change.Action == event.GoalResume) && s.deps.work.busy() {
-		return ErrBusy
-	}
 	goal := s.state.Goal
 	switch {
 	case change.Action == event.GoalSet:
@@ -90,15 +83,12 @@ func (s *Session) startGoalLocked(change event.GoalChange) error {
 // queueLocked sends text as queued input, starting a turn when none
 // runs; the client that asked was checked already.
 func (s *Session) queueLocked(text string) error {
-	if s.deps.work.busy() {
-		return ErrBusy
-	}
 	input := event.Input{ID: event.NewID(), Text: text, Mode: event.Queue}
 	if err := s.appendLocked(event.Event{Type: event.TypeInput, Input: &input}); err != nil {
 		return err
 	}
 	if s.state.Turn == "" {
-		return s.startTurnLocked()
+		s.startTurnLocked()
 	}
 	return nil
 }
@@ -140,16 +130,11 @@ func (s *Session) pauseGoalLocked(reason string) {
 // startAuditLocked asks Jev about the turn that just ended, off the
 // session's lock; the verdict comes back through finishAudit.
 func (s *Session) startAuditLocked(goal *event.GoalState, turn string) {
-	if err := s.deps.work.start(); err != nil {
-		s.pauseGoalLocked(err.Error())
-		return
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.auditing, s.cancelAudit = true, cancel
 	events := slices.Clip(s.events)
 	snapshot := *goal
 	s.turns.Go(func() {
-		defer s.releaseWork()
 		defer cancel()
 		verdict, err := s.deps.AuditGoal(ctx, events, snapshot)
 		s.mu.Lock()
@@ -182,9 +167,7 @@ func (s *Session) finishAuditLocked(id, turn string, verdict *event.Verdict, err
 		ID: id, Action: event.GoalAudit, Verdict: verdict,
 	}})
 	if err == nil && s.state.Goal.Status == event.GoalWorking {
-		if err := s.queueLocked(continuePrompt(s.state.Goal, verdict)); err != nil {
-			s.pauseGoalLocked(err.Error())
-		}
+		_ = s.queueLocked(continuePrompt(s.state.Goal, verdict))
 	}
 }
 

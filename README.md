@@ -622,9 +622,9 @@ save: later typing stays unsaved after that save completes.
 
 Opening needs no session control. Saving needs control of an open session;
 use **Take Control** when another client controls it. A `busy` refusal
-means agent work, a background shell, or another file save is active on
-that server, even in another session. Wait for it to finish, then save
-again. Taking control does not stop that work.
+means that session is running a turn, or the server is saving another
+file. Wait for the turn to end, then save again. Input sent while a save
+runs waits for it and then starts its turn.
 
 A `conflict` means the file changed since it was opened. Failed saves keep
 your draft. Use **Copy Draft** before **Reload**, then reconcile your text
