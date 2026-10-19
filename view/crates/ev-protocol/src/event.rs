@@ -1095,8 +1095,8 @@ pub struct FileContent {
 
 /// The immutable managed-workspace target recorded before provisioning.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
 pub struct WorkspaceIntent {
-    #[serde(default)]
     pub materialization: String,
     pub alias: String,
     pub endpoint: String,
@@ -1124,6 +1124,17 @@ pub struct WorkspaceReady {
     pub path: String,
     pub branch: String,
     pub commit: String,
+}
+
+/// How far a managed workspace's provisioning has come, as a session
+/// listing reports it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceState {
+    pub recipe_key: String,
+    pub commit: String,
+    pub ready: bool,
+    pub error: Option<WorkspaceError>,
 }
 
 /// A safe provisioning failure recorded by the server.

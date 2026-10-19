@@ -250,12 +250,12 @@ impl Root {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
-                    client.create_project(&request, |frame| {
+                    client.create_project(&request, |message| {
                         if cancel.load(Ordering::Relaxed) {
                             return ControlFlow::Break(());
                         }
-                        if frame.kind == "progress" {
-                            let _ = tx.try_send(frame.message.clone());
+                        if let Some(message) = message {
+                            let _ = tx.try_send(message.to_string());
                         }
                         ControlFlow::Continue(())
                     })
@@ -301,6 +301,7 @@ mod tests {
 
     fn cwd_server(
         project: bool,
+        requests: usize,
     ) -> (
         Client,
         std::thread::JoinHandle<Vec<(String, serde_json::Value)>>,
@@ -312,8 +313,9 @@ mod tests {
             "test",
         );
         let task = std::thread::spawn(move || {
+            let count = requests;
             let mut requests = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..count {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket
                     .set_read_timeout(Some(std::time::Duration::from_secs(2)))
@@ -375,50 +377,40 @@ mod tests {
                 }
             });
             // queue progress immediately before completion so it can reach the UI late.
-            let stream = format!(
+            let body = format!(
                 "{}{}\n",
                 "{\"type\":\"progress\",\"message\":\"setting up\"}\n".repeat(8),
                 result
             );
-            for (path, body) in [
-                (
-                    "GET /v1/info HTTP/1.1",
-                    r#"{"api":4,"capabilities":["projects"]}"#,
-                ),
-                ("POST /v1/project-sessions HTTP/1.1", stream.as_str()),
-            ] {
-                let (mut socket, _) = listener.accept().unwrap();
-                socket
-                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                    .unwrap();
-                let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                assert_eq!(line.trim(), path);
-                let mut length = 0;
-                loop {
-                    line.clear();
-                    reader.read_line(&mut line).unwrap();
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
-                        length = value.trim().parse().unwrap();
-                    }
-                }
-                let mut bytes = vec![0; length];
-                reader.read_exact(&mut bytes).unwrap();
-                if length != 0 {
-                    let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                    assert_eq!(request["id"], "created");
-                }
-                write!(
-                    socket,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
-                )
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
                 .unwrap();
+            let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "POST /v1/project-sessions HTTP/1.1");
+            let mut length = 0;
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
             }
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(request["id"], "created");
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
         });
         (client, task)
     }
@@ -483,7 +475,7 @@ mod tests {
 
     #[gpui::test]
     fn composer_new_posts_same_cwd_and_settings_with_or_without_catalog(cx: &mut TestAppContext) {
-        let (client, task) = cwd_server(false);
+        let (client, task) = cwd_server(false, 3);
         let (tx, rx) = async_channel::bounded(1);
         drop(tx);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -518,7 +510,10 @@ mod tests {
                             .sessions
                             .as_mut()
                             .unwrap()[0]
-                            .workspace = Some(serde_json::json!({"repository": "host/repo"}));
+                            .workspace = Some(ev_protocol::WorkspaceIntent {
+                            repository: "host/repo".into(),
+                            ..Default::default()
+                        });
                     }
                     if mode == 2 {
                         root.placements.projects.clear();
@@ -557,7 +552,7 @@ mod tests {
 
     #[gpui::test]
     fn unconfigured_project_starts_in_the_rows_directory(cx: &mut TestAppContext) {
-        let (client, task) = cwd_server(false);
+        let (client, task) = cwd_server(false, 3);
         let (tx, rx) = async_channel::bounded(1);
         drop(tx);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -669,7 +664,7 @@ mod tests {
 
     #[gpui::test]
     fn retained_failed_a_allows_b_post_with_new_id(cx: &mut TestAppContext) {
-        let (client, task) = cwd_server(true);
+        let (client, task) = cwd_server(true, 2);
         let (tx, rx) = async_channel::bounded(1);
         drop(tx);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -708,16 +703,16 @@ mod tests {
         });
         cx.run_until_parked();
         let requests = task.join().unwrap();
-        assert_eq!(requests.len(), 3);
-        assert_eq!(requests[2].0.trim(), "POST /v1/project-sessions HTTP/1.1");
-        assert_ne!(requests[2].1["id"], "a-original");
-        assert_eq!(requests[2].1["repository"], "host/repo");
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].0.trim(), "POST /v1/project-sessions HTTP/1.1");
+        assert_ne!(requests[1].1["id"], "a-original");
+        assert_eq!(requests[1].1["repository"], "host/repo");
         root.update(cx, |root, _| {
             assert_eq!(root.retained_projects[0].request.id, "a-original");
             assert_eq!(root.retained_projects[0].request.endpoint_hash, "old-pin");
             assert_eq!(
                 root.project_attempt.as_ref().unwrap().request.id,
-                requests[2].1["id"].as_str().unwrap()
+                requests[1].1["id"].as_str().unwrap()
             );
         });
     }

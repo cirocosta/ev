@@ -196,10 +196,7 @@ impl Read for DeadlineConn {
                 .checked_duration_since(Instant::now())
                 .filter(|d| !d.is_zero())
                 .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "project stream deadline; retry same ID",
-                    )
+                    io::Error::new(io::ErrorKind::TimedOut, "the request took too long")
                 })?;
             if let Err(error) = self.conn.set_read_timeout(Some(self.idle.min(remaining)))
                 && error.kind() != io::ErrorKind::InvalidInput
