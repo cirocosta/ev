@@ -19,6 +19,7 @@ pub const TYPE_COMPACT: &str = "compact";
 pub const TYPE_CLOSE: &str = "close";
 pub const TYPE_SETTINGS: &str = "settings";
 pub const TYPE_META: &str = "meta";
+pub const TYPE_MEMORY: &str = "memory";
 
 // live-only frames: no sequence number, never persisted, may be missed.
 pub const TYPE_STATUS: &str = "status";
@@ -81,6 +82,14 @@ pub struct Event {
     pub settings: Option<Change>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<MetaChange>,
+    /// A person's change of one of the session's facts; dropped when
+    /// malformed.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub memory: Option<Version>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
@@ -321,6 +330,14 @@ pub struct Message {
         deserialize_with = "lenient_vec"
     )]
     pub attachments: Vec<Attachment>,
+    /// What ev showed the model of its memory, on a user message it wrote;
+    /// dropped when malformed.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub memory: Option<Recall>,
 }
 
 // mark kinds.
@@ -439,6 +456,9 @@ pub struct Facts {
     pub subagent: Option<SubagentFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<Plan>,
+    /// What a memory call wrote or found; dropped when malformed.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub memory: Option<MemoryFacts>,
 }
 
 /// One observation of a shell process; `exit_code` is `None` while it runs.
@@ -896,4 +916,99 @@ impl Streamed {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Control {
     pub client: String,
+}
+
+// memory levels.
+pub const LEVEL_SESSION: &str = "session";
+pub const LEVEL_PROJECT: &str = "project";
+pub const LEVEL_MACHINE: &str = "machine";
+
+/// One remembered fact at a level: the session's own, its project's, or
+/// its machine's. A forgotten fact is a tombstone that keeps its text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fact {
+    pub id: String,
+    pub level: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    pub source: FactSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<Time>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated: Option<Time>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified: Option<Time>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forgotten: bool,
+}
+
+/// Who wrote a fact or a change: a model's call in a session turn, a
+/// person's client, or a routine, and on which machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FactSource {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub session: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub turn: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub call: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub client: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub routine: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub machine: String,
+}
+
+/// A fact as one change left it, with the change, who made it, and why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Version {
+    #[serde(flatten)]
+    pub fact: Fact,
+    pub change: String,
+    pub by: FactSource,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub seq: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+// memory tool actions.
+pub const MEMORY_ADD: &str = "add";
+pub const MEMORY_UPDATE: &str = "update";
+pub const MEMORY_FORGET: &str = "forget";
+pub const MEMORY_SEARCH: &str = "search";
+
+/// What a memory call wrote, as it is now, or found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryFacts {
+    pub action: String,
+    pub facts: Vec<Fact>,
+}
+
+/// What a memory message showed the model: facts it had not seen or that
+/// changed, the ids forgotten since, and how many more it could search.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Recall {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<Fact>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forgotten: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub more: usize,
 }

@@ -41,6 +41,8 @@ fn real_logs_fold_without_errors() {
         "timed-child",
         "idle",
         "multiturn",
+        "remember",
+        "recall",
     ] {
         let mut state = State::default();
         for e in load(name) {
@@ -698,4 +700,48 @@ fn memory_messages_are_not_prompts() {
         })
         .collect();
     assert_eq!(users, ["hi"]);
+}
+
+#[test]
+fn a_session_that_remembers_indexes_the_call() {
+    let t = Transcript::from_events(&load("remember"));
+    assert_eq!(t.memory.len(), 1);
+    let u = &t.memory[0];
+    assert_eq!(
+        (u.fact.level.as_str(), u.action.as_str()),
+        ("project", "add")
+    );
+    assert!(u.fact.text.contains("TZ=UTC"));
+    let (entry, item) = u.written.expect("written by a call");
+    let Entry::Turn(turn) = &t.entries[entry] else {
+        panic!("not a turn")
+    };
+    let Item::Tool(tool) = &turn.items[item] else {
+        panic!("not a call")
+    };
+    assert_eq!(tool.call.name, "memory");
+    assert!(u.recalled.is_none());
+}
+
+#[test]
+fn a_session_that_recalls_shows_memory_apart() {
+    let t = Transcript::from_events(&load("recall"));
+    let turn = only_turn(&t);
+    let recalled: Vec<_> = turn
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Memory { recall, .. } => Some(recall),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recalled.len(), 1);
+    assert_eq!(recalled[0].facts.len(), 1);
+    assert!(
+        turn.items
+            .iter()
+            .all(|i| !matches!(i, Item::User { text, .. } if text.starts_with("[ev memory]")))
+    );
+    assert_eq!(t.memory.len(), 1);
+    assert!(t.memory[0].recalled.is_some() && t.memory[0].written.is_none());
 }
