@@ -1271,10 +1271,6 @@ impl Root {
             .into_any_element()
     }
 
-    /// Starts a session on a machine in a directory with the server's
-    /// default settings, and opens it.
-    /// The main pane with no session open: what to do next, in a calm
-    /// centered card, with the actions that help most right now.
     /// The newest live project whose Auto choice can start a session, as
     /// its key, machine and directory.
     fn start_of(&self, all: &[Entry], keys: &Keys) -> Option<(String, String, String)> {
@@ -1285,6 +1281,8 @@ impl Root {
         })
     }
 
+    /// The main pane with no session open: what to do next, in a calm
+    /// centered card, with the actions that help most right now.
     fn empty_state(&mut self, cx: &mut Context<Self>) -> AnyElement {
         // when the sidebar listed what the pane needs, only whether any
         // session exists is left to know.
@@ -1347,6 +1345,8 @@ impl Root {
         empty_card(title, body, actions, caption)
     }
 
+    /// Starts a session on a machine in a directory with the server's
+    /// default settings, and opens it.
     fn new_session(
         &mut self,
         machine: String,
@@ -2190,9 +2190,10 @@ fn empty_button(id: &'static str, primary: bool) -> gpui::Stateful<Div> {
 /// The empty state's centered card: an icon tile, a title, a line of
 /// guidance, the actions, and where a new session would start.
 fn empty_card(title: &str, body: &str, actions: Div, caption: Option<String>) -> AnyElement {
+    // the cached view lays this out as a block, where flex_1 means
+    // nothing: without a full size the card hugs the pane's left edge.
     div()
-        .flex_1()
-        .h_full()
+        .size_full()
         .flex()
         .items_center()
         .justify_center()
@@ -2206,6 +2207,7 @@ fn empty_card(title: &str, body: &str, actions: Div, caption: Option<String>) ->
                 .child(
                     div()
                         .size(px(40.))
+                        .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
