@@ -155,7 +155,7 @@ impl Plan {
 }
 
 /// Reads a time of day such as `9`, `9:30`, or `21:05`.
-pub fn parse_time(text: &str) -> Option<(u32, u32)> {
+fn parse_time(text: &str) -> Option<(u32, u32)> {
     let text = text.trim();
     let (h, m) = text.split_once(':').unwrap_or((text, "0"));
     let h: u32 = h.trim().parse().ok().filter(|h| *h < 24)?;

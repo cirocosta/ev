@@ -83,7 +83,7 @@ fn cases() -> Vec<&'static Case> {
 
 /// p50, p95 and max of a run, in microseconds.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-pub struct Timings {
+struct Timings {
     pub p50_us: u64,
     pub p95_us: u64,
     pub max_us: u64,
@@ -556,7 +556,7 @@ pub fn first_frames<V: Render + 'static>(
 }
 
 /// What opening a hidden window costs, with an empty view.
-pub fn window_open(cx: &mut App) -> Vec<Duration> {
+fn window_open(cx: &mut App) -> Vec<Duration> {
     first_frames(cx, 10, |cx| cx.new(|_| Empty))
 }
 

@@ -23,7 +23,7 @@ use crate::theme;
 impl Root {
     /// Redraws the dots as often as the moving ones drawn last ask, and
     /// not at all when none moves.
-    pub(super) fn sync_breath(&mut self, cx: &mut Context<Self>) {
+    fn sync_breath(&mut self, cx: &mut Context<Self>) {
         let want = self.frames.get();
         if self.breath.as_ref().map(|(every, _)| *every) == want {
             return;
@@ -65,7 +65,7 @@ impl Root {
 
     /// Freezes the sidebar's order while the pointer is over it, and lets
     /// it catch up when the pointer leaves.
-    pub(super) fn hold_order(&mut self, hovered: bool) {
+    fn hold_order(&mut self, hovered: bool) {
         self.frozen = None;
         let Ok(machines) = &self.machines else {
             return;
@@ -165,7 +165,7 @@ impl Root {
 
     /// Has the list measure only the rows that changed. A reader whose
     /// top row stays keeps it in place, wherever it moved.
-    pub(super) fn splice_side(&mut self, rows: Vec<SideRow>) {
+    fn splice_side(&mut self, rows: Vec<SideRow>) {
         let old = &self.side;
         let prefix = old.iter().zip(&rows).take_while(|(a, b)| a == b).count();
         let room = old.len().min(rows.len()) - prefix;
@@ -199,7 +199,7 @@ impl Root {
     /// The sidebar's rows: the projects across machines, then the cluster
     /// of machines, each under a header that folds it; and where `place`
     /// is among them.
-    pub(super) fn side_rows(&self, place: Option<&Reveal>) -> (Vec<SideRow>, Option<usize>) {
+    fn side_rows(&self, place: Option<&Reveal>) -> (Vec<SideRow>, Option<usize>) {
         let mut out = Vec::new();
         if let Some(notice) = &self.notice {
             out.push(SideRow::new(0., Side::Notice(notice.clone())));
@@ -337,7 +337,7 @@ impl Root {
     }
 
     /// A machine's row, then its sessions grouped by project when open.
-    pub(super) fn machine_rows(
+    fn machine_rows(
         &self,
         mi: usize,
         m: &MachineSessions,
@@ -459,7 +459,7 @@ impl Root {
 pub(super) const SIDE_PAD: f32 = 8.;
 
 /// Where a row's text starts, past its padding.
-pub(super) const ROW_INSET: f32 = 8.;
+const ROW_INSET: f32 = 8.;
 
 /// How far a group's rows sit in from their header's text.
 pub(super) const INDENT: f32 = 16.;
@@ -591,7 +591,7 @@ impl Located {
     }
 }
 
-pub(super) fn locate(machines: &[MachineSessions]) -> Located {
+fn locate(machines: &[MachineSessions]) -> Located {
     let mut at = HashMap::new();
     for (mi, m) in machines.iter().enumerate() {
         for (si, s) in m.sessions.iter().flatten().enumerate() {
@@ -608,7 +608,7 @@ pub(super) fn toggle<T: Eq + Hash>(set: &mut HashSet<T>, key: T) {
 }
 
 /// The label of the row that holds `n` archived projects.
-pub(super) fn archived_projects(n: usize) -> String {
+fn archived_projects(n: usize) -> String {
     if n == 1 {
         "1 archived project".into()
     } else {
