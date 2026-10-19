@@ -398,11 +398,20 @@ impl SessionView {
             None => self.children.get(&(key.entry, key.item)),
             Some(_) => None,
         };
+        let durable = key.call.is_none()
+            && self
+                .transcript
+                .state
+                .delegations
+                .iter()
+                .any(|d| d.call == tool.call.id);
         let shown = cards::Shown {
             expanded,
             full: self.folds.full.contains(&key),
-            inline: expanded && (child.is_some() || rows),
-            live: child.filter(|_| !expanded).and_then(Child::live),
+            inline: expanded && ((!durable && child.is_some()) || rows),
+            live: child
+                .filter(|_| !expanded && !durable)
+                .and_then(Child::live),
         };
         let machine = key
             .call

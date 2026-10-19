@@ -18,6 +18,7 @@ const MaxSubagents = 4
 
 // SubagentRequest is the input of one subagent tool call.
 type SubagentRequest struct {
+	Action  string `json:"action"`
 	Task    string `json:"task"`
 	Machine string `json:"machine"`
 	Cwd     string `json:"cwd"`
@@ -30,6 +31,13 @@ type Subagents interface {
 	Machines(ctx context.Context, call Call) (string, error)
 }
 
+// AsyncSubagents observes durable tasks without stopping them on cancellation.
+type AsyncSubagents interface {
+	Subagents
+	Observe(context.Context, Call, SubagentRequest) Result
+	Stop(context.Context, Call, SubagentRequest) Result
+}
+
 // failure is a failed result whose text the model sees as is.
 type failure string
 
@@ -37,18 +45,22 @@ func (f failure) Error() string { return string(f) }
 
 func subagentTool(subagents Subagents) Tool {
 	return Tool{
-		Spec: spec(SubagentTool,
-			fmt.Sprintf("Run a task in a child session and wait for its final answer. The "+
+		Spec: spec(
+			SubagentTool,
+			fmt.Sprintf("Schedule a task in a child session and return its handle promptly. The "+
 				"child starts with no context: make the task self-contained. Omit machine "+
 				"to stay on this machine; give a tailnet machine name (see the machines "+
 				"tool) for self-contained work there. Several subagent calls in one "+
 				"response run in parallel, at most %d. Pass session, without a task, to "+
 				"wait again on an earlier child that was unreachable or timed out.",
 				MaxSubagents),
-			`{"task":{"type":"string","maxLength":`+strconv.Itoa(maxTask)+`},`+
+			`{"action":{"type":"string","enum":["stop"],"description":"stop an owned child; requires session"},"task":{"type":"string","maxLength":`+strconv.Itoa(
+				maxTask,
+			)+`},`+
 				`"machine":{"type":"string","description":"tailnet machine name; omit to stay on this machine"},`+
 				`"cwd":{"type":"string","description":"absolute on another machine; default: that server's directory"},`+
-				`"session":{"type":"string","description":"id of an earlier child of this session to wait on"}}`),
+				`"session":{"type":"string","description":"id of an earlier child of this session to wait on"}}`,
+		),
 		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			var request SubagentRequest
 			if err := decode(args, &request); err != nil {
@@ -68,6 +80,10 @@ func subagentTool(subagents Subagents) Tool {
 
 func checkRequest(request SubagentRequest) error {
 	switch {
+	case request.Action != "" && request.Action != "stop":
+		return errors.New("unknown action; use stop")
+	case request.Action == "stop" && (request.Session == "" || request.Task != ""):
+		return errors.New("stop requires session without task")
 	case request.Task == "" && request.Session == "":
 		return errors.New("task is required unless session is given")
 	case len(request.Task) > maxTask:

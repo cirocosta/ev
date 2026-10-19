@@ -33,7 +33,7 @@ pub use routines::{LastRun, Preview, Routine, RoutineRun, RoutineSpec, Schedule}
 pub use voice::*;
 
 /// The API versions whose read endpoints this client understands.
-const APIS: [u32; 3] = [3, 4, 5];
+const APIS: [u32; 4] = [3, 4, 5, 6];
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESPONSE: u64 = 16 << 20;

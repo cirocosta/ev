@@ -18,6 +18,7 @@ const (
 // SessionFacts, and Project on its turn's context; the agent loop adds ID,
 // Approve, and Activity for each call.
 type Call struct {
+	ChildStarted  func(event.SubagentFacts) error
 	ID            string
 	Session       string
 	Turn          string

@@ -13,21 +13,22 @@ import (
 
 // Persisted event types.
 const (
-	TypeSession   = "session"
-	TypeInput     = "input"
-	TypeDiscard   = "discard"
-	TypeTurnStart = "turn.start"
-	TypeMessage   = "message"
-	TypeApproval  = "approval"
-	TypeDecision  = "decision"
-	TypeQuestion  = "question"
-	TypeAnswer    = "answer"
-	TypeTurnEnd   = "turn.end"
-	TypeCompact   = "compact"
-	TypeClose     = "close"
-	TypeSettings  = "settings"
-	TypeMeta      = "meta"
-	TypeMemory    = "memory"
+	TypeSession    = "session"
+	TypeInput      = "input"
+	TypeDiscard    = "discard"
+	TypeTurnStart  = "turn.start"
+	TypeMessage    = "message"
+	TypeApproval   = "approval"
+	TypeDecision   = "decision"
+	TypeQuestion   = "question"
+	TypeAnswer     = "answer"
+	TypeTurnEnd    = "turn.end"
+	TypeCompact    = "compact"
+	TypeClose      = "close"
+	TypeSettings   = "settings"
+	TypeMeta       = "meta"
+	TypeMemory     = "memory"
+	TypeDelegation = "delegation"
 )
 
 // Live-only frame types. They have no sequence number and are never
@@ -70,9 +71,10 @@ func ValidPermissions(p string) bool {
 // Event is one entry of a session log, or a live frame when Seq is zero.
 // Exactly one payload field is set, matching Type.
 type Event struct {
-	Seq  uint64    `json:"seq,omitzero"`
-	Time time.Time `json:"time"`
-	Type string    `json:"type"`
+	Delegation *Delegation `json:"delegation,omitzero"`
+	Seq        uint64      `json:"seq,omitzero"`
+	Time       time.Time   `json:"time"`
+	Type       string      `json:"type"`
 
 	Session   *Session    `json:"session,omitzero"`
 	Input     *Input      `json:"input,omitzero"`
@@ -217,6 +219,7 @@ type TurnStart struct {
 // facts about what the call did. Call and Run time the model call of an
 // assistant message and the run of a tool call; older logs have neither.
 type Message struct {
+	Delegation string `json:"delegation,omitzero"`
 	llm.Message
 	Input       string     `json:"input,omitzero"`
 	Failed      bool       `json:"failed,omitzero"`
@@ -519,10 +522,11 @@ const (
 
 // Approval asks for a decision on one tool call.
 type Approval struct {
-	ID     string `json:"id"`
-	CallID string `json:"call_id"`
-	Tool   string `json:"tool"`
-	Effect string `json:"effect"`
+	Delegation string `json:"delegation,omitzero"`
+	ID         string `json:"id"`
+	CallID     string `json:"call_id"`
+	Tool       string `json:"tool"`
+	Effect     string `json:"effect"`
 }
 
 // Decision answers an approval.

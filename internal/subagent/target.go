@@ -3,6 +3,7 @@ package subagent
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -13,6 +14,9 @@ import (
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/tool"
 )
+
+// launchError marks a rejected launch that cannot have created a child.
+type launchError struct{ error }
 
 // target is the server a child runs on and how to start it there.
 type target struct {
@@ -50,7 +54,9 @@ func (r *Runner) target(
 	i := slices.IndexFunc(machines, func(m server.Machine) bool { return m.Named(request.Machine) })
 	switch {
 	case i < 0:
-		return nil, fmt.Errorf("no machine %q; the machines tool lists them", request.Machine)
+		return nil, launchError{
+			fmt.Errorf("no machine %q; the machines tool lists them", request.Machine),
+		}
 	case machines[i].Self:
 		return localTarget(local, machines[i].Name, call, request.Cwd), nil
 	}
@@ -76,7 +82,7 @@ func remoteTarget(m server.Machine, self, id, cwd string) (*target, error) {
 		return nil, fmt.Errorf("%s runs no ev server of this version", m.Name)
 	}
 	if cwd != "" && !path.IsAbs(cwd) {
-		return nil, fmt.Errorf("cwd must be an absolute path on %s", m.Name)
+		return nil, launchError{fmt.Errorf("cwd must be an absolute path on %s", m.Name)}
 	}
 	c, err := client.Remote(m.URL, "", id)
 	if err != nil {
@@ -90,9 +96,14 @@ func remoteTarget(m server.Machine, self, id, cwd string) (*target, error) {
 // An interrupt does not cut them short, so that the child either has its
 // task and can be interrupted, or does not run at all.
 func (t *target) start(ctx context.Context, call tool.Call, task, child string) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), silenceLimit)
+	return t.startBounded(context.WithoutCancel(ctx), call, task, child)
+}
+
+// startBounded lets an observer detach during startup without leaving work behind.
+func (t *target) startBounded(ctx context.Context, call tool.Call, task, child string) error {
+	ctx, cancel := context.WithTimeout(ctx, silenceLimit)
 	defer cancel()
-	_, err := t.client.Create(ctx, server.CreateRequest{
+	info, err := t.client.Create(ctx, server.CreateRequest{
 		ID:          child,
 		Cwd:         t.cwd,
 		Env:         t.env,
@@ -100,7 +111,10 @@ func (t *target) start(ctx context.Context, call tool.Call, task, child string) 
 		Parent:      &event.Parent{Session: call.Session, Machine: t.self, Call: call.ID},
 	})
 	if err != nil {
-		return fmt.Errorf("cannot start a subagent on %s: %w", t.machine, err)
+		return createFailure(fmt.Errorf("cannot start a subagent on %s: %w", t.machine, err))
+	}
+	if info.Parent == nil || info.Parent.Session != call.Session || info.Parent.Call != call.ID {
+		return launchError{fmt.Errorf("%s is not the subagent for this call", child)}
 	}
 	input := event.Input{ID: event.TaskInputID(child), Text: task, Mode: event.Queue}
 	if err := t.client.Submit(ctx, child, input); err != nil {
@@ -154,4 +168,21 @@ func (t *target) resolve(ctx context.Context, parent, ref string) (string, error
 // session, so that its children accept its actions after a restart.
 func clientID(call tool.Call) string {
 	return "subagent-" + call.Session
+}
+
+// createFailure distinguishes definitive rejection from ambiguous transport failures.
+func createFailure(err error) error {
+	var rejected *client.Error
+	if errors.As(err, &rejected) {
+		switch rejected.Code {
+		case server.CodeInvalid,
+			server.CodeForbidden,
+			server.CodeUnauthorized,
+			server.CodeNotFound,
+			server.CodeClosed,
+			server.CodeNotController:
+			return launchError{err}
+		}
+	}
+	return err
 }

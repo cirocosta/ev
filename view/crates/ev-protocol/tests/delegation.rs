@@ -1,0 +1,212 @@
+use ev_protocol::{Entry, Event, Item, Transcript, child_id};
+use serde_json::{Value, json};
+
+fn apply(t: &mut Transcript, kind: &str, payload: Value) {
+    let mut e = json!({"seq": t.state.last_seq + 1, "time":"2026-10-18T10:00:00Z", "type": kind});
+    e[kind.replace('.', "_")] = payload;
+    t.push(&serde_json::from_value::<Event>(e).unwrap());
+}
+fn setup() -> (Transcript, String) {
+    let mut t = Transcript::default();
+    apply(&mut t, "session", json!({"id":"parent","cwd":"/tmp"}));
+    apply(&mut t, "turn.start", json!({"id":"turn"}));
+    apply(
+        &mut t,
+        "message",
+        json!({"role":"assistant","tool_calls":[{"id":"call","name":"subagent","arguments":{"task":"work"}}]}),
+    );
+    let child = child_id("parent", "call");
+    apply(
+        &mut t,
+        "delegation",
+        json!({"action":"start","child":child,"call":"call","task":"work","permissions":"ask","status":"starting"}),
+    );
+    apply(
+        &mut t,
+        "message",
+        json!({"role":"tool","tool_call_id":"call","text":"handle"}),
+    );
+    apply(&mut t, "turn.end", json!({"id":"turn","status":"done"}));
+    (t, child)
+}
+#[test]
+fn idle_result_updates_original_spawn_without_child_connection() {
+    let (mut t, child) = setup();
+    apply(
+        &mut t,
+        "delegation",
+        json!({"action":"update","child":child,"status":"unreachable","text":"offline"}),
+    );
+    assert!(!t.state.delegations[0].terminal());
+    apply(
+        &mut t,
+        "delegation",
+        json!({"action":"update","child":child,"status":"done","text":"result"}),
+    );
+    let Entry::Turn(turn) = &t.entries[0] else {
+        panic!()
+    };
+    let Item::Tool(tool) = &turn.items[0] else {
+        panic!()
+    };
+    assert!(tool.result.as_ref().unwrap().text.contains("result"));
+    assert!(t.state.can_stop());
+    apply(&mut t, "turn.start", json!({"id":"next"}));
+    apply(
+        &mut t,
+        "message",
+        json!({"role":"user","delegation":child,"text":format!("Subagent {child} on  (done):\nresult")}),
+    );
+    assert!(t.state.delegations[0].delivered);
+    assert!(
+        !t.turns()
+            .last()
+            .unwrap()
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::User { .. }))
+    );
+    apply(
+        &mut t,
+        "message",
+        json!({"role":"user","text":"human steering"}),
+    );
+    assert!(matches!(
+        t.turns().last().unwrap().items.last(),
+        Some(Item::User { .. })
+    ));
+    apply(&mut t, "delegation", json!({"action":"pause"}));
+    let Entry::Turn(turn) = &t.entries[0] else {
+        panic!()
+    };
+    let Item::Tool(tool) = &turn.items[0] else {
+        panic!()
+    };
+    assert!(!tool.result.as_ref().unwrap().text.contains("paused"));
+}
+#[test]
+fn child_approval_survives_idle_and_parent_turn_end() {
+    let (mut t, child) = setup();
+    apply(
+        &mut t,
+        "approval",
+        json!({"id":"approval","call_id":"call","tool":"subagent","delegation":child}),
+    );
+    assert!(t.state.approval.is_some());
+    apply(&mut t, "turn.start", json!({"id":"next"}));
+    apply(&mut t, "turn.end", json!({"id":"next","status":"done"}));
+    assert!(t.state.approval.is_some());
+    apply(
+        &mut t,
+        "decision",
+        json!({"approval":"approval","approved":true}),
+    );
+    assert!(t.state.approval.is_none());
+}
+#[test]
+fn invalid_delivery_is_atomic_and_pause_only_affects_existing_children() {
+    let (mut t, child) = setup();
+    apply(&mut t, "turn.start", json!({"id":"next"}));
+    apply(
+        &mut t,
+        "message",
+        json!({"role":"user","delegation":child,"text":"too early"}),
+    );
+    assert!(!t.state.delegations[0].delivered);
+    assert_eq!(t.state.messages, 2);
+    apply(&mut t, "delegation", json!({"action":"pause"}));
+    assert!(t.state.delegations[0].paused);
+}
+
+#[test]
+fn accepted_input_resumes_paused_unfinished_delegations() {
+    for mode in ["steer", "queue"] {
+        let (mut t, child) = setup();
+        apply(
+            &mut t,
+            "input",
+            json!({"id":"original","mode":mode,"text":"work"}),
+        );
+        apply(&mut t, "delegation", json!({"action":"pause"}));
+        let seq = t.state.last_seq;
+        let duplicate: Event = serde_json::from_value(json!({
+            "seq":seq + 1,"time":"2026-10-18T10:00:00Z","type":"input",
+            "input":{"id":"original","mode":mode,"text":"work"}
+        }))
+        .unwrap();
+        assert!(t.state.apply(&duplicate).is_err());
+        assert_eq!(t.state.last_seq, seq);
+        assert!(t.state.delegations[0].paused);
+        assert!(!t.state.can_stop());
+        apply(
+            &mut t,
+            "input",
+            json!({"id":"resume","mode":mode,"text":"continue"}),
+        );
+        assert!(!t.state.delegations[0].paused);
+        assert!(!t.state.delegations[0].terminal());
+        assert!(t.state.can_stop());
+        apply(
+            &mut t,
+            "delegation",
+            json!({"action":"update","child":child,"status":"done","text":"result"}),
+        );
+        assert!(t.state.delegations[0].terminal());
+        assert!(!t.state.delegations[0].delivered);
+        assert!(!t.state.delegations[0].paused);
+        apply(&mut t, "turn.start", json!({"id":"next"}));
+        apply(
+            &mut t,
+            "message",
+            json!({"role":"user","delegation":child,"text":format!("Subagent {child} on  (done):\nresult")}),
+        );
+        assert!(t.state.delegations[0].delivered);
+    }
+}
+
+#[test]
+fn voice_input_resumes_delegation_and_generated_context_stays_hidden() {
+    for mode in ["steer", "queue"] {
+        let (mut t, child) = setup();
+        apply(&mut t, "delegation", json!({"action":"pause"}));
+        assert!(t.state.delegations[0].paused);
+        apply(
+            &mut t,
+            "input",
+            json!({"id":"voice-resume","mode":mode,"text":"generated instructions",
+                "voice":{"request":"voice-request","human":"run the tests","revision":1}}),
+        );
+        assert_eq!(t.state.title, "run the tests");
+        assert!(!t.state.delegations[0].paused);
+        assert!(t.state.can_stop());
+        apply(
+            &mut t,
+            "delegation",
+            json!({"action":"update","child":child,"status":"done","text":"child finished"}),
+        );
+        apply(&mut t, "turn.start", json!({"id":"continuation"}));
+        apply(
+            &mut t,
+            "message",
+            json!({"role":"user","voice":true,"text":"generated voice context"}),
+        );
+        apply(
+            &mut t,
+            "message",
+            json!({"role":"user","delegation":child,"text":format!("Subagent {child} on  (done):\nchild finished")}),
+        );
+        assert!(t.state.delegations[0].delivered);
+        assert_eq!(t.turns().last().unwrap().items.len(), 0);
+        apply(
+            &mut t,
+            "message",
+            json!({"role":"user","input":"voice-resume","text":"generated instructions"}),
+        );
+        let items = &t.turns().last().unwrap().items;
+        assert_eq!(items.len(), 1);
+        let Item::User { text, .. } = &items[0] else {
+            panic!("voice input was not shown as human input")
+        };
+        assert_eq!(text, "run the tests");
+    }
+}

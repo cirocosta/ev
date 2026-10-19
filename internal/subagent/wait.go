@@ -27,6 +27,8 @@ type waiter struct {
 	ctx context.Context
 	// quiet stops relaying approvals once the call was interrupted.
 	quiet bool
+	// observe detaches on cancellation and pins the original task result.
+	observe bool
 	// catchUp ends a follow at the end of its replay.
 	catchUp bool
 	relay   *relay
@@ -67,6 +69,9 @@ func (w *waiter) run(ctx context.Context) (string, bool) {
 	case errors.Is(err, errDone):
 		return w.result()
 	case ctx.Err() != nil:
+		if w.observe {
+			return w.name() + ": observation detached; the child may still run", true
+		}
 		return w.interrupt()
 	case errors.Is(err, errUnreachable):
 		return fmt.Sprintf("%s unreachable for %s; it may still run. %s",
@@ -141,6 +146,11 @@ func (w *waiter) handle(e event.Event) error {
 		}
 	case event.TypeDiscard:
 		if e.Discard.Input == w.task {
+			if w.observe {
+				v.ended = true
+				v.last = &turnResult{status: event.Failed, err: e.Discard.Reason}
+				return errDone
+			}
 			return fmt.Errorf("%s did not run its task: %s", w.name(), e.Discard.Reason)
 		}
 	case event.TypeTurnEnd:
@@ -201,7 +211,7 @@ func (w *waiter) turnEnd(e event.Event) error {
 	}
 	v.ended = true
 	// waiting again, a replay may hold later turns; the last one answers.
-	if w.text == "" && !v.live {
+	if !w.observe && w.text == "" && !v.live {
 		return nil
 	}
 	return errDone

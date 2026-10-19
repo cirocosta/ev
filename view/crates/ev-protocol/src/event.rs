@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub type Time = DateTime<FixedOffset>;
 
 // persisted event types, in the order a log uses them.
+pub const TYPE_DELEGATION: &str = "delegation";
 pub const TYPE_SESSION: &str = "session";
 pub const TYPE_INPUT: &str = "input";
 pub const TYPE_DISCARD: &str = "discard";
@@ -65,6 +66,8 @@ pub struct Event {
 
     #[serde(default)]
     pub session: Option<Session>,
+    #[serde(default)]
+    pub delegation: Option<Box<DelegationChange>>,
     #[serde(default)]
     pub input: Option<Input>,
     #[serde(default)]
@@ -343,6 +346,8 @@ pub struct TurnStart {
 /// delivered, and a tool message reports whether the tool failed.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Message {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub delegation: String,
     pub role: String,
     #[serde(default)]
     pub text: String,
@@ -724,6 +729,8 @@ pub struct ToolCall {
 /// A tool call waiting for a decision.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Approval {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub delegation: String,
     pub id: String,
     pub call_id: String,
     pub tool: String,
@@ -1017,4 +1024,39 @@ pub struct Recall {
     pub facts: Vec<Fact>,
     pub forgotten: Vec<String>,
     pub more: usize,
+}
+
+/// A durable change to a child task.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DelegationChange {
+    pub action: String,
+    pub child: String,
+    pub call: String,
+    pub machine: String,
+    pub task: String,
+    pub cwd: String,
+    pub permissions: String,
+    pub status: String,
+    pub text: String,
+}
+
+/// The ordered fold of one child launch and its result.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DelegationState {
+    pub child: String,
+    pub call: String,
+    pub machine: String,
+    pub task: String,
+    pub cwd: String,
+    pub permissions: String,
+    pub status: String,
+    pub text: String,
+    pub paused: bool,
+    pub delivered: bool,
+}
+impl DelegationState {
+    pub fn terminal(&self) -> bool {
+        matches!(self.status.as_str(), "done" | "error" | "interrupted")
+    }
 }

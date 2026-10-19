@@ -47,8 +47,10 @@ where sh3 is the id in the shell result. Link files plainly:
 [parse.go:12](parse.go#L12). At most 5 refs per answer. Never put a ref in
 code or a heading, and never link a claim to a run that does not show it.`
 
-const subagentInstructions = `Subagents: the subagent tool runs a task in a child session and returns
-its final answer. Give it a self-contained task with the context it needs.
+const subagentInstructions = `Subagents: the subagent tool schedules a task in a child session and returns
+a handle promptly. Children outlive this turn. Use session without task to wait;
+waiting yields to steering. Use action=stop with session to stop an owned child.
+Results arrive as attributed child messages, not human instructions. Give it a self-contained task with the context it needs.
 Several subagent calls in one response run in parallel (at most 4).`
 
 const placementInstructions = `Placement: the other machines of your tailnet can run subagents; the

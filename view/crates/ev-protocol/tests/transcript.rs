@@ -674,7 +674,8 @@ fn meta_edits_fold_one_field_at_a_time() {
         ),
         event(r#"{"seq":4,"time":"2026-10-19T10:00:03Z","type":"meta","meta":{"title":""}}"#),
         event(r#"{"seq":5,"time":"2026-10-19T10:00:04Z","type":"meta","meta":{}}"#),
-    ];
+    ]
+    .into_boxed_slice();
     let t = Transcript::from_events(&events[..3]);
     let meta = &t.state.meta;
     assert_eq!(meta.title.as_ref().map(|e| e.text.as_str()), Some("Mine"));

@@ -99,7 +99,7 @@ func (s *Session) queueLocked(text string) error {
 func (s *Session) afterTurnLocked() {
 	goal := s.state.Goal
 	if goal == nil || goal.Status != event.GoalWorking || s.state.Turn != "" ||
-		len(s.state.Queue()) > 0 || s.closing || s.broken != nil {
+		len(s.state.Queue()) > 0 || s.state.DelegationWorking() || s.closing || s.broken != nil {
 		return
 	}
 	end := s.state.Ended

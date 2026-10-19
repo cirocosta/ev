@@ -339,7 +339,10 @@ Use a private network; the server speaks plain HTTP.
 The model can hand a self-contained task to a subagent: a child session on
 this machine or on another machine of your tailnet. Ask for it in plain
 words, such as "run the tests on xps and gcp-tokyo-01 in parallel". Up to
-4 subagents run at once, and the parent waits for their answers.
+4 subagents can be active per parent across turns. Starting a child returns
+its handle promptly, so the parent can continue other work. Results arrive
+at a safe boundary in the current turn, or start a continuation turn when
+the parent is idle.
 
 ```sh
 ev machines                    # CPUs, load, free memory, and running sessions
@@ -347,10 +350,22 @@ ev sessions                    # children show their parent in PARENT
 ev resume 9c0d11aa2b3c         # watch or steer a child; its id is in the result
 ```
 
-Esc in the parent stops its subagents. In ask mode, a child's approvals
-appear in the parent, such as
-`approve subagent on xps 9c0d11aa2b3c: run make test? [y/N]`. Subagents
-cannot start subagents.
+The model can wait on a child's full session ID for up to a minute; the
+wait yields to steering input and does not stop the child. Esc in the
+parent pauses automatic result delivery, not the children. To stop a
+child, ask the model to use `action=stop` with its session ID, or resume the
+child and interrupt it there.
+
+In ask mode, a child's approvals appear in the parent even while the
+parent is idle, such as
+`approve subagent on xps 9c0d11aa2b3c: run make test? [y/N]`.
+`ev ask` stays attached through child work and the parent's final
+continuation. The viewer follows durable child status after the launch
+call returns. Subagents cannot start subagents.
+
+After recovery, ev resumes observing children but pauses automatic result
+delivery. New accepted user input resumes automatic delivery and continuation
+for existing children, including unfinished tasks and results already waiting.
 
 ## Memory
 

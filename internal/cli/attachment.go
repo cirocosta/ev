@@ -244,6 +244,18 @@ func (s *attachment) drawStatus() {
 			s.dots,
 		) + "  (Esc to interrupt)"
 	}
+	if active := s.state.DelegationActive(); active > 0 {
+		if status != "" {
+			status += " | "
+		}
+		status += fmt.Sprintf("%d background children", active)
+		if active == 1 {
+			status = strings.TrimSuffix(status, "children") + "child"
+		}
+		if s.state.Turn == "" && s.state.DelegationWorking() {
+			status += "  (Esc to pause continuation)"
+		}
+	}
 	if voice := s.voiceStatusRow(); voice != "" {
 		status = strings.TrimSpace(voice + "   " + status)
 	}
@@ -334,12 +346,12 @@ func (s *attachment) decide(approved bool) {
 	s.async(func() error { return s.ui.target.client.Decide(s.ctx, s.id, decision) }, s.report)
 }
 
-// interrupt denies the waiting approval, or stops the running turn.
+// interrupt denies approval, stops the turn, or pauses autonomous continuation.
 func (s *attachment) interrupt() {
 	switch {
 	case s.state.Approval != nil:
 		s.decide(false)
-	case s.state.Turn != "":
+	case s.state.Turn != "" || s.state.DelegationWorking():
 		turn := s.state.Turn
 		s.async(func() error { return s.ui.target.client.Interrupt(s.ctx, s.id, turn) }, s.report)
 	}

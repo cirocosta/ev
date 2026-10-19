@@ -146,6 +146,14 @@ pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
     if result.failed {
         return Status::Failed("failed".into());
     }
+    if call.name == "subagent"
+        && matches!(
+            result.text.lines().next(),
+            Some("starting" | "running" | "running (paused)" | "unreachable")
+        )
+    {
+        return Status::Background(result.text.lines().next().unwrap_or_default().to_string());
+    }
     if call.name != "shell" {
         return Status::Done;
     }
@@ -624,6 +632,17 @@ mod tests {
             "continue 5d78c948"
         );
         assert_eq!(hint(&call("machines", json!({}))), "");
+    }
+
+    #[test]
+    fn paused_subagent_remains_unfinished_and_visible() {
+        let child = call("subagent", json!({}));
+        let paused = status(
+            &child,
+            Some(&result("running (paused)\nchild output", false)),
+        );
+        assert_eq!(paused, Status::Background("running (paused)".into()));
+        assert!(paused.label().contains("running (paused)"));
     }
 
     #[test]
