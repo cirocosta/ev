@@ -284,6 +284,14 @@ func TestManagedCwdDiscoveryPersistsForChildAndNew(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = restarted.Shutdown() }()
+	// a subagent observed again after a restart is created again: that
+	// returns it, through the managed gate, instead of failing.
+	again, err := restarted.Create(
+		childID, root, nil, event.Settings{}, &event.Parent{Session: request.ID, Call: "test"},
+	)
+	if err != nil || again.Info().ID != childID {
+		t.Fatalf("re-creating a managed child after a restart: %v", err)
+	}
 	for _, id := range []string{childID, newID} {
 		child, err := restarted.Get(id)
 		if err != nil {
