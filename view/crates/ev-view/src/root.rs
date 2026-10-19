@@ -24,6 +24,7 @@ mod open;
 #[cfg(feature = "perf")]
 pub mod perf;
 mod place;
+mod project;
 mod routines;
 mod rows;
 mod sidebar;
@@ -61,6 +62,9 @@ pub struct Root {
     open: Option<Wanted>,
     /// Why the last request to open a session failed.
     notice: Option<String>,
+    project_attempt: Option<project::Attempt>,
+    project_preparing: Option<Task<()>>,
+    requested_new: Option<crate::session::RequestNew>,
     session_events: Vec<Subscription>,
     /// The page shown instead of a session, and what the root hears
     /// from it.
@@ -221,6 +225,9 @@ impl Root {
                 prefix,
             }),
             notice: None,
+            project_attempt: None,
+            project_preparing: None,
+            requested_new: None,
             session_events: Vec::new(),
             page: None,
             page_events: Vec::new(),

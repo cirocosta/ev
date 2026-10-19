@@ -31,6 +31,11 @@ impl Root {
         let card = Self::card_panel("machine-card", cx)
             .child(heading(m))
             .children(health(m))
+            .children(
+                m.project_error
+                    .as_ref()
+                    .map(|error| meta(format!("Projects unavailable: {error}"))),
+            )
             .child(counts(sessions, self.needing(&mine)))
             .children(self.checkouts(name))
             .child(about(m))
@@ -68,6 +73,7 @@ impl Root {
             .get(machine)
             .and_then(|keys| keys.first())
             .map_or((None, String::new()), |(key, cwd)| (Some(key), cwd.clone()));
+        let key = project.cloned();
         let label: SharedString = match project {
             Some(key) => format!("New session in {}", project_name(key)).into(),
             None => "New session".into(),
@@ -98,7 +104,11 @@ impl Root {
                             return;
                         }
                         root.hide_card(cx);
-                        root.new_session(here.clone(), cwd.clone(), window, cx);
+                        if let Some(key) = &key {
+                            root.start_project(key, Some(&here), cwd.clone(), window, cx);
+                        } else {
+                            root.new_session(here.clone(), cwd.clone(), window, cx);
+                        }
                     }),
                 ),
             )

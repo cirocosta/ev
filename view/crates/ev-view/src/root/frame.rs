@@ -11,6 +11,9 @@ use crate::theme;
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(request) = self.requested_new.take() {
+            self.request_new(request, window, cx);
+        }
         crate::perf::frame_start();
         let _trace = crate::perf::span("root");
         theme::set_appearance(window.appearance());

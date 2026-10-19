@@ -199,13 +199,15 @@ impl Root {
     /// Option-click opens the placement menu instead.
     fn new_row(
         group: &Group,
-        (machine, s): Entry,
+        entry: Option<Entry>,
         auto: Option<&(String, String)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (machine, cwd) = auto
             .cloned()
-            .unwrap_or((machine.to_string(), s.cwd.clone()));
+            .or_else(|| entry.map(|(m, s)| (m.to_string(), s.cwd.clone())))
+            .unwrap_or_default();
+        let key = group.key.clone();
         let project = group.machine.is_none().then(|| group.key.clone());
         let target = project.as_ref().map(|_| machine.clone());
         let (clicked, pressed) = (project.clone(), project.clone());
@@ -221,7 +223,7 @@ impl Root {
                     root.open_placing(project, e.position(), cx);
                     return;
                 }
-                root.new_session(machine.clone(), cwd.clone(), window, cx);
+                root.start_project(&key, Some(&machine), cwd.clone(), window, cx);
             }))
             .when_some(pressed, |row, project| {
                 row.on_mouse_down(
@@ -286,6 +288,24 @@ impl Root {
                 .text_xs()
                 .text_color(theme::accent())
                 .child(notice.clone())
+                .when(self.project_attempt.is_some(), |row| {
+                    row.child(
+                        div()
+                            .id("project-retry")
+                            .cursor_pointer()
+                            .child("Retry same ID")
+                            .on_click(
+                                cx.listener(|root, _, window, cx| root.retry_project(window, cx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("project-cancel")
+                            .cursor_pointer()
+                            .child("Cancel attempt")
+                            .on_click(cx.listener(|root, _, _, cx| root.cancel_project(cx))),
+                    )
+                })
                 .into_any_element(),
             Side::Message(text, danger) => message(text, *danger),
             Side::Projects { open, needing } => {
@@ -302,10 +322,7 @@ impl Root {
                 label,
                 shown,
             } => Self::archived_row(archive, label.clone(), *shown, cx),
-            Side::New { group, at, auto } => match entry(*at) {
-                Some(entry) => Self::new_row(group, entry, auto.as_ref(), cx),
-                None => div().into_any_element(),
-            },
+            Side::New { group, at, auto } => Self::new_row(group, entry(*at), auto.as_ref(), cx),
             Side::Session {
                 at,
                 kids,

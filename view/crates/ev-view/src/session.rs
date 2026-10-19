@@ -39,6 +39,12 @@ pub struct OpenSession {
 #[derive(Debug, Clone)]
 pub struct NewSession(pub OpenSession);
 
+pub struct RequestNew {
+    pub repository: Option<String>,
+    pub machine: String,
+    pub request: ev_client::Create,
+}
+
 /// Tells the window the title and description people set of the
 /// session, as its log now says, so the sidebar shows them before the
 /// next listing.
@@ -200,6 +206,7 @@ pub struct JevContinue {
 
 impl EventEmitter<OpenSession> for SessionView {}
 impl EventEmitter<NewSession> for SessionView {}
+impl EventEmitter<RequestNew> for SessionView {}
 impl EventEmitter<Named> for SessionView {}
 impl EventEmitter<Reveal> for SessionView {}
 impl EventEmitter<JevContinue> for SessionView {}

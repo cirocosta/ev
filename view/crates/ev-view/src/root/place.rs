@@ -103,10 +103,13 @@ impl Root {
             Some(m) => placed.choices.iter().find(|c| c.machine == m),
             None => placed.auto(),
         };
-        let Some((machine, Some(cwd))) = target.map(|c| (c.machine.clone(), c.cwd.clone())) else {
+        let Some((machine, cwd)) = target
+            .filter(|c| c.usable())
+            .map(|c| (c.machine.clone(), c.cwd.clone().unwrap_or_default()))
+        else {
             return;
         };
-        self.new_session(machine, cwd, window, cx);
+        self.start_project(project, Some(&machine), cwd, window, cx);
     }
 
     /// The placement menu, where the pointer opened it.
@@ -188,7 +191,10 @@ impl Root {
     fn choice_row(project: &str, c: &Choice, picked: bool, cx: &mut Context<Self>) -> AnyElement {
         let usable = c.usable();
         let (key, machine) = (project.to_string(), c.machine.clone());
-        let path = c.cwd.as_deref().map(tilde).unwrap_or_default();
+        let path = c.project.as_ref().map_or_else(
+            || c.cwd.as_deref().map(tilde).unwrap_or_default(),
+            |p| format!("{}: {} ({})", p.alias, p.repository, p.base_branch),
+        );
         let mut detail: Vec<String> = Vec::new();
         if let Some(load) = c.load.filter(|_| c.online) {
             detail.push(format!("load {load:.2}"));

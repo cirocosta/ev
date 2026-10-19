@@ -117,6 +117,17 @@ impl Root {
             cx.subscribe(&session, |root, _, request: &OpenSession, cx| {
                 root.open_session(request, cx);
             }),
+            cx.subscribe(
+                &session,
+                |root, _, request: &crate::session::RequestNew, cx| {
+                    root.requested_new = Some(crate::session::RequestNew {
+                        repository: request.repository.clone(),
+                        machine: request.machine.clone(),
+                        request: request.request.clone(),
+                    });
+                    cx.notify();
+                },
+            ),
             cx.subscribe(&session, |root, _, NewSession(request), cx| {
                 root.open_new(request, cx);
             }),
