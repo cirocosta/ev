@@ -49,6 +49,22 @@ func (s *Store) Digests() map[string]Digest {
 	return out
 }
 
+// Steward names the machine that tidies a project: the first by name of
+// those that wrote its versions, which every server that holds them
+// agrees on.
+func (s *Store) Steward(key string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	steward := ""
+	for _, v := range s.versions {
+		if v.Level == event.LevelProject && v.Scope == key && v.By.Machine != "" &&
+			(steward == "" || v.By.Machine < steward) {
+			steward = v.By.Machine
+		}
+	}
+	return steward
+}
+
 // ProjectVersions returns every version of a project's facts, in the
 // order the store learned them.
 func (s *Store) ProjectVersions(key string) []event.Version {

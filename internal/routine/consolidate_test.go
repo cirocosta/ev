@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
@@ -132,5 +133,67 @@ func TestConsolidateProposesPromotions(t *testing.T) {
 	if len(p) != 1 || p[0].Session != "s1" || p[0].Level != event.LevelProject ||
 		p[0].Scope != project {
 		t.Fatalf("proposals = %+v", p)
+	}
+}
+
+// TestConsolidateLeavesWhatItShouldNotTouch skips a merge that names a
+// fact twice, a fact a person changed while the model thought, and a
+// project another machine tidies.
+func TestConsolidateLeavesWhatItShouldNotTouch(t *testing.T) {
+	store, err := memory.Open(filepath.Join(t.TempDir(), "memory"), "mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, text := range []string{
+		"Alpha uses tabs.", "Beta runs on Fridays.", "Gamma needs Go.",
+		"Delta lives in docs.",
+	} {
+		v, err := store.Add(memory.Draft{Level: event.LevelProject, Scope: project, Text: text},
+			event.FactSource{}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, v.ID)
+	}
+	reply := fmt.Sprintf(`{"merge":[{"ids":["%s","%s"],"text":"x y z","reason":"twice"}],
+"rewrite":[{"id":"%s","text":"Beta runs on Mondays.","reason":"stale"}]}`, ids[0], ids[0], ids[1])
+	c := &Consolidate{Store: store, Provider: func() (llm.Provider, error) {
+		// a person edits Beta while the model thinks.
+		text := "Beta runs on Thursdays."
+		if _, err := store.Change(
+			ids[1],
+			memory.Edit{Text: &text},
+			event.FactSource{Client: "p"},
+		); err != nil {
+			t.Fatal(err)
+		}
+		return &model{reply: reply}, nil
+	}}
+	targets, _ := c.Targets(context.Background())
+	if len(targets) != 1 {
+		t.Fatalf("targets = %+v", targets)
+	}
+	if _, err := c.Run(context.Background(), targets[0], nil); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := store.Get(ids[0]); a.Forgotten || a.Text != "Alpha uses tabs." {
+		t.Fatalf("a merge of one fact with itself changed it: %+v", a)
+	}
+	if b, _ := store.Get(ids[1]); b.Text != "Beta runs on Thursdays." {
+		t.Fatalf("the person's edit was overwritten: %q", b.Text)
+	}
+	// a version from a machine whose name sorts first makes it the steward.
+	if _, err := store.Put(event.Version{
+		Fact: event.Fact{
+			ID:    "m0123456789",
+			Level: event.LevelProject, Scope: project, Text: "From xps.", Updated: time.Now(),
+		},
+		Change: event.ChangeAdd, By: event.FactSource{Machine: "air"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if targets, _ := c.Targets(context.Background()); len(targets) != 0 {
+		t.Fatalf("another machine's project is tidied here: %+v", targets)
 	}
 }

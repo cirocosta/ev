@@ -580,11 +580,14 @@ unless `"memory": false` in `~/.ev/settings.json` or `EV_MEMORY=off`.
 ### Consolidation
 
 The `consolidate` routine tidies memory with the routines' cheap model
-and budget: the machine and each project once they hold 4 facts, and
+and budget: the machine and each project once they hold 4 facts (a
+project on one server only, the first by name of the machines that
+wrote its versions), and
 each loaded, idle session with facts of its own, at most every 6 hours
 and only after they changed. It merges facts that say the same into one,
 kept on a pinned fact when one is, and rewrites a fact that is unclear
-or that a newer fact contradicts. Each change is a version by the
+or that a newer fact contradicts, but never a pinned fact or one that
+changed while the model thought. Each change is a version by the
 routine with a reason, so a person sees it in the fact's history and
 can revert it. What loses or moves a fact is only proposed: forgetting
 an obsolete fact, and promoting a session fact to the project or the
