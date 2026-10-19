@@ -18,7 +18,7 @@ func initialCallConfig(cfg Config) realtime.Config {
 	}
 	text += "\nStart silently and wait for new live user speech. Connecting or reconnecting is not a request to greet, recap, or resume the history. Use historical memory only when relevant to new input; if it does not record an answer, do not invent one. New session progress and results may still be conveyed through their live update channels."
 	return realtime.Config{
-		Model: cfg.Model, Voice: cfg.Voice, Instructions: text, UserAgent: cfg.UserAgent,
+		Voice: cfg.Voice, Instructions: text, UserAgent: cfg.UserAgent,
 		BaseURL: cfg.BaseURL, SidebandURL: cfg.SidebandURL,
 	}
 }

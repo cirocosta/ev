@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"sync"
 	"time"
 
@@ -38,9 +37,8 @@ type requestState struct {
 
 // Config supplies transport credentials, context, and nonblocking callbacks.
 type Config struct {
-	Client                     *http.Client
-	Auth                       realtime.TokenSource
-	Model, Voice, Instructions string
+	Auth                realtime.TokenSource
+	Voice, Instructions string
 	// Context is historical memory supplied in the initial session instructions,
 	// never appended as live user input or commentary after connecting.
 	Context string
@@ -49,7 +47,6 @@ type Config struct {
 	// The controller joins its workers, so an uncooperative callback delays Close.
 	Submit     func(Request) error
 	Transcript func(role, text string, final bool)
-	Report     func(error)
 	// Level reports the loudness of the microphone and of playback since
 	// the last report, as RMS from 0 to 1, at most 20 times a second and
 	// only while either changes from silence.
@@ -76,21 +73,20 @@ type call interface {
 
 // Session owns one call, one device, and their controller workers, not session work.
 type Session struct {
-	ctx               context.Context
-	cancel            context.CancelFunc
-	done              chan struct{}
-	call              call
-	device            audio.Device
-	cfg               Config
-	wake              chan struct{}
-	mu                sync.Mutex
-	pending           []Update
-	err               error
-	transcriptContext string
-	requests          map[string]requestState
-	playbackMu        sync.Mutex
-	playbackEpoch     uint64
-	mic, out          level
+	ctx           context.Context
+	cancel        context.CancelFunc
+	done          chan struct{}
+	call          call
+	device        audio.Device
+	cfg           Config
+	wake          chan struct{}
+	mu            sync.Mutex
+	pending       []Update
+	err           error
+	requests      map[string]requestState
+	playbackMu    sync.Mutex
+	playbackEpoch uint64
+	mic, out      level
 }
 
 // ErrQueueFull reports a final update that could not be queued. It closes voice.
@@ -102,12 +98,7 @@ const instructions = `You are the voice front end of an existing ev coding sessi
 // instructions, not live conversation input. The session follows ctx cancellation.
 func Start(ctx context.Context, cfg Config) (*Session, error) {
 	return start(ctx, cfg, func(ctx context.Context) (call, error) {
-		return realtime.Connect(
-			ctx,
-			cfg.Client,
-			cfg.Auth,
-			initialCallConfig(cfg),
-		)
+		return realtime.Connect(ctx, nil, cfg.Auth, initialCallConfig(cfg))
 	}, func() (audio.Device, error) { return audio.OpenWith(cfg.Audio) })
 }
 
@@ -226,14 +217,8 @@ func (s *Session) notifyWriter() {
 	}
 }
 
-// Cancel requests voice-only shutdown without waiting for I/O or session work.
-func (s *Session) Cancel() { s.cancel() }
-
 // Close cancels voice and joins all owned controller workers.
-func (s *Session) Close() error { s.Cancel(); <-s.done; return s.Err() }
-
-// Context returns bounded role-labelled transcript data, including after Close.
-func (s *Session) Context() string { s.mu.Lock(); defer s.mu.Unlock(); return s.transcriptContext }
+func (s *Session) Close() error { s.cancel(); <-s.done; return s.Err() }
 
 // Done closes when all controller workers have joined and owned I/O is closed.
 func (s *Session) Done() <-chan struct{} { return s.done }
@@ -272,9 +257,6 @@ func (s *Session) run() {
 	s.err = errors.Join(s.err, deviceErr, callErr)
 	s.mu.Unlock()
 	wg.Wait()
-	if err := s.Err(); err != nil && s.cfg.Report != nil {
-		s.cfg.Report(err)
-	}
 	close(s.done)
 }
 func (s *Session) capture() { s.fail(s.captureLoop()) }
@@ -459,9 +441,6 @@ func (s *Session) recordTranscript(t *transcript, e realtime.Event) uint64 {
 	if seq == 0 {
 		return 0
 	}
-	s.mu.Lock()
-	s.transcriptContext = t.snapshot()
-	s.mu.Unlock()
 	if s.cfg.Transcript != nil {
 		s.cfg.Transcript(e.Role, e.Text, e.Final)
 	}

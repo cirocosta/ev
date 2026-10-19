@@ -80,37 +80,6 @@ func TestCallIDFromLocation(t *testing.T) {
 	}
 }
 
-func TestInitialPromptUsesUserHistory(t *testing.T) {
-	body, err := CallRequest(
-		"offer",
-		Config{Instructions: "trusted behavior", InitialPrompt: "read <go.mod>"},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded struct {
-		Session struct {
-			Instructions string `json:"instructions"`
-			InitialItems []struct {
-				Type, Role string
-				Content    []struct{ Type, Text string }
-			} `json:"initial_items"`
-		} `json:"session"`
-	}
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	items := decoded.Session.InitialItems
-	if decoded.Session.Instructions != "trusted behavior" || len(items) != 1 ||
-		items[0].Role != "user" ||
-		items[0].Type != "message" ||
-		len(items[0].Content) != 1 ||
-		items[0].Content[0].Type != "input_text" ||
-		items[0].Content[0].Text != "read <go.mod>" {
-		t.Fatalf("startup payload=%s", body)
-	}
-}
-
 func TestParseSubscriptionEvents(t *testing.T) {
 	for _, tc := range []struct {
 		raw                    string

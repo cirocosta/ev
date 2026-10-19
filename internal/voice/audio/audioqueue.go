@@ -84,15 +84,9 @@ func pcmQueueFormat() queueFormat {
 	}
 }
 
+// newQueueDevice creates a queue whose terminal callback failure closes
+// failure, shared by the input and output queues of one device.
 func newQueueDevice(
-	api *queueAPI,
-	kind nativeDeviceKind,
-	callback nativeDataProc,
-) (nativeDesktopDevice, error) {
-	return newQueueDeviceWithFailure(api, kind, callback, newQueueFailure())
-}
-
-func newQueueDeviceWithFailure(
 	api *queueAPI,
 	kind nativeDeviceKind,
 	callback nativeDataProc,

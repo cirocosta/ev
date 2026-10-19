@@ -20,7 +20,7 @@ func Open() (Device, error) {
 	d := newDesktop()
 	err = d.openNative(
 		func(kind nativeDeviceKind, callback nativeDataProc) (nativeDesktopDevice, error) {
-			return newQueueDeviceWithFailure(api, kind, callback, d.failure)
+			return newQueueDevice(api, kind, callback, d.failure)
 		},
 	)
 	if err != nil {

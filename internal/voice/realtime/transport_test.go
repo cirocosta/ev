@@ -212,7 +212,7 @@ func TestLoopbackTransport(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if err := s.AppendMessage(ctx, "hello"); err != nil {
+	if err := s.AppendGuidance(ctx, "hello", true); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.AppendDelegation(ctx, "d1", "result"); err != nil {
@@ -224,7 +224,7 @@ func TestLoopbackTransport(t *testing.T) {
 	if err := s.AppendAdvisory(ctx, "progress"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []struct{ kind, channel, id, text string }{{"session.context.append", "", "", "hello"}, {"delegation.context.append", "speakable", "d1", "result"}, {"session.context.append", "commentary", "", "quiet"}, {"session.context.append", "commentary", "", "progress"}} {
+	for _, want := range []struct{ kind, channel, id, text string }{{"session.context.append", "speakable", "", "hello"}, {"delegation.context.append", "speakable", "d1", "result"}, {"session.context.append", "commentary", "", "quiet"}, {"session.context.append", "commentary", "", "progress"}} {
 		select {
 		case m := <-messages:
 			if m.Type != want.kind || m.Channel != want.channel || m.DelegationID != want.id ||

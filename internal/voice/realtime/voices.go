@@ -12,11 +12,6 @@ var subscriptionVoices = [...]string{
 	"arbor", "breeze", "cove", "ember", "juniper", "maple", "sol", "spruce", "vale",
 }
 
-// Voices returns the supported subscription voice names in canonical form.
-func Voices() []string {
-	return slices.Clone(subscriptionVoices[:])
-}
-
 // ResolveVoice trims whitespace and resolves case-insensitive subscription
 // voice names, including the observed "cov" transcription as "cove".
 // unknown names return an error with the available choices instead of a guess.

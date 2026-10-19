@@ -262,13 +262,8 @@ func (s *Session) decodeAndEmit(
 	return n
 }
 
-// emitAudio accepts an explicit pre-decode epoch in the media path. The
-// optional default supports lifecycle-only synthetic audio injection.
-func (s *Session) emitAudio(pcm []byte, epochs ...uint64) {
-	epoch := s.AudioEpoch()
-	if len(epochs) > 0 {
-		epoch = epochs[0]
-	}
+// emitAudio publishes a frame decoded in epoch, unless speech started since.
+func (s *Session) emitAudio(pcm []byte, epoch uint64) {
 	if epoch != s.AudioEpoch() {
 		return
 	}

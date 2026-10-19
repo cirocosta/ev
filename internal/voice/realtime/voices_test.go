@@ -7,7 +7,7 @@ import (
 )
 
 func TestSubscriptionVoiceResolution(t *testing.T) {
-	for _, name := range Voices() {
+	for _, name := range subscriptionVoices {
 		voice, err := ResolveVoice(strings.ToUpper(name))
 		if err != nil || voice != name {
 			t.Fatalf("resolve %q = %q, %v", name, voice, err)

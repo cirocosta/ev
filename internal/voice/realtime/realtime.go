@@ -23,7 +23,6 @@ const (
 	DefaultModel           = "gpt-live-1-codex"
 	DefaultVoice           = "maple"
 	DefaultBaseURL         = "https://chatgpt.com/backend-api/codex"
-	EventMalformed         = "protocol.malformed"
 	EventOutputAudio       = "output_audio"
 	EventDelegationCreated = "delegation.created"
 	EventError             = "error"
@@ -47,14 +46,11 @@ type TokenSource interface {
 }
 
 // Config selects subscription session properties. Endpoint overrides accept only
-// loopback hosts. Trace runs on the reader and must return promptly without
-// calling Session methods; raw events can contain sensitive conversation data.
+// loopback hosts.
 type Config struct {
-	Model, Voice, BaseURL, Instructions, InitialPrompt string
-	SidebandURL                                        string
+	Model, Voice, BaseURL, Instructions, SidebandURL string
 	// UserAgent names the client in requests.
 	UserAgent string
-	Trace     func(json.RawMessage)
 }
 
 // Event carries normalized transcripts, delegations, lifecycle events, or audio.
@@ -105,13 +101,7 @@ type callRequestBody struct {
 			Type      string `json:"type"`
 			AckFiller bool   `json:"ack_filler"`
 		} `json:"delegation"`
-		InitialItems []callMessage `json:"initial_items,omitempty"`
 	} `json:"session"`
-}
-type callMessage struct {
-	Type    string             `json:"type"`
-	Role    string             `json:"role"`
-	Content []inputTextContent `json:"content"`
 }
 
 // CallRequest encodes the subscription AVAS call payload, not the public API.
@@ -127,11 +117,6 @@ func CallRequest(offer string, c Config) ([]byte, error) {
 	body.Session.Instructions = c.Instructions
 	body.Session.Audio.Output.Voice = voice
 	body.Session.Delegation.Type = "client"
-	if c.InitialPrompt != "" {
-		body.Session.InitialItems = []callMessage{
-			{"message", RoleUser, []inputTextContent{{"input_text", c.InitialPrompt}}},
-		}
-	}
 	return json.Marshal(body)
 }
 

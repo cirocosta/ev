@@ -37,7 +37,7 @@ func TestCloseBoundsJoinAndCanWaitAgain(t *testing.T) {
 	if _, ok := <-s.AudioEvents(); ok {
 		t.Fatal("audio not closed")
 	}
-	if err := s.AppendMessage(t.Context(), "late"); !errors.Is(err, errSessionClosed) {
+	if err := s.AppendGuidance(t.Context(), "late", false); !errors.Is(err, errSessionClosed) {
 		t.Fatalf("late append=%v", err)
 	}
 }
@@ -45,7 +45,7 @@ func TestCloseBoundsJoinAndCanWaitAgain(t *testing.T) {
 func TestAudioConsumerCancellation(t *testing.T) {
 	s := bareSession()
 	s.audioEvents <- Event{}
-	s.startWorker(func() { s.emitAudio(make([]byte, pcmFrameBytes)) })
+	s.startWorker(func() { s.emitAudio(make([]byte, pcmFrameBytes), s.AudioEpoch()) })
 	if err := s.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestWriterAdmissionCancellation(t *testing.T) {
 	s.writer <- struct{}{}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := s.AppendMessage(ctx, "text"); !errors.Is(err, context.Canceled) {
+	if err := s.AppendGuidance(ctx, "text", false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("append=%v", err)
 	}
 	if err := s.AppendAdvisory(t.Context(), "text"); !errors.Is(err, ErrAdvisoryWriterBusy) {
