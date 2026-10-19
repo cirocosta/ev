@@ -40,8 +40,9 @@ const SHAPES: [(Shape, &str); 6] = [
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-/// A schedule as the editor holds it: a shape, the time of day, the
-/// days of a weekly one, and the text of an interval or a cron.
+/// A schedule as the editor holds it: a shape, the time of day, and the
+/// days of a weekly one. The text of an interval or a cron stays in its
+/// field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     pub shape: Shape,
@@ -568,60 +569,50 @@ impl RoutineEditor {
                     .on_click(cx.listener(move |editor, _, _, cx| editor.set_shape(shape, cx)))
             }));
         let detail = match self.plan.shape {
-            Shape::Hourly => Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(faint("at minute"))
-                    .child(small_input(&self.time, 56.))
-                    .child(faint("of every hour")),
-            ),
-            Shape::Daily | Shape::Weekdays => Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(faint("at"))
-                    .child(small_input(&self.time, 72.)),
-            ),
-            Shape::Weekly => Some(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1p5()
-                    .children((0..7).map(|d| {
-                        chip(format!("day/{d}"), DAYS[d], self.plan.days[d])
-                            .on_click(cx.listener(move |editor, _, _, cx| editor.toggle_day(d, cx)))
-                    }))
-                    .child(div().ml_2().child(faint("at")))
-                    .child(small_input(&self.time, 72.)),
-            ),
-            Shape::Interval => Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(faint("every"))
-                    .child(small_input(&self.text, 96.))
-                    .child(faint("such as 30m or 6h")),
-            ),
-            Shape::Cron => Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(small_input(&self.text, 220.))
-                    .child(faint("minute hour day month weekday")),
-            ),
+            Shape::Hourly => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(faint("at minute"))
+                .child(small_input(&self.time, 56.))
+                .child(faint("of every hour")),
+            Shape::Daily | Shape::Weekdays => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(faint("at"))
+                .child(small_input(&self.time, 72.)),
+            Shape::Weekly => div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .children((0..7).map(|d| {
+                    chip(format!("day/{d}"), DAYS[d], self.plan.days[d])
+                        .on_click(cx.listener(move |editor, _, _, cx| editor.toggle_day(d, cx)))
+                }))
+                .child(div().ml_2().child(faint("at")))
+                .child(small_input(&self.time, 72.)),
+            Shape::Interval => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(faint("every"))
+                .child(small_input(&self.text, 96.))
+                .child(faint("such as 30m or 6h")),
+            Shape::Cron => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(small_input(&self.text, 220.))
+                .child(faint("minute hour day month weekday")),
         };
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(shapes)
-            .children(detail)
+            .child(detail)
             .children(self.preview_line())
     }
 

@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use ev_client::Verdict;
+use ev_protocol::{VERDICT_CHECKING, VERDICT_UNAVAILABLE};
 use gpui::{Div, Entity, FontWeight, ParentElement, Rgba, Styled, div, prelude::*, px, relative};
 
 use crate::cards::clickable;
@@ -32,12 +33,9 @@ impl Verdicts {
         if v.turn.is_empty() {
             return false;
         }
-        let pending = matches!(v.verdict.as_str(), "checking" | "unavailable");
         match self.by_turn.get(&v.turn) {
             Some(old) if *old == v => false,
-            Some(old) if pending && !matches!(old.verdict.as_str(), "checking" | "unavailable") => {
-                false
-            }
+            Some(old) if !judged(&v) && judged(old) => false,
             _ => {
                 self.by_turn.insert(v.turn.clone(), v);
                 true
@@ -94,10 +92,6 @@ pub const RESUME: &str = "Resume working toward the goal: ";
 /// A turn that Jev's Continue started, in place of the reader's bubble:
 /// named, with the reason it gave.
 pub fn continued(reason: &str) -> gpui::AnyElement {
-    let mut reason = reason.to_string();
-    if let Some(first) = reason.get(..1) {
-        reason = first.to_uppercase() + &reason[1..];
-    }
     div()
         .flex()
         .items_center()
@@ -116,7 +110,7 @@ pub fn continued(reason: &str) -> gpui::AnyElement {
                 .min_w_0()
                 .truncate()
                 .text_color(theme::muted())
-                .child(format!("\u{b7} {reason}")),
+                .child(format!("\u{b7} {}", crate::cards::capitalize(reason))),
         )
         .into_any_element()
 }
@@ -138,6 +132,11 @@ pub fn resumed() -> gpui::AnyElement {
         .into_any_element()
 }
 
+/// Whether Jev gave a verdict, rather than checking still or failing to.
+fn judged(v: &Verdict) -> bool {
+    !matches!(v.verdict.as_str(), VERDICT_CHECKING | VERDICT_UNAVAILABLE)
+}
+
 /// How a verdict reads: its icon, color, and words.
 fn look(v: &Verdict) -> (Icon, Rgba, &'static str) {
     match v.verdict.as_str() {
@@ -153,7 +152,7 @@ fn look(v: &Verdict) -> (Icon, Rgba, &'static str) {
 /// `continues` offers Continue, which steers with Jev's reason.
 pub fn line(v: &Verdict, open: bool, continues: bool, view: &Entity<SessionView>) -> Div {
     let (icon, color, word) = look(v);
-    let judged = !matches!(v.verdict.as_str(), "checking" | "unavailable");
+    let judged = judged(v);
     let turn = v.turn.clone();
     let toggle = view.clone();
     let mut row = div()

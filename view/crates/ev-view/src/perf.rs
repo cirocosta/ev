@@ -76,7 +76,7 @@ thread_local! {
     };
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn counters() -> Counters {
     COUNTERS.get()
 }
@@ -119,7 +119,6 @@ pub fn frame_end() {
 /// Animates `element` like `with_animation`, counting the frames it asks
 /// for, so that an animation left running in an idle window fails the
 /// idle check. Use it for every animation in the viewer.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn animate<E: IntoElement + 'static>(
     element: E,
     id: impl Into<ElementId>,
@@ -131,12 +130,7 @@ pub fn animate<E: IntoElement + 'static>(
         // a finished one-shot animation draws its end without asking for
         // more frames.
         if repeats || delta < 1.0 {
-            COUNTERS.with(|c| {
-                let mut n = c.get();
-                n.animated += 1;
-                c.set(n);
-            });
-            TRACE.with(|t| t.borrow_mut().animated += 1);
+            count_animated();
         }
         animator(element, delta)
     })
@@ -145,13 +139,17 @@ pub fn animate<E: IntoElement + 'static>(
 /// Asks for another frame of the view being drawn, for work spread over
 /// frames, counted as an animation frame so the idle check sees it.
 pub fn next_frame(window: &mut gpui::Window) {
+    count_animated();
+    window.request_animation_frame();
+}
+
+fn count_animated() {
     COUNTERS.with(|c| {
         let mut n = c.get();
         n.animated += 1;
         c.set(n);
     });
     TRACE.with(|t| t.borrow_mut().animated += 1);
-    window.request_animation_frame();
 }
 
 /// Times one render of `part`; the result is recorded when it drops.
