@@ -61,39 +61,32 @@ func (b *audioPacketBuffer) add(packet *rtp.Packet) bool {
 	return true
 }
 
+// decodeMedia decodes received packets and reports a read failure that
+// did not come from closing.
 func (s *Session) decodeMedia(decoder audioDecoder, read func() (*rtp.Packet, error)) {
-	if err := s.decodePackets(decoder, read); err != nil {
-		select {
-		case <-s.done:
-			return
-		default:
-		}
+	if err := s.decodePackets(decoder, read); err != nil && !s.closing() {
 		err = fmt.Errorf("read voice output audio: %w", err)
 		s.emit(Event{Type: EventError, Text: err.Error(), Cause: err})
 	}
 }
 
+// decodePackets decodes received packets until the session closes or a
+// read fails.
 func (s *Session) decodePackets(decoder audioDecoder, read func() (*rtp.Packet, error)) error {
 	b := audioPacketBuffer{
 		packets:      make(map[uint16]*rtp.Packet, 4),
 		frameSamples: pcmFrameSamples,
 		epoch:        s.AudioEpoch(),
 	}
-	for {
-		select {
-		case <-s.done:
-			return nil
-		default:
-		}
+	for !s.closing() {
 		if err := s.readAudioPacket(decoder, &b, read); err != nil {
-			select {
-			case <-s.done:
+			if s.closing() {
 				return nil
-			default:
-				return err
 			}
+			return err
 		}
 	}
+	return nil
 }
 
 func (s *Session) readAudioPacket(
@@ -104,10 +97,8 @@ func (s *Session) readAudioPacket(
 	b.resetEpoch(s.AudioEpoch())
 	readEpoch := b.epoch
 	packet, err := read()
-	select {
-	case <-s.done:
+	if s.closing() {
 		return errSessionClosed
-	default:
 	}
 	epochChanged := s.AudioEpoch() != readEpoch
 	if epochChanged {
