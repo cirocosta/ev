@@ -104,6 +104,19 @@ pub struct Host {
     pub shells: u32,
     #[serde(default)]
     pub dir: String,
+    /// The git checkouts in `dir` and two levels under it, from servers
+    /// that report them.
+    #[serde(default)]
+    pub checkouts: Option<Vec<Checkout>>,
+}
+
+/// A git work tree on a server's machine and its origin remote, such as
+/// `github.com/cirocosta/ev`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Checkout {
+    pub dir: String,
+    pub repo: String,
 }
 
 /// The loaded sessions of a server by status.
@@ -738,6 +751,15 @@ mod tests {
         assert_eq!(host.sessions.running + host.sessions.idle, 4);
         let old: Host = serde_json::from_str(r#"{"os":"darwin","cpus":8}"#).unwrap();
         assert_eq!((old.mem_available, old.uptime), (0, 0));
+        assert!(old.checkouts.is_none());
+        let raw =
+            r#"{"cpus":1,"checkouts":[{"dir":"/w/ev","repo":"github.com/c/ev"},{"dir":"/w/x"}]}"#;
+        let new: Host = serde_json::from_str(raw).unwrap();
+        let checkouts = new.checkouts.unwrap();
+        assert_eq!(checkouts[0].repo, "github.com/c/ev");
+        assert_eq!(checkouts[1].repo, "");
+        let null: Host = serde_json::from_str(r#"{"checkouts":null}"#).unwrap();
+        assert!(null.checkouts.is_none());
     }
 }
 
