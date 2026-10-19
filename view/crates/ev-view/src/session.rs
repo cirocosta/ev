@@ -48,6 +48,12 @@ pub struct OpenSession {
 #[derive(Debug, Clone)]
 pub struct NewSession(pub OpenSession);
 
+/// Tells the window the title and description people set of the
+/// session, as its log now says, so the sidebar shows them before the
+/// next listing.
+#[derive(Debug, Clone)]
+pub struct Named(pub ev_protocol::Meta);
+
 /// The state of the stream behind the view.
 #[derive(Debug, Clone, PartialEq)]
 enum Connection {
@@ -269,6 +275,10 @@ pub struct SessionView {
     asking: Asking,
     /// What the server's label routine last wrote of the session.
     label: Option<ev_client::Label>,
+    /// The title or description being edited.
+    naming: Option<naming::Naming>,
+    /// The title and description people set, as last told to the window.
+    named: ev_protocol::Meta,
     /// Titles of the sessions the servers list, by id, for links.
     titles: HashMap<String, String>,
     /// Tools whose calls the inspector lists, by name.
@@ -325,6 +335,7 @@ const UNKNOWN: &str = "?";
 
 impl EventEmitter<OpenSession> for SessionView {}
 impl EventEmitter<NewSession> for SessionView {}
+impl EventEmitter<Named> for SessionView {}
 impl EventEmitter<Reveal> for SessionView {}
 
 type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
@@ -440,6 +451,8 @@ impl SessionView {
             asking,
             replayed: false,
             label: None,
+            naming: None,
+            named: ev_protocol::Meta::default(),
             titles: HashMap::new(),
             open_tools: HashSet::new(),
             choice: ev_protocol::Change::default(),
@@ -565,6 +578,10 @@ impl SessionView {
         };
         self.editor
             .update(cx, |editor, _| editor.set_placeholder(placeholder));
+        if self.transcript.state.meta != self.named {
+            self.named = self.transcript.state.meta.clone();
+            cx.emit(Named(self.named.clone()));
+        }
         self.keep_tail();
         cx.notify();
     }
@@ -2882,7 +2899,45 @@ impl SessionView {
         let open = self.crumbs_open.as_ref() == Some(&self.parent_ids());
         let narrow = !crumbs::fits(&labels, width - CHROME - self.controls_width());
         let folded = crumbs::hidden(trail.parents.len(), open, narrow);
-        crumbs::render(trail, title, &folded, view)
+        crumbs::render(trail, self.title_crumb(title, view), &folded, view)
+    }
+
+    /// The session's state for the inspector: from its log and the live
+    /// status, which are fresher than a listing.
+    pub fn state_line(&self) -> crate::attention::Status {
+        let state = &self.transcript.state;
+        let last = self.transcript.turns().last();
+        let status = if state.closed {
+            "closed"
+        } else if state.approval.is_some() {
+            "approval"
+        } else if state.question.is_some() {
+            "question"
+        } else if state.turn.is_some() {
+            "running"
+        } else {
+            "idle"
+        };
+        let waiting = match (&state.approval, &state.question) {
+            (Some(a), _) => a.effect.as_str(),
+            (None, Some(q)) => q.questions.first().map_or("", |q| q.question.as_str()),
+            (None, None) => "",
+        };
+        let facts = crate::attention::Facts {
+            status,
+            activity: &self.activity,
+            started: last.filter(|t| t.end.is_none()).map(|t| t.start),
+            ended: last
+                .and_then(|t| t.end.as_ref())
+                .map(|(time, end)| (*time, end.status.as_str(), end.error.as_str())),
+            waiting,
+            blocked: self
+                .label
+                .as_ref()
+                .filter(|l| l.state == "blocked")
+                .map(|l| l.next.as_str()),
+        };
+        crate::attention::status(&facts, chrono::Utc::now().fixed_offset())
     }
 
     /// The plan step in progress while a turn runs, for the bar.
@@ -2962,15 +3017,16 @@ impl SessionView {
         let view: Entity<Self> = cx.entity();
         self.asking.focus_now(window);
         let width = f32::from(window.viewport_size().width);
-        let title = match &self.label {
-            Some(label) if !label.title.is_empty() => label.title.clone(),
-            _ if self.transcript.state.title.is_empty() => short(&self.id).to_string(),
-            _ => self.transcript.state.title.clone(),
-        };
+        self.focus_naming(window, cx);
+        let title = self.title();
+        let status = self.state_line();
         let inspector = inspector::render(
             &inspector::Details {
                 transcript: &self.transcript,
                 summary: &self.summary,
+                status: &status,
+                description: self.description(),
+                describing: self.naming_of(Field::Description),
                 label: self.label.as_ref(),
                 machine: &self.machine,
                 titles: &self.titles,
@@ -3076,9 +3132,12 @@ pub fn short(id: &str) -> &str {
 mod changing;
 #[cfg(any(test, feature = "perf"))]
 mod fixture;
+mod naming;
 #[cfg(feature = "perf")]
 pub mod perf;
 mod reviewing;
+
+pub use naming::{Described, Field, Naming};
 
 /// The events of a session that edits `edits` files, each a diff of
 /// `hunks` hunks, for tests.

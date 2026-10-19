@@ -4,8 +4,7 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Div, ElementId, Entity, FontWeight, IntoElement, ParentElement, Styled, div,
-    prelude::*, px,
+    AnyElement, Div, ElementId, Entity, IntoElement, ParentElement, Styled, div, prelude::*, px,
 };
 
 use crate::cards::clickable;
@@ -71,12 +70,13 @@ pub fn fits(labels: &[&str], room: f32) -> bool {
     rest + width(last).min(CRUMB) <= room
 }
 
-/// The bar's crumbs, ending with the current session's `title`. A click
-/// on a project reveals it in the sidebar, on a parent opens it, and on
-/// "..." shows the parents it holds.
+/// The bar's crumbs, ending with the current session's `title`, which
+/// the session view draws. A click on a project reveals it in the
+/// sidebar, on a parent opens it, and on "..." shows the parents it
+/// holds.
 pub fn render(
     trail: &Trail,
-    title: String,
+    title: AnyElement,
     folded: &Range<usize>,
     view: &Entity<SessionView>,
 ) -> Div {
@@ -124,15 +124,7 @@ pub fn render(
             .into_any_element(),
         );
     }
-    crumbs.push(
-        div()
-            .min_w(px(96.))
-            .truncate()
-            .text_color(theme::text())
-            .font_weight(FontWeight::MEDIUM)
-            .child(title)
-            .into_any_element(),
-    );
+    crumbs.push(title);
     let mut bar = div()
         .flex_1()
         .min_w_0()

@@ -14,6 +14,7 @@ use crate::attention;
 use crate::cards::clickable;
 use crate::composer::who;
 use crate::icons::{self, Icon};
+use crate::session::Field;
 use crate::theme;
 
 /// How long the pointer rests on a row before its card shows.
@@ -37,6 +38,8 @@ pub enum Act {
     /// Stop the turn of this id.
     Stop(String),
     Archive,
+    /// Open the session with its title being edited.
+    Rename,
     Read,
     Unread,
 }
@@ -52,6 +55,7 @@ impl Act {
             Act::Answer(_, i) => format!("answer-{i}"),
             Act::Stop(_) => "stop".into(),
             Act::Archive => "archive".into(),
+            Act::Rename => "rename".into(),
             Act::Read => "read".into(),
             Act::Unread => "unread".into(),
         }
@@ -60,7 +64,7 @@ impl Act {
     /// Whether the server refuses the action from a client without
     /// control.
     fn needs_control(&self) -> bool {
-        !matches!(self, Act::Open | Act::Read | Act::Unread)
+        !matches!(self, Act::Open | Act::Rename | Act::Read | Act::Unread)
     }
 }
 
@@ -185,6 +189,14 @@ impl Root {
                 self.hide_card(cx);
                 self.select(key.0, key.1, client, cx);
             }
+            Act::Rename => {
+                self.menu = None;
+                self.hide_card(cx);
+                self.select(key.0, key.1, client, cx);
+                if let Some(view) = &self.session {
+                    view.update(cx, |view, cx| view.start_naming(Field::Title, cx));
+                }
+            }
             Act::Read => {
                 self.menu = None;
                 if self.seen.mark(&key.0, &s) {
@@ -276,6 +288,20 @@ impl Root {
             });
         })
         .detach();
+    }
+
+    /// Shows the title and description people set of a session before
+    /// the next listing does. The rows refer to sessions by place, so a
+    /// new title measures no row again.
+    pub(super) fn named(&mut self, key: &Key, meta: &ev_protocol::Meta, cx: &mut Context<Self>) {
+        let Some(s) = self.listed_mut(key) else {
+            return;
+        };
+        let meta = (*meta != ev_protocol::Meta::default()).then(|| meta.clone());
+        if s.meta != meta {
+            s.meta = meta;
+            cx.notify();
+        }
     }
 
     /// Shows what an action changed until the next listing says so.
@@ -481,7 +507,8 @@ impl Root {
             .flex()
             .items_center()
             .gap_1()
-            .child(self.ghost(key, Act::Open, Icon::ArrowUpRight, "Open", cx));
+            .child(self.ghost(key, Act::Open, Icon::ArrowUpRight, "Open", cx))
+            .child(self.ghost(key, Act::Rename, Icon::Pencil, "Rename", cx));
         if s.status != "closed" && !s.turn.is_empty() && s.status != "idle" {
             row = row.child(self.ghost(key, Act::Stop(s.turn.clone()), Icon::Square, "Stop", cx));
         }
@@ -588,8 +615,10 @@ impl Root {
     pub(super) fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (key, at) = self.menu.clone()?;
         let s = self.listed(&key)?;
-        let mut items: Vec<Option<(Act, Icon, String, &'static str)>> =
-            vec![Some((Act::Open, Icon::ArrowUpRight, "Open".into(), ""))];
+        let mut items: Vec<Option<(Act, Icon, String, &'static str)>> = vec![
+            Some((Act::Open, Icon::ArrowUpRight, "Open".into(), "")),
+            Some((Act::Rename, Icon::Pencil, "Rename".into(), "")),
+        ];
         if let Some(a) = &s.approval {
             items.push(None);
             items.push(Some((
@@ -805,7 +834,7 @@ fn verb(act: &Act) -> &'static str {
         Act::Answer(..) => "answer the question",
         Act::Stop(_) => "stop the turn",
         Act::Archive => "archive the session",
-        Act::Open | Act::Read | Act::Unread => "do that",
+        Act::Open | Act::Rename | Act::Read | Act::Unread => "do that",
     }
 }
 
@@ -832,6 +861,6 @@ fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client
         ),
         Act::Stop(turn) => client.interrupt(session, turn),
         Act::Archive => client.close(session),
-        Act::Open | Act::Read | Act::Unread => Ok(()),
+        Act::Open | Act::Rename | Act::Read | Act::Unread => Ok(()),
     }
 }

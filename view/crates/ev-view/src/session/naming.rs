@@ -1,0 +1,348 @@
+//! Naming the session: its title in the bar and its description in the
+//! inspector, edited in place. An edit needs no control, since it changes
+//! no turn; the server records a meta event that the stream brings back.
+
+use ev_protocol::MetaChange;
+use gpui::{
+    AnyElement, AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement, Styled,
+    Subscription, Window, div, prelude::*, px,
+};
+
+use super::{SessionView, short};
+use crate::cards::clickable;
+use crate::editor::{Editor, EditorEvent};
+use crate::theme;
+
+/// What a person may name: the title or the description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Title,
+    Description,
+}
+
+impl Field {
+    fn placeholder(self) -> &'static str {
+        match self {
+            Field::Title => "Name this session",
+            Field::Description => "What is this session for?",
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Field::Title => "title",
+            Field::Description => "description",
+        }
+    }
+}
+
+/// A title or description being edited.
+pub struct Naming {
+    pub field: Field,
+    pub editor: Entity<Editor>,
+    /// The edit is on its way to the server.
+    pub saving: bool,
+    /// Why the last save failed.
+    pub error: Option<String>,
+    take_focus: bool,
+    _events: Subscription,
+}
+
+/// Where a description comes from: a person or the label routine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Described {
+    pub text: String,
+    pub edited: bool,
+}
+
+impl SessionView {
+    /// The title a person set, else the label's, the first line of the
+    /// first input, or the id.
+    pub fn title(&self) -> String {
+        let state = &self.transcript.state;
+        let person = state.meta.title.as_ref().map(|e| e.text.as_str());
+        let label = self.label.as_ref().map(|l| l.title.as_str());
+        let first = state.title.lines().next().unwrap_or_default();
+        [person, label, Some(first)]
+            .into_iter()
+            .flatten()
+            .find(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| short(&self.id))
+            .to_string()
+    }
+
+    /// The description a person set, else the label's.
+    pub fn description(&self) -> Option<Described> {
+        if let Some(e) = &self.transcript.state.meta.description {
+            return Some(Described {
+                text: e.text.clone(),
+                edited: true,
+            });
+        }
+        let label = self.label.as_ref().map(|l| l.description.trim());
+        label.filter(|t| !t.is_empty()).map(|text| Described {
+            text: text.to_string(),
+            edited: false,
+        })
+    }
+
+    /// Whether a person set `field`, so that it can be reset to auto.
+    pub fn set_by_person(&self, field: Field) -> bool {
+        let meta = &self.transcript.state.meta;
+        match field {
+            Field::Title => meta.title.is_some(),
+            Field::Description => meta.description.is_some(),
+        }
+    }
+
+    /// The text `field` shows now, which an edit starts from.
+    fn current(&self, field: Field) -> String {
+        match field {
+            Field::Title => self.title(),
+            Field::Description => self.description().map(|d| d.text).unwrap_or_default(),
+        }
+    }
+
+    /// Opens `field` for editing, holding what it shows now.
+    pub fn start_naming(&mut self, field: Field, cx: &mut Context<Self>) {
+        let text = self.current(field);
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(field.placeholder(), cx);
+            editor.set_text(&text, cx);
+            editor.select_everything(cx);
+            editor
+        });
+        let events = cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| match e {
+            EditorEvent::Send | EditorEvent::Queue => view.save_naming(cx),
+            EditorEvent::Interrupt => view.cancel_naming(cx),
+            EditorEvent::Complete | EditorEvent::Move(_) => {}
+        });
+        self.naming = Some(Naming {
+            field,
+            editor,
+            saving: false,
+            error: None,
+            take_focus: true,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Gives the editor the keys when it just opened.
+    pub(super) fn focus_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(naming) = self.naming.as_mut()
+            && std::mem::take(&mut naming.take_focus)
+        {
+            gpui::Focusable::focus_handle(naming.editor.read(cx), cx).focus(window);
+        }
+    }
+
+    pub fn cancel_naming(&mut self, cx: &mut Context<Self>) {
+        if self.naming.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Sends what the editor holds. Text that shows already closes the
+    /// editor without an edit, and empty text resets to auto.
+    fn save_naming(&mut self, cx: &mut Context<Self>) {
+        let Some(naming) = self.naming.as_ref().filter(|n| !n.saving) else {
+            return;
+        };
+        let field = naming.field;
+        let raw = naming.editor.read(cx).text().to_string();
+        let text = match field {
+            Field::Title => raw.split_whitespace().collect::<Vec<_>>().join(" "),
+            Field::Description => raw.trim().to_string(),
+        };
+        let unchanged = if text.is_empty() {
+            !self.set_by_person(field)
+        } else {
+            text == self.current(field)
+        };
+        if unchanged {
+            self.cancel_naming(cx);
+            return;
+        }
+        self.send_meta(field, text, cx);
+    }
+
+    /// Clears what a person set of `field`, so that the label's shows.
+    pub fn reset_meta(&mut self, field: Field, cx: &mut Context<Self>) {
+        if self.set_by_person(field) {
+            self.send_meta(field, String::new(), cx);
+        }
+    }
+
+    fn send_meta(&mut self, field: Field, text: String, cx: &mut Context<Self>) {
+        let change = match field {
+            Field::Title => MetaChange {
+                title: Some(text),
+                ..MetaChange::default()
+            },
+            Field::Description => MetaChange {
+                description: Some(text),
+                ..MetaChange::default()
+            },
+        };
+        if let Some(naming) = self.naming.as_mut() {
+            naming.saving = true;
+            naming.error = None;
+        }
+        cx.notify();
+        let (client, session) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { client.set_meta(&session, &change) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(()) => view.naming = None,
+                    Err(err) => {
+                        let why = format!("Could not save the {}: {err}", field.noun());
+                        if let Some(naming) = view.naming.as_mut() {
+                            naming.saving = false;
+                            naming.error = Some(why.clone());
+                        }
+                        // the bar has no room for why; the message box does.
+                        if field == Field::Title || view.naming.is_none() {
+                            view.notice = Some(why);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The editor of `field`, when it is the one open.
+    pub fn naming_of(&self, field: Field) -> Option<&Naming> {
+        self.naming.as_ref().filter(|n| n.field == field)
+    }
+
+    /// The last crumb: the title, which a click opens for editing, or its
+    /// editor.
+    pub(super) fn title_crumb(&self, title: String, view: &Entity<Self>) -> AnyElement {
+        if let Some(naming) = self.naming_of(Field::Title) {
+            return div()
+                .flex_1()
+                .min_w(px(160.))
+                .max_w(px(480.))
+                .h(px(26.))
+                .px_1p5()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .rounded(px(5.))
+                .bg(theme::raised())
+                .border_1()
+                .border_color(if naming.error.is_some() {
+                    theme::danger()
+                } else {
+                    theme::border()
+                })
+                .text_color(theme::text())
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .when(naming.saving, |d| d.opacity(0.6))
+                .child(naming.editor.clone())
+                .into_any_element();
+        }
+        let view = view.clone();
+        clickable(ElementId::Name("crumb-title".into()))
+            .min_w(px(96.))
+            .truncate()
+            .px_1()
+            .mx(px(-4.))
+            .rounded(px(4.))
+            .cursor_text()
+            .text_color(theme::text())
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .hover(|t| t.bg(theme::hover()))
+            .on_click(move |_, _, cx| {
+                view.update(cx, |view, cx| view.start_naming(Field::Title, cx));
+            })
+            .child(title)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feed::Followed;
+    use ev_client::Signal;
+
+    fn meta_event(seq: u64, title: Option<&str>, description: Option<&str>) -> Followed {
+        let e = serde_json::from_value(serde_json::json!({
+            "seq": seq, "time": "2026-10-19T10:00:00Z", "type": "meta",
+            "meta": {"title": title, "description": description, "client": "x"},
+        }))
+        .unwrap();
+        Followed::Signal(Signal::Event(Box::new(e)))
+    }
+
+    #[test]
+    fn a_person_s_names_win_and_measure_no_row() {
+        let mut cx = gpui::TestAppContext::single();
+        let events = crate::session::diff_events(3, 2);
+        let last = events.last().map_or(0, |e| e.seq);
+        let view = cx.new(|cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            let batch = events
+                .into_iter()
+                .map(|e| Followed::Signal(Signal::Event(Box::new(e))))
+                .collect();
+            view.apply(batch, cx);
+            view.label = Some(ev_client::Label {
+                title: "Auto".into(),
+                description: "Auto description.".into(),
+                ..ev_client::Label::default()
+            });
+            view
+        });
+        view.update(&mut cx, |v, cx| {
+            assert_eq!(v.title(), "Auto");
+            assert_eq!(
+                v.description(),
+                Some(Described {
+                    text: "Auto description.".into(),
+                    edited: false
+                })
+            );
+            let rows = v.rows.clone();
+            v.apply(
+                vec![meta_event(last + 1, Some("Mine"), Some("Mine too."))],
+                cx,
+            );
+            assert_eq!(v.rows, rows, "a rename changes no transcript row");
+            assert_eq!(v.title(), "Mine");
+            assert!(v.description().is_some_and(|d| d.edited));
+            assert_eq!(v.named, v.transcript.state.meta, "the window hears of it");
+            // an empty title resets to the label's.
+            v.apply(vec![meta_event(last + 2, Some(""), None)], cx);
+            assert_eq!(v.title(), "Auto");
+            assert!(!v.set_by_person(Field::Title));
+            assert!(v.set_by_person(Field::Description));
+            // opening and cancelling an editor changes nothing.
+            v.start_naming(Field::Description, cx);
+            assert!(v.naming_of(Field::Description).is_some());
+            v.cancel_naming(cx);
+            assert!(v.naming.is_none());
+        });
+    }
+}

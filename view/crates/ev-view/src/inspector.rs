@@ -8,9 +8,10 @@ use gpui::{
     Styled, div, prelude::*, px, relative,
 };
 
+use crate::attention::{self, Status};
 use crate::cards::{self, clickable, drag_region};
 use crate::icons::{self, Icon};
-use crate::session::{OpenSession, SessionView, short};
+use crate::session::{Described, Field, Naming, OpenSession, SessionView, short};
 use crate::summary::{Activity, Summary};
 use crate::theme;
 
@@ -102,6 +103,11 @@ fn note(text: impl Into<SharedString>) -> AnyElement {
 pub struct Details<'a> {
     pub transcript: &'a Transcript,
     pub summary: &'a Summary,
+    /// The state line at the top.
+    pub status: &'a Status,
+    /// What the session is for, and its editor while it is edited.
+    pub description: Option<Described>,
+    pub describing: Option<&'a Naming>,
     pub label: Option<&'a ev_client::Label>,
     pub machine: &'a str,
     /// Session titles by id, for linked sessions.
@@ -123,6 +129,7 @@ pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
         .flex()
         .flex_col()
         .gap_4()
+        .child(attention::status_line(d.status, 13.).ml(px(-3.)))
         .children(
             d.transcript
                 .state
@@ -130,7 +137,12 @@ pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
                 .as_ref()
                 .map(|p| section.make("Plan", None, plan(p))),
         )
-        .children(d.label.map(|l| section.make("Summary", None, about(l))))
+        .child(section.make("Description", None, description(d, view)))
+        .children(
+            d.label
+                .filter(|l| !l.summary.is_empty())
+                .map(|l| section.make("Summary", None, about(l))),
+        )
         .child(section.make("Session", None, session(d.transcript, d.machine)));
     if summary.activity.iter().any(|(_, ms)| *ms > 0) {
         body = body.child(section.make("Activity", None, vec![activity(summary)]));
@@ -197,6 +209,106 @@ fn plan(plan: &ev_protocol::Plan) -> Vec<AnyElement> {
         .iter()
         .map(|s| cards::plan_step(s).text_size(px(13.)));
     rows.push(div().flex().flex_col().children(steps).into_any_element());
+    rows
+}
+
+/// What the session is for: a person's words or the label's, which a
+/// click opens for editing, with where they came from; or the editor.
+fn description(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
+    if let Some(naming) = d.describing {
+        return describing(naming);
+    }
+    let edit = {
+        let view = view.clone();
+        move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+            view.update(cx, |view, cx| view.start_naming(Field::Description, cx));
+        }
+    };
+    let Some(described) = &d.description else {
+        return vec![
+            clickable("describe")
+                .mx(px(-6.))
+                .px(px(6.))
+                .py_0p5()
+                .rounded_md()
+                .text_color(theme::faint())
+                .hover(|t| t.bg(theme::hover()).text_color(theme::muted()))
+                .on_click(edit)
+                .child("Add a description")
+                .into_any_element(),
+        ];
+    };
+    let text = clickable("description")
+        .mx(px(-6.))
+        .px(px(6.))
+        .py_0p5()
+        .rounded_md()
+        .cursor_text()
+        .text_color(theme::text())
+        .hover(|t| t.bg(theme::hover()))
+        .on_click(edit)
+        .child(described.text.clone())
+        .into_any_element();
+    let origin = if described.edited {
+        let view = view.clone();
+        div()
+            .flex()
+            .items_center()
+            .text_xs()
+            .text_color(theme::faint())
+            .child("Edited")
+            .child(div().mx_1().child("\u{b7}"))
+            .child(
+                clickable("reset-description")
+                    .text_color(theme::faint())
+                    .hover(|t| t.text_color(theme::text()))
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |view, cx| view.reset_meta(Field::Description, cx));
+                    })
+                    .child("Reset to auto"),
+            )
+            .into_any_element()
+    } else {
+        note("Auto-generated")
+    };
+    vec![text, origin]
+}
+
+/// The description's editor, with its keys and why a save failed.
+fn describing(naming: &Naming) -> Vec<AnyElement> {
+    let border = if naming.error.is_some() {
+        theme::danger()
+    } else {
+        theme::border()
+    };
+    let mut rows = vec![
+        div()
+            .mx(px(-6.))
+            .px(px(6.))
+            .py_1()
+            .rounded_md()
+            .bg(theme::raised())
+            .border_1()
+            .border_color(border)
+            .text_color(theme::text())
+            .when(naming.saving, |d| d.opacity(0.6))
+            .child(naming.editor.clone())
+            .into_any_element(),
+        note(if naming.saving {
+            "Saving"
+        } else {
+            "Enter to save \u{b7} Esc to cancel"
+        }),
+    ];
+    if let Some(error) = &naming.error {
+        rows.push(
+            div()
+                .text_xs()
+                .text_color(theme::danger())
+                .child(error.clone())
+                .into_any_element(),
+        );
+    }
     rows
 }
 
