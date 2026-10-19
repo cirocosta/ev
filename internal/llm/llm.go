@@ -55,8 +55,11 @@ type ToolCall struct {
 
 // Replay is provider state tied to the model that produced it.
 type Replay struct {
-	Model string            `json:"model"`
-	Items []json.RawMessage `json:"items"`
+	// Provider scopes replay to its wire format. Empty identifies historical
+	// Codex replay, so old logs remain usable without rewriting events.
+	Provider string            `json:"provider,omitzero"`
+	Model    string            `json:"model"`
+	Items    []json.RawMessage `json:"items"`
 }
 
 // ToolSpec describes a tool to the model. Parameters is a JSON schema.

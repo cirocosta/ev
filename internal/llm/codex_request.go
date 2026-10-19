@@ -90,7 +90,8 @@ func (c *Codex) body(request Request) ([]byte, error) {
 // then tool calls. replay is sent only to the model that produced it.
 func (c *Codex) inputItems(message Message, images *imageBudget) []any {
 	var items []any
-	if message.Replay != nil && message.Replay.Model == c.model {
+	if replay := message.Replay; replay != nil && replay.Model == c.model &&
+		(replay.Provider == "" || replay.Provider == "codex") {
 		for _, item := range message.Replay.Items {
 			items = append(items, item)
 		}

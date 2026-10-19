@@ -48,8 +48,9 @@ default; `--model` and `--effort` change it for one session.
 ## Providers
 
 A provider runs a session's turns. `codex`, the default, is ev's own
-agent loop and tools with a Codex model. `claude` hands each turn to the
-Claude Code CLI, which runs its own loop and tools while ev records
+agent loop and tools with a Codex model. `ai-model-router` uses that same
+loop and tools with the router's Chat Completions API. `claude` hands each
+turn to the Claude Code CLI, which runs its own loop and tools while ev records
 everything and decides approvals. `--provider` picks one for a session,
 and `--model` picks a model of that provider:
 
@@ -63,6 +64,64 @@ default provider; the model then defaults to that provider's default.
 In a session, `/provider NAME [MODEL]` switches from the next turn on,
 and `/model` lists the models of the session's provider. ev-view's model
 menu shows the models of the session's provider.
+
+### AI Model Router
+
+The machine that runs the ev server needs access to the router's network
+and a personal router API key. Set `AI_MODEL_ROUTER_KEY` in the server's
+environment before starting it, or save a private
+`~/.ev/router-auth.json` (`$EV_HOME/router-auth.json` when set):
+
+```json
+{"source": "key", "key": "YOUR_ROUTER_API_KEY"}
+```
+
+Replace the placeholder with your key and restrict the file to your user
+(`chmod 600 ~/.ev/router-auth.json`). Do not put the key in a project or
+session prompt. ev reads this file but never changes it. It does not read
+gx credentials. With `"source": "key"`, the saved key takes precedence over
+the environment; `"source": "auto"` prefers the environment, then the saved
+key. `"source": "logged-out"` disables both. Router keys cannot be refreshed
+by ev; replace a rejected key on the executing server.
+
+```sh
+ev --provider ai-model-router "explain this repository"
+ev ask --provider ai-model-router --model zai-org/GLM-5.3-Flash "summarize the changes"
+```
+
+The default router model is `zai-org/GLM-5.3-Flash`. To use it by default,
+set `"provider": "ai-model-router"` in `~/.ev/settings.json`, or set
+`EV_PROVIDER=ai-model-router` before starting the server. Restart an
+already-running server after changing its environment or model catalog.
+Use `/provider ai-model-router` in an existing session, or pick its models
+from `/model` or ev-view's model menu. ev does not send `--effort` to the
+router; the backend chooses its reasoning behavior.
+
+Router sessions use ev's tools, permissions, memory, plans, background
+shells, steering, subagents, change history, and automatic compaction.
+Text streams live. Usage includes cache and reasoning token counts when
+the router reports them. Reasoning stays out of visible answers; ev records
+it in the private session log and replays it only to the same provider and
+model, including after restart. Treat session logs as sensitive. Use a
+current server binary for router sessions; older binaries do not understand
+the new provider-scoped replay.
+
+The model menu starts with a local catalog mirrored from gx, not a live
+`/models` request. Add models or override their context window and image
+support in `~/.ev/models-ai-model-router.json`:
+
+```json
+[
+  {"id": "zai-org/GLM-5.3-Flash", "context_tokens": 1000000, "vision": true}
+]
+```
+
+Unknown models use a 128000-token context window and allow image input.
+Known text-only models receive an explicit image-omission note. Image
+requests keep the latest eight attachments, as Codex does. Model availability
+and capability metadata can change; update the local catalog when needed.
+Background labeling, memory consolidation, and voice still use Codex.
+Subagents and scheduled routines use the executing server's default provider.
 
 ### Claude Code
 

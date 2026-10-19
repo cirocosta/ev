@@ -185,6 +185,7 @@ func (c *Codex) attempt(
 
 // apiError is a structured provider failure; status is zero for stream errors.
 type apiError struct {
+	provider   string
 	status     int
 	code       string
 	message    string
@@ -192,10 +193,14 @@ type apiError struct {
 }
 
 func (e *apiError) Error() string {
-	if e.status != 0 {
-		return fmt.Sprintf("codex HTTP %d: %s", e.status, e.message)
+	provider := e.provider
+	if provider == "" {
+		provider = "codex"
 	}
-	return fmt.Sprintf("codex %s: %s", e.code, e.message)
+	if e.status != 0 {
+		return fmt.Sprintf("%s HTTP %d: %s", provider, e.status, e.message)
+	}
+	return fmt.Sprintf("%s %s: %s", provider, e.code, e.message)
 }
 
 func (e *apiError) Is(target error) bool {

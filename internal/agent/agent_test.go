@@ -167,7 +167,7 @@ func TestKeepNeverStartsWithAToolResult(t *testing.T) {
 		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c"}}},
 		{Role: llm.Tool, ToolCallID: "c", Text: strings.Repeat("x", 4000)},
 	}
-	keep := keepFrom(messages, 10)
+	keep := keepFrom(messages, 10, nil)
 	if first := messages[len(messages)-keep]; first.Role == llm.Tool {
 		t.Fatalf("kept messages start with a tool result: keep %d", keep)
 	}
@@ -523,7 +523,7 @@ func TestImagesCountTowardCompaction(t *testing.T) {
 	shot := llm.Message{Role: llm.User, Text: "see", Attachments: []llm.Attachment{
 		{Name: "Screenshot 1", Width: 2048, Height: 1152},
 	}}
-	if got := estimate(llm.Request{Messages: []llm.Message{shot}}); got < 1105 {
+	if got := estimate(llm.Request{Messages: []llm.Message{shot}}, nil); got < 1105 {
 		t.Fatalf("estimate = %d, want the image's 1105 tokens or more", got)
 	}
 	if text := transcript(
