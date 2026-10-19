@@ -354,14 +354,7 @@ func isContinuation(text string) bool { return strings.HasPrefix(text, continuat
 // started it: the first user words of the nearest earlier turn that
 // Jev did not start.
 func continued(events []event.Event, turn turnSpan) (string, bool) {
-	first := ""
-	for _, e := range turn.events {
-		if e.Message != nil && e.Message.Role == llm.User {
-			first = e.Message.Text
-			break
-		}
-	}
-	if !isContinuation(first) {
+	if !isContinuation(firstUser(turn.events)) {
 		return "", false
 	}
 	request := ""
@@ -369,12 +362,28 @@ func continued(events []event.Event, turn turnSpan) (string, bool) {
 		if e.TurnStart != nil {
 			request = ""
 		}
-		if e.Message != nil && e.Message.Role == llm.User && request == "" &&
-			!isContinuation(e.Message.Text) {
-			request = e.Message.Text
+		if text := userText(e); request == "" && text != "" && !isContinuation(text) {
+			request = text
 		}
 	}
 	return request, request != ""
+}
+
+// firstUser is the first user message of events, empty without one.
+func firstUser(events []event.Event) string {
+	for _, e := range events {
+		if text := userText(e); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func userText(e event.Event) string {
+	if e.Message != nil && e.Message.Role == llm.User {
+		return e.Message.Text
+	}
+	return ""
 }
 
 // clarification is the last request and answer before a turn.
