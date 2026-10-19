@@ -164,8 +164,9 @@ impl Editor {
 
     /// Lets Cmd-V with an image hand it to the owner; other boxes ignore
     /// images.
-    pub fn take_images(&mut self) {
-        self.pasted.get_or_insert_default();
+    pub fn with_images(mut self) -> Self {
+        self.pasted = Some(Vec::new());
+        self
     }
 
     /// The images pasted since the last call.

@@ -396,11 +396,7 @@ impl SessionView {
         let at_tail = Rc::new(Cell::new(true));
         let tail = at_tail.clone();
         list.set_scroll_handler(move |e, _, _| tail.set(e.visible_range.end >= e.count));
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::new(PLACEHOLDER, cx);
-            editor.take_images();
-            editor
-        });
+        let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx).with_images());
         let asking = Asking::new(cx);
         let question_events = Self::question_events(&asking.editor, cx);
         let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
