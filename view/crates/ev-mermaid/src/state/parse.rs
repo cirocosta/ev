@@ -9,7 +9,7 @@
 //! and change nothing, as in Mermaid.
 
 use crate::Error;
-use crate::source::{Line, MAX_EDGES, MAX_NESTING, MAX_NODES};
+use crate::source::{Line, MAX_EDGES, MAX_NESTING, MAX_NODES, without_classes};
 
 /// What a state statement says its state is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,23 +135,6 @@ pub fn parse(lines: &[Line]) -> Result<Diagram, Error> {
         doc: p.stack.pop().unwrap_or_default(),
         dividers: p.dividers,
     })
-}
-
-/// A statement without the `:::class` suffixes of its states, which only
-/// style them.
-fn without_classes(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(":::") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 3..];
-        let end = after
-            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
-            .unwrap_or(after.len());
-        rest = &after[end..];
-    }
-    out.push_str(rest);
-    out
 }
 
 /// A state id as written, without a `:::class` suffix.

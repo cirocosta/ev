@@ -49,6 +49,23 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
     Ok(lines)
 }
 
+/// A statement without the `:::class` suffixes of its nodes, which only
+/// style them.
+pub fn without_classes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(":::") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 3..];
+        let end = after
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
