@@ -3,10 +3,10 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 
 use crate::event::{
-    Answer, Approval, Decision, Event, Facts, Mark, ModelCall, Plan, Question, ROLE_ASSISTANT,
-    ROLE_TOOL, ROLE_USER, Review, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT,
-    TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END,
-    TYPE_TURN_START, Time, ToolCall, TurnEnd,
+    Answer, Approval, Decision, Event, Facts, MEMORY_HEADER, Mark, ModelCall, Plan, Question,
+    ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Review, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE,
+    TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_QUESTION,
+    TYPE_TURN_END, TYPE_TURN_START, Time, ToolCall, TurnEnd,
 };
 use crate::state::{FoldError, State};
 
@@ -284,6 +284,7 @@ impl Transcript {
         let parent = self.state.session.id.clone();
         let Some(turn) = self.open_turn() else { return };
         match m.role.as_str() {
+            ROLE_USER if m.text.starts_with(MEMORY_HEADER) => {}
             ROLE_USER => turn.items.push(Item::User {
                 time: e.time,
                 text: m.text.clone(),

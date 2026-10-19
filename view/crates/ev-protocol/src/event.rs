@@ -39,6 +39,9 @@ pub const QUEUE: &str = "queue";
 
 // message roles.
 pub const ROLE_USER: &str = "user";
+/// Starts the text of a user message that ev wrote to show the model
+/// what it remembers; a transcript shows it apart from prompts.
+pub const MEMORY_HEADER: &str = "[ev memory]";
 pub const ROLE_ASSISTANT: &str = "assistant";
 pub const ROLE_TOOL: &str = "tool";
 
