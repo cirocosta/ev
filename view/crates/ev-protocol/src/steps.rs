@@ -43,11 +43,6 @@ impl Step {
 const MIN_MS: i64 = 20;
 
 impl Turn {
-    /// The turn's end, or `now` while it runs.
-    pub fn end_time(&self, now: Time) -> Time {
-        self.end.as_ref().map_or(now, |(time, _)| *time)
-    }
-
     /// The steps of the turn, ordered by start. Tool calls that ran at
     /// once, such as parallel subagents, overlap.
     pub fn steps(&self, now: Time) -> Vec<Step> {

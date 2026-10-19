@@ -99,8 +99,8 @@ impl State {
                 }
                 _ => Err("missing meta".into()),
             },
-            // a type from a newer server carries nothing this fold
-            // needs: step over it, as the viewer cannot do better.
+            // memory, which the transcript indexes itself, and types
+            // from a newer server carry nothing this fold needs.
             _ => Ok(()),
         };
         result.map_err(fail)?;
