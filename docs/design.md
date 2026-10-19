@@ -550,6 +550,26 @@ asks: it is refused while another client controls the session, unless
 `claim` takes control first. `open` only marks the notification read;
 the client shows its target.
 
+ev-view follows the notifications of every listed machine. A bell at the
+right of the sidebar's top bar counts what is unread and opens the
+notification center: one card per notification, today's first, with its
+actions, "Mark all read", and the switch for macOS notifications. News,
+a new notification or one whose state moved that the reader is not
+already looking at, shows as a toast at the bottom right, over the
+inspector, so it never covers the message box: an important one with
+actions stays until it is answered or closed, the others leave after 6
+seconds, but never under the pointer or while the window is in the
+background. With the switch on, an important notification that arrives
+while the window is in the background also reaches macOS, through System
+Events; macOS shows it as theirs, so a click there does not open the
+session, and the toast waits in the window instead. The bell, the toasts,
+and the center are views of their own, so a notification redraws them and
+leaves the sidebar and the transcript as they were. Under the end of each
+turn, a line names Jev and its verdict, with a "Why" that shows what was
+asked, the choice distribution, the gap, and what the audit read; a turn
+that Jev's Continue started shows as "Continued after Jev" with the
+reason, and is audited against the request it continues.
+
 ## Memory
 
 Memory keeps short facts that save work later, at three levels:

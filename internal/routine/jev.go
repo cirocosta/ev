@@ -279,10 +279,18 @@ func (e Evidence) summary() *event.VerdictEvidence {
 // JevEvidence builds the evidence of turn, one of the turns of events.
 // A short request, such as "yes, go on", gets the turn before it as
 // clarification, so that Jev can read what it agrees to.
+//
+// A turn that Jev's own Continue started is judged against the request
+// it continues: the steer is generated, not the user's intent, as gx
+// keeps its finish-audit prompts out of the objective.
 func JevEvidence(events []event.Event, turn turnSpan) Evidence {
 	users, messages := split(turn.events)
+	users = slices.DeleteFunc(users, isContinuation)
 	evidence := Evidence{Recent: []EvidenceMessage{}}
-	if len(users) > 0 {
+	if objective, ok := continued(events, turn); ok {
+		evidence.Objective = clipBytes(objective, objectiveBytes)
+		evidence.UserUpdates = users
+	} else if len(users) > 0 {
 		evidence.Objective = clipBytes(users[0], objectiveBytes)
 		evidence.UserUpdates = users[1:]
 	}
@@ -335,6 +343,38 @@ func earlier(older []event.Message, names map[string]string, truncated *bool) []
 	}
 	slices.Reverse(picked)
 	return picked
+}
+
+// continuationPrefix starts every steer that ContinuePrompt writes.
+const continuationPrefix = "Jev, an independent completion auditor, reviewed your last turn"
+
+func isContinuation(text string) bool { return strings.HasPrefix(text, continuationPrefix) }
+
+// continued finds the request a turn continues when Jev's Continue
+// started it: the first user words of the nearest earlier turn that
+// Jev did not start.
+func continued(events []event.Event, turn turnSpan) (string, bool) {
+	first := ""
+	for _, e := range turn.events {
+		if e.Message != nil && e.Message.Role == llm.User {
+			first = e.Message.Text
+			break
+		}
+	}
+	if !isContinuation(first) {
+		return "", false
+	}
+	request := ""
+	for _, e := range events[:turn.start] {
+		if e.TurnStart != nil {
+			request = ""
+		}
+		if e.Message != nil && e.Message.Role == llm.User && request == "" &&
+			!isContinuation(e.Message.Text) {
+			request = e.Message.Text
+		}
+	}
+	return request, request != ""
 }
 
 // clarification is the last request and answer before a turn.
@@ -617,23 +657,21 @@ func (a jevAnswer) verdict() event.Verdict {
 		v.Verdict, v.Reason = event.VerdictUncertain, "Completion cannot be judged safely from the transcript"
 	default:
 		v.Verdict = event.VerdictUncertain
-		v.Reason = fmt.Sprintf("Leans %s, but only %.0f%% sure",
-			leaning(a.choice.Choice), 100*a.choice.Confidence)
+		v.Reason = fmt.Sprintf(leaning(a.choice.Choice), 100*a.choice.Confidence)
 	}
 	return v
 }
 
-// leaning names a choice Jev is not sure of.
+// leaning says what Jev leans to when it is not sure, as a format of
+// its confidence.
 func leaning(choice string) string {
 	switch choice {
 	case "finish":
-		return "done"
+		return "Probably done, but only %.0f%% sure"
 	case "continue":
-		return "not done"
-	case "blocked":
-		return "unable to judge from the transcript"
+		return "Probably not done, but only %.0f%% sure"
 	}
-	return choice
+	return "Cannot judge from the transcript (%.0f%% sure of that)"
 }
 
 func gapReason(gap string) string {
