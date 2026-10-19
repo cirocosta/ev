@@ -89,8 +89,17 @@ func NewManager(deps Deps) (*Manager, error) {
 	}, nil
 }
 
+// ErrInvalid matches a create request that cannot succeed as given.
+// Other create failures, such as a disk error, may clear on their own.
+var ErrInvalid = errors.New("invalid session request")
+
+// invalid is a refusal of a request as given.
+type invalid struct{ error }
+
+func (invalid) Is(target error) bool { return target == ErrInvalid }
+
 // ErrNested rejects a child of a session that is itself a child.
-var ErrNested = errors.New("subagents cannot start subagents")
+var ErrNested error = invalid{errors.New("subagents cannot start subagents")}
 
 // Create starts a session with a client-chosen id in cwd. Creating an
 // existing id returns that session, so a retried request has no effect.
@@ -125,7 +134,7 @@ func (m *Manager) create(
 ) (*Session, error) {
 	parent := links.Parent
 	if err := validCreate(id, cwd, parent); err != nil {
-		return nil, err
+		return nil, invalid{err}
 	}
 	// creating an existing session returns it: a managed one, such as a
 	// subagent observed again after a restart, loads through its gate.
