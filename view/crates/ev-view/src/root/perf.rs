@@ -29,6 +29,15 @@ pub const CASES: &[Case] = &[
     // where every project's new session runs, from one listing: once per
     // listing, every few seconds, never on a click.
     Case::new("placement.all", 2_000, place_all),
+    // a toast that comes and goes over the open sidebar: it redraws the
+    // root and the toasts, and reuses the sidebar and the session view.
+    Case::new("notify.toast", 3_000, toast),
+    // the notification center over 120 notifications, opening and
+    // closing: a long list draws only the cards in view.
+    Case::new("notify.center", 3_000, center),
+    // a notification that arrives: the inbox applies it, and the bell,
+    // the toasts, and the center (closed) redraw.
+    Case::new("notify.arrive", 3_000, arrive),
 ];
 
 const FRAMES: usize = 60;
@@ -216,6 +225,84 @@ fn halo(cx: &mut App) -> Vec<Duration> {
         .map(|_| {
             window
                 .update(cx, |root, _, cx| root.halos.update(cx, |_, cx| cx.notify()))
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// A window whose inbox holds 120 notifications on one machine.
+fn noticed(cx: &mut App) -> WindowHandle<Root> {
+    let window = open(cx, true);
+    window
+        .update(cx, |root, _, cx| {
+            root.inbox.update(cx, |inbox, _| {
+                inbox.insert("mac", bench::offline_client(), crate::notify::fixture(120));
+            });
+        })
+        .unwrap();
+    window
+}
+
+/// Frames as a toast comes and goes.
+fn toast(cx: &mut App) -> Vec<Duration> {
+    let window = noticed(cx);
+    bench::draw(cx, window);
+    let frames = (0..FRAMES)
+        .map(|i| {
+            window
+                .update(cx, |root, _, cx| {
+                    let key = ("mac".to_string(), format!("session/{:032x}", i % 6));
+                    root.toasts.update(cx, |toasts, cx| {
+                        if i % 2 == 0 {
+                            toasts.raise(key, cx);
+                        } else {
+                            toasts.clear(cx);
+                        }
+                    });
+                })
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames as the notification center opens and closes.
+fn center(cx: &mut App) -> Vec<Duration> {
+    let window = noticed(cx);
+    bench::draw(cx, window);
+    let frames = (0..FRAMES)
+        .map(|_| {
+            window
+                .update(cx, |root, _, cx| {
+                    root.inbox.update(cx, crate::notify::Inbox::toggle_center);
+                })
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames that each follow a notification's arrival.
+fn arrive(cx: &mut App) -> Vec<Duration> {
+    let window = noticed(cx);
+    bench::draw(cx, window);
+    let mut fresh = crate::notify::fixture(FRAMES);
+    let frames = (0..FRAMES)
+        .map(|i| {
+            let mut n = fresh.remove(0);
+            n.id = format!("session/new{i}");
+            n.read = false;
+            window
+                .update(cx, |root, _, cx| {
+                    root.inbox.update(cx, |inbox, cx| inbox.push("mac", n, cx));
+                })
                 .unwrap();
             bench::draw(cx, window)
         })

@@ -279,3 +279,65 @@ fn only_the_dots_breathe() {
     frame(&root, cx);
     root.read_with(cx, |root, _| assert!(root.breath.is_none()));
 }
+
+/// A notification that arrives redraws its own views, the toasts and
+/// the bell, and leaves the sidebar and the session view as they were;
+/// a toast that waits for an answer asks for no frames once it entered.
+#[test]
+fn notifications_redraw_only_themselves() {
+    let mut cx = TestAppContext::single();
+    let quiet = (0..SESSIONS)
+        .map(session)
+        .filter(|s| !matches!(s.status.as_str(), "approval" | "question" | "running"));
+    let (root, cx) = window(&mut cx, listing(quiet), true);
+    let probe = cx.new(|_| Probe(0));
+    root.update(cx, |root, cx| {
+        root.probe = Some(AnyView::from(probe.clone()));
+        root.inbox.update(cx, |inbox, _| {
+            inbox.insert("mac", crate::bench_client(), Vec::new());
+        });
+    });
+    frame(&root, cx);
+    let (sidebar, inbox, toasts) = root.read_with(cx, |root, _| {
+        (
+            root.sidebar_view.clone(),
+            root.inbox.clone(),
+            root.toasts.clone(),
+        )
+    });
+    let before = (
+        probe.read_with(cx, |p, _| p.0),
+        sidebar.read_with(cx, |s, _| s.renders),
+    );
+    let mut n = crate::notify::fixture(1).remove(0);
+    n.read = false;
+    inbox.update(cx, |inbox, cx| {
+        inbox.set_focus(true, None, cx);
+        inbox.push("mac", n, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(
+        toasts.read_with(cx, |t, _| t.len()),
+        1,
+        "the approval toasts"
+    );
+    let after = (
+        probe.read_with(cx, |p, _| p.0),
+        sidebar.read_with(cx, |s, _| s.renders),
+    );
+    assert_eq!(
+        after, before,
+        "a notification redrew the sidebar or the session"
+    );
+    // the toast entered, by the real clock its animation reads; an
+    // approval stays without asking for frames.
+    std::thread::sleep(Duration::from_millis(300));
+    let counted = idle(cx);
+    assert_eq!(
+        counted,
+        Counters::default(),
+        "a waiting toast keeps drawing"
+    );
+    assert_eq!(toasts.read_with(cx, |t, _| t.len()), 1, "an approval stays");
+}

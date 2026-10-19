@@ -30,8 +30,9 @@ use crate::crumbs::{Crumb, Reveal, Trail};
 use crate::feed::{self, MachineSessions};
 use crate::icons::{self, Icon};
 use crate::machine::MachineView;
+use crate::notify::{Bell, Center, Inbox, InboxEvent, Toasts};
 use crate::placement::{Placement, Placements, Preferences};
-use crate::session::{Named, NewSession, OpenSession, SessionView, short};
+use crate::session::{JevContinue, Named, NewSession, OpenSession, SessionView, short};
 use crate::subagent::Clients;
 use crate::theme;
 
@@ -112,6 +113,14 @@ pub struct Root {
     spots: Spots,
     halos: Entity<Halos>,
     sidebar_view: Entity<Sidebar>,
+    /// The notifications of every machine, and the views that draw them,
+    /// each of its own, so that a notification redraws only them.
+    pub(crate) inbox: Entity<Inbox>,
+    pub(crate) toasts: Entity<Toasts>,
+    bell: Entity<Bell>,
+    center: Entity<Center>,
+    /// The inbox's events and the window's activation.
+    subscriptions: Vec<Subscription>,
     /// A view that stands in for a session in tests.
     #[cfg(test)]
     probe: Option<AnyView>,
@@ -140,6 +149,13 @@ impl Root {
         });
         let spots = Spots::default();
         let halos = cx.new(|_| Halos::new(spots.clone()));
+        let inbox = cx.new(|_| Inbox::new());
+        let toasts = cx.new(|cx| Toasts::new(inbox.clone(), cx));
+        let bell = cx.new(|cx| Bell::new(inbox.clone(), cx));
+        let center = cx.new(|cx| Center::new(inbox.clone(), SIDEBAR, cx));
+        let inbox_events = vec![cx.subscribe(&inbox, |root, _, event: &InboxEvent, cx| {
+            root.inbox_event(event, cx);
+        })];
         let task = cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
                 let applied = this.update(cx, |root, cx| {
@@ -150,6 +166,7 @@ impl Root {
                             .collect();
                     }
                     root.machines = update;
+                    root.follow_notifications(cx);
                     root.replace();
                     root.mark_shown(cx);
                     root.sync_label(cx);
@@ -199,9 +216,82 @@ impl Root {
             spots,
             halos,
             sidebar_view,
+            inbox,
+            toasts,
+            bell,
+            center,
+            subscriptions: inbox_events,
             #[cfg(test)]
             probe: None,
             _machines: task,
+        }
+    }
+
+    /// Follows the window's activation, so that what the reader sees is
+    /// read and what they miss may reach macOS.
+    pub fn watch_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let activation = cx.observe_window_activation(window, |root, window, cx| {
+            root.tell_focus(Some(window.is_window_active()), cx);
+        });
+        self.subscriptions.push(activation);
+        self.tell_focus(Some(window.is_window_active()), cx);
+    }
+
+    /// Tells the inbox where the reader looks, and whether the window is
+    /// active when that changed.
+    fn tell_focus(&self, active: Option<bool>, cx: &mut Context<Self>) {
+        let selected = self.selected.clone();
+        self.inbox.update(cx, |inbox, cx| {
+            let active = active.unwrap_or(inbox.active());
+            inbox.set_focus(active, selected, cx);
+        });
+    }
+
+    fn sync_focus(&self, cx: &mut Context<Self>) {
+        self.tell_focus(None, cx);
+    }
+
+    /// Follows the notifications of each listed machine.
+    fn follow_notifications(&self, cx: &mut Context<Self>) {
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        let servers: Vec<(String, Client)> = machines
+            .iter()
+            .filter(|m| m.stale.is_none() && m.sessions.is_ok())
+            .map(|m| (m.server.machine.clone(), m.server.client.clone()))
+            .collect();
+        self.inbox
+            .update(cx, |inbox, cx| inbox.follow(&servers, cx));
+    }
+
+    fn inbox_event(&mut self, event: &InboxEvent, cx: &mut Context<Self>) {
+        match event {
+            InboxEvent::Open { machine, session } => {
+                let request = OpenSession {
+                    machine: machine.clone(),
+                    session: session.clone(),
+                };
+                self.open_new(&request, cx);
+            }
+            InboxEvent::Changed { machine, session } => {
+                // the hover card shows a session's notification; nothing
+                // else here draws one.
+                if self.card.as_ref() == Some(&(machine.clone(), session.clone())) {
+                    cx.notify();
+                }
+                if self.selected.as_ref() == Some(&(machine.clone(), session.clone()))
+                    && let Some(view) = &self.session
+                {
+                    let verdict = self
+                        .inbox
+                        .read(cx)
+                        .of_session(machine, session)
+                        .map(|n| (n.jev.clone(), n.actions.iter().any(|a| a.id == "continue")));
+                    view.update(cx, |view, cx| view.set_notification(verdict, cx));
+                }
+            }
+            InboxEvent::Raised(_) => {}
         }
     }
 
@@ -285,10 +375,19 @@ impl Root {
                 };
                 root.named(&key, meta, cx);
             }),
+            cx.subscribe(&session, |root, _, request: &JevContinue, cx| {
+                let key = (
+                    request.machine.clone(),
+                    format!("session/{}", request.session),
+                );
+                root.inbox
+                    .update(cx, |inbox, cx| inbox.act(&key, "continue", cx));
+            }),
         ];
         self.session = Some(session);
         self.mark_shown(cx);
         self.sync_label(cx);
+        self.sync_focus(cx);
         cx.notify();
     }
 
@@ -390,13 +489,14 @@ impl Root {
         else {
             return;
         };
-        let label = machines
+        let listed = machines
             .iter()
             .filter(|m| m.server.machine == *machine)
             .filter_map(|m| m.sessions.as_ref().ok())
             .flatten()
-            .find(|s| s.id == *id)
-            .and_then(|s| s.label.clone());
+            .find(|s| s.id == *id);
+        let label = listed.and_then(|s| s.label.clone());
+        let verdict = listed.and_then(|s| s.jev.clone());
         let titles = machines
             .iter()
             .filter_map(|m| m.sessions.as_ref().ok())
@@ -412,6 +512,7 @@ impl Root {
         view.update(cx, |view, cx| {
             view.set_label(label, titles, cx);
             view.set_trail(trail, cx);
+            view.set_verdict(verdict, cx);
         });
     }
 
@@ -448,6 +549,7 @@ impl Root {
         ];
         self.machine_page = Some(page);
         self.selected = None;
+        self.sync_focus(cx);
         self.session = None;
         self.session_events.clear();
         self.notice = None;
@@ -2032,6 +2134,7 @@ impl Render for Root {
         let sidebar = AnyView::from(self.sidebar_view.clone()).cached(style);
         let menu = self.menu(cx);
         let placing = self.placing_menu(cx);
+        let bell = crate::notify::center::bell_bounds(SIDEBAR);
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
@@ -2054,6 +2157,15 @@ impl Render for Root {
             .child(sidebar)
             .child(main)
             .child(self.halos.clone())
+            .child(
+                div()
+                    .absolute()
+                    .left(bell.origin.x)
+                    .top(bell.origin.y)
+                    .child(self.bell.clone()),
+            )
+            .child(self.toasts.clone())
+            .child(self.center.clone())
             .children(menu)
             .children(placing)
             .when(crate::perf::tracing(), |root| {
@@ -2119,6 +2231,7 @@ mod tests {
             ended: None,
             approval: None,
             question: None,
+            jev: None,
         }
     }
 
