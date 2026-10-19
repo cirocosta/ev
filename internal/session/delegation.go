@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/cirocosta/ev/internal/event"
@@ -353,6 +354,46 @@ func (s *Session) recoverDelegationsLocked() error {
 		}
 	}
 	return nil
+}
+
+// childStopWait bounds how long closing a parent tries to stop its
+// children.
+const childStopWait = 5 * time.Second
+
+// stopChildren stops the running children of a closing session, which
+// could never deliver their results, as interrupting a parent's turn
+// once stopped the child it waited on. A child that a user controls, or
+// that cannot be reached, keeps running.
+func (s *Session) stopChildren() {
+	runner, ok := s.deps.Subagents.(tool.AsyncSubagents)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	info := s.state.Session
+	var running []event.DelegationState
+	for _, d := range s.state.Delegations {
+		if !d.Terminal() {
+			running = append(running, d)
+		}
+	}
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), childStopWait)
+	defer cancel()
+	var stops sync.WaitGroup
+	for _, d := range running {
+		c := tool.Call{
+			Session:     info.ID,
+			ID:          d.Call,
+			Dir:         info.Cwd,
+			Env:         s.env,
+			Permissions: d.Permissions,
+		}
+		stops.Go(func() {
+			runner.Stop(ctx, c, tool.SubagentRequest{Session: d.Child, Machine: d.Machine})
+		})
+	}
+	stops.Wait()
 }
 
 func (d *delegator) reportChild(e event.Event) {
