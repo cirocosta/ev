@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::Time;
+use crate::event::is_zero;
 
 pub const TYPE_GOAL: &str = "goal";
 
@@ -70,11 +71,6 @@ pub struct GoalChange {
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
-fn is_zero(n: &u32) -> bool {
-    *n == 0
 }
 
 /// A session's goal, as the fold keeps it and listings show it.
