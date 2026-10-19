@@ -352,6 +352,14 @@ func (s *Session) claimLocked(client string) {
 
 // PutBlob stores an attachment for a later input and describes it.
 func (s *Session) PutBlob(data []byte) (llm.Attachment, error) {
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		return llm.Attachment{}, ErrClosed
+	}
+	s.saves.Add(1)
+	s.mu.Unlock()
+	defer s.saves.Done()
 	return s.blobs.put(data)
 }
 

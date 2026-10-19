@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,10 @@ func TestProjectCatalogCapabilities(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {
 			t.Fatal(err)
 		}
-		if (len(info.Capabilities) > 0) != configured {
+		if !slices.Contains(info.Capabilities, "session-delete") {
+			t.Fatalf("missing deletion capability: %v", info.Capabilities)
+		}
+		if slices.Contains(info.Capabilities, "projects") != configured {
 			t.Fatalf("capabilities=%v", info.Capabilities)
 		}
 		for _, path := range []string{"/v1/projects", "/v1/projects/sample"} {

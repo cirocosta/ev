@@ -611,6 +611,19 @@ impl Client {
         self.send(SESSIONS, request)
     }
 
+    /// Permanently removes an archived session, optionally its managed workspace.
+    pub fn delete_session(&self, session: &str, workspace: bool, force: bool) -> Result<(), Error> {
+        #[derive(Serialize)]
+        struct Body {
+            workspace: bool,
+            force: bool,
+        }
+        self.post(
+            &format!("/v1/sessions/{session}/delete"),
+            &Body { workspace, force },
+        )
+    }
+
     /// Ends a session: its turn stops and it takes no more input.
     pub fn close(&self, session: &str) -> Result<(), Error> {
         self.post_bytes(&format!("/v1/sessions/{session}/close"), b"")
@@ -1061,6 +1074,47 @@ mod tests {
             seen,
             [None, tag.clone(), tag, None],
             "an untagged answer drops the tag"
+        );
+    }
+
+    #[test]
+    fn delete_posts_explicit_workspace_and_force_without_claiming_control() {
+        use std::io::{BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+            (head, body)
+        });
+        let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
+        client.delete_session("session-1", true, false).unwrap();
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /v1/sessions/session-1/delete HTTP/1.1\r\n"));
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("x-ev-client: viewer\r\n")
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"workspace": true, "force": false})
         );
     }
 

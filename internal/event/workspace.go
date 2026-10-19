@@ -68,7 +68,7 @@ type WorkspaceState struct {
 // Runnable reports whether the log permits agent input and turn execution.
 // It does not replace filesystem verification or a successful journal sync.
 func (s *State) Runnable() bool {
-	return s.Session.ID != "" && (s.Workspace == nil || s.Workspace.Ready)
+	return s.Delete == nil && s.Session.ID != "" && (s.Workspace == nil || s.Workspace.Ready)
 }
 
 func (w *WorkspaceIntent) check(info *Session) error {

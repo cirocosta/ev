@@ -102,7 +102,8 @@ func (p *pendingJournal) append(e event.Event) error {
 	if err != nil {
 		return err
 	}
-	if err = p.journal.fits(len(data), maxProvisioningBytes); err != nil {
+
+	if err = p.journal.fits(len(data), pendingLimit(e.Type)); err != nil {
 		return err
 	}
 	if err = p.journal.write(data, true); err == nil {
@@ -126,4 +127,11 @@ func (p *pendingJournal) close() error {
 		return nil
 	}
 	return p.journal.close()
+}
+
+func pendingLimit(kind string) int64 {
+	if kind == event.TypeDelete {
+		return maxLogBytes + endingHeadroom
+	}
+	return maxProvisioningBytes
 }

@@ -107,6 +107,7 @@ Each event has a sequence number, a time, a type, and one payload.
 | `memory` | a person changed one of the session's facts, or moved one in or out (see Memory) |
 | `file.edit` | a person explicitly saved an existing file, outside an agent turn |
 | `close` | the session ended |
+| `delete` | permanent cleanup began for an archived session, with its workspace-removal choice |
 
 A tool result message may carry `facts`: what the call did, for clients
 to show without parsing the result text. The model never sees them, and

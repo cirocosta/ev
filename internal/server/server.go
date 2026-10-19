@@ -287,6 +287,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/voice", h.voice)
 	mux.HandleFunc("GET /v1/models", h.models)
 	mux.HandleFunc("POST /v1/sessions/{id}/close", h.close)
+	mux.HandleFunc("POST /v1/sessions/{id}/delete", h.delete)
 	mux.HandleFunc("POST /v1/shutdown", h.shutdown)
 	mux.HandleFunc("GET /v1/machines", h.machines)
 	mux.HandleFunc("GET /v1/activity", h.activity)
@@ -357,9 +358,9 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 			name = *learned
 		}
 	}
-	var capabilities []string
+	capabilities := []string{"session-delete"}
 	if h.config.ProjectSettings != "" {
-		capabilities = []string{"projects"}
+		capabilities = append(capabilities, "projects")
 	}
 	reply(
 		w,

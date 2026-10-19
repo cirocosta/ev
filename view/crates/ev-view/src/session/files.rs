@@ -51,6 +51,13 @@ pub(super) struct Files {
 }
 
 impl SessionView {
+    #[cfg(test)]
+    pub(crate) fn stage_file_draft(&mut self, cx: &mut Context<Self>) {
+        let editor = cx.new(|cx| FileEditor::new("draft".into(), 1, cx));
+        editor.update(cx, |editor, cx| editor.saved("original".into(), cx));
+        self.files.editor = Some(editor);
+    }
+
     pub fn file_blocks_close(&self, cx: &gpui::App) -> bool {
         self.dirty_file(cx) || self.files.operation == Operation::Save
     }

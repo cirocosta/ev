@@ -13,6 +13,7 @@ import (
 
 // Persisted event types.
 const (
+	TypeDelete     = "delete"
 	TypeFileEdit   = "file.edit"
 	TypeSession    = "session"
 	TypeInput      = "input"
@@ -72,10 +73,11 @@ func ValidPermissions(p string) bool {
 // Event is one entry of a session log, or a live frame when Seq is zero.
 // Exactly one payload field is set, matching Type.
 type Event struct {
-	Delegation *Delegation `json:"delegation,omitzero"`
-	Seq        uint64      `json:"seq,omitzero"`
-	Time       time.Time   `json:"time"`
-	Type       string      `json:"type"`
+	Delete     *DeleteIntent `json:"delete,omitzero"`
+	Delegation *Delegation   `json:"delegation,omitzero"`
+	Seq        uint64        `json:"seq,omitzero"`
+	Time       time.Time     `json:"time"`
+	Type       string        `json:"type"`
 
 	FileEdit  *FileEdit   `json:"file_edit,omitzero"`
 	Session   *Session    `json:"session,omitzero"`

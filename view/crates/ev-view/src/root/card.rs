@@ -654,6 +654,66 @@ impl Root {
     pub(super) fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (key, at) = self.menu.clone()?;
         let s = self.listed(&key)?;
+        let items = self.menu_actions(&key, s);
+        let menu = div()
+            .id("session-menu")
+            .occlude()
+            .min_w(px(200.))
+            .py_1()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_md()
+            .text_size(px(13.))
+            .on_mouse_down_out(cx.listener(|root, _, _, cx| {
+                root.menu = None;
+                cx.notify();
+            }))
+            .children(items.into_iter().map(|item| {
+                match item {
+                    None => div()
+                        .my_1()
+                        .h(px(1.))
+                        .bg(theme::border())
+                        .into_any_element(),
+                    Some((act, icon, label, hint)) => {
+                        self.menu_item(&key, act, icon, label, hint, cx)
+                    }
+                }
+            }))
+            .child(div().my_1().h(px(1.)).bg(theme::border()))
+            .child(Self::menu_next(cx))
+            .children((s.status == SESSION_CLOSED).then(|| {
+                let key = key.clone();
+                div()
+                    .id("delete-session")
+                    .px_3()
+                    .py_1()
+                    .child("Delete...")
+                    .on_click(cx.listener(move |root, _, _, cx| {
+                        root.prepare_delete(vec![key.clone()], cx);
+                    }))
+            }));
+        Some(
+            deferred(
+                anchored()
+                    .position(at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    fn menu_actions(
+        &self,
+        key: &Key,
+        s: &SessionInfo,
+    ) -> Vec<Option<(Act, Icon, String, &'static str)>> {
         let mut items: Vec<Option<(Act, Icon, String, &'static str)>> = vec![
             Some((Act::Open, Icon::ArrowUpRight, "Open".into(), "")),
             Some((Act::Rename, Icon::Pencil, "Rename".into(), "")),
@@ -710,47 +770,7 @@ impl Root {
         if s.status != SESSION_CLOSED {
             items.push(Some((Act::Archive, Icon::Archive, "Archive".into(), "")));
         }
-        let menu = div()
-            .id("session-menu")
-            .occlude()
-            .min_w(px(200.))
-            .py_1()
-            .flex()
-            .flex_col()
-            .rounded(px(8.))
-            .bg(theme::raised())
-            .border_1()
-            .border_color(theme::border())
-            .shadow_md()
-            .text_size(px(13.))
-            .on_mouse_down_out(cx.listener(|root, _, _, cx| {
-                root.menu = None;
-                cx.notify();
-            }))
-            .children(items.into_iter().map(|item| {
-                match item {
-                    None => div()
-                        .my_1()
-                        .h(px(1.))
-                        .bg(theme::border())
-                        .into_any_element(),
-                    Some((act, icon, label, hint)) => {
-                        self.menu_item(&key, act, icon, label, hint, cx)
-                    }
-                }
-            }))
-            .child(div().my_1().h(px(1.)).bg(theme::border()))
-            .child(Self::menu_next(cx));
-        Some(
-            deferred(
-                anchored()
-                    .position(at)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(menu),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
+        items
     }
 
     fn menu_item(
