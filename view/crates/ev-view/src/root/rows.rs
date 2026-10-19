@@ -7,9 +7,8 @@ use gpui::{
     px,
 };
 
-use super::card;
+use super::card::{self, Hover};
 use super::listing::{Entry, activity, archived, project_name};
-use super::machine_card;
 use super::sidebar::{Archive, At, Group, SIDE_PAD, Side, toggle};
 use super::{Key, Root};
 use crate::attention::{self, Mark};
@@ -45,13 +44,13 @@ impl Root {
             Err(_) => 0,
         };
         let page = name.clone();
-        let hover_key = machine_card::key(&name);
-        let card = (self.card.as_ref() == Some(&hover_key) && self.placing.is_none())
+        let hover = Hover::Machine(name.clone());
+        let card = (self.card.as_ref() == Some(&hover) && self.placing.is_none())
             .then(|| self.machine_card(m, cx));
         clickable(gpui::ElementId::Name(format!("machine/{name}").into()))
             .relative()
             .on_hover(cx.listener(move |root, on: &bool, _, cx| {
-                root.hovered(hover_key.clone(), *on, cx);
+                root.hovered(hover.clone(), *on, cx);
             }))
             .h(px(28.))
             .px_2()
@@ -422,12 +421,10 @@ impl Root {
         let kids = Self::subagents(entry, fold, cx);
         let mark = attention::mark(machine.as_str(), s, Some(&self.seen));
         let key: Key = (machine.clone(), s.id.clone());
-        let card = (self.card.as_ref() == Some(&key))
-            .then(|| self.card(&key, cx))
-            .flatten();
+        let card = self.shows_card(&key).then(|| self.card(&key, cx)).flatten();
         let unread = mark == Mark::Unread;
         let armed = self.is_armed(&key, &card::Act::Archive);
-        let (hover_key, menu_key) = (key.clone(), key);
+        let (hover, menu_key) = (Hover::Session(key.clone()), key);
         let archive = (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx));
         let stale = self.stale(&machine);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
@@ -441,7 +438,7 @@ impl Root {
             .when(selected, |row| row.bg(theme::selected()))
             .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
             .on_hover(cx.listener(move |root, on: &bool, _, cx| {
-                root.hovered(hover_key.clone(), *on, cx);
+                root.hovered(hover.clone(), *on, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,

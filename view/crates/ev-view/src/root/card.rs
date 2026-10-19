@@ -68,6 +68,13 @@ impl Act {
     }
 }
 
+/// A sidebar row whose card shows after the pointer rests on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Hover {
+    Session(Key),
+    Machine(String),
+}
+
 /// Who has control of `s`, when acting takes it from another client.
 fn takes(s: &SessionInfo, client: &Client) -> Option<&'static str> {
     (!s.controller.is_empty() && s.controller != client.id()).then(|| who(&s.controller))
@@ -99,7 +106,7 @@ impl Root {
 
     /// The pointer entered or left a session's row: its card shows after
     /// a rest, or at once when another card already shows.
-    pub(super) fn hovered(&mut self, key: Key, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn hovered(&mut self, key: Hover, on: bool, cx: &mut Context<Self>) {
         // the sidebar is a cached view: its rows' hover fills only follow
         // the pointer when it draws again, which costs well under a
         // millisecond.
@@ -133,6 +140,11 @@ impl Root {
             });
         })
         .detach();
+    }
+
+    /// Whether the card of session `key` shows.
+    pub(super) fn shows_card(&self, key: &Key) -> bool {
+        matches!(&self.card, Some(Hover::Session(k)) if k == key)
     }
 
     pub(super) fn hide_card_later(cx: &mut Context<Self>) {
@@ -299,7 +311,7 @@ impl Root {
     fn applied(&mut self, key: &Key, act: &Act, cx: &mut Context<Self>) {
         if *act == Act::Archive {
             self.mark_closed(&key.0, &key.1);
-            if self.card.as_ref() == Some(key) {
+            if self.shows_card(key) {
                 self.hide_card(cx);
             }
             return;

@@ -36,6 +36,7 @@ use crate::placement::{Placements, Preferences};
 use crate::session::{JevContinue, Named, NewSession, OpenSession, SessionView, short};
 use crate::subagent::Clients;
 
+use card::Hover;
 use empty::Facts;
 use frame::Part;
 use listing::trail;
@@ -94,16 +95,16 @@ pub struct Root {
     scroll_to: Option<Reveal>,
     /// What this viewer last showed of each session, for unread marks.
     seen: Seen,
-    /// The row under the pointer, the session whose hover card shows,
-    /// and whether the pointer is on that card.
-    hover: Option<Key>,
-    /// The project header under the pointer: the only one with a
-    /// memory button.
-    header_hover: Option<Group>,
     /// What the sidebar found that the empty pane shows, from the last
     /// time the sidebar drew; the pane takes it.
     facts: std::cell::RefCell<Option<Facts>>,
-    card: Option<Key>,
+    /// The project header under the pointer: the only one with a
+    /// memory button.
+    header_hover: Option<Group>,
+    /// The row under the pointer, the row whose hover card shows, and
+    /// whether the pointer is on that card.
+    hover: Option<Hover>,
+    card: Option<Hover>,
     card_hovered: bool,
     /// The context menu's session, and where the pointer opened it.
     menu: Option<(Key, Point<Pixels>)>,
@@ -309,10 +310,11 @@ impl Root {
             InboxEvent::Changed { machine, session } => {
                 // the hover card shows a session's notification; nothing
                 // else here draws one.
-                if self.card.as_ref() == Some(&(machine.clone(), session.clone())) {
+                let key = (machine.clone(), session.clone());
+                if self.shows_card(&key) {
                     cx.notify();
                 }
-                if self.selected.as_ref() == Some(&(machine.clone(), session.clone())) {
+                if self.selected.as_ref() == Some(&key) {
                     self.sync_notification(cx);
                 }
             }
