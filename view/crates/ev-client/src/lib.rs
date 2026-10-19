@@ -7,6 +7,7 @@
 
 mod follow;
 mod http;
+mod memory;
 mod notify;
 
 use std::fmt;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 pub use follow::Signal;
 pub use http::Endpoint;
+pub use memory::{FactChange, FactDraft, MemoryList, Proposal};
 pub use notify::{
     Action, Notification, NotifySignal, Target, Verdict, VerdictEvidence, VerdictUsage,
 };
@@ -597,12 +599,12 @@ impl Client {
         Ok(body)
     }
 
-    fn post(&self, path: &str, body: &[u8]) -> Result<(), Error> {
+    pub(crate) fn post(&self, path: &str, body: &[u8]) -> Result<(), Error> {
         self.send(path, body).map(drop)
     }
 
     /// Posts a body and returns the answer's.
-    fn send(&self, path: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
+    pub(crate) fn send(&self, path: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
         let response = http::post(&self.endpoint, path, &self.id, body, HEAD_TIMEOUT)?;
         let mut answer = Vec::new();
         response.body.take(MAX_RESPONSE).read_to_end(&mut answer)?;
@@ -649,7 +651,7 @@ impl Client {
         }
     }
 
-    fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
+    pub(crate) fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
         let response = http::get(&self.endpoint, path, &self.id, HEAD_TIMEOUT, HEAD_TIMEOUT)?;
         let mut body = Vec::new();
         response
