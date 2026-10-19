@@ -19,6 +19,7 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::{diagram, theme};
 
+mod code_text;
 mod table;
 
 use table::TableBuild;
@@ -828,11 +829,8 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
                 font_style: Some(FontStyle::Italic),
                 ..Default::default()
             },
-            Span::Code => HighlightStyle {
-                color: Some(theme::code().into()),
-                background_color: Some(theme::code_bg().into()),
-                ..Default::default()
-            },
+            // code takes its face and fill in `code_runs`.
+            Span::Code => HighlightStyle::default(),
             Span::Link => HighlightStyle {
                 color: Some(theme::link().into()),
                 underline: Some(UnderlineStyle {
@@ -861,15 +859,76 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         };
         (range.clone(), style)
     });
-    let text = StyledText::new(inline.text.clone())
-        .with_highlights(flatten(&highlights.collect::<Vec<_>>()));
-    match (&diagrams.refs, ref_ranges(inline)) {
-        (Some(refs), ranges) if !ranges.is_empty() => {
-            div().child(interactive_refs(inline, text, refs, ranges))
+    let highlights = flatten(&highlights.collect::<Vec<_>>());
+    let code: Vec<Range<usize>> = inline
+        .spans
+        .iter()
+        .filter(|(_, span)| *span == Span::Code)
+        .map(|(range, _)| range.clone())
+        .collect();
+    if code.is_empty() {
+        let text = StyledText::new(inline.text.clone()).with_highlights(highlights);
+        return match (&diagrams.refs, ref_ranges(inline)) {
+            (Some(refs), ranges) if !ranges.is_empty() => {
+                div().child(interactive_refs(inline, text, refs, ranges))
+            }
+            _ => div().child(text),
         }
-        _ => div().child(text),
+        .into_any_element();
     }
-    .into_any_element()
+    let inline = inline.clone();
+    let refs = diagrams.refs.clone();
+    let fills = code.clone();
+    let text = code_text::CodeText::new(fills, move |style| {
+        let runs = code_runs(&inline.text, style, &highlights, &code);
+        let text = StyledText::new(inline.text.clone()).with_runs(runs);
+        let layout = text.layout().clone();
+        let element = match (&refs, ref_ranges(&inline)) {
+            (Some(refs), ranges) if !ranges.is_empty() => {
+                interactive_refs(&inline, text, refs, ranges).into_any_element()
+            }
+            _ => text.into_any_element(),
+        };
+        (element, layout)
+    });
+    div().child(text).into_any_element()
+}
+
+/// The runs of `text` in `style` with its highlights, code in the mono
+/// face: regular, or medium where the text around it is bold.
+fn code_runs(
+    text: &str,
+    style: &gpui::TextStyle,
+    highlights: &[(Range<usize>, HighlightStyle)],
+    code: &[Range<usize>],
+) -> Vec<gpui::TextRun> {
+    let mut cuts: Vec<usize> = highlights
+        .iter()
+        .flat_map(|(r, _)| [r.start, r.end])
+        .chain(code.iter().flat_map(|r| [r.start, r.end]))
+        .chain([0, text.len()])
+        .filter(|&at| at <= text.len())
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .map(|w| {
+            let at = w[0];
+            let mut run = highlights
+                .iter()
+                .filter(|(r, _)| r.contains(&at))
+                .fold(style.clone(), |s, (_, h)| s.highlight(*h));
+            if code.iter().any(|r| r.contains(&at)) {
+                run.font_weight = if run.font_weight >= FontWeight::SEMIBOLD {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                };
+                run.font_family = theme::MONO.into();
+            }
+            run.to_run(w[1] - at)
+        })
+        .collect()
 }
 
 /// Splits nested styles, such as code inside a link, into runs that do

@@ -405,8 +405,6 @@ fn cell_text(cell: &Inline, base: Face, color: Rgba) -> StyledText {
             let face = face_at(cell, at, base);
             let color = if has(Span::Link) {
                 theme::link()
-            } else if face == Face::Mono {
-                theme::code()
             } else {
                 color
             };
@@ -424,6 +422,21 @@ fn cell_text(cell: &Inline, base: Face, color: Rgba) -> StyledText {
         })
         .collect();
     StyledText::new(cell.text.clone()).with_runs(runs)
+}
+
+/// A cell's text with its code on the fill prose gives it.
+fn filled(cell: &Inline, base: Face, color: Rgba) -> super::code_text::CodeText {
+    let code = cell
+        .spans
+        .iter()
+        .filter(|(_, span)| *span == Span::Code)
+        .map(|(range, _)| range.clone())
+        .collect();
+    let text = cell_text(cell, base, color);
+    super::code_text::CodeText::new(code, move |_| {
+        let layout = text.layout().clone();
+        (text.into_any_element(), layout)
+    })
 }
 
 /// A rule's color: the border, lighter between rows of the body.
@@ -473,7 +486,7 @@ pub(super) fn render(
                             Some(Align::Right) => cell_div.text_right(),
                             _ => cell_div,
                         }
-                        .child(cell_text(cell, base, color))
+                        .child(filled(cell, base, color))
                     }),
             )
     };
