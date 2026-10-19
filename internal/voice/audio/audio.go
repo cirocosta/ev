@@ -171,14 +171,7 @@ func (d *desktop) Interrupt() {
 	}
 	d.generation.Add(1)
 	// remove all pending frames; a borrowed partial is rejected by generation.
-	for {
-		select {
-		case <-d.playback:
-		default:
-			goto drained
-		}
-	}
-drained:
+	drain(d.playback)
 	if native, ok := d.device.(interface{ Interrupt() }); ok {
 		native.Interrupt()
 	}
@@ -195,9 +188,14 @@ func (d *desktop) SetMuted(muted bool) {
 	d.muted.Store(muted)
 	d.captureGeneration.Add(1)
 	// invalidate frames already published as well as queued/partial native input.
+	drain(d.captured)
+}
+
+// drain empties c without waiting.
+func drain[T any](c <-chan T) {
 	for {
 		select {
-		case _, ok := <-d.captured:
+		case _, ok := <-c:
 			if !ok {
 				return
 			}
