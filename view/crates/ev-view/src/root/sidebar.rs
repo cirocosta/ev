@@ -199,6 +199,9 @@ impl Root {
     /// is among them.
     fn side_rows(&self, place: Option<&Reveal>) -> (Vec<SideRow>, Option<usize>) {
         let mut out = Vec::new();
+        if let Some(attempt) = &self.project_attempt {
+            out.push(SideRow::new(0., Side::ProjectAttempt(attempt.notice())));
+        }
         if let Some(notice) = &self.notice {
             out.push(SideRow::new(0., Side::Notice(notice.clone())));
         }
@@ -489,6 +492,7 @@ impl SideRow {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Side {
     Notice(String),
+    ProjectAttempt(String),
     /// Why there is nothing to list, and whether it went wrong.
     Message(String, bool),
     /// The Projects section's header, and how many sessions in it need

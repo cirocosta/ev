@@ -6,7 +6,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -114,6 +114,19 @@ pub(crate) fn request(
     body: Option<Body>,
     (head, idle): (Duration, Duration),
 ) -> io::Result<Response> {
+    request_with_deadline(endpoint, method, path, client, body, (head, idle), None)
+}
+
+pub(crate) fn request_with_deadline(
+    endpoint: &Endpoint,
+    method: &str,
+    path: &str,
+    client: &str,
+    body: Option<Body>,
+    (head, idle): (Duration, Duration),
+    total: Option<Duration>,
+) -> io::Result<Response> {
+    let until = total.map(|d| Instant::now() + d);
     let (mut conn, host): (Box<dyn Conn>, &str) = match endpoint {
         Endpoint::Socket(path) => (Box::new(UnixStream::connect(path)?), "ev"),
         Endpoint::Tcp(addr) => {
@@ -149,19 +162,54 @@ pub(crate) fn request(
     }
     conn.flush()?;
 
-    let mut reader = BufReader::new(conn);
+    let mut reader = BufReader::new(DeadlineConn {
+        conn,
+        until,
+        idle: head,
+    });
     let status = read_status(&mut reader)?;
     let framing = read_headers(&mut reader)?;
     // macos refuses the change with EINVAL once the peer has closed, which
     // a short response with Connection: close often has; the rest of the
     // body is then already buffered by the kernel.
-    let _ = reader.get_ref().set_read_timeout(Some(idle));
+    reader.get_mut().idle = idle;
+    let _ = reader.get_ref().conn.set_read_timeout(Some(idle));
     let body: Box<dyn BufRead + Send> = match framing {
         Framing::Chunked => Box::new(BufReader::new(Chunked::new(reader))),
         Framing::Length(n) => Box::new(BufReader::new(reader.take(n))),
         Framing::Close => Box::new(reader),
     };
     Ok(Response { status, body })
+}
+
+// enforce the absolute bound before every socket read, below chunk decoding.
+struct DeadlineConn {
+    conn: Box<dyn Conn>,
+    until: Option<Instant>,
+    idle: Duration,
+}
+
+impl Read for DeadlineConn {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if let Some(until) = self.until {
+            let remaining = until
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "project stream deadline; retry same ID",
+                    )
+                })?;
+            if let Err(error) = self.conn.set_read_timeout(Some(self.idle.min(remaining)))
+                && error.kind() != io::ErrorKind::InvalidInput
+            {
+                return Err(error);
+            }
+            // macos can report EINVAL on a closed peer; read its buffered bytes or EOF.
+        }
+        self.conn.read(bytes)
+    }
 }
 
 /// Connects without waiting long for a machine that went away.
@@ -184,7 +232,11 @@ enum Framing {
 
 fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
     let mut line = String::new();
-    if reader.read_line(&mut line)? == 0 {
+    let n = reader.take((16 << 10) + 1).read_line(&mut line)?;
+    if line.len() > 16 << 10 {
+        return Err(invalid("HTTP metadata line exceeds 16 KiB"));
+    }
+    if n == 0 {
         return Err(invalid("connection closed before the response ended"));
     }
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
@@ -306,6 +358,12 @@ mod tests {
     }
 
     #[test]
+    fn bounds_chunk_metadata() {
+        assert!(chunked(&format!("1;{}\r\nx\r\n0\r\n\r\n", "a".repeat(16 << 10))).is_err());
+        assert!(chunked(&format!("0\r\nTrailer: {}\r\n\r\n", "a".repeat(16 << 10))).is_err());
+    }
+
+    #[test]
     fn reads_status_and_framing() {
         let mut head = "HTTP/1.1 409 Conflict\r\nContent-Length: 12\r\nX: y\r\n\r\n".as_bytes();
         assert_eq!(read_status(&mut head).unwrap(), 409);
@@ -315,5 +373,64 @@ mod tests {
         ));
         let mut head = "Transfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n".as_bytes();
         assert!(matches!(read_headers(&mut head).unwrap(), Framing::Chunked));
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn total_deadline_interrupts_trickling_chunk_framing() {
+        for prefix in ["1;ext=", "1\r\nx", "0\r\nTrailer: ", "100\r\n"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
+            let task = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut input = BufReader::new(socket.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    input.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{prefix}"
+                )
+                .unwrap();
+                for _ in 0..30 {
+                    std::thread::sleep(Duration::from_millis(10));
+                    if socket.write_all(b"a").is_err() {
+                        break;
+                    }
+                }
+            });
+            let start = Instant::now();
+            let mut response = request_with_deadline(
+                &endpoint,
+                "GET",
+                "/",
+                "test",
+                None,
+                (Duration::from_secs(1), Duration::from_secs(1)),
+                Some(Duration::from_millis(70)),
+            )
+            .unwrap();
+            let error = response.body.read_to_end(&mut Vec::new()).unwrap_err();
+            assert!(matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ));
+            assert!(
+                start.elapsed() < Duration::from_millis(220),
+                "{prefix:?}: {:?}",
+                start.elapsed()
+            );
+            drop(response);
+            task.join().unwrap();
+        }
     }
 }
