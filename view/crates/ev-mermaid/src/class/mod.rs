@@ -18,6 +18,7 @@ use std::collections::HashMap;
 
 pub use parse::{Class, Config, Diagram, End, Member};
 
+use crate::draw::{self, GROUP_PAD, HAIRLINE, rect, text_items};
 use crate::label::{self, Label, decode_entities};
 use crate::layout::compound::{self, CEdge, CNode, Dir, RoutePoint};
 use crate::layout::layered::Options;
@@ -25,7 +26,7 @@ use crate::route::{self, Marker, circle};
 use crate::scene::{Anchor, Font, Item, Measure, Paint, Role, Scene, Seg, Stroke, Weight, pt};
 use crate::shapes::{RADIUS, end_side};
 use crate::source::Line;
-use crate::{Error, f32_of};
+use crate::{Error, f32_of, js_round};
 
 const SIZE: f64 = 14.;
 const NAME: Font = Font::sans(14., Weight::Semibold);
@@ -38,7 +39,6 @@ const MEMBER_LINE: f64 = 18.;
 const NODE_SEP: f64 = 40.;
 const EDGE_SEP: f64 = 16.;
 const RANK_SEP: f64 = 56.;
-const GROUP_PAD: f64 = 20.;
 const LOOP: f64 = 26.;
 const PAD_X: f64 = 12.;
 const TITLE_PAD: f64 = 8.;
@@ -266,11 +266,6 @@ struct EndAt {
     after: bool,
 }
 
-fn round(v: f64) -> f64 {
-    // JavaScript's Math.round: halves round up.
-    (v + 0.5).floor()
-}
-
 fn width(measure: &dyn Measure, text: &str, font: Font) -> f64 {
     f64::from(measure.width(text, font))
 }
@@ -340,7 +335,7 @@ fn class_view(c: &Class, hide_empty: bool, measure: &dyn Measure) -> View {
     #[allow(clippy::cast_precision_loss)] // classes have few annotations
     let title_h = 2. * TITLE_PAD
         + annotations.len() as f64 * TINY_HEIGHT
-        + label.height.max(round(SIZE * 1.5));
+        + label.height.max(js_round(SIZE * 1.5));
     let attributes_h = section(attributes.len());
     View {
         w: (inner + 2. * PAD_X).max(MIN_WIDTH),
@@ -359,12 +354,7 @@ fn class_view(c: &Class, hide_empty: bool, measure: &dyn Measure) -> View {
 pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
     let (gnodes, gedges) = graph(d);
     let n = gnodes.len();
-    let root_dir = match d.direction.as_str() {
-        "BT" => Dir::BottomTop,
-        "LR" => Dir::LeftRight,
-        "RL" => Dir::RightLeft,
-        _ => Dir::TopBottom,
-    };
+    let root_dir = Dir::named(&d.direction).unwrap_or(Dir::TopBottom);
     let mut children = vec![0usize; n];
     for g in &gnodes {
         if let Some(p) = g.parent {
@@ -401,21 +391,10 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
             Kind::Group(_) => {
                 let label = label::layout(&g.label, TITLE, measure, 4000.);
                 if children[i] > 0 {
-                    let mut c = CNode::new(0., 0.);
-                    c.is_group = true;
-                    c.pad_x = GROUP_PAD;
-                    c.pad_top = if label.height > 0. {
-                        label.height + 16.
-                    } else {
-                        GROUP_PAD
-                    };
-                    c.pad_bottom = GROUP_PAD;
-                    c.min_w = label.width + 2. * GROUP_PAD - 12.
-                        + if crossed[i] {
-                            (label.width + 24.).min(240.)
-                        } else {
-                            0.
-                        };
+                    let mut c = draw::titled_group(&label);
+                    if crossed[i] {
+                        c.min_w += (label.width + 24.).min(240.);
+                    }
                     (
                         View {
                             label,
@@ -505,13 +484,7 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
         };
         let (sw, ew) = (room(&e.title1), room(&e.title2));
         if s == t {
-            cnodes[s].w += 2.
-                * (LOOP
-                    + if label.width > 0. {
-                        label.width + 12.
-                    } else {
-                        0.
-                    });
+            cnodes[s].w += 2. * (LOOP + draw::room(label.width, 12.));
         } else {
             meet(s, 0, sw);
             meet(t, 2, ew);
@@ -519,16 +492,7 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
         start_room.push(sw);
         end_room.push(ew);
         let mut c = CEdge::new(s, t);
-        c.label_w = if label.width > 0. {
-            label.width + 12.
-        } else {
-            0.
-        };
-        c.label_h = if label.height > 0. {
-            label.height + 4.
-        } else {
-            0.
-        };
+        (c.label_w, c.label_h) = draw::label_room(&label);
         cedges.push(c);
         drawn.push(e);
         labels.push(label);
@@ -823,7 +787,7 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
         .first()
         .is_some_and(|g| matches!(g.kind, Kind::Group(_)))
     {
-        crate::flowchart::crossings(&cedges)
+        draw::crossings(&cedges)
     } else {
         HashMap::new()
     };
@@ -845,26 +809,14 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
         match g.kind {
             Kind::Group(_) => {
                 laid_groups.push((g.id.clone(), x - w / 2., y - h / 2., w, h));
-                clusters.push(rect(
-                    x - w / 2.,
-                    y - h / 2.,
-                    w,
-                    h,
-                    RADIUS,
-                    Some(Paint {
-                        role: Role::SurfaceAlt,
-                        alpha: 0.5,
-                    }),
-                    HAIRLINE,
-                ));
+                clusters.push(draw::group_frame(x - w / 2., y - h / 2., w, h, RADIUS));
                 let title_x = if c.is_group {
-                    crate::flowchart::title_x(c, view.label.width, &crossings)
+                    draw::title_x(c, view.label.width, &crossings)
                 } else {
                     c.x
                 };
                 let title_y = y - h / 2. + 8. + view.label.height / 2.;
-                let title =
-                    crate::flowchart::text_items(&view.label, title_x + ox, title_y, Role::Muted);
+                let title = text_items(&view.label, title_x + ox, title_y, Role::Muted);
                 if c.is_group && title_crossed(c, view.label.width, title_x, &crossings) {
                     // a title an edge runs through sits on a patch of its
                     // namespace's color, over the edges.
@@ -934,11 +886,11 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
                     fill: None,
                     stroke: HAIRLINE,
                 });
-                nodes_out.extend(crate::flowchart::text_items(&view.label, x, y, Role::Text));
+                nodes_out.extend(text_items(&view.label, x, y, Role::Text));
             }
             Kind::Interface(_) => {
                 laid_nodes.push((g.id.clone(), x, y, w, h));
-                nodes_out.extend(crate::flowchart::text_items(&view.label, x, y, Role::Text));
+                nodes_out.extend(text_items(&view.label, x, y, Role::Text));
             }
         }
     }
@@ -1004,33 +956,22 @@ pub fn layout(d: &Diagram, measure: &dyn Measure) -> Laid {
         if label.width > 0. {
             let (x, y) = (ce.label_x + ox, ce.label_y + oy);
             laid_labels.push((x, y));
-            let w = label.width + 8.;
-            labels_out.push(rect(
-                x - w / 2.,
-                y - label.height / 2.,
-                w,
-                label.height,
-                3.,
-                Some(Paint::solid(Role::Canvas)),
-                None,
-            ));
-            labels_out.extend(crate::flowchart::text_items(label, x, y, Role::Text));
+            labels_out.extend(draw::edge_label(label, x, y));
         }
     }
     let laid_cards: Vec<_> = cards
         .iter()
         .map(|(t, x, y)| (t.clone(), x + ox, y + oy))
         .collect();
-    for (text, x, y) in cards {
-        let p = pt(x + ox, y + oy);
-        labels_out.push(Item::Text {
-            x: p.x,
-            y: p.y,
-            text,
-            font: TINY,
-            role: Role::Muted,
-            anchor: Anchor::Middle,
-        });
+    for (card, x, y) in cards {
+        labels_out.push(draw::text(
+            x + ox,
+            y + oy,
+            card,
+            TINY,
+            Role::Muted,
+            Anchor::Middle,
+        ));
     }
 
     Laid {
@@ -1068,32 +1009,6 @@ fn title_crossed(c: &CNode, width: f64, x: f64, crossings: &HashMap<i64, Vec<f64
         .any(|&cx| cx > left && cx < left + c.w && (cx - x).abs() < width / 2. + 4.)
 }
 
-const HAIRLINE: Option<Stroke> = Some(Stroke {
-    role: Role::Border,
-    width: 1.,
-    dash: None,
-});
-
-fn rect(
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    radius: f64,
-    fill: Option<Paint>,
-    stroke: Option<Stroke>,
-) -> Item {
-    Item::Rect {
-        x: f32_of(x),
-        y: f32_of(y),
-        w: f32_of(w),
-        h: f32_of(h),
-        radius: f32_of(radius),
-        fill,
-        stroke,
-    }
-}
-
 fn draw_class(view: &View, x: f64, y: f64, out: &mut Vec<Item>) {
     let (w, h) = (view.w, view.h);
     let (left, top) = (x - w / 2., y - h / 2.);
@@ -1122,18 +1037,17 @@ fn draw_class(view: &View, x: f64, y: f64, out: &mut Vec<Item>) {
     }
     let mut ty = top + TITLE_PAD;
     for a in &view.annotations {
-        let p = pt(x, ty + TINY_HEIGHT / 2.);
-        out.push(Item::Text {
-            x: p.x,
-            y: p.y,
-            text: a.clone(),
-            font: TINY,
-            role: Role::Muted,
-            anchor: Anchor::Middle,
-        });
+        out.push(draw::text(
+            x,
+            ty + TINY_HEIGHT / 2.,
+            a.clone(),
+            TINY,
+            Role::Muted,
+            Anchor::Middle,
+        ));
         ty += TINY_HEIGHT;
     }
-    out.extend(crate::flowchart::text_items(
+    out.extend(text_items(
         &view.label,
         x,
         f64::midpoint(ty, first - TITLE_PAD),
@@ -1147,15 +1061,14 @@ fn draw_class(view: &View, x: f64, y: f64, out: &mut Vec<Item>) {
             } else {
                 SMALL
             };
-            let p = pt(left + PAD_X, mid);
-            out.push(Item::Text {
-                x: p.x,
-                y: p.y,
-                text: line.text.clone(),
+            out.push(draw::text(
+                left + PAD_X,
+                mid,
+                line.text.clone(),
                 font,
-                role: Role::Text,
-                anchor: Anchor::Start,
-            });
+                Role::Text,
+                Anchor::Start,
+            ));
             if line.classifier == Some('$') {
                 // a static member is underlined, just below its baseline.
                 let under = mid + f64::from(SMALL.size) * 0.35 + 1.5;

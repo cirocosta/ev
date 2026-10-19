@@ -14,14 +14,15 @@ use std::collections::HashMap;
 
 pub use parse::{Cardinality, Diagram};
 
+use crate::draw::{self, HAIRLINE, rect, text_items};
 use crate::label::{self, Label};
 use crate::layout::compound::{self, CEdge, CNode, Dir, RoutePoint};
 use crate::layout::layered::Options;
-use crate::route::{self, circle};
+use crate::route::{self, circle, sign};
 use crate::scene::{Anchor, Font, Item, Measure, Paint, Role, Scene, Seg, Stroke, Weight, pt};
-use crate::shapes::RADIUS;
+use crate::shapes::{RADIUS, end_side};
 use crate::source::Line;
-use crate::{Error, f32_of};
+use crate::{Error, f32_of, js_round};
 
 const NAME: Font = Font::sans(14., Weight::Regular);
 const ROW: Font = Font::sans(12., Weight::Regular);
@@ -44,7 +45,6 @@ const NO_WRAP: f64 = 1e6;
 const PORT_GAP: f64 = 18.;
 const PORT_MARGIN: f64 = 14.;
 const PAD: f64 = 8.;
-const GROUP_PAD: f64 = 20.;
 /// How far a marker reaches back along its line from the box it touches.
 const MARKER_LENGTH: f64 = 18.;
 
@@ -153,11 +153,6 @@ fn cell_text(raw: &str) -> String {
     output.join("").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-fn round(v: f64) -> f64 {
-    // JavaScript's Math.round: halves round up.
-    (v + 0.5).floor()
-}
-
 fn size_entity(
     entity: &parse::Entity,
     loops: &mut [Loop],
@@ -183,7 +178,7 @@ fn size_entity(
         reach = reach.max(if below { l.label_h } else { l.label_w });
     }
     let min_w = MIN_WIDTH.max(if below { bands + 8. } else { 0. });
-    let name_h = label.height.max(round(f64::from(NAME.size) * 1.5));
+    let name_h = label.height.max(js_round(f64::from(NAME.size) * 1.5));
     let mut view = View {
         label,
         w: 0.,
@@ -197,7 +192,7 @@ fn size_entity(
         view.w = (view.label.width + 2. * BOX_PAD_X).max(min_w);
         view.h = (name_h + 2. * BOX_PAD_Y).max(if below { 0. } else { bands + 8. });
     } else {
-        let row_line = round(f64::from(ROW.size) * 1.5);
+        let row_line = js_round(f64::from(ROW.size) * 1.5);
         let mut widths = [0.; 4];
         for a in &entity.attributes {
             let cells = [
@@ -329,16 +324,7 @@ pub fn layout(diagram: &Diagram, measure: &dyn Measure) -> Laid {
         ends.push((a, b));
         let label = label::layout_markdown(&r.label, EDGE, measure, 200.);
         let mut c = CEdge::new(a, b);
-        c.label_w = if label.width > 0. {
-            label.width + 12.
-        } else {
-            0.
-        };
-        c.label_h = if label.height > 0. {
-            label.height + 4.
-        } else {
-            0.
-        };
+        (c.label_w, c.label_h) = draw::label_room(&label);
         if a == b {
             loop_of.push(Some(loops[a].len()));
             loops[a].push(Loop {
@@ -353,12 +339,6 @@ pub fn layout(diagram: &Diagram, measure: &dyn Measure) -> Laid {
         cedges.push(c);
         labels.push(label);
     }
-    let dir_of = |name: Option<&str>| match name {
-        Some("BT") => Dir::BottomTop,
-        Some("LR") => Dir::LeftRight,
-        Some("RL") => Dir::RightLeft,
-        _ => Dir::TopBottom,
-    };
     // the direction a node is laid out in: its nearest subgraph's that sets
     // one, or the diagram's.
     let horizontal = |i: usize| {
@@ -378,7 +358,7 @@ pub fn layout(diagram: &Diagram, measure: &dyn Measure) -> Laid {
     let mut cnodes = Vec::new();
     for (i, node) in nodes.iter().enumerate() {
         let (view, mut c) = match *node {
-            Node::Group(g) => size_group(&diagram.groups[g], measure, dir_of),
+            Node::Group(g) => size_group(&diagram.groups[g], measure),
             Node::Entity(e) => {
                 size_entity(&diagram.entities[e], &mut loops[i], horizontal(i), measure)
             }
@@ -398,7 +378,7 @@ pub fn layout(diagram: &Diagram, measure: &dyn Measure) -> Laid {
     let size = compound::layout(
         &mut cnodes,
         &mut cedges,
-        dir_of(Some(diagram.direction.as_str())),
+        Dir::named(&diagram.direction).unwrap_or(Dir::TopBottom),
         &options,
     );
     spread_ends(&mut cedges, &cnodes, &views);
@@ -417,7 +397,7 @@ pub fn layout(diagram: &Diagram, measure: &dyn Measure) -> Laid {
     let height = (size.height + 2. * PAD).ceil();
 
     let crossings = if cnodes.iter().any(|c| c.is_group) {
-        crate::flowchart::crossings(&cedges)
+        draw::crossings(&cedges)
     } else {
         HashMap::new()
     };
@@ -427,7 +407,9 @@ pub fn layout(diagram: &Diagram, measure: &dyn Measure) -> Laid {
         if c.is_group {
             view.w = c.w;
             view.h = c.h;
-            draw_group(c, view, &crossings, &mut clusters);
+            let (frame, title) = draw::group(c, &view.label, &crossings);
+            clusters.push(frame);
+            clusters.extend(title);
         } else {
             draw_entity(c, view, &mut nodes_out);
         }
@@ -482,23 +464,14 @@ pub fn layout(diagram: &Diagram, measure: &dyn Measure) -> Laid {
     }
 }
 
-fn size_group(
-    group: &parse::Group,
-    measure: &dyn Measure,
-    dir_of: impl Fn(Option<&str>) -> Dir,
-) -> (View, CNode) {
+fn size_group(group: &parse::Group, measure: &dyn Measure) -> (View, CNode) {
     let label = label::layout_markdown(&group.title, NAME, measure, 4000.);
-    let mut c = CNode::new(0., 0.);
-    c.is_group = true;
-    c.dir = group.dir.as_deref().map(|d| dir_of(Some(d)));
-    c.pad_x = GROUP_PAD;
-    c.pad_top = if label.height > 0. {
-        label.height + 16.
-    } else {
-        GROUP_PAD
-    };
-    c.pad_bottom = GROUP_PAD;
-    c.min_w = (label.width + 2. * GROUP_PAD - 12.).max(MIN_WIDTH);
+    let mut c = draw::titled_group(&label);
+    c.dir = group
+        .dir
+        .as_deref()
+        .map(|d| Dir::named(d).unwrap_or(Dir::TopBottom));
+    c.min_w = c.min_w.max(MIN_WIDTH);
     let view = View {
         label,
         w: 0.,
@@ -511,65 +484,14 @@ fn size_group(
     (view, c)
 }
 
-fn draw_group(c: &CNode, view: &View, crossings: &HashMap<i64, Vec<f64>>, out: &mut Vec<Item>) {
-    out.push(rect(
-        c.x - c.w / 2.,
-        c.y - c.h / 2.,
-        c.w,
-        c.h,
-        RADIUS,
-        Some(Paint {
-            role: Role::SurfaceAlt,
-            alpha: 0.5,
-        }),
-        HAIRLINE,
-    ));
-    let x = crate::flowchart::title_x(c, view.label.width, crossings);
-    let y = c.y - c.h / 2. + 8. + view.label.height / 2.;
-    out.extend(crate::flowchart::text_items(&view.label, x, y, Role::Muted));
-}
-
-const HAIRLINE: Option<Stroke> = Some(Stroke {
-    role: Role::Border,
-    width: 1.,
-    dash: None,
-});
-
-fn rect(
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    radius: f64,
-    fill: Option<Paint>,
-    stroke: Option<Stroke>,
-) -> Item {
-    Item::Rect {
-        x: f32_of(x),
-        y: f32_of(y),
-        w: f32_of(w),
-        h: f32_of(h),
-        radius: f32_of(radius),
-        fill,
-        stroke,
-    }
-}
-
 /// A label's lines starting at `x`, the first line's middle at `y`.
 fn text_left(label: &Label, x: f64, y: f64, role: Role, out: &mut Vec<Item>) {
     let Some(font) = label.font else { return };
     let lh = f64::from(font.line_height());
     for (i, line) in label.lines.iter().enumerate() {
         #[allow(clippy::cast_precision_loss)] // cells have few lines
-        let p = pt(x, y + lh * i as f64);
-        out.push(Item::Text {
-            x: p.x,
-            y: p.y,
-            text: line.clone(),
-            font,
-            role,
-            anchor: Anchor::Start,
-        });
+        let y = y + lh * i as f64;
+        out.push(draw::text(x, y, line.clone(), font, role, Anchor::Start));
     }
 }
 
@@ -579,17 +501,12 @@ fn draw_entity(c: &CNode, view: &View, out: &mut Vec<Item>) {
     let surface = Some(Paint::solid(Role::Surface));
     if view.rows.is_empty() {
         out.push(rect(x0, y0, w, h, RADIUS, surface, HAIRLINE));
-        out.extend(crate::flowchart::text_items(
-            &view.label,
-            c.x,
-            c.y,
-            Role::Text,
-        ));
+        out.extend(text_items(&view.label, c.x, c.y, Role::Text));
         return;
     }
     out.push(rect(x0, y0, w, h, RADIUS, surface, HAIRLINE));
     let canvas = Some(Paint::solid(Role::Canvas));
-    let row_line = round(f64::from(ROW.size) * 1.5);
+    let row_line = js_round(f64::from(ROW.size) * 1.5);
     let mut y = y0 + view.head_h;
     let mut cells = Vec::new();
     for (r, row) in view.rows.iter().enumerate() {
@@ -617,7 +534,7 @@ fn draw_entity(c: &CNode, view: &View, out: &mut Vec<Item>) {
         stroke: HAIRLINE,
     });
     out.push(rect(x0, y0, w, h, RADIUS, None, HAIRLINE));
-    out.extend(crate::flowchart::text_items(
+    out.extend(text_items(
         &view.label,
         c.x,
         y0 + view.head_h / 2.,
@@ -713,12 +630,8 @@ fn spread_ends(cedges: &mut [CEdge], cnodes: &[CNode], views: &[View]) {
         }
         for (node, at, next) in [(ce.src, 0, 1), (ce.dst, n - 1, n - 2)] {
             let c = &cnodes[node];
-            let (dx, dy) = (ce.route[at].x - c.x, ce.route[at].y - c.y);
-            let side = if (dy.abs() - c.h / 2.).abs() < 0.5 {
-                if dy < 0. { 0 } else { 2 }
-            } else if (dx.abs() - c.w / 2.).abs() < 0.5 {
-                if dx < 0. { 3 } else { 1 }
-            } else {
+            let p = ce.route[at];
+            let Some(side) = end_side(p.x, p.y, c.x, c.y, c.w, c.h) else {
                 continue;
             };
             let toward = if side & 1 == 1 {
@@ -776,15 +689,6 @@ fn inset(p: &mut RoutePoint, view: &View, c: &CNode) {
         return;
     }
     let (dx, dy) = (p.x - c.x, p.y - c.y);
-    let sign = |v: f64| {
-        if v > 0. {
-            1.
-        } else if v < 0. {
-            -1.
-        } else {
-            0.
-        }
-    };
     if (c.w - view.w).abs() > f64::EPSILON && (dx.abs() - c.w / 2.).abs() < 0.5 {
         p.x -= sign(dx) * (c.w - view.w) / 2.;
     }
@@ -906,18 +810,11 @@ fn draw_edges(
         );
         paths.push(segs);
         if label.width > 0. {
-            let (x, y) = (cedges[i].label_x, cedges[i].label_y);
-            let w = label.width + 8.;
-            label_items.push(rect(
-                x - w / 2.,
-                y - label.height / 2.,
-                w,
-                label.height,
-                3.,
-                Some(Paint::solid(Role::Canvas)),
-                None,
+            label_items.extend(draw::edge_label(
+                label,
+                cedges[i].label_x,
+                cedges[i].label_y,
             ));
-            label_items.extend(crate::flowchart::text_items(label, x, y, Role::Text));
         }
     }
     (edges, label_items, paths)

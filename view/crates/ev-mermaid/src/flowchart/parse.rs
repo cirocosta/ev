@@ -98,16 +98,6 @@ pub fn parse(lines: &[Line]) -> Result<Graph, Error> {
     Ok(p.finish(dir))
 }
 
-fn direction(token: &str) -> Option<Dir> {
-    match token {
-        "TD" | "TB" => Some(Dir::TopBottom),
-        "BT" => Some(Dir::BottomTop),
-        "LR" => Some(Dir::LeftRight),
-        "RL" => Some(Dir::RightLeft),
-        _ => None,
-    }
-}
-
 fn header_dir(header: &Line) -> Result<Dir, Error> {
     let mut fields = header.text.split_whitespace();
     let kind = fields.next().unwrap_or("");
@@ -116,7 +106,7 @@ fn header_dir(header: &Line) -> Result<Dir, Error> {
     }
     match (fields.next(), fields.next()) {
         (None, _) => Ok(Dir::TopBottom),
-        (Some(token), None) => direction(token)
+        (Some(token), None) => Dir::named(token)
             .ok_or_else(|| Error::syntax(header.num, &format!("unknown direction {token}"))),
         _ => Err(Error::syntax(
             header.num,
@@ -269,7 +259,7 @@ impl Parser {
             "subgraph" => self.open_group(s),
             "end" if s.text == "end" => self.close_group(s),
             "direction" => {
-                let dir = s.text.split_whitespace().nth(1).and_then(direction);
+                let dir = s.text.split_whitespace().nth(1).and_then(Dir::named);
                 if let (Some(&g), Some(dir)) = (self.stack.last(), dir) {
                     self.groups[g].dir = Some(dir);
                 }

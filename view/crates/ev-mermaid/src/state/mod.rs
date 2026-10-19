@@ -19,17 +19,18 @@ use std::collections::HashMap;
 pub use graph::{Graph, Node, Shape};
 pub use parse::Diagram;
 
-use crate::flowchart::text_items;
+use crate::draw::{self, HAIRLINE, rect, text_items};
 use crate::label::{self, Label};
 use crate::layout::compound::{self, CEdge, CNode, Dir, RoutePoint};
 use crate::layout::layered::Options;
 use crate::route::{self, EdgePath, Marker, SideReach};
 use crate::scene::{Font, Item, Measure, Paint, Role, Scene, Seg, Stroke, Weight, pt};
+use crate::shapes::end_side;
 use crate::source::Line;
 use crate::{Error, f32_of};
 
-pub const FONT: Font = Font::sans(14., Weight::Regular);
-pub const SMALL: Font = Font::sans(12., Weight::Regular);
+const FONT: Font = Font::sans(14., Weight::Regular);
+const SMALL: Font = Font::sans(12., Weight::Regular);
 const NODE_SEP: f64 = 40.;
 const EDGE_SEP: f64 = 16.;
 const RANK_SEP: f64 = 44.;
@@ -107,26 +108,14 @@ struct View {
 }
 
 fn dir(name: Option<&str>) -> Dir {
-    match name {
-        Some("BT") => Dir::BottomTop,
-        Some("LR") => Dir::LeftRight,
-        Some("RL") => Dir::RightLeft,
-        _ => Dir::TopBottom,
-    }
+    name.and_then(Dir::named).unwrap_or(Dir::TopBottom)
 }
 
 fn group(d: Dir, pad_x: f64, pad_top: f64, pad_bottom: f64) -> CNode {
-    let mut c = CNode::new(0., 0.);
-    c.is_group = true;
-    c.dir = Some(d);
-    c.pad_x = pad_x;
-    c.pad_top = pad_top;
-    c.pad_bottom = pad_bottom;
-    c
-}
-
-fn text(raw: &str, font: Font, measure: &dyn Measure, wrap: f64) -> Label {
-    label::layout(raw, font, measure, wrap)
+    CNode {
+        dir: Some(d),
+        ..CNode::group(pad_x, pad_top, pad_bottom)
+    }
 }
 
 /// Where each node of a state diagram went, for tests to compare with
@@ -392,7 +381,7 @@ fn size_state(cx: &mut Ctx<'_>, i: usize, degree: i32) -> CNode {
     let mut c = None;
     match view.kind {
         K::Composite => {
-            view.label = text(&node.label, FONT, measure, 4000.);
+            view.label = label::layout(&node.label, FONT, measure, 4000.);
             view.title_h = if view.label.height > 0. {
                 view.label.height + 12.
             } else {
@@ -412,18 +401,18 @@ fn size_state(cx: &mut Ctx<'_>, i: usize, degree: i32) -> CNode {
         }
         K::Hidden => {}
         K::Note => {
-            view.label = text(&node.label, SMALL, measure, WRAP.max(NOTE_WRAP));
+            view.label = label::layout(&node.label, SMALL, measure, WRAP.max(NOTE_WRAP));
             view.w = view.label.width + 24.;
             view.h = view.label.height + 16.;
         }
         K::State | K::Described => {
-            view.label = text(&node.label, FONT, measure, WRAP);
+            view.label = label::layout(&node.label, FONT, measure, WRAP);
             let mut width = view.label.width;
             let mut height = view.label.height + 2. * PAD_Y;
             if view.kind == K::Described {
                 height += 14.;
                 for line in &node.description {
-                    let l = text(
+                    let l = label::layout(
                         if line.is_empty() { " " } else { line },
                         SMALL,
                         measure,
@@ -498,12 +487,8 @@ fn edges(cx: &mut Ctx<'_>, index: &HashMap<&str, usize>) -> Edges {
             continue;
         };
         let (mut src, mut dst) = (src0, dst0);
-        let label = text(&edge.label, SMALL, cx.measure, WRAP);
-        let label_w = if label.width > 0. {
-            label.width + 12.
-        } else {
-            0.
-        };
+        let label = label::layout(&edge.label, SMALL, cx.measure, WRAP);
+        let (label_w, label_h) = draw::label_room(&label);
         if src == dst {
             loops.count[src] += 1;
             loops.width[src] = loops.width[src].max(label_w);
@@ -519,12 +504,7 @@ fn edges(cx: &mut Ctx<'_>, index: &HashMap<&str, usize>) -> Edges {
         }
         drawn.push(e);
         let mut c = CEdge::new(src, dst);
-        c.label_w = label_w;
-        c.label_h = if label.height > 0. {
-            label.height + 4.
-        } else {
-            0.
-        };
+        (c.label_w, c.label_h) = (label_w, label_h);
         cedges.push(c);
         labels.push(label);
     }
@@ -638,32 +618,6 @@ struct Out {
     nodes: Vec<Item>,
     notes: Vec<Item>,
 }
-
-fn rect(
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    radius: f64,
-    fill: Option<Paint>,
-    stroke: Option<Stroke>,
-) -> Item {
-    Item::Rect {
-        x: f32_of(x),
-        y: f32_of(y),
-        w: f32_of(w),
-        h: f32_of(h),
-        radius: f32_of(radius),
-        fill,
-        stroke,
-    }
-}
-
-const HAIRLINE: Option<Stroke> = Some(Stroke {
-    role: Role::Border,
-    width: 1.,
-    dash: None,
-});
 
 const DASHED: Option<Stroke> = Some(Stroke {
     role: Role::Border,
@@ -821,18 +775,8 @@ fn draw_nodes(cx: &Ctx<'_>, cedges: &[CEdge], width: f64, height: f64, out: &mut
         match view.kind {
             K::Composite => {
                 let (left, top) = (x - c.w / 2., y - c.h / 2.);
-                out.clusters.push(rect(
-                    left,
-                    top,
-                    c.w,
-                    c.h,
-                    CORNER,
-                    Some(Paint {
-                        role: Role::SurfaceAlt,
-                        alpha: 0.5,
-                    }),
-                    HAIRLINE,
-                ));
+                out.clusters
+                    .push(draw::group_frame(left, top, c.w, c.h, CORNER));
                 if view.title_h > 0. {
                     out.clusters.push(line(
                         left,
@@ -1085,7 +1029,7 @@ fn draw_edges(
     loops: &Loops,
     out: &mut Out,
 ) -> Vec<Vec<Seg>> {
-    let side = |p: RoutePoint, c: &CNode| crate::shapes::end_side(p.x, p.y, c.x, c.y, c.w, c.h);
+    let side = |p: RoutePoint, c: &CNode| end_side(p.x, p.y, c.x, c.y, c.w, c.h);
     let mut reach = SideReach::default();
     for (i, ce) in cedges.iter().enumerate() {
         if ce.src == ce.dst || ce.route.len() < 2 || cx.graph.edges[drawn[i]].dashed {
@@ -1141,18 +1085,8 @@ fn draw_edges(
         out.edges.extend(end.draw(ex, ey, edx, edy, Role::Line));
         paths.push(path.segs);
         if label.width > 0. {
-            let (x, y) = (ce.label_x + PAD, ce.label_y + PAD);
-            let w = label.width + 8.;
-            out.labels.push(rect(
-                x - w / 2.,
-                y - label.height / 2.,
-                w,
-                label.height,
-                3.,
-                Some(Paint::solid(Role::Canvas)),
-                None,
-            ));
-            out.labels.extend(text_items(label, x, y, Role::Text));
+            out.labels
+                .extend(draw::edge_label(label, ce.label_x + PAD, ce.label_y + PAD));
         }
     }
     paths
@@ -1168,7 +1102,7 @@ fn edge_path(
     anchors: &HashMap<usize, usize>,
     reach: &SideReach,
 ) -> EdgePath {
-    let side = |p: RoutePoint, c: &CNode| crate::shapes::end_side(p.x, p.y, c.x, c.y, c.w, c.h);
+    let side = |p: RoutePoint, c: &CNode| end_side(p.x, p.y, c.x, c.y, c.w, c.h);
     let mut r = ce.route.clone();
     let last = r.len() - 1;
     let leaves = reach.of(ce.src, side(r[0], &cx.cnodes[ce.src]));

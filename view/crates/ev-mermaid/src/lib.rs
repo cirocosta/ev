@@ -1,8 +1,9 @@
 //! Mermaid diagrams, parsed and laid out natively into a plain scene of
 //! boxes, paths, and lines of text that a window paints.
 //!
-//! Flowcharts, sequence, state, ER, and class diagrams are supported; other diagram types
-//! and unsupported syntax return an [`Error`] that says what is wrong.
+//! Flowcharts, sequence, state, ER, and class diagrams are supported;
+//! other diagram types and unsupported syntax return an [`Error`] that
+//! says what is wrong.
 //! Text is measured through [`Measure`], so the layout fits the fonts the
 //! window draws with. Input is bounded: see [`source`] for the limits.
 //!
@@ -13,6 +14,7 @@
 use std::fmt;
 
 pub mod class;
+mod draw;
 pub mod er;
 pub mod flowchart;
 mod label;
@@ -119,6 +121,11 @@ pub fn render(source: &str, measure: &dyn Measure) -> Result<Scene, Error> {
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) fn f32_of(v: f64) -> f32 {
     v as f32
+}
+
+/// JavaScript's `Math.round`, as Pele rounds: halves round up.
+pub(crate) fn js_round(v: f64) -> f64 {
+    (v + 0.5).floor()
 }
 
 #[cfg(test)]

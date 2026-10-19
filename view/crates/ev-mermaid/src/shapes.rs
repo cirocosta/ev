@@ -4,7 +4,8 @@
 //! Ported from Pele's `src/svg/shapes.ts` (MIT, see NOTICE), for the
 //! shapes that flowchart syntax names and the dots of state diagrams.
 
-use crate::route::circle;
+use crate::draw::rect;
+use crate::route::{KAPPA, circle};
 use crate::scene::{Item, Paint, Role, Seg, Stroke, pt};
 
 pub const PAD_X: f64 = 18.;
@@ -198,18 +199,7 @@ impl Shape {
             stroke,
         };
         let shape = |segs: Vec<Seg>| Item::Path { segs, fill, stroke };
-        let rect = |radius: f64| {
-            #[allow(clippy::cast_possible_truncation)] // scene units
-            Item::Rect {
-                x: (x - w / 2.) as f32,
-                y: (y - h / 2.) as f32,
-                w: w as f32,
-                h: h as f32,
-                radius: radius as f32,
-                fill,
-                stroke,
-            }
-        };
+        let rect = |radius: f64| rect(x - w / 2., y - h / 2., w, h, radius, fill, stroke);
         let poly = |points: &[(f64, f64)]| {
             let mut segs: Vec<Seg> = points
                 .iter()
@@ -320,7 +310,6 @@ fn cylinder(
     fill: Option<Paint>,
     stroke: Option<Stroke>,
 ) -> Vec<Item> {
-    const K: f64 = 0.552_284_75;
     let rx = w / 2.;
     let ry = cap(w);
     let top = y - h / 2. + ry;
@@ -330,13 +319,13 @@ fn cylinder(
         let (sx, ex) = (x + from * rx, x - from * rx);
         [
             Seg::Cubic(
-                pt(sx, cy + dir * ry * K),
-                pt(x + from * rx * K, cy + dir * ry),
+                pt(sx, cy + dir * ry * KAPPA),
+                pt(x + from * rx * KAPPA, cy + dir * ry),
                 pt(x, cy + dir * ry),
             ),
             Seg::Cubic(
-                pt(x - from * rx * K, cy + dir * ry),
-                pt(ex, cy + dir * ry * K),
+                pt(x - from * rx * KAPPA, cy + dir * ry),
+                pt(ex, cy + dir * ry * KAPPA),
                 pt(ex, cy),
             ),
         ]

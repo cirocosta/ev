@@ -13,6 +13,9 @@ use crate::layout::layered::ease;
 use crate::scene::{Item, Paint, Point, Role, Seg, Stroke, pt};
 
 pub const ARROW: f64 = 8.;
+/// How far the handles of a cubic arc reach to draw a quarter circle, by
+/// its radius.
+pub const KAPPA: f64 = 0.552_284_75;
 /// How far the handles of a wide turn reach along its two legs.
 const HANDLE: f64 = 0.62;
 /// How far an edge runs straight before a marker at its end.
@@ -92,8 +95,7 @@ pub fn circle(cx: f64, cy: f64, r: f64) -> Vec<Seg> {
 
 /// An ellipse as four cubic arcs.
 pub fn ellipse(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<Seg> {
-    const K: f64 = 0.552_284_75;
-    let (kx, ky) = (rx * K, ry * K);
+    let (kx, ky) = (rx * KAPPA, ry * KAPPA);
     vec![
         Seg::Move(pt(cx + rx, cy)),
         Seg::Cubic(pt(cx + rx, cy + ky), pt(cx + kx, cy + ry), pt(cx, cy + ry)),
@@ -144,7 +146,7 @@ fn sign_or_one(v: f64) -> f64 {
     }
 }
 
-fn sign(v: f64) -> f64 {
+pub(crate) fn sign(v: f64) -> f64 {
     if v > 0. {
         1.
     } else if v < 0. {

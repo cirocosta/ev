@@ -11,22 +11,22 @@ use std::collections::HashMap;
 
 pub use parse::{End, Graph, Stroke as LinkStroke};
 
+use crate::draw::{self, room, text_items};
 use crate::label::{self, Label};
 use crate::layout::compound::{self, CEdge, CNode, Dir, RoutePoint};
 use crate::layout::layered::Options;
 use crate::route::{self, LoopNode, Marker, SideReach};
-use crate::scene::{Anchor, Font, Item, Measure, Paint, Role, Scene, Stroke, Weight, pt};
+use crate::scene::{Font, Item, Measure, Role, Scene, Stroke, Weight};
 use crate::shapes::{self, Shape};
 use crate::source::Line;
 use crate::{Error, f32_of};
 
-pub const NODE_FONT: Font = Font::sans(14., Weight::Regular);
-pub const EDGE_FONT: Font = Font::sans(12., Weight::Regular);
-pub const GROUP_FONT: Font = Font::sans(13., Weight::Regular);
+const NODE_FONT: Font = Font::sans(14., Weight::Regular);
+const EDGE_FONT: Font = Font::sans(12., Weight::Regular);
+const GROUP_FONT: Font = Font::sans(13., Weight::Regular);
 const NODE_SEP: f64 = 40.;
 const EDGE_SEP: f64 = 16.;
 const RANK_SEP: f64 = 48.;
-const GROUP_PAD: f64 = 20.;
 const LOOP: f64 = 26.;
 const WRAP: f64 = 200.;
 /// The room around the drawing.
@@ -90,11 +90,6 @@ pub fn draw(graph: &Graph, measure: &dyn Measure) -> Scene {
     scene
 }
 
-/// Room for a label: its size and padding, or none without one.
-fn room(size: f64, pad: f64) -> f64 {
-    if size > 0. { size + pad } else { 0. }
-}
-
 /// The groups first, then the nodes, as Pele lists them, sized around
 /// their labels.
 fn views(graph: &Graph, measure: &dyn Measure) -> (Vec<View>, Vec<CNode>) {
@@ -102,17 +97,8 @@ fn views(graph: &Graph, measure: &dyn Measure) -> (Vec<View>, Vec<CNode>) {
     let mut cnodes = Vec::new();
     for group in &graph.groups {
         let title = label::layout(&group.title, GROUP_FONT, measure, 4000.);
-        let mut c = CNode::new(0., 0.);
-        c.is_group = true;
+        let mut c = draw::titled_group(&title);
         c.dir = group.dir;
-        c.pad_x = GROUP_PAD;
-        c.pad_top = if title.height > 0. {
-            title.height + 16.
-        } else {
-            GROUP_PAD
-        };
-        c.pad_bottom = GROUP_PAD;
-        c.min_w = title.width + 2. * GROUP_PAD - 12.;
         c.parent = group.parent;
         views.push(View {
             label: title,
@@ -175,8 +161,7 @@ fn edges(
         }
         let mut c = CEdge::new(src, dst);
         c.minlen = edge.length;
-        c.label_w = room(label.width, 12.);
-        c.label_h = room(label.height, 4.);
+        (c.label_w, c.label_h) = draw::label_room(&label);
         cedges.push(c);
         labels.push(label);
     }
@@ -189,28 +174,16 @@ fn draw_groups(groups: &[CNode], views: &[View], cedges: &[CEdge], scene: &mut S
     let crossings = if groups.is_empty() {
         HashMap::new()
     } else {
-        crossings(cedges)
+        draw::crossings(cedges)
     };
     let mut titles = Vec::new();
     for (c, view) in groups.iter().zip(views) {
         if c.w <= 0. {
             continue;
         }
-        scene.items.push(Item::Rect {
-            x: f32_of(c.x - c.w / 2.),
-            y: f32_of(c.y - c.h / 2.),
-            w: f32_of(c.w),
-            h: f32_of(c.h),
-            radius: f32_of(shapes::RADIUS),
-            fill: Some(Paint {
-                role: Role::SurfaceAlt,
-                alpha: 0.5,
-            }),
-            stroke: Some(Stroke::solid(Role::Border, 1.)),
-        });
-        let x = title_x(c, view.label.width, &crossings);
-        let y = c.y - c.h / 2. + 8. + view.label.height / 2.;
-        titles.extend(text_items(&view.label, x, y, Role::Muted));
+        let (frame, title) = draw::group(c, &view.label, &crossings);
+        scene.items.push(frame);
+        titles.extend(title);
     }
     titles
 }
@@ -316,19 +289,7 @@ fn draw_edges(
                 .extend(edge.head.draw(ex, ey, edx, edy, Role::Line));
         }
         if label.width > 0. {
-            // the label sits on a patch of the background, so the line stops
-            // short of its text.
-            let w = label.width + 8.;
-            label_items.push(Item::Rect {
-                x: f32_of(label_x - w / 2.),
-                y: f32_of(label_y - label.height / 2.),
-                w: f32_of(w),
-                h: f32_of(label.height),
-                radius: 3.,
-                fill: Some(Paint::solid(Role::Canvas)),
-                stroke: None,
-            });
-            label_items.extend(text_items(label, label_x, label_y, Role::Text));
+            label_items.extend(draw::edge_label(label, label_x, label_y));
         }
     }
     scene.items.extend(label_items);
@@ -351,80 +312,10 @@ fn inset_end(p: &mut RoutePoint, view: &View, c: &CNode) {
     }
 }
 
-/// The x of every route point, by its rounded y: where edges cross the
-/// top borders of groups.
-pub(crate) fn crossings(cedges: &[CEdge]) -> HashMap<i64, Vec<f64>> {
-    let mut out: HashMap<i64, Vec<f64>> = HashMap::new();
-    for e in cedges {
-        for p in &e.route {
-            #[allow(clippy::cast_possible_truncation)] // diagram coordinates are small
-            out.entry(p.y.round() as i64).or_default().push(p.x);
-        }
-    }
-    out
-}
-
-/// Where a group's title sits along its top so that edges entering there
-/// do not cross it: at the left, the middle, or the right.
-pub(crate) fn title_x(c: &CNode, width: f64, crossings: &HashMap<i64, Vec<f64>>) -> f64 {
-    let left = c.x - c.w / 2.;
-    let half = width / 2.;
-    let candidates = [
-        left + GROUP_PAD - 6. + half,
-        c.x,
-        left + c.w - GROUP_PAD + 6. - half,
-    ];
-    if width == 0. {
-        return c.x;
-    }
-    #[allow(clippy::cast_possible_truncation)] // diagram coordinates are small
-    let Some(xs) = crossings.get(&((c.y - c.h / 2.).round() as i64)) else {
-        return candidates[0];
-    };
-    let mut best = candidates[0];
-    let mut best_gap = -1.;
-    for x in candidates {
-        let gap = xs
-            .iter()
-            .filter(|&&cx| cx > left && cx < left + c.w)
-            .map(|cx| (cx - x).abs() - half)
-            .fold(f64::INFINITY, f64::min);
-        if gap >= 6. {
-            return x;
-        }
-        if gap > best_gap + 0.5 {
-            best_gap = gap;
-            best = x;
-        }
-    }
-    best
-}
-
-/// A label's lines as text items centered at `(x, y)`.
-pub(crate) fn text_items(label: &Label, x: f64, y: f64, role: Role) -> Vec<Item> {
-    let Some(font) = label.font else {
-        return Vec::new();
-    };
-    label
-        .line_centers(y)
-        .map(|(cy, line)| {
-            let p = pt(x, cy);
-            Item::Text {
-                x: p.x,
-                y: p.y,
-                text: line.to_string(),
-                font,
-                role,
-                anchor: Anchor::Middle,
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::FixedWidth;
+    use crate::scene::{FixedWidth, Paint};
     use crate::source::prepare;
 
     fn scene(source: &str) -> Scene {
