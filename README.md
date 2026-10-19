@@ -76,6 +76,51 @@ ev stop                    # stop the local server
 `--permissions ask` asks before each command, write, and edit. The
 default, `full-access`, does not ask.
 
+## Skills
+
+Skills are reusable instructions in `SKILL.md` files. Put personal skills
+under `~/.ev/skills` (`EV_HOME/skills` when set), and project skills under
+`.ev/skills` or `skills`. ev also discovers project skills under
+`.gx/skills`, `.agents/skills`, `.codex/skills`, `.claude/skills`,
+`.opencode/skills`, `.claw/skills`, and `.fx/skills`. It searches the
+session directory and its ancestors below the server user's home.
+Only the native ev directory is searched for personal skills.
+
+For example, save this as `.ev/skills/review/SKILL.md`:
+
+```markdown
+---
+name: review
+description: Review changed code for correctness and missing tests.
+---
+Read the diff and its callers. Report concrete defects with file paths
+and line numbers. Run the relevant tests before making a claim.
+```
+
+Start a new session after adding a skill. The model sees each skill's
+name, description, and exact location. It can load the instructions and
+relative resources with the read-only `skill` tool. To load a skill
+explicitly, name it with `$review`:
+
+```sh
+ev ask 'Use $review to check the current diff'
+```
+
+YAML metadata is optional; the directory name is the fallback name.
+Duplicate names remain separate: use an exact advertised location instead
+of `$name` to select one. Malformed files are skipped with a warning in
+the session instructions. Files must be regular UTF-8 text of at most
+64 KiB. Discovery skips `.git`, `node_modules`, and directories four
+levels below each skill root; it does not follow nested directory symlinks.
+
+The catalog is recorded when a session starts. Loaded bodies are recorded
+as messages; explicitly named skills stay available through compaction
+within that turn. A later turn that names the skill reads its file again.
+At most 16 skills and 1 MiB of explicit skill context can load per turn,
+including steering input. Skills follow the user's instructions and
+permission settings. On another machine, skills load from that server's
+filesystem.
+
 ## Other machines
 
 With [Tailscale](https://tailscale.com), there is nothing to set up. Use ev

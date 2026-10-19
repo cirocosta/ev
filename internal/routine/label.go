@@ -250,6 +250,8 @@ func messageLines(m *event.Message) []string {
 	switch {
 	case m.Memory != nil:
 		// what ev showed the model of its memory says nothing new.
+	case m.Skill != "":
+		// skill text is context, not words of the person.
 	case m.Role == llm.User:
 		lines = append(lines, "person: "+clip(m.Text, partBytes))
 	case m.Role == llm.Assistant:

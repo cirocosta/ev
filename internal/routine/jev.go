@@ -386,6 +386,7 @@ func split(events []event.Event) ([]string, []event.Message) {
 	for _, e := range events {
 		switch {
 		case e.Message == nil:
+		case e.Message.Skill != "":
 		case e.Message.Role == llm.User:
 			users = append(users, e.Message.Text)
 		default:
@@ -456,7 +457,7 @@ func firstUser(events []event.Event) string {
 }
 
 func userText(e event.Event) string {
-	if e.Message != nil && e.Message.Role == llm.User {
+	if e.Message != nil && e.Message.Role == llm.User && e.Message.Skill == "" {
 		return e.Message.Text
 	}
 	return ""
@@ -466,7 +467,7 @@ func userText(e event.Event) string {
 func clarification(before []event.Event) []EvidenceMessage {
 	var asked, answered string
 	for _, e := range before {
-		if e.Message == nil {
+		if e.Message == nil || e.Message.Skill != "" {
 			continue
 		}
 		switch {

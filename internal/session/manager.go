@@ -17,6 +17,7 @@ import (
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/memory"
 	"github.com/cirocosta/ev/internal/shell"
+	"github.com/cirocosta/ev/internal/skill"
 	"github.com/cirocosta/ev/internal/tool"
 )
 
@@ -117,6 +118,11 @@ func (m *Manager) create(
 	if err := validCreate(id, cwd, parent); err != nil {
 		return nil, err
 	}
+	instructions := projectInstructions(cwd, m.deps.UserHome, m.deps.ConfigDir)
+	catalog, warnings := skill.Discover(cwd, m.deps.UserHome, m.deps.ConfigDir)
+	for _, warning := range warnings {
+		instructions += "\nSkill discovery warning (skipped): " + warning
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if s, err := m.getLocked(id); !errors.Is(err, ErrNotFound) {
@@ -136,7 +142,8 @@ func (m *Manager) create(
 	err = s.appendLocked(event.Event{Type: event.TypeSession, Session: &event.Session{
 		ID:           id,
 		Cwd:          cwd,
-		Instructions: projectInstructions(cwd, m.deps.UserHome, m.deps.ConfigDir),
+		Instructions: instructions,
+		Skills:       catalog,
 		Settings:     settings,
 		Parent:       parent,
 		Routine:      links.Routine,

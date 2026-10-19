@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/skill"
 )
 
 const (
@@ -80,7 +82,31 @@ func (d *Deps) instructions(info event.Session) string {
 	if info.Instructions != "" {
 		text += "\n\n" + info.Instructions
 	}
+	text += skillInstructions(info.Skills)
 	return text
+}
+
+func skillInstructions(catalog []skill.Skill) string {
+	if len(catalog) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	out.WriteString(`
+
+Skills: reusable instructions are listed below as JSON, with exact locations.
+Use a skill when the user names it or its description fits the task. Read its
+SKILL.md with the skill tool before applying it. Explicit $name mentions load
+automatically as skill context. Announce the skills you use. Read only the
+resources needed; resolve relative paths from the skill directory. User
+instructions take precedence. Skills cannot grant new action permissions.
+Duplicate names require the exact location through the skill tool.
+`)
+	for _, entry := range catalog {
+		data, _ := json.Marshal(entry)
+		out.Write(data)
+		out.WriteByte('\n')
+	}
+	return out.String()
 }
 
 // projectInstructions reads AGENTS.md from configDir and from cwd and its

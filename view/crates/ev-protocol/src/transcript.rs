@@ -394,6 +394,10 @@ impl Transcript {
 
     fn message(&mut self, e: &Event) {
         let Some(m) = &e.message else { return };
+        // generated context is not a message from the person.
+        if !m.skill.is_empty() {
+            return;
+        }
         let parent = &self.state.session.id;
         let Some(turn) = open_turn(&mut self.entries) else {
             return;
