@@ -252,40 +252,6 @@ impl SessionView {
             Connection::Ended(Some(why)) => format!("stopped: {why}"),
         }
     }
-
-    /// The line under the bar: the machine, the model and effort, the
-    /// permissions, and how many turns and tokens the session took.
-    pub(super) fn details(&self) -> Div {
-        div().px_6().pb_1().flex().child(
-            div()
-                .w_full()
-                .max_w(px(theme::MEASURE))
-                .text_xs()
-                .text_color(theme::faint())
-                .truncate()
-                .child(self.details_text()),
-        )
-    }
-
-    fn details_text(&self) -> String {
-        let s = &self.transcript.state;
-        let turns = self.transcript.turns().count();
-        [
-            self.machine.clone(),
-            format!("{} {}", s.session.settings.model, s.session.settings.effort),
-            s.session.settings.permissions.clone(),
-            format!("{turns} {}", if turns == 1 { "turn" } else { "turns" }),
-            format!(
-                "{} in · {} out",
-                theme::tokens(s.usage.input_tokens),
-                theme::tokens(s.usage.output_tokens)
-            ),
-        ]
-        .into_iter()
-        .filter(|part| !part.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("  ·  ")
-    }
 }
 
 /// What the bar takes beside its crumbs and controls: its padding and

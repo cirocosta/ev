@@ -431,7 +431,6 @@ impl SessionView {
                             .min_h_0()
                             .border_t_1()
                             .border_color(theme::border())
-                            .child(div().pt_3().child(self.details()))
                             .children(self.goal_line(&view))
                             .children(strip)
                             .child(transcript)
