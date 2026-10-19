@@ -425,7 +425,7 @@ impl Render for MachineView {
 /// The share of memory in use, when the machine reports what is
 /// available.
 #[allow(clippy::cast_precision_loss)] // a share needs no precision
-fn used(host: &Host) -> Option<f64> {
+pub(crate) fn used(host: &Host) -> Option<f64> {
     (host.mem_total > 0 && host.mem_available > 0 && host.mem_available <= host.mem_total)
         .then(|| (host.mem_total - host.mem_available) as f64 / host.mem_total as f64)
 }
@@ -536,12 +536,12 @@ fn counts(c: Counts, shells: u32) -> String {
 
 /// Bytes as gigabytes with one decimal: `3.5`.
 #[allow(clippy::cast_precision_loss)] // shown with one decimal
-fn gigabytes(n: u64) -> String {
+pub(crate) fn gigabytes(n: u64) -> String {
     format!("{:.1}", n as f64 / (1u64 << 30) as f64)
 }
 
 /// An uptime in its two largest units: `37d 4h`, `5h 12m`, `8m`.
-fn uptime(seconds: u64) -> String {
+pub(crate) fn uptime(seconds: u64) -> String {
     let (d, h, m) = (
         seconds / 86_400,
         seconds % 86_400 / 3600,

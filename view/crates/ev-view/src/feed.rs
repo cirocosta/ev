@@ -28,6 +28,8 @@ pub struct MachineSessions {
     /// Why the machine missed the last listing, while `sessions` holds
     /// what it listed before, so its rows neither vanish nor move.
     pub stale: Option<String>,
+    /// When the machine last answered a listing.
+    pub heard: Option<Instant>,
 }
 
 /// Lists the sessions of every server every few seconds, finding the
@@ -88,6 +90,7 @@ fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
                     sessions: Err("listing panicked".into()),
                     activity: None,
                     stale: None,
+                    heard: None,
                 })
             })
             .collect()
@@ -101,11 +104,13 @@ fn list_one(server: &Server) -> MachineSessions {
         Ok(_) => server.client.activity(ACTIVITY_WINDOW).ok().flatten(),
         Err(_) => None,
     };
+    let heard = sessions.is_ok().then(Instant::now);
     MachineSessions {
         server: server.clone(),
         sessions,
         activity,
         stale: None,
+        heard,
     }
 }
 
@@ -267,6 +272,7 @@ mod tests {
                 .map_err(String::from),
             activity: None,
             stale: None,
+            heard: sessions.is_ok().then(Instant::now),
         }
     }
 
@@ -300,6 +306,7 @@ mod tests {
         assert!(first[0].stale.is_none());
         let failed = remember(&mut known, vec![machine("xps", Err("timeout"))]);
         assert_eq!(ids(&failed[0]), ["a", "b"]);
+        assert_eq!(failed[0].heard, first[0].heard, "it was last heard before");
         assert_eq!(failed[0].stale.as_deref(), Some("timeout"));
         let back = remember(&mut known, vec![machine("xps", Ok(&["c"]))]);
         assert_eq!(ids(&back[0]), ["c"]);

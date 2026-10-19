@@ -18,6 +18,7 @@ mod card;
 pub(crate) mod fixture;
 #[cfg(test)]
 mod idle;
+mod machine_card;
 #[cfg(feature = "perf")]
 pub mod perf;
 mod place;
@@ -833,7 +834,14 @@ impl Root {
             Err(_) => 0,
         };
         let page = name.clone();
+        let hover_key = machine_card::key(&name);
+        let card = (self.card.as_ref() == Some(&hover_key) && self.placing.is_none())
+            .then(|| self.machine_card(m, cx));
         clickable(gpui::ElementId::Name(format!("machine/{name}").into()))
+            .relative()
+            .on_hover(cx.listener(move |root, on: &bool, _, cx| {
+                root.hovered(hover_key.clone(), *on, cx);
+            }))
             .h(px(28.))
             .px_2()
             .flex()
@@ -878,6 +886,7 @@ impl Root {
                             .child(chevron(open)),
                     ),
             )
+            .children(card)
             .into_any_element()
     }
 
