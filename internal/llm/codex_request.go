@@ -43,6 +43,8 @@ type responseItem struct {
 	Content   []responsePart `json:"content,omitzero"`
 	// replay is the raw item of finished reasoning, sent back next turn.
 	replay json.RawMessage
+	// streamed collects a call's argument deltas until they arrive whole.
+	streamed []byte
 }
 
 type responsePart struct {

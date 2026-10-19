@@ -578,3 +578,23 @@ func TestCodexSendsOnlyTheLatestImages(t *testing.T) {
 		t.Fatalf("no note for an older image: %s", body)
 	}
 }
+
+// TestCodexArgumentDeltas joins a call's argument deltas when nothing
+// sends them whole.
+func TestCodexArgumentDeltas(t *testing.T) {
+	s := codexStream{stream: &recorder{}, items: make(map[int]responseItem)}
+	for _, e := range []string{
+		`{"type":"response.output_item.added","output_index":0,` +
+			`"item":{"type":"function_call","call_id":"c1","name":"read","arguments":"{"}}`,
+		`{"type":"response.function_call_arguments.delta","output_index":0,"delta":"\"p\""}`,
+		`{"type":"response.function_call_arguments.delta","output_index":0,"delta":":1}"}`,
+	} {
+		if _, err := s.consume([]byte(e)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := s.response().Message.ToolCalls
+	if len(calls) != 1 || string(calls[0].Arguments) != `{"p":1}` {
+		t.Fatalf("tool calls = %+v", calls)
+	}
+}

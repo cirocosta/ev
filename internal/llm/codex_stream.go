@@ -139,11 +139,15 @@ func (s *codexStream) recordArguments(event responseEvent) error {
 		return errors.New("function arguments have no preceding call")
 	}
 	if event.Type == "response.function_call_arguments.done" {
-		item.Arguments = event.Arguments
+		item.Arguments, item.streamed = event.Arguments, nil
 	} else {
-		item.Arguments += event.Delta
+		// appending to a string would copy all of it on every delta.
+		if item.streamed == nil {
+			item.streamed = []byte(item.Arguments)
+		}
+		item.streamed = append(item.streamed, event.Delta...)
 	}
-	if len(item.Arguments) > 4<<20 {
+	if max(len(item.Arguments), len(item.streamed)) > 4<<20 {
 		return errors.New("function arguments exceed byte limit")
 	}
 	s.items[event.OutputIndex] = item
@@ -169,11 +173,7 @@ func (s *codexStream) response() Response {
 		item := s.items[index]
 		switch item.Type {
 		case "function_call":
-			message.ToolCalls = append(message.ToolCalls, ToolCall{
-				ID:        item.CallID,
-				Name:      item.Name,
-				Arguments: json.RawMessage(item.Arguments),
-			})
+			message.ToolCalls = append(message.ToolCalls, item.call())
 		case "message":
 			for _, part := range item.Content {
 				final.WriteString(part.Text + part.Refusal)
@@ -190,6 +190,16 @@ func (s *codexStream) response() Response {
 		message.Replay = &Replay{Model: s.model, Items: replay}
 	}
 	return Response{Message: message, Usage: s.usage, Stats: s.stats()}
+}
+
+// call is the tool call of a function call item, with the arguments
+// streamed so far when they never arrived whole.
+func (item responseItem) call() ToolCall {
+	arguments := json.RawMessage(item.Arguments)
+	if item.streamed != nil {
+		arguments = item.streamed
+	}
+	return ToolCall{ID: item.CallID, Name: item.Name, Arguments: arguments}
 }
 
 // stats measures the first output from the start of the call.
