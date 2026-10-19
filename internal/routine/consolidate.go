@@ -70,7 +70,11 @@ func (c *Consolidate) Targets(context.Context) ([]Target, error) {
 	}
 	add("machine", c.Store.Facts(event.LevelMachine, "", false), minFacts)
 	for key := range c.Store.Digests() {
-		add("project-"+hash(key), c.Store.Facts(event.LevelProject, key, false), minFacts)
+		// every server holds the project; one tidies it, so that they
+		// neither repeat the model's work nor rewrite each other.
+		if c.Store.Steward(key) == c.Store.Machine {
+			add("project-"+hash(key), c.Store.Facts(event.LevelProject, key, false), minFacts)
+		}
 	}
 	if c.Sessions != nil {
 		for _, s := range c.Sessions() {
@@ -243,7 +247,7 @@ func (c *Consolidate) apply(s scope, plan Consolidation) Consolidated {
 	var done Consolidated
 	in := func(id string) (event.Fact, bool) {
 		i := slices.IndexFunc(s.facts, func(f event.Fact) bool { return f.ID == id })
-		if i < 0 {
+		if i < 0 || s.session == "" && !c.unchanged(s.facts[i]) {
 			return event.Fact{}, false
 		}
 		return s.facts[i], true
@@ -276,10 +280,16 @@ func (c *Consolidate) merge(plan Consolidation, in func(string) (event.Fact, boo
 // survivorFirst orders ids with the fact that keeps the merged text
 // first, and reports whether the merge may go ahead.
 func survivorFirst(ids []string, in func(string) (event.Fact, bool)) ([]string, bool) {
+	var unique []string
+	for _, id := range ids {
+		if !slices.Contains(unique, id) {
+			unique = append(unique, id)
+		}
+	}
+	ids = unique
 	if len(ids) < 2 || !all(ids, in) {
 		return nil, false
 	}
-	ids = slices.Clone(ids)
 	pinned := 0
 	for i, id := range ids {
 		if f, _ := in(id); f.Pinned {
@@ -310,7 +320,7 @@ func (c *Consolidate) mergeInto(ids []string, text, reason string) bool {
 func (c *Consolidate) rewrite(plan Consolidation, in func(string) (event.Fact, bool)) int {
 	n := 0
 	for _, r := range plan.Rewrite {
-		if _, ok := in(r.ID); !ok {
+		if f, ok := in(r.ID); !ok || f.Pinned {
 			continue
 		}
 		text := r.Text
@@ -372,6 +382,13 @@ func (s scope) promotion(level string) (string, bool) {
 		return s.project, true
 	}
 	return "", false
+}
+
+// unchanged reports whether the store still holds f as the run read it:
+// a person's edit while the model thought wins over the model's plan.
+func (c *Consolidate) unchanged(f event.Fact) bool {
+	now, ok := c.Store.Get(f.ID)
+	return ok && !now.Forgotten && now.Updated.Equal(f.Updated)
 }
 
 func all(ids []string, in func(string) (event.Fact, bool)) bool {
