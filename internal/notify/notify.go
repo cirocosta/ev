@@ -326,8 +326,13 @@ func words(line string, n int) string {
 
 func join(parts ...string) string {
 	var kept []string
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
+	for i, p := range parts {
+		p = strings.TrimSpace(p)
+		if i < len(parts)-1 && !strings.HasSuffix(p, "...") {
+			// a title that ends a sentence still joins with a colon.
+			p = strings.TrimSuffix(p, ".")
+		}
+		if p != "" {
 			kept = append(kept, p)
 		}
 	}

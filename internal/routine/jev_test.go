@@ -229,7 +229,7 @@ func TestJevVerdicts(t *testing.T) {
 		{"continue", 0.9, event.VerdictNotDone, "Part of the requested work is not done"},
 		{"awaiting-user", 0.9, event.VerdictUncertain, "The next step needs your decision or approval"},
 		{"blocked", 0.9, event.VerdictUncertain, "Completion cannot be judged safely from the transcript"},
-		{"finish", 0.55, event.VerdictUncertain, "Leans done, but only 55% sure"},
+		{"finish", 0.55, event.VerdictUncertain, "Probably done, but only 55% sure"},
 	} {
 		v := answer(tc.choice, tc.confidence).verdict()
 		if v.Verdict != tc.verdict || v.Reason != tc.reason {
@@ -288,5 +288,22 @@ func TestReadKey(t *testing.T) {
 	}
 	if key, err := ReadKey(path); err != nil || key != "k" {
 		t.Errorf("key %q, %v", key, err)
+	}
+}
+
+// TestAContinuationIsJudgedByItsRequest audits a turn that Jev's own
+// Continue started against the request it continues, never the steer.
+func TestAContinuationIsJudgedByItsRequest(t *testing.T) {
+	events := []event.Event{sessionEvent(auditedID, nil)}
+	events = append(events, turn("t1", event.Done,
+		message(llm.User, "Add sub(a, b) and run the tests"),
+		message(llm.Assistant, "Added sub."))...)
+	events = append(events, turn("t2", event.Done,
+		message(llm.User, ContinuePrompt(&event.Verdict{Reason: "Checks did not run"})),
+		message(llm.Assistant, "Ran the tests; they pass."))...)
+	last, _ := lastTurn(events)
+	evidence := JevEvidence(events, last)
+	if evidence.Objective != "Add sub(a, b) and run the tests" || len(evidence.UserUpdates) != 0 {
+		t.Errorf("objective %q, updates %q", evidence.Objective, evidence.UserUpdates)
 	}
 }
