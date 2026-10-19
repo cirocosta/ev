@@ -898,7 +898,7 @@ impl Root {
         for slot in slots(by_project(&top, keys), shown) {
             let (key, members) = match slot {
                 Slot::Archived(n) => {
-                    let label = format!("{n} archived projects");
+                    let label = archived_projects(n);
                     let key = "projects".to_string();
                     out.push(SideRow::new(INDENT, Side::Archived { key, label, shown }));
                     continue;
@@ -965,7 +965,7 @@ impl Root {
         for slot in slots(by_project(&top, keys), shown) {
             let (key, members) = match slot {
                 Slot::Archived(n) => {
-                    let label = format!("{n} archived projects");
+                    let label = archived_projects(n);
                     let key = archive.clone();
                     out.push(SideRow::new(
                         2. * INDENT,
@@ -2359,6 +2359,15 @@ impl Render for Root {
                         .size_0(),
                 )
             })
+    }
+}
+
+/// The label of the row that holds `n` archived projects.
+fn archived_projects(n: usize) -> String {
+    if n == 1 {
+        "1 archived project".into()
+    } else {
+        format!("{n} archived projects")
     }
 }
 
