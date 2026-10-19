@@ -344,7 +344,7 @@ func (m *Manager) resumeManaged(id string) (*Session, error) {
 	return s, err
 }
 
-func (m *Manager) recoverRuntime(ctx context.Context, id string) (*Session, error) {
+func (m *Manager) recoverRuntime(_ context.Context, id string) (*Session, error) {
 	p, err := recoverPending(m.path(id))
 	if err != nil {
 		return nil, err

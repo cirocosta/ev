@@ -677,11 +677,14 @@ func TestWorkspaceIsConfiguredAsAClone(t *testing.T) {
 		"core.logallrefupdates": "true",
 		"remote.origin.fetch":   "+refs/heads/*:refs/remotes/origin/*",
 	} {
-		if got := strings.TrimSpace(fixtureGit(t, w.Path, "config", "--local", "--get", key)); got != want {
+		if got := strings.TrimSpace(
+			fixtureGit(t, w.Path, "config", "--local", "--get", key),
+		); got != want {
 			t.Fatalf("%s = %q, want %q", key, got, want)
 		}
 	}
-	if out, err := exec.Command("git", "-C", w.Path, "config", "--local", "--get", "core.hooksPath").Output(); err == nil {
+	if out, err := exec.Command("git", "-C", w.Path, "config", "--local", "--get", "core.hooksPath").
+		Output(); err == nil {
 		t.Fatalf("hooks disabled: %q", out)
 	}
 	if err := p.Verify(ctx, w, RecipeKey(w, base)); err != nil {
