@@ -112,6 +112,13 @@
       "samples": 60,
       "provisional": true
     },
+    "session.rename": {
+      "p50_us": 1244,
+      "p95_us": 1317,
+      "max_us": 1546,
+      "samples": 120,
+      "provisional": true
+    },
     "session.stream": {
       "p50_us": 965,
       "p95_us": 1022,
