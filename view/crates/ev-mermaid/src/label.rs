@@ -169,6 +169,24 @@ pub fn clean(text: &str) -> String {
     out
 }
 
+/// Decodes the entities in `text`, and nothing else.
+pub(crate) fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if (c == '&' || c == '#')
+            && let Some((decoded, used)) = entity(rest)
+        {
+            out.push(decoded);
+            rest = &rest[used..];
+            continue;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// Decodes an HTML entity (`&amp;`) or Mermaid's form (`#quot;`, `#35;`)
 /// at the start of `s`.
 fn entity(s: &str) -> Option<(char, usize)> {

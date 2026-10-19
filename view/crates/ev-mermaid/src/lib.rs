@@ -1,7 +1,7 @@
 //! Mermaid diagrams, parsed and laid out natively into a plain scene of
 //! boxes, paths, and lines of text that a window paints.
 //!
-//! Flowcharts, sequence, state, and ER diagrams are supported; other diagram types
+//! Flowcharts, sequence, state, ER, and class diagrams are supported; other diagram types
 //! and unsupported syntax return an [`Error`] that says what is wrong.
 //! Text is measured through [`Measure`], so the layout fits the fonts the
 //! window draws with. Input is bounded: see [`source`] for the limits.
@@ -12,6 +12,7 @@
 
 use std::fmt;
 
+pub mod class;
 pub mod er;
 pub mod flowchart;
 mod label;
@@ -70,6 +71,7 @@ pub enum Diagram {
     Sequence(sequence::Diagram),
     State(state::Diagram),
     Er(er::Diagram),
+    Class(class::Diagram),
 }
 
 /// Parses `source`. This is cheap next to laying it out, so a caller can
@@ -82,6 +84,13 @@ pub fn parse(source: &str) -> Result<Diagram, Error> {
         "sequenceDiagram" => sequence::parse(&lines).map(Diagram::Sequence),
         "stateDiagram" | "stateDiagram-v2" => state::parse(&lines).map(Diagram::State),
         "erDiagram" => er::parse(&lines).map(Diagram::Er),
+        "classDiagram" | "classDiagram-v2" => {
+            let config = class::Config {
+                hierarchical: source::setting(source, "hierarchicalNamespaces").unwrap_or(true),
+                hide_empty: source::setting(source, "hideEmptyMembersBox").unwrap_or(false),
+            };
+            class::parse(&lines, config).map(Diagram::Class)
+        }
         _ => Err(Error::Unsupported(
             keyword.trim_end_matches(':').to_string(),
         )),
@@ -96,6 +105,7 @@ impl Diagram {
             Diagram::Sequence(diagram) => sequence::draw(diagram, measure),
             Diagram::State(diagram) => state::draw(diagram, measure),
             Diagram::Er(diagram) => er::draw(diagram, measure),
+            Diagram::Class(diagram) => class::draw(diagram, measure),
         }
     }
 }
@@ -117,10 +127,7 @@ mod tests {
 
     #[test]
     fn names_unsupported_diagrams() {
-        let err = render("classDiagram\n  A <|-- B", &FixedWidth(0.6)).expect_err("unsupported");
-        assert_eq!(
-            err.to_string(),
-            "classDiagram diagrams are not supported yet"
-        );
+        let err = render("gantt\n  title A", &FixedWidth(0.6)).expect_err("unsupported");
+        assert_eq!(err.to_string(), "gantt diagrams are not supported yet");
     }
 }
