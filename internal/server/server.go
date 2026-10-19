@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -163,6 +164,8 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("GET /v1/sessions/{id}/events", h.events)
 	mux.HandleFunc("GET /v1/sessions/{id}/changes", h.changes)
 	mux.HandleFunc("POST /v1/sessions/{id}/input", h.input)
+	mux.HandleFunc("POST /v1/sessions/{id}/blobs", h.upload)
+	mux.HandleFunc("GET /v1/sessions/{id}/blobs/{ref}", h.download)
 	mux.HandleFunc("POST /v1/sessions/{id}/interrupt", h.interrupt)
 	mux.HandleFunc("POST /v1/sessions/{id}/decide", h.decide)
 	mux.HandleFunc("POST /v1/sessions/{id}/answer", h.answer)
@@ -321,6 +324,47 @@ func (h *handler) input(w http.ResponseWriter, r *http.Request) {
 	if s, client, ok := h.target(w, r, &input); ok {
 		done(w, s.Submit(client, input))
 	}
+}
+
+// upload stores the request body, an image, as an attachment of the
+// session and answers its description, which a later input names.
+func (h *handler) upload(w http.ResponseWriter, r *http.Request) {
+	s, _, ok := h.target(w, r, nil)
+	if !ok {
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, session.MaxBlob))
+	if err != nil {
+		fail(w, http.StatusRequestEntityTooLarge, CodeInvalid, fmt.Errorf(
+			"an attachment may have at most %d MB: %w", session.MaxBlob>>20, err,
+		))
+		return
+	}
+	attachment, err := s.PutBlob(data)
+	if err != nil {
+		failWith(w, err)
+		return
+	}
+	reply(w, attachment)
+}
+
+// download answers the bytes of an attachment. They never change, so
+// clients may keep them.
+func (h *handler) download(w http.ResponseWriter, r *http.Request) {
+	s, _, ok := h.target(w, r, nil)
+	if !ok {
+		return
+	}
+	data, err := s.Blob(r.PathValue("ref"))
+	if err != nil {
+		failWith(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", http.DetectContentType(data))
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
 }
 
 func (h *handler) changes(w http.ResponseWriter, r *http.Request) {

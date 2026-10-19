@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/shell"
 	"github.com/cirocosta/ev/internal/tool"
 )
@@ -53,6 +54,8 @@ type Session struct {
 	approving chan struct{}
 	// asking holds a token while a question waits, as approving does.
 	asking chan struct{}
+	// blobs holds the session's attachments; it has its own lock.
+	blobs *blobs
 
 	mu         sync.Mutex
 	state      event.State
@@ -297,11 +300,25 @@ func (s *Session) claimLocked(client string) {
 	})
 }
 
+// PutBlob stores an attachment for a later input and describes it.
+func (s *Session) PutBlob(data []byte) (llm.Attachment, error) {
+	return s.blobs.put(data)
+}
+
+// Blob reads a stored attachment by its ref.
+func (s *Session) Blob(ref string) ([]byte, error) {
+	return s.blobs.get(ref)
+}
+
 // Submit accepts input from client. A retried input with a known id is
 // accepted again without effect, even from a client that lost control
 // since. Input with a review gets the review's text. An idle session
 // starts a turn.
 func (s *Session) Submit(client string, input event.Input) error {
+	input, err := s.prepare(input)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Seen(input.ID) {
@@ -315,14 +332,6 @@ func (s *Session) Submit(client string, input event.Input) error {
 			"input needs an id of 32 lowercase hex characters and a mode of steer or queue",
 		)
 	}
-	if input.Review != nil {
-		if err := input.Review.Check(); err != nil {
-			return err
-		}
-		// the model reads the review as the server writes it, whatever
-		// text the client sent.
-		input.Text = input.Review.Text()
-	}
 	if err := s.appendLocked(event.Event{Type: event.TypeInput, Input: &input}); err != nil {
 		return err
 	}
@@ -330,6 +339,23 @@ func (s *Session) Submit(client string, input event.Input) error {
 		s.startTurnLocked()
 	}
 	return nil
+}
+
+// prepare writes what the server owns of an input: the text of its
+// review and the descriptions of its attachments. It reads the blob
+// store, so it runs before the lock: disk work never holds the session.
+func (s *Session) prepare(input event.Input) (event.Input, error) {
+	if input.Review != nil {
+		if err := input.Review.Check(); err != nil {
+			return input, err
+		}
+		// the model reads the review as the server writes it, whatever
+		// text the client sent.
+		input.Text = input.Review.Text()
+	}
+	attachments, err := s.blobs.resolve(input.Attachments)
+	input.Attachments = attachments
+	return input, err
 }
 
 // Configure switches the model or effort from the next turn on. A change

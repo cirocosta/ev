@@ -44,7 +44,7 @@ func (s *Session) startTurnLocked() {
 
 func (s *Session) deliverLocked(input event.Input) error {
 	return s.appendLocked(event.Event{Type: event.TypeMessage, Message: &event.Message{
-		Message: llm.Message{Role: llm.User, Text: input.Text},
+		Message: llm.Message{Role: llm.User, Text: input.Text, Attachments: input.Attachments},
 		Input:   input.ID,
 	}})
 }
@@ -86,6 +86,7 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		Instructions: s.deps.instructions(info),
 		Session:      info.ID,
 		Window:       s.deps.Window(settings.Model),
+		Blob:         s.blobs.get,
 	}
 	host := &turn{s: s}
 	call := tool.Call{
