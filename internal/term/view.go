@@ -46,6 +46,9 @@ type View struct {
 	// live region shows it.
 	streamed  event.Streamed
 	streaming bool
+	// spoken holds the human transcript of voice inputs by input id, so
+	// that a delegation shows as what the person said.
+	spoken map[string]string
 }
 
 // ViewOptions configure a view.
@@ -62,6 +65,7 @@ func NewView(out io.Writer, o ViewOptions) *View {
 		color:    o.Color,
 		markdown: o.Markdown,
 		calls:    make(map[string]llm.ToolCall),
+		spoken:   make(map[string]string),
 	}
 }
 
@@ -94,6 +98,12 @@ func (v *View) Apply(e event.Event) error {
 		err = v.line(grey, "earlier conversation compacted")
 	case event.TypeClose:
 		err = v.line(grey, "session closed")
+	case event.TypeInput:
+		if voice := e.Input.Voice; voice != nil {
+			v.spoken[e.Input.ID] = voice.Human
+		}
+	case event.TypeVoice:
+		err = v.voice(e.Voice)
 	}
 	if e.Seq != 0 {
 		v.lastTime = e.Time
@@ -107,6 +117,12 @@ func (v *View) message(m *event.Message, at time.Time) error {
 		return v.line(grey, recallLine(m.Memory))
 	case m.Skill != "":
 		return v.line(grey, "loaded skill: "+m.Skill)
+	case m.Voice:
+		return v.line(grey, "voice discussion added to the context")
+	case m.Role == llm.User && v.spoken[m.Input] != "":
+		human := v.spoken[m.Input]
+		delete(v.spoken, m.Input)
+		return v.userLine("(voice) "+human, nil)
 	case m.Role == llm.User:
 		return v.userLine(m.Text, m.Attachments)
 	case m.Role == llm.Assistant:
@@ -264,6 +280,20 @@ func (v *View) turnEnd(end *event.TurnEnd) error {
 		return v.line(red, "error: "+end.Error)
 	}
 	return nil
+}
+
+// voice prints a voice attachment's start and end and its spoken lines,
+// quieter than typed input.
+func (v *View) voice(e *event.Voice) error {
+	switch {
+	case e.Action == event.VoiceStart:
+		return v.line(grey, "voice started")
+	case e.Action == event.VoiceEnd:
+		return v.line(grey, "voice ended")
+	case e.Role == event.VoiceUser:
+		return v.line(grey, "  you said: "+strings.TrimSpace(e.Text))
+	}
+	return v.line(grey, "  voice: "+strings.TrimSpace(e.Text))
 }
 
 func (v *View) line(color, text string) error {
