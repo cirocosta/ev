@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::cards::clickable;
-use crate::flame::{Chart, Frame, Kind, Model};
+use crate::flame::{Chart, Frame, Kind, Model, Span};
 use crate::session::SessionView;
 use crate::theme;
 
@@ -131,10 +131,11 @@ impl Panel {
             .map(Hover::Break)
     }
 
-    /// What the line under the panel says.
-    fn detail(&self, model: &Model) -> Option<String> {
+    /// What the line under the panel says; `span` makes the text of the
+    /// span under the pointer.
+    pub fn detail(&self, model: &Model, span: impl FnOnce(&Span) -> String) -> Option<String> {
         match self.hover? {
-            Hover::Span(i) => model.chart.spans.get(i).map(|s| s.detail.to_string()),
+            Hover::Span(i) => model.chart.spans.get(i).map(span),
             Hover::Break(i) => model
                 .chart
                 .breaks
@@ -216,7 +217,14 @@ impl SessionView {
     }
 }
 
-pub fn render(panel: &Panel, model: &Rc<Model>, view: &Entity<SessionView>) -> AnyElement {
+/// Draws the panel; `detail` is what the line under it says, if not
+/// the hint.
+pub fn render(
+    panel: &Panel,
+    model: &Rc<Model>,
+    detail: Option<String>,
+    view: &Entity<SessionView>,
+) -> AnyElement {
     let rows = if panel.graph {
         cells(&model.graph, &panel.path)
             .iter()
@@ -293,7 +301,7 @@ pub fn render(panel: &Panel, model: &Rc<Model>, view: &Entity<SessionView>) -> A
         .text_xs()
         .text_color(theme::faint())
         .truncate()
-        .child(panel.detail(model).unwrap_or_else(|| hint.into()));
+        .child(detail.unwrap_or_else(|| hint.into()));
     let frame = div()
         .w_full()
         .max_w(px(theme::MEASURE))
