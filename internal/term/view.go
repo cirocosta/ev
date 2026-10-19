@@ -109,7 +109,7 @@ func (v *View) message(m *event.Message, at time.Time) error {
 	case m.Memory != nil:
 		return v.line(grey, recallLine(m.Memory))
 	case m.Role == llm.User:
-		return v.userLine(m.Text)
+		return v.userLine(m.Text, m.Attachments)
 	case m.Role == llm.Assistant:
 		return v.assistant(m)
 	case m.Role == llm.Tool:
@@ -122,12 +122,33 @@ func (v *View) message(m *event.Message, at time.Time) error {
 	return nil
 }
 
-func (v *View) userLine(text string) error {
+func (v *View) userLine(text string, attachments []llm.Attachment) error {
 	if err := v.flush(); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(v.out, "\n%s\n\n", v.style(user, "> "+Sanitize(text)))
+	var images strings.Builder
+	for _, a := range attachments {
+		images.WriteString("\n" + v.style(grey, "  "+attachmentLabel(a)))
+	}
+	_, err := fmt.Fprintf(v.out, "\n%s%s\n\n", v.style(user, "> "+Sanitize(text)), images.String())
 	return err
+}
+
+// attachmentLabel names an image a user sent, with its size.
+func attachmentLabel(a llm.Attachment) string {
+	return fmt.Sprintf("[image: %s, %s]", Sanitize(a.Name), size(a.Size))
+}
+
+// size writes a byte count as a reader would, such as 820 KB or 1.2 MB.
+func size(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%d KB", (n+512)>>10)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }
 
 func (v *View) assistant(m *event.Message) error {
