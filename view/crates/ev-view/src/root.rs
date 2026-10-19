@@ -112,7 +112,10 @@ pub struct Root {
     /// Where the moving dots are, and the view that animates them.
     spots: Spots,
     halos: Entity<Halos>,
-    sidebar_view: Entity<Sidebar>,
+    sidebar_view: Entity<Part>,
+    /// The main pane with no session open, a view of its own like the
+    /// sidebar, so that a frame of the halos does not build it again.
+    empty_view: Entity<Part>,
     /// The notifications of every machine, and the views that draw them,
     /// each of its own, so that a notification redraws only them.
     pub(crate) inbox: Entity<Inbox>,
@@ -142,11 +145,8 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Self {
         let me = cx.entity();
-        let sidebar_view = cx.new(|cx| Sidebar {
-            root: me.downgrade(),
-            renders: 0,
-            _root: cx.observe(&me, |_, _, cx| cx.notify()),
-        });
+        let sidebar_view = cx.new(|cx| Part::new(&me, Root::draw_sidebar, cx));
+        let empty_view = cx.new(|cx| Part::new(&me, Root::empty_state, cx));
         let spots = Spots::default();
         let halos = cx.new(|_| Halos::new(spots.clone()));
         let inbox = cx.new(|_| Inbox::new());
@@ -221,6 +221,7 @@ impl Root {
             bell,
             center,
             subscriptions: inbox_events,
+            empty_view,
             #[cfg(test)]
             probe: None,
             _machines: task,
@@ -1167,13 +1168,18 @@ impl Root {
     /// default settings, and opens it.
     /// The main pane with no session open: what to do next, in a calm
     /// centered card, with the actions that help most right now.
-    fn empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn empty_state(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let all = self
+            .machines
+            .as_ref()
+            .map(|m| entries(m))
+            .unwrap_or_default();
         let (title, body) = match &self.machines {
             Err(_) => (
                 "No ev server",
                 "Start one with ev serve on this machine; the window finds it on its own.",
             ),
-            Ok(machines) if entries(machines).is_empty() => (
+            Ok(_) if all.is_empty() => (
                 "No sessions yet",
                 "Start a session in a project, here or on any machine of the cluster.",
             ),
@@ -1183,21 +1189,13 @@ impl Root {
             ),
         };
         // the newest live project whose Auto choice can start a session.
-        let start = self.machines.as_ref().ok().and_then(|machines| {
-            let all = entries(machines);
-            let keys = Keys::new(&all);
-            all.iter().filter(|e| !archived(e.1)).find_map(|e| {
-                let key = keys.of(e.1);
-                let choice = self.placements.projects.get(&key)?.auto()?;
-                Some((key, choice.machine.clone(), choice.cwd.clone()?))
-            })
+        let keys = Keys::new(&all);
+        let start = all.iter().filter(|e| !archived(e.1)).find_map(|e| {
+            let key = keys.of(e.1);
+            let choice = self.placements.projects.get(&key)?.auto()?;
+            Some((key, choice.machine.clone(), choice.cwd.clone()?))
         });
-        let waiting = self.machines.as_ref().map_or(0, |machines| {
-            entries(machines)
-                .iter()
-                .filter(|&&(m, s)| attention::mark(m, s, Some(&self.seen)).needs_you())
-                .count()
-        });
+        let waiting = self.needing(&all);
         let mut actions = div().flex().items_center().gap_2();
         let mut caption = None;
         if let Some((key, machine, cwd)) = start {
@@ -2133,7 +2131,12 @@ impl Render for Root {
                 .h_full()
                 .child(cached(view))
                 .into_any_element(),
-            None => self.empty_state(cx),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(cached(AnyView::from(self.empty_view.clone())))
+                .into_any_element(),
         };
         let mut style = StyleRefinement::default();
         style.size.width = Some(px(SIDEBAR).into());
@@ -2190,21 +2193,37 @@ impl Render for Root {
 /// The sidebar's width.
 const SIDEBAR: f32 = 272.;
 
-/// The sidebar as a view of its own, drawn by the root: a frame of the
-/// halos or of the session reuses it, and it draws again only when the
-/// root changes.
-struct Sidebar {
+/// A part of the window as a view of its own, drawn by the root, such as
+/// the sidebar: a frame of the halos or of the session reuses it, and it
+/// draws again only when the root changes.
+struct Part {
     root: WeakEntity<Root>,
+    draw: fn(&mut Root, &mut Context<Root>) -> AnyElement,
     /// How many times it drew, for tests.
     renders: usize,
     _root: Subscription,
 }
 
-impl Render for Sidebar {
+impl Part {
+    fn new(
+        root: &Entity<Root>,
+        draw: fn(&mut Root, &mut Context<Root>) -> AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            root: root.downgrade(),
+            draw,
+            renders: 0,
+            _root: cx.observe(root, |_, _, cx| cx.notify()),
+        }
+    }
+}
+
+impl Render for Part {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
         self.root
-            .update(cx, Root::draw_sidebar)
+            .update(cx, self.draw)
             .unwrap_or_else(|_| div().into_any_element())
     }
 }
