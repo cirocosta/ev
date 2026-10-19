@@ -96,14 +96,16 @@ pub(super) fn shells_noun(n: usize) -> &'static str {
     if n == 1 { "shell" } else { "shells" }
 }
 
-/// One machine's sessions by project, named as the sidebar names them.
+/// One page by project, using the full listing to resolve repository names.
 pub fn machine_projects<'a>(
     machine: &'a str,
     sessions: &'a [SessionInfo],
+    page: &'a [SessionInfo],
 ) -> Vec<(String, Vec<&'a SessionInfo>)> {
     let all: Vec<Entry> = sessions.iter().map(|s| (machine, s)).collect();
     let keys = Keys::new(&all);
-    by_project(&all, &keys)
+    let page: Vec<Entry> = page.iter().map(|s| (machine, s)).collect();
+    by_project(&page, &keys)
         .into_iter()
         .map(|(key, members)| {
             (
