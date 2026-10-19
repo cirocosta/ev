@@ -197,7 +197,7 @@ impl Root {
     /// The sidebar's rows: the projects across machines, then the cluster
     /// of machines, each under a header that folds it; and where `place`
     /// is among them.
-    fn side_rows(&self, place: Option<&Reveal>) -> (Vec<SideRow>, Option<usize>) {
+    pub(super) fn side_rows(&self, place: Option<&Reveal>) -> (Vec<SideRow>, Option<usize>) {
         let mut out = Vec::new();
         if let Some(attempt) = &self.project_attempt {
             out.push(SideRow::new(
