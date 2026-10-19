@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 pub use follow::Signal;
 pub use http::Endpoint;
-pub use memory::{FactChange, FactDraft, MemoryList, Proposal};
+pub use memory::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
 pub use notify::{
     Action, Notification, NotifySignal, Target, Verdict, VerdictEvidence, VerdictUsage,
 };

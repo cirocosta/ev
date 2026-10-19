@@ -291,8 +291,16 @@ impl Transcript {
     /// result just arrived.
     fn index_memory(&mut self, e: &Event) {
         let Some(m) = &e.message else { return };
+        // most messages carry no memory: they cost nothing here.
+        if m.memory.is_none() && m.facts.as_ref().is_none_or(|f| f.memory.is_none()) {
+            return;
+        }
         let entry = self.entries.len().saturating_sub(1);
-        let Some(Entry::Turn(turn)) = self.entries.last() else {
+        let Some(Entry::Turn(turn)) = self
+            .entries
+            .last()
+            .filter(|e| matches!(e, Entry::Turn(turn) if turn.end.is_none()))
+        else {
             return;
         };
         let mut met: Vec<Met> = Vec::new();
