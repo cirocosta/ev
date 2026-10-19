@@ -93,6 +93,10 @@ func Run(ctx context.Context, o Options) error {
 	background(ctx, &wg, o)
 	wg.Go(func() { syncMemory(ctx, o) })
 	<-ctx.Done()
+	if o.Voice != nil {
+		// voice records its end in its session before sessions stop.
+		o.Voice.Close()
+	}
 	stopCtx, stop := context.WithTimeout(context.Background(), stopTimeout)
 	defer stop()
 	for _, server := range servers {

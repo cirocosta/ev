@@ -120,6 +120,7 @@ func (a *app) serverConfig(
 		Notifications: center,
 		Audits:        audits != nil,
 		Routines:      &server.RoutinesConfig{Jobs: jobs, Runs: runs, Wake: user.Wake},
+		Voice:         a.voiceOwner(manager, results),
 	}
 	background := a.schedulers(settings, results, providers, audits, store, manager)
 	watchProposals(center, store, background)

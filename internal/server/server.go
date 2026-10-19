@@ -71,6 +71,8 @@ type Config struct {
 	Audits bool
 	// Routines keeps and runs the user's routines; nil serves none.
 	Routines *RoutinesConfig
+	// Voice runs spoken conversations with sessions; nil serves none.
+	Voice Voice
 }
 
 // Info describes a server.
@@ -202,6 +204,9 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/routines/delete", h.deleteRoutine)
 	mux.HandleFunc("POST /v1/routines/run", h.runRoutine)
 	mux.HandleFunc("POST /v1/routines/preview", h.previewRoutine)
+	mux.HandleFunc("GET /v1/voice", h.voiceState)
+	mux.HandleFunc("POST /v1/voice", h.voiceControl)
+	mux.HandleFunc("GET /v1/voice/events", h.voiceEvents)
 	return mux
 }
 
