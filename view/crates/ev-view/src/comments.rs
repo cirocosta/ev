@@ -220,49 +220,62 @@ impl Composer<'_> {
                 }),
             )
         });
+        // the comment is written straight into the card, as it will read.
         let field = div()
             .id("comment-field")
-            .px_2()
-            .py_1p5()
-            .min_h(px(44.))
+            .min_h(px(22.))
             .max_h(px(200.))
             .overflow_y_scroll()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::ground())
             .text_size(px(theme::SMALL))
             .child(self.editor.clone());
         let button = clickable("comment-add")
-            .px_2()
-            .py_0p5()
-            .rounded_md()
+            .h(px(22.))
+            .px_2p5()
+            .flex()
+            .items_center()
+            .rounded(px(6.))
             .bg(theme::attention())
             .text_xs()
+            .font_weight(FontWeight::MEDIUM)
             .text_color(theme::on_attention())
             .on_click(add)
-            .child("Add comment");
+            .child("Comment");
         frame(false)
-            .border_color(theme::attention())
-            .child(label(format!(
-                "COMMENT ON {}",
-                self.location.to_uppercase()
-            )))
+            .shadow_sm()
+            .gap_1p5()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(format!("Comment on {}", self.location)),
+            )
             .child(field)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(11.))
                             .text_color(theme::faint())
                             .child("Cmd-Enter to add, Esc to cancel"),
                     )
                     .child(div().flex_1())
                     .children(suggest)
-                    .child(link("comment-cancel".into(), "Cancel", Box::new(cancel)))
+                    .child(
+                        clickable("comment-cancel")
+                            .h(px(22.))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .hover(|b| b.bg(theme::hover()))
+                            .on_click(cancel)
+                            .child("Cancel"),
+                    )
                     .child(button),
             )
             .into_any_element()
