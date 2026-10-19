@@ -82,6 +82,20 @@
       "max_us": 2255,
       "samples": 200
     },
+    "images.chip": {
+      "p50_us": 658,
+      "p95_us": 671,
+      "max_us": 837,
+      "samples": 120,
+      "provisional": true
+    },
+    "images.scroll": {
+      "p50_us": 602,
+      "p95_us": 726,
+      "max_us": 771,
+      "samples": 200,
+      "provisional": true
+    },
     "markdown.stream": {
       "p50_us": 0,
       "p95_us": 1,
