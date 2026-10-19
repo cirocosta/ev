@@ -176,7 +176,7 @@ func loadProjectRequest(
 		return saved.Request, err
 	}
 	defer func() { _ = dir.Close() }()
-	f, err := dir.OpenFile(id+".json", os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := dir.OpenFile(id+".json", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return saved.Request, err
 	}
