@@ -61,6 +61,8 @@ pub struct Root {
     /// The machine page, shown instead of a session.
     machine_page: Option<Entity<MachineView>>,
     machine_events: Vec<Subscription>,
+    /// A project's memory page, shown instead of a session.
+    memory_page: Option<Entity<crate::memory::ProjectMemory>>,
     /// Whether the reader folded the projects or the cluster section.
     projects_folded: bool,
     cluster_folded: bool,
@@ -189,6 +191,7 @@ impl Root {
             notice: None,
             session_events: Vec::new(),
             machine_page: None,
+            memory_page: None,
             machine_events: Vec::new(),
             projects_folded: false,
             cluster_folded: false,
@@ -358,6 +361,7 @@ impl Root {
             return;
         }
         self.machine_page = None;
+        self.memory_page = None;
         self.machine_events.clear();
         self.selected = Some((machine.clone(), id.clone()));
         self.reveal(&machine, &id);
@@ -556,6 +560,37 @@ impl Root {
             }),
         ];
         self.machine_page = Some(page);
+        self.memory_page = None;
+        self.selected = None;
+        self.session = None;
+        self.session_events.clear();
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Shows a project's memory in place of the selected session, from
+    /// the local server, which keeps every project's facts.
+    fn show_memory(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        let Some(server) = machines.iter().map(|m| &m.server).find(|s| s.local) else {
+            return;
+        };
+        let client = server.client.clone();
+        let page = cx.new(|cx| crate::memory::ProjectMemory::new(client, key.to_string(), cx));
+        self.machine_events =
+            vec![
+                cx.subscribe(&page, |root, _, open: &crate::memory::OpenSource, cx| {
+                    let request = OpenSession {
+                        machine: open.machine.clone(),
+                        session: open.session.clone(),
+                    };
+                    root.open_session(&request, cx);
+                }),
+            ];
+        self.memory_page = Some(page);
+        self.machine_page = None;
         self.selected = None;
         self.sync_focus(cx);
         self.session = None;
@@ -1038,7 +1073,30 @@ impl Root {
         cx: &mut Context<Self>,
         on_toggle: impl Fn(&mut Self) + 'static,
     ) -> AnyElement {
-        clickable(gpui::ElementId::Name(id.into()))
+        let group = format!("project-{id}");
+        // a project keyed by its origin has memory; a local path has none.
+        let memory = (!key.starts_with('/') && key.contains('/')).then(|| {
+            let key = key.to_string();
+            clickable(gpui::ElementId::Name(format!("memory-{id}").into()))
+                .absolute()
+                .right(px(28.))
+                .top(px(5.))
+                .size(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .opacity(0.)
+                .group_hover(group.clone(), |b| b.opacity(1.))
+                .hover(|b| b.bg(theme::selected()))
+                .on_click(cx.listener(move |root, _, _, cx| root.show_memory(&key, cx)))
+                .child(crate::icons::icon(
+                    crate::icons::Icon::Bookmark,
+                    11.,
+                    theme::faint(),
+                ))
+        });
+        let header = clickable(gpui::ElementId::Name(id.into()))
             .flex()
             .items_center()
             .h(px(28.))
@@ -1064,7 +1122,13 @@ impl Root {
                 (needing > 0 && !open)
                     .then(|| div().ml_2().mr_1().child(attention::badge(needing))),
             )
-            .child(div().pl_2().child(chevron(open)))
+            .when(memory.is_some(), |h| h.child(div().w(px(20.)).flex_none()))
+            .child(div().pl_2().child(chevron(open)));
+        div()
+            .group(group)
+            .relative()
+            .child(header)
+            .children(memory)
             .into_any_element()
     }
 
@@ -2119,10 +2183,11 @@ impl Render for Root {
             style.size.height = Some(gpui::relative(1.).into());
             view.cached(style)
         };
-        let view: Option<AnyView> = match (&self.machine_page, &self.session) {
-            (Some(page), _) => Some(page.clone().into()),
-            (None, Some(session)) => Some(session.clone().into()),
-            (None, None) => None,
+        let view: Option<AnyView> = match (&self.memory_page, &self.machine_page, &self.session) {
+            (Some(page), _, _) => Some(page.clone().into()),
+            (None, Some(page), _) => Some(page.clone().into()),
+            (None, None, Some(session)) => Some(session.clone().into()),
+            (None, None, None) => None,
         };
         #[cfg(test)]
         let view = view.or_else(|| self.probe.clone());

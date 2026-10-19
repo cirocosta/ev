@@ -67,6 +67,9 @@ fn render_turn(out: &mut String, number: usize, turn: &Turn) {
                     let _ = writeln!(out, "    child {} on {}", child.session, child.machine);
                 }
             }
+            Item::Memory { recall, .. } => {
+                let _ = writeln!(out, "  recalled {} facts", recall.facts.len());
+            }
             Item::Approval {
                 approval, decision, ..
             } => {

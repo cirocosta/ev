@@ -48,9 +48,12 @@ pub enum Icon {
     CheckCheck,
     CornerDownRight,
     BadgeCheck,
+    Bookmark,
+    Pin,
+    Undo,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 40] = [
+const ICONS: [(Icon, &str, &[u8]); 43] = [
     (
         Icon::Terminal,
         "terminal",
@@ -246,6 +249,17 @@ const ICONS: [(Icon, &str, &[u8]); 40] = [
         Icon::BadgeCheck,
         "badge-check",
         include_bytes!("../assets/icons/badge-check.svg"),
+    ),
+    (
+        Icon::Bookmark,
+        "bookmark",
+        include_bytes!("../assets/icons/bookmark.svg"),
+    ),
+    (Icon::Pin, "pin", include_bytes!("../assets/icons/pin.svg")),
+    (
+        Icon::Undo,
+        "undo-2",
+        include_bytes!("../assets/icons/undo-2.svg"),
     ),
 ];
 

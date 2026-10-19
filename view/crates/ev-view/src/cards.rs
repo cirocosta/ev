@@ -331,6 +331,7 @@ fn tool_icon(name: &str) -> Icon {
         "grep_files" => Icon::Search,
         "subagent" => Icon::Users,
         "machines" => Icon::Server,
+        "memory" => Icon::Bookmark,
         _ => Icon::CircleCheck,
     }
 }
@@ -1250,6 +1251,90 @@ pub fn note(note: &Note) -> AnyElement {
         .child(div().mx_2().child(text))
         .child(div().flex_1().h(px(1.)).bg(theme::border()))
         .into_any_element()
+}
+
+/// A fact's level as a small quiet chip: project, machine, or session.
+pub fn level_chip(level: &str) -> Div {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .h(px(16.))
+        .flex()
+        .items_center()
+        .rounded(px(4.))
+        .bg(theme::hover())
+        .text_size(px(10.5))
+        .text_color(theme::faint())
+        .child(level.to_string())
+}
+
+/// What ev showed the model of its memory, as a quiet line like a call's:
+/// how many facts and of which levels; open, each fact with its level.
+pub fn recalled(
+    row: usize,
+    recall: &ev_protocol::Recall,
+    open: bool,
+    on_toggle: impl Fn(&mut gpui::App) + 'static,
+) -> AnyElement {
+    let n = recall.facts.len();
+    let mut levels: Vec<&str> = Vec::new();
+    for f in &recall.facts {
+        if !levels.contains(&f.level.as_str()) {
+            levels.push(&f.level);
+        }
+    }
+    let mut detail = levels.join(", ");
+    if !recall.forgotten.is_empty() {
+        let gone = format!("{} forgotten", recall.forgotten.len());
+        detail = if detail.is_empty() {
+            gone
+        } else {
+            format!("{detail} · {gone}")
+        };
+    }
+    let noun = if n == 1 { "memory" } else { "memories" };
+    let line = call_line(ElementId::NamedInteger("recalled".into(), row as u64))
+        .on_click(move |_, _, cx| on_toggle(cx))
+        .child(mark(&Status::Done, Icon::Bookmark))
+        .child(call_text(
+            "memory",
+            "Recalled",
+            format!("{n} {noun}"),
+            theme::muted(),
+        ))
+        .children(details(vec![(detail, Tone::Faint)]))
+        .child(disclosure(open))
+        .child(div().flex_1());
+    let mut card = div().flex().flex_col().child(line);
+    if open {
+        let facts = recall.facts.iter().map(|f| {
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .py_0p5()
+                .child(level_chip(&f.level).mt(px(1.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(theme::SMALL))
+                        .text_color(theme::muted())
+                        .child(f.text.clone()),
+                )
+        });
+        card = card.child(
+            div()
+                .ml(px(MARK_CENTER))
+                .pl(px(MARK_WIDTH - MARK_CENTER))
+                .border_l_1()
+                .border_color(theme::border())
+                .flex()
+                .flex_col()
+                .children(facts),
+        );
+    }
+    card.into_any_element()
 }
 
 #[cfg(test)]
