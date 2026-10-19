@@ -353,7 +353,7 @@ fn inset_end(p: &mut RoutePoint, view: &View, c: &CNode) {
 
 /// The x of every route point, by its rounded y: where edges cross the
 /// top borders of groups.
-fn crossings(cedges: &[CEdge]) -> HashMap<i64, Vec<f64>> {
+pub(crate) fn crossings(cedges: &[CEdge]) -> HashMap<i64, Vec<f64>> {
     let mut out: HashMap<i64, Vec<f64>> = HashMap::new();
     for e in cedges {
         for p in &e.route {
@@ -366,7 +366,7 @@ fn crossings(cedges: &[CEdge]) -> HashMap<i64, Vec<f64>> {
 
 /// Where a group's title sits along its top so that edges entering there
 /// do not cross it: at the left, the middle, or the right.
-fn title_x(c: &CNode, width: f64, crossings: &HashMap<i64, Vec<f64>>) -> f64 {
+pub(crate) fn title_x(c: &CNode, width: f64, crossings: &HashMap<i64, Vec<f64>>) -> f64 {
     let left = c.x - c.w / 2.;
     let half = width / 2.;
     let candidates = [

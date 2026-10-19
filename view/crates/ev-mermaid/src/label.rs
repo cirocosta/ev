@@ -31,6 +31,47 @@ impl Label {
     }
 }
 
+/// Lays out Markdown `text`, whose `*` and `_` emphasis markers do not
+/// show, as Pele reads labels that Mermaid treats as Markdown.
+pub fn layout_markdown(text: &str, font: Font, measure: &dyn Measure, wrap: f64) -> Label {
+    layout(&strip_emphasis(text), font, measure, wrap)
+}
+
+/// Removes Markdown emphasis markers by the rules of Pele's `label.ts`: a
+/// marker opens before text and when it closes later, closes after text,
+/// and an underscore inside a word is a letter.
+fn strip_emphasis(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    // which of single and double markers are open.
+    let mut open = [false, false];
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '*' || ch == '_' {
+            let double = chars.get(i + 1) == Some(&ch);
+            let len = if double { 2 } else { 1 };
+            let bit = usize::from(double);
+            let prev = if i > 0 { chars[i - 1] } else { ' ' };
+            let next = chars.get(i + len).copied().unwrap_or(' ');
+            let marker: String = std::iter::repeat_n(ch, len).collect();
+            let rest: String = chars[i + len..].iter().collect();
+            let can_open = !open[bit] && !next.is_whitespace() && rest.contains(&marker);
+            let can_close = open[bit] && !prev.is_whitespace();
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            let wordy = ch == '_' && word(prev) && word(next);
+            if (can_open || can_close) && !wordy {
+                open[bit] = can_open;
+                i += len;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
 /// Lays out `text` in `font`, wrapping lines wider than `wrap`.
 pub fn layout(text: &str, font: Font, measure: &dyn Measure, wrap: f64) -> Label {
     let text = clean(text);
@@ -178,6 +219,15 @@ mod tests {
         assert_eq!(clean("#quot;x#quot; &amp; #35;"), "\"x\" & #");
         assert_eq!(clean("`a **b**`"), "a b");
         assert_eq!(clean("1 < 2"), "1 < 2");
+    }
+
+    #[test]
+    fn drops_emphasis_markers() {
+        assert_eq!(strip_emphasis("This **is** _Markdown_"), "This is Markdown");
+        assert_eq!(
+            strip_emphasis("snake_case and a * b"),
+            "snake_case and a * b"
+        );
     }
 
     #[test]
