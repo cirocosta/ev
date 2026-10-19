@@ -1,8 +1,6 @@
 package server
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -73,9 +71,7 @@ func (h *handler) notificationEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	sub := c.Subscribe()
 	defer sub.Close()
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-store")
-	out := &frameWriter{encoder: json.NewEncoder(w), controller: http.NewResponseController(w)}
+	out := newNDJSON(w)
 	snapshot := notify.Frame{
 		Type:          notify.FrameSnapshot,
 		Version:       sub.Snapshot.Version,
@@ -87,39 +83,12 @@ func (h *handler) notificationEvents(w http.ResponseWriter, r *http.Request) {
 	if out.send(snapshot) != nil {
 		return
 	}
-	ticker := time.NewTicker(keepAlive)
-	defer ticker.Stop()
-	for pumpFrames(r.Context(), out, sub.C, ticker.C) {
-	}
-}
-
-func pumpFrames(
-	ctx context.Context,
-	w *frameWriter,
-	frames <-chan notify.Frame,
-	ticks <-chan time.Time,
-) bool {
-	select {
-	case f, ok := <-frames:
-		return ok && w.send(f) == nil
-	case <-ticks:
-		return w.send(notify.Frame{Type: notify.FramePing}) == nil
-	case <-ctx.Done():
-		return false
-	}
-}
-
-type frameWriter struct {
-	encoder    *json.Encoder
-	controller *http.ResponseController
-}
-
-func (w *frameWriter) send(f notify.Frame) error {
-	_ = w.controller.SetWriteDeadline(time.Now().Add(writeDeadline))
-	if err := w.encoder.Encode(f); err != nil {
-		return err
-	}
-	return w.controller.Flush()
+	follow(
+		r.Context(),
+		out,
+		sub.C,
+		func() notify.Frame { return notify.Frame{Type: notify.FramePing} },
+	)
 }
 
 func (h *handler) readNotifications(w http.ResponseWriter, r *http.Request) {

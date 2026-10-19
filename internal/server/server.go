@@ -570,15 +570,10 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer sub.Close()
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-store")
-	stream(r.Context(), &eventWriter{
-		encoder:    json.NewEncoder(w),
-		controller: http.NewResponseController(w),
-	}, sub)
+	stream(r.Context(), newNDJSON(w), sub)
 }
 
-func stream(ctx context.Context, w *eventWriter, sub *session.Subscription) {
+func stream(ctx context.Context, w *ndjson, sub *session.Subscription) {
 	for _, e := range sub.Replay {
 		if w.send(e) != nil {
 			return
@@ -588,43 +583,9 @@ func stream(ctx context.Context, w *eventWriter, sub *session.Subscription) {
 	if w.send(event.Event{Time: time.Now(), Type: event.TypeLive, Live: &live}) != nil {
 		return
 	}
-	ticker := time.NewTicker(keepAlive)
-	defer ticker.Stop()
-	for pump(ctx, w, sub.C, ticker.C) {
-	}
-}
-
-// pump writes the next event or keep-alive and reports whether the stream
-// goes on.
-func pump(
-	ctx context.Context,
-	w *eventWriter,
-	events <-chan event.Event,
-	ticks <-chan time.Time,
-) bool {
-	select {
-	case e, ok := <-events:
-		return ok && w.send(e) == nil
-	case <-ticks:
-		return w.send(event.Event{Time: time.Now(), Type: event.TypePing}) == nil
-	case <-ctx.Done():
-		return false
-	}
-}
-
-// eventWriter writes events, each with a write deadline so that a client
-// that stops reading cannot hold the stream forever.
-type eventWriter struct {
-	encoder    *json.Encoder
-	controller *http.ResponseController
-}
-
-func (w *eventWriter) send(e event.Event) error {
-	_ = w.controller.SetWriteDeadline(time.Now().Add(writeDeadline))
-	if err := w.encoder.Encode(e); err != nil {
-		return err
-	}
-	return w.controller.Flush()
+	follow(ctx, w, sub.C, func() event.Event {
+		return event.Event{Time: time.Now(), Type: event.TypePing}
+	})
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
