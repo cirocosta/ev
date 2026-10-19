@@ -473,7 +473,7 @@ impl Root {
     fn save_seen(&mut self, cx: &mut Context<Self>) {
         if let Some(snapshot) = self.seen.snapshot() {
             cx.background_executor()
-                .spawn(async move { attention::save(snapshot) })
+                .spawn(async move { crate::record::save(snapshot) })
                 .detach();
         }
     }

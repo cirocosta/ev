@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::feed;
 use crate::icons::Icon;
+use crate::record;
 use crate::theme;
 
 pub mod center;
@@ -152,14 +153,8 @@ struct Settings {
 impl Inbox {
     /// An inbox that follows no machine yet, with the saved settings.
     pub fn new() -> Self {
-        let settings = ev_client::default_socket()
-            .parent()
-            .map(|dir| dir.join("view-notifications.json"));
-        let saved: Settings = settings
-            .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let settings = record::path("view-notifications.json");
+        let saved: Settings = record::load(settings.as_deref()).unwrap_or_default();
         Self {
             feeds: Vec::new(),
             focus: Focus {
@@ -446,16 +441,14 @@ impl Inbox {
     pub fn toggle_system(&mut self, cx: &mut Context<Self>) {
         self.system = !self.system;
         if let Some(path) = self.settings.clone() {
-            let bytes = serde_json::to_vec(&Settings {
+            let settings = Settings {
                 system: self.system,
-            });
-            cx.background_executor()
-                .spawn(async move {
-                    if let Ok(bytes) = bytes {
-                        let _ = std::fs::write(path, bytes);
-                    }
-                })
-                .detach();
+            };
+            if let Ok(bytes) = serde_json::to_vec(&settings) {
+                cx.background_executor()
+                    .spawn(async move { record::save((path, bytes)) })
+                    .detach();
+            }
         }
         cx.notify();
     }

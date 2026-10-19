@@ -33,6 +33,7 @@ mod placement;
 mod processes;
 mod projects;
 mod question;
+mod record;
 mod refs;
 mod review;
 mod root;
