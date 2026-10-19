@@ -4,7 +4,10 @@ mod buffer;
 #[cfg(feature = "perf")]
 #[path = "file_editor/perf.rs"]
 pub mod perf;
-use buffer::Buffer;
+#[cfg(test)]
+#[path = "file_editor/visual_tests.rs"]
+mod visual_tests;
+use buffer::{Buffer, VisualMode};
 use std::ops::Range;
 
 use gpui::{
@@ -53,6 +56,8 @@ actions!(
         Escape,
         Undo,
         Redo,
+        VisualBlock,
+        ScrollDown,
     ]
 );
 
@@ -95,6 +100,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-s", Save, c),
         KeyBinding::new("cmd-z", Undo, c),
         KeyBinding::new("ctrl-r", Redo, c),
+        KeyBinding::new("ctrl-v", VisualBlock, c),
+        KeyBinding::new("ctrl-e", ScrollDown, c),
         KeyBinding::new("cmd-v", Paste, c),
         KeyBinding::new("cmd-x", Cut, c),
         KeyBinding::new("cmd-c", Copy, c),
@@ -178,15 +185,21 @@ impl FileEditor {
         format!(
             "{} {}  {}  {}:{}",
             self.buffer.status(),
-            if self.buffer.insert {
-                "INSERT"
-            } else {
-                "NORMAL"
-            },
+            self.mode(),
             if self.dirty() { "[+]" } else { "" },
             self.buffer.row(cursor) + 1,
             column + 1
         )
+    }
+
+    fn mode(&self) -> &'static str {
+        match self.buffer.visual_mode() {
+            Some(VisualMode::Character) => "VISUAL",
+            Some(VisualMode::Line) => "VISUAL LINE",
+            Some(VisualMode::Block) => "VISUAL BLOCK",
+            None if self.buffer.insert => "INSERT",
+            None => "NORMAL",
+        }
     }
 
     pub fn dirty(&self) -> bool {
@@ -228,8 +241,14 @@ impl FileEditor {
         if matches!(key, "u" | "ctrl-r") && self.buffer.insert {
             self.buffer.escape();
         }
+        if matches!(key, "y" | "d" | "x" | "c")
+            && let Some(text) = self.buffer.visual_text()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
         let save = self.buffer.command(key);
         self.selected = self.buffer.cursor..self.buffer.cursor;
+        self.reversed = false;
         self.marked = None;
         if save {
             cx.emit(FileEditorEvent::Save);
@@ -302,11 +321,33 @@ impl FileEditor {
         cx.notify();
     }
 
+    /// scroll one row, moving the cursor only when the top edge passes it.
+    fn scroll_down(&mut self, cx: &mut Context<Self>) {
+        if self.buffer.insert {
+            return;
+        }
+        self.first_line = (self.first_line + 1).min(self.buffer.rows() - 1);
+        let cursor = self.cursor();
+        if self.buffer.row(cursor) < self.first_line {
+            self.buffer.cursor = cursor;
+            self.buffer.move_to_row(self.first_line);
+            self.selected = self.buffer.cursor..self.buffer.cursor;
+            self.reversed = false;
+        }
+        cx.notify();
+    }
+
     fn escape_mode(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        let revision = self.buffer.revision();
         self.buffer.cursor = self.cursor();
         self.buffer.escape();
         self.selected = self.buffer.cursor..self.buffer.cursor;
+        self.reversed = false;
         self.marked = None;
+        if self.buffer.revision() != revision {
+            cx.emit(FileEditorEvent::Changed);
+        }
+        self.reveal();
         cx.notify();
     }
 
@@ -328,6 +369,7 @@ impl FileEditor {
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.selected = offset..offset;
+        self.buffer.cursor = offset;
         self.reversed = false;
         self.goal = None;
         self.goal_column = None;
@@ -336,6 +378,7 @@ impl FileEditor {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.buffer.clear_visual();
         if self.reversed {
             self.selected.start = offset;
         } else {
@@ -446,6 +489,7 @@ impl FileEditor {
 
     /// selects all the text, so that typing replaces it.
     pub fn select_everything(&mut self, cx: &mut Context<Self>) {
+        self.buffer.clear_visual();
         self.selected = 0..self.text().len();
         self.reversed = false;
         cx.notify();
@@ -493,7 +537,9 @@ impl FileEditor {
 
     /// replaces the selection with `text`, entering insert mode first.
     fn insert_from_clipboard(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.buffer.insert {
+        if self.buffer.visual_mode().is_some() {
+            self.sync_command("c", cx);
+        } else if !self.buffer.insert {
             self.buffer.cursor = self.cursor();
             self.buffer.enter();
         }
@@ -513,14 +559,18 @@ impl FileEditor {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
-            let text = self.text()[self.selected.clone()].to_string();
+        let text = self.buffer.visual_text().or_else(|| {
+            (!self.selected.is_empty()).then(|| self.text()[self.selected.clone()].to_string())
+        });
+        if let Some(text) = text {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
+        if self.buffer.visual_mode().is_some() {
+            self.sync_command("d", cx);
+        } else if !self.selected.is_empty() {
             self.copy(&Copy, window, cx);
             self.insert_from_clipboard("", window, cx);
         }
@@ -532,6 +582,7 @@ impl FileEditor {
             return;
         };
         self.selecting = true;
+        self.buffer.clear_visual();
         self.go(offset, e.modifiers.shift, cx);
     }
 
@@ -739,6 +790,7 @@ fn next_word(text: &str, offset: usize) -> usize {
 struct Line {
     /// the offset of its first byte in the text.
     start: usize,
+    next: usize,
     top: Pixels,
     layout: WrappedLine,
     /// (offset in the line, index in the layout) at each grapheme, then
@@ -800,22 +852,29 @@ impl Shaped {
     fn cover(&self, range: &Range<usize>) -> Vec<Bounds<Pixels>> {
         let width = self.bounds.size.width;
         let lh = self.line_height;
-        let (a, b) = (self.position(range.start), self.position(range.end));
-        if a.y == b.y {
-            return vec![Bounds::from_corners(a, point(b.x, b.y + lh))];
-        }
-        let mut rects = vec![Bounds::from_corners(a, point(width, a.y + lh))];
-        if b.y > a.y + lh {
-            rects.push(Bounds::from_corners(
-                point(px(0.), a.y + lh),
-                point(width, b.y),
-            ));
-        }
-        rects.push(Bounds::from_corners(
-            point(px(0.), b.y),
-            point(b.x, b.y + lh),
-        ));
-        rects
+        self.lines
+            .iter()
+            .filter_map(|line| {
+                let next = line.next;
+                if range.end <= line.start || range.start >= next {
+                    return None;
+                }
+                let left = if range.start <= line.start {
+                    px(0.)
+                } else {
+                    self.position(range.start).x
+                };
+                let right = if range.end >= next {
+                    width
+                } else {
+                    self.position(range.end).x
+                };
+                Some(Bounds::from_corners(
+                    point(left, line.top),
+                    point(right, line.top + lh),
+                ))
+            })
+            .collect()
     }
 }
 
@@ -892,25 +951,31 @@ impl FileEditorElement {
     fn overlays(&self, shaped: Shaped, cx: &App) -> Painted {
         let editor = self.editor.read(cx);
         let origin = shaped.bounds.origin;
-        let (cursor, mut selection) = if editor.selected.is_empty() {
-            let at = if editor.text().is_empty() {
-                point(px(0.), px(0.))
-            } else {
-                shaped.position(editor.cursor())
-            };
+        let ranges = if editor.buffer.visual_mode().is_some() {
+            editor
+                .buffer
+                .visual_ranges_for_rows(editor.first_line..editor.first_line + shaped.lines.len())
+        } else if editor.selected.is_empty() {
+            Vec::new()
+        } else {
+            vec![editor.selected.clone()]
+        };
+        let cursor_row = editor.buffer.row(editor.cursor());
+        let cursor = ((editor.selected.is_empty() || editor.buffer.visual_mode().is_some())
+            && (editor.first_line..editor.first_line + shaped.lines.len()).contains(&cursor_row))
+        .then(|| {
+            let at = shaped.position(editor.cursor());
             let caret = Bounds::new(origin + at, size(editor.caret(), shaped.line_height));
             let opacity = if editor.buffer.insert { 1. } else { 0.4 };
             let color = gpui::Hsla::from(theme::accent()).opacity(opacity);
-            (Some(fill(caret, color)), Vec::new())
-        } else {
-            let color = gpui::Hsla::from(theme::link()).opacity(0.25);
-            let rects = shaped
-                .cover(&editor.selected)
-                .into_iter()
-                .map(|r| fill(Bounds::new(origin + r.origin, r.size), color))
-                .collect();
-            (None, rects)
-        };
+            fill(caret, color)
+        });
+        let color = gpui::Hsla::from(theme::link()).opacity(0.25);
+        let mut selection: Vec<_> = ranges
+            .iter()
+            .flat_map(|range| shaped.cover(range))
+            .map(|r| fill(Bounds::new(origin + r.origin, r.size), color))
+            .collect();
         if let Some(marked) = editor.marked.as_ref() {
             selection.extend(shaped.cover(marked).into_iter().map(|rect| {
                 let under = point(px(0.), rect.size.height - px(1.));
@@ -996,6 +1061,11 @@ impl Element for FileEditorElement {
             if let Some(layout) = shape(window, &style, display, style.color) {
                 lines.push(Line {
                     start,
+                    next: if row + 1 < buffer.rows() {
+                        buffer.row_start(row + 1)
+                    } else {
+                        buffer.text().len() + 1
+                    },
                     top,
                     layout,
                     map,
@@ -1087,7 +1157,11 @@ impl Render for FileEditor {
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(|e, _: &Delete, window, cx| {
-                e.delete_to(e.next_boundary(), window, cx);
+                if e.buffer.visual_mode().is_some() {
+                    e.sync_command("d", cx);
+                } else {
+                    e.delete_to(e.next_boundary(), window, cx);
+                }
             }))
             .on_action(cx.listener(|e, _: &DeleteWordLeft, window, cx| {
                 e.delete_to(previous_word(e.text(), e.cursor()), window, cx);
@@ -1145,6 +1219,12 @@ impl Render for FileEditor {
                 editor.scroll(e.delta.pixel_delta(px(22.)), cx);
                 cx.stop_propagation();
             }))
+            .on_action(cx.listener(|e, _: &VisualBlock, _, cx| {
+                if !e.buffer.insert {
+                    e.sync_command("ctrl-v", cx);
+                }
+            }))
+            .on_action(cx.listener(|e, _: &ScrollDown, _, cx| e.scroll_down(cx)))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))

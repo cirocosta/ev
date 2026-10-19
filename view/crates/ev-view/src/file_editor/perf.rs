@@ -15,6 +15,8 @@ pub const CASES: &[Case] = &[
     Case::new("editor.type", 8_333, editor_type),
     // a wheel step moves the viewport three rows.
     Case::new("editor.scroll", 8_333, editor_scroll),
+    // a selection spanning the file must still paint only the viewport.
+    Case::new("editor.visual_block", 8_333, editor_visual_block),
 ];
 
 const FRAMES: usize = 200;
@@ -53,6 +55,30 @@ fn editor_type(cx: &mut App) -> Vec<Duration> {
                 .update(cx, |editor, window, cx| {
                     let key = if i % 40 == 39 { "\n" } else { "x" };
                     editor.replace_text_in_range(None, key, window, cx);
+                })
+                .unwrap();
+            start.elapsed() + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames while scrolling a block selection that spans the whole file.
+fn editor_visual_block(cx: &mut App) -> Vec<Duration> {
+    let window = window(cx, 1);
+    window
+        .update(cx, |editor, _, cx| {
+            editor.sync_command("ctrl-v", cx);
+            editor.sync_command("G", cx);
+        })
+        .unwrap();
+    let frames = (0..FRAMES)
+        .map(|_| {
+            let start = Instant::now();
+            window
+                .update(cx, |editor, _, cx| {
+                    editor.scroll(point(px(0.), px(22.)), cx);
                 })
                 .unwrap();
             start.elapsed() + bench::draw(cx, window)
