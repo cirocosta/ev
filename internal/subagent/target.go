@@ -91,16 +91,11 @@ func remoteTarget(m server.Machine, self, id, cwd string) (*target, error) {
 	return &target{client: c, machine: m.Name, self: self, remote: true, cwd: cwd}, nil
 }
 
-// start creates the child and submits its task. Both are idempotent: a
-// retried call finds the same child, whose server accepts the task once.
-// An interrupt does not cut them short, so that the child either has its
-// task and can be interrupted, or does not run at all.
+// start creates the child and submits its task, within the silence
+// limit. Both are idempotent: a retried call finds the same child, whose
+// server accepts the task once. An observer may detach during startup:
+// the next observation of the same call finishes it.
 func (t *target) start(ctx context.Context, call tool.Call, task, child string) error {
-	return t.startBounded(context.WithoutCancel(ctx), call, task, child)
-}
-
-// startBounded lets an observer detach during startup without leaving work behind.
-func (t *target) startBounded(ctx context.Context, call tool.Call, task, child string) error {
 	ctx, cancel := context.WithTimeout(ctx, silenceLimit)
 	defer cancel()
 	info, err := t.client.Create(ctx, server.CreateRequest{

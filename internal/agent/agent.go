@@ -324,14 +324,13 @@ func (l *Loop) run(ctx context.Context, h Host, call llm.ToolCall) outcome {
 	}
 }
 
-// withCall adds call's id and the host's approval and activity reporting to
-// the call the session set on ctx.
+// withCall adds call's id and the host's approval to the call the session
+// set on ctx.
 func withCall(ctx context.Context, h Host, call llm.ToolCall) context.Context {
 	c := tool.CallFrom(ctx)
 	c.ID = call.ID
 	c.Approve = func(ctx context.Context, effect string) (bool, error) {
 		return h.Approve(ctx, call, effect)
 	}
-	c.Activity = h.Activity
 	return tool.WithCall(ctx, c)
 }

@@ -42,7 +42,7 @@ type Deps struct {
 	ConfigDir string
 	// Subagents runs the subagent and machines tools. When nil, sessions
 	// offer neither tool.
-	Subagents tool.Subagents
+	Subagents tool.AsyncSubagents
 	// Tailnet reports whether other machines can run subagents; nil when
 	// they cannot.
 	Tailnet func() bool

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -228,7 +227,7 @@ func (w *world) result(t *testing.T, call tool.Call, request tool.SubagentReques
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	return w.runner.Run(ctx, call, request)
+	return w.runner.Observe(ctx, call, request)
 }
 
 // events returns the persisted events of a session.
@@ -262,13 +261,6 @@ func count(all []event.Event, kind string) int {
 func TestLocalChildAnswers(t *testing.T) {
 	w := newWorld(t)
 	call := newCall(t, "call_1")
-	var mu sync.Mutex
-	var activity []string
-	call.Activity = func(text string) {
-		mu.Lock()
-		defer mu.Unlock()
-		activity = append(activity, text)
-	}
 	request := tool.SubagentRequest{Task: "hello"}
 	result, failed := w.run(t, call, request)
 	child := event.ChildID(call.Session, call.ID)
@@ -277,11 +269,6 @@ func TestLocalChildAnswers(t *testing.T) {
 		!strings.HasSuffix(result, "(ev resume "+child[:12]+")\n\nanswer: hello") {
 		t.Fatalf("result = %q, failed %v", result, failed)
 	}
-	mu.Lock()
-	if len(activity) == 0 || !strings.HasPrefix(activity[0], "subagent on mac (") {
-		t.Fatalf("activity = %q", activity)
-	}
-	mu.Unlock()
 	// the same call again creates nothing and submits nothing new.
 	again, failed := w.run(t, call, request)
 	if failed || again != result {
@@ -417,56 +404,6 @@ func TestMachines(t *testing.T) {
 	}
 }
 
-func TestInterrupt(t *testing.T) {
-	w := newWorld(t)
-	call := newCall(t, "c")
-	ctx, cancel := context.WithCancel(t.Context())
-	type outcome struct {
-		text   string
-		failed bool
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		r := w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block"})
-		done <- outcome{r.Text, r.Failed}
-	}()
-	w.waitStarted(t, "block")
-	cancel()
-	select {
-	case o := <-done:
-		if !o.failed || !strings.Contains(o.text, " on mac: interrupted") {
-			t.Fatalf("result = %q, failed %v", o.text, o.failed)
-		}
-	case <-time.After(interruptWait + time.Second):
-		t.Fatal("the interrupted call did not end in time")
-	}
-	child := event.ChildID(call.Session, call.ID)
-	all := events(t, w.local("x"), child)
-	if end := all[len(all)-1]; end.Type != event.TypeTurnEnd ||
-		end.TurnEnd.Status != event.Interrupted {
-		t.Fatalf("last child event = %+v", end)
-	}
-}
-
-func TestInterruptLeavesAUserControlledChild(t *testing.T) {
-	w := newWorld(t)
-	call := newCall(t, "c")
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan string, 1)
-	go func() {
-		done <- w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block"}).Text
-	}()
-	w.waitStarted(t, "block")
-	child := event.ChildID(call.Session, call.ID)
-	if err := w.local("user").Claim(t.Context(), child); err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	if got, want := <-done, "the user controls subagent "+child[:12]+"; it keeps running"; got != want {
-		t.Fatalf("result = %q, want %q", got, want)
-	}
-}
-
 func TestApprovalRelay(t *testing.T) {
 	defer func(old time.Duration) { decideRetry = old }(decideRetry)
 	decideRetry = 10 * time.Millisecond
@@ -513,7 +450,7 @@ func TestUnreachable(t *testing.T) {
 	}()
 	w.waitStarted(t, "block")
 	// freeze once the runner follows the child, after its task was given.
-	for w.streams.Load() == 0 {
+	for w.streams.Load() < 2 {
 		time.Sleep(10 * time.Millisecond)
 	}
 	w.frozen.Store(true)
@@ -581,47 +518,15 @@ func TestWaitAgain(t *testing.T) {
 	}
 }
 
-func TestWaitAgainOnARunningChild(t *testing.T) {
-	w := newWorld(t)
-	call := newCall(t, "c")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block", Machine: "xps"})
-	w.waitStarted(t, "block")
-	child := event.ChildID(call.Session, call.ID)
-	again := call
-	again.ID = "c2"
-	againCtx, stop := context.WithCancel(t.Context())
-	done := make(chan string, 1)
-	go func() {
-		done <- w.runner.Run(
-			againCtx,
-			again,
-			tool.SubagentRequest{Session: child, Machine: "xps"},
-		).Text
-	}()
-	// the second wait follows the child before the first call interrupts.
-	for w.streams.Load() < 2 {
-		time.Sleep(10 * time.Millisecond)
-	}
-	cancel()
-	result := <-done
-	stop()
-	if !strings.HasPrefix(result, "subagent "+child[:12]+" on xps: interrupted") {
-		t.Fatalf("result = %q", result)
-	}
-}
-
 func TestRefusedCursorFollowsAgainFromTheStart(t *testing.T) {
 	w := newWorld(t)
 	call := newCall(t, "c")
-	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan string, 1)
 	go func() {
-		done <- w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block", Machine: "xps"}).Text
+		done <- w.runner.Observe(t.Context(), call, tool.SubagentRequest{Task: "block", Machine: "xps"}).Text
 	}()
 	w.waitStarted(t, "block")
-	for w.streams.Load() == 0 {
+	for w.streams.Load() < 2 {
 		time.Sleep(10 * time.Millisecond)
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -630,8 +535,11 @@ func TestRefusedCursorFollowsAgainFromTheStart(t *testing.T) {
 	for w.cursor.Load() {
 		time.Sleep(10 * time.Millisecond)
 	}
-	cancel()
 	child := event.ChildID(call.Session, call.ID)
+	request := tool.SubagentRequest{Session: child, Machine: "xps"}
+	if r := w.runner.Stop(t.Context(), call, request); r.Failed {
+		t.Fatal(r.Text)
+	}
 	want := "subagent " + child[:12] + " on xps: interrupted (ev resume " + child[:12] + ")"
 	if got := <-done; got != want {
 		t.Fatalf("result = %q, want %q", got, want)
@@ -693,44 +601,6 @@ func TestReusedCallIDWithAnotherTask(t *testing.T) {
 	result, failed := w.run(t, call, tool.SubagentRequest{Task: "something else"})
 	if !failed || !strings.Contains(result, "already ran another task for call c") {
 		t.Fatalf("result = %q, failed %v", result, failed)
-	}
-}
-
-// the status row counts the calls of a session that wait at once.
-func TestStatusCountsWaitingCalls(t *testing.T) {
-	defer func(old time.Duration) { statusEvery = old }(statusEvery)
-	statusEvery = 20 * time.Millisecond
-	w := newWorld(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	// both calls end before the test does: their status rows read
-	// statusEvery, which the deferred restore writes, and they use the
-	// world that the cleanups close.
-	var calls sync.WaitGroup
-	defer calls.Wait()
-	defer cancel()
-	rows := make(chan string, 256)
-	session := event.NewID()
-	for _, id := range []string{"a", "b"} {
-		call := newCall(t, id)
-		call.Session = session
-		call.Activity = func(text string) {
-			select {
-			case rows <- text:
-			default:
-			}
-		}
-		calls.Go(func() { w.runner.Run(ctx, call, tool.SubagentRequest{Task: "block"}) })
-	}
-	deadline := time.After(10 * time.Second)
-	for {
-		select {
-		case row := <-rows:
-			if row == "subagents (2)" {
-				return
-			}
-		case <-deadline:
-			t.Fatal("no row counts two waiting calls")
-		}
 	}
 }
 

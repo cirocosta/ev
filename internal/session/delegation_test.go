@@ -17,7 +17,7 @@ type blockingDelegate struct {
 
 func (b *blockingDelegate) Machines(context.Context, tool.Call) (string, error) { return "", nil }
 
-func (b *blockingDelegate) Run(
+func (b *blockingDelegate) Observe(
 	ctx context.Context,
 	_ tool.Call,
 	_ tool.SubagentRequest,
@@ -25,10 +25,17 @@ func (b *blockingDelegate) Run(
 	close(b.started)
 	select {
 	case <-b.release:
-		return tool.Result{Text: "child finished"}
+		return tool.Result{
+			Text:  "child finished",
+			Facts: &event.Facts{Subagent: &event.SubagentFacts{Status: event.Done}},
+		}
 	case <-ctx.Done():
 		return tool.Result{Failed: true, Text: ctx.Err().Error()}
 	}
+}
+
+func (b *blockingDelegate) Stop(context.Context, tool.Call, tool.SubagentRequest) tool.Result {
+	return tool.Result{}
 }
 
 func TestDelegationDoesNotBlockSteering(t *testing.T) {
@@ -182,10 +189,6 @@ func (b *resolvedDelegate) Observe(
 	}
 }
 
-func (b *resolvedDelegate) Stop(context.Context, tool.Call, tool.SubagentRequest) tool.Result {
-	return tool.Result{}
-}
-
 func TestDelegationPersistsResolvedMachineAndStopsOnLaunchFailure(t *testing.T) {
 	b := &resolvedDelegate{}
 	h := newHarnessWith(t, b)
@@ -221,16 +224,8 @@ func TestDelegationPersistsResolvedMachineAndStopsOnLaunchFailure(t *testing.T) 
 type offlineDelegate struct{}
 
 func (offlineDelegate) Machines(context.Context, tool.Call) (string, error) { return "", nil }
-func (offlineDelegate) Run(context.Context, tool.Call, tool.SubagentRequest) tool.Result {
+func (offlineDelegate) Observe(context.Context, tool.Call, tool.SubagentRequest) tool.Result {
 	return tool.Result{Failed: true, Text: "xps runs no ev server of this version"}
-}
-
-func (o offlineDelegate) Observe(
-	ctx context.Context,
-	c tool.Call,
-	r tool.SubagentRequest,
-) tool.Result {
-	return o.Run(ctx, c, r)
 }
 
 func (o offlineDelegate) Stop(
@@ -238,7 +233,7 @@ func (o offlineDelegate) Stop(
 	c tool.Call,
 	r tool.SubagentRequest,
 ) tool.Result {
-	return o.Run(ctx, c, r)
+	return o.Observe(ctx, c, r)
 }
 
 // startOffline records the launch of a child that will never start.

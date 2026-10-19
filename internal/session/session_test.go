@@ -94,7 +94,7 @@ func newHarness(t *testing.T, steps ...step) *harness {
 }
 
 // newHarnessWith is newHarness with a subagent runner.
-func newHarnessWith(t *testing.T, subagents tool.Subagents, steps ...step) *harness {
+func newHarnessWith(t *testing.T, subagents tool.AsyncSubagents, steps ...step) *harness {
 	t.Helper()
 	model := &fake{steps: steps}
 	manager, err := NewManager(Deps{
@@ -686,7 +686,7 @@ type fakeSubagents struct {
 	requests []tool.SubagentRequest
 }
 
-func (f *fakeSubagents) Run(
+func (f *fakeSubagents) Observe(
 	_ context.Context,
 	call tool.Call,
 	request tool.SubagentRequest,
@@ -695,7 +695,14 @@ func (f *fakeSubagents) Run(
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, call)
 	f.requests = append(f.requests, request)
-	return tool.Result{Text: "subagent abc on xps: done in 1s"}
+	return tool.Result{
+		Text:  "subagent abc on xps: done in 1s",
+		Facts: &event.Facts{Subagent: &event.SubagentFacts{Status: event.Done}},
+	}
+}
+
+func (f *fakeSubagents) Stop(context.Context, tool.Call, tool.SubagentRequest) tool.Result {
+	return tool.Result{}
 }
 
 func (f *fakeSubagents) Machines(context.Context, tool.Call) (string, error) {
@@ -713,7 +720,7 @@ func toolNames(specs []llm.ToolSpec) map[string]bool {
 func TestSubagentToolsNeedARunnerAndNoParent(t *testing.T) {
 	cases := []struct {
 		name      string
-		subagents tool.Subagents
+		subagents tool.AsyncSubagents
 		child     bool
 		want      bool
 	}{

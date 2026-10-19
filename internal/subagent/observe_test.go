@@ -137,7 +137,7 @@ func TestObservePinsOriginalResult(t *testing.T) {
 }
 
 func TestObserveDiscardIsTerminal(t *testing.T) {
-	w := &waiter{observe: true, child: event.NewID(), task: "task", target: &target{machine: "mac"}}
+	w := &waiter{child: event.NewID(), task: "task", target: &target{machine: "mac"}}
 	err := w.handle(
 		event.Event{
 			Type:    event.TypeDiscard,
@@ -218,7 +218,7 @@ func TestObserveRetriesAmbiguousAcceptance(t *testing.T) {
 }
 
 func TestObserveReplayStopsAtTaskTurn(t *testing.T) {
-	w := &waiter{observe: true, target: &target{machine: "mac"}}
+	w := &waiter{target: &target{machine: "mac"}}
 	w.view.turn = "original"
 	w.view.open.text = "original answer"
 	err := w.turnEnd(event.Event{TurnEnd: &event.TurnEnd{ID: "original", Status: event.Done}})
