@@ -545,6 +545,21 @@ impl Diagrams {
             group: Rc::new([]),
         }
     }
+
+    /// These diagrams for a message of `parts`, whose diagrams share one
+    /// scale. A caller that draws a message's blocks one by one groups
+    /// them first; nested drawing keeps the message's group.
+    pub fn grouped(&self, parts: &[&[Block]]) -> Self {
+        let mut diagrams = self.clone();
+        if diagrams.group.is_empty() {
+            let mut hashes = Vec::new();
+            for part in parts {
+                diagram_hashes(part, &mut hashes);
+            }
+            diagrams.group = hashes.into();
+        }
+        diagrams
+    }
 }
 
 /// The hashes of the diagrams that draw among `blocks`, nested ones too.
@@ -630,15 +645,7 @@ pub fn render(blocks: &[Block], diagrams: &Diagrams) -> AnyElement {
 /// Draws the blocks of several parts as one column, as `render` draws
 /// them joined.
 pub fn render_parts(parts: &[&[Block]], diagrams: &Diagrams) -> AnyElement {
-    let mut diagrams = diagrams.clone();
-    if diagrams.group.is_empty() {
-        let mut hashes = Vec::new();
-        for part in parts {
-            diagram_hashes(part, &mut hashes);
-        }
-        diagrams.group = hashes.into();
-    }
-    let diagrams = &diagrams;
+    let diagrams = &diagrams.grouped(parts);
     div()
         .flex()
         .flex_col()
@@ -1111,6 +1118,23 @@ mod tests {
                 .any(|b| matches!(b, Block::Diagram { .. }));
             assert_eq!(diagram, end >= close, "prefix {end}");
         }
+    }
+
+    /// A message drawn block by block still knows all of its diagrams, so
+    /// that they share one scale.
+    #[test]
+    fn groups_the_diagrams_of_a_message() {
+        let blocks = parse(
+            "```mermaid\nflowchart LR\n  A --> B\n```\n\n- an item:\n\n  ```mermaid\n  flowchart TD\n    C --> D\n  ```\n",
+        );
+        let grouped = Diagrams::default().grouped(&[&blocks]);
+        assert_eq!(
+            grouped.group.len(),
+            2,
+            "the top-level and the nested diagram"
+        );
+        // drawing an item keeps the message's group.
+        assert_eq!(grouped.grouped(&[&blocks[..1]]).group.len(), 2);
     }
 
     #[test]
