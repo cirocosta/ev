@@ -11,13 +11,13 @@ use ev_protocol::{
 };
 use gpui::{
     AnyElement, Context, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths, IntoElement,
-    KeyDownEvent, ListAlignment, ListState, ParentElement, Render, Stateful, Styled, Subscription,
-    Task, Window, div, prelude::*, px,
+    ListAlignment, ListState, ParentElement, Render, Stateful, Styled, Subscription, Task, Window,
+    div, prelude::*, px,
 };
 
 use crate::cards;
-use crate::commands::{self, Command, Pick, Suggestion};
-use crate::composer::{self, Chips, Choice, Composer, Control, Picker, Waiting};
+use crate::commands::Command;
+use crate::composer::Picker;
 use crate::crumbs::{self, Reveal, Trail};
 use crate::editor::{Editor, EditorEvent};
 use crate::feed::{self, Followed};
@@ -26,8 +26,7 @@ use crate::icons::{self, Icon};
 use crate::inspector;
 use crate::markdown::{self, Block, Growing};
 use crate::memory;
-use crate::question::{self, Asking, Draft};
-use crate::review;
+use crate::question::Asking;
 use crate::subagent::{Child, Clients};
 use crate::summary;
 use crate::theme;
@@ -133,26 +132,18 @@ pub struct SessionView {
     clients: Clients,
     /// The children of subagent calls the transcript follows, by call.
     children: HashMap<(usize, usize), Child>,
-    /// The client that controls the session, as the server last said.
-    controller: String,
     editor: Entity<Editor>,
+    /// What the view knows of control, and the calls that need it.
+    steering: Steering,
     /// Input this viewer sent that the server has not yet recorded.
     sending: Vec<Input>,
     /// Input that failed to send, back in the box with its id.
     unsent: Option<Input>,
-    /// Calls that need control, run in order by one worker.
-    jobs: async_channel::Sender<Job>,
-    /// Counts the frames that named a controller.
-    control_frames: u64,
     /// Why the last send failed, or what the next Enter does.
     notice: Option<String>,
-    /// Enter was pressed once while another client had control; a second
-    /// press takes control and sends.
-    confirm: bool,
-    /// The turn this viewer asked to stop, until it ends.
-    stopping: Option<String>,
-    /// The approval this viewer answered, until the decision arrives.
-    deciding: Option<String>,
+    /// What a second Enter does, after a first one while another client
+    /// had control.
+    confirm: Option<Confirm>,
     /// The answer to the question that waits, as the reader writes it.
     asking: Asking,
     /// What the server's label routine last wrote of the session.
@@ -175,15 +166,8 @@ pub struct SessionView {
     models: ev_client::Models,
     /// The open menu of the message box.
     picker: Option<Picker>,
-    /// The commands that match the box, while it holds a command.
-    slash: Option<Vec<Suggestion>>,
-    /// The highlighted suggestion.
-    slash_at: usize,
-    /// The text the suggestions were made for.
-    slash_text: String,
-    /// A command that needs control waits for a second Enter, because
-    /// another client has it.
-    confirming: Option<Command>,
+    /// The commands the box suggests.
+    slash: Slash,
     /// Where the session sits: its project and the sessions that led to
     /// it, as the window last found them.
     trail: Trail,
@@ -197,7 +181,6 @@ pub struct SessionView {
     /// with the subscriptions to its requests.
     memory: Option<(Entity<memory::MemoryPanel>, [Subscription; 2])>,
     _follow: Task<()>,
-    _worker: Task<()>,
     _editor: [Subscription; 2],
     _question: [Subscription; 2],
     /// Redraws when the inspector is resized or hidden.
@@ -221,20 +204,6 @@ pub struct JevContinue {
     pub machine: String,
     pub session: String,
 }
-
-type Call = Box<dyn FnOnce(&Client, &str) -> Outcome + Send>;
-type Done = Box<dyn FnOnce(&mut SessionView, Outcome, &mut Context<SessionView>)>;
-type Outcome = Result<(), ev_client::Error>;
-
-/// A call that needs control and what to do with its result.
-struct Job {
-    claim: bool,
-    call: Call,
-    done: Done,
-}
-
-/// The controller after a refusal named none: another client has it.
-const UNKNOWN: &str = "?";
 
 impl EventEmitter<OpenSession> for SessionView {}
 impl EventEmitter<NewSession> for SessionView {}
@@ -293,14 +262,13 @@ impl SessionView {
         let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
         let changing = changing::Changing::new(cx);
         let attaching = attaching::Attaching::new(cx);
-        let (jobs, rx) = async_channel::unbounded();
-        let worker = Self::worker(rx, client.clone(), id.clone(), cx);
+        let steering = Steering::new(client.clone(), id.clone(), cx);
         Self::fetch_models(client.clone(), cx);
         Self::fetch_verdicts(client.clone(), id.clone(), cx);
         let events = [
             cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| match e {
                 EditorEvent::Pasted => view.attach_pasted(cx),
-                _ if view.slash.is_some() => view.slash_key(*e, cx),
+                _ if view.slash.items.is_some() => view.slash_key(*e, cx),
                 EditorEvent::Send => view.send(false, false, cx),
                 EditorEvent::Queue => view.send(true, false, cx),
                 EditorEvent::Interrupt => view.escape(cx),
@@ -338,16 +306,12 @@ impl SessionView {
             client,
             clients,
             children: HashMap::new(),
-            controller: String::new(),
             editor,
+            steering,
             sending: Vec::new(),
             unsent: None,
-            jobs,
-            control_frames: 0,
             notice: None,
-            confirm: false,
-            stopping: None,
-            deciding: None,
+            confirm: None,
             asking,
             replayed: false,
             memory: None,
@@ -360,14 +324,10 @@ impl SessionView {
             choice: ev_protocol::Change::default(),
             models: ev_client::Models::default(),
             picker: None,
-            slash: None,
-            slash_at: 0,
-            slash_text: String::new(),
-            confirming: None,
+            slash: Slash::default(),
             trail: Trail::default(),
             crumbs_open: None,
             _follow: task,
-            _worker: worker,
             _editor: events,
             _question: question_events,
             _panes: cx.observe_global::<crate::layout::Panes>(|_, cx| cx.notify()),
@@ -562,22 +522,6 @@ impl SessionView {
             .into_any_element()
     }
 
-    /// Asks the server what models a session may switch to.
-    fn fetch_models(client: Client, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let models = cx
-                .background_executor()
-                .spawn(async move { client.models().unwrap_or_default() })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.models = models;
-                view.suggest(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
         let _trace = crate::perf::span("apply");
         let mut reset = false;
@@ -626,8 +570,8 @@ impl SessionView {
                     // nothing more will arrive to settle what waits.
                     self.connection = Connection::Ended(why);
                     self.sending.clear();
-                    self.stopping = None;
-                    self.deciding = None;
+                    self.steering.stopping = None;
+                    self.steering.deciding = None;
                     if let Some(draft) = self.asking.draft.as_mut() {
                         draft.sending = false;
                     }
@@ -652,13 +596,13 @@ impl SessionView {
             return;
         }
         let state = &self.transcript.state;
-        if self.stopping.is_some() && self.stopping != state.turn {
-            self.stopping = None;
+        if self.steering.stopping.is_some() && self.steering.stopping != state.turn {
+            self.steering.stopping = None;
         }
-        if self.deciding.is_some()
-            && self.deciding.as_ref() != state.approval.as_ref().map(|a| &a.id)
+        if self.steering.deciding.is_some()
+            && self.steering.deciding.as_ref() != state.approval.as_ref().map(|a| &a.id)
         {
-            self.deciding = None;
+            self.steering.deciding = None;
         }
         self.sync_question(cx);
         self.sync_goal_verdicts();
@@ -671,13 +615,7 @@ impl SessionView {
             let now = chrono::Utc::now().fixed_offset();
             summary::summarize_with(&self.transcript, now, &mut self.summary_memo)
         };
-        let placeholder = if self.transcript.state.turn.is_some() {
-            "Steer the running turn"
-        } else {
-            PLACEHOLDER
-        };
-        self.editor
-            .update(cx, |editor, _| editor.set_placeholder(placeholder));
+        self.sync_placeholder(cx);
         self.tell_named(cx);
         self.load_thumbs(cx);
         self.sync_memory(cx);
@@ -739,8 +677,7 @@ impl SessionView {
             TYPE_LIVE => {
                 let live = e.live.unwrap_or_default();
                 self.activity = live.status.activity;
-                self.controller = live.controller;
-                self.control_frames += 1;
+                self.steering.set_controller(live.controller);
                 if !self.replayed {
                     self.replayed = true;
                     // a turn that runs when the reader arrives opens.
@@ -752,8 +689,8 @@ impl SessionView {
                 }
             }
             TYPE_CONTROL => {
-                self.controller = e.control.map(|c| c.client).unwrap_or_default();
-                self.control_frames += 1;
+                self.steering
+                    .set_controller(e.control.map(|c| c.client).unwrap_or_default());
             }
             _ => {
                 if e.kind == TYPE_INPUT
@@ -888,665 +825,8 @@ impl SessionView {
         self.trail.parents.iter().map(|p| p.id.clone()).collect()
     }
 
-    fn control(&self) -> Control {
-        Control::of(&self.controller, self.client.id())
-    }
-
-    /// Sends what the box holds: now, into the running turn or as a new
-    /// one, or queued for the next turn. When another client has control,
-    /// the reader confirms first, by `take` or by a second Enter.
-    pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
-        // a command runs instead; the button that takes control
-        // confirms it as a second Enter would.
-        if let Some(slash) = &self.slash {
-            if let Some(Suggestion {
-                pick: Pick::Run(command),
-                ..
-            }) = slash.get(self.slash_at)
-                && take
-            {
-                self.confirming = Some(*command);
-            }
-            self.slash_key(EditorEvent::Send, cx);
-            return;
-        }
-        let text = self.editor.read(cx).text().trim().to_string();
-        // drafts go as a review, with the box as its summary.
-        let review = self.review(&text);
-        if text.is_empty() && review.is_none() && self.attaching.pending.is_empty() {
-            return;
-        }
-        let attachments = match self.attaching.ready() {
-            Ok(attachments) => attachments,
-            Err(why) => {
-                self.notice = Some(why);
-                cx.notify();
-                return;
-            }
-        };
-        if self.transcript.state.closed {
-            self.notice = Some("This session is closed".into());
-            cx.notify();
-            return;
-        }
-        let claim = match self.control() {
-            Control::Other(client) if !take && !self.confirm => {
-                self.confirm = true;
-                self.notice = Some(format!(
-                    "{} has control. Press Enter again to take control and send.",
-                    cards::capitalize(composer::who(&client))
-                ));
-                cx.notify();
-                return;
-            }
-            Control::Other(_) => true,
-            Control::Mine | Control::Free => false,
-        };
-        self.confirm = false;
-        self.notice = None;
-        // text that failed to send keeps its id, so a send that reached
-        // the server after all is not recorded twice.
-        let id = match self.unsent.take() {
-            Some(unsent) if unsent.text == text && unsent.attachments == attachments => unsent.id,
-            _ => ev_client::new_input_id(),
-        };
-        let input = Input {
-            id,
-            text,
-            mode: if queue { "queue" } else { "steer" }.into(),
-            review,
-            attachments,
-        };
-        self.sending.push(input.clone());
-        self.editor.update(cx, |editor, cx| editor.set_text("", cx));
-        self.attaching.pending.clear();
-        self.at_tail.set(true);
-        let sent = input.clone();
-        // a picked model or effort applies from this message on.
-        let change = self.change();
-        self.run(
-            claim,
-            move |client, session| {
-                if change != ev_protocol::Change::default() {
-                    client.configure(session, &change)?;
-                }
-                client.submit(session, &sent)
-            },
-            move |view, result, cx| {
-                if result.is_ok() {
-                    view.choice = ev_protocol::Change::default();
-                    if let Some(review) = &input.review {
-                        view.reviewed(review, cx);
-                    }
-                }
-                view.sent(input, result, cx);
-            },
-        );
-        cx.notify();
-    }
-
-    fn sent(&mut self, input: Input, result: Result<(), ev_client::Error>, cx: &mut Context<Self>) {
-        // a sent input leaves the list when the server records it.
-        let Err(err) = result else { return };
-        self.sending.retain(|s| s.id != input.id);
-        // the request failed on its way back, but the input arrived.
-        if self.transcript.state.seen(&input.id) {
-            return;
-        }
-        let typed = self.editor.read(cx).text().trim().to_string();
-        let text = if typed.is_empty() {
-            input.text.clone()
-        } else {
-            format!("{}\n{typed}", input.text)
-        };
-        self.editor
-            .update(cx, |editor, cx| editor.set_text(&text, cx));
-        self.restore_attachments(&input.attachments);
-        self.notice = Some(match err.code() {
-            Some("not_controller") => {
-                self.controller = UNKNOWN.into();
-                "Another client took control first; your message is back in the box".into()
-            }
-            Some("closed") => "This session is closed".into(),
-            _ => format!("Could not send: {err}. Your message is back in the box."),
-        });
-        self.unsent = Some(input);
-    }
-
-    /// Esc in the box stops the running turn, but never takes control.
-    fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.transcript.state.turn.is_none() {
-            return;
-        }
-        if let Control::Other(client) = self.control() {
-            self.notice = Some(format!(
-                "{} has control. Use Take control and stop to stop the turn.",
-                cards::capitalize(composer::who(&client))
-            ));
-            cx.notify();
-            return;
-        }
-        self.interrupt(cx);
-    }
-
-    /// Stops the running turn, taking control first when another client
-    /// has it; the button that calls this says so.
-    pub fn interrupt(&mut self, cx: &mut Context<Self>) {
-        let Some(turn) = self.transcript.state.turn.clone() else {
-            return;
-        };
-        self.stopping = Some(turn.clone());
-        self.notice = None;
-        let claim = matches!(self.control(), Control::Other(_));
-        self.run(
-            claim,
-            move |client, session| client.interrupt(session, &turn),
-            |view, result, _| {
-                if let Err(err) = result {
-                    view.stopping = None;
-                    view.failed("stop the turn", &err);
-                }
-            },
-        );
-        cx.notify();
-    }
-
-    /// Answers an approval, taking control first when another client has
-    /// it; the row that calls this says so.
-    pub fn decide(&mut self, approval: String, approved: bool, cx: &mut Context<Self>) {
-        self.deciding = Some(approval.clone());
-        self.notice = None;
-        let decision = ev_protocol::Decision {
-            approval,
-            approved,
-            reason: String::new(),
-        };
-        let claim = matches!(self.control(), Control::Other(_));
-        self.run(
-            claim,
-            move |client, session| client.decide(session, &decision),
-            |view, result, _| {
-                if let Err(err) = result {
-                    view.deciding = None;
-                    view.failed("answer the approval", &err);
-                }
-            },
-        );
-        cx.notify();
-    }
-
-    /// Enter in the answer field goes on, and Esc leaves it for the
-    /// options; what it holds belongs to the question on screen.
-    fn question_events(editor: &Entity<Editor>, cx: &mut Context<Self>) -> [Subscription; 2] {
-        [
-            cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
-                EditorEvent::Send | EditorEvent::Queue => view.question_step(1, cx),
-                EditorEvent::Complete | EditorEvent::Move(_) | EditorEvent::Pasted => {}
-                // Esc leaves the field for the options.
-                EditorEvent::Interrupt => {
-                    view.asking.take_focus = true;
-                    cx.notify();
-                }
-            }),
-            cx.observe(editor, |view, editor, cx| {
-                let text = editor.read(cx).text().to_string();
-                if let Some(draft) = view.asking.draft.as_mut()
-                    && let Some(slot) = draft.texts.get_mut(draft.step)
-                    && *slot != text
-                {
-                    *slot = text;
-                    view.relayout(false);
-                }
-            }),
-        ]
-    }
-
-    /// Starts a draft when a question comes to wait, and drops it once
-    /// none waits.
-    fn sync_question(&mut self, cx: &mut Context<Self>) {
-        let waiting = self.transcript.state.question.as_ref();
-        let draft = match (waiting, &self.asking.draft) {
-            (Some(q), Some(d)) if d.id == q.id => return,
-            (Some(q), _) => Some(Draft::new(q)),
-            (None, None) => return,
-            (None, Some(_)) => None,
-        };
-        self.asking.take_focus = draft.is_some();
-        self.asking.draft = draft;
-        self.asking
-            .editor
-            .update(cx, |editor, cx| editor.set_text("", cx));
-    }
-
-    /// Picks an option of the question on screen.
-    pub fn pick_option(&mut self, option: usize, cx: &mut Context<Self>) {
-        let Some(question) = &self.transcript.state.question else {
-            return;
-        };
-        let Some(draft) = self.asking.draft.as_mut().filter(|d| !d.sending) else {
-            return;
-        };
-        if let Some(query) = question.questions.get(draft.step) {
-            draft.pick(query, option);
-        }
-        self.asking.take_focus = true;
-        cx.notify();
-    }
-
-    /// Letters pick options, Enter goes to the next question or sends,
-    /// and the left arrow goes back.
-    pub fn question_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
-        let key = &e.keystroke;
-        if key.modifiers.modified() {
-            return;
-        }
-        match key.key.as_str() {
-            "enter" => self.question_step(1, cx),
-            "left" => self.question_step(-1, cx),
-            other => {
-                // the typed character, so that letters follow the layout.
-                let typed = key.key_char.as_deref().unwrap_or(other);
-                if let Some(option) = question::letter_option(typed) {
-                    self.pick_option(option, cx);
-                }
-            }
-        }
-    }
-
-    /// Moves `delta` questions on; past the last one, sends the answer.
-    pub fn question_step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(question) = &self.transcript.state.question else {
-            return;
-        };
-        let count = question.questions.len();
-        let Some(draft) = self.asking.draft.as_mut().filter(|d| !d.sending) else {
-            return;
-        };
-        let Some(next) = draft.step.checked_add_signed(delta) else {
-            return;
-        };
-        if next >= count {
-            self.send_answer(cx);
-            return;
-        }
-        draft.step = next;
-        let text = draft.texts[next].clone();
-        self.asking
-            .editor
-            .update(cx, |editor, cx| editor.set_text(&text, cx));
-        self.asking.take_focus = true;
-        self.relayout(false);
-        cx.notify();
-    }
-
-    /// Sends the draft, taking control first when another client has it;
-    /// the form says so.
-    fn send_answer(&mut self, cx: &mut Context<Self>) {
-        let Some(draft) = self.asking.draft.as_mut() else {
-            return;
-        };
-        draft.sending = true;
-        let answer = ev_protocol::Answer {
-            question: draft.id.clone(),
-            answers: draft.replies(),
-            reason: String::new(),
-        };
-        self.notice = None;
-        let claim = matches!(self.control(), Control::Other(_));
-        self.run(
-            claim,
-            move |client, session| client.answer(session, &answer),
-            |view, result, _| {
-                if let Err(err) = result {
-                    if let Some(draft) = view.asking.draft.as_mut() {
-                        draft.sending = false;
-                    }
-                    view.failed("send the answer", &err);
-                    view.relayout(false);
-                }
-            },
-        );
-        self.relayout(false);
-        cx.notify();
-    }
-
-    fn failed(&mut self, what: &str, err: &ev_client::Error) {
-        self.notice = Some(if err.code() == Some("not_controller") {
-            self.controller = UNKNOWN.into();
-            format!("Could not {what}: another client took control first")
-        } else {
-            format!("Could not {what}: {err}")
-        });
-    }
-
-    /// Queues a call that needs control. Calls run one at a time, in the
-    /// order the reader made them, each claiming first when `claim` says.
-    fn run(
-        &mut self,
-        claim: bool,
-        call: impl FnOnce(&Client, &str) -> Result<(), ev_client::Error> + Send + 'static,
-        done: impl FnOnce(&mut Self, Result<(), ev_client::Error>, &mut Context<Self>) + 'static,
-    ) {
-        let job = Job {
-            claim,
-            call: Box::new(call),
-            done: Box::new(done),
-        };
-        let _ = self.jobs.try_send(job);
-    }
-
-    /// Takes queued calls in order and applies each result.
-    fn worker(
-        rx: async_channel::Receiver<Job>,
-        client: Client,
-        session: String,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        cx.spawn(async move |this, cx| {
-            while let Ok(job) = rx.recv().await {
-                let Ok(frames) = this.read_with(cx, |view, _| view.control_frames) else {
-                    return;
-                };
-                let (client, session) = (client.clone(), session.clone());
-                let Job { claim, call, done } = job;
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        if claim {
-                            client.claim(&session)?;
-                        }
-                        call(&client, &session)
-                    })
-                    .await;
-                let applied = this.update(cx, |view, cx| {
-                    // a control frame names the controller; without one
-                    // since the call started, a call that took control,
-                    // or found nobody with it, leaves this viewer in control.
-                    if result.is_ok()
-                        && view.control_frames == frames
-                        && (claim || view.controller.is_empty())
-                    {
-                        view.controller = view.client.id().to_string();
-                    }
-                    done(view, result, cx);
-                    cx.notify();
-                });
-                if applied.is_err() {
-                    return;
-                }
-            }
-        })
-    }
-
-    /// Input that waits: sent by this viewer and not yet recorded, or
-    /// recorded by the server and not yet run.
-    fn waiting(&self) -> Vec<Waiting> {
-        let running = self.transcript.state.turn.is_some();
-        // a review reads as its count, not as the text the model reads.
-        let text = |input: &Input| match &input.review {
-            Some(r) => format!("Review: {}", review::count(r.comments.len())),
-            None if input.text.is_empty() => images(input.attachments.len()),
-            None => input.text.clone(),
-        };
-        let mine = self.sending.iter().map(|input| Waiting {
-            label: "Sending",
-            text: text(input),
-        });
-        let queued = self.transcript.state.queue().iter().map(|input| Waiting {
-            label: if running && input.mode == "steer" {
-                "Steering"
-            } else {
-                "Queued"
-            },
-            text: text(input),
-        });
-        queued.chain(mine).collect()
-    }
-
-    /// What the reader did in the form of a waiting question that changes
-    /// its height; zero for other rows.
-    fn draft_shape(&self, row: Row) -> u64 {
-        let (Row::Item(entry, item), Some(draft)) = (row, &self.asking.draft) else {
-            return 0;
-        };
-        match self.transcript.entries.get(entry) {
-            Some(Entry::Turn(turn)) => match turn.items.get(item) {
-                Some(Item::Question {
-                    question,
-                    answer: None,
-                    ..
-                }) if question.id == draft.id => draft.shape() << 2,
-                _ => 0,
-            },
-            _ => 0,
-        }
-    }
-
     pub fn toggle_section(&mut self, name: &'static str, cx: &mut Context<Self>) {
         flip(&mut self.closed_sections, name);
-        cx.notify();
-    }
-
-    /// The settings the next message changes, given the picks.
-    fn change(&self) -> ev_protocol::Change {
-        let current = &self.transcript.state.session.settings;
-        let differs = |pick: &String, now: &String| {
-            if pick.is_empty() || pick == now {
-                String::new()
-            } else {
-                pick.clone()
-            }
-        };
-        ev_protocol::Change {
-            model: differs(&self.choice.model, &current.model),
-            effort: differs(&self.choice.effort, &current.effort),
-        }
-    }
-
-    /// The model and effort the next message runs with.
-    fn picked(&self) -> (String, String) {
-        let settings = &self.transcript.state.session.settings;
-        let pick = |pick: &String, now: &String| {
-            if pick.is_empty() {
-                now.clone()
-            } else {
-                pick.clone()
-            }
-        };
-        (
-            pick(&self.choice.model, &settings.model),
-            pick(&self.choice.effort, &settings.effort),
-        )
-    }
-
-    /// Follows an edit of the box: a changed text drops what a second
-    /// Enter would have done, and suggests again.
-    fn edited(&mut self, cx: &mut Context<Self>) {
-        if self.editor.read(cx).text() == self.slash_text {
-            return;
-        }
-        if self.confirm || self.confirming.is_some() {
-            self.confirm = false;
-            self.confirming = None;
-            self.notice = None;
-        }
-        self.slash_at = 0;
-        self.suggest(cx);
-    }
-
-    /// Makes the suggestions for what the box holds.
-    fn suggest(&mut self, cx: &mut Context<Self>) {
-        let text = self.editor.read(cx).text().to_string();
-        let (model, effort) = self.picked();
-        let choices = commands::Choices {
-            models: &self.models.models,
-            efforts: &self.models.efforts,
-            model: &model,
-            effort: &effort,
-            goal: &self.goal_status(),
-        };
-        self.slash = commands::suggest(&text, &choices);
-        self.slash_text = text;
-        let on = self.slash.as_ref().is_some_and(|s| !s.is_empty());
-        self.editor
-            .update(cx, |editor, _| editor.set_suggesting(on));
-    }
-
-    /// Replaces what the box holds, and suggests for it at once.
-    fn set_box(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |editor, cx| editor.set_text(text, cx));
-        self.edited(cx);
-    }
-
-    /// A key of the box while it holds a command.
-    fn slash_key(&mut self, e: EditorEvent, cx: &mut Context<Self>) {
-        let count = self
-            .slash
-            .as_ref()
-            .map_or(0, |s| s.len().min(composer::MAX_CHIPS));
-        match e {
-            EditorEvent::Move(delta) if count > 0 => {
-                // the highlight wraps around the row.
-                let back = if delta < 0 { count - 1 } else { 1 };
-                self.slash_at = (self.slash_at + back) % count;
-            }
-            EditorEvent::Interrupt => self.set_box("", cx),
-            EditorEvent::Send | EditorEvent::Queue | EditorEvent::Complete if count > 0 => {
-                self.pick_slash(self.slash_at, cx);
-            }
-            EditorEvent::Send | EditorEvent::Queue => {
-                self.notice = Some("No command matches; Esc clears the box".into());
-            }
-            _ => {}
-        }
-        cx.notify();
-    }
-
-    /// Takes a suggestion: runs its command, or shows its choices.
-    pub fn pick_slash(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(pick) = self
-            .slash
-            .as_ref()
-            .and_then(|s| s.get(ix))
-            .map(|s| s.pick.clone())
-        else {
-            return;
-        };
-        match pick {
-            Pick::Choose(command) => self.set_box(&format!("{} ", command.name()), cx),
-            Pick::Run(Command::Help) => self.set_box("/", cx),
-            Pick::Run(command) => self.command(command, None, cx),
-            Pick::With(command, value) => self.command(command, Some(value), cx),
-        }
-        cx.notify();
-    }
-
-    /// Puts the session's next step in the box, to edit before sending.
-    pub fn use_next(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.set_box(text, cx);
-        cx.notify();
-    }
-
-    fn command(&mut self, command: Command, value: Option<String>, cx: &mut Context<Self>) {
-        let needs_control = matches!(command, Command::Close | Command::Stop | Command::Goal);
-        let claim = needs_control && matches!(self.control(), Control::Other(_));
-        if claim && self.confirming != Some(command) {
-            let Control::Other(client) = self.control() else {
-                return;
-            };
-            let again = match &value {
-                Some(value) => format!("{} {value}", command.name()),
-                None => command.name().to_string(),
-            };
-            self.set_box(&again, cx);
-            self.confirming = Some(command);
-            let what = match command {
-                Command::Close => "close the session",
-                Command::Goal => "change the goal",
-                _ => "stop the turn",
-            };
-            self.notice = Some(format!(
-                "{} has control. Press Enter again to take control and {what}.",
-                cards::capitalize(composer::who(&client))
-            ));
-            return;
-        }
-        self.set_box("", cx);
-        match (command, value) {
-            (Command::New, _) => self.create_session(cx),
-            (Command::Close, _) => self.close(claim),
-            (Command::Stop, _) if self.transcript.state.turn.is_none() => {
-                self.notice = Some("No turn is running".into());
-            }
-            (Command::Stop, _) => self.interrupt(cx),
-            (Command::Model, Some(value)) => self.pick(Picker::Model, value, cx),
-            (Command::Effort, Some(value)) => self.pick(Picker::Effort, value, cx),
-            (Command::Fold, _) => self.fold_all(true, cx),
-            (Command::Unfold, _) => self.fold_all(false, cx),
-            (Command::Timeline, _) => self.toggle_timeline(cx),
-            (Command::Goal, Some(value)) => self.change_goal(&value, claim),
-            _ => {}
-        }
-    }
-
-    fn close(&mut self, claim: bool) {
-        if self.transcript.state.closed {
-            self.notice = Some("This session is closed".into());
-            return;
-        }
-        self.run(claim, ev_client::Client::close, |view, result, _| {
-            if let Err(err) = result {
-                view.failed("close the session", &err);
-            }
-        });
-    }
-
-    /// Starts a session in this one's directory with the model and
-    /// effort picked now, and asks the window to open it.
-    fn create_session(&mut self, cx: &mut Context<Self>) {
-        let (model, effort) = self.picked();
-        let session = &self.transcript.state.session;
-        let request = ev_client::Create {
-            id: ev_client::new_input_id(),
-            cwd: session.cwd.clone(),
-            model,
-            effort,
-            permissions: session.settings.permissions.clone(),
-        };
-        let (client, machine) = (self.client.clone(), self.machine.clone());
-        cx.spawn(async move |this, cx| {
-            let created = cx
-                .background_executor()
-                .spawn(async move { client.create(&request) })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                match created {
-                    Ok(info) => cx.emit(NewSession(OpenSession {
-                        machine,
-                        session: info.id,
-                    })),
-                    Err(err) => view.failed("start a session", &err),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Opens a menu of the message box, or closes it.
-    pub fn open_picker(&mut self, picker: Option<Picker>, cx: &mut Context<Self>) {
-        self.picker = picker;
-        cx.notify();
-    }
-
-    /// Picks a model or an effort for the next message.
-    pub fn pick(&mut self, picker: Picker, value: String, cx: &mut Context<Self>) {
-        match picker {
-            Picker::Model => self.choice.model = value,
-            Picker::Effort => self.choice.effort = value,
-        }
-        self.picker = None;
         cx.notify();
     }
 
@@ -1653,29 +933,6 @@ impl SessionView {
         }
     }
 
-    /// The form of a question this viewer can answer: one of this session
-    /// that waits, in a session that is open.
-    fn question_form(
-        &self,
-        key: Key,
-        question: &ev_protocol::Question,
-    ) -> Option<question::Form<'_>> {
-        let state = &self.transcript.state;
-        let draft = self.asking.draft.as_ref().filter(|d| d.id == question.id)?;
-        if key.call.is_some() || state.closed || state.question.as_ref() != Some(question) {
-            return None;
-        }
-        Some(question::Form {
-            draft,
-            editor: &self.asking.editor,
-            focus: &self.asking.focus,
-            takes: match self.control() {
-                Control::Other(client) => Some(composer::who(&client)),
-                _ => None,
-            },
-        })
-    }
-
     /// This session's calls that show diffs.
     #[cfg(feature = "perf")]
     fn diff_calls(&self) -> Vec<Key> {
@@ -1691,21 +948,6 @@ impl SessionView {
             }
         }
         calls
-    }
-
-    /// The chips over the box: the commands that match it, the draft
-    /// review, or the session's next step.
-    fn chips(&self, empty: bool) -> Chips<'_> {
-        let next = self.label.as_ref().map_or("", |l| l.next.trim());
-        match &self.slash {
-            Some(items) => Chips::Commands {
-                items,
-                at: self.slash_at,
-            },
-            None if self.draft_count() > 0 => Chips::Review(self.draft_count()),
-            None if empty && !next.is_empty() => Chips::Next(next),
-            None => Chips::None,
-        }
     }
 }
 
@@ -1913,15 +1155,15 @@ impl SessionView {
     /// Stops the running turn; it names the take-over when another client
     /// has control.
     fn stop_button(&self, cx: &mut Context<Self>) -> Div {
-        let label = match (&self.stopping, self.control()) {
+        let label = match (&self.steering.stopping, self.takes()) {
             (Some(_), _) => "Stopping",
-            (None, Control::Other(_)) => "Take control and stop",
-            (None, _) => "Stop",
+            (None, Some(_)) => "Take control and stop",
+            (None, None) => "Stop",
         };
         let button = bar_button("stop", false)
             .text_color(theme::danger())
             .child(label);
-        let button = if self.stopping.is_some() {
+        let button = if self.steering.stopping.is_some() {
             button
         } else {
             button.on_click(cx.listener(|view, _, _, cx| view.interrupt(cx)))
@@ -1938,36 +1180,6 @@ impl Render for SessionView {
 }
 
 impl SessionView {
-    /// The box and what sits around it.
-    fn composer(&self, view: &Entity<Self>, cx: &mut Context<Self>) -> AnyElement {
-        let (model, effort) = self.picked();
-        let empty = self.editor.read(cx).text().trim().is_empty()
-            && self.draft_count() == 0
-            && self.attaching.pending.is_empty();
-        let chips = self.chips(empty);
-        Composer {
-            editor: &self.editor,
-            choice: Choice {
-                model: &model,
-                effort: &effort,
-                models: &self.models.models,
-                efforts: &self.models.efforts,
-                open: self.picker,
-                view,
-            },
-            chips,
-            attachments: self.attachment_row(view),
-            control: self.control(),
-            waiting: self.waiting(),
-            notice: self.notice.clone(),
-            closed: self.transcript.state.closed,
-            empty,
-        }
-        .render(Box::new(
-            cx.listener(|view, _, _, cx| view.send(false, true, cx)),
-        ))
-    }
-
     fn render_traced(
         &mut self,
         window: &mut Window,
@@ -2066,23 +1278,12 @@ impl SessionView {
     }
 }
 
-const PLACEHOLDER: &str = "Send a message";
-
 /// How long a frame may spend laying out the turns of the timeline.
 const LAY_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
 /// What the bar takes beside its crumbs and controls: its padding and
 /// some room.
 const CHROME: f32 = 20. + 48.;
-
-/// A count of images in words.
-fn images(count: usize) -> String {
-    if count == 1 {
-        "1 image".into()
-    } else {
-        format!("{count} images")
-    }
-}
 
 /// Adds `key` to `set`, or removes it when it is there.
 fn flip<T: std::hash::Hash + Eq>(set: &mut HashSet<T>, key: T) {
@@ -2096,8 +1297,10 @@ pub fn short(id: &str) -> &str {
     id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
 }
 
+mod asking;
 mod attaching;
 mod changing;
+mod composing;
 mod drawing;
 #[cfg(any(test, feature = "perf"))]
 mod fixture;
@@ -2107,9 +1310,12 @@ mod naming;
 pub mod perf;
 mod reviewing;
 mod rows;
+mod steering;
 
+use composing::{Confirm, PLACEHOLDER, Slash};
 pub use naming::{Described, Field, Naming};
 use rows::{Folds, Row, ToolCache, wanted_children};
+use steering::Steering;
 
 /// The events of a session that edits `edits` files, each a diff of
 /// `hunks` hunks, for tests.

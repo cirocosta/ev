@@ -14,7 +14,6 @@ use super::rows::{
 };
 use super::{Key, SessionView};
 use crate::cards;
-use crate::composer::{self, Control};
 use crate::diff;
 use crate::markdown::{self, Block};
 use crate::question;
@@ -442,11 +441,8 @@ impl SessionView {
         let state = &self.transcript.state;
         cards::Answer {
             open: !state.closed && state.approval.as_ref() == Some(approval),
-            busy: self.deciding.as_ref() == Some(&approval.id),
-            takes: match self.control() {
-                Control::Other(client) => Some(composer::who(&client)),
-                _ => None,
-            },
+            busy: self.steering.deciding.as_ref() == Some(&approval.id),
+            takes: self.takes(),
         }
     }
 

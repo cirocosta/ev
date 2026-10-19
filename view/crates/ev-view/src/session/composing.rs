@@ -1,0 +1,477 @@
+//! The message box: what it sends, the commands it suggests and runs,
+//! and the model and effort picked for the next message.
+
+use ev_client::Client;
+use ev_protocol::Input;
+use gpui::{AnyElement, Context, Entity};
+
+use super::steering::{Outcome, has_control};
+use super::{NewSession, OpenSession, SessionView};
+use crate::commands::{self, Command, Pick, Suggestion};
+use crate::composer::{self, Chips, Choice, Composer, Picker, Waiting};
+use crate::editor::EditorEvent;
+use crate::review;
+/// What a second Enter does while another client has control: take
+/// control and send, or take control and run a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Confirm {
+    Send,
+    Run(Command),
+}
+
+/// The commands that match the box, while it holds a command.
+#[derive(Default)]
+pub(super) struct Slash {
+    pub(super) items: Option<Vec<Suggestion>>,
+    /// The highlighted suggestion.
+    at: usize,
+    /// The text the suggestions were made for.
+    text: String,
+}
+
+impl SessionView {
+    /// Says in the empty box what Enter does: steer while a turn runs.
+    pub(super) fn sync_placeholder(&self, cx: &mut Context<Self>) {
+        let placeholder = if self.transcript.state.turn.is_some() {
+            "Steer the running turn"
+        } else {
+            PLACEHOLDER
+        };
+        self.editor
+            .update(cx, |editor, _| editor.set_placeholder(placeholder));
+    }
+
+    /// Sends what the box holds: now, into the running turn or as a new
+    /// one, or queued for the next turn. When another client has control,
+    /// the reader confirms first, by `take` or by a second Enter.
+    pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
+        // a command runs instead; the button that takes control
+        // confirms it as a second Enter would.
+        if let Some(items) = &self.slash.items {
+            if let Some(Suggestion {
+                pick: Pick::Run(command),
+                ..
+            }) = items.get(self.slash.at)
+                && take
+            {
+                self.confirm = Some(Confirm::Run(*command));
+            }
+            self.slash_key(EditorEvent::Send, cx);
+            return;
+        }
+        let text = self.editor.read(cx).text().trim().to_string();
+        // drafts go as a review, with the box as its summary.
+        let review = self.review(&text);
+        if text.is_empty() && review.is_none() && self.attaching.pending.is_empty() {
+            return;
+        }
+        let attachments = match self.attaching.ready() {
+            Ok(attachments) => attachments,
+            Err(why) => {
+                self.notice = Some(why);
+                cx.notify();
+                return;
+            }
+        };
+        if self.transcript.state.closed {
+            self.notice = Some("This session is closed".into());
+            cx.notify();
+            return;
+        }
+        let claim = match self.takes() {
+            Some(who) if !take && self.confirm != Some(Confirm::Send) => {
+                self.confirm = Some(Confirm::Send);
+                self.notice = Some(has_control(
+                    who,
+                    "Press Enter again to take control and send.",
+                ));
+                cx.notify();
+                return;
+            }
+            takes => takes.is_some(),
+        };
+        self.confirm = None;
+        self.notice = None;
+        // text that failed to send keeps its id, so a send that reached
+        // the server after all is not recorded twice.
+        let id = match self.unsent.take() {
+            Some(unsent) if unsent.text == text && unsent.attachments == attachments => unsent.id,
+            _ => ev_client::new_input_id(),
+        };
+        let input = Input {
+            id,
+            text,
+            mode: if queue { "queue" } else { "steer" }.into(),
+            review,
+            attachments,
+        };
+        self.sending.push(input.clone());
+        self.editor.update(cx, |editor, cx| editor.set_text("", cx));
+        self.attaching.pending.clear();
+        self.at_tail.set(true);
+        let sent = input.clone();
+        // a picked model or effort applies from this message on.
+        let change = self.change();
+        self.run(
+            claim,
+            move |client, session| {
+                if change != ev_protocol::Change::default() {
+                    client.configure(session, &change)?;
+                }
+                client.submit(session, &sent)
+            },
+            move |view, result, cx| {
+                if result.is_ok() {
+                    view.choice = ev_protocol::Change::default();
+                    if let Some(review) = &input.review {
+                        view.reviewed(review, cx);
+                    }
+                }
+                view.sent(input, result, cx);
+            },
+        );
+        cx.notify();
+    }
+
+    /// Takes a failed send back into the box, unless the server recorded it.
+    fn sent(&mut self, input: Input, result: Outcome, cx: &mut Context<Self>) {
+        // a sent input leaves the list when the server records it.
+        let Err(err) = result else { return };
+        self.sending.retain(|s| s.id != input.id);
+        // the request failed on its way back, but the input arrived.
+        if self.transcript.state.seen(&input.id) {
+            return;
+        }
+        let typed = self.editor.read(cx).text().trim().to_string();
+        let text = if typed.is_empty() {
+            input.text.clone()
+        } else {
+            format!("{}\n{typed}", input.text)
+        };
+        self.editor
+            .update(cx, |editor, cx| editor.set_text(&text, cx));
+        self.restore_attachments(&input.attachments);
+        self.notice = Some(match err.code() {
+            Some("not_controller") => {
+                self.steering.taken();
+                "Another client took control first; your message is back in the box".into()
+            }
+            Some("closed") => "This session is closed".into(),
+            _ => format!("Could not send: {err}. Your message is back in the box."),
+        });
+        self.unsent = Some(input);
+    }
+
+    /// Input that waits: sent by this viewer and not yet recorded, or
+    /// recorded by the server and not yet run.
+    fn waiting(&self) -> Vec<Waiting> {
+        let running = self.transcript.state.turn.is_some();
+        // a review reads as its count, not as the text the model reads.
+        let text = |input: &Input| match &input.review {
+            Some(r) => format!("Review: {}", review::count(r.comments.len())),
+            None if input.text.is_empty() => images(input.attachments.len()),
+            None => input.text.clone(),
+        };
+        let mine = self.sending.iter().map(|input| Waiting {
+            label: "Sending",
+            text: text(input),
+        });
+        let queued = self.transcript.state.queue().iter().map(|input| Waiting {
+            label: if running && input.mode == "steer" {
+                "Steering"
+            } else {
+                "Queued"
+            },
+            text: text(input),
+        });
+        queued.chain(mine).collect()
+    }
+
+    /// Follows an edit of the box: a changed text drops what a second
+    /// Enter would have done, and suggests again.
+    pub(super) fn edited(&mut self, cx: &mut Context<Self>) {
+        if self.editor.read(cx).text() == self.slash.text {
+            return;
+        }
+        if self.confirm.take().is_some() {
+            self.notice = None;
+        }
+        self.slash.at = 0;
+        self.suggest(cx);
+    }
+
+    /// Makes the suggestions for what the box holds.
+    fn suggest(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).text().to_string();
+        let (model, effort) = self.picked();
+        let choices = commands::Choices {
+            models: &self.models.models,
+            efforts: &self.models.efforts,
+            model: &model,
+            effort: &effort,
+            goal: &self.goal_status(),
+        };
+        self.slash.items = commands::suggest(&text, &choices);
+        self.slash.text = text;
+        let on = self.slash.items.as_ref().is_some_and(|s| !s.is_empty());
+        self.editor
+            .update(cx, |editor, _| editor.set_suggesting(on));
+    }
+
+    /// Replaces what the box holds, and suggests for it at once.
+    pub(super) fn set_box(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.set_text(text, cx));
+        self.edited(cx);
+    }
+
+    /// A key of the box while it holds a command.
+    pub(super) fn slash_key(&mut self, e: EditorEvent, cx: &mut Context<Self>) {
+        let count = self
+            .slash
+            .items
+            .as_ref()
+            .map_or(0, |s| s.len().min(composer::MAX_CHIPS));
+        match e {
+            EditorEvent::Move(delta) if count > 0 => {
+                // the highlight wraps around the row.
+                let back = if delta < 0 { count - 1 } else { 1 };
+                self.slash.at = (self.slash.at + back) % count;
+            }
+            EditorEvent::Interrupt => self.set_box("", cx),
+            EditorEvent::Send | EditorEvent::Queue | EditorEvent::Complete if count > 0 => {
+                self.pick_slash(self.slash.at, cx);
+            }
+            EditorEvent::Send | EditorEvent::Queue => {
+                self.notice = Some("No command matches; Esc clears the box".into());
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Takes a suggestion: runs its command, or shows its choices.
+    pub fn pick_slash(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(pick) = self
+            .slash
+            .items
+            .as_ref()
+            .and_then(|s| s.get(ix))
+            .map(|s| s.pick.clone())
+        else {
+            return;
+        };
+        match pick {
+            Pick::Choose(command) => self.set_box(&format!("{} ", command.name()), cx),
+            Pick::Run(Command::Help) => self.set_box("/", cx),
+            Pick::Run(command) => self.command(command, None, cx),
+            Pick::With(command, value) => self.command(command, Some(value), cx),
+        }
+        cx.notify();
+    }
+
+    /// Puts the session's next step in the box, to edit before sending.
+    pub fn use_next(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.set_box(text, cx);
+        cx.notify();
+    }
+
+    pub(super) fn command(
+        &mut self,
+        command: Command,
+        value: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let needs_control = matches!(command, Command::Close | Command::Stop | Command::Goal);
+        let takes = self.takes().filter(|_| needs_control);
+        let claim = takes.is_some();
+        if let Some(who) = takes
+            && self.confirm != Some(Confirm::Run(command))
+        {
+            let again = match &value {
+                Some(value) => format!("{} {value}", command.name()),
+                None => command.name().to_string(),
+            };
+            self.set_box(&again, cx);
+            self.confirm = Some(Confirm::Run(command));
+            let what = match command {
+                Command::Close => "close the session",
+                Command::Goal => "change the goal",
+                _ => "stop the turn",
+            };
+            self.notice = Some(has_control(
+                who,
+                &format!("Press Enter again to take control and {what}."),
+            ));
+            return;
+        }
+        self.set_box("", cx);
+        match (command, value) {
+            (Command::New, _) => self.create_session(cx),
+            (Command::Close, _) => self.close(claim),
+            (Command::Stop, _) if self.transcript.state.turn.is_none() => {
+                self.notice = Some("No turn is running".into());
+            }
+            (Command::Stop, _) => self.interrupt(cx),
+            (Command::Model, Some(value)) => self.pick(Picker::Model, value, cx),
+            (Command::Effort, Some(value)) => self.pick(Picker::Effort, value, cx),
+            (Command::Fold, _) => self.fold_all(true, cx),
+            (Command::Unfold, _) => self.fold_all(false, cx),
+            (Command::Timeline, _) => self.toggle_timeline(cx),
+            (Command::Goal, Some(value)) => self.change_goal(&value, claim),
+            _ => {}
+        }
+    }
+
+    /// Starts a session in this one's directory with the model and
+    /// effort picked now, and asks the window to open it.
+    fn create_session(&mut self, cx: &mut Context<Self>) {
+        let (model, effort) = self.picked();
+        let session = &self.transcript.state.session;
+        let request = ev_client::Create {
+            id: ev_client::new_input_id(),
+            cwd: session.cwd.clone(),
+            model,
+            effort,
+            permissions: session.settings.permissions.clone(),
+        };
+        let (client, machine) = (self.client.clone(), self.machine.clone());
+        cx.spawn(async move |this, cx| {
+            let created = cx
+                .background_executor()
+                .spawn(async move { client.create(&request) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match created {
+                    Ok(info) => cx.emit(NewSession(OpenSession {
+                        machine,
+                        session: info.id,
+                    })),
+                    Err(err) => view.failed("start a session", &err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a menu of the message box, or closes it.
+    pub fn open_picker(&mut self, picker: Option<Picker>, cx: &mut Context<Self>) {
+        self.picker = picker;
+        cx.notify();
+    }
+
+    /// Picks a model or an effort for the next message.
+    pub fn pick(&mut self, picker: Picker, value: String, cx: &mut Context<Self>) {
+        match picker {
+            Picker::Model => self.choice.model = value,
+            Picker::Effort => self.choice.effort = value,
+        }
+        self.picker = None;
+        cx.notify();
+    }
+
+    /// The settings the next message changes, given the picks.
+    fn change(&self) -> ev_protocol::Change {
+        let current = &self.transcript.state.session.settings;
+        let differs = |pick: &String, now: &String| {
+            if pick.is_empty() || pick == now {
+                String::new()
+            } else {
+                pick.clone()
+            }
+        };
+        ev_protocol::Change {
+            model: differs(&self.choice.model, &current.model),
+            effort: differs(&self.choice.effort, &current.effort),
+        }
+    }
+
+    /// The model and effort the next message runs with.
+    fn picked(&self) -> (String, String) {
+        let settings = &self.transcript.state.session.settings;
+        let pick = |pick: &String, now: &String| {
+            if pick.is_empty() {
+                now.clone()
+            } else {
+                pick.clone()
+            }
+        };
+        (
+            pick(&self.choice.model, &settings.model),
+            pick(&self.choice.effort, &settings.effort),
+        )
+    }
+
+    /// Asks the server what models a session may switch to.
+    pub(super) fn fetch_models(client: Client, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let models = cx
+                .background_executor()
+                .spawn(async move { client.models().unwrap_or_default() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.models = models;
+                view.suggest(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The chips over the box: the commands that match it, the draft
+    /// review, or the session's next step.
+    fn chips(&self, empty: bool) -> Chips<'_> {
+        let next = self.label.as_ref().map_or("", |l| l.next.trim());
+        match &self.slash.items {
+            Some(items) => Chips::Commands {
+                items,
+                at: self.slash.at,
+            },
+            None if self.draft_count() > 0 => Chips::Review(self.draft_count()),
+            None if empty && !next.is_empty() => Chips::Next(next),
+            None => Chips::None,
+        }
+    }
+
+    /// The box and what sits around it.
+    pub(super) fn composer(&self, view: &Entity<Self>, cx: &mut Context<Self>) -> AnyElement {
+        let (model, effort) = self.picked();
+        let empty = self.editor.read(cx).text().trim().is_empty()
+            && self.draft_count() == 0
+            && self.attaching.pending.is_empty();
+        let chips = self.chips(empty);
+        Composer {
+            editor: &self.editor,
+            choice: Choice {
+                model: &model,
+                effort: &effort,
+                models: &self.models.models,
+                efforts: &self.models.efforts,
+                open: self.picker,
+                view,
+            },
+            chips,
+            attachments: self.attachment_row(view),
+            control: self.control(),
+            waiting: self.waiting(),
+            notice: self.notice.clone(),
+            closed: self.transcript.state.closed,
+            empty,
+        }
+        .render(Box::new(
+            cx.listener(|view, _, _, cx| view.send(false, true, cx)),
+        ))
+    }
+}
+
+pub(super) const PLACEHOLDER: &str = "Send a message";
+
+/// A count of images in words.
+fn images(count: usize) -> String {
+    if count == 1 {
+        "1 image".into()
+    } else {
+        format!("{count} images")
+    }
+}
