@@ -367,3 +367,23 @@ func TestQuestionsAnswerWithTheirOptions(t *testing.T) {
 		t.Errorf("multiple: %+v", n.Actions)
 	}
 }
+
+// TestMemoryProposalsCountInOneSlot raises the proposals' slot when a
+// newer proposal opens and empties it when none is open.
+func TestMemoryProposalsCountInOneSlot(t *testing.T) {
+	c, _, _ := newCenter(t)
+	c.Proposals(2, "p2", "Forget: the old build flag")
+	n, ok := c.Get(MemorySlot)
+	if !ok || n.Title != "2 memory proposals" || n.Kind != KindMemory || n.Read {
+		t.Fatalf("open: %+v", n)
+	}
+	c.Read([]string{MemorySlot}, false)
+	c.Proposals(1, "p2", "Forget: the old build flag")
+	if n, _ := c.Get(MemorySlot); !n.Read || n.Title != "1 memory proposal" {
+		t.Errorf("one decided: %+v", n)
+	}
+	c.Proposals(0, "", "")
+	if _, ok := c.Get(MemorySlot); ok {
+		t.Error("the slot stays with none open")
+	}
+}
