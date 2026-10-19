@@ -30,22 +30,26 @@ pub fn button(id: ElementId, on_click: OnClick) -> Stateful<Div> {
         .group_hover(GROUP, gpui::Styled::visible)
 }
 
-/// The button that opens a comment, shown.
+/// The button that opens a comment, shown: a faint outline icon that
+/// takes the accent only while pointed at or pressed.
 pub fn shown_button(id: ElementId, on_click: OnClick) -> Stateful<Div> {
+    let group = ElementId::NamedChild(Box::new(id.clone()), "icon".into());
+    let group = gpui::SharedString::from(format!("{group}"));
     clickable(id)
-        .size(px(18.))
+        .group(group.clone())
+        .size(px(20.))
         .flex()
         .items_center()
         .justify_center()
         .rounded_md()
-        .bg(theme::attention())
+        .hover(|b| b.bg(theme::hover()))
+        .active(|b| b.bg(theme::selected()))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(on_click)
-        .child(icons::icon(
-            Icon::MessageSquarePlus,
-            12.,
-            theme::on_attention(),
-        ))
+        .child(
+            icons::icon(Icon::MessageSquarePlus, 14., theme::faint())
+                .group_hover(group, |s| s.text_color(theme::attention())),
+        )
 }
 
 pub type OnHover = Box<dyn Fn(&bool, &mut gpui::Window, &mut gpui::App) + 'static>;
@@ -72,39 +76,45 @@ pub fn anchor(
         .children(button.map(|b| div().absolute().top(px(2.)).left_0().child(b)))
 }
 
-fn label(text: String) -> Div {
+/// A card's label, set like small caps: mono, upper case, faint, such
+/// as `COMMENT · DRAFT`.
+fn label(text: &str) -> Div {
     div()
+        .font_family(theme::MONO)
         .text_size(px(10.5))
-        .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::faint())
-        .child(text)
+        .truncate()
+        .child(text.to_uppercase())
 }
 
-fn link(id: ElementId, text: &'static str, on_click: OnClick) -> Stateful<Div> {
+/// A quiet text action of a card, such as Edit; the link color comes
+/// only on hover.
+fn action(id: ElementId, text: &'static str, on_click: OnClick) -> Stateful<Div> {
     clickable(id)
-        .px_1()
-        .rounded_sm()
+        .px_1p5()
+        .py_0p5()
+        .rounded(px(5.))
         .text_xs()
-        .text_color(theme::link())
-        .hover(|b| b.bg(theme::hover()))
+        .text_color(theme::faint())
+        .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
         .on_click(on_click)
         .child(text)
 }
 
-fn frame(sent: bool) -> Div {
+/// The calm card of a comment: a hairline, the raised fill, and room.
+fn frame() -> Div {
     div()
-        .mt_1()
-        .mb_1()
-        .px_3()
-        .py_2()
+        .my_1p5()
+        .px(px(14.))
+        .pt(px(10.))
+        .pb(px(12.))
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(px(6.))
         .rounded(px(8.))
         .border_1()
         .border_color(theme::border())
         .bg(theme::raised())
-        .when(sent, |card| card.opacity(0.85))
         .font_family(theme::SANS)
 }
 
@@ -139,40 +149,42 @@ pub fn card(id: usize, placed: &Placed, actions: Actions) -> AnyElement {
     let c = &placed.comment;
     let sent = matches!(placed.state, State::Sent(_));
     let what = if c.suggestion.is_empty() {
-        "COMMENT"
+        "Comment"
     } else {
-        "SUGGESTED EDIT"
+        "Suggested edit"
     };
-    let state = if sent { "SENT" } else { "DRAFT" };
+    let state = if sent { "sent" } else { "draft" };
     let id = |name: &'static str| ElementId::NamedInteger(name.into(), id as u64);
     let mut head = div()
         .flex()
         .items_center()
         .gap_1()
-        .child(label(format!("{what} . {state}")))
+        .child(label(&format!("{what} · {state}")))
         .child(div().flex_1());
     head = match (sent, actions.input) {
         (true, Some((jump, turn))) => head.child(
             clickable(id("comment-input"))
-                .px_1()
-                .rounded_sm()
+                .px_1p5()
+                .py_0p5()
+                .rounded(px(5.))
                 .text_xs()
                 .text_color(theme::faint())
-                .hover(|b| b.bg(theme::hover()).text_color(theme::link()))
+                .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
                 .on_click(jump)
                 .child(turn),
         ),
         (true, None) => head,
         (false, _) => head
-            .child(link(id("comment-edit"), "Edit", actions.edit))
-            .child(link(id("comment-delete"), "Delete", actions.delete)),
+            .child(action(id("comment-edit"), "Edit", actions.edit))
+            .child(action(id("comment-delete"), "Delete", actions.delete)),
     };
-    let mut card = frame(sent).child(head);
+    let mut card = frame().child(head);
     if !c.comment.trim().is_empty() {
         card = card.child(
             div()
                 .text_size(px(theme::SMALL))
-                .text_color(theme::text())
+                .line_height(gpui::relative(1.5))
+                .text_color(if sent { theme::muted() } else { theme::text() })
                 .child(markdown::render(
                     &markdown::parse(&c.comment),
                     &markdown::Diagrams::default(),
@@ -212,7 +224,7 @@ impl Composer<'_> {
         };
         let suggest = self.can_suggest.then(|| {
             let view = view.clone();
-            link(
+            action(
                 "comment-suggest".into(),
                 "Suggest edit",
                 Box::new(move |_, window, cx| {
@@ -227,31 +239,32 @@ impl Composer<'_> {
             .max_h(px(200.))
             .overflow_y_scroll()
             .text_size(px(theme::SMALL))
+            .line_height(gpui::relative(1.5))
             .child(self.editor.clone());
+        // a plain bordered button, as calm as the card it sits in.
         let button = clickable("comment-add")
-            .h(px(22.))
+            .h(px(24.))
             .px_2p5()
             .flex()
             .items_center()
             .rounded(px(6.))
-            .bg(theme::attention())
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::ground())
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme::on_attention())
+            .text_color(theme::text())
+            .hover(|b| b.bg(theme::hover()))
+            .active(|b| b.bg(theme::selected()))
             .on_click(add)
             .child("Comment");
-        frame(false)
+        frame()
             .shadow_sm()
-            .gap_1p5()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme::faint())
-                    .child(format!("Comment on {}", self.location)),
-            )
+            .child(label(&format!("Comment · {}", self.location)))
             .child(field)
             .child(
                 div()
+                    .pt_0p5()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -263,19 +276,7 @@ impl Composer<'_> {
                     )
                     .child(div().flex_1())
                     .children(suggest)
-                    .child(
-                        clickable("comment-cancel")
-                            .h(px(22.))
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.))
-                            .text_xs()
-                            .text_color(theme::muted())
-                            .hover(|b| b.bg(theme::hover()))
-                            .on_click(cancel)
-                            .child("Cancel"),
-                    )
+                    .child(action("comment-cancel".into(), "Cancel", Box::new(cancel)))
                     .child(button),
             )
             .into_any_element()
