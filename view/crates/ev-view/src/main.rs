@@ -39,6 +39,7 @@ mod review;
 mod root;
 mod routines;
 mod session;
+mod settings;
 mod subagent;
 mod summary;
 mod theme;
@@ -120,12 +121,14 @@ fn open_window(open: Option<String>) {
         .run(move |cx: &mut App| {
             setup(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.on_action(|_: &settings::OpenSettings, cx| settings::open(cx));
             cx.on_action(|_: &layout::ToggleInspector, cx| {
                 layout::Panes::toggle(cx);
                 layout::Panes::save(cx);
             });
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("cmd-,", settings::OpenSettings, None),
                 KeyBinding::new("cmd-j", root::NextNeedingYou, None),
                 KeyBinding::new("cmd-shift-c", session::ToggleChanges, None),
                 KeyBinding::new("cmd-shift-i", layout::ToggleInspector, None),
@@ -135,7 +138,11 @@ fn open_window(open: Option<String>) {
             cx.set_menus(vec![
                 Menu {
                     name: "ev-view".into(),
-                    items: vec![MenuItem::action("Quit ev-view", Quit)],
+                    items: vec![
+                        MenuItem::action("Settings...", settings::OpenSettings),
+                        MenuItem::separator(),
+                        MenuItem::action("Quit ev-view", Quit),
+                    ],
                 },
                 Menu {
                     name: "View".into(),
