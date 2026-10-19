@@ -15,8 +15,11 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
-	Session  Session
-	Title    string
+	Session Session
+	// Title is the start of the first input; Meta.Title, when set, wins.
+	Title string
+	// Meta is the title and description people set.
+	Meta     Meta
 	Messages []Message
 	Compact  Compact
 	// Turn is the open turn, empty when the session is idle.
@@ -57,6 +60,7 @@ var appliers = map[string]func(*State, Event) error{
 	TypeCompact:   (*State).applyCompact,
 	TypeClose:     (*State).applyClose,
 	TypeSettings:  (*State).applySettings,
+	TypeMeta:      (*State).applyMeta,
 }
 
 // Apply folds the next persisted event into the state. Events must arrive
@@ -137,6 +141,33 @@ func (s *State) applySettings(e Event) error {
 		s.Session.Settings.Effort = c.Effort
 	}
 	return nil
+}
+
+func (s *State) applyMeta(e Event) error {
+	c := e.Meta
+	if c == nil || c.Title == nil && c.Description == nil {
+		return errors.New("missing meta")
+	}
+	s.Meta.Edit(*c, e.Time)
+	return nil
+}
+
+// Edit applies a person's change made at a time.
+func (m *Meta) Edit(c MetaChange, at time.Time) {
+	m.Title = edit(m.Title, c.Title, c.Client, at)
+	m.Description = edit(m.Description, c.Description, c.Client, at)
+}
+
+// edit applies one field of a meta change: nil keeps the old value, and
+// empty text clears it.
+func edit(old *Edited, text *string, client string, at time.Time) *Edited {
+	switch {
+	case text == nil:
+		return old
+	case *text == "":
+		return nil
+	}
+	return &Edited{Text: *text, Client: client, Time: at}
 }
 
 func (s *State) applySession(e Event) error {

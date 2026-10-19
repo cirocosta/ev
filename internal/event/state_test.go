@@ -282,3 +282,31 @@ func TestTimingIsLeftOutWhenUnknown(t *testing.T) {
 		t.Fatalf("usage = %s", got)
 	}
 }
+
+// a person's title and description replace one field at a time, and an
+// empty one clears the field, so that the label's shows again.
+func TestFoldMeta(t *testing.T) {
+	title, description, empty := "Fix the parser", "Make the parser accept tabs.", ""
+	s := fold(t,
+		start(),
+		input("i1", Queue, "fix it"),
+		Event{Type: TypeMeta, Meta: &MetaChange{Title: &title, Client: "view"}},
+		Event{Type: TypeMeta, Meta: &MetaChange{Description: &description, Client: "cli"}},
+	)
+	if s.Title != "fix it" || s.Meta.Title == nil || s.Meta.Title.Text != title ||
+		s.Meta.Title.Client != "view" || s.Meta.Description == nil ||
+		s.Meta.Description.Text != description || s.Meta.Description.Client != "cli" {
+		t.Fatalf("meta = %+v %+v", s.Meta.Title, s.Meta.Description)
+	}
+	if err := s.Apply(Event{
+		Seq: 5, Type: TypeMeta, Meta: &MetaChange{Title: &empty, Client: "view"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if s.Meta.Title != nil || s.Meta.Description == nil {
+		t.Fatalf("after clearing the title: %+v %+v", s.Meta.Title, s.Meta.Description)
+	}
+	if err := s.Apply(Event{Seq: 6, Type: TypeMeta, Meta: &MetaChange{}}); err == nil {
+		t.Fatal("a meta change without fields was folded")
+	}
+}

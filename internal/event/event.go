@@ -25,6 +25,7 @@ const (
 	TypeCompact   = "compact"
 	TypeClose     = "close"
 	TypeSettings  = "settings"
+	TypeMeta      = "meta"
 )
 
 // Live-only frame types. They have no sequence number and are never
@@ -71,18 +72,19 @@ type Event struct {
 	Time time.Time `json:"time"`
 	Type string    `json:"type"`
 
-	Session   *Session   `json:"session,omitzero"`
-	Input     *Input     `json:"input,omitzero"`
-	Discard   *Discard   `json:"discard,omitzero"`
-	TurnStart *TurnStart `json:"turn_start,omitzero"`
-	Message   *Message   `json:"message,omitzero"`
-	Approval  *Approval  `json:"approval,omitzero"`
-	Decision  *Decision  `json:"decision,omitzero"`
-	Question  *Question  `json:"question,omitzero"`
-	Answer    *Answer    `json:"answer,omitzero"`
-	TurnEnd   *TurnEnd   `json:"turn_end,omitzero"`
-	Compact   *Compact   `json:"compact,omitzero"`
-	Settings  *Change    `json:"settings,omitzero"`
+	Session   *Session    `json:"session,omitzero"`
+	Input     *Input      `json:"input,omitzero"`
+	Discard   *Discard    `json:"discard,omitzero"`
+	TurnStart *TurnStart  `json:"turn_start,omitzero"`
+	Message   *Message    `json:"message,omitzero"`
+	Approval  *Approval   `json:"approval,omitzero"`
+	Decision  *Decision   `json:"decision,omitzero"`
+	Question  *Question   `json:"question,omitzero"`
+	Answer    *Answer     `json:"answer,omitzero"`
+	TurnEnd   *TurnEnd    `json:"turn_end,omitzero"`
+	Compact   *Compact    `json:"compact,omitzero"`
+	Settings  *Change     `json:"settings,omitzero"`
+	Meta      *MetaChange `json:"meta,omitzero"`
 
 	ChildActivity *ChildActivity `json:"child_activity,omitzero"`
 	Status        *Status        `json:"status,omitzero"`
@@ -96,6 +98,30 @@ type Event struct {
 type Change struct {
 	Model  string `json:"model,omitzero"`
 	Effort string `json:"effort,omitzero"`
+}
+
+// MetaChange is a person's edit of what names a session: its title and
+// its description. A nil field keeps its value, and an empty one clears
+// it, so that the label routine's shows again. Client is the client that
+// made the edit.
+type MetaChange struct {
+	Title       *string `json:"title,omitzero"`
+	Description *string `json:"description,omitzero"`
+	Client      string  `json:"client,omitzero"`
+}
+
+// Meta is what people set of a session; it wins over what the label
+// routine writes. A nil field was never set or was cleared.
+type Meta struct {
+	Title       *Edited `json:"title,omitzero"`
+	Description *Edited `json:"description,omitzero"`
+}
+
+// Edited is text a person set, the client that set it, and when.
+type Edited struct {
+	Text   string    `json:"text"`
+	Client string    `json:"client,omitzero"`
+	Time   time.Time `json:"time"`
 }
 
 // Session starts a log.
@@ -433,10 +459,14 @@ func (p *Plan) Progress() (done, total int, current string) {
 }
 
 // Label describes a session in a few words, written by a routine that
-// reads its log: a title, what happened so far, and what is left.
+// reads its log: a title, what the session is for, what happened so far,
+// and what is left. People may replace the title and the description
+// (see Meta), never the summary.
 type Label struct {
-	Title   string `json:"title"`
-	Summary string `json:"summary"`
+	Title string `json:"title"`
+	// Description says what the session is for, in a sentence or two.
+	Description string `json:"description,omitzero"`
+	Summary     string `json:"summary"`
 	// State is one of LabelWorking, LabelWaiting, LabelDone, LabelBlocked.
 	State string `json:"state"`
 	// Next says what is left to do, empty when nothing is.
