@@ -2,6 +2,7 @@ package realtime
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,10 +35,13 @@ var (
 // Session owns the peer, codecs, sideband, and all transport workers. Events and
 // AudioEvents close only after its workers stop. Call Close when finished.
 type Session struct {
-	pc           *webrtc.PeerConnection
-	ws           *websocket.Conn
-	track        *webrtc.TrackLocalStaticSample
-	encoder      audioEncoder
+	pc      *webrtc.PeerConnection
+	ws      *websocket.Conn
+	track   *webrtc.TrackLocalStaticSample
+	encoder audioEncoder
+	// samples and packet are SendAudio's buffers, used under mu.
+	samples      [pcmFrameSamples]int16
+	packet       [maxOpusPacketBytes]byte
 	events       chan Event
 	audioEvents  chan Event
 	audioEpoch   atomic.Uint64
@@ -431,19 +435,18 @@ func (s *Session) SendAudio(ctx context.Context, pcm []byte) error {
 	if len(pcm) != pcmFrameBytes {
 		return errors.New("realtime audio requires 960 bytes of PCM16 mono at 24 kHz")
 	}
-	samples := make([]int16, pcmFrameSamples)
-	for i := range samples {
-		samples[i] = int16(uint16(pcm[2*i]) | uint16(pcm[2*i+1])<<8)
+	for i := range s.samples {
+		s.samples[i] = int16(binary.LittleEndian.Uint16(pcm[2*i:]))
 	}
-	packet := make([]byte, maxOpusPacketBytes)
-	n, err := s.encoder.Encode(samples, pcmFrameSamples, packet)
+	n, err := s.encoder.Encode(s.samples[:], pcmFrameSamples, s.packet[:])
 	if err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	return s.track.WriteSample(media.Sample{Data: packet[:n], Duration: 20 * time.Millisecond})
+	// the track copies the payload into its RTP packets.
+	return s.track.WriteSample(media.Sample{Data: s.packet[:n], Duration: 20 * time.Millisecond})
 }
 
 func (s *Session) sendLocked(ctx context.Context, v any) error {

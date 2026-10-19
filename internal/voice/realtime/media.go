@@ -1,9 +1,11 @@
 package realtime
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/pion/rtp"
@@ -39,6 +41,8 @@ type audioPacketBuffer struct {
 	frameSamples      int
 	expectedTimestamp uint32
 	started, seeded   bool
+	// pcm is the decoder's output buffer, kept across epochs.
+	pcm []int16
 }
 
 func (b *audioPacketBuffer) add(packet *rtp.Packet) bool {
@@ -127,7 +131,7 @@ func (s *Session) finishPacketRead(decoder audioDecoder, b *audioPacketBuffer, e
 		frame := make([]byte, pcmFrameBytes)
 		copy(frame, b.pending)
 		s.emitAudio(frame, b.epoch)
-		b.pending = nil
+		b.pending = b.pending[:0]
 	}
 	if errors.Is(err, errAudioReorderTimeout) {
 		b.started = true
@@ -143,10 +147,13 @@ func (b *audioPacketBuffer) resetEpoch(epoch uint64) {
 	if b.epoch == epoch {
 		return
 	}
+	clear(b.packets)
 	*b = audioPacketBuffer{
 		epoch:        epoch,
-		packets:      make(map[uint16]*rtp.Packet, 4),
+		packets:      b.packets,
+		pending:      b.pending[:0],
 		frameSamples: pcmFrameSamples,
+		pcm:          b.pcm,
 	}
 }
 
@@ -173,14 +180,7 @@ func (s *Session) decodeBufferedPacket(
 	next *rtp.Packet,
 ) {
 	delete(b.packets, b.expected)
-	if n := s.decodeAndEmit(
-		decoder,
-		next.Payload,
-		false,
-		b.frameSamples,
-		&b.pending,
-		b.epoch,
-	); n > 0 {
+	if n := s.decodeAndEmit(decoder, b, next.Payload, false, b.frameSamples); n > 0 {
 		b.frameSamples = n
 	}
 	b.expectedTimestamp = next.Timestamp + uint32(b.frameSamples*2)
@@ -218,47 +218,53 @@ func (s *Session) concealBufferedPacket(decoder audioDecoder, b *audioPacketBuff
 	}
 	missing := b.missingSamples(distance, packet)
 	if next := b.packets[b.expected+1]; next != nil {
-		s.decodeAndEmit(decoder, next.Payload, true, missing, &b.pending, b.epoch)
+		s.decodeAndEmit(decoder, b, next.Payload, true, missing)
 	} else {
-		s.decodeAndEmit(decoder, nil, false, missing, &b.pending, b.epoch)
+		s.decodeAndEmit(decoder, b, nil, false, missing)
 	}
 	b.expectedTimestamp += uint32(missing * 2)
 	b.expected++
 }
 
+// decodeAndEmit decodes one packet, or conceals a lost one, into the
+// pending PCM of b and emits each whole frame. It returns the samples
+// decoded.
 func (s *Session) decodeAndEmit(
 	decoder audioDecoder,
+	b *audioPacketBuffer,
 	payload []byte,
 	fec bool,
 	frameSamples int,
-	pending *[]byte,
-	epoch uint64,
 ) int {
-	if s.AudioEpoch() != epoch {
-		*pending = nil
+	if s.AudioEpoch() != b.epoch {
+		b.pending = b.pending[:0]
 		return 0
 	}
-	pcm := make([]int16, maxOpusFrameSamples)
+	if b.pcm == nil {
+		b.pcm = make([]int16, maxOpusFrameSamples)
+	}
+	pcm := b.pcm
 	if len(payload) == 0 || fec {
 		pcm = pcm[:frameSamples]
 	}
 	n, err := decoder.Decode(payload, pcm, len(pcm), fec && len(payload) != 0)
-	if s.AudioEpoch() != epoch {
-		*pending = nil
+	if s.AudioEpoch() != b.epoch {
+		b.pending = b.pending[:0]
 		return 0
 	}
 	if err != nil || n <= 0 || n > len(pcm) {
 		return 0
 	}
-	data := make([]byte, n*2)
-	for i := range n {
-		data[2*i], data[2*i+1] = byte(pcm[i]), byte(uint16(pcm[i])>>8)
+	for _, v := range pcm[:n] {
+		b.pending = binary.LittleEndian.AppendUint16(b.pending, uint16(v))
 	}
-	*pending = append(*pending, data...)
-	for len(*pending) >= pcmFrameBytes {
-		s.emitAudio(append([]byte(nil), (*pending)[:pcmFrameBytes]...), epoch)
-		*pending = (*pending)[pcmFrameBytes:]
+	sent := 0
+	for len(b.pending)-sent >= pcmFrameBytes {
+		// the device keeps each frame it plays, so each gets its own copy.
+		s.emitAudio(slices.Clone(b.pending[sent:sent+pcmFrameBytes]), b.epoch)
+		sent += pcmFrameBytes
 	}
+	b.pending = b.pending[:copy(b.pending, b.pending[sent:])]
 	return n
 }
 
