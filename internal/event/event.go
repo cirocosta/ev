@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/skill"
 )
 
 // Persisted event types.
@@ -135,6 +136,8 @@ type Session struct {
 	// started, so that a resumed session sees the same ones.
 	Instructions string   `json:"instructions,omitzero"`
 	Settings     Settings `json:"settings"`
+	// Skills is the catalog discovered when the session started.
+	Skills []skill.Skill `json:"skills,omitzero"`
 	// Parent links a subagent's session to the session that started it.
 	Parent *Parent `json:"parent,omitzero"`
 	// Routine marks a session that a routine of the user started.
@@ -217,6 +220,8 @@ type Message struct {
 	// Memory marks a user message that ev wrote to show the model what
 	// it remembers; the message's text starts with MemoryHeader.
 	Memory *Recall `json:"memory,omitzero"`
+	// Skill marks instructions ev loaded for an explicit skill mention.
+	Skill string `json:"skill,omitzero"`
 }
 
 // Mark kinds. An ev: link of another kind is recorded as invalid, so that

@@ -22,6 +22,29 @@ fn only_turn(t: &Transcript) -> &Turn {
     turns[0]
 }
 
+#[test]
+fn skill_context_is_not_a_user_bubble() {
+    let mut events = load("recall");
+    let mut generated = events
+        .iter()
+        .find(|e| e.message.as_ref().is_some_and(|m| m.memory.is_some()))
+        .unwrap()
+        .clone();
+    let message = generated.message.as_mut().unwrap();
+    message.memory = None;
+    message.skill = "/skills/review/SKILL.md".into();
+    message.text = "SKILL_BODY".into();
+    let index = events.iter().position(|e| e.seq == generated.seq).unwrap();
+    events[index] = generated;
+    let transcript = Transcript::from_events(&events);
+    assert!(
+        transcript
+            .turns()
+            .flat_map(|t| &t.items)
+            .all(|item| !matches!(item, Item::User {text, ..} if text == "SKILL_BODY"))
+    );
+}
+
 fn tools(turn: &Turn) -> Vec<&ev_protocol::ToolCallItem> {
     turn.items
         .iter()

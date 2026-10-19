@@ -60,6 +60,9 @@ type Loop struct {
 	Window int
 	// Blob reads the attachments of user messages by ref.
 	Blob func(ref string) ([]byte, error)
+	// BeforeRequest restores requested context before estimation and after
+	// compaction. It runs on the turn goroutine, outside the host's lock.
+	BeforeRequest func(context.Context) error
 }
 
 // Run runs one turn. It returns when the model answers without tool calls
@@ -123,7 +126,13 @@ func (l *Loop) respond(
 	h Host,
 	usage *llm.Usage,
 ) (llm.Response, *event.ModelCall, error) {
+	if err := l.prepare(ctx); err != nil {
+		return llm.Response{}, nil, err
+	}
 	if err := l.compact(ctx, h, usage, false); err != nil {
+		return llm.Response{}, nil, err
+	}
+	if err := l.prepare(ctx); err != nil {
 		return llm.Response{}, nil, err
 	}
 	h.Activity("waiting for " + l.Provider.Model())
@@ -133,11 +142,21 @@ func (l *Loop) respond(
 		if err := l.compact(ctx, h, usage, true); err != nil {
 			return llm.Response{}, nil, err
 		}
+		if err := l.prepare(ctx); err != nil {
+			return llm.Response{}, nil, err
+		}
 		start = time.Now()
 		response, err = l.Provider.Complete(ctx, l.request(h), h)
 	}
 	usage.Add(response.Usage)
 	return response, event.NewModelCall(start, response), err
+}
+
+func (l *Loop) prepare(ctx context.Context) error {
+	if l.BeforeRequest != nil {
+		return l.BeforeRequest(ctx)
+	}
+	return ctx.Err()
 }
 
 func (l *Loop) request(h Host) llm.Request {

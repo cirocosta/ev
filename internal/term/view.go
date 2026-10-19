@@ -105,6 +105,8 @@ func (v *View) message(m *event.Message, at time.Time) error {
 	switch {
 	case m.Memory != nil:
 		return v.line(grey, recallLine(m.Memory))
+	case m.Skill != "":
+		return v.line(grey, "loaded skill: "+m.Skill)
 	case m.Role == llm.User:
 		return v.userLine(m.Text, m.Attachments)
 	case m.Role == llm.Assistant:

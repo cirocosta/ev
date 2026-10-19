@@ -81,15 +81,16 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 	if err != nil {
 		return usage, err
 	}
-	loop := agent.Loop{
-		Provider:     provider,
-		Tools:        s.tools,
-		Instructions: s.deps.instructions(info),
-		Session:      info.ID,
-		Window:       s.deps.Window(settings.Model),
-		Blob:         s.blobs.get,
-	}
 	host := &turn{s: s}
+	loop := agent.Loop{
+		Provider:      provider,
+		Tools:         s.tools.WithSkills(info.Skills),
+		Instructions:  s.deps.instructions(info),
+		Session:       info.ID,
+		Window:        s.deps.Window(settings.Model),
+		Blob:          s.blobs.get,
+		BeforeRequest: host.loadSkills,
+	}
 	call := tool.Call{
 		Session:       info.ID,
 		Turn:          id,
