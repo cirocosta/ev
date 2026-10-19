@@ -1056,6 +1056,68 @@ impl Root {
 
     /// Starts a session on a machine in a directory with the server's
     /// default settings, and opens it.
+    /// The main pane with no session open: what to do next, in a calm
+    /// centered card, with the actions that help most right now.
+    fn empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (title, body) = match &self.machines {
+            Err(_) => (
+                "No ev server",
+                "Start one with ev serve on this machine; the window finds it on its own.",
+            ),
+            Ok(machines) if entries(machines).is_empty() => (
+                "No sessions yet",
+                "Start a session in a project, here or on any machine of the cluster.",
+            ),
+            Ok(_) => (
+                "No session open",
+                "Pick a session from the sidebar, or start a new one.",
+            ),
+        };
+        // the newest live project whose Auto choice can start a session.
+        let start = self.machines.as_ref().ok().and_then(|machines| {
+            let all = entries(machines);
+            let keys = Keys::new(&all);
+            all.iter().filter(|e| !archived(e.1)).find_map(|e| {
+                let key = keys.of(e.1);
+                let choice = self.placements.projects.get(&key)?.auto()?;
+                Some((key, choice.machine.clone(), choice.cwd.clone()?))
+            })
+        });
+        let waiting = self.machines.as_ref().map_or(0, |machines| {
+            entries(machines)
+                .iter()
+                .filter(|&&(m, s)| attention::mark(m, s, Some(&self.seen)).needs_you())
+                .count()
+        });
+        let mut actions = div().flex().items_center().gap_2();
+        let mut caption = None;
+        if let Some((key, machine, cwd)) = start {
+            caption = Some(format!("in {} on {machine}", project_name(&key)));
+            actions = actions.child(
+                empty_button("empty-new", true)
+                    .on_click(cx.listener(move |root, _, window, cx| {
+                        root.new_session(machine.clone(), cwd.clone(), window, cx);
+                    }))
+                    .child(icons::icon(Icon::Plus, 13., theme::ground()))
+                    .child("New session"),
+            );
+        }
+        if waiting > 0 {
+            actions = actions.child(
+                empty_button("empty-next", false)
+                    .on_click(cx.listener(|root, _, _, cx| root.next_needing_you(cx)))
+                    .child(format!("{waiting} waiting on you"))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme::faint())
+                            .child("\u{2318}J"),
+                    ),
+            );
+        }
+        empty_card(title, body, actions, caption)
+    }
+
     fn new_session(
         &mut self,
         machine: String,
@@ -1852,6 +1914,85 @@ fn path_key(cwd: &str) -> String {
 }
 
 /// A project by the last two parts of its key, such as `cirocosta/ev`.
+/// A button of the empty state: dark when primary, outlined otherwise.
+fn empty_button(id: &'static str, primary: bool) -> gpui::Stateful<Div> {
+    clickable(id)
+        .h(px(30.))
+        .px_3p5()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .when(primary, |b| {
+            b.bg(theme::text())
+                .text_color(theme::ground())
+                .hover(|b| b.opacity(0.9))
+        })
+        .when(!primary, |b| {
+            b.border_1()
+                .border_color(theme::border())
+                .bg(theme::raised())
+                .text_color(theme::text())
+                .hover(|b| b.bg(theme::hover()))
+        })
+}
+
+/// The empty state's centered card: an icon tile, a title, a line of
+/// guidance, the actions, and where a new session would start.
+fn empty_card(title: &str, body: &str, actions: Div, caption: Option<String>) -> AnyElement {
+    div()
+        .flex_1()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .max_w(px(360.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .text_center()
+                .child(
+                    div()
+                        .size(px(40.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.))
+                        .bg(theme::hover())
+                        .child(icons::icon(Icon::MessageSquarePlus, 18., theme::muted())),
+                )
+                .child(
+                    div()
+                        .mt_4()
+                        .text_size(px(14.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme::text())
+                        .child(title.to_string()),
+                )
+                .child(
+                    div()
+                        .mt_1p5()
+                        .text_size(px(13.))
+                        .line_height(gpui::relative(1.5))
+                        .text_color(theme::muted())
+                        .child(body.to_string()),
+                )
+                .child(div().mt_5().child(actions))
+                .children(caption.map(|c| {
+                    div()
+                        .mt_2()
+                        .text_size(px(12.))
+                        .text_color(theme::faint())
+                        .child(c)
+                })),
+        )
+        .into_any_element()
+}
+
 pub fn project_name(key: &str) -> String {
     let parts: Vec<&str> = key.trim_end_matches('/').rsplit('/').take(2).collect();
     match parts.as_slice() {
@@ -1888,16 +2029,7 @@ impl Render for Root {
                 .h_full()
                 .child(cached(view))
                 .into_any_element(),
-            None => div()
-                .flex_1()
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(theme::muted())
-                .text_sm()
-                .child("Select a session")
-                .into_any_element(),
+            None => self.empty_state(cx),
         };
         let mut style = StyleRefinement::default();
         style.size.width = Some(px(SIDEBAR).into());
