@@ -512,12 +512,11 @@ func (s *Session) Interrupt(client, turn string) error {
 		return err
 	}
 	if s.state.Turn == turn {
-		if err := s.pauseDelegationsLocked(); err != nil {
-			return err
-		}
+		// stopping the turn never waits on recording the pause.
 		if s.cancel != nil {
 			s.cancel()
 		}
+		return s.pauseDelegationsLocked()
 	}
 	return nil
 }

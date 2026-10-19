@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/cirocosta/ev/internal/event"
@@ -18,6 +19,14 @@ type delegator struct {
 func (d *delegator) Machines(ctx context.Context, c tool.Call) (string, error) {
 	return d.transport.Machines(ctx, c)
 }
+
+// maxStartFailures bounds the attempts to start a child that never
+// started, about a minute with backoff.
+const maxStartFailures = 6
+
+// followRetry is the first wait before observing a child again.
+var followRetry = time.Second
+
 func delegateFailure(err error) tool.Result { return tool.Result{Failed: true, Text: err.Error()} }
 func (d *delegator) Run(ctx context.Context, c tool.Call, r tool.SubagentRequest) tool.Result {
 	if r.Task == "" {
@@ -70,15 +79,34 @@ func (d *delegator) existing(ctx context.Context, c tool.Call, r tool.SubagentRe
 	launch := *child
 	s.mu.Unlock()
 	if r.Action == "stop" {
-		runner, ok := d.transport.(tool.AsyncSubagents)
-		if !ok {
-			return delegateFailure(fmt.Errorf("transport does not support stop"))
-		}
-		c.Permissions = launch.Permissions
-		r.Machine = launch.Machine
-		return runner.Stop(ctx, c, r)
+		return d.stop(ctx, c, r, launch)
 	}
 	return d.wait(ctx, r.Session)
+}
+
+// stop stops a child; one that cannot be reached is abandoned here, so
+// it stops counting against the active limit.
+func (d *delegator) stop(
+	ctx context.Context,
+	c tool.Call,
+	r tool.SubagentRequest,
+	launch event.DelegationState,
+) tool.Result {
+	runner, ok := d.transport.(tool.AsyncSubagents)
+	if !ok {
+		return delegateFailure(fmt.Errorf("transport does not support stop"))
+	}
+	c.Permissions = launch.Permissions
+	r.Machine = launch.Machine
+	result := runner.Stop(ctx, c, r)
+	if !result.Failed || launch.Status != "starting" && launch.Status != "unreachable" {
+		return result
+	}
+	text := "stopped before it could be reached: " + result.Text
+	if err := d.update(launch.Child, event.Interrupted, "", text); err != nil {
+		return delegateFailure(err)
+	}
+	return tool.Result{Text: "subagent " + launch.Child + " abandoned: it could not be reached"}
 }
 
 func pendingSteering(queue []event.Input) bool {
@@ -131,15 +159,19 @@ func (d *delegator) follow(state event.DelegationState, c tool.Call) {
 	c.ID = state.Call
 	c.Approve = d.approver(state, c)
 	c.ChildActivity = d.reportChild
-	c.ChildStarted = func(f event.SubagentFacts) error { return d.update(state.Child, "running", f.Machine, "") }
+	starting := &start{started: state.Status != "starting"}
+	c.ChildStarted = func(f event.SubagentFacts) error {
+		starting.started = true
+		return d.update(state.Child, "running", f.Machine, "")
+	}
 	r := tool.SubagentRequest{Task: state.Task, Machine: state.Machine, Cwd: state.Cwd}
-	retry := time.Second
+	retry := followRetry
 	for s.followCtx.Err() == nil {
 		result := d.observe(c, r)
 		if s.followCtx.Err() != nil {
 			return
 		}
-		status := resultStatus(result)
+		status := starting.settle(resultStatus(result), &result)
 		if err := d.update(state.Child, status, resultMachine(result), result.Text); err != nil {
 			return
 		}
@@ -153,6 +185,27 @@ func (d *delegator) follow(state event.DelegationState, c tool.Call) {
 			retry = min(2*retry, 30*time.Second)
 		}
 	}
+}
+
+// start tracks whether a child ever started. One that never starts (an
+// offline machine, an older server) must not hold a slot, a goal, or
+// ev ask forever: after maxStartFailures it fails.
+type start struct {
+	started  bool
+	failures int
+}
+
+// settle is the status to record for an observation.
+func (st *start) settle(status string, result *tool.Result) string {
+	st.started = st.started || status == "running"
+	if st.started || status != "unreachable" {
+		return status
+	}
+	if st.failures++; st.failures < maxStartFailures {
+		return status
+	}
+	result.Text = "the subagent could not start: " + result.Text
+	return event.Failed
 }
 
 func (d *delegator) observe(c tool.Call, r tool.SubagentRequest) tool.Result {
@@ -219,10 +272,14 @@ func (d *delegator) update(child, status, machine, text string) error {
 }
 
 func (s *Session) pauseDelegationsLocked() error {
-	if len(s.state.Delegations) == 0 {
+	if !slices.ContainsFunc(s.state.Delegations, func(d event.DelegationState) bool {
+		return !d.Paused && !d.Delivered
+	}) {
 		return nil
 	}
-	return s.appendLocked(
+	// like an ending, a pause must fit a full log: recovery and interrupts
+	// depend on it.
+	return s.endLocked(
 		event.Event{Type: event.TypeDelegation, Delegation: &event.Delegation{Action: "pause"}},
 	)
 }
