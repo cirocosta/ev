@@ -357,16 +357,28 @@ func continued(events []event.Event, turn turnSpan) (string, bool) {
 	if !isContinuation(firstUser(turn.events)) {
 		return "", false
 	}
-	request := ""
-	for _, e := range events[:turn.start] {
+	// the request of the nearest turn the user started, through any
+	// chain of continuations.
+	request := lastRequest(events[:turn.start])
+	return request, request != ""
+}
+
+// lastRequest is the first user words of the last turn the user, not
+// Jev, started.
+func lastRequest(events []event.Event) string {
+	request, current := "", ""
+	for _, e := range events {
 		if e.TurnStart != nil {
-			request = ""
+			current = ""
 		}
-		if text := userText(e); request == "" && text != "" && !isContinuation(text) {
-			request = text
+		if text := userText(e); current == "" && text != "" {
+			current = text
+			if !isContinuation(text) {
+				request = text
+			}
 		}
 	}
-	return request, request != ""
+	return request
 }
 
 // firstUser is the first user message of events, empty without one.

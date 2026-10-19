@@ -306,4 +306,12 @@ func TestAContinuationIsJudgedByItsRequest(t *testing.T) {
 	if evidence.Objective != "Add sub(a, b) and run the tests" || len(evidence.UserUpdates) != 0 {
 		t.Errorf("objective %q, updates %q", evidence.Objective, evidence.UserUpdates)
 	}
+	// a continuation of a continuation still finds the request.
+	events = append(events, turn("t3", event.Done,
+		message(llm.User, ContinuePrompt(&event.Verdict{Reason: "Still unsure"})),
+		message(llm.Assistant, "Checked again."))...)
+	last, _ = lastTurn(events)
+	if got := JevEvidence(events, last).Objective; got != "Add sub(a, b) and run the tests" {
+		t.Errorf("after two continuations: %q", got)
+	}
 }
