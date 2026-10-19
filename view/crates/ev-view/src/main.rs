@@ -18,6 +18,7 @@ mod editor;
 mod feed;
 mod flame;
 mod icons;
+mod images;
 mod inspector;
 mod machine;
 mod mark;

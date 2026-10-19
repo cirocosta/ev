@@ -89,6 +89,8 @@ pub struct Composer<'a> {
     pub editor: &'a Entity<Editor>,
     pub choice: Choice<'a>,
     pub chips: Chips<'a>,
+    /// The images that go with the next message, as chips.
+    pub attachments: Option<AnyElement>,
     pub control: Control,
     pub waiting: Vec<Waiting>,
     pub notice: Option<String>,
@@ -163,7 +165,13 @@ impl Composer<'_> {
                     .child(notice),
             );
         }
-        center(column.children(chips).child(field).child(footer))
+        center(
+            column
+                .children(self.attachments)
+                .children(chips)
+                .child(field)
+                .child(footer),
+        )
     }
 }
 

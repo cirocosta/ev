@@ -11,6 +11,8 @@ ev-client.workspace = true
 ev-mermaid.workspace = true
 ev-protocol.workspace = true
 gpui.workspace = true
+# decodes, scales, and encodes attachments; gpui already depends on it.
+image = "0.25"
 pulldown-cmark.workspace = true
 serde.workspace = true
 serde_json.workspace = true
