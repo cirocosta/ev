@@ -5,13 +5,13 @@
 //! sidebar or the transcript.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 use ev_client::{Client, Notification, NotifySignal};
 use gpui::{Context, EventEmitter, Rgba, Task};
 use serde::{Deserialize, Serialize};
 
+use crate::feed;
 use crate::icons::Icon;
 use crate::theme;
 
@@ -188,7 +188,11 @@ impl Inbox {
             if self.feeds.iter().any(|f| f.machine == *machine) {
                 continue;
             }
-            let task = spawn_feed(machine.clone(), client.clone(), cx);
+            let rx = feed::notifications(client.clone());
+            let name = machine.clone();
+            let task = feed::deliver(rx, cx, move |inbox: &mut Self, signal, cx| {
+                inbox.apply(&name, signal, cx);
+            });
             self.feeds.push(Feed {
                 machine: machine.clone(),
                 client: client.clone(),
@@ -506,28 +510,6 @@ fn changed_session(signal: &NotifySignal, items: &Items) -> Option<String> {
         .iter()
         .find(|n| n.id == *id)
         .map(|n| n.target.session.clone())
-}
-
-/// Follows one machine's notifications on a thread of its own, until the
-/// inbox drops the task or the server says it has none.
-fn spawn_feed(machine: String, client: Client, cx: &mut Context<Inbox>) -> Task<()> {
-    let (tx, rx) = async_channel::unbounded();
-    std::thread::spawn(move || {
-        let _ = client.follow_notifications(|signal| match tx.send_blocking(signal) {
-            Ok(()) => ControlFlow::Continue(()),
-            Err(_) => ControlFlow::Break(()),
-        });
-    });
-    cx.spawn(async move |this, cx| {
-        while let Ok(signal) = rx.recv().await {
-            if this
-                .update(cx, |inbox, cx| inbox.apply(&machine, signal, cx))
-                .is_err()
-            {
-                return;
-            }
-        }
-    })
 }
 
 /// Posts a notification to macOS through System Events, so that it
