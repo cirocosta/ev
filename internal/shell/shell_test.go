@@ -122,3 +122,45 @@ func TestListReportsPidAndExit(t *testing.T) {
 		t.Fatalf("pgid = %d, %v", pgid, err)
 	}
 }
+
+func TestBackgroundGroupOutlivesLeader(t *testing.T) {
+	for _, finish := range []string{"exit", "stop", "close"} {
+		t.Run(finish, func(t *testing.T) {
+			m := New(os.Environ())
+			t.Cleanup(m.Close)
+			got, err := m.Run(
+				t.Context(),
+				"(sleep 1; printf background > note) >/dev/null 2>&1 & exit 7",
+				t.TempDir(),
+				200*time.Millisecond,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.Running {
+				t.Fatalf("group reported exited with live background child: %+v", got)
+			}
+			switch finish {
+			case "stop":
+				got, err = m.Stop(t.Context(), got.ID, true)
+			case "close":
+				m.Close()
+				got, err = m.Poll(t.Context(), got.ID, 0)
+			default:
+				got, err = m.Poll(t.Context(), got.ID, 5*time.Second)
+			}
+			if err != nil || got.Running || got.ExitCode == nil || *got.ExitCode != 7 {
+				t.Fatalf("group did not finish: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestLiveGroupIgnoresZombies(t *testing.T) {
+	if liveGroup(" 42 Z\n 42 Z+\n 99 S\n", "42") {
+		t.Fatal("zombies kept group busy")
+	}
+	if !liveGroup(" 42 Z\n 42 S+\n", "42") {
+		t.Fatal("live member ignored")
+	}
+}

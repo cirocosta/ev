@@ -182,6 +182,8 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("GET /v1/sessions", h.list)
 	mux.HandleFunc("GET /v1/sessions/{id}/events", h.events)
 	mux.HandleFunc("GET /v1/sessions/{id}/changes", h.changes)
+	mux.HandleFunc("GET /v1/sessions/{id}/file", h.readFile)
+	mux.HandleFunc("POST /v1/sessions/{id}/file", h.saveFile)
 	mux.HandleFunc("POST /v1/sessions/{id}/input", h.input)
 	mux.HandleFunc("POST /v1/sessions/{id}/blobs", h.upload)
 	mux.HandleFunc("GET /v1/sessions/{id}/blobs/{ref}", h.download)
@@ -651,6 +653,11 @@ func reply(w http.ResponseWriter, v any) {
 }
 
 func failWith(w http.ResponseWriter, err error) {
+	var saved *session.SavedError
+	if errors.As(err, &saved) {
+		fail(w, http.StatusInternalServerError, saved.Code, err)
+		return
+	}
 	var similar *memory.Similar
 	switch {
 	case errors.Is(err, session.ErrNotFound), errors.Is(err, tailnet.ErrUnavailable),
@@ -659,6 +666,10 @@ func failWith(w http.ResponseWriter, err error) {
 		fail(w, http.StatusNotFound, CodeNotFound, err)
 	case errors.As(err, &similar):
 		fail(w, http.StatusConflict, CodeSimilar, err)
+	case errors.Is(err, session.ErrConflict):
+		fail(w, http.StatusConflict, "conflict", err)
+	case errors.Is(err, session.ErrBusy):
+		fail(w, http.StatusConflict, "busy", err)
 	case errors.Is(err, session.ErrNotController):
 		fail(w, http.StatusConflict, CodeNotController, err)
 	case errors.Is(err, session.ErrClosed):
