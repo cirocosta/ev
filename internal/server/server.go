@@ -18,6 +18,7 @@ import (
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/memory"
+	"github.com/cirocosta/ev/internal/notify"
 	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/tailnet"
@@ -63,6 +64,11 @@ type Config struct {
 	Models []string
 	// Memory keeps the machine and project facts; nil when memory is off.
 	Memory *memory.Store
+	// Notifications keeps what needs the user; nil serves none.
+	Notifications *notify.Center
+	// Audits says that the jev routine audits finished turns, so that a
+	// listing says Jev is checking a turn that waits for its verdict.
+	Audits bool
 }
 
 // Info describes a server.
@@ -155,6 +161,9 @@ func routes(config Config, trusted bool) http.Handler {
 	// only trusted clients list machines.
 	if config.Tailnet != nil && trusted {
 		h.discovery = newDiscovery(config.Tailnet)
+		if center := config.Notifications; center != nil {
+			h.discovery.found = func(machines []Machine) { center.Machines(servers(machines)) }
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", h.info)
@@ -178,6 +187,12 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("GET /v1/machines", h.machines)
 	mux.HandleFunc("GET /v1/activity", h.activity)
 	h.memoryRoutes(mux)
+	mux.HandleFunc("GET /v1/sessions/{id}/verdicts", h.verdicts)
+	mux.HandleFunc("GET /v1/notifications", h.notifications)
+	mux.HandleFunc("GET /v1/notifications/events", h.notificationEvents)
+	mux.HandleFunc("POST /v1/notifications/read", h.readNotifications)
+	mux.HandleFunc("POST /v1/notifications/dismiss", h.dismissNotification)
+	mux.HandleFunc("POST /v1/notifications/act", h.act)
 	return mux
 }
 
@@ -299,6 +314,7 @@ func (h *handler) list(w http.ResponseWriter, _ *http.Request) {
 	}
 	h.repos.fill(infos)
 	h.labels(infos)
+	h.audits(infos, time.Now())
 	reply(w, infos)
 }
 

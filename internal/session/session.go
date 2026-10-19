@@ -114,11 +114,19 @@ type Info struct {
 	// show and answer them.
 	Approval *PendingApproval `json:"approval,omitzero"`
 	Question *event.Question  `json:"question,omitzero"`
+	// Watchers counts the clients that follow the session now.
+	Watchers int `json:"watchers,omitzero"`
+	// Jev is the last completion audit of the session's last turn, or
+	// a verdict of "checking" while it waits for one; the server fills
+	// it when listing.
+	Jev *event.Verdict `json:"jev,omitzero"`
 }
 
 // Ended describes how a turn ended: event.Done, event.Interrupted, or
 // event.Failed with its error.
 type Ended struct {
+	// Turn is the id of the turn that ended.
+	Turn   string    `json:"turn,omitzero"`
 	Time   time.Time `json:"time"`
 	Status string    `json:"status"`
 	Error  string    `json:"error,omitzero"`
@@ -207,6 +215,8 @@ func (s *Session) Info() Info {
 		Model:  s.state.Session.Settings.Model,
 		Effort: s.state.Session.Settings.Effort,
 		Ended:  ended(s.state.Ended, s.state.EndTime),
+
+		Watchers: len(s.subs),
 	}
 	if s.state.Turn != "" {
 		info.Turn, info.Activity, info.Started = s.state.Turn, s.activity, s.state.TurnStart
@@ -267,7 +277,7 @@ func ended(end *event.TurnEnd, at time.Time) *Ended {
 	if len(text) > errorRunes {
 		text = append(text[:errorRunes], []rune("...")...)
 	}
-	return &Ended{Time: at, Status: end.Status, Error: string(text)}
+	return &Ended{Turn: end.ID, Time: at, Status: end.Status, Error: string(text)}
 }
 
 // pendingApprovalLocked returns the waiting approval with the hint of
@@ -623,7 +633,21 @@ func (s *Session) appendWithin(e event.Event, limit int64) error {
 		return err
 	}
 	s.broadcastLocked(e)
+	if s.deps.Changed != nil && notable(e.Type) {
+		s.deps.Changed(s.state.Session.ID, e.Type)
+	}
 	return nil
+}
+
+// notable reports whether an event of kind changes what a session asks
+// of its reader, which notifications follow.
+func notable(kind string) bool {
+	switch kind {
+	case event.TypeTurnStart, event.TypeTurnEnd, event.TypeApproval, event.TypeDecision,
+		event.TypeQuestion, event.TypeAnswer, event.TypeClose:
+		return true
+	}
+	return false
 }
 
 func durable(kind string) bool {

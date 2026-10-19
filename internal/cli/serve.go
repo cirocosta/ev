@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/memory"
+	"github.com/cirocosta/ev/internal/notify"
 	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
@@ -47,20 +49,13 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	if reachable {
 		daemon = &tailnet.Daemon{}
 	}
-	defaults := a.paths.defaults(a.io.Getenv)
-	providers := a.providers()
-	manager, store, err := a.manager(providers, daemon)
+	config, routines, err := a.serverConfig(dir, daemon)
 	if err != nil {
 		return err
 	}
-	results := routine.NewStore(filepath.Join(a.paths.State, "routines"))
 	options := server.Options{
-		Config: server.Config{
-			Sessions: manager, Defaults: defaults, Dir: dir, Build: a.build,
-			Results: results, Memory: store,
-			Models: a.paths.models(defaults, a.paths.routines(a.io.Getenv).Model),
-		},
-		Routines: a.scheduler(results, providers, store, manager),
+		Config:   config,
+		Routines: routines,
 		Report: func(err error) {
 			_, _ = fmt.Fprintf(a.io.Err, "ev: %v\n", err)
 		},
@@ -85,11 +80,46 @@ func (a *app) serve(ctx context.Context, args []string) error {
 	return err
 }
 
+// serverConfig builds what a server runs: its sessions, the routines
+// that work in its background, and the notifications that follow both.
+func (a *app) serverConfig(
+	dir string,
+	daemon *tailnet.Daemon,
+) (server.Config, []*routine.Scheduler, error) {
+	defaults := a.paths.defaults(a.io.Getenv)
+	providers := a.providers()
+	settings := a.paths.routines(a.io.Getenv)
+	results := routine.NewStore(filepath.Join(a.paths.State, "routines"))
+	center, err := notify.New(filepath.Join(a.paths.State, "notifications.json"))
+	if err != nil {
+		return server.Config{}, nil, err
+	}
+	audits := a.audits(settings, results)
+	if audits != nil {
+		audits.Done = func(r routine.Result) { center.Changed(r.Target) }
+	}
+	manager, store, err := a.manager(providers, daemon, changed(center, audits))
+	if err != nil {
+		return server.Config{}, nil, err
+	}
+	a.watch(center, manager, results)
+	config := server.Config{
+		Sessions: manager, Defaults: defaults, Dir: dir, Build: a.build,
+		Results:       results,
+		Memory:        store,
+		Models:        a.paths.models(defaults, settings.Model),
+		Notifications: center,
+		Audits:        audits != nil,
+	}
+	return config, a.schedulers(settings, results, providers, audits, store, manager), nil
+}
+
 // manager returns the session manager of a server and its memory store,
 // nil when memory is off.
 func (a *app) manager(
 	providers func(event.Settings) (llm.Provider, error),
 	daemon *tailnet.Daemon,
+	changed func(id, kind string),
 ) (*session.Manager, *memory.Store, error) {
 	store, err := a.memoryStore()
 	if err != nil {
@@ -106,6 +136,7 @@ func (a *app) manager(
 
 		Annotations: a.paths.annotations(a.io.Getenv),
 		Memory:      store,
+		Changed:     changed,
 	})
 	return manager, store, err
 }
@@ -133,6 +164,17 @@ func machineName() string {
 	return name
 }
 
+// changed tells the notifications of each change of a session, and
+// wakes Jev's audits when a turn ends.
+func changed(center *notify.Center, audits *routine.Scheduler) func(id, kind string) {
+	return func(id, kind string) {
+		center.Changed(id)
+		if audits != nil && kind == event.TypeTurnEnd {
+			audits.Wake()
+		}
+	}
+}
+
 // announce tells the user how to connect a client to this server.
 func (a *app) announce(listen, tailnet string) {
 	_, _ = fmt.Fprintf(a.io.Err, "ev: serving on %s\n", a.paths.socket())
@@ -156,17 +198,83 @@ func (a *app) announce(listen, tailnet string) {
 		listen, hostname, a.paths.token(), hostname, net.JoinHostPort(host, port))
 }
 
-// scheduler runs the background routines, or is nil when they are off.
-func (a *app) scheduler(
+// watch has the notifications read what routines wrote of a session,
+// and look again at a session when Jev judges it.
+func (a *app) watch(center *notify.Center, manager *session.Manager, results *routine.Store) {
+	center.Sessions = manager
+	center.Report = a.report
+	center.Verdict = func(id string) *event.Verdict {
+		result, _ := results.Get(routine.JevName, id)
+		return routine.LastVerdict(result)
+	}
+	center.Label = func(id string) *event.Label {
+		result, err := results.Get(routine.LabelName, id)
+		if err != nil || result == nil || len(result.Data) == 0 {
+			return nil
+		}
+		var label event.Label
+		if json.Unmarshal(result.Data, &label) != nil {
+			return nil
+		}
+		return &label
+	}
+}
+
+func (a *app) report(err error) {
+	_, _ = fmt.Fprintf(a.io.Err, "ev: %v\n", err)
+}
+
+// audits is the scheduler of Jev's completion audits, or nil when they
+// are off. It has a budget of its own, so labels never wait for it.
+func (a *app) audits(settings routines, results *routine.Store) *routine.Scheduler {
+	if !settings.Jev.On {
+		return nil
+	}
+	keyFile := settings.Jev.KeyFile
+	jev := &routine.Jev{
+		Dir:   a.paths.sessions(),
+		Key:   func() (string, error) { return routine.ReadKey(keyFile) },
+		Since: 6 * time.Hour,
+	}
+	return &routine.Scheduler{
+		Routines: []routine.Routine{jev},
+		Store:    results,
+		Every:    30 * time.Second,
+		Retry:    30 * time.Minute,
+		Budget:   settings.Jev.Budget,
+		Report:   a.report,
+	}
+}
+
+// schedulers are the background routines: labels, and Jev's audits when
+// they are on; none when routines are off.
+func (a *app) schedulers(
+	settings routines,
+	results *routine.Store,
+	providers func(event.Settings) (llm.Provider, error),
+	audits *routine.Scheduler,
+	store *memory.Store,
+	manager *session.Manager,
+) []*routine.Scheduler {
+	if settings.Off {
+		return nil
+	}
+	out := []*routine.Scheduler{a.labels(settings, results, providers, store, manager)}
+	if audits != nil {
+		out = append(out, audits)
+	}
+	return out
+}
+
+// labels runs the label routine, and memory's consolidation when the
+// server keeps memory.
+func (a *app) labels(
+	settings routines,
 	results *routine.Store,
 	providers func(event.Settings) (llm.Provider, error),
 	store *memory.Store,
 	manager *session.Manager,
 ) *routine.Scheduler {
-	settings := a.paths.routines(a.io.Getenv)
-	if settings.Off {
-		return nil
-	}
 	label := &routine.Label{
 		Dir: a.paths.sessions(),
 		Provider: func() (llm.Provider, error) {
@@ -191,9 +299,7 @@ func (a *app) scheduler(
 		Wait:     2 * time.Minute,
 		Retry:    30 * time.Minute,
 		Budget:   settings.Budget,
-		Report: func(err error) {
-			_, _ = fmt.Fprintf(a.io.Err, "ev: %v\n", err)
-		},
+		Report:   a.report,
 	}
 }
 

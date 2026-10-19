@@ -92,6 +92,20 @@ type discovery struct {
 	at       time.Time
 	// last maps a peer's name to the URL where its server last answered.
 	last map[string]string
+	// found, when set, hears of each refreshed list.
+	found func([]Machine)
+}
+
+// servers maps the other machines of a list to whether an ev server
+// answered on each.
+func servers(machines []Machine) map[string]bool {
+	out := make(map[string]bool, len(machines))
+	for _, m := range machines {
+		if !m.Self {
+			out[m.Name] = m.URL != ""
+		}
+	}
+	return out
 }
 
 func newDiscovery(t Tailnet) *discovery {
@@ -111,6 +125,9 @@ func (d *discovery) list(ctx context.Context) ([]Machine, error) {
 		return nil, err
 	}
 	d.machines, d.at = machines, time.Now()
+	if d.found != nil {
+		d.found(machines)
+	}
 	return machines, nil
 }
 
