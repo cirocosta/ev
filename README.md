@@ -339,10 +339,22 @@ the sidebar, and whether the inspector shows, in
 ### Install and run
 
 ev-view is written in Rust with [GPUI](https://www.gpui.rs), the UI
-framework of the Zed editor, which draws on the GPU through Metal. Install
-Rust with [rustup](https://rustup.rs) and put `~/.cargo/bin` on your
-`PATH`; `view/rust-toolchain.toml` pins the version, and rustup installs it
-on first use. Full Xcode is not needed.
+framework of the Zed editor. Install Rust with [rustup](https://rustup.rs)
+and put `~/.cargo/bin` on your `PATH`; `view/rust-toolchain.toml` pins the
+version, and rustup installs it on first use. On macOS, rendering uses
+Metal; full Xcode is not needed.
+
+On Ubuntu/Debian, install the C/C++ build tools and X11/keyboard development
+libraries before building:
+
+```sh
+sudo apt-get install build-essential pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+```
+
+The development packages provide the libraries needed at link time; errors
+such as `unable to find library -lxcb`, `-lxkbcommon`, or `-lxkbcommon-x11`
+mean they are missing. These prerequisites apply to `make view`,
+`make view-run`, and `make view-install`.
 
 ```sh
 make install view-install  # install ev, then build and install ev-view
