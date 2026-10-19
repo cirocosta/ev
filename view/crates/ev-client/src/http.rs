@@ -52,6 +52,17 @@ pub fn get(
     request(endpoint, "GET", path, client, None, (head, idle))
 }
 
+/// A request body: its type, its bytes, and what learns how many of
+/// them were written.
+pub struct Body<'a> {
+    pub content_type: &'a str,
+    pub bytes: &'a [u8],
+    pub progress: &'a mut dyn FnMut(usize),
+}
+
+/// The most written between two progress reports.
+const CHUNK: usize = 64 << 10;
+
 /// Sends a POST with a JSON body, which may be empty, and reads the
 /// response head.
 pub fn post(
@@ -59,6 +70,30 @@ pub fn post(
     path: &str,
     client: &str,
     body: &[u8],
+    timeout: Duration,
+) -> io::Result<Response> {
+    let body = Body {
+        content_type: "application/json",
+        bytes: body,
+        progress: &mut |_| {},
+    };
+    request(
+        endpoint,
+        "POST",
+        path,
+        client,
+        Some(body),
+        (timeout, timeout),
+    )
+}
+
+/// Sends a POST with any body, reporting how much of it was written,
+/// and reads the response head.
+pub fn upload(
+    endpoint: &Endpoint,
+    path: &str,
+    client: &str,
+    body: Body,
     timeout: Duration,
 ) -> io::Result<Response> {
     request(
@@ -76,7 +111,7 @@ fn request(
     method: &str,
     path: &str,
     client: &str,
-    body: Option<&[u8]>,
+    body: Option<Body>,
     (head, idle): (Duration, Duration),
 ) -> io::Result<Response> {
     let mut conn: Box<dyn Conn> = match endpoint {
@@ -96,16 +131,22 @@ fn request(
         conn,
         "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Ev-Client: {client}\r\nAccept: application/json\r\nConnection: close\r\n"
     )?;
-    if let Some(body) = body {
+    if let Some(body) = &body {
         write!(
             conn,
-            "Content-Type: application/json\r\nContent-Length: {}\r\n",
-            body.len()
+            "Content-Type: {}\r\nContent-Length: {}\r\n",
+            body.content_type,
+            body.bytes.len()
         )?;
     }
     conn.write_all(b"\r\n")?;
     if let Some(body) = body {
-        conn.write_all(body)?;
+        let mut written = 0;
+        for chunk in body.bytes.chunks(CHUNK) {
+            conn.write_all(chunk)?;
+            written += chunk.len();
+            (body.progress)(written);
+        }
     }
     conn.flush()?;
 

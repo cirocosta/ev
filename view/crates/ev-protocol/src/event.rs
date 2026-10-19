@@ -207,6 +207,28 @@ pub struct Input {
         deserialize_with = "lenient"
     )]
     pub review: Option<Review>,
+    /// Images uploaded to the session first; the server fills all but
+    /// their names. Dropped when malformed.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_vec"
+    )]
+    pub attachments: Vec<Attachment>,
+}
+
+/// An image a user sent, named by `ref`, the hex SHA-256 of its bytes,
+/// which the session's server keeps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attachment {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// A reader's comments on parts of a session, sent as one input.
@@ -292,6 +314,13 @@ pub struct Message {
         deserialize_with = "lenient_vec"
     )]
     pub marks: Vec<Mark>,
+    /// The images of a user message; dropped when malformed.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_vec"
+    )]
+    pub attachments: Vec<Attachment>,
 }
 
 // mark kinds.
