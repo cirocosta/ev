@@ -132,16 +132,9 @@ pub fn build(sources: Vec<Source>, transcripts: &[&Transcript]) -> Changes {
     }
     changes.sources = sources;
     // the list reads by group, then by path.
-    let mut order: Vec<usize> = (0..changes.files.len()).collect();
-    order.sort_by(|a, b| {
-        let (a, b) = (&changes.files[*a], &changes.files[*b]);
-        (a.group, &a.short).cmp(&(b.group, &b.short))
-    });
-    let files: Vec<File> = order
-        .iter()
-        .map(|old| changes.files[*old].clone())
-        .collect();
-    changes.files = files;
+    changes
+        .files
+        .sort_by(|a, b| (a.group, &a.short).cmp(&(b.group, &b.short)));
     let mut group = None;
     for (ix, f) in changes.files.iter().enumerate() {
         if group != Some(f.group) {
