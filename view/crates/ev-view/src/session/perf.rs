@@ -15,7 +15,8 @@ use ev_protocol::{Entry, Event, TYPE_TURN_START, Transcript};
 use gpui::{App, AppContext as _, Entity, WindowHandle, px};
 use serde_json::{Value, json};
 
-use super::{Child, Folds, Row, SessionView, ToolCache, rows_with, shape, wanted_children};
+use super::rows::{Folds, Row, ToolCache, rows_with, shape, wanted_children};
+use super::{Child, SessionView};
 use crate::bench::{self, Case};
 use crate::feed::Followed;
 use crate::{flame, summary};
@@ -218,7 +219,7 @@ fn diff_relayout(cx: &mut App) -> Vec<Duration> {
         let calls = view.diff_calls();
         (0..120)
             .map(|i| {
-                SessionView::fold(&mut view.folds.calls, calls[i % calls.len()]);
+                super::flip(&mut view.folds.calls, calls[i % calls.len()]);
                 let start = Instant::now();
                 view.relayout(false);
                 start.elapsed()

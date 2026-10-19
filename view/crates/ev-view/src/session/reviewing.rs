@@ -10,7 +10,8 @@ use gpui::{
     Window, div,
 };
 
-use super::{DiffLine, DiffRow, Key, Row, SessionView, TestRow};
+use super::rows::{DiffLine, DiffRow, Row, TestRow};
+use super::{Key, SessionView};
 use crate::comments::{self, Actions};
 use crate::diff::{self, Line};
 use crate::editor::Editor;

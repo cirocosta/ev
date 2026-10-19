@@ -1,0 +1,565 @@
+//! Drawing the rows of the transcript list.
+
+use std::rc::Rc;
+
+use ev_protocol::{Entry, Item, Turn};
+use gpui::{
+    AnyElement, ElementId, Entity, IntoElement, ParentElement, Pixels, Styled, Window, div, list,
+    px,
+};
+
+use super::rows::{
+    DiffLine, DiffRow, Row, Step, TestRow, ToolView, row_entry, run_end, step_quiet, stream_key,
+    tool_view,
+};
+use super::{Key, SessionView};
+use crate::cards;
+use crate::composer::{self, Control};
+use crate::diff;
+use crate::markdown::{self, Block};
+use crate::question;
+use crate::refs;
+use crate::review;
+use crate::subagent::Child;
+use crate::theme;
+use crate::tools;
+
+impl SessionView {
+    /// The transcript's rows. The list lays them out apart from the rest
+    /// of the tree, so they inherit no text style: each row sets the
+    /// transcript's size itself.
+    pub(super) fn transcript_list(&self, view: &Entity<Self>) -> gpui::List {
+        let rows_view = view.clone();
+        list(self.list.clone(), move |ix, _window, cx| {
+            div()
+                .text_size(px(theme::TEXT))
+                .child(rows_view.read(cx).render_row(ix, &rows_view))
+                .into_any_element()
+        })
+        .flex_1()
+        .pb(Pixels::from(24.))
+    }
+
+    fn render_row(&self, ix: usize, view: &Entity<Self>) -> AnyElement {
+        let _trace = crate::perf::span("row");
+        let empty = || div().into_any_element();
+        let Some((row, _)) = self.rows.get(ix).copied() else {
+            return empty();
+        };
+        let entries = &self.transcript.entries;
+        let Some(Entry::Turn(turn)) = entries.get(row_entry(row)) else {
+            return match (row, entries.get(row_entry(row))) {
+                (Row::Note(_), Some(Entry::Note(note))) => pad(cards::note(note), 16.),
+                _ => empty(),
+            };
+        };
+        let previous = ix
+            .checked_sub(1)
+            .and_then(|i| self.rows.get(i))
+            .map(|r| r.0);
+        let body = match row {
+            Row::Turn(entry) => {
+                let collapsed = (!self.folds.open.contains(&entry)).then(|| {
+                    let text = prompt(turn);
+                    if text.starts_with(crate::jev::RESUME) {
+                        return "Resumed the goal".to_string();
+                    }
+                    match crate::jev::continuation(text) {
+                        Some(reason) => format!(
+                            "Continued after Jev \u{b7} {}",
+                            crate::cards::capitalize(reason)
+                        ),
+                        None => text.to_string(),
+                    }
+                });
+                let header = cards::turn_header(
+                    turn,
+                    self.turn_number(entry),
+                    entry,
+                    collapsed.as_deref(),
+                    view,
+                );
+                let top = match previous {
+                    None => 14.,
+                    Some(Row::Turn(e)) if !self.folds.open.contains(&e) => 6.,
+                    Some(_) => 22.,
+                };
+                return pad(header, top);
+            }
+            Row::TurnEnd(entry) => return pad(self.turn_end(entry, turn, view), 10.),
+            Row::Child(call, step) => return self.render_step(ix, call, step, previous, view),
+            Row::Test(test) => return self.test_row(ix, turn, test, view),
+            Row::Diff(row) => return self.diff_row(ix, turn, row, view),
+            Row::Run(entry, start) => self.run_card(ix, turn, Key::top(entry, start), view),
+            Row::Plan(entry, item) => self.plan_card(ix, turn, Key::top(entry, item), view),
+            Row::Item(entry, item) | Row::Nested(entry, item) => {
+                self.item_card(ix, Key::top(entry, item), turn.items.get(item), view)
+            }
+            Row::Stream(_, part) => self.stream_card(ix, part, view),
+            Row::Note(_) => empty(),
+        };
+        let top = self.spacing(row, previous);
+        if let Row::Nested(..) = row {
+            return pad(nest(body), top);
+        }
+        pad(body, top)
+    }
+
+    /// A file or a case of a test run, hung from a rule under its call's
+    /// mark.
+    fn test_row(&self, ix: usize, turn: &Turn, row: TestRow, view: &Entity<Self>) -> AnyElement {
+        let Some(Item::Tool(tool)) = turn.items.get(row.item) else {
+            return div().into_any_element();
+        };
+        let shown = self.tool_view(row.key(), tool);
+        let Some(file) = shown.tests.as_ref().and_then(|t| t.files.get(row.file)) else {
+            return div().into_any_element();
+        };
+        let toggle = {
+            let view = view.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                view.update(cx, |v, cx| v.toggle_test(row, cx));
+            }
+        };
+        let body = match row.case.and_then(|c| file.cases.get(c)) {
+            None => {
+                let open = self.folds.test_open(row, file.failed);
+                cards::test_file(ix, file, open, toggle)
+            }
+            Some(case) => {
+                let failed = case.status == tools::CaseStatus::Fail;
+                let open = case.opens() && self.folds.test_open(row, failed);
+                cards::test_case(ix, case, open, toggle)
+            }
+        };
+        let spot = review::Spot {
+            entry: row.entry,
+            item: row.item,
+            part: review::Part::Test(row.file, row.case),
+        };
+        let body = cards::hang(self.anchored(ix, spot, body, view));
+        pad(if row.nested { nest(body) } else { body }, 0.)
+    }
+
+    /// A line of a call's diff, in the diff's box under the call.
+    fn diff_row(&self, ix: usize, turn: &Turn, row: DiffRow, view: &Entity<Self>) -> AnyElement {
+        let Some(Item::Tool(tool)) = turn.items.get(row.item) else {
+            return div().into_any_element();
+        };
+        let shown = self.tool_view(Key::top(row.entry, row.item), tool);
+        let tools::Body::Diff(diff) = &shown.body else {
+            return div().into_any_element();
+        };
+        let id = ElementId::NamedInteger("diff".into(), ix as u64);
+        let body = match row.line {
+            DiffLine::Line(line) => {
+                let extra = self.line_extra(ix, row, line, view);
+                diff::row(diff, id, line, row.edge, extra)
+            }
+            DiffLine::ShowAll(hidden) => {
+                let view = view.clone();
+                let key = Key::top(row.entry, row.item);
+                diff::show_all(id, hidden, row.edge, move |_, _, cx| {
+                    view.update(cx, |v, cx| v.toggle_full(key, cx));
+                })
+            }
+        };
+        pad(body, 0.)
+    }
+
+    /// A run of calls that starts at `key`, as one line.
+    fn run_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
+        let end = run_end(turn, key.item);
+        let calls: Vec<_> = turn.items[key.item..end]
+            .iter()
+            .filter_map(|item| match item {
+                Item::Tool(tool) if !tool.is_plan() => Some(tool),
+                _ => None,
+            })
+            .collect();
+        let running = turn.end.is_none() && end == turn.items.len();
+        let open = self.folds.runs.contains(&key);
+        cards::run(ix, key, &calls, open, running, view)
+    }
+
+    /// The plan of a turn, at its first plan call `key`.
+    fn plan_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
+        match turn.plan() {
+            Some(plan) => {
+                let steps = self.plan_steps(ix, key, view);
+                cards::plan(ix, key, plan, self.folds.plan_open(turn, key), &steps, view)
+            }
+            None => div().into_any_element(),
+        }
+    }
+
+    /// One item, of this session or of a child; a child's messages are
+    /// muted and its approvals cannot be answered from here.
+    fn item_card(
+        &self,
+        ix: usize,
+        key: Key,
+        item: Option<&Item>,
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        let whole = review::Spot {
+            entry: key.entry,
+            item: key.item,
+            part: review::Part::Whole,
+        };
+        let top = key.call.is_none();
+        match item {
+            Some(Item::User {
+                text,
+                input,
+                attachments,
+                ..
+            }) => {
+                let card = if let Some(review) = self.review_of(input) {
+                    self.review_prompt(ix, key, review, text, view)
+                } else {
+                    self.user_card(ix, key, text, attachments, view)
+                };
+                if top {
+                    return self.anchored(ix, whole, card, view);
+                }
+                card
+            }
+            Some(Item::Assistant {
+                text,
+                interrupted,
+                marks,
+                ..
+            }) => {
+                let blocks = self.blocks(key, text);
+                let mut diagrams = self.diagrams(key, view);
+                if key.call.is_none() && !marks.is_empty() {
+                    diagrams.refs = self.refs(key, text, marks, view);
+                }
+                let markdown = if top {
+                    self.answer_blocks(ix, key, &blocks, &diagrams, view)
+                } else {
+                    markdown::render(&blocks, &diagrams)
+                };
+                let card = cards::assistant(ix, text, markdown, *interrupted);
+                if key.call.is_none() {
+                    return card;
+                }
+                // a child's words read quieter and smaller than the parent's.
+                div()
+                    .text_size(px(theme::SMALL))
+                    .text_color(theme::muted())
+                    .child(card)
+                    .into_any_element()
+            }
+            Some(Item::Tool(tool)) if top => {
+                let card = self.tool_card(ix, key, tool, view);
+                self.anchored(ix, whole, card, view)
+            }
+            Some(Item::Tool(tool)) => self.tool_card(ix, key, tool, view),
+            Some(Item::Approval {
+                approval, decision, ..
+            }) => {
+                let answer = match key.call {
+                    None => self.answer(approval),
+                    Some(_) => cards::Answer {
+                        open: false,
+                        busy: false,
+                        takes: None,
+                    },
+                };
+                let full = self.folds.full.contains(&key);
+                cards::approval((ix, key, full), approval, decision.as_ref(), answer, view)
+            }
+            Some(Item::Question {
+                question, answer, ..
+            }) => {
+                let card = match answer {
+                    Some(answer) => question::answered(
+                        ix,
+                        key,
+                        question,
+                        answer,
+                        self.folds.calls.contains(&key),
+                        view,
+                    ),
+                    None => question::waiting(question, self.question_form(key, question), view),
+                };
+                if top {
+                    return self.anchored(ix, whole, card, view);
+                }
+                card
+            }
+            Some(Item::Memory { recall, .. }) => {
+                let toggle = view.clone();
+                cards::recalled(ix, recall, self.folds.calls.contains(&key), move |cx| {
+                    toggle.update(cx, |v, cx| v.toggle(key, cx));
+                })
+            }
+            Some(Item::Note(note)) => cards::note(note),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// A part of the streaming text, drawn as its message will be: a
+    /// final block, or the blocks that may still change. The first part
+    /// carries the message's copy button.
+    fn stream_card(&self, ix: usize, part: usize, view: &Entity<Self>) -> AnyElement {
+        let _trace = crate::perf::span("stream");
+        let [kept, tail] = self.stream_markdown.parts();
+        let blocks = kept.get(part..=part).unwrap_or(tail);
+        // the message's diagrams share one scale and a source switch, keyed
+        // by the item the message will land as.
+        let diagrams = stream_key(&self.transcript)
+            .map(|key| self.diagrams(key, view))
+            .unwrap_or_default()
+            .grouped(&[kept, tail]);
+        let markdown = markdown::render_parts(&[blocks], &diagrams);
+        if part > 0 {
+            return markdown;
+        }
+        cards::assistant(ix, &self.streamed.text, markdown, false)
+    }
+
+    fn tool_card(
+        &self,
+        ix: usize,
+        key: Key,
+        tool: &ev_protocol::ToolCallItem,
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        let shown = self.tool_view(key, tool);
+        let (status, body) = (&shown.status, &shown.body);
+        if let Some(tests) = &shown.tests {
+            // only this session's runs list their files, in the rows under
+            // the call.
+            let open = key.call.is_none() && self.folds.tests_open(key, tests.failed > 0);
+            return cards::tests(ix, key, tool, tests, open, view);
+        }
+        // this session's diffs show in the rows under the call.
+        let rows = key.call.is_none() && matches!(body, tools::Body::Diff(_));
+        let expanded = if rows {
+            self.folds.diff_open(key)
+        } else {
+            self.folds.calls.contains(&key)
+        };
+        // only this session's calls show their children in place.
+        let child = match key.call {
+            None => self.children.get(&(key.entry, key.item)),
+            Some(_) => None,
+        };
+        let shown = cards::Shown {
+            expanded,
+            full: self.folds.full.contains(&key),
+            inline: expanded && (child.is_some() || rows),
+            live: child.filter(|_| !expanded).and_then(Child::live),
+        };
+        let machine = key
+            .call
+            .and_then(|call| self.children.get(&call))
+            .map_or(self.machine.as_str(), |c| c.machine.as_str());
+        cards::tool(ix, key, tool, (status, body, shown), machine, view)
+    }
+
+    /// A step of a child, hung from a rule under its subagent call's mark.
+    fn render_step(
+        &self,
+        ix: usize,
+        call: (usize, usize),
+        step: Step,
+        previous: Option<Row>,
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        let Some(child) = self.children.get(&call) else {
+            return div().into_any_element();
+        };
+        let turn = |entry: usize| match child.transcript.entries.get(entry) {
+            Some(Entry::Turn(turn)) => Some(turn),
+            _ => None,
+        };
+        let empty = || div().into_any_element();
+        let body = match step {
+            Step::Empty => cards::child_status(child.status()),
+            Step::Run(entry, start) => turn(entry).map_or_else(empty, |t| {
+                self.run_card(ix, t, Key::child(call, entry, start), view)
+            }),
+            Step::Item(entry, item) => turn(entry).map_or_else(empty, |t| {
+                self.item_card(ix, Key::child(call, entry, item), t.items.get(item), view)
+            }),
+            Step::Nested(entry, item) => turn(entry).map_or_else(empty, |t| {
+                nest(self.item_card(ix, Key::child(call, entry, item), t.items.get(item), view))
+            }),
+            Step::Plan(entry, item) => turn(entry).map_or_else(empty, |t| {
+                self.plan_card(ix, t, Key::child(call, entry, item), view)
+            }),
+        };
+        let quiet = |r: Option<Row>| match r {
+            Some(Row::Child(c, s)) => step_quiet(&child.transcript, s) || c != call,
+            _ => true,
+        };
+        let top = if quiet(Some(Row::Child(call, step))) && quiet(previous) {
+            0.
+        } else {
+            6.
+        };
+        let hung = div()
+            .ml(px(cards::MARK_CENTER))
+            .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
+            .border_l_1()
+            .border_color(theme::border())
+            .pt(px(top))
+            .child(body)
+            .into_any_element();
+        pad(hung, 0.)
+    }
+
+    /// The space above a row: tight between tool calls, looser around
+    /// messages.
+    fn spacing(&self, row: Row, previous: Option<Row>) -> f32 {
+        let entries = &self.transcript.entries;
+        let quiet = |r: Option<Row>| match r {
+            Some(Row::Run(..) | Row::Nested(..) | Row::Child(..) | Row::Test(_) | Row::Diff(_)) => {
+                true
+            }
+            Some(Row::Item(e, i)) => matches!(
+                entries.get(e),
+                Some(Entry::Turn(t)) if matches!(t.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
+            ),
+            _ => false,
+        };
+        match row {
+            Row::Nested(..) => 0.,
+            // a child's steps and a test run's files end with a little
+            // air under their rule.
+            _ if matches!(previous, Some(Row::Child(..) | Row::Test(_) | Row::Diff(_))) => 6.,
+            _ if quiet(Some(row)) && quiet(previous) => 0.,
+            _ if quiet(Some(row)) => 6.,
+            _ => 10.,
+        }
+    }
+
+    fn answer(&self, approval: &ev_protocol::Approval) -> cards::Answer {
+        let state = &self.transcript.state;
+        cards::Answer {
+            open: !state.closed && state.approval.as_ref() == Some(approval),
+            busy: self.deciding.as_ref() == Some(&approval.id),
+            takes: match self.control() {
+                Control::Other(client) => Some(composer::who(&client)),
+                _ => None,
+            },
+        }
+    }
+
+    pub(super) fn tool_view(&self, key: Key, tool: &ev_protocol::ToolCallItem) -> Rc<ToolView> {
+        tool_view(&self.tool_views, key, tool)
+    }
+
+    pub(super) fn blocks(&self, key: Key, text: &str) -> Rc<Vec<Block>> {
+        self.markdown
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| Rc::new(markdown::parse(text)))
+            .clone()
+    }
+
+    /// What the reader may do with the diagrams of the message at `key`.
+    fn diagrams(&self, key: Key, view: &Entity<Self>) -> markdown::Diagrams {
+        let sources = self
+            .folds
+            .sources
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .map(|&(_, hash)| hash)
+            .collect();
+        let view = view.clone();
+        markdown::Diagrams::new(
+            Rc::new(sources),
+            Some(Rc::new(move |hash, _, cx| {
+                view.update(cx, |v, cx| v.toggle_source(key, hash, cx));
+            })),
+        )
+    }
+
+    /// The refs of this session's answer at `key`: what each names, and
+    /// a click that opens its latest call, the run or a later poll, in
+    /// the transcript.
+    fn refs(
+        &self,
+        key: Key,
+        text: &str,
+        marks: &[ev_protocol::Mark],
+        view: &Entity<Self>,
+    ) -> Option<Rc<markdown::Refs>> {
+        self.refs
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| {
+                let tips = refs::tips(&self.transcript, text, marks);
+                if tips.is_empty() {
+                    return None;
+                }
+                let calls = refs::targets(text, marks);
+                let view = view.clone();
+                Some(Rc::new(markdown::Refs {
+                    tips,
+                    open: Rc::new(move |at, _, cx| {
+                        let Some(call) = calls.get(&at) else {
+                            return;
+                        };
+                        view.update(cx, |v, cx| {
+                            if let Some((entry, item, _)) = refs::find_call(&v.transcript, call) {
+                                v.jump((entry, item), cx);
+                            }
+                        });
+                    }),
+                }))
+            })
+            .clone()
+    }
+
+    pub(super) fn turn_number(&self, entry: usize) -> usize {
+        self.transcript.entries[..=entry]
+            .iter()
+            .filter(|e| matches!(e, Entry::Turn(_)))
+            .count()
+    }
+}
+
+/// A row in the reading column, `top` pixels under the one before.
+fn pad(body: AnyElement, top: f32) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .px_6()
+        .child(
+            div()
+                .w_full()
+                .max_w(px(theme::MEASURE))
+                .pt(px(top))
+                .child(body),
+        )
+        .into_any_element()
+}
+
+/// What the reader asked in a turn, shown when it is folded.
+fn prompt(turn: &Turn) -> &str {
+    turn.items
+        .iter()
+        .find_map(|item| match item {
+            Item::User { text, .. } => Some(text.trim()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Calls inside an open run hang from a rule under its chevron.
+fn nest(body: AnyElement) -> AnyElement {
+    div()
+        .ml(px(14.))
+        .pl(px(8.))
+        .border_l_1()
+        .border_color(theme::border())
+        .pt(px(2.))
+        .child(body)
+        .into_any_element()
+}
