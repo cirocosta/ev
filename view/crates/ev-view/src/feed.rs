@@ -261,18 +261,34 @@ pub fn notifications(client: Client) -> Receiver<NotifySignal> {
     rx
 }
 
-/// Follows the voice of the local server; the last message says why the
-/// follow ended, as for a server without voice.
+/// Follows the voice of the local server. A server without voice, or
+/// one that runs it only for other clients, ends the follow with why;
+/// any other refusal, such as while the server restarts, is followed
+/// again after a wait.
 pub fn voice(client: Client) -> Receiver<Result<ev_client::VoiceSignal, String>> {
     let (tx, rx) = async_channel::unbounded();
     thread::spawn(move || {
-        let ended = client.follow_voice(|signal| send(&tx, Ok(signal)));
-        let why = match ended {
-            Err(err) if not_found(&err) => "no voice".to_string(),
-            Err(err) => err.to_string(),
-            Ok(()) => return,
-        };
-        let _ = tx.send_blocking(Err(why));
+        let mut delay = Duration::from_secs(1);
+        loop {
+            let refused = match client.follow_voice(|signal| send(&tx, Ok(signal))) {
+                Ok(()) => return,
+                Err(Error::Refused {
+                    status: 403 | 404,
+                    text,
+                    ..
+                }) => {
+                    let _ = tx.send_blocking(Err(text));
+                    return;
+                }
+                Err(err) => err.to_string(),
+            };
+            let lost = ev_client::VoiceSignal::Lost(refused);
+            if tx.send_blocking(Ok(lost)).is_err() {
+                return;
+            }
+            thread::sleep(delay);
+            delay = (delay * 2).min(Duration::from_secs(30));
+        }
     });
     rx
 }

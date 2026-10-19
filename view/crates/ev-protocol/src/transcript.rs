@@ -27,6 +27,9 @@ pub struct Transcript {
     pub voice: HashMap<String, VoiceInput>,
     /// How many spoken lines wait for the log to record them.
     pending: usize,
+    /// The last utterances the log recorded that no line heard from the
+    /// voice claimed, which arrive first when the log is faster.
+    recorded: Vec<(Time, Voice)>,
 }
 
 /// How a session met one fact: the fact as its log last showed it, where
@@ -382,6 +385,14 @@ impl Transcript {
             text: text.trim().into(),
             by: String::new(),
         };
+        // the log may have recorded the line first.
+        let early = self.recorded.iter().position(|(at, v)| {
+            v.role == voice.role && v.text.trim() == voice.text && (time - *at).abs() < RECORDED
+        });
+        if let Some(at) = early {
+            self.recorded.remove(at);
+            return;
+        }
         self.pending += 1;
         self.note(Note::Voice {
             time,
@@ -399,6 +410,12 @@ impl Transcript {
         // it moves or restarts, reads as one.
         if voice.action == VOICE_START && self.drop_voice_end() {
             return;
+        }
+        if voice.action == VOICE_UTTERANCE {
+            if self.recorded.len() == RECORDED_LINES {
+                self.recorded.remove(0);
+            }
+            self.recorded.push((time, voice.clone()));
         }
         self.note(Note::Voice {
             time,
@@ -625,6 +642,11 @@ impl Transcript {
         }
     }
 }
+
+/// How long a recorded utterance waits for the line heard from the voice,
+/// and how many wait at most.
+const RECORDED: chrono::TimeDelta = chrono::TimeDelta::seconds(60);
+const RECORDED_LINES: usize = 8;
 
 /// What the person asked in a user message: for a voice delegation,
 /// which the model reads wrapped in context, their own words.

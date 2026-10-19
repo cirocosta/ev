@@ -40,6 +40,7 @@ impl Render for Root {
         let menu = self.menu(cx);
         let placing = self.placing_menu(cx);
         let bell = crate::notify::center::bell_bounds(width);
+        self.show_meter(cx);
         div()
             .track_focus(&self.focus)
             .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
@@ -54,7 +55,7 @@ impl Render for Root {
                 }),
             )
             .on_action(cx.listener(|root, _: &crate::voice::ToggleVoice, _, cx| {
-                if let Some(session) = &root.session {
+                if let Some(session) = root.session.as_ref().filter(|_| root.page.is_none()) {
                     session.update(cx, crate::session::SessionView::toggle_voice);
                 }
             }))
@@ -99,6 +100,22 @@ impl Render for Root {
                         .size_0(),
                 )
             })
+    }
+}
+
+impl Root {
+    /// Lets the voice's meter draw only while the window shows the
+    /// session the voice is on.
+    fn show_meter(&self, cx: &Context<Self>) {
+        let Some(hub) = &self.voice else { return };
+        let voice = hub.read(cx);
+        let shown = self.page.is_none()
+            && voice.state.attached()
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|(_, id)| *id == voice.state.session);
+        voice.meter.read(cx).visible.set(shown);
     }
 }
 

@@ -71,6 +71,9 @@ pub fn slot(slot: &Slot) -> impl IntoElement + use<> {
 pub struct Meter {
     levels: Rc<Cell<Levels>>,
     pub slot: Slot,
+    /// Whether the window shows the session the voice is on, which the
+    /// root sets as it draws.
+    pub visible: Rc<Cell<bool>>,
     animating: bool,
     muted: Rc<Cell<bool>>,
     start: Instant,
@@ -83,6 +86,7 @@ impl Meter {
         Self {
             levels,
             slot: Rc::new(Cell::new(None)),
+            visible: Rc::new(Cell::new(false)),
             animating: false,
             muted: Rc::new(Cell::new(false)),
             start: Instant::now(),
@@ -104,7 +108,7 @@ impl Render for Meter {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let _trace = crate::perf::span("meter");
         self.frames += 1;
-        let shown = self.slot.get().is_some();
+        let shown = self.visible.get() && self.slot.get().is_some();
         self.animating = shown && self.levels.get().loud(Instant::now());
         let (levels, slot, muted, start) = (
             self.levels.clone(),
@@ -115,7 +119,9 @@ impl Render for Meter {
         let bars = canvas(
             |_, _, _| {},
             move |_, (), window, _| {
-                let Some(bounds) = slot.get() else { return };
+                let Some(bounds) = slot.get().filter(|_| shown) else {
+                    return;
+                };
                 let now = Instant::now();
                 let (mic, out) = levels.get().at(now);
                 let t = now.duration_since(start).as_secs_f32();

@@ -317,7 +317,8 @@ impl SessionView {
     ) {
         // starting the voice takes control: it sends what is asked as us.
         let starts_voice = command == Command::Voice
-            && matches!(value.as_deref().map(str::trim), None | Some("" | "on"));
+            && matches!(value.as_deref().map(str::trim), None | Some("" | "on"))
+            && self.voice_here(cx) == crate::session::Here::Off;
         let needs_control =
             matches!(command, Command::Close | Command::Stop | Command::Goal) || starts_voice;
         let takes = self.takes().filter(|_| needs_control);

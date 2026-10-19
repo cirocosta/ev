@@ -68,6 +68,8 @@ fn voice_level(cx: &mut App) -> Vec<Duration> {
     let hub = live_hub(cx);
     let session = crate::session::perf::session_view(cx, &crate::session::perf::long());
     let meter = hub.read(cx).meter.clone();
+    // the root lets the meter draw while it shows the voice's session.
+    meter.read(cx).visible.set(true);
     let window = bench::window(cx, |_, cx| cx.new(|_| Frame { session, meter }));
     bench::draw(cx, window);
     bench::draw(cx, window);

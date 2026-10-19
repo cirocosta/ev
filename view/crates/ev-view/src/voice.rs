@@ -287,7 +287,9 @@ impl Voice {
         });
         // a quiet meter starts moving again; a moving one reads the
         // levels itself on each frame.
-        if !self.meter.read(cx).animating() && self.levels.get().loud(now) {
+        let meter = self.meter.read(cx);
+        let waiting = meter.visible.get() && !meter.animating();
+        if waiting && self.levels.get().loud(now) {
             self.meter.update(cx, |_, cx| cx.notify());
         }
         let speaking = if out >= SPEECH {
@@ -355,6 +357,15 @@ impl Voice {
             }
         }
         cx.notify();
+    }
+
+    /// Whether the state the stream gave is newer than an answered
+    /// `state`: the answer to a start says connecting, and the stream may
+    /// already say live, muted, or failed there.
+    fn newer_than(&self, state: &VoiceState) -> bool {
+        state.status == ev_client::VOICE_CONNECTING
+            && self.state.session == state.session
+            && self.state.status != ev_client::VOICE_CONNECTING
     }
 
     /// Starts the voice on a session, moving it there when it is live on
@@ -433,7 +444,10 @@ impl Voice {
             let _ = this.update(cx, |voice, cx| {
                 voice.busy = false;
                 match answer {
-                    Ok(state) => voice.set_state(state, cx),
+                    // the stream may have moved past the state the request
+                    // answered, such as from connecting to live.
+                    Ok(state) if !voice.newer_than(&state) => voice.set_state(state, cx),
+                    Ok(_) => {}
                     Err(err) => {
                         let text = match &err {
                             ev_client::Error::Refused { status: 404, .. } => {
