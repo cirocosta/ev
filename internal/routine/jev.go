@@ -388,7 +388,7 @@ func split(events []event.Event) ([]string, []event.Message) {
 		switch {
 		case e.Message == nil:
 		case e.Message.Skill != "":
-		case e.Message.Role == llm.User:
+		case e.Message.Role == llm.User && e.Message.Delegation == "":
 			users = append(users, e.Message.Text)
 		default:
 			messages = append(messages, *e.Message)
@@ -458,7 +458,9 @@ func firstUser(events []event.Event) string {
 }
 
 func userText(e event.Event) string {
-	if e.Message != nil && e.Message.Role == llm.User && e.Message.Skill == "" {
+	// a subagent's result arrives as a user message; it is not the person.
+	if e.Message != nil && e.Message.Role == llm.User && e.Message.Skill == "" &&
+		e.Message.Delegation == "" {
 		return e.Message.Text
 	}
 	return ""
@@ -468,7 +470,7 @@ func userText(e event.Event) string {
 func clarification(before []event.Event) []EvidenceMessage {
 	var asked, answered string
 	for _, e := range before {
-		if e.Message == nil || e.Message.Skill != "" {
+		if e.Message == nil || e.Message.Skill != "" || e.Message.Delegation != "" {
 			continue
 		}
 		switch {
