@@ -1,7 +1,10 @@
 package llm
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 )
 
 type responseRequest struct {
@@ -46,6 +49,8 @@ type responsePart struct {
 	Type    string `json:"type"`
 	Text    string `json:"text,omitzero"`
 	Refusal string `json:"refusal,omitzero"`
+	// ImageURL is a data URL of an input_image part.
+	ImageURL string `json:"image_url,omitzero"`
 }
 
 func (c *Codex) body(request Request) ([]byte, error) {
@@ -65,7 +70,7 @@ func (c *Codex) body(request Request) ([]byte, error) {
 		body.Reasoning = &responseReasoning{Effort: c.effort, Summary: "auto"}
 	}
 	for _, message := range request.Messages {
-		body.Input = append(body.Input, c.inputItems(message)...)
+		body.Input = append(body.Input, c.inputItems(message, request.Blob)...)
 	}
 	for _, tool := range request.Tools {
 		body.Tools = append(body.Tools, responseTool{
@@ -78,9 +83,9 @@ func (c *Codex) body(request Request) ([]byte, error) {
 	return json.Marshal(body)
 }
 
-// inputItems maps one message to replay items, then text, then tool calls.
-// replay is sent only to the model that produced it.
-func (c *Codex) inputItems(message Message) []any {
+// inputItems maps one message to replay items, then text and images,
+// then tool calls. replay is sent only to the model that produced it.
+func (c *Codex) inputItems(message Message, blob func(string) ([]byte, error)) []any {
 	var items []any
 	if message.Replay != nil && message.Replay.Model == c.model {
 		for _, item := range message.Replay.Items {
@@ -95,15 +100,11 @@ func (c *Codex) inputItems(message Message) []any {
 			Output: &output,
 		})
 	}
-	if message.Text != "" {
-		kind := "input_text"
-		if message.Role == Assistant {
-			kind = "output_text"
-		}
+	if content := messageContent(message, blob); len(content) > 0 {
 		items = append(items, responseItem{
 			Type:    "message",
 			Role:    message.Role,
-			Content: []responsePart{{Type: kind, Text: message.Text}},
+			Content: content,
 		})
 	}
 	for _, call := range message.ToolCalls {
@@ -115,4 +116,40 @@ func (c *Codex) inputItems(message Message) []any {
 		})
 	}
 	return items
+}
+
+// messageContent is the text of a message, then its images.
+func messageContent(message Message, blob func(string) ([]byte, error)) []responsePart {
+	var content []responsePart
+	if message.Text != "" {
+		kind := "input_text"
+		if message.Role == Assistant {
+			kind = "output_text"
+		}
+		content = append(content, responsePart{Type: kind, Text: message.Text})
+	}
+	for _, a := range message.Attachments {
+		content = append(content, imagePart(a, blob))
+	}
+	return content
+}
+
+// imagePart sends an attachment as an image the model sees. An image
+// whose bytes cannot be read becomes a note, so that one lost file does
+// not stop the session.
+func imagePart(a Attachment, blob func(string) ([]byte, error)) responsePart {
+	err := errors.New("no blob store")
+	if blob != nil {
+		var data []byte
+		if data, err = blob(a.Ref); err == nil {
+			return responsePart{
+				Type:     "input_image",
+				ImageURL: "data:" + a.Mime + ";base64," + base64.StdEncoding.EncodeToString(data),
+			}
+		}
+	}
+	return responsePart{
+		Type: "input_text",
+		Text: fmt.Sprintf("[image %q is no longer available: %v]", a.Name, err),
+	}
 }
