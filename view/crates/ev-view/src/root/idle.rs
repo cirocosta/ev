@@ -109,7 +109,7 @@ fn configured_project_without_sessions_renders_and_can_start(cx: &mut TestAppCon
 fn an_idle_window_draws_no_frames(cx: &mut TestAppContext) {
     let quiet = (0..SESSIONS)
         .map(session)
-        .filter(|s| !matches!(s.status.as_str(), "approval" | "question" | "running"));
+        .filter(|s| !matches!(s.status.as_str(), "approval" | "question"));
     let (root, cx) = window(cx, listing(quiet), true);
     // a finished session, open as the reader left it.
     let (events_tx, events_rx) = async_channel::unbounded();
@@ -254,7 +254,7 @@ fn only_the_dots_breathe() {
     let mut cx = TestAppContext::single();
     let quiet = (0..SESSIONS)
         .map(session)
-        .filter(|s| !matches!(s.status.as_str(), "approval" | "question" | "running"));
+        .filter(|s| !matches!(s.status.as_str(), "approval" | "question"));
     let (root, cx) = window(&mut cx, listing(quiet), true);
     frame(&root, cx);
     root.read_with(cx, |root, _| {
@@ -313,7 +313,7 @@ fn notifications_redraw_only_themselves() {
     let mut cx = TestAppContext::single();
     let quiet = (0..SESSIONS)
         .map(session)
-        .filter(|s| !matches!(s.status.as_str(), "approval" | "question" | "running"));
+        .filter(|s| !matches!(s.status.as_str(), "approval" | "question"));
     let (root, cx) = window(&mut cx, listing(quiet), true);
     let probe = cx.new(|_| Probe(0));
     root.update(cx, |root, cx| {

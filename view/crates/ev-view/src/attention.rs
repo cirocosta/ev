@@ -32,7 +32,7 @@ pub enum Mark {
     Unread,
     /// The last turn failed, or its label says it is blocked: red.
     Failed,
-    /// A turn runs: a quiet neutral pulse.
+    /// A turn runs: a still, muted dot.
     Running,
     /// Idle and seen, or closed: no dot.
     Quiet,
@@ -46,7 +46,7 @@ impl Mark {
 
     /// Whether the dot moves.
     pub fn moves(self) -> bool {
-        matches!(self, Mark::Approval | Mark::Question | Mark::Running)
+        matches!(self, Mark::Approval | Mark::Question)
     }
 }
 
@@ -68,17 +68,11 @@ pub fn mark(machine: &str, s: &SessionInfo, seen: Option<&Seen>) -> Mark {
 /// How fast the dots must redraw for `marks`: `None` when none moves,
 /// so that an idle window draws nothing.
 pub fn frame_interval(marks: impl IntoIterator<Item = Mark>) -> Option<Duration> {
-    let fastest = marks.into_iter().filter(|m| m.moves()).min()?;
-    Some(if fastest == Mark::Running {
-        RUNNING_FRAME
-    } else {
-        HALO_FRAME
-    })
+    marks.into_iter().any(Mark::moves).then_some(HALO_FRAME)
 }
 
 // a slow breath reads as smooth at a low rate, and each frame costs.
 const HALO_FRAME: Duration = Duration::from_millis(50);
-const RUNNING_FRAME: Duration = Duration::from_millis(125);
 /// One breath of the halo, in and out.
 const BREATH: Duration = Duration::from_millis(2400);
 
@@ -99,7 +93,6 @@ const HALO: f32 = 14.;
 pub struct Spot {
     pub bounds: Bounds<Pixels>,
     pub clip: Bounds<Pixels>,
-    pub mark: Mark,
 }
 
 /// The moving dots of the last frame that drew the sidebar.
@@ -131,7 +124,7 @@ pub fn dot(mark: Mark, spots: Option<&Spots>) -> Div {
                 canvas(
                     move |bounds, window, _| {
                         let clip = window.content_mask().bounds;
-                        spots.borrow_mut().push(Spot { bounds, clip, mark });
+                        spots.borrow_mut().push(Spot { bounds, clip });
                     },
                     |_, (), _, _| {},
                 )
@@ -144,8 +137,7 @@ pub fn dot(mark: Mark, spots: Option<&Spots>) -> Div {
 }
 
 /// Draws the moving part of each dot over the window: a breathing halo
-/// for what waits, a soft pulse for what runs. Only this view redraws on
-/// each frame of the breath.
+/// for what waits. Only this view redraws on each frame of the breath.
 pub struct Halos {
     pub spots: Spots,
     start: Instant,
@@ -195,16 +187,9 @@ impl Render for Halos {
                 .filter(|s| s.clip.contains(&s.bounds.center()))
                 .map(|spot| {
                     let center = spot.bounds.center();
-                    let (color, size, alpha, dot) = match spot.mark {
-                        Mark::Running => (theme::muted(), DOT + 3. * phase, 0.25 * phase, None),
-                        _ => (
-                            theme::attention(),
-                            DOT + (HALO - DOT) * phase,
-                            0.32 * (1. - phase) + 0.1,
-                            Some(theme::attention()),
-                        ),
-                    };
-                    let halo = theme::fade(color, alpha);
+                    let color = theme::attention();
+                    let size = DOT + (HALO - DOT) * phase;
+                    let halo = theme::fade(color, 0.32 * (1. - phase) + 0.1);
                     let around = |size: f32| {
                         div()
                             .absolute()
@@ -215,7 +200,7 @@ impl Render for Halos {
                     };
                     div()
                         .child(around(size).bg(halo))
-                        .children(dot.map(|c| around(DOT).bg(c)))
+                        .child(around(DOT).bg(color))
                 }),
         )
     }
@@ -652,7 +637,11 @@ mod tests {
             frame_interval([Mark::Quiet, Mark::Unread, Mark::Failed]),
             None
         );
-        assert_eq!(frame_interval([Mark::Running]), Some(RUNNING_FRAME));
+        assert_eq!(
+            frame_interval([Mark::Running]),
+            None,
+            "a running dot is still"
+        );
         assert_eq!(
             frame_interval([Mark::Running, Mark::Question]),
             Some(HALO_FRAME)
@@ -664,7 +653,7 @@ mod tests {
 
     #[test]
     fn a_breath_rides_frames_drawn_for_other_reasons() {
-        let every = RUNNING_FRAME;
+        let every = HALO_FRAME;
         let mut halos = Halos::new(Spots::default());
         let now = Instant::now();
         assert_eq!(halos.due(now, every), Duration::ZERO, "never drawn");

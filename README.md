@@ -510,8 +510,8 @@ part in them. It follows the system's light or dark appearance; set
   "N archived", and closed projects under "N archived projects".
 - **Dots**: blue and breathing when an approval or a question waits,
   blue when a turn finished since you last looked, red when the last
-  turn failed or the session is blocked, and a quiet pulse while a turn
-  runs. Rows keep their place while the pointer is over the sidebar.
+  turn failed or the session is blocked, and a still gray dot while a
+  turn runs. Rows keep their place while the pointer is over the sidebar.
 - **Hover cards**: rest the pointer on a session to see its state,
   summary, machine, directory, model, and plan progress, with Open,
   Rename, and Archive (and Stop while a turn runs). When an approval or
