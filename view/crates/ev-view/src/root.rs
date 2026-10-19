@@ -40,7 +40,7 @@ use empty::Facts;
 use frame::Part;
 use listing::trail;
 pub(crate) use listing::{Entry, Keys, archived, entries, machine_projects, project_name};
-use sidebar::SideRow;
+use sidebar::{Archive, Group, SideRow};
 
 /// A session by machine name and id.
 type Key = (String, String);
@@ -73,19 +73,17 @@ pub struct Root {
     /// Whether the reader folded the projects or the cluster section.
     projects_folded: bool,
     cluster_folded: bool,
-    /// Projects the reader opened, by key; they start folded.
-    opened_projects: HashSet<String>,
     /// Machines the reader opened in the cluster, by name; they start
     /// folded.
     opened_machines: HashSet<String>,
-    /// A machine's project groups the reader opened, by machine and
-    /// project key; they start folded.
-    opened: HashSet<(String, String)>,
+    /// The project groups the reader opened, in both sections; they
+    /// start folded.
+    opened: HashSet<Group>,
     /// Sessions whose subagents show under them, by machine and id.
     unfolded: HashSet<(String, String)>,
-    /// Groups whose archived sessions or projects the reader asked to
-    /// see, by the key of their "archived" row.
-    archives: HashSet<String>,
+    /// The lists whose archived sessions or projects the reader asked
+    /// to see.
+    archives: HashSet<Archive>,
     /// The sidebar's order while the pointer is over it, by machine and
     /// id, so rows never move under the reader; `None` otherwise.
     frozen: Option<HashMap<(String, String), usize>>,
@@ -99,9 +97,9 @@ pub struct Root {
     /// The row under the pointer, the session whose hover card shows,
     /// and whether the pointer is on that card.
     hover: Option<Key>,
-    /// The project header under the pointer, by id: the only one with a
+    /// The project header under the pointer: the only one with a
     /// memory button.
-    header_hover: Option<String>,
+    header_hover: Option<Group>,
     /// What the sidebar found that the empty pane shows, from the last
     /// time the sidebar drew; the pane takes it.
     facts: std::cell::RefCell<Option<Facts>>,
@@ -224,7 +222,6 @@ impl Root {
             editing: None,
             projects_folded: false,
             cluster_folded: false,
-            opened_projects: HashSet::new(),
             opened_machines: HashSet::new(),
             opened: HashSet::new(),
             unfolded: HashSet::new(),

@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use super::fixture::{PROJECTS, SESSIONS, at, listing, session};
+use super::sidebar::{Archive, Group};
 use super::{Root, Seen};
 use crate::feed::{Followed, MachineSessions};
 use crate::perf::{self, Counters};
@@ -61,11 +62,11 @@ fn window(
     });
     if open {
         root.update(cx, |root, _| {
-            root.archives.insert("projects".into());
+            root.archives.insert(Archive::Projects(None));
             for p in 0..PROJECTS {
-                let key = format!("github.com/x/project-{p}");
-                root.archives.insert(format!("p/{key}"));
-                root.opened_projects.insert(key);
+                let group = Group::project(format!("github.com/x/project-{p}"));
+                root.archives.insert(Archive::Sessions(group.clone()));
+                root.opened.insert(group);
             }
         });
     }

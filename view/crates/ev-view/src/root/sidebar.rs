@@ -3,6 +3,7 @@
 //! only while in view, and kept in place while the pointer is over it.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::hash::Hash;
 
 use ev_client::SessionInfo;
@@ -17,7 +18,6 @@ use crate::attention::{self, Mark};
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
 use crate::feed::MachineSessions;
-use crate::placement::Placement;
 use crate::theme;
 
 impl Root {
@@ -55,7 +55,7 @@ impl Root {
         match &place {
             Reveal::Project(key) => {
                 self.projects_folded = false;
-                self.opened_projects.insert(key.clone());
+                self.opened.insert(Group::project(key.clone()));
             }
             Reveal::Cluster => self.cluster_folded = false,
         }
@@ -96,18 +96,24 @@ impl Root {
         let project = keys.of(parent.unwrap_or(entry).1);
         // a machine's own list nests only under a parent on that machine.
         let local = parent.filter(|(m, _)| *m == machine).unwrap_or(entry);
-        let local = (machine.to_string(), keys.of(local.1));
+        let local = Group {
+            machine: Some(machine.to_string()),
+            key: keys.of(local.1),
+        };
+        let project = Group::project(project);
         let closed = archived(parent.map_or(entry.1, |p| p.1));
         let parent = parent.map(|(m, s)| (m.to_string(), s.id.clone()));
         self.unfolded.extend(parent);
         if closed {
-            self.archives.insert("projects".into());
-            self.archives.insert(format!("p/{project}"));
-            self.archives.insert(format!("m/{machine}"));
-            self.archives.insert(format!("m/{machine}/{}", local.1));
+            self.archives.extend([
+                Archive::Projects(None),
+                Archive::Projects(Some(machine.to_string())),
+                Archive::Sessions(project.clone()),
+                Archive::Sessions(local.clone()),
+            ]);
         }
         self.projects_folded = false;
-        self.opened_projects.insert(project);
+        self.opened.insert(project);
         self.opened.insert(local);
     }
 
@@ -228,14 +234,8 @@ impl Root {
             waiting: needing,
             start: self.start_of(&all, &keys),
         });
-        out.push(SideRow::new(
-            0.,
-            Side::Section {
-                projects: true,
-                open: !self.projects_folded,
-                needing,
-            },
-        ));
+        let open = !self.projects_folded;
+        out.push(SideRow::new(0., Side::Projects { open, needing }));
         let mut found = None;
         if !self.projects_folded {
             let find = match place {
@@ -248,20 +248,14 @@ impl Root {
                 .copied()
                 .filter(|(_, s)| s.routine.is_none())
                 .collect();
-            found = self.project_rows(&projects, &keys, find, &at, &mut out);
+            found = self.group_rows(&projects, &keys, None, find, &at, &mut out);
         }
         self.routine_rows(&all, &at, &mut out);
         if place == Some(&Reveal::Cluster) {
             found = Some(out.len());
         }
-        out.push(SideRow::new(
-            0.,
-            Side::Section {
-                projects: false,
-                open: !self.cluster_folded,
-                needing: 0,
-            },
-        ));
+        let open = !self.cluster_folded;
+        out.push(SideRow::new(0., Side::Cluster { open }));
         if !self.cluster_folded {
             for (mi, m) in machines.iter().enumerate() {
                 self.machine_rows(mi, m, &keys, &at, &mut out);
@@ -270,25 +264,37 @@ impl Root {
         (out, found)
     }
 
-    /// Every project across machines, most recently updated first; and
-    /// where the header of the project keyed `find` is.
-    pub(super) fn project_rows(
+    /// The projects of `all`, across machines or on `machine`, most
+    /// recently updated first, each a header that folds its sessions,
+    /// then a row for those whose sessions all closed; and where the
+    /// header of the project keyed `find` is.
+    fn group_rows(
         &self,
         all: &[Entry],
         keys: &Keys,
+        machine: Option<&str>,
         find: Option<&str>,
         at: &Located,
         out: &mut Vec<SideRow>,
     ) -> Option<usize> {
-        let mut found = None;
+        let indent = INDENT * if machine.is_some() { 2. } else { 1. };
+        let list = Archive::Projects(machine.map(str::to_string));
+        let shown = self.archives.contains(&list);
         let (top, children) = nest(all);
-        let shown = self.archives.contains("projects");
+        let mut found = None;
         for slot in slots(by_project(&top, keys), shown) {
             let (key, members) = match slot {
                 Slot::Archived(n) => {
                     let label = archived_projects(n);
-                    let key = "projects".to_string();
-                    out.push(SideRow::new(INDENT, Side::Archived { key, label, shown }));
+                    let archive = list.clone();
+                    out.push(SideRow::new(
+                        indent,
+                        Side::Archived {
+                            archive,
+                            label,
+                            shown,
+                        },
+                    ));
                     continue;
                 }
                 Slot::Project(key, members) => (key, members),
@@ -296,34 +302,36 @@ impl Root {
             if find == Some(key.as_str()) {
                 found = Some(out.len());
             }
-            let open = self.opened_projects.contains(&key);
+            let group = Group {
+                machine: machine.map(str::to_string),
+                key,
+            };
+            let open = self.opened.contains(&group);
             out.push(SideRow::new(
-                INDENT,
+                indent,
                 Side::Project {
-                    id: format!("project/{key}"),
-                    key: key.clone(),
+                    group: group.clone(),
                     count: (live_count(&members), self.needing(&members)),
                     open,
-                    toggle: Toggle::Project(key.clone()),
                 },
             ));
-            if open {
-                let auto = self
-                    .placements
-                    .projects
-                    .get(&key)
-                    .and_then(Placement::auto)
-                    .map(|c| (c.machine.clone(), c.cwd.clone().unwrap_or_default()));
-                let new = Side::New {
-                    key: format!("new/{key}"),
-                    at: at.of(newest(&members)),
-                    project: Some(key.clone()),
-                    auto,
-                };
-                out.push(SideRow::new(2. * INDENT, new));
-                let archive = format!("p/{key}");
-                self.session_rows(&members, &children, &archive, 2. * INDENT, at, out);
+            if !open {
+                continue;
             }
+            // only a project across machines places its new sessions.
+            let auto = machine
+                .is_none()
+                .then(|| self.placements.projects.get(&group.key)?.auto())
+                .flatten()
+                .map(|c| (c.machine.clone(), c.cwd.clone().unwrap_or_default()));
+            let new = Side::New {
+                group: group.clone(),
+                at: at.of(newest(&members)),
+                auto,
+            };
+            out.push(SideRow::new(indent + INDENT, new));
+            let archive = Archive::Sessions(group);
+            self.session_rows(&members, &children, archive, indent + INDENT, at, out);
         }
         found
     }
@@ -347,45 +355,7 @@ impl Root {
         };
         let machine = m.server.machine.as_str();
         let mine: Vec<Entry> = sessions.iter().map(|s| (machine, s)).collect();
-        let (top, children) = nest(&mine);
-        let archive = format!("m/{machine}");
-        let shown = self.archives.contains(&archive);
-        for slot in slots(by_project(&top, keys), shown) {
-            let (key, members) = match slot {
-                Slot::Archived(n) => {
-                    let label = archived_projects(n);
-                    let key = archive.clone();
-                    out.push(SideRow::new(
-                        2. * INDENT,
-                        Side::Archived { key, label, shown },
-                    ));
-                    continue;
-                }
-                Slot::Project(key, members) => (key, members),
-            };
-            let rows_key = format!("m/{machine}/{key}");
-            let open = self.opened.contains(&(machine.to_string(), key.clone()));
-            out.push(SideRow::new(
-                2. * INDENT,
-                Side::Project {
-                    id: format!("project/{machine}/{key}"),
-                    key: key.clone(),
-                    count: (live_count(&members), self.needing(&members)),
-                    open,
-                    toggle: Toggle::Machine(machine.to_string(), key.clone()),
-                },
-            ));
-            if open {
-                let new = Side::New {
-                    key: format!("new/{rows_key}"),
-                    at: at.of(newest(&members)),
-                    project: None,
-                    auto: None,
-                };
-                out.push(SideRow::new(3. * INDENT, new));
-                self.session_rows(&members, &children, &rows_key, 3. * INDENT, at, out);
-            }
-        }
+        self.group_rows(&mine, keys, Some(machine), None, at, out);
     }
 
     /// A project's sessions: the live ones, then a row that shows the
@@ -394,7 +364,7 @@ impl Root {
         &self,
         members: &[Entry],
         children: &[Entry],
-        archive: &str,
+        archive: Archive,
         indent: f32,
         at: &Located,
         out: &mut Vec<SideRow>,
@@ -407,12 +377,18 @@ impl Root {
         if gone.is_empty() {
             return;
         }
-        let shown = self.archives.contains(archive);
+        let shown = self.archives.contains(&archive);
         // a project whose sessions all closed shows them without asking.
         if !live.is_empty() {
             let label = format!("{} archived", gone.len());
-            let key = archive.to_string();
-            out.push(SideRow::new(indent, Side::Archived { key, label, shown }));
+            out.push(SideRow::new(
+                indent,
+                Side::Archived {
+                    archive,
+                    label,
+                    shown,
+                },
+            ));
         }
         if live.is_empty() || shown {
             for &entry in &gone {
@@ -507,30 +483,31 @@ pub(super) enum Side {
     Notice(String),
     /// Why there is nothing to list, and whether it went wrong.
     Message(String, bool),
-    Section {
-        projects: bool,
+    /// The Projects section's header, and how many sessions in it need
+    /// the reader.
+    Projects {
         open: bool,
         needing: usize,
     },
+    Cluster {
+        open: bool,
+    },
     Project {
-        id: String,
-        key: String,
+        group: Group,
         /// The live sessions and those that need the reader.
         count: (usize, usize),
         open: bool,
-        toggle: Toggle,
     },
     Archived {
-        key: String,
+        archive: Archive,
         label: String,
         shown: bool,
     },
     /// A row that starts a session: in a project across machines, where
     /// Auto places it, or else where `at` runs.
     New {
-        key: String,
+        group: Group,
         at: At,
-        project: Option<String>,
         auto: Option<(String, String)>,
     },
     Session {
@@ -556,12 +533,47 @@ pub(super) enum Side {
     },
 }
 
-/// What a project header folds: a project across machines, or one
-/// machine's sessions of it.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Toggle {
-    Project(String),
-    Machine(String, String),
+/// A project's sessions under a header: across machines, or on one
+/// machine when `machine` names it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Group {
+    pub(super) machine: Option<String>,
+    pub(super) key: String,
+}
+
+impl Group {
+    pub(super) fn project(key: String) -> Self {
+        Self { machine: None, key }
+    }
+}
+
+impl fmt::Display for Group {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match &self.machine {
+            None => write!(f, "p/{}", self.key),
+            Some(machine) => write!(f, "m/{machine}/{}", self.key),
+        }
+    }
+}
+
+/// A list whose archived rows show only when the reader asks.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Archive {
+    /// The projects whose sessions all closed, across machines or on
+    /// one machine.
+    Projects(Option<String>),
+    /// A group's closed sessions.
+    Sessions(Group),
+}
+
+impl fmt::Display for Archive {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Archive::Projects(None) => f.write_str("projects"),
+            Archive::Projects(Some(machine)) => write!(f, "m/{machine}"),
+            Archive::Sessions(group) => group.fmt(f),
+        }
+    }
 }
 
 /// A listed session by the index of its machine and its index there.

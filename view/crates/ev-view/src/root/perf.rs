@@ -9,6 +9,7 @@ use gpui::{App, AppContext as _, WindowHandle, px};
 
 use super::fixture::{PROJECTS, at, machines};
 use super::listing::{Keys, by_project, entries, nest};
+use super::sidebar::{Archive, Group};
 use super::{Key, Root, Seen};
 use crate::bench::{self, Case};
 use crate::feed::MachineSessions;
@@ -67,22 +68,26 @@ fn unfold(root: &mut Root) {
     };
     let all = entries(machines);
     let keys = Keys::new(&all);
-    let mut projects = HashSet::new();
     let mut opened = HashSet::new();
-    let mut archives: HashSet<String> = ["projects".to_string()].into();
+    let mut archives: HashSet<Archive> = [Archive::Projects(None)].into();
     let (top, _) = nest(&all);
     for (key, _) in by_project(&top, &keys) {
-        archives.insert(format!("p/{key}"));
-        projects.insert(key);
+        let group = Group::project(key);
+        archives.insert(Archive::Sessions(group.clone()));
+        opened.insert(group);
     }
     for m in machines {
         let name = m.server.machine.clone();
-        archives.insert(format!("m/{name}"));
+        archives.insert(Archive::Projects(Some(name.clone())));
         let mine: Vec<_> = all.iter().copied().filter(|(n, _)| *n == name).collect();
         let (top, _) = nest(&mine);
         for (key, _) in by_project(&top, &keys).into_iter().take(2) {
-            archives.insert(format!("m/{name}/{key}"));
-            opened.insert((name.clone(), key));
+            let group = Group {
+                machine: Some(name.clone()),
+                key,
+            };
+            archives.insert(Archive::Sessions(group.clone()));
+            opened.insert(group);
         }
     }
     let unfolded = all
@@ -90,7 +95,6 @@ fn unfold(root: &mut Root) {
         .map(|(m, s)| ((*m).to_string(), s.id.clone()))
         .collect();
     root.opened_machines = machines.iter().map(|m| m.server.machine.clone()).collect();
-    root.opened_projects = projects;
     root.opened = opened;
     root.archives = archives;
     root.unfolded = unfolded;
