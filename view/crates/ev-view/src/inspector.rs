@@ -27,7 +27,13 @@ struct Section<'a> {
 }
 
 impl Section<'_> {
-    fn make(&self, title: &'static str, count: Option<usize>, rows: Vec<AnyElement>) -> Div {
+    /// Builds the rows only when the section is open.
+    fn make(
+        &self,
+        title: &'static str,
+        count: Option<usize>,
+        rows: impl FnOnce() -> Vec<AnyElement>,
+    ) -> Div {
         let open = !self.closed.contains(title);
         let view = self.view.clone();
         let header = row_button(ElementId::Name(format!("section-{title}").into()), 24.)
@@ -52,7 +58,7 @@ impl Section<'_> {
                     .flex_col()
                     .gap_1()
                     .text_size(px(13.))
-                    .children(rows),
+                    .children(rows()),
             )
         } else {
             section
@@ -173,44 +179,45 @@ pub fn render(mut d: Details, view: &Entity<SessionView>, width: f32) -> AnyElem
         .flex()
         .flex_col()
         .gap_4()
-        .child(section.make("Description", None, description(d, view)))
-        .child(section.make("Session", None, session(d, voice)))
+        .child(section.make("Description", None, || description(d, view)))
+        .child(section.make("Session", None, || session(d, voice)))
         .children(
             d.transcript
                 .state
                 .plan
                 .as_ref()
-                .map(|p| section.make("Plan", None, plan(p))),
+                .map(|p| section.make("Plan", None, || plan(p))),
         )
         .children(
             d.label
                 .filter(|l| !l.summary.is_empty() || !l.next.is_empty())
-                .map(|l| section.make("Summary", None, about(l))),
+                .map(|l| section.make("Summary", None, || about(l))),
         );
     if let Some(memory) = d.memory {
         let count = Some(d.transcript.memory.len()).filter(|n| *n > 0);
-        let panel = div()
-            .text_size(px(13.))
-            .child(memory.clone())
-            .into_any_element();
-        body = body.child(section.make("Memory", count, vec![panel]));
+        body = body.child(section.make("Memory", count, || {
+            vec![
+                div()
+                    .text_size(px(13.))
+                    .child(memory.clone())
+                    .into_any_element(),
+            ]
+        }));
     }
     if summary.activity.iter().any(|(_, ms)| *ms > 0) {
-        body = body.child(section.make("Activity", None, vec![activity(summary)]));
+        body = body.child(section.make("Activity", None, || vec![activity(summary)]));
     }
-    if let Some(rows) = links(d, view) {
-        let n = rows.len();
-        body = body.child(section.make("Linked sessions", Some(n), rows));
+    let children = summary.children.len();
+    if children > 0 {
+        body = body.child(section.make("Linked sessions", Some(children), || links(d, view)));
     }
     if !summary.tools.is_empty() {
-        body = body.child(section.make("Tools", Some(summary.tools.len()), tools(d, view)));
+        body = body.child(section.make("Tools", Some(summary.tools.len()), || tools(d, view)));
     }
     if !summary.files.is_empty() {
-        body = body.child(section.make(
-            "Files",
-            Some(summary.files.len()),
-            files(summary, &d.transcript.state.session.cwd),
-        ));
+        body = body.child(section.make("Files", Some(summary.files.len()), || {
+            files(summary, &d.transcript.state.session.cwd)
+        }));
     }
     let pane = div()
         .id("inspector")
@@ -538,7 +545,7 @@ fn activity(summary: &Summary) -> AnyElement {
 }
 
 /// The children this session started, by title.
-fn links(d: &Details, view: &Entity<SessionView>) -> Option<Vec<AnyElement>> {
+fn links(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
     let on = |m: &str| {
         if m.is_empty() {
             d.machine.to_string()
@@ -547,18 +554,15 @@ fn links(d: &Details, view: &Entity<SessionView>) -> Option<Vec<AnyElement>> {
         }
     };
     // the parent shows in the breadcrumbs.
-    let mut rows = Vec::new();
-    for (index, (child_machine, session, status)) in d.summary.children.iter().enumerate() {
-        let id = format!("child-{index}");
-        rows.push(link(
-            d,
-            view,
-            &id,
-            (on(child_machine), session.clone()),
-            status,
-        ));
-    }
-    (!rows.is_empty()).then_some(rows)
+    d.summary
+        .children
+        .iter()
+        .enumerate()
+        .map(|(index, (child_machine, session, status))| {
+            let id = format!("child-{index}");
+            link(d, view, &id, (on(child_machine), session.clone()), status)
+        })
+        .collect()
 }
 
 fn link(
