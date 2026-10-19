@@ -4,7 +4,9 @@
 
 use ev_client::Signal;
 use ev_protocol::{
-    TYPE_CONTROL, TYPE_INPUT, TYPE_LIVE, TYPE_STATUS, TYPE_TEXT, TYPE_TURN_START, Transcript,
+    TYPE_APPROVAL, TYPE_CONTROL, TYPE_DECISION, TYPE_DELEGATION, TYPE_INPUT, TYPE_LIVE, TYPE_META,
+    TYPE_STATUS, TYPE_TEXT, TYPE_TURN_START, TYPE_WORKSPACE_BASE, TYPE_WORKSPACE_ERROR,
+    TYPE_WORKSPACE_READY, Transcript,
 };
 use gpui::{AppContext as _, Context, Task};
 
@@ -40,45 +42,36 @@ impl SessionView {
         let _trace = crate::perf::span("apply");
         let mut reset = false;
         // events change only the last entry or add entries.
+        let last = self.transcript.entries.len().saturating_sub(1);
         // a child's lifecycle can change any earlier spawn card; without
         // children, approvals stay as cheap as before.
-        let lifecycle = batch.iter().any(|m| {
-            matches!(m, Followed::Signal(Signal::Event(e)) if e.kind == ev_protocol::TYPE_DELEGATION
-                || !self.transcript.state.delegations.is_empty()
-                    && matches!(e.kind.as_str(), ev_protocol::TYPE_APPROVAL | ev_protocol::TYPE_DECISION))
-        });
+        let children = !self.transcript.state.delegations.is_empty();
+        let mut lifecycle = false;
         // workspace lifecycle events update the first entry, even when
         // unreadable events have added notes after it.
-        let setup_changed = batch.iter().any(|message| {
-            matches!(message, Followed::Signal(Signal::Event(e)) if matches!(
-                e.kind.as_str(),
-                ev_protocol::TYPE_WORKSPACE_BASE
-                    | ev_protocol::TYPE_WORKSPACE_READY
-                    | ev_protocol::TYPE_WORKSPACE_ERROR
-            ))
-        });
-        let from = if lifecycle || setup_changed {
-            0
-        } else {
-            self.transcript.entries.len().saturating_sub(1)
-        };
-        if lifecycle {
-            self.summary_memo = summary::Memo::default();
-            self.tool_views.borrow_mut().clear();
-        }
+        let mut setup_changed = false;
         // a batch of text frames changes only the streaming row.
         let mut only_text = true;
         let mut streamed = false;
-        let only_meta = !batch.is_empty()
-            && batch.iter().all(|m| {
-                matches!(m, Followed::Signal(Signal::Event(e)) if e.kind == ev_protocol::TYPE_META)
-            });
+        let mut only_meta = !batch.is_empty();
+        // one pass over the batch: a long replay's events do not stay in
+        // cache between passes.
         for message in batch {
             if let Followed::Signal(Signal::Event(e)) = &message {
+                let kind = e.kind.as_str();
+                lifecycle |= kind == TYPE_DELEGATION
+                    || children && matches!(kind, TYPE_APPROVAL | TYPE_DECISION);
+                setup_changed |= matches!(
+                    kind,
+                    TYPE_WORKSPACE_BASE | TYPE_WORKSPACE_READY | TYPE_WORKSPACE_ERROR
+                );
+                only_meta &= kind == TYPE_META;
                 streamed |= self.streamed.apply(e);
-                if e.kind == TYPE_TEXT {
+                if kind == TYPE_TEXT {
                     continue;
                 }
+            } else {
+                only_meta = false;
             }
             only_text = false;
             match message {
@@ -94,6 +87,11 @@ impl SessionView {
                 Followed::Signal(Signal::Event(e)) => self.event(e),
                 Followed::Ended(why) => self.ended(why),
             }
+        }
+        let from = if lifecycle || setup_changed { 0 } else { last };
+        if lifecycle {
+            self.summary_memo = summary::Memo::default();
+            self.tool_views.borrow_mut().clear();
         }
         if self.streamed.text.is_empty() {
             self.stream_markdown = Growing::default();
