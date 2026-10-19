@@ -4,7 +4,6 @@
 //! facts change, and asks its server again only after a change.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::ControlFlow;
 use std::time::Duration;
 
 use ev_client::{Client, FactChange, FactDraft, MemoryList, Proposal, Tidy};
@@ -16,6 +15,7 @@ use gpui::{
 
 use crate::cards::{self, clickable};
 use crate::editor::{Editor, EditorEvent};
+use crate::feed::{self, Watched};
 use crate::icons::{self, Icon};
 use crate::theme;
 
@@ -186,13 +186,6 @@ pub struct MemoryPanel {
     watching: Option<Task<()>>,
 }
 
-/// What the thread that follows the store tells the panel.
-enum Watched {
-    Version(Box<Version>),
-    /// The watch connected again and may have missed versions.
-    Reconnected,
-}
-
 impl EventEmitter<JumpTo> for MemoryPanel {}
 impl EventEmitter<OpenSource> for MemoryPanel {}
 
@@ -322,27 +315,17 @@ impl MemoryPanel {
         }));
     }
 
-    /// Follows the store's changes after `seq` on a thread of its own
-    /// and lists again after each that concerns the panel; the thread
-    /// ends at the next keep-alive once the panel is gone.
+    /// Follows the store's changes after `seq` and lists again after
+    /// each that concerns the panel.
     fn watch(&self, seq: u64, cx: &mut Context<Self>) -> Task<()> {
-        let (tx, rx) = async_channel::bounded::<Watched>(64);
-        let client = self.client.clone();
-        std::thread::spawn(move || watch_store(&client, seq, &tx));
-        cx.spawn(async move |this, cx| {
-            while let Ok(watched) = rx.recv().await {
-                let alive = this.update(cx, |panel, cx| {
-                    let concerns = match &watched {
-                        Watched::Version(v) => panel.concerns_version(v),
-                        Watched::Reconnected => true,
-                    };
-                    if concerns {
-                        panel.refresh(cx);
-                    }
-                });
-                if alive.is_err() {
-                    return;
-                }
+        let rx = feed::memory(self.client.clone(), seq);
+        feed::deliver(rx, cx, |panel: &mut Self, watched, cx| {
+            let concerns = match &watched {
+                Watched::Version(v) => panel.concerns_version(v),
+                Watched::Reconnected => true,
+            };
+            if concerns {
+                panel.refresh(cx);
             }
         })
     }
@@ -657,39 +640,6 @@ fn list(client: &Client, scope: &Scope) -> Result<Listing, ev_client::Error> {
         return Ok((None, Vec::new()));
     };
     Ok((Some(list), client.proposals()?))
-}
-
-/// Follows the store until the panel stops listening, reconnecting with
-/// a growing wait.
-fn watch_store(client: &Client, seq: u64, tx: &async_channel::Sender<Watched>) {
-    let mut delay = Duration::from_secs(1);
-    let mut after = seq;
-    let mut first = true;
-    loop {
-        let mut connected = false;
-        let ended = client.watch_memory(after, |v| {
-            if tx.is_closed() {
-                return ControlFlow::Break(());
-            }
-            if v.seq > 0 {
-                after = v.seq;
-                let _ = tx.try_send(Watched::Version(Box::new(v)));
-            } else if !connected {
-                // the end of the replay: a reconnect may have missed some.
-                connected = true;
-                delay = Duration::from_secs(1);
-                if !std::mem::take(&mut first) {
-                    let _ = tx.try_send(Watched::Reconnected);
-                }
-            }
-            ControlFlow::Continue(())
-        });
-        if tx.is_closed() || matches!(ended, Err(ev_client::Error::Refused { .. })) {
-            return;
-        }
-        std::thread::sleep(delay);
-        delay = (delay * 2).min(Duration::from_secs(30));
-    }
 }
 
 /// A session's rows: the facts it met, in the order it met them, each as

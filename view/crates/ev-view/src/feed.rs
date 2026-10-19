@@ -8,8 +8,11 @@ use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use ev_client::{
-    Activity, Client, Endpoint, Error, Host, MachineReport, Server, SessionInfo, Signal,
+    Activity, Client, Endpoint, Error, Host, MachineReport, NotifySignal, Server, SessionInfo,
+    Signal,
 };
+use ev_protocol::Version;
+use gpui::{Context, Task};
 
 const LIST_EVERY: Duration = Duration::from_secs(5);
 const HEALTH_EVERY: Duration = Duration::from_secs(3);
@@ -248,7 +251,83 @@ fn not_found(err: &Error) -> bool {
     matches!(err, Error::Refused { status: 404, .. })
 }
 
-fn send(tx: &Sender<Followed>, message: Followed) -> ControlFlow<()> {
+/// Follows one machine's notifications, until the window stops
+/// listening or the server says it keeps none.
+pub fn notifications(client: Client) -> Receiver<NotifySignal> {
+    let (tx, rx) = async_channel::unbounded();
+    thread::spawn(move || {
+        let _ = client.follow_notifications(|signal| send(&tx, signal));
+    });
+    rx
+}
+
+/// What following the memory store reports.
+pub enum Watched {
+    Version(Box<Version>),
+    /// The watch connected again and may have missed versions.
+    Reconnected,
+}
+
+/// Follows the memory store's changes after `seq`, reconnecting with a
+/// growing wait; the thread ends at the next keep-alive once the window
+/// stops listening, or when the server refuses.
+pub fn memory(client: Client, seq: u64) -> Receiver<Watched> {
+    let (tx, rx) = async_channel::bounded(64);
+    thread::spawn(move || watch_memory(&client, seq, &tx));
+    rx
+}
+
+fn watch_memory(client: &Client, seq: u64, tx: &Sender<Watched>) {
+    let mut delay = Duration::from_secs(1);
+    let mut after = seq;
+    let mut first = true;
+    loop {
+        let mut connected = false;
+        let ended = client.watch_memory(after, |v| {
+            if tx.is_closed() {
+                return ControlFlow::Break(());
+            }
+            if v.seq > 0 {
+                after = v.seq;
+                let _ = tx.try_send(Watched::Version(Box::new(v)));
+            } else if !connected {
+                // the end of the replay: a reconnect may have missed some.
+                connected = true;
+                delay = Duration::from_secs(1);
+                if !std::mem::take(&mut first) {
+                    let _ = tx.try_send(Watched::Reconnected);
+                }
+            }
+            ControlFlow::Continue(())
+        });
+        if tx.is_closed() || matches!(ended, Err(Error::Refused { .. })) {
+            return;
+        }
+        thread::sleep(delay);
+        delay = (delay * 2).min(Duration::from_secs(30));
+    }
+}
+
+/// Hands each message of a feed to the view, until the view or the
+/// feed is gone.
+pub fn deliver<V: 'static, T: 'static>(
+    rx: Receiver<T>,
+    cx: &mut Context<V>,
+    mut apply: impl FnMut(&mut V, T, &mut Context<V>) + 'static,
+) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        while let Ok(message) = rx.recv().await {
+            if this
+                .update(cx, |view, cx| apply(view, message, cx))
+                .is_err()
+            {
+                return;
+            }
+        }
+    })
+}
+
+fn send<T>(tx: &Sender<T>, message: T) -> ControlFlow<()> {
     match tx.send_blocking(message) {
         Ok(()) => ControlFlow::Continue(()),
         Err(_) => ControlFlow::Break(()),

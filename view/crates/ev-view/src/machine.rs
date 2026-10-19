@@ -93,14 +93,7 @@ impl MachineView {
         activity: Option<Activity>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let rx = feed::health(server.client.clone());
-        let task = cx.spawn(async move |this, cx| {
-            while let Ok(update) = rx.recv().await {
-                if this.update(cx, |view, cx| view.apply(update, cx)).is_err() {
-                    return;
-                }
-            }
-        });
+        let task = feed::deliver(feed::health(server.client.clone()), cx, Self::apply);
         let memory = cx.new(|cx| MemoryPanel::new(server.client.clone(), Scope::Machine, cx));
         let memory_events = cx.subscribe(&memory, |_, _, open: &OpenSource, cx| {
             cx.emit(OpenSession {
