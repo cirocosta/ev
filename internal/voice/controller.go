@@ -241,11 +241,13 @@ func (s *Session) fail(err error) {
 	s.cancel()
 }
 
+// run owns the workers: each ends with ctx, and the first failure
+// cancels it. Closing the device and the call unblocks them before the
+// join.
 func (s *Session) run() {
 	var wg sync.WaitGroup
-	for _, worker := range []func(){s.capture, s.playback, s.writer, s.events, s.meter} {
-		wg.Add(1)
-		go func(f func()) { defer wg.Done(); f() }(worker)
+	for _, loop := range []func() error{s.capture, s.playback, s.write, s.receive, s.meter} {
+		wg.Go(func() { s.fail(loop()) })
 	}
 	<-s.ctx.Done()
 	s.interruptPlayback(s.call.AudioEpoch())
@@ -259,8 +261,8 @@ func (s *Session) run() {
 	wg.Wait()
 	close(s.done)
 }
-func (s *Session) capture() { s.fail(s.captureLoop()) }
-func (s *Session) captureLoop() error {
+
+func (s *Session) capture() error {
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -285,8 +287,8 @@ func (s *Session) deviceFailure() error {
 	}
 	return errors.New("voice device failed")
 }
-func (s *Session) playback() { s.fail(s.playbackLoop()) }
-func (s *Session) playbackLoop() error {
+
+func (s *Session) playback() error {
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -331,8 +333,8 @@ func (s *Session) interruptPlayback(epoch uint64) {
 	s.playbackEpoch = max(s.playbackEpoch, epoch)
 	s.device.Interrupt()
 }
-func (s *Session) writer() { s.fail(s.writeLoop()) }
-func (s *Session) writeLoop() error {
+
+func (s *Session) write() error {
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -394,12 +396,8 @@ type eventState struct {
 	lastSequence      uint64
 }
 
-func (s *Session) events() {
-	state := eventState{seen: make(map[string]bool)}
-	s.fail(s.eventLoop(&state))
-}
-
-func (s *Session) eventLoop(state *eventState) error {
+func (s *Session) receive() error {
+	state := &eventState{seen: make(map[string]bool)}
 	for {
 		select {
 		case <-s.ctx.Done():

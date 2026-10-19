@@ -54,9 +54,9 @@ func quiet0(v float64) float64 {
 
 // meter reports levels while sound plays or was just heard; silence is
 // reported once, so that a meter can settle.
-func (s *Session) meter() {
+func (s *Session) meter() error {
 	if s.cfg.Level == nil {
-		return
+		return nil
 	}
 	ticker := time.NewTicker(levelInterval)
 	defer ticker.Stop()
@@ -64,7 +64,7 @@ func (s *Session) meter() {
 	for {
 		select {
 		case <-s.ctx.Done():
-			return
+			return nil
 		case <-ticker.C:
 		}
 		mic, out := quiet0(s.mic.take()), quiet0(s.out.take())
