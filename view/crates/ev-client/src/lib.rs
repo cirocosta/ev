@@ -31,7 +31,7 @@ pub use routines::{LastRun, Preview, Routine, RoutineRun, RoutineSpec, Schedule}
 pub use voice::*;
 
 /// The API versions whose read endpoints this client understands.
-pub const APIS: [u32; 3] = [3, 4, 5];
+const APIS: [u32; 3] = [3, 4, 5];
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESPONSE: u64 = 16 << 20;
@@ -465,7 +465,7 @@ impl Client {
 
     /// A client of the server at a URL such as `http://100.70.24.49:7448`.
     /// Only plain HTTP is supported: the tailnet already encrypts.
-    pub fn from_url(url: &str, id: impl Into<String>) -> Result<Self, Error> {
+    fn from_url(url: &str, id: impl Into<String>) -> Result<Self, Error> {
         let addr = url
             .strip_prefix("http://")
             .map(|rest| rest.trim_end_matches('/'))

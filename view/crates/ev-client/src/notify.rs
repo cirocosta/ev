@@ -171,15 +171,6 @@ impl Client {
         self.post("/v1/notifications/read", &Body { ids, all })
     }
 
-    /// Removes a notification; its state does not raise it again.
-    pub fn dismiss(&self, id: &str) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            id: &'a str,
-        }
-        self.post("/v1/notifications/dismiss", &Body { id })
-    }
-
     /// Runs one action of a notification on its session, taking control
     /// first when `claim`.
     pub fn act(&self, id: &str, action: &str, claim: bool) -> Result<(), Error> {

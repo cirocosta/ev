@@ -9,20 +9,18 @@ use std::time::Duration;
 use ev_protocol::Time;
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, ended, optional};
+use crate::{Client, Error, ended};
 
 const FIRST_DELAY: Duration = Duration::from_millis(500);
 const MAX_DELAY: Duration = Duration::from_secs(10);
 
 // voice statuses.
-pub const VOICE_OFF: &str = "off";
 pub const VOICE_CONNECTING: &str = "connecting";
 pub const VOICE_LIVE: &str = "live";
 pub const VOICE_MUTED: &str = "muted";
 pub const VOICE_ERROR: &str = "error";
 
 // voice sources: what the voice hears.
-pub const VOICE_SOURCE_MICROPHONE: &str = "microphone";
 pub const VOICE_SOURCE_FILE: &str = "file";
 
 // request statuses.
@@ -55,11 +53,6 @@ impl VoiceState {
             self.status.as_str(),
             VOICE_CONNECTING | VOICE_LIVE | VOICE_MUTED
         )
-    }
-
-    /// Whether the voice is attached to, or failed on, this session.
-    pub fn on(&self, machine: &str, session: &str) -> bool {
-        self.session == session && self.machine == machine
     }
 }
 
@@ -154,11 +147,6 @@ fn frame(line: &str) -> Result<Option<VoiceFrame>, Error> {
 }
 
 impl Client {
-    /// Where the voice stands, or `None` from a server without voice.
-    pub fn voice(&self) -> Result<Option<VoiceState>, Error> {
-        optional(self.get_json("/v1/voice"))
-    }
-
     /// Starts, stops, mutes, or unmutes the voice, and answers where it
     /// stands then.
     pub fn voice_action(&self, action: &VoiceAction) -> Result<VoiceState, Error> {
@@ -219,7 +207,7 @@ mod tests {
         let Some(VoiceFrame::State(state)) = state else {
             panic!("{state:?}")
         };
-        assert!(state.attached() && state.on("xps", "s1") && !state.on("air", "s1"));
+        assert!(state.attached() && state.machine == "xps" && state.session == "s1");
         assert_eq!(
             frame(r#"{"type":"level","mic":0.25,"out":1.5}"#).unwrap(),
             Some(VoiceFrame::Level { mic: 0.25, out: 1. })
