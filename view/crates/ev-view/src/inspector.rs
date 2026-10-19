@@ -153,11 +153,15 @@ pub struct Details<'a> {
     /// The facts the session met and its own; `None` until the replay
     /// is in.
     pub memory: Option<&'a Entity<crate::memory::MemoryPanel>>,
+    /// The voice's line, while the voice is on this session.
+    pub voice: Option<AnyElement>,
 }
 
 /// The inspector `width` wide, with a handle on its left edge that
 /// resizes it.
-pub fn render(d: &Details, view: &Entity<SessionView>, width: f32) -> AnyElement {
+pub fn render(mut d: Details, view: &Entity<SessionView>, width: f32) -> AnyElement {
+    let voice = d.voice.take();
+    let d = &d;
     let section = Section {
         closed: d.closed,
         view,
@@ -170,7 +174,7 @@ pub fn render(d: &Details, view: &Entity<SessionView>, width: f32) -> AnyElement
         .flex_col()
         .gap_4()
         .child(section.make("Description", None, description(d, view)))
-        .child(section.make("Session", None, session(d.status, d.transcript, d.machine)))
+        .child(section.make("Session", None, session(d, voice)))
         .children(
             d.transcript
                 .state
@@ -397,12 +401,13 @@ fn about(label: &ev_client::Label) -> Vec<AnyElement> {
     rows
 }
 
-fn session(status: &Status, t: &Transcript, machine: &str) -> Vec<AnyElement> {
-    let s = &t.state;
+fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
+    let s = &d.transcript.state;
     let settings = &s.session.settings;
-    let mut rows = vec![
-        state(status),
-        fact(Icon::Server, machine.to_string()),
+    let mut rows = vec![state(d.status)];
+    rows.extend(voice);
+    rows.extend([
+        fact(Icon::Server, d.machine.to_string()),
         fact(Icon::Folder, tilde(&s.session.cwd)),
         note(
             [
@@ -416,7 +421,7 @@ fn session(status: &Status, t: &Transcript, machine: &str) -> Vec<AnyElement> {
             .collect::<Vec<_>>()
             .join(" "),
         ),
-    ];
+    ]);
     let mut detail = Vec::new();
     if let Some(created) = s.session.created {
         detail.push(format!(

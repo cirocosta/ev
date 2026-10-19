@@ -52,6 +52,9 @@ pub(super) enum Row {
     /// one for the blocks that may still change, so that a frame lays out
     /// only the blocks in view.
     Stream(usize, usize),
+    /// A line being spoken in the voice, by its place in the lines, after
+    /// every entry, until its final words land in the log.
+    Voice(usize, usize),
 }
 
 /// A file of a test run, or a case of it when `case` is set.
@@ -496,7 +499,7 @@ pub(super) fn shape(
             }),
         // relayout gives the streaming rows their own shapes; a diff
         // row's place is part of the row.
-        Row::TurnEnd(_) | Row::Note(_) | Row::Stream(..) | Row::Diff(_) => 0,
+        Row::TurnEnd(_) | Row::Note(_) | Row::Stream(..) | Row::Diff(_) | Row::Voice(..) => 0,
     }
 }
 
@@ -539,6 +542,22 @@ pub(super) fn stream_rows(
         rows.push((Row::Stream(entry, kept.len()), shape));
     }
     rows
+}
+
+/// The rows of the lines being spoken, after every entry, each shaped by
+/// its text, which grows as it is spoken.
+pub(super) fn voice_rows(t: &Transcript, lines: &[ev_client::VoiceLine]) -> Vec<(Row, u64)> {
+    use std::hash::{Hash, Hasher};
+    let entry = t.entries.len();
+    lines
+        .iter()
+        .enumerate()
+        .map(|(ix, line)| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            (&line.role, &line.text).hash(&mut hasher);
+            (Row::Voice(entry, ix), hasher.finish())
+        })
+        .collect()
 }
 
 /// The key the streaming text's message will have once it lands, so that
@@ -624,6 +643,7 @@ pub(super) fn row_entry(row: Row) -> usize {
         | Row::TurnEnd(e)
         | Row::Note(e)
         | Row::Stream(e, _)
+        | Row::Voice(e, _)
         | Row::Child((e, _), _)
         | Row::Test(TestRow { entry: e, .. })
         | Row::Diff(DiffRow { entry: e, .. }) => e,

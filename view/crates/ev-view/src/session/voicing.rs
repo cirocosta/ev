@@ -1,0 +1,240 @@
+//! The voice in a session: starting, muting, and ending it from the box,
+//! the keys and the menu, its bar, the lines spoken as they come, and the
+//! status of the work it delegated.
+
+use ev_client::{REQUEST_DONE, REQUEST_FAILED, REQUEST_RUNNING, VOICE_MUTED};
+use std::collections::HashMap;
+
+use gpui::{AnyElement, Context, Entity, Subscription};
+
+use super::SessionView;
+use crate::voice::{self, Target, Voice, VoiceEvent};
+
+/// The voice as the box's commands see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Here {
+    Off,
+    Live,
+    Muted,
+}
+
+impl SessionView {
+    /// Follows the window's voice, if it has one: its changes redraw the
+    /// view, and its final lines join the transcript.
+    pub(super) fn voice_events(
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<Voice>, [Subscription; 2])> {
+        let hub = voice::hub(cx)?;
+        let subscriptions = [
+            cx.observe(&hub, |view, _, cx| view.voice_changed(cx)),
+            cx.subscribe(&hub, |view, _, e: &VoiceEvent, cx| {
+                if let VoiceEvent::Spoken {
+                    machine,
+                    session,
+                    role,
+                    text,
+                } = e
+                    && *machine == view.machine
+                    && *session == view.id
+                {
+                    view.spoken(role, text, cx);
+                }
+            }),
+        ];
+        Some((hub, subscriptions))
+    }
+
+    fn hub(&self) -> Option<&Entity<Voice>> {
+        self.voice.as_ref().map(|(hub, _)| hub)
+    }
+
+    /// Where the voice stands on this session.
+    pub(super) fn voice_here(&self, cx: &gpui::App) -> Here {
+        let Some(hub) = self.hub() else {
+            return Here::Off;
+        };
+        match hub.read(cx).on(&self.machine, &self.id) {
+            Some(s) if s.status == VOICE_MUTED => Here::Muted,
+            Some(s) if s.attached() => Here::Live,
+            _ => Here::Off,
+        }
+    }
+
+    /// Takes the lines being spoken here and the status of the work the
+    /// voice delegated, when they changed.
+    fn voice_changed(&mut self, cx: &mut Context<Self>) {
+        let (lines, requests): (_, HashMap<String, String>) =
+            self.hub().map_or_else(Default::default, |hub| {
+                let voice = hub.read(cx);
+                match voice.on(&self.machine, &self.id) {
+                    Some(_) => (
+                        voice.lines.clone(),
+                        voice
+                            .requests
+                            .iter()
+                            .map(|(input, r)| (input.clone(), r.status.clone()))
+                            .collect(),
+                    ),
+                    None => Default::default(),
+                }
+            });
+        // a delegation that stopped being reported keeps its last status.
+        if !requests.is_empty() && requests != self.voice_requests {
+            self.voice_requests = requests;
+            self.relayout(false);
+        }
+        if lines != self.voice_lines {
+            self.voice_lines = lines;
+            self.revoice();
+            self.keep_tail();
+        }
+        // the chips of /voice follow where it stands.
+        if self.slash.items.is_some() {
+            self.suggest(cx);
+        }
+        cx.notify();
+    }
+
+    /// A final line spoken here: it shows at once, and the utterance the
+    /// log records takes its place.
+    fn spoken(&mut self, role: &str, text: &str, cx: &mut Context<Self>) {
+        let from = self.transcript.entries.len().saturating_sub(1);
+        self.transcript
+            .spoken(chrono::Utc::now().fixed_offset(), role, text);
+        self.relayout_from(false, from);
+        self.keep_tail();
+        cx.notify();
+    }
+
+    /// Runs `/voice`: with nothing after it, starts the voice here; `off`
+    /// ends it, `mute` and `unmute` mute the microphone.
+    pub(super) fn voice_command(&mut self, arg: Option<&str>, cx: &mut Context<Self>) {
+        let Some(hub) = self.hub().cloned() else {
+            return;
+        };
+        let here = self.voice_here(cx);
+        match (arg.map(str::trim).unwrap_or_default(), here) {
+            ("" | "on", Here::Off) => self.start_voice(cx),
+            ("" | "on", _) => {
+                self.notice = Some("Voice is live here; /voice off ends it".into());
+            }
+            ("off" | "end" | "mute" | "unmute", Here::Off) => {
+                self.notice = Some("Voice is not on in this session".into());
+            }
+            ("off" | "end", _) => hub.update(cx, super::super::voice::Voice::stop),
+            ("mute", _) => hub.update(cx, |v, cx| v.mute(true, cx)),
+            ("unmute", _) => hub.update(cx, |v, cx| v.mute(false, cx)),
+            (other, _) => {
+                self.notice = Some(format!("Unknown voice action {other:?}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Starts the voice here, or ends it when it is here.
+    pub fn toggle_voice(&mut self, cx: &mut Context<Self>) {
+        match self.voice_here(cx) {
+            Here::Off => self.start_voice(cx),
+            _ => {
+                if let Some(hub) = self.hub().cloned() {
+                    hub.update(cx, super::super::voice::Voice::stop);
+                }
+            }
+        }
+    }
+
+    fn start_voice(&mut self, cx: &mut Context<Self>) {
+        let Some(hub) = self.hub().cloned() else {
+            return;
+        };
+        if self.transcript.state.closed {
+            self.notice = Some("This session is closed".into());
+            cx.notify();
+            return;
+        }
+        let target = self.voice_target();
+        hub.update(cx, |v, cx| v.start(target, cx));
+    }
+
+    fn voice_target(&self) -> Target {
+        Target {
+            machine: self.machine.clone(),
+            session: self.id.clone(),
+            client: self.client.clone(),
+        }
+    }
+
+    /// The voice's bar over the box, while it is on this session or failed
+    /// there.
+    pub(super) fn voice_bar(&self, view: &Entity<Self>, cx: &gpui::App) -> Option<AnyElement> {
+        let hub = self.hub()?;
+        let retry = {
+            let view = view.clone();
+            Box::new(move |cx: &mut gpui::App| view.update(cx, super::SessionView::start_voice))
+        };
+        voice::bar(
+            voice::Bar {
+                hub,
+                machine: &self.machine,
+                session: &self.id,
+                retry,
+            },
+            cx,
+        )
+    }
+
+    /// How far the work of a voice delegation is: what the voice last
+    /// said of it, else how the turn that took it went.
+    pub(super) fn delegation(&self, input: &str) -> Option<String> {
+        if let Some(status) = self.voice_requests.get(input) {
+            return Some(status.clone());
+        }
+        self.transcript
+            .voice
+            .contains_key(input)
+            .then(|| self.turn_status(input).to_string())
+    }
+
+    /// A prompt that a voice delegated carries a mark under it.
+    pub(super) fn voice_shape(&self, row: super::Row) -> u64 {
+        let super::Row::Item(entry, item) = row else {
+            return 0;
+        };
+        let Some(ev_protocol::Entry::Turn(turn)) = self.transcript.entries.get(entry) else {
+            return 0;
+        };
+        match turn.items.get(item) {
+            Some(ev_protocol::Item::User { input, .. }) if !input.is_empty() => {
+                let voiced = self.voice_requests.contains_key(input)
+                    || self.transcript.voice.contains_key(input);
+                u64::from(voiced) << 48
+            }
+            _ => 0,
+        }
+    }
+
+    /// How the turn that delivered `input` went, as a request status.
+    fn turn_status(&self, input: &str) -> &'static str {
+        let turn = self.transcript.turns().find(|turn| {
+            turn.items
+                .iter()
+                .any(|item| matches!(item, ev_protocol::Item::User { input: i, .. } if i == input))
+        });
+        match turn.map(|t| &t.end) {
+            None => ev_client::REQUEST_SENT,
+            Some(None) => REQUEST_RUNNING,
+            Some(Some((_, end))) if ev_protocol::turn_failed(&end.status) => REQUEST_FAILED,
+            Some(Some(_)) => REQUEST_DONE,
+        }
+    }
+
+    /// The inspector's voice line, while the voice is on this session.
+    pub(super) fn voice_line(&self, cx: &gpui::App) -> Option<AnyElement> {
+        let hub = self.hub()?;
+        let voice = hub.read(cx);
+        let state = voice.on(&self.machine, &self.id)?;
+        state
+            .attached()
+            .then(|| voice::inspector_line(hub, state.status == VOICE_MUTED))
+    }
+}

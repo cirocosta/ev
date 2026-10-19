@@ -424,6 +424,7 @@ impl Root {
         let (hover, menu_key) = (Hover::Session(key.clone()), key);
         let archive = (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx));
         let stale = self.stale(&machine);
+        let voice = self.voice_mark(&machine, &s.id, cx);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .group("session-row")
             .when(stale, |row| row.opacity(0.55))
@@ -467,6 +468,7 @@ impl Root {
                             .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
                             .child(title),
                     )
+                    .children(voice)
                     .child(div().flex_1())
                     .children(kids)
                     .child(
@@ -482,6 +484,15 @@ impl Root {
             )
             .children(card)
             .into_any_element()
+    }
+
+    /// The mark of the session the voice is on.
+    fn voice_mark(&self, machine: &str, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        let voice = self.voice.as_ref()?.read(cx);
+        let state = voice.on(machine, id).filter(|s| s.attached())?;
+        Some(crate::voice::sidebar_mark(
+            state.status == ev_client::VOICE_MUTED,
+        ))
     }
 
     /// The row's archive button, which shows while the pointer is on it.

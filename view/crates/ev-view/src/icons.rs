@@ -83,6 +83,9 @@ icons! {
     Repeat => "repeat",
     Target => "target",
     PanelRight => "panel-right",
+    Mic => "mic",
+    MicOff => "mic-off",
+    AudioLines => "audio-lines",
 }
 
 impl Icon {

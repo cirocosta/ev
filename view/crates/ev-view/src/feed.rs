@@ -261,6 +261,22 @@ pub fn notifications(client: Client) -> Receiver<NotifySignal> {
     rx
 }
 
+/// Follows the voice of the local server; the last message says why the
+/// follow ended, as for a server without voice.
+pub fn voice(client: Client) -> Receiver<Result<ev_client::VoiceSignal, String>> {
+    let (tx, rx) = async_channel::unbounded();
+    thread::spawn(move || {
+        let ended = client.follow_voice(|signal| send(&tx, Ok(signal)));
+        let why = match ended {
+            Err(err) if not_found(&err) => "no voice".to_string(),
+            Err(err) => err.to_string(),
+            Ok(()) => return,
+        };
+        let _ = tx.send_blocking(Err(why));
+    });
+    rx
+}
+
 /// What following the memory store reports.
 pub enum Watched {
     Version(Box<Version>),

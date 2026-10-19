@@ -44,6 +44,7 @@ mod summary;
 mod theme;
 mod timeline;
 mod tools;
+mod voice;
 
 use gpui::{
     App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
@@ -128,6 +129,7 @@ fn open_window(open: Option<String>) {
                 KeyBinding::new("cmd-j", root::NextNeedingYou, None),
                 KeyBinding::new("cmd-shift-c", session::ToggleChanges, None),
                 KeyBinding::new("cmd-shift-i", layout::ToggleInspector, None),
+                KeyBinding::new("cmd-shift-v", voice::ToggleVoice, None),
             ]);
             cx.bind_keys(editor::bindings());
             cx.set_menus(vec![
@@ -137,10 +139,10 @@ fn open_window(open: Option<String>) {
                 },
                 Menu {
                     name: "View".into(),
-                    items: vec![MenuItem::action(
-                        "Toggle Inspector",
-                        layout::ToggleInspector,
-                    )],
+                    items: vec![
+                        MenuItem::action("Toggle Inspector", layout::ToggleInspector),
+                        MenuItem::action("Start or End Voice", voice::ToggleVoice),
+                    ],
                 },
                 Menu {
                     name: "Go".into(),

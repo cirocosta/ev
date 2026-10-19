@@ -53,6 +53,11 @@ impl Render for Root {
                     }
                 }),
             )
+            .on_action(cx.listener(|root, _: &crate::voice::ToggleVoice, _, cx| {
+                if let Some(session) = &root.session {
+                    session.update(cx, crate::session::SessionView::toggle_voice);
+                }
+            }))
             .on_drag_move(|e: &DragMoveEvent<SidebarEdge>, _, cx| {
                 let width = f32::from(e.event.position.x - e.bounds.left());
                 crate::layout::Panes::drag_sidebar_to(width, cx);
@@ -73,6 +78,7 @@ impl Render for Root {
                 crate::layout::Panes::reset_sidebar,
             ))
             .child(self.halos.clone())
+            .children(self.voice.as_ref().map(|hub| hub.read(cx).meter.clone()))
             .child(
                 div()
                     .absolute()

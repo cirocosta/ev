@@ -1,0 +1,448 @@
+//! Voice: the one spoken conversation the local server attaches to a
+//! session. One hub follows it for the whole window: the session view
+//! shows its bar and lines, the sidebar its mark, and a meter over the
+//! window draws its levels, so that a level frame redraws only that.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use ev_client::{
+    Client, Endpoint, VOICE_ERROR, VOICE_LIVE, VOICE_MUTED, VoiceAction, VoiceFrame, VoiceLine,
+    VoiceRequest, VoiceSignal, VoiceState,
+};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+
+mod bar;
+#[cfg(debug_assertions)]
+mod fake;
+mod meter;
+
+pub use bar::{Bar, bar, delegation, inspector_line, sidebar_mark, spoken};
+pub use meter::{Levels, Meter, slot};
+
+gpui::actions!(ev_view, [ToggleVoice]);
+
+/// The window's voice, for the views that show it.
+pub struct VoiceHub(pub Entity<Voice>);
+
+impl Global for VoiceHub {}
+
+/// The voice, if the window follows one.
+pub fn hub(cx: &App) -> Option<Entity<Voice>> {
+    cx.try_global::<VoiceHub>().map(|h| h.0.clone())
+}
+
+/// What the hub tells the views besides redrawing them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VoiceEvent {
+    /// The voice started, stopped, moved, muted, or failed.
+    Changed,
+    /// A final line was spoken in the session the voice is on.
+    Spoken {
+        machine: String,
+        session: String,
+        role: String,
+        text: String,
+    },
+}
+
+/// Why the voice does not work, for the session it was meant for, until
+/// the reader retries or dismisses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub text: String,
+    pub machine: String,
+    pub session: String,
+}
+
+/// The session a voice starts on, and the client of the view that asks,
+/// whose id the voice uses to send input, so that the view keeps control.
+pub struct Target {
+    pub machine: String,
+    pub session: String,
+    pub client: Client,
+}
+
+pub struct Voice {
+    /// The local server, which owns the microphone.
+    endpoint: Endpoint,
+    pub state: VoiceState,
+    /// Whether the local server has voice; `None` until it says.
+    pub supported: Option<bool>,
+    /// The lines being spoken, partial until their final frame.
+    pub lines: Vec<VoiceLine>,
+    /// The work the voice handed to its session, by input id.
+    pub requests: HashMap<String, VoiceRequest>,
+    /// Whether the voice speaks now, from the speaker's level.
+    pub speaking: bool,
+    quiet_since: Option<Instant>,
+    pub problem: Option<Problem>,
+    /// An action on its way.
+    pub busy: bool,
+    /// The name of this machine, so that a remote session shows where it
+    /// runs.
+    pub local: String,
+    pub levels: Rc<Cell<Levels>>,
+    pub meter: Entity<Meter>,
+    _follow: Task<()>,
+    #[cfg(debug_assertions)]
+    fake: Option<fake::Fake>,
+}
+
+impl EventEmitter<VoiceEvent> for Voice {}
+
+/// The speaker's level that counts as speech, and how long it stays
+/// under the quiet level before the voice counts as listening again.
+const SPEECH: f32 = 0.06;
+const QUIET: f32 = 0.03;
+const PAUSE: Duration = Duration::from_millis(700);
+
+impl Voice {
+    /// The hub of the local server at `endpoint`, following its voice.
+    pub fn new(endpoint: Endpoint, cx: &mut Context<Self>) -> Self {
+        let levels = Rc::new(Cell::new(Levels::default()));
+        let meter = cx.new(|_| Meter::new(levels.clone()));
+        #[cfg(debug_assertions)]
+        let fake = fake::Fake::wanted().then(|| fake::Fake::new(cx));
+        #[cfg(debug_assertions)]
+        let follow = match fake {
+            Some(_) => Task::ready(()),
+            None => Self::follow(&endpoint, cx),
+        };
+        #[cfg(not(debug_assertions))]
+        let follow = Self::follow(&endpoint, cx);
+        Self {
+            endpoint,
+            state: VoiceState::default(),
+            supported: None,
+            lines: Vec::new(),
+            requests: HashMap::new(),
+            speaking: false,
+            quiet_since: None,
+            problem: None,
+            busy: false,
+            local: String::new(),
+            levels,
+            meter,
+            _follow: follow,
+            #[cfg(debug_assertions)]
+            fake,
+        }
+    }
+
+    fn follow(endpoint: &Endpoint, cx: &mut Context<Self>) -> Task<()> {
+        let client = Client::new(endpoint.clone(), ev_client::new_client_id());
+        crate::feed::deliver(
+            crate::feed::voice(client),
+            cx,
+            |voice, signal, cx| match signal {
+                Ok(signal) => voice.signal(signal, cx),
+                Err(why) => voice.unfollowed(&why, cx),
+            },
+        )
+    }
+
+    /// The voice's state when it is attached to, or failed on, a session.
+    pub fn on(&self, machine: &str, session: &str) -> Option<&VoiceState> {
+        let s = &self.state;
+        (s.on(machine, session) && (s.attached() || s.status == VOICE_ERROR)).then_some(s)
+    }
+
+    /// The problem to show for a session.
+    pub fn problem_on(&self, machine: &str, session: &str) -> Option<&Problem> {
+        self.problem
+            .as_ref()
+            .filter(|p| p.machine == machine && p.session == session)
+    }
+
+    /// Where the session runs, when that is not this machine.
+    pub fn remote<'a>(&self, machine: &'a str) -> Option<&'a str> {
+        (!self.local.is_empty() && machine != self.local).then_some(machine)
+    }
+
+    /// The state word of the bar.
+    pub fn word(&self) -> &'static str {
+        match self.state.status.as_str() {
+            VOICE_LIVE if self.speaking => "Speaking",
+            VOICE_LIVE => "Listening",
+            VOICE_MUTED => "Muted",
+            VOICE_ERROR => "Voice stopped",
+            _ => "Connecting",
+        }
+    }
+
+    pub(crate) fn signal(&mut self, signal: VoiceSignal, cx: &mut Context<Self>) {
+        match signal {
+            VoiceSignal::Frame(frame) => self.frame(frame, cx),
+            VoiceSignal::Lost(why) => {
+                self.supported = self.supported.or(Some(true));
+                if self.state.attached() {
+                    let s = &self.state;
+                    self.problem = Some(Problem {
+                        text: format!("Lost the voice connection to the local ev server: {why}"),
+                        machine: s.machine.clone(),
+                        session: s.session.clone(),
+                    });
+                    self.set_state(VoiceState::default(), cx);
+                }
+            }
+        }
+    }
+
+    /// The follow ended for good, as against a server without voice.
+    fn unfollowed(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.supported = Some(false);
+        if self.state.attached() {
+            self.set_state(VoiceState::default(), cx);
+        }
+        let _ = why;
+    }
+
+    fn frame(&mut self, frame: VoiceFrame, cx: &mut Context<Self>) {
+        self.supported = Some(true);
+        match frame {
+            VoiceFrame::State(state) => self.set_state(state, cx),
+            VoiceFrame::Level { mic, out } => self.level(mic, out, cx),
+            VoiceFrame::Line(line) => self.line(line, cx),
+            VoiceFrame::Request(request) => {
+                if request.input.is_empty() {
+                    return;
+                }
+                let key = request.input.clone();
+                if self.requests.get(&key) != Some(&request) {
+                    self.requests.insert(key, request);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn set_state(&mut self, state: VoiceState, cx: &mut Context<Self>) {
+        if state == self.state {
+            return;
+        }
+        let moved = !state.on(&self.state.machine, &self.state.session);
+        if state.status == VOICE_ERROR {
+            self.problem = Some(Problem {
+                text: friendly(&state.error),
+                machine: state.machine.clone(),
+                session: state.session.clone(),
+            });
+        } else if state.attached() {
+            self.problem = None;
+        }
+        if !state.attached() || moved {
+            self.lines.clear();
+            self.speaking = false;
+            self.levels.set(Levels::default());
+        }
+        if moved {
+            self.requests.clear();
+        }
+        let muted = state.status == VOICE_MUTED;
+        self.state = state;
+        self.meter.update(cx, |m, cx| {
+            m.set_muted(muted);
+            cx.notify();
+        });
+        cx.emit(VoiceEvent::Changed);
+        cx.notify();
+    }
+
+    fn level(&mut self, mic: f32, out: f32, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.levels.set(Levels {
+            mic,
+            out,
+            at: Some(now),
+        });
+        // a quiet meter starts moving again; a moving one reads the
+        // levels itself on each frame.
+        if !self.meter.read(cx).animating() && self.levels.get().loud(now) {
+            self.meter.update(cx, |_, cx| cx.notify());
+        }
+        let speaking = if out >= SPEECH {
+            self.quiet_since = None;
+            true
+        } else if out < QUIET {
+            let since = *self.quiet_since.get_or_insert(now);
+            self.speaking && now.duration_since(since) < PAUSE
+        } else {
+            self.speaking
+        };
+        if speaking != self.speaking {
+            self.speaking = speaking;
+            cx.notify();
+        }
+    }
+
+    fn line(&mut self, line: VoiceLine, cx: &mut Context<Self>) {
+        let at = self.lines.iter().position(|l| l.id == line.id);
+        if line.done {
+            if let Some(at) = at {
+                self.lines.remove(at);
+            }
+            let text = line.text.trim();
+            if !text.is_empty() {
+                cx.emit(VoiceEvent::Spoken {
+                    machine: self.state.machine.clone(),
+                    session: self.state.session.clone(),
+                    role: line.role,
+                    text: text.to_string(),
+                });
+            }
+        } else {
+            match at {
+                Some(at) if self.lines[at] == line => return,
+                Some(at) => self.lines[at] = line,
+                None => self.lines.push(line),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Starts the voice on a session, moving it there when it is live on
+    /// another.
+    pub fn start(&mut self, target: Target, cx: &mut Context<Self>) {
+        self.problem = None;
+        let action = VoiceAction::Start {
+            machine: target.machine.clone(),
+            session: target.session.clone(),
+        };
+        // the state answered names the session; until then, it shows as
+        // connecting there.
+        let mut connecting = VoiceState {
+            status: ev_client::VOICE_CONNECTING.into(),
+            machine: target.machine.clone(),
+            session: target.session.clone(),
+            ..VoiceState::default()
+        };
+        connecting.voice.clone_from(&self.state.voice);
+        self.set_state(connecting, cx);
+        #[cfg(debug_assertions)]
+        if let Some(fake) = &mut self.fake {
+            fake.start(target);
+            return;
+        }
+        let client = Client::new(self.endpoint.clone(), target.client.id());
+        self.act(client, action, Some((target.machine, target.session)), cx);
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.problem = None;
+        self.request(VoiceAction::Stop, cx);
+    }
+
+    pub fn mute(&mut self, mute: bool, cx: &mut Context<Self>) {
+        self.request(
+            if mute {
+                VoiceAction::Mute
+            } else {
+                VoiceAction::Unmute
+            },
+            cx,
+        );
+    }
+
+    /// Forgets the problem shown.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.problem.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn request(&mut self, action: VoiceAction, cx: &mut Context<Self>) {
+        #[cfg(debug_assertions)]
+        if let Some(fake) = &mut self.fake {
+            fake.act(&action);
+            return;
+        }
+        let client = Client::new(self.endpoint.clone(), ev_client::new_client_id());
+        let target = Some((self.state.machine.clone(), self.state.session.clone()));
+        self.act(client, action, target, cx);
+    }
+
+    /// Sends an action and takes the state it answers; a failure shows
+    /// as a problem on the session it was for.
+    fn act(
+        &mut self,
+        client: Client,
+        action: VoiceAction,
+        target: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let answer = cx
+                .background_executor()
+                .spawn(async move { client.voice_action(&action) })
+                .await;
+            let _ = this.update(cx, |voice, cx| {
+                voice.busy = false;
+                match answer {
+                    Ok(state) => voice.set_state(state, cx),
+                    Err(err) => {
+                        let text = match &err {
+                            ev_client::Error::Refused { status: 404, .. } => {
+                                voice.supported = Some(false);
+                                "This ev server has no voice yet. Update ev and restart its server, then retry.".to_string()
+                            }
+                            err => friendly(&err.to_string()),
+                        };
+                        if let Some((machine, session)) = target {
+                            voice.problem = Some(Problem {
+                                text,
+                                machine,
+                                session,
+                            });
+                        }
+                        if voice.state.status == ev_client::VOICE_CONNECTING {
+                            voice.set_state(VoiceState::default(), cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// An error of the voice in words that say what to do next.
+pub fn friendly(error: &str) -> String {
+    let lower = error.to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    if any(&["microphone", "permission", "not authorized", "tcc"]) {
+        "ev cannot use the microphone. Allow it in System Settings > Privacy & Security > Microphone, then retry.".into()
+    } else if any(&[
+        "subscription",
+        "login",
+        "log in",
+        "unauthorized",
+        "401",
+        "403",
+        "auth",
+    ]) {
+        "Voice needs a ChatGPT subscription. Log in with codex login, then retry.".into()
+    } else if error.trim().is_empty() {
+        "Voice stopped".into()
+    } else {
+        crate::cards::capitalize(error.trim())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_say_what_to_do() {
+        assert!(friendly("audio: microphone permission denied").contains("System Settings"));
+        assert!(friendly("realtime: 401 unauthorized").contains("codex login"));
+        assert_eq!(friendly("connection reset"), "Connection reset");
+        assert_eq!(friendly(" "), "Voice stopped");
+    }
+}
