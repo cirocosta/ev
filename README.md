@@ -586,6 +586,71 @@ since the voice sends what you ask as ev-view.
   collect in a draft; "N comments, Send review" sends them, with what
   you type as the summary, as one message to the session.
 
+### Edit files
+
+Open a file reference in an answer, or click **Edit** on a file in
+**Changes**, to edit its current contents in ev-view. References with a
+line number open at that line. The editor uses the originating session's
+machine and directory, including references from subagents; it does not
+edit a local copy of a remote file.
+
+The editor starts in Normal mode and supports a small Vim-style command
+set, not full Vim. These bindings apply only while the file editor has
+focus; the message box keeps its own bindings.
+
+| Mode | Key | Action |
+|---|---|---|
+| Normal | h, j, k, l | move left, down, up, right |
+| Normal | w, b; 0, $; gg, G | move by word; to line edges; to first or last line |
+| Normal | i, a | insert before or after the cursor |
+| Normal | o, O | open a line below or above and enter Insert mode |
+| Normal | x, dd | delete a character or the current line |
+| Normal | u; Ctrl-R | undo; redo |
+| Normal | :w then Enter | save |
+| Insert | Esc | finish the insert block and return to Normal mode |
+| Insert | Enter, Tab; Backspace, Delete | insert a newline or tab; delete text |
+| Either | arrows; Alt-Left/Right; Cmd-Left/Right | move by character or line; by word; to line edges |
+| Either | Cmd-Up/Down; Cmd-A | move to text start/end; select all |
+| Either | Shift with arrows, Alt-Left/Right, or Cmd-Left/Right | extend selection |
+| Either | Cmd-C, Cmd-X, Cmd-V | copy, cut, paste |
+| Either | Cmd-Z; Ctrl-R; Cmd-S | undo; redo; save |
+
+Click or drag to position the cursor or select text. Insert mode accepts
+native text input, including input methods. **Save**, Cmd-S, and `:w`
+are explicit saves; there is no autosave. You can keep typing during a
+save: later typing stays unsaved after that save completes.
+
+Opening needs no session control. Saving needs control of an open session;
+use **Take Control** when another client controls it. A `busy` refusal
+means agent work, a background shell, or another file save is active on
+that server, even in another session. Wait for it to finish, then save
+again. Taking control does not stop that work.
+
+A `conflict` means the file changed since it was opened. Failed saves keep
+your draft. Use **Copy Draft** before **Reload**, then reconcile your text
+with the current file. Do the same after a connection failure or a
+`saved_unrecorded` or `saved_uncertain` error: the file may already have
+been saved, so reload and inspect it before retrying. Saves are not
+retried automatically.
+
+**Back to Session** hides the editor without discarding its draft.
+Switching sessions also retains drafts in memory. Save or explicitly
+discard a dirty draft before opening another file in that session.
+**Close** and **Reload** ask for **Discard Draft** when changes are
+unsaved. Window close and Cmd-Q are blocked while any retained draft is
+dirty or a save is in flight. Drafts are not stored on disk and do not
+survive an app crash or forced exit.
+
+Files must already exist under the session directory and contain UTF-8
+text of at most 1 MiB; saved text has the same limit. The server must run
+macOS or Linux. Paths cannot traverse symlinks, dot components, or `.git`
+(case-insensitive). Only regular files owned by the server user with one
+hard link are accepted. Files with extended attributes, ACLs, setuid,
+setgid, sticky bits, or special filesystem flags are refused (Linux's
+extents flag is allowed); metadata that cannot be verified is also
+refused. Saves preserve ordinary permissions and ownership, but replace
+the file rather than editing its inode in place.
+
 ### Inspector
 
 The inspector on the right reads top to bottom:
