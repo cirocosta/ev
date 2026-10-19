@@ -152,6 +152,7 @@ struct Laid {
 /// that an event costs the turns that run, not the whole session. It
 /// builds the flame graph when `graph` is set and the chart otherwise,
 /// since the panel shows one of them.
+#[cfg(any(test, feature = "perf"))]
 pub fn build_with(
     t: &Transcript,
     children: &Children,
