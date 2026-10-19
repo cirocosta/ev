@@ -1630,6 +1630,7 @@ dependencies = [
  "ev-mermaid",
  "ev-protocol",
  "gpui",
+ "image",
  "pulldown-cmark",
  "serde",
  "serde_json",

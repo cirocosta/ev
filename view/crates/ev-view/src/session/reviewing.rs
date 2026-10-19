@@ -109,7 +109,7 @@ impl SessionView {
                 match e {
                     EditorEvent::Send | EditorEvent::Queue => view.add_comment(cx),
                     EditorEvent::Interrupt => view.cancel_comment(cx),
-                    EditorEvent::Complete | EditorEvent::Move(_) => {}
+                    EditorEvent::Complete | EditorEvent::Move(_) | EditorEvent::Pasted => {}
                 }
             }),
             cx.observe(editor, |view, _, cx| view.comment_edited(cx)),

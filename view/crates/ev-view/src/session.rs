@@ -10,9 +10,9 @@ use ev_protocol::{
     TYPE_TURN_START, Transcript, Turn,
 };
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, EventEmitter, IntoElement, KeyDownEvent,
-    ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, Stateful, Styled,
-    Subscription, Task, Window, div, list, prelude::*, px,
+    AnyElement, Context, Div, ElementId, Entity, EventEmitter, ExternalPaths, IntoElement,
+    KeyDownEvent, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, Stateful,
+    Styled, Subscription, Task, Window, div, list, prelude::*, px,
 };
 
 use crate::cards;
@@ -320,6 +320,9 @@ pub struct SessionView {
     reviewing: reviewing::Reviewing,
     /// The Changes view: the files the session and its children changed.
     changing: changing::Changing,
+    /// Images on their way with the next message, and the thumbnails of
+    /// those sent.
+    attaching: attaching::Attaching,
 }
 
 type Call = Box<dyn FnOnce(&Client, &str) -> Outcome + Send>;
@@ -398,11 +401,13 @@ impl SessionView {
         let question_events = Self::question_events(&asking.editor, cx);
         let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
         let changing = changing::Changing::new(cx);
+        let attaching = attaching::Attaching::new(cx);
         let (jobs, rx) = async_channel::unbounded();
         let worker = Self::worker(rx, client.clone(), id.clone(), cx);
         Self::fetch_models(client.clone(), cx);
         let events = [
             cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| match e {
+                EditorEvent::Pasted => view.attach_pasted(cx),
                 _ if view.slash.is_some() => view.slash_key(*e, cx),
                 EditorEvent::Send => view.send(false, false, cx),
                 EditorEvent::Queue => view.send(true, false, cx),
@@ -474,6 +479,7 @@ impl SessionView {
             _question: question_events,
             reviewing,
             changing,
+            attaching,
         }
     }
 
@@ -593,6 +599,7 @@ impl SessionView {
         self.editor
             .update(cx, |editor, _| editor.set_placeholder(placeholder));
         self.tell_named(cx);
+        self.load_thumbs(cx);
         self.keep_tail();
         cx.notify();
     }
@@ -641,6 +648,9 @@ impl SessionView {
                     && let Some(input) = &e.input
                 {
                     self.sending.retain(|s| s.id != input.id);
+                }
+                if let Some(m) = &e.message {
+                    self.attaching.want(&m.attachments);
                 }
                 self.transcript.push(&e);
                 if e.kind == TYPE_TURN_START && self.replayed {
@@ -803,9 +813,17 @@ impl SessionView {
         let text = self.editor.read(cx).text().trim().to_string();
         // drafts go as a review, with the box as its summary.
         let review = self.review(&text);
-        if text.is_empty() && review.is_none() {
+        if text.is_empty() && review.is_none() && self.attaching.pending.is_empty() {
             return;
         }
+        let attachments = match self.attaching.ready() {
+            Ok(attachments) => attachments,
+            Err(why) => {
+                self.notice = Some(why);
+                cx.notify();
+                return;
+            }
+        };
         if self.transcript.state.closed {
             self.notice = Some("This session is closed".into());
             cx.notify();
@@ -829,7 +847,7 @@ impl SessionView {
         // text that failed to send keeps its id, so a send that reached
         // the server after all is not recorded twice.
         let id = match self.unsent.take() {
-            Some(unsent) if unsent.text == text => unsent.id,
+            Some(unsent) if unsent.text == text && unsent.attachments == attachments => unsent.id,
             _ => ev_client::new_input_id(),
         };
         let input = Input {
@@ -837,9 +855,11 @@ impl SessionView {
             text,
             mode: if queue { "queue" } else { "steer" }.into(),
             review,
+            attachments,
         };
         self.sending.push(input.clone());
         self.editor.update(cx, |editor, cx| editor.set_text("", cx));
+        self.attaching.pending.clear();
         self.at_tail.set(true);
         let sent = input.clone();
         // a picked model or effort applies from this message on.
@@ -881,6 +901,7 @@ impl SessionView {
         };
         self.editor
             .update(cx, |editor, cx| editor.set_text(&text, cx));
+        self.restore_attachments(&input.attachments);
         self.notice = Some(match err.code() {
             Some("not_controller") => {
                 self.controller = UNKNOWN.into();
@@ -960,7 +981,7 @@ impl SessionView {
         [
             cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
                 EditorEvent::Send | EditorEvent::Queue => view.question_step(1, cx),
-                EditorEvent::Complete | EditorEvent::Move(_) => {}
+                EditorEvent::Complete | EditorEvent::Move(_) | EditorEvent::Pasted => {}
                 // Esc leaves the field for the options.
                 EditorEvent::Interrupt => {
                     view.asking.take_focus = true;
@@ -1164,6 +1185,7 @@ impl SessionView {
         // a review reads as its count, not as the text the model reads.
         let text = |input: &Input| match &input.review {
             Some(r) => format!("Review: {}", review::count(r.comments.len())),
+            None if input.text.is_empty() => images(input.attachments.len()),
             None => input.text.clone(),
         };
         let mine = self.sending.iter().map(|input| Waiting {
@@ -2003,10 +2025,16 @@ impl SessionView {
         };
         let top = key.call.is_none();
         match item {
-            Some(Item::User { text, input, .. }) => {
-                let card = match self.review_of(input) {
-                    Some(review) => self.review_prompt(ix, key, review, text, view),
-                    None => cards::user(ix, key, text, self.folds.full.contains(&key), view),
+            Some(Item::User {
+                text,
+                input,
+                attachments,
+                ..
+            }) => {
+                let card = if let Some(review) = self.review_of(input) {
+                    self.review_prompt(ix, key, review, text, view)
+                } else {
+                    self.user_card(ix, key, text, attachments, view)
                 };
                 if top {
                     return self.anchored(ix, whole, card, view);
@@ -3052,6 +3080,36 @@ impl SessionView {
         .pb(Pixels::from(24.))
     }
 
+    /// The box and what sits around it.
+    fn composer(&self, view: &Entity<Self>, cx: &mut Context<Self>) -> AnyElement {
+        let (model, effort) = self.picked();
+        let empty = self.editor.read(cx).text().trim().is_empty()
+            && self.draft_count() == 0
+            && self.attaching.pending.is_empty();
+        let chips = self.chips(empty);
+        Composer {
+            editor: &self.editor,
+            choice: Choice {
+                model: &model,
+                effort: &effort,
+                models: &self.models.models,
+                efforts: &self.models.efforts,
+                open: self.picker,
+                view,
+            },
+            chips,
+            attachments: self.attachment_row(view),
+            control: self.control(),
+            waiting: self.waiting(),
+            notice: self.notice.clone(),
+            closed: self.transcript.state.closed,
+            empty,
+        }
+        .render(Box::new(
+            cx.listener(|view, _, _, cx| view.send(false, true, cx)),
+        ))
+    }
+
     fn render_traced(
         &mut self,
         window: &mut Window,
@@ -3098,35 +3156,18 @@ impl SessionView {
         } else {
             self.transcript_list(&view).into_any_element()
         };
-        let (model, effort) = self.picked();
-        let empty = self.editor.read(cx).text().trim().is_empty() && self.draft_count() == 0;
-        let chips = self.chips(empty);
-        let composer = Composer {
-            editor: &self.editor,
-            choice: Choice {
-                model: &model,
-                effort: &effort,
-                models: &self.models.models,
-                efforts: &self.models.efforts,
-                open: self.picker,
-                view: &view,
-            },
-            chips,
-            control: self.control(),
-            waiting: self.waiting(),
-            notice: self.notice.clone(),
-            closed: self.transcript.state.closed,
-            empty,
-        }
-        .render(Box::new(
-            cx.listener(|view, _, _, cx| view.send(false, true, cx)),
-        ));
+        let composer = self.composer(&view, cx);
+        let preview = self.preview_overlay(window, &view);
         div()
             .flex()
             .size_full()
             .on_action(cx.listener(|view, _: &ToggleChanges, window, cx| {
                 view.toggle_changes(window, cx);
             }))
+            .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
+                view.attach_paths(paths.paths(), cx);
+            }))
+            .children(preview)
             .child(
                 div()
                     .flex()
@@ -3135,6 +3176,7 @@ impl SessionView {
                     .min_w_0()
                     .h_full()
                     .bg(theme::ground())
+                    .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::bubble()))
                     .child(bar)
                     .child(
                         div()
@@ -3167,11 +3209,21 @@ const TIMELINE_CHILDREN: usize = 32;
 /// inspector, and the bar's padding.
 const CHROME: f32 = 272. + 300. + 48.;
 
+/// A count of images in words.
+fn images(count: usize) -> String {
+    if count == 1 {
+        "1 image".into()
+    } else {
+        format!("{count} images")
+    }
+}
+
 /// The first 12 characters of an id, as ev shows them.
 pub fn short(id: &str) -> &str {
     id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
 }
 
+mod attaching;
 mod changing;
 #[cfg(any(test, feature = "perf"))]
 mod fixture;

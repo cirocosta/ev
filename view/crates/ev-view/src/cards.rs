@@ -172,10 +172,17 @@ pub fn turn_end(turn: &Turn) -> AnyElement {
 /// How many lines of a prompt show before "Show more".
 const PROMPT_LINES: usize = 6;
 
+/// An image of a user message, with its thumbnail once decoded.
+pub type Shot<'a> = (
+    &'a ev_protocol::Attachment,
+    Option<std::sync::Arc<gpui::RenderImage>>,
+);
+
 pub fn user(
     row: usize,
     key: Key,
     text: &str,
+    shots: &[Shot],
     full: bool,
     view: &Entity<SessionView>,
 ) -> AnyElement {
@@ -220,16 +227,68 @@ pub fn user(
     }
     // the reader's words sit on the left like the rest, set apart by a
     // light fill.
-    div()
+    let message = div()
         .group("message")
         .flex()
         .items_start()
-        .child(bubble)
-        .child(div().ml_1().mt_1().flex_none().child(copy_button(
-            ElementId::NamedInteger("copy".into(), row as u64),
-            text,
-        )))
+        .when(!text.is_empty(), |m| {
+            m.child(bubble)
+                .child(div().ml_1().mt_1().flex_none().child(copy_button(
+                    ElementId::NamedInteger("copy".into(), row as u64),
+                    text,
+                )))
+        });
+    if shots.is_empty() {
+        return message.into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .child(message)
+        .child(
+            div()
+                .when(!text.is_empty(), gpui::Styled::mt_1p5)
+                .flex()
+                .flex_wrap()
+                .gap_1p5()
+                .children(
+                    shots
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, shot)| thumbnail(row, ix, shot, view)),
+                ),
+        )
         .into_any_element()
+}
+
+/// A rounded thumbnail of a sent image, as tall as the transcript keeps
+/// them whether or not it is decoded yet, so the row never moves.
+fn thumbnail(row: usize, ix: usize, (a, image): &Shot, view: &Entity<SessionView>) -> AnyElement {
+    let (w, h) = crate::images::thumb_size(a.width, a.height);
+    let attachment = (*a).clone();
+    let view = view.clone();
+    clickable(ElementId::NamedInteger(
+        format!("shot-{ix}").into(),
+        row as u64,
+    ))
+    .w(px(w))
+    .h(px(h))
+    .flex_none()
+    .rounded(px(8.))
+    .overflow_hidden()
+    .border_1()
+    .border_color(theme::border())
+    .bg(theme::hover())
+    .hover(|b| b.opacity(0.9))
+    .on_click(move |_, window, cx| {
+        view.update(cx, |v, cx| v.preview_attachment(&attachment, window, cx));
+    })
+    .children(
+        image
+            .clone()
+            .map(|image| gpui::img(image).w(px(w - 2.)).h(px(h - 2.)).rounded(px(7.))),
+    )
+    .into_any_element()
 }
 
 /// An assistant message: its Markdown, drawn by the caller, and a copy
