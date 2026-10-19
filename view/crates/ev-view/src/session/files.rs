@@ -250,6 +250,41 @@ impl SessionView {
         cx.notify();
     }
 
+    /// The file's path, then where it lives, then whether it is saved.
+    fn file_title(&self, target: &Target, cx: &Context<Self>) -> gpui::Div {
+        // the path leads; the machine follows, and a child session's
+        // short id only when the file is not this session's.
+        let mut origin = format!("on {}", target.machine);
+        if target.session != self.id {
+            origin.push_str(" · ");
+            origin.push_str(super::short(&target.session));
+        }
+        if self.dirty_file(cx) {
+            origin.push_str(" · unsaved");
+        }
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_baseline()
+            .gap_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(theme::text())
+                    .child(target.path.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(origin),
+            )
+    }
+
     pub(super) fn file_pane(
         &mut self,
         window: &mut Window,
@@ -259,30 +294,30 @@ impl SessionView {
             return None;
         }
         let target = self.files.target.as_ref()?;
-        let title = format!(
-            "{} / {} / {}{}",
-            target.machine,
-            target.session,
-            target.path,
-            if self.dirty_file(cx) {
-                " (unsaved)"
-            } else {
-                ""
-            }
-        );
+        let title = self.file_title(target, cx);
         if self.files.focus {
             if let Some(editor) = &self.files.editor {
                 editor.read(cx).focus(window, cx);
             }
             self.files.focus = false;
         }
-        let button = |id, label| cards::clickable(id).px_2().py_1().text_xs().child(label);
+        let button = |id, label| {
+            cards::clickable(id)
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .text_xs()
+                .text_color(theme::muted())
+                .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+                .child(label)
+        };
         let mut header = div()
             .flex()
-            .gap_2()
+            .gap_1()
             .flex_shrink_0()
             .items_center()
-            .child(div().flex_1().min_w_0().truncate().text_xs().child(title));
+            .py_1()
+            .child(title);
         header = header.child(button("file-back", "Back to Session").on_click(cx.listener(
             |v, _, window, cx| {
                 v.files.visible = false;
@@ -329,10 +364,13 @@ impl SessionView {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
+                .px_6()
                 .bg(theme::ground())
                 .child(header)
                 .child(
                     div()
+                        .w_full()
+                        .pb_1()
                         .text_xs()
                         .text_color(theme::muted())
                         .child(self.files.notice.clone()),
