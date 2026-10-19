@@ -44,6 +44,8 @@ impl Conn for TcpStream {
 
 pub struct Response {
     pub status: u16,
+    /// The `ETag` header, from a server that tags its answer.
+    pub etag: Option<String>,
     pub body: Box<dyn BufRead + Send>,
 }
 
@@ -57,6 +59,24 @@ pub fn get(
     idle: Duration,
 ) -> io::Result<Response> {
     request(endpoint, "GET", path, client, None, (head, idle))
+}
+
+/// Sends a GET that asks the server to answer 304 with no body when its
+/// answer still has the `ETag` `tag`.
+pub fn get_unless(
+    endpoint: &Endpoint,
+    path: &str,
+    client: &str,
+    tag: Option<&str>,
+    timeout: Duration,
+) -> io::Result<Response> {
+    let head = Head {
+        method: "GET",
+        path,
+        client,
+        unless: tag,
+    };
+    send(endpoint, head, None, (timeout, timeout), None)
 }
 
 /// A request body: its type, its bytes, and what learns how many of
@@ -123,6 +143,36 @@ pub(crate) fn request_with_deadline(
     path: &str,
     client: &str,
     body: Option<Body>,
+    timeouts: (Duration, Duration),
+    total: Option<Duration>,
+) -> io::Result<Response> {
+    let head = Head {
+        method,
+        path,
+        client,
+        unless: None,
+    };
+    send(endpoint, head, body, timeouts, total)
+}
+
+/// The request line and headers of a request.
+struct Head<'a> {
+    method: &'a str,
+    path: &'a str,
+    client: &'a str,
+    /// An `ETag` for `If-None-Match`.
+    unless: Option<&'a str>,
+}
+
+fn send(
+    endpoint: &Endpoint,
+    Head {
+        method,
+        path,
+        client,
+        unless,
+    }: Head,
+    body: Option<Body>,
     (head, idle): (Duration, Duration),
     total: Option<Duration>,
 ) -> io::Result<Response> {
@@ -143,6 +193,9 @@ pub(crate) fn request_with_deadline(
         conn,
         "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Ev-Client: {client}\r\nAccept: application/json\r\nConnection: close\r\n"
     )?;
+    if let Some(tag) = unless {
+        write!(conn, "If-None-Match: {tag}\r\n")?;
+    }
     if let Some(body) = &body {
         write!(
             conn,
@@ -168,7 +221,10 @@ pub(crate) fn request_with_deadline(
         idle: head,
     });
     let status = read_status(&mut reader)?;
-    let framing = read_headers(&mut reader)?;
+    let (mut framing, etag) = read_headers(&mut reader)?;
+    if status == 304 {
+        framing = Framing::Length(0);
+    }
     // macos refuses the change with EINVAL once the peer has closed, which
     // a short response with Connection: close often has; the rest of the
     // body is then already buffered by the kernel.
@@ -179,7 +235,7 @@ pub(crate) fn request_with_deadline(
         Framing::Length(n) => Box::new(BufReader::new(reader.take(n))),
         Framing::Close => Box::new(reader),
     };
-    Ok(Response { status, body })
+    Ok(Response { status, etag, body })
 }
 
 // enforce the absolute bound before every socket read, below chunk decoding.
@@ -250,18 +306,25 @@ fn read_status(reader: &mut impl BufRead) -> io::Result<u16> {
     }
 }
 
-fn read_headers(reader: &mut impl BufRead) -> io::Result<Framing> {
+/// Reads the headers up to the body: how the body is framed, and the
+/// `ETag`.
+fn read_headers(reader: &mut impl BufRead) -> io::Result<(Framing, Option<String>)> {
     let mut framing = Framing::Close;
+    let mut etag = None;
     loop {
         let line = read_line(reader)?;
         if line.is_empty() {
-            return Ok(framing);
+            return Ok((framing, etag));
         }
         let Some((name, value)) = line.split_once(':') else {
             return Err(invalid(&format!("bad header {line:?}")));
         };
         let value = value.trim();
-        if name.eq_ignore_ascii_case("transfer-encoding") && value.eq_ignore_ascii_case("chunked") {
+        if name.eq_ignore_ascii_case("etag") {
+            etag = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("transfer-encoding")
+            && value.eq_ignore_ascii_case("chunked")
+        {
             framing = Framing::Chunked;
         } else if name.eq_ignore_ascii_case("content-length")
             && !matches!(framing, Framing::Chunked)
@@ -366,10 +429,13 @@ mod tests {
         assert_eq!(read_status(&mut head).unwrap(), 409);
         assert!(matches!(
             read_headers(&mut head).unwrap(),
-            Framing::Length(12)
+            (Framing::Length(12), None)
         ));
-        let mut head = "Transfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n".as_bytes();
-        assert!(matches!(read_headers(&mut head).unwrap(), Framing::Chunked));
+        let mut head =
+            "Transfer-Encoding: chunked\r\nContent-Length: 3\r\nEtag: \"ab\"\r\n\r\n".as_bytes();
+        let (framing, etag) = read_headers(&mut head).unwrap();
+        assert!(matches!(framing, Framing::Chunked));
+        assert_eq!(etag.as_deref(), Some("\"ab\""));
     }
 }
 

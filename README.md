@@ -822,7 +822,8 @@ that a crash left open appends recovery events, so following a session
 is not read-only. ev-view follows the selected session and relevant
 subagent sessions: running or expanded calls, children
 shown in the timeline, and all children when Changes is open. The sidebar
-uses `GET /v1/sessions` rather than following every session. Each request
+uses `GET /v1/sessions` rather than following every session, and skips
+the body when its `ETag` says nothing changed. Each request
 or stream runs on a thread of its own and reports to the window over a
 channel, which applies a batch per redraw.
 

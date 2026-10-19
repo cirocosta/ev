@@ -510,6 +510,15 @@ pub struct Client {
     id: String,
 }
 
+const SESSIONS: &str = "/v1/sessions";
+
+/// What a server listed last and the `ETag` it gave that answer.
+#[derive(Debug, Default)]
+pub struct Listed {
+    tag: Option<String>,
+    sessions: Vec<SessionInfo>,
+}
+
 impl Client {
     pub fn new(endpoint: Endpoint, id: impl Into<String>) -> Self {
         Self {
@@ -599,7 +608,7 @@ impl Client {
 
     /// Starts a session, or answers the one with the same id.
     pub fn create(&self, request: &Create) -> Result<SessionInfo, Error> {
-        self.send("/v1/sessions", request)
+        self.send(SESSIONS, request)
     }
 
     /// Ends a session: its turn stops and it takes no more input.
@@ -665,8 +674,30 @@ impl Client {
 
     pub fn list(&self) -> Result<Vec<SessionInfo>, Error> {
         // go encodes an empty list as null.
-        let list: Option<Vec<SessionInfo>> = self.get_json("/v1/sessions")?;
+        let list: Option<Vec<SessionInfo>> = self.get_json(SESSIONS)?;
         Ok(list.unwrap_or_default())
+    }
+
+    /// Lists the sessions like `list`, keeping the answer in `last`, and
+    /// answers `last` again when the server says nothing changed since.
+    /// A server without an `ETag` answers in full every time.
+    pub fn list_again(&self, last: &mut Listed) -> Result<Vec<SessionInfo>, Error> {
+        let tag = last.tag.as_deref();
+        let response = http::get_unless(&self.endpoint, SESSIONS, &self.id, tag, HEAD_TIMEOUT)?;
+        if response.status == 304 && tag.is_some() {
+            return Ok(last.sessions.clone());
+        }
+        let tag = response.etag.clone();
+        let decoded: Option<Vec<SessionInfo>> = decode(SESSIONS, &answer(response, SESSIONS)?)?;
+        let sessions = decoded.unwrap_or_default();
+        *last = match tag {
+            Some(_) => Listed {
+                tag,
+                sessions: sessions.clone(),
+            },
+            None => Listed::default(),
+        };
+        Ok(sessions)
     }
 
     /// The machines of the tailnet, from the local server. A server
@@ -969,6 +1000,67 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
             serde_json::json!({"input": "input-1"})
+        );
+    }
+
+    /// Serves one canned answer per request on a local port and returns
+    /// the If-None-Match of each request.
+    fn serve(answers: Vec<String>) -> (Endpoint, std::thread::JoinHandle<Vec<Option<String>>>) {
+        use std::io::{BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for answer in answers {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut tag = None;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("If-None-Match:") {
+                        tag = Some(value.trim().to_string());
+                    }
+                }
+                seen.push(tag);
+                conn.write_all(answer.as_bytes()).unwrap();
+            }
+            seen
+        });
+        (endpoint, server)
+    }
+
+    #[test]
+    fn listing_again_reuses_an_unchanged_answer() {
+        let body = r#"[{"id":"a","cwd":"/","status":"idle","created":"2026-01-02T03:04:05Z","updated":"2026-01-02T03:04:05Z"}]"#;
+        let ok = |tag: &str| {
+            format!(
+                "HTTP/1.1 200 OK\r\n{tag}Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let (endpoint, server) = serve(vec![
+            ok("ETag: \"1\"\r\n"),
+            "HTTP/1.1 304 Not Modified\r\nETag: \"1\"\r\n\r\n".into(),
+            ok(""),
+            ok(""),
+        ]);
+        let client = Client::new(endpoint, "viewer");
+        let mut last = Listed::default();
+        let first = client.list_again(&mut last).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(client.list_again(&mut last).unwrap(), first, "304 reuses");
+        assert_eq!(client.list_again(&mut last).unwrap(), first, "untagged");
+        assert_eq!(client.list_again(&mut last).unwrap(), first);
+        let seen = server.join().unwrap();
+        let tag = Some("\"1\"".to_string());
+        assert_eq!(
+            seen,
+            [None, tag.clone(), tag, None],
+            "an untagged answer drops the tag"
         );
     }
 
