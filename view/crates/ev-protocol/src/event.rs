@@ -55,7 +55,7 @@ pub const ROLE_TOOL: &str = "tool";
 
 /// One entry of a session log, or a live frame when `seq` is zero.
 /// Exactly one payload is set, matching `kind`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Event {
     #[serde(default)]
     pub seq: u64,
@@ -63,58 +63,50 @@ pub struct Event {
     #[serde(rename = "type")]
     pub kind: String,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub session: Option<Session>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub input: Option<Input>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub discard: Option<Discard>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub turn_start: Option<TurnStart>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub message: Option<Message>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub approval: Option<Approval>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub decision: Option<Decision>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub question: Option<Question>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub answer: Option<Answer>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub turn_end: Option<TurnEnd>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub compact: Option<Compact>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub settings: Option<Change>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub meta: Option<MetaChange>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub goal: Option<crate::GoalChange>,
     /// A person's change of one of the session's facts; dropped when
     /// malformed.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, deserialize_with = "lenient")]
     pub memory: Option<Version>,
     /// What a voice attachment did; dropped when malformed. Boxed to
     /// keep events small.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, deserialize_with = "lenient")]
     pub voice: Option<Box<Voice>>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub status: Option<Status>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub text: Option<Text>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub live: Option<Live>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub control: Option<Control>,
 }
 
@@ -127,25 +119,25 @@ impl Event {
 }
 
 /// The first event of a log.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Session {
     pub id: String,
     pub cwd: String,
     pub created: Option<Time>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub instructions: String,
     #[serde(default)]
     pub settings: Settings,
     /// Set on a subagent's session (API 4 and later).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub parent: Option<Parent>,
 }
 
 /// Links a child session to the session and tool call that started it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Parent {
     pub session: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub machine: String,
     pub call: String,
 }
@@ -174,7 +166,7 @@ pub struct MetaChange {
 }
 
 /// What people set of a session; it wins over the label routine's.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Meta {
     pub title: Option<Edited>,
@@ -201,7 +193,7 @@ impl Meta {
 }
 
 /// Text a person set, the client that set it, and when.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Edited {
     pub text: String,
@@ -209,11 +201,11 @@ pub struct Edited {
     pub time: Option<Time>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Settings {
     #[serde(default)]
     pub model: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub effort: String,
     #[serde(default)]
     pub permissions: String,
@@ -274,15 +266,12 @@ pub const VOICE_END: &str = "end";
 /// What a voice attachment did: `start` and `end` bracket it, and each
 /// `utterance` is a final line that the person (`user`) or the voice
 /// (`assistant`) spoke. `by` names the client that started it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Voice {
     pub action: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub role: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub text: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub by: String,
 }
 
@@ -337,73 +326,61 @@ pub struct Comment {
 }
 
 /// Queued input that will not run.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Discard {
     pub input: String,
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct TurnStart {
     pub id: String,
 }
 
 /// One conversation message: a user message names the input it
 /// delivered, and a tool message reports whether the tool failed.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Message {
     pub role: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub text: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub tool_calls: Vec<ToolCall>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub tool_call_id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub input: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub failed: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub interrupted: bool,
     /// What a tool call did, from servers that record it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub facts: Option<Facts>,
     /// The model call that produced an assistant message, from servers
     /// that record it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub call: Option<ModelCall>,
     /// When a tool call ran, from servers that record it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub run: Option<Run>,
     /// The refs and file links of an answer, from servers with
     /// annotations on; dropped when malformed.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient_vec"
-    )]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub marks: Vec<Mark>,
     /// The images of a user message; dropped when malformed.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient_vec"
-    )]
+    #[serde(default, deserialize_with = "lenient_vec")]
     pub attachments: Vec<Attachment>,
     /// What ev showed the model of its memory, on a user message it wrote;
     /// dropped when malformed.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "lenient"
-    )]
+    #[serde(default, deserialize_with = "lenient")]
     pub memory: Option<Recall>,
     /// The exact location of skill context generated by the server.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub skill: String,
     /// Marks a user message that ev wrote with what was said in a voice
     /// conversation that ended; its text starts with [`VOICE_HEADER`].
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub voice: bool,
 }
 
@@ -419,25 +396,25 @@ pub const MARK_FILE: &str = "file";
 /// (`ref`), a file (`file`), or an `ev:` link of a kind this server does
 /// not support. `src` spans the whole link and `text` its words, as byte
 /// offsets into the message text.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Mark {
     pub kind: String,
     pub src: [usize; 2],
     pub text: [usize; 2],
     /// The shell id a ref names.
-    #[serde(default, rename = "ref", skip_serializing_if = "String::is_empty")]
+    #[serde(default, rename = "ref")]
     pub reference: String,
     /// The calls a ref resolved to: the run, then its polls.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub calls: Vec<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub path: String,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default)]
     pub line: usize,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default)]
     pub end_line: usize,
     /// Why a link shows as plain words.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub invalid: String,
 }
 
@@ -471,7 +448,7 @@ where
 }
 
 /// One model call: when it started, how long it took, and its tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct ModelCall {
     pub start: Time,
     #[serde(default)]
@@ -494,7 +471,7 @@ impl ModelCall {
 }
 
 /// When a tool ran: after its approval and after the calls before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct Run {
     pub start: Time,
     #[serde(default)]
@@ -511,34 +488,28 @@ impl Run {
 /// result text. A call sets at most one field, except that a shell run
 /// may add `tests` and a file change adds `diff`; unknown kinds are
 /// ignored.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Facts {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub shell: Option<ShellFacts>,
     /// A test run the shell command reported; dropped when malformed.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    #[serde(deserialize_with = "lenient")]
     pub tests: Option<TestFacts>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub edit: Option<EditFacts>,
     /// The hunks of a file change; dropped when malformed.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    #[serde(deserialize_with = "lenient")]
     pub diff: Option<DiffFacts>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub read: Option<ReadFacts>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub search: Option<SearchFacts>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub subagent: Option<SubagentFacts>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<Plan>,
     /// What a memory call wrote or found; dropped when malformed.
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    #[serde(deserialize_with = "lenient")]
     pub memory: Option<MemoryFacts>,
 }
 
 /// One observation of a shell process; `exit_code` is `None` while it runs.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct ShellFacts {
     pub id: String,
@@ -568,7 +539,7 @@ pub const TEST_SKIP: &str = "skip";
 
 /// A test run a shell command reported: the cases of each file (or
 /// package) and the totals.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct TestFacts {
     /// go, cargo, pytest, jest, or vitest.
@@ -579,7 +550,7 @@ pub struct TestFacts {
 
 /// One file, package, or test binary; `tests` may count more cases than
 /// `cases` lists when the runner does not list passing ones.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct TestFile {
     pub file: String,
@@ -595,7 +566,7 @@ impl TestFile {
 
 /// One test: `pass`, `fail`, or `skip`, with why it failed or was
 /// skipped.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct TestCase {
     pub name: String,
@@ -612,7 +583,7 @@ impl TestCase {
 }
 
 /// The case counts of a run.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct TestTotals {
     pub tests: u64,
@@ -622,7 +593,7 @@ pub struct TestTotals {
 }
 
 /// A file that `edit_file` or `write_file` changed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct EditFacts {
     pub path: String,
@@ -630,16 +601,14 @@ pub struct EditFacts {
     pub removed: u64,
     pub created: bool,
     /// The content before and after the change, by hash.
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub before_hash: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub after_hash: String,
 }
 
 /// How a session changed one file, from before its first change to now:
 /// `net` when the server can vouch for it, and `note` when the reader
 /// should know more, such as a change made elsewhere.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct FileChange {
     pub path: String,
@@ -647,15 +616,13 @@ pub struct FileChange {
     pub created: bool,
     pub added: u64,
     pub removed: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub net: Option<DiffFacts>,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
 }
 
 /// How a file changed, as unified hunks numbered as the lines of the file
 /// before and after; `more` counts the lines left out past the limit.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct DiffFacts {
     pub path: String,
@@ -666,7 +633,7 @@ pub struct DiffFacts {
 /// One changed region with its context. A range starts at its first
 /// line, from 1, or at the line before it when empty. Each line starts
 /// with ' ' for context, '-' when removed, or '+' when added.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Hunk {
     pub old_start: u64,
@@ -680,7 +647,7 @@ pub struct Hunk {
 }
 
 /// The lines `read_file` returned, from 1; `end` is zero past the end.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct ReadFacts {
     pub path: String,
@@ -690,7 +657,7 @@ pub struct ReadFacts {
 }
 
 /// The results of `glob_files` or `grep_files`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct SearchFacts {
     pub matches: u64,
@@ -699,7 +666,7 @@ pub struct SearchFacts {
 }
 
 /// The child session of a `subagent` call and how its turn ended.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct SubagentFacts {
     pub child: String,
@@ -713,17 +680,16 @@ pub const STEP_IN_PROGRESS: &str = "in_progress";
 pub const STEP_DONE: &str = "done";
 
 /// The work a session set out to do, as a `plan` call wrote it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(default)]
 pub struct Plan {
     pub title: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub goal: String,
     pub steps: Vec<Step>,
 }
 
 /// One step of a plan: `pending`, `in_progress`, or `done`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(default)]
 pub struct Step {
     pub text: String,
@@ -745,7 +711,7 @@ impl Plan {
 }
 
 /// A model request to run a tool. `arguments` is a JSON object.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -754,7 +720,7 @@ pub struct ToolCall {
 }
 
 /// A tool call waiting for a decision.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Approval {
     pub id: String,
     pub call_id: String,
@@ -773,7 +739,7 @@ pub struct Decision {
 
 /// Questions an `ask` call puts to the reader; the turn waits for an
 /// answer.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Question {
     pub id: String,
     pub call_id: String,
@@ -783,22 +749,22 @@ pub struct Question {
 
 /// One question with the options the model offers; the reader may always
 /// answer in their own words.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Query {
     pub question: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub hint: String,
     #[serde(default)]
     pub options: Vec<QueryOption>,
     /// More than one option may be chosen.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub multiple: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct QueryOption {
     pub title: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub description: String,
 }
 
@@ -836,11 +802,11 @@ pub struct Reply {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct TurnEnd {
     pub id: String,
     pub status: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub error: String,
     #[serde(default)]
     pub usage: Usage,
@@ -848,14 +814,12 @@ pub struct TurnEnd {
 
 /// Tokens of one model call or of several; the cached input and the
 /// reasoning are parts of the input and output, when servers say.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Usage {
     pub input_tokens: i64,
     pub output_tokens: i64,
-    #[serde(skip_serializing_if = "is_zero")]
     pub cached_input_tokens: i64,
-    #[serde(skip_serializing_if = "is_zero")]
     pub reasoning_tokens: i64,
 }
 
@@ -875,20 +839,20 @@ impl Usage {
 /// Replaces the messages before `start` with `summary` in the model's
 /// context; the log keeps them. Newer servers time the summarizing call
 /// and estimate the context's tokens before and after.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Compact {
     pub summary: String,
     pub start: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub call: Option<ModelCall>,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default)]
     pub before_tokens: usize,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default)]
     pub after_tokens: usize,
 }
 
 /// What a running turn is doing, such as "responding".
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Status {
     #[serde(default)]
     pub activity: String,
@@ -896,7 +860,7 @@ pub struct Status {
 
 /// Continues the text the model streams in turn `turn`: `delta` starts
 /// at byte `offset` of the text of the current model call.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Text {
     #[serde(default)]
     pub turn: String,
@@ -908,13 +872,13 @@ pub struct Text {
 
 /// Ends the replay of an attach with the state no persisted event holds,
 /// including the text the current model call streamed so far.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Live {
     #[serde(default)]
     pub status: Status,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub controller: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub text: String,
 }
 
@@ -979,7 +943,7 @@ impl Streamed {
 }
 
 /// Names the client that controls the session.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Control {
     pub client: String,
 }
@@ -991,59 +955,44 @@ pub const LEVEL_MACHINE: &str = "machine";
 
 /// One remembered fact at a level: the session's own, its project's, or
 /// its machine's. A forgotten fact is a tombstone that keeps its text.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Fact {
     pub id: String,
     pub level: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub scope: String,
     pub text: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
     pub source: FactSource,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<Time>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated: Option<Time>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub verified: Option<Time>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub forgotten: bool,
 }
 
 /// Who wrote a fact or a change: a model's call in a session turn, a
 /// person's client, or a routine, and on which machine.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct FactSource {
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub session: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub turn: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub call: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub client: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub routine: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub machine: String,
 }
 
 /// A fact as one change left it, with the change, who made it, and why.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Version {
     #[serde(flatten)]
     pub fact: Fact,
     pub change: String,
     pub by: FactSource,
-    #[serde(skip_serializing_if = "String::is_empty")]
     pub reason: String,
-    #[serde(skip_serializing_if = "is_zero")]
     pub seq: u64,
 }
 
@@ -1054,7 +1003,7 @@ pub const MEMORY_FORGET: &str = "forget";
 pub const MEMORY_SEARCH: &str = "search";
 
 /// What a memory call wrote, as it is now, or found.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct MemoryFacts {
     pub action: String,
@@ -1063,13 +1012,10 @@ pub struct MemoryFacts {
 
 /// What a memory message showed the model: facts it had not seen or that
 /// changed, the ids forgotten since, and how many more it could search.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Recall {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub facts: Vec<Fact>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub forgotten: Vec<String>,
-    #[serde(skip_serializing_if = "is_zero")]
     pub more: usize,
 }
