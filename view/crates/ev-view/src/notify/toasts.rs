@@ -252,7 +252,7 @@ fn toast(
     if !n.done.is_empty() {
         card = card.child(done_line(&n.done));
     } else if !n.actions.is_empty() {
-        card = card.child(actions(&key, n, inbox, "toast", handle, 2));
+        card = card.child(actions(&key, n, inbox, "toast", handle));
     }
     crate::perf::animate(
         card,
@@ -316,20 +316,18 @@ pub fn done_line(done: &str) -> Div {
 }
 
 /// A notification's actions as quiet buttons, the primary one first,
-/// at most `most`, with a note when one would take control.
+/// wrapping to fit, with a note when one would take control.
 pub fn actions(
     key: &Key,
     n: &Notification,
     inbox: &Inbox,
     place: &str,
     handle: &Entity<Inbox>,
-    most: usize,
 ) -> Div {
     let mut armed_note = None;
     let buttons: Vec<Stateful<Div>> = n
         .actions
         .iter()
-        .take(most)
         .map(|a| {
             let (busy, armed) = inbox.state(key, &a.id);
             if armed.is_some() {
@@ -342,12 +340,14 @@ pub fn actions(
             };
             let id = format!("{place}/{}/{}/{}", key.0, key.1, a.id);
             let (key, action, handle) = (key.clone(), a.id.clone(), handle.clone());
-            button(id, &label, a.primary, armed.is_some()).when(!busy, |b| {
-                b.on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    handle.update(cx, |inbox, cx| inbox.act(&key, &action, cx));
+            button(id.clone(), &label, a.primary, armed.is_some())
+                .debug_selector(move || id.clone())
+                .when(!busy, |b| {
+                    b.on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        handle.update(cx, |inbox, cx| inbox.act(&key, &action, cx));
+                    })
                 })
-            })
         })
         .collect();
     div()
@@ -355,7 +355,15 @@ pub fn actions(
         .flex_col()
         .items_end()
         .gap_1p5()
-        .child(div().flex().justify_end().gap_1p5().children(buttons))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .gap_1p5()
+                .children(buttons),
+        )
         .children(armed_note.map(|note| {
             div()
                 .text_size(px(11.5))
@@ -373,7 +381,9 @@ pub fn button(id: String, label: &str, primary: bool, armed: bool) -> Stateful<D
         _ => theme::muted(),
     };
     clickable(gpui::ElementId::Name(id.into()))
-        .h(px(26.))
+        .flex_none()
+        .max_w_full()
+        .min_h(px(26.))
         .px(px(10.))
         .flex()
         .items_center()
@@ -389,5 +399,5 @@ pub fn button(id: String, label: &str, primary: bool, armed: bool) -> Stateful<D
         .font_weight(FontWeight::MEDIUM)
         .text_color(color)
         .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
-        .child(SharedString::from(label.to_string()))
+        .child(div().min_w_0().child(SharedString::from(label.to_string())))
 }
