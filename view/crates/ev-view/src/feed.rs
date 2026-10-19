@@ -27,9 +27,6 @@ pub struct MachineSessions {
     pub sessions: Result<Vec<SessionInfo>, String>,
     pub projects: Result<Vec<ev_client::ConfiguredProject>, String>,
     pub project_error: Option<String>,
-    /// What its sessions did in the last hour; `None` from a server
-    /// that does not say, or that failed to.
-    pub activity: Option<Activity>,
     /// The user's routines it keeps; empty from a server without them.
     pub routines: Vec<ev_client::Routine>,
     /// Why the machine missed the last listing, while `sessions` holds
@@ -97,7 +94,6 @@ fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
                     sessions: Err("listing panicked".into()),
                     projects: Err("listing panicked".into()),
                     project_error: Some("listing panicked".into()),
-                    activity: None,
                     routines: Vec::new(),
                     stale: None,
                     heard: None,
@@ -109,11 +105,6 @@ fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
 
 fn list_one(server: &Server) -> MachineSessions {
     let sessions = server.client.list().map_err(|err| err.to_string());
-    // a machine that cannot list cannot say what it did either.
-    let activity = match &sessions {
-        Ok(_) => server.client.activity(ACTIVITY_WINDOW).ok().flatten(),
-        Err(_) => None,
-    };
     let heard = sessions.is_ok().then(Instant::now);
     let routines = match &sessions {
         Ok(_) => server.client.routines().ok().flatten().unwrap_or_default(),
@@ -124,7 +115,6 @@ fn list_one(server: &Server) -> MachineSessions {
         sessions,
         projects: server.client.projects().map_err(|e| e.to_string()),
         project_error: None,
-        activity,
         routines,
         stale: None,
         heard,
@@ -176,23 +166,34 @@ fn remember(
     out
 }
 
-/// One poll of a machine: its host facts, and what runs on it.
+/// One poll of a machine: its host facts, what runs on it, and what its
+/// sessions did.
 #[derive(Debug)]
 pub struct Health {
     pub host: Result<Host, String>,
     /// `Ok(None)` from a server without the machine report.
     pub report: Result<Option<MachineReport>, String>,
+    /// What its sessions did in the last hour; `None` from a server
+    /// that does not say, or that failed to.
+    pub activity: Option<Activity>,
 }
 
 /// Asks one server about its machine every few seconds, until the window
-/// stops listening. A server without the machine report is not asked for
-/// it again.
+/// stops listening: only the machine's page asks, since the activity of
+/// a busy server runs to hundreds of kilobytes. A server without the
+/// machine report is not asked for it again.
 pub fn health(client: Client) -> Receiver<Health> {
     let (tx, rx) = async_channel::bounded(1);
     thread::spawn(move || {
         let mut reports = true;
         loop {
-            let host = match client.info() {
+            let info = client.info();
+            // a machine that cannot answer cannot say what it did either.
+            let activity = match &info {
+                Ok(_) => client.activity(ACTIVITY_WINDOW).ok().flatten(),
+                Err(_) => None,
+            };
+            let host = match info {
                 Ok(info) => info
                     .host
                     .ok_or_else(|| "this server does not report its machine".to_string()),
@@ -204,7 +205,12 @@ pub fn health(client: Client) -> Receiver<Health> {
                 Ok(None)
             };
             reports = !matches!(report, Ok(None));
-            if tx.send_blocking(Health { host, report }).is_err() {
+            let update = Health {
+                host,
+                report,
+                activity,
+            };
+            if tx.send_blocking(update).is_err() {
                 return;
             }
             thread::sleep(HEALTH_EVERY);
@@ -403,7 +409,6 @@ mod tests {
                 .map_err(String::from),
             projects: Ok(Vec::new()),
             project_error: None,
-            activity: None,
             routines: Vec::new(),
             stale: None,
             heard: sessions.is_ok().then(Instant::now),

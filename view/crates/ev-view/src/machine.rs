@@ -94,7 +94,6 @@ impl MachineView {
     pub fn new(
         server: &Server,
         sessions: Result<Vec<SessionInfo>, String>,
-        activity: Option<Activity>,
         cx: &mut Context<Self>,
     ) -> Self {
         let task = feed::deliver(feed::health(server.client.clone()), cx, Self::apply);
@@ -114,7 +113,7 @@ impl MachineView {
             history: History::default(),
             commands: processes::Expanded::default(),
             sessions,
-            activity,
+            activity: None,
             report: None,
             _poll: task,
         }
@@ -147,6 +146,7 @@ impl MachineView {
                 .retain(report.sessions.as_deref().unwrap_or_default());
         }
         self.report = Some(update.report);
+        self.activity = update.activity;
         match update.host {
             Ok(host) => {
                 self.history.push(Sample {
@@ -166,11 +166,6 @@ impl MachineView {
     /// Takes the latest listing of the machine's sessions.
     pub fn set_sessions(&mut self, sessions: Result<Vec<SessionInfo>, String>) {
         self.sessions = sessions;
-    }
-
-    /// Takes the latest report of what the sessions did.
-    pub fn set_activity(&mut self, activity: Option<Activity>) {
-        self.activity = activity;
     }
 
     /// The bar's crumbs, `Cluster > name`, then what the machine runs.
