@@ -662,7 +662,7 @@ fn inputs_keep_their_reviews() {
 
 #[test]
 fn meta_edits_fold_one_field_at_a_time() {
-    let events = [
+    let events = vec![
         event(
             r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s1","cwd":"/tmp"}}"#,
         ),
