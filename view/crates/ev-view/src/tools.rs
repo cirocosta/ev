@@ -146,12 +146,7 @@ pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
     if result.failed {
         return Status::Failed("failed".into());
     }
-    if call.name == "subagent"
-        && matches!(
-            result.text.lines().next(),
-            Some("starting" | "running" | "running (paused)" | "unreachable")
-        )
-    {
+    if call.name == "subagent" && ev_protocol::delegation_pending(&result.text) {
         return Status::Background(result.text.lines().next().unwrap_or_default().to_string());
     }
     if call.name != "shell" {
