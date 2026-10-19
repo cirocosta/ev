@@ -61,6 +61,7 @@ func (s *Session) runTurn(ctx context.Context, id string, err error) {
 	// a failed append marks the session broken; nothing more can be recorded.
 	_ = s.endTurnLocked(id, usage, err)
 	s.startTurnLocked()
+	s.afterTurnLocked()
 }
 
 // loop runs the agent loop and turns a panic into an error, so that one

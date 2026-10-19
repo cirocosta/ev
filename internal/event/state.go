@@ -31,6 +31,8 @@ type State struct {
 	Closed   bool
 	// Plan is what the last successful plan call wrote, nil before one.
 	Plan *Plan
+	// Goal is the session's goal, nil before one is set.
+	Goal *GoalState
 	// TurnStart is when the open turn, or else the last one, started.
 	TurnStart time.Time
 	// Ended is how the last finished turn ended, nil before one ends, and
@@ -52,6 +54,7 @@ type State struct {
 
 var appliers = map[string]func(*State, Event) error{
 	TypeSession:   (*State).applySession,
+	TypeGoal:      (*State).applyGoal,
 	TypeInput:     (*State).applyInput,
 	TypeDiscard:   (*State).applyDiscard,
 	TypeTurnStart: (*State).applyTurnStart,

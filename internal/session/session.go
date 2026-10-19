@@ -73,6 +73,10 @@ type Session struct {
 	answer   chan []event.Reply
 	closing  bool
 	broken   error
+	// auditing is set while Jev judges a goal's turn, which cancelAudit
+	// stops.
+	auditing    bool
+	cancelAudit context.CancelFunc
 }
 
 // Info summarizes a session for listings.
@@ -116,6 +120,9 @@ type Info struct {
 	Question *event.Question  `json:"question,omitzero"`
 	// Routine names the routine of the user that started the session.
 	Routine *event.RoutineRun `json:"routine,omitzero"`
+	// Goal is the session's goal, with "auditing" as its status while
+	// Jev judges its last turn.
+	Goal *event.GoalState `json:"goal,omitzero"`
 	// Watchers counts the clients that follow the session now.
 	Watchers int `json:"watchers,omitzero"`
 	// Jev is the last completion audit of the session's last turn, or
@@ -220,6 +227,7 @@ func (s *Session) Info() Info {
 		Ended:   ended(s.state.Ended, s.state.EndTime),
 
 		Watchers: len(s.subs),
+		Goal:     s.goalLocked(),
 	}
 	if s.state.Turn != "" {
 		info.Turn, info.Activity, info.Started = s.state.Turn, s.activity, s.state.TurnStart
@@ -586,6 +594,9 @@ func (s *Session) stop() {
 	if s.cancel != nil {
 		s.cancel()
 	}
+	if s.cancelAudit != nil {
+		s.cancelAudit()
+	}
 	s.mu.Unlock()
 	s.turns.Wait()
 	s.shells.Close()
@@ -647,7 +658,7 @@ func (s *Session) appendWithin(e event.Event, limit int64) error {
 func notable(kind string) bool {
 	switch kind {
 	case event.TypeTurnStart, event.TypeTurnEnd, event.TypeApproval, event.TypeDecision,
-		event.TypeQuestion, event.TypeAnswer, event.TypeClose:
+		event.TypeQuestion, event.TypeAnswer, event.TypeClose, event.TypeGoal:
 		return true
 	}
 	return false
@@ -655,7 +666,7 @@ func notable(kind string) bool {
 
 func durable(kind string) bool {
 	switch kind {
-	case event.TypeSession, event.TypeInput, event.TypeDecision, event.TypeTurnEnd,
+	case event.TypeSession, event.TypeInput, event.TypeGoal, event.TypeDecision, event.TypeTurnEnd,
 		event.TypeClose, event.TypeApproval, event.TypeQuestion, event.TypeAnswer,
 		event.TypeMeta, event.TypeMemory:
 		return true

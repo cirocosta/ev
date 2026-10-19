@@ -45,6 +45,8 @@ type Deps struct {
 	// Memory keeps the machine and project facts; nil turns memory off,
 	// so that sessions offer no memory tool and see no facts.
 	Memory *memory.Store
+	// AuditGoal judges each chunk of a goal's work; nil refuses goals.
+	AuditGoal GoalAuditor
 	// Changed, when set, hears of each event that changes what a session
 	// asks of its reader, by session id and event type. It is called with
 	// the session locked, so it must only take note and return.
@@ -235,6 +237,8 @@ func (m *Manager) load(id string) (*Session, error) {
 		err = s.endTurnLocked(s.state.Turn, llm.Usage{}, errRestarted)
 	}
 	err = errors.Join(err, s.discardLocked("the server restarted before it ran"))
+	// nobody may be watching: a goal waits for its reader to resume it.
+	s.pauseGoalLocked("The server restarted")
 	if err != nil {
 		_ = j.close()
 		return nil, err

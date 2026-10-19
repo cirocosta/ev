@@ -182,6 +182,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/answer", h.answer)
 	mux.HandleFunc("POST /v1/sessions/{id}/claim", h.claim)
 	mux.HandleFunc("POST /v1/sessions/{id}/settings", h.configure)
+	mux.HandleFunc("POST /v1/sessions/{id}/goal", h.goal)
 	mux.HandleFunc("POST /v1/sessions/{id}/meta", h.meta)
 	mux.HandleFunc("GET /v1/models", h.models)
 	mux.HandleFunc("POST /v1/sessions/{id}/close", h.close)
@@ -421,6 +422,14 @@ func (h *handler) meta(w http.ResponseWriter, r *http.Request) {
 	var change event.MetaChange
 	if s, client, ok := h.target(w, r, &change); ok {
 		done(w, s.SetMeta(client, change))
+	}
+}
+
+// goal sets, edits, pauses, resumes, or clears the session's goal.
+func (h *handler) goal(w http.ResponseWriter, r *http.Request) {
+	var change event.GoalChange
+	if s, client, ok := h.target(w, r, &change); ok {
+		done(w, s.Goal(client, change))
 	}
 }
 

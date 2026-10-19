@@ -23,6 +23,8 @@ Commands:
   /close          end this session and leave
   /model NAME     switch the model from the next turn on
   /effort LEVEL   switch the reasoning effort from the next turn on
+  /goal OBJECTIVE keep working toward it across turns until Jev
+                  verifies it; /goal pause, resume, or clear
   /quit           detach; the session keeps running
   /help           show this help
 `
@@ -48,6 +50,8 @@ func (s *attachment) command(line string) {
 		s.resumeSession(fields[1:])
 	case "/model", "/effort":
 		s.configure(fields[0], fields[1:])
+	case "/goal":
+		s.goal(strings.TrimSpace(strings.TrimPrefix(line, "/goal")))
 	default:
 		s.ui.print("ev: unknown command %s; /help lists them\n", fields[0])
 	}
@@ -121,6 +125,47 @@ func (s *attachment) configure(command string, args []string) {
 				strings.TrimPrefix(command, "/"), cmp.Or(change.Model, change.Effort))
 		}
 	})
+}
+
+// goal sets the session's goal, or pauses, resumes, or clears it; with
+// no words it says how the goal stands.
+func (s *attachment) goal(words string) {
+	change := goalChange(words)
+	if change == nil {
+		s.ui.print("%s\n", goalLine(s.state.Goal))
+		return
+	}
+	client := s.ui.target.client
+	s.async(func() error { return client.Goal(s.ctx, s.id, *change) }, func(err error) {
+		s.report(err)
+		if err == nil && change.Action == event.GoalSet {
+			s.ui.print("ev: goal set; Jev judges each turn until it is done\n")
+		}
+	})
+}
+
+// goalChange reads the words after /goal: an action, or an objective;
+// nil for none.
+func goalChange(words string) *event.GoalChange {
+	switch words {
+	case "":
+		return nil
+	case event.GoalPause, event.GoalResume, event.GoalClear:
+		return &event.GoalChange{Action: words}
+	}
+	return &event.GoalChange{Action: event.GoalSet, Objective: words}
+}
+
+// goalLine says how a goal stands in one line.
+func goalLine(g *event.GoalState) string {
+	if g == nil || g.Status == event.GoalCleared {
+		return "ev: no goal; /goal OBJECTIVE sets one"
+	}
+	line := fmt.Sprintf("ev: goal %s, %d of %d turns: %s", g.Status, g.Used, g.Budget, g.Objective)
+	if g.Reason != "" {
+		line += " (" + g.Reason + ")"
+	}
+	return line
 }
 
 // settingsChange reads /model NAME or /effort LEVEL. An empty list from

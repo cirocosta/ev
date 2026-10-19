@@ -155,6 +155,11 @@ func (c *Client) Configure(ctx context.Context, id string, change event.Change) 
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/settings", change, nil)
 }
 
+// Goal sets, edits, pauses, resumes, or clears a session's goal.
+func (c *Client) Goal(ctx context.Context, id string, change event.GoalChange) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/goal", change, nil)
+}
+
 // SetMeta sets a session's title or description, which needs no control;
 // a nil field keeps its value and an empty one clears it.
 func (c *Client) SetMeta(ctx context.Context, id string, change event.MetaChange) error {
