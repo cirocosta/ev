@@ -6,13 +6,11 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use ev_client::SessionInfo;
-use gpui::{
-    AnyElement, Context, Corner, Div, FontWeight, SharedString, anchored, deferred, div,
-    prelude::*, px, relative,
-};
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px, relative};
 
 use super::Root;
-use super::listing::{Entry, project_name};
+use super::card::{META, beside_row};
+use super::listing::{Entry, open_shells, project_name, shells_noun};
 use crate::attention;
 use crate::cards::clickable;
 use crate::feed::MachineSessions;
@@ -21,8 +19,6 @@ use crate::machine::{gigabytes, uptime, used};
 use crate::placement::load_per_cpu;
 use crate::theme;
 
-const CARD_WIDTH: f32 = 316.;
-const META: f32 = 12.;
 /// How many of a machine's projects the card names.
 const PROJECTS: usize = 3;
 
@@ -32,43 +28,14 @@ impl Root {
         let name = m.server.machine.as_str();
         let sessions = m.sessions.as_deref().unwrap_or_default();
         let mine: Vec<Entry> = sessions.iter().map(|s| (name, s)).collect();
-        let card = div()
-            .id("machine-card")
-            .occlude()
-            .w(px(CARD_WIDTH))
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .rounded(px(8.))
-            .bg(theme::raised())
-            .border_1()
-            .border_color(theme::border())
-            .shadow_md()
-            .text_size(px(13.))
-            .text_color(theme::text())
-            .on_hover(cx.listener(|root, on: &bool, _, cx| {
-                root.card_hovered = *on;
-                if !*on {
-                    Self::hide_card_later(cx);
-                }
-            }))
+        let card = Self::card_panel("machine-card", cx)
             .child(heading(m))
             .children(health(m))
             .child(counts(sessions, self.needing(&mine)))
             .children(self.checkouts(name))
             .child(about(m))
             .child(self.machine_footer(name, cx));
-        let anchored = anchored()
-            .anchor(Corner::TopLeft)
-            .snap_to_window_with_margin(px(8.))
-            .child(card);
-        div()
-            .absolute()
-            .top(px(-6.))
-            .right(px(-18.))
-            .child(deferred(anchored).with_priority(1))
-            .into_any_element()
+        beside_row(card)
     }
 
     /// The projects with a checkout on the machine, newest first.
@@ -243,11 +210,7 @@ fn bar(label: &'static str, value: String, share: f64) -> Div {
 /// its open shells.
 fn counts(sessions: &[SessionInfo], waiting: usize) -> Div {
     let count = |status: &str| sessions.iter().filter(|s| s.status == status).count();
-    let shells: usize = sessions
-        .iter()
-        .filter(|s| s.status != "closed")
-        .map(|s| s.shells as usize)
-        .sum();
+    let shells = open_shells(sessions);
     let mut row = div()
         .flex()
         .items_center()
@@ -258,10 +221,8 @@ fn counts(sessions: &[SessionInfo], waiting: usize) -> Div {
     if waiting > 0 {
         row = row.child(attention::badge(waiting)).child("waiting on you");
     }
-    row.child(format!("{} idle", count("idle"))).child(format!(
-        "{shells} {}",
-        if shells == 1 { "shell" } else { "shells" }
-    ))
+    row.child(format!("{} idle", count("idle")))
+        .child(format!("{shells} {}", shells_noun(shells)))
 }
 
 /// The system, when it last answered, and the server's build.

@@ -26,7 +26,8 @@ const SWITCH_AFTER: Duration = Duration::from_millis(180);
 /// How long a card stays once the pointer leaves, so it can reach it.
 const HIDE_AFTER: Duration = Duration::from_millis(250);
 const CARD_WIDTH: f32 = 316.;
-const META: f32 = 12.;
+/// The size of the faint details on cards and menus.
+pub(super) const META: f32 = 12.;
 
 /// What a card or menu can do to a session.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -338,8 +339,19 @@ impl Root {
         let s = self.listed(key)?;
         let client = self.client(&key.0)?;
         let now = chrono::Utc::now().fixed_offset();
-        let card = div()
-            .id("hover-card")
+        let card = Self::card_panel("hover-card", cx)
+            .child(heading(s, now))
+            .children(self.decision(key, s, &client, cx))
+            .children(self.notification(key, s, cx))
+            .child(self.meta(&key.0, s))
+            .child(self.footer(key, s, cx));
+        Some(beside_row(card))
+    }
+
+    /// A hover card's panel, which stays while the pointer is on it.
+    pub(super) fn card_panel(id: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id(id)
             .occlude()
             .w(px(CARD_WIDTH))
             .p_3()
@@ -359,23 +371,6 @@ impl Root {
                     Self::hide_card_later(cx);
                 }
             }))
-            .child(heading(s, now))
-            .children(self.decision(key, s, &client, cx))
-            .children(self.notification(key, s, cx))
-            .child(self.meta(&key.0, s))
-            .child(self.footer(key, s, cx));
-        let anchored = anchored()
-            .anchor(Corner::TopLeft)
-            .snap_to_window_with_margin(px(8.))
-            .child(card);
-        Some(
-            div()
-                .absolute()
-                .top(px(-6.))
-                .right(px(-18.))
-                .child(deferred(anchored).with_priority(1))
-                .into_any_element(),
-        )
     }
 
     /// What waits for the reader, with the buttons that answer it.
@@ -832,6 +827,21 @@ impl Root {
             )
             .into_any_element()
     }
+}
+
+/// A card beside the row it belongs to, drawn over the window and kept
+/// inside it.
+pub(super) fn beside_row(card: Stateful<Div>) -> AnyElement {
+    let anchored = anchored()
+        .anchor(Corner::TopLeft)
+        .snap_to_window_with_margin(px(8.))
+        .child(card);
+    div()
+        .absolute()
+        .top(px(-6.))
+        .right(px(-18.))
+        .child(deferred(anchored).with_priority(1))
+        .into_any_element()
 }
 
 fn menu_row(id: String) -> Stateful<Div> {
