@@ -64,6 +64,27 @@ pub struct Inline {
     pub spans: Vec<(Range<usize>, Span)>,
 }
 
+impl Inline {
+    /// The start of the text, cut at the last space before `max`
+    /// characters, with an ellipsis; spans past the cut end there.
+    pub fn cut(&self, max: usize) -> Inline {
+        let Some((limit, _)) = self.text.char_indices().nth(max) else {
+            return self.clone();
+        };
+        let at = self.text[..limit].rfind(' ').unwrap_or(limit);
+        let spans = self
+            .spans
+            .iter()
+            .filter(|(r, _)| r.start < at)
+            .map(|(r, span)| (r.start..r.end.min(at), *span))
+            .collect();
+        Inline {
+            text: format!("{}\u{2026}", self.text[..at].trim_end()),
+            spans,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Span {
     Strong,
@@ -1032,6 +1053,15 @@ mod tests {
         assert!(kinds.contains(&Span::Code) && kinds.contains(&Span::Strong));
         // what is not one paragraph stays as written.
         assert_eq!(inline("- a\n- b").text, "- a\n- b");
+    }
+
+    #[test]
+    fn a_long_fact_is_cut_at_a_word_with_its_code() {
+        let fact = inline("Run `TZ=UTC make test` before every commit please");
+        let short = fact.cut(24);
+        assert_eq!(short.text, "Run TZ=UTC make test\u{2026}");
+        assert_eq!(short.spans.len(), 1);
+        assert_eq!(fact.cut(500), fact);
     }
 
     fn paragraph(blocks: &[Block]) -> &Inline {

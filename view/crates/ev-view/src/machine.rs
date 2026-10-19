@@ -101,13 +101,7 @@ impl MachineView {
                 }
             }
         });
-        let memory = cx.new(|cx| {
-            MemoryPanel::new(
-                server.client.clone(),
-                Scope::Machine(server.machine.clone()),
-                cx,
-            )
-        });
+        let memory = cx.new(|cx| MemoryPanel::new(server.client.clone(), Scope::Machine, cx));
         let memory_events = cx.subscribe(&memory, |_, _, open: &OpenSource, cx| {
             cx.emit(OpenSession {
                 machine: open.machine.clone(),

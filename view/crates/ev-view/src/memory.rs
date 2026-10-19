@@ -30,25 +30,6 @@ const SHOWN: usize = 40;
 /// inspector, cut at a word, until the reader asks for more.
 const CLAMP_CHARS: usize = 90;
 
-/// The start of inline text, cut at the last space before `max`
-/// characters, with an ellipsis; spans past the cut end there.
-pub fn cut(inline: &crate::markdown::Inline, max: usize) -> crate::markdown::Inline {
-    let Some((limit, _)) = inline.text.char_indices().nth(max) else {
-        return inline.clone();
-    };
-    let at = inline.text[..limit].rfind(' ').unwrap_or(limit);
-    let spans = inline
-        .spans
-        .iter()
-        .filter(|(r, _)| r.start < at)
-        .map(|(r, span)| (r.start..r.end.min(at), *span))
-        .collect();
-    crate::markdown::Inline {
-        text: format!("{}\u{2026}", inline.text[..at].trim_end()),
-        spans,
-    }
-}
-
 /// How long a forgotten fact can be brought back with Undo.
 const UNDO_FOR: Duration = Duration::from_secs(10);
 
@@ -64,7 +45,7 @@ pub enum Scope {
     /// A project's facts, by key.
     Project(String),
     /// The facts of the machine whose server the client reaches.
-    Machine(String),
+    Machine,
 }
 
 impl Scope {
@@ -72,7 +53,7 @@ impl Scope {
         match self {
             Scope::Session(_) => LEVEL_SESSION,
             Scope::Project(_) => LEVEL_PROJECT,
-            Scope::Machine(_) => LEVEL_MACHINE,
+            Scope::Machine => LEVEL_MACHINE,
         }
     }
 }
@@ -297,7 +278,7 @@ impl MemoryPanel {
                         .as_ref()
                         .is_some_and(|c| c.contains_key(&p.fact))
             }
-            Scope::Machine(_) => {
+            Scope::Machine => {
                 p.level == LEVEL_MACHINE
                     || self
                         .current
@@ -375,7 +356,7 @@ impl MemoryPanel {
         shown
             || match &self.scope {
                 Scope::Project(key) => v.fact.scope == *key,
-                Scope::Machine(_) => v.fact.level == LEVEL_MACHINE,
+                Scope::Machine => v.fact.level == LEVEL_MACHINE,
                 Scope::Session(_) => v.fact.level == LEVEL_MACHINE || v.fact.scope == self.project,
             }
     }
@@ -457,7 +438,7 @@ impl MemoryPanel {
                 scope: match &self.scope {
                     Scope::Session(id) => id.clone(),
                     Scope::Project(key) => key.clone(),
-                    Scope::Machine(_) => String::new(),
+                    Scope::Machine => String::new(),
                 },
                 text,
                 pinned: false,
@@ -670,7 +651,7 @@ fn list(client: &Client, scope: &Scope) -> Result<Listing, ev_client::Error> {
     let list = match scope {
         Scope::Session(id) => client.session_memory(id)?,
         Scope::Project(key) => client.memory(LEVEL_PROJECT, key)?,
-        Scope::Machine(_) => client.memory(LEVEL_MACHINE, "")?,
+        Scope::Machine => client.memory(LEVEL_MACHINE, "")?,
     };
     let Some(list) = list else {
         return Ok((None, Vec::new()));
@@ -850,7 +831,7 @@ impl MemoryPanel {
             && f.text.chars().count() > CLAMP_CHARS
             && !self.expanded.contains(&f.id);
         let shown = if clamp {
-            cut(&row.inline, CLAMP_CHARS)
+            row.inline.cut(CLAMP_CHARS)
         } else {
             row.inline.clone()
         };
@@ -948,7 +929,6 @@ impl MemoryPanel {
     fn meta(&self, row: &Shown, now: Time, view: &Entity<Self>) -> Div {
         let f = &row.fact;
         let mut parts = div()
-            .pl(px(LEVEL_INDENT))
             .min_w_0()
             .flex()
             .flex_wrap()
@@ -1052,7 +1032,6 @@ impl MemoryPanel {
             levels.push(LEVEL_SESSION);
         }
         let mut row = div()
-            .pl(px(LEVEL_INDENT))
             .flex()
             .items_center()
             .gap_1()
@@ -1167,9 +1146,6 @@ impl MemoryPanel {
             .into_any_element()
     }
 }
-
-/// Where the second line of a row starts, under the text after the chip.
-const LEVEL_INDENT: f32 = 0.;
 
 fn note(text: &'static str) -> AnyElement {
     div()
@@ -1405,15 +1381,6 @@ mod tests {
                 Gone::No
             ]
         );
-    }
-
-    #[test]
-    fn a_long_fact_is_cut_at_a_word_with_its_code() {
-        let fact = crate::markdown::inline("Run `TZ=UTC make test` before every commit please");
-        let short = cut(&fact, 24);
-        assert_eq!(short.text, "Run TZ=UTC make test\u{2026}");
-        assert_eq!(short.spans.len(), 1);
-        assert_eq!(cut(&fact, 500), fact);
     }
 
     #[test]
