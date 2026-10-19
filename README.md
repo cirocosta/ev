@@ -134,8 +134,8 @@ routine, a consolidation pass tidies the facts: it merges duplicates and
 rewrites unclear or contradicted ones, and each such change can be
 undone. It only suggests moving a fact to a broader level or forgetting
 an obsolete one; accept or reject each suggestion in ev-view, where you
-can also add, edit, move, and forget facts. To turn memory off, set `"memory": false` in
-`~/.ev/settings.json`, or `EV_MEMORY=off`.
+can also add, edit, move, and forget facts. To turn memory off, set
+`"memory": false` in `~/.ev/settings.json`, or `EV_MEMORY=off`.
 
 ## Routines
 
@@ -327,8 +327,8 @@ the sidebar, and whether the inspector shows, in
   approvals, questions, failed turns, finished turns you did not watch,
   finished subagents, machines that go offline or come back, routine
   runs, goals, Jev verdicts, and memory suggestions. Each has its
-  actions, such as Approve, Deny, Retry, or Continue. Opening one opens its session; Mark all read clears the
-  count.
+  actions, such as Approve, Deny, Retry, or Continue. Opening one
+  opens its session; Mark all read clears the count.
 - Toasts show at the bottom right while the window is open, and stay
   while the pointer rests on them. Important ones with actions stay
   until you act or close them.
