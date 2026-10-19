@@ -11,15 +11,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ev_client::Signal;
-use ev_protocol::{Entry, Event, TYPE_TURN_START, Transcript};
+use ev_protocol::{Entry, Event, Item, TYPE_TURN_START, Transcript};
 use gpui::{App, AppContext as _, Entity, WindowHandle, px};
 use serde_json::{Value, json};
 
 use super::rows::{Folds, Row, ToolCache, rows_with, shape, wanted_children};
-use super::{Child, SessionView};
+use super::{Child, Key, SessionView};
 use crate::bench::{self, Case};
 use crate::feed::Followed;
-use crate::{flame, summary};
+use crate::{flame, summary, tools};
 
 pub const CASES: &[Case] = &[
     // opening a long session should feel instant.
@@ -187,7 +187,7 @@ const DIFFS: usize = 50;
 fn diff_view(cx: &mut App) -> Entity<SessionView> {
     let view = session_view(cx, &super::fixture::diff_session(DIFFS, 8));
     view.update(cx, |view, _| {
-        let calls = view.diff_calls();
+        let calls = diff_calls(view);
         view.folds.full.extend(calls);
         view.relayout(true);
     });
@@ -211,12 +211,28 @@ fn diff_scroll(cx: &mut App) -> Vec<Duration> {
     frames
 }
 
+/// The session's calls that show diffs.
+fn diff_calls(view: &SessionView) -> Vec<Key> {
+    let mut calls = Vec::new();
+    for (entry, e) in view.transcript.entries.iter().enumerate() {
+        let Entry::Turn(turn) = e else { continue };
+        for (item, i) in turn.items.iter().enumerate() {
+            if let Item::Tool(tool) = i
+                && tools::has_diff(&tool.call, tool.result.as_ref())
+            {
+                calls.push(Key::top(entry, item));
+            }
+        }
+    }
+    calls
+}
+
 /// The rows of the diff session laid out again after a diff folds or
 /// opens, as each event does.
 fn diff_relayout(cx: &mut App) -> Vec<Duration> {
     let view = diff_view(cx);
     view.update(cx, |view, _| {
-        let calls = view.diff_calls();
+        let calls = diff_calls(view);
         (0..120)
             .map(|i| {
                 super::flip(&mut view.folds.calls, calls[i % calls.len()]);
@@ -426,12 +442,7 @@ fn timeline_first_frame(cx: &mut App) -> Vec<Duration> {
 /// Whether the timeline still has turns to lay out.
 fn laying_out(cx: &mut App, window: WindowHandle<SessionView>) -> bool {
     window
-        .update(cx, |view, _, _| {
-            view.flame
-                .borrow()
-                .as_ref()
-                .is_some_and(|(_, model)| model.pending > 0)
-        })
+        .update(cx, |view, _, _| view.strip.laying_out())
         .unwrap()
 }
 

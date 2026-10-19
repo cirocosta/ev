@@ -1,0 +1,305 @@
+//! Following the session's stream: applying its events and frames, and
+//! following the children of its subagent calls that the transcript
+//! shows.
+
+use ev_client::Signal;
+use ev_protocol::{
+    TYPE_CONTROL, TYPE_INPUT, TYPE_LIVE, TYPE_STATUS, TYPE_TEXT, TYPE_TURN_START, Transcript,
+};
+use gpui::{AppContext as _, Context, Task};
+
+use super::rows::{Folds, wanted_children};
+use super::{Connection, Key, Named, OpenSession, SessionView};
+use crate::feed::Followed;
+use crate::markdown::Growing;
+use crate::memory;
+use crate::subagent::Child;
+use crate::summary;
+use crate::timeline;
+
+impl SessionView {
+    /// Applies what `rx` brings, everything already waiting in one update.
+    pub(super) fn follow(
+        rx: async_channel::Receiver<Followed>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Ok(first) = rx.recv().await {
+                let mut batch = vec![first];
+                while let Ok(next) = rx.try_recv() {
+                    batch.push(next);
+                }
+                if this.update(cx, |view, cx| view.apply(batch, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    pub(super) fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
+        let _trace = crate::perf::span("apply");
+        let mut reset = false;
+        // events change only the last entry or add entries.
+        let from = self.transcript.entries.len().saturating_sub(1);
+        // a batch of text frames changes only the streaming row.
+        let mut only_text = true;
+        let mut streamed = false;
+        let only_meta = !batch.is_empty()
+            && batch.iter().all(|m| {
+                matches!(m, Followed::Signal(Signal::Event(e)) if e.kind == ev_protocol::TYPE_META)
+            });
+        for message in batch {
+            if let Followed::Signal(Signal::Event(e)) = &message {
+                streamed |= self.streamed.apply(e);
+                if e.kind == TYPE_TEXT {
+                    continue;
+                }
+            }
+            only_text = false;
+            match message {
+                Followed::Signal(Signal::Connected) => self.connection = Connection::Live,
+                Followed::Signal(Signal::Lost(why)) => self.connection = Connection::Lost(why),
+                Followed::Signal(Signal::Reset) => {
+                    streamed |= self.forget();
+                    reset = true;
+                }
+                Followed::Signal(Signal::Unreadable(seq, why)) => {
+                    self.transcript.unreadable(seq, why);
+                }
+                Followed::Signal(Signal::Event(e)) => self.event(*e),
+                Followed::Ended(why) => self.ended(why),
+            }
+        }
+        if self.streamed.text.is_empty() {
+            self.stream_markdown = Growing::default();
+        }
+        if only_meta && !reset {
+            // an edit of the title or description changes no row.
+            self.tell_named(cx);
+            cx.notify();
+            return;
+        }
+        if only_text {
+            if streamed {
+                self.restream();
+                self.keep_tail();
+                cx.notify();
+            }
+            return;
+        }
+        self.steering.settle(&self.transcript.state);
+        self.sync_question(cx);
+        self.sync_goal_verdicts();
+        // a child followed or dropped changes the rows of its call.
+        let from = if self.sync_children(cx) { 0 } else { from };
+        self.relayout_from(reset, from);
+        self.strip.drop_model();
+        self.summary = {
+            let _trace = crate::perf::span("summarize");
+            let now = chrono::Utc::now().fixed_offset();
+            summary::summarize_with(&self.transcript, now, &mut self.summary_memo)
+        };
+        self.sync_placeholder(cx);
+        self.tell_named(cx);
+        self.load_thumbs(cx);
+        self.sync_memory(cx);
+        self.keep_tail();
+        cx.notify();
+    }
+
+    /// Forgets the log, which the stream replays from its start; true
+    /// when that drops streamed text.
+    fn forget(&mut self) -> bool {
+        self.transcript = Transcript::default();
+        self.strip.forget();
+        self.summary_memo = summary::Memo::default();
+        self.folds = Folds::default();
+        self.replayed = false;
+        self.markdown.borrow_mut().clear();
+        self.refs.borrow_mut().clear();
+        self.tool_views.borrow_mut().clear();
+        self.children.clear();
+        self.panel = timeline::Panel::default();
+        self.reviewing.placed_for = None;
+        self.reviewing.composing = None;
+        self.changing.forget();
+        self.streamed.clear()
+    }
+
+    /// The stream ended: nothing more will arrive to settle what waits.
+    fn ended(&mut self, why: Option<String>) {
+        self.connection = Connection::Ended(why);
+        self.sending.clear();
+        self.steering.stopping = None;
+        self.steering.deciding = None;
+        if let Some(draft) = self.asking.draft.as_mut() {
+            draft.sending = false;
+        }
+    }
+
+    /// Applies one event or live frame of the stream.
+    fn event(&mut self, e: ev_protocol::Event) {
+        match e.kind.as_str() {
+            TYPE_STATUS => {
+                self.activity = e.status.map(|s| s.activity).unwrap_or_default();
+            }
+            TYPE_LIVE => {
+                let live = e.live.unwrap_or_default();
+                self.activity = live.status.activity;
+                self.steering.set_controller(live.controller);
+                if !self.replayed {
+                    self.replayed = true;
+                    // a turn that runs when the reader arrives opens.
+                    if self.transcript.state.turn.is_some()
+                        && let Some(last) = self.turn_entries().last()
+                    {
+                        self.folds.open.insert(*last);
+                    }
+                }
+            }
+            TYPE_CONTROL => {
+                self.steering
+                    .set_controller(e.control.map(|c| c.client).unwrap_or_default());
+            }
+            _ => {
+                if e.kind == TYPE_INPUT
+                    && let Some(input) = &e.input
+                {
+                    self.sending.retain(|s| s.id != input.id);
+                }
+                if let Some(m) = &e.message {
+                    self.attaching.want(&m.attachments);
+                }
+                self.transcript.push(&e);
+                if e.kind == TYPE_TURN_START && self.replayed {
+                    let last = self.transcript.entries.len().saturating_sub(1);
+                    self.folds.open.insert(last);
+                }
+            }
+        }
+    }
+
+    /// Follows the children the transcript shows, folded while they run
+    /// or open, and stops following the others.
+    pub(super) fn sync_children(&mut self, cx: &mut Context<Self>) -> bool {
+        let wanted = wanted_children(
+            &self.transcript,
+            &self.folds,
+            self.replayed,
+            self.strip.open,
+            self.changing.open,
+        );
+        let followed = self.children.len();
+        self.children
+            .retain(|call, _| wanted.iter().any(|(c, _)| c == call));
+        let mut changed = self.children.len() != followed;
+        let shown = |key: &Key| key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c));
+        self.markdown.borrow_mut().retain(|key, _| shown(key));
+        self.tool_views
+            .borrow_mut()
+            .retain(|(key, _), _| shown(key));
+        for (call, link) in wanted {
+            let machine = if link.machine.is_empty() {
+                self.machine.clone()
+            } else {
+                link.machine
+            };
+            let client = if machine == self.machine {
+                Some(self.client.clone())
+            } else {
+                self.clients.borrow().get(&machine).cloned()
+            };
+            let child = self.children.entry(call).or_insert_with(|| {
+                changed = true;
+                Child::new(machine, link.session)
+            });
+            if let (true, Some(client)) = (child.waiting(), client) {
+                child.start(call, client, cx);
+            }
+        }
+        changed
+    }
+
+    /// Takes what the follow of a child reported.
+    pub fn child_changed(
+        &mut self,
+        call: (usize, usize),
+        batch: Vec<Followed>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(child) = self.children.get_mut(&call) else {
+            return;
+        };
+        self.strip.drop_model();
+        let reset = child.apply(batch);
+        if child.missing() {
+            // its server did not know the child yet: follow it again soon,
+            // even if nothing else happens in the meantime.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(crate::subagent::RETRY_AFTER)
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.sync_children(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if reset {
+            let theirs = |key: &Key| key.call == Some(call);
+            self.markdown.borrow_mut().retain(|key, _| !theirs(key));
+            self.tool_views
+                .borrow_mut()
+                .retain(|(key, _), _| !theirs(key));
+        }
+        self.relayout(false);
+        self.keep_tail();
+        cx.notify();
+    }
+
+    /// Hands the memory panel what the log says of the facts the session
+    /// met; the panel starts once the replay is in, so a reconnect does
+    /// not list facts for an empty log.
+    fn sync_memory(&mut self, cx: &mut Context<Self>) {
+        if !self.replayed {
+            return;
+        }
+        let panel = if let Some((panel, _)) = &self.memory {
+            panel.clone()
+        } else {
+            let scope = memory::Scope::Session(self.id.clone());
+            let client = self.client.clone();
+            let panel = cx.new(|cx| memory::MemoryPanel::new(client, scope, cx));
+            let events = [
+                cx.subscribe(&panel, |view, _, jump: &memory::JumpTo, cx| {
+                    view.jump((jump.0, jump.1), cx);
+                }),
+                cx.subscribe(&panel, |_, _, open: &memory::OpenSource, cx| {
+                    cx.emit(OpenSession {
+                        machine: open.machine.clone(),
+                        session: open.session.clone(),
+                    });
+                }),
+            ];
+            self.memory = Some((panel.clone(), events));
+            panel
+        };
+        let uses = &self.transcript.memory;
+        panel.update(cx, |panel, cx| panel.set_uses(uses, cx));
+    }
+
+    /// Tells the window of a new title or description, once the replay
+    /// is in: a reconnect starts from an empty log, which is no edit.
+    fn tell_named(&mut self, cx: &mut Context<Self>) {
+        if self.replayed && self.transcript.state.meta != self.named {
+            self.named = self.transcript.state.meta.clone();
+            cx.emit(Named(self.named.clone()));
+        }
+        if self.replayed
+            && let Some(field) = self.pending_naming.take()
+        {
+            self.start_naming(field, cx);
+        }
+    }
+}
