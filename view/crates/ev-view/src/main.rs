@@ -34,6 +34,7 @@ mod question;
 mod refs;
 mod review;
 mod root;
+mod routines;
 mod session;
 mod subagent;
 mod summary;

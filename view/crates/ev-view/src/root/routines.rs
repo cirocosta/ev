@@ -1,0 +1,480 @@
+//! The sidebar's Routines: each routine of every machine with when it
+//! runs next and how it last went, its runs under it, and the editor
+//! that writes one.
+
+use std::collections::HashSet;
+
+use ev_client::{Client, Routine, RoutineSpec};
+use gpui::{AnyElement, Context, Entity, Subscription, Window, div, prelude::*, px};
+
+use super::{Entry, INDENT, Located, Root, Side, SideRow};
+use crate::attention::{self, Mark};
+use crate::cards::{chevron, clickable};
+use crate::icons::{self, Icon};
+use crate::routines::{EditorDone, Place, RoutineEditor, last_session, next_label};
+use crate::theme;
+
+/// The most runs a routine shows under it.
+const RUNS: usize = 8;
+
+/// What the reader opened of the Routines section.
+#[derive(Debug, Default)]
+pub struct Folds {
+    pub folded: bool,
+    /// Routines whose runs show under them, by machine and id.
+    pub open: HashSet<(String, String)>,
+}
+
+/// The open editor and what the window hears from it.
+pub struct Editing {
+    pub editor: Entity<RoutineEditor>,
+    _done: Subscription,
+}
+
+impl Root {
+    /// The Routines section: its header, a row that writes a routine,
+    /// then each routine and, when open, its latest runs.
+    pub(super) fn routine_rows(&self, all: &[Entry], at: &Located, out: &mut Vec<SideRow>) {
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        let count: usize = machines.iter().map(|m| m.routines.len()).sum();
+        out.push(SideRow::new(
+            0.,
+            Side::Routines {
+                open: !self.routine_folds.folded,
+                count,
+            },
+        ));
+        if self.routine_folds.folded {
+            return;
+        }
+        out.push(SideRow::new(INDENT, Side::NewRoutine));
+        for (mi, m) in machines.iter().enumerate() {
+            for (ri, r) in m.routines.iter().enumerate() {
+                let key = (m.server.machine.clone(), r.id.clone());
+                let open = self.routine_folds.open.contains(&key);
+                out.push(SideRow::new(INDENT, Side::Routine { mi, ri, open }));
+                if !open {
+                    continue;
+                }
+                let runs = all
+                    .iter()
+                    .copied()
+                    .filter(|(machine, s)| {
+                        *machine == m.server.machine
+                            && s.routine.as_ref().is_some_and(|run| run.id == r.id)
+                    })
+                    .take(RUNS);
+                for run in runs {
+                    self.session_tree(run, &[], 2. * INDENT, at, out);
+                }
+            }
+        }
+    }
+
+    pub(super) fn routines_header(open: bool, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        clickable("section/Routines")
+            .mt_3()
+            .flex()
+            .items_center()
+            .h(px(24.))
+            .px_2()
+            .rounded_md()
+            .text_xs()
+            .text_color(theme::faint())
+            .hover(|h| h.bg(theme::hover()))
+            .on_click(cx.listener(|root, _, _, cx| {
+                root.routine_folds.folded = !root.routine_folds.folded;
+                cx.notify();
+            }))
+            .child("Routines")
+            .children((count > 0 && !open).then(|| div().ml_1p5().child(count.to_string())))
+            .child(div().flex_1())
+            .child(chevron(open))
+            .into_any_element()
+    }
+
+    /// A delicate row that writes a routine, as "New session" starts one.
+    pub(super) fn new_routine_row(cx: &mut Context<Self>) -> AnyElement {
+        clickable("new-routine")
+            .flex()
+            .items_center()
+            .h(px(24.))
+            .my(px(2.))
+            .px_2()
+            .rounded_md()
+            .border_1()
+            .border_dashed()
+            .border_color(gpui::transparent_black())
+            .text_xs()
+            .text_color(theme::faint())
+            .hover(|h| h.border_color(theme::border()).text_color(theme::muted()))
+            .on_click(cx.listener(|root, _, window, cx| root.open_editor(None, window, cx)))
+            .child(
+                div()
+                    .w(px(14.))
+                    .flex_none()
+                    .child(icons::icon(Icon::Plus, 11., theme::faint())),
+            )
+            .child("New routine")
+            .into_any_element()
+    }
+
+    /// A routine's row: how it last went, its name, and when it runs
+    /// next; under the pointer, Run now and Edit. A click shows its runs.
+    pub(super) fn routine_row(
+        &self,
+        mi: usize,
+        ri: usize,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((machine, r)) = self.routine_at(mi, ri) else {
+            return div().into_any_element();
+        };
+        let now = chrono::Utc::now().fixed_offset();
+        let when = match (&r.next, r.enabled) {
+            (_, false) => "Off".to_string(),
+            (Some(next), true) => next_label(*next, now),
+            (None, true) => String::new(),
+        };
+        let mark = self.last_mark(machine, r);
+        let key = (machine.to_string(), r.id.clone());
+        let toggled = key.clone();
+        let enabled = r.enabled;
+        let tip = if r.describe.is_empty() {
+            String::new()
+        } else {
+            crate::cards::capitalize(&r.describe)
+        };
+        clickable(gpui::ElementId::Name(
+            format!("routine/{machine}/{}", r.id).into(),
+        ))
+        .group("routine-row")
+        .relative()
+        .flex()
+        .items_start()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .hover(|row| row.bg(theme::hover()))
+        .on_click(cx.listener(move |root, _, _, cx| {
+            super::toggle(&mut root.routine_folds.open, toggled.clone());
+            cx.notify();
+        }))
+        .child(attention::dot(mark, None))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(13.))
+                        .when(!r.enabled, |t| t.text_color(theme::faint()))
+                        .child(r.name.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(theme::faint())
+                        .child(tip),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .map(|mut d| {
+                    d.style().align_self = Some(gpui::AlignSelf::Center);
+                    d
+                })
+                .ml_2()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_xs()
+                .text_color(theme::faint())
+                .child(
+                    div()
+                        .group_hover("routine-row", gpui::StyleRefinement::invisible)
+                        .child(when),
+                )
+                .child(Self::routine_actions(&key, enabled, cx))
+                .child(div().pl_1().child(chevron(open))),
+        )
+        .into_any_element()
+    }
+
+    /// A routine row's buttons, under the pointer: Run now, on or off,
+    /// and Edit.
+    fn routine_actions(key: &(String, String), enabled: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let (run, power, edit) = (key.clone(), key.clone(), key.clone());
+        let id = format!("{}/{}", key.0, key.1);
+        div()
+            .absolute()
+            .right_0()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .bg(theme::hover())
+            .rounded_sm()
+            .invisible()
+            .group_hover("routine-row", gpui::StyleRefinement::visible)
+            .child(icon_button(
+                format!("routine-run/{id}"),
+                Icon::Play,
+                cx.listener(move |root, _, _, cx| {
+                    cx.stop_propagation();
+                    root.run_routine(&run, cx);
+                }),
+            ))
+            .child(icon_button(
+                format!("routine-power/{id}"),
+                if enabled {
+                    Icon::CircleCheck
+                } else {
+                    Icon::Circle
+                },
+                cx.listener(move |root, _, _, cx| {
+                    cx.stop_propagation();
+                    root.set_enabled(&power, !enabled, cx);
+                }),
+            ))
+            .child(icon_button(
+                format!("routine-edit/{id}"),
+                Icon::Pencil,
+                cx.listener(move |root, _, window, cx| {
+                    cx.stop_propagation();
+                    let routine = root.routine(&edit).cloned().map(|r| (edit.0.clone(), r));
+                    root.open_editor(routine.as_ref(), window, cx);
+                }),
+            ))
+    }
+
+    fn routine_at(&self, mi: usize, ri: usize) -> Option<(&str, &Routine)> {
+        let m = self.machines.as_ref().ok()?.get(mi)?;
+        Some((m.server.machine.as_str(), m.routines.get(ri)?))
+    }
+
+    fn routine_mut(&mut self, (machine, id): &(String, String)) -> Option<&mut Routine> {
+        self.machines
+            .as_mut()
+            .ok()?
+            .iter_mut()
+            .find(|m| m.server.machine == *machine)?
+            .routines
+            .iter_mut()
+            .find(|r| r.id == *id)
+    }
+
+    fn routine(&self, (machine, id): &(String, String)) -> Option<&Routine> {
+        self.machines
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|m| m.server.machine == *machine)?
+            .routines
+            .iter()
+            .find(|r| r.id == *id)
+    }
+
+    /// How a routine last went, as its last run's session shows it: red
+    /// when it could not start one.
+    fn last_mark(&self, machine: &str, r: &Routine) -> Mark {
+        if r.last.as_ref().is_some_and(|l| !l.error.is_empty()) {
+            return Mark::Failed;
+        }
+        let Some(id) = last_session(r) else {
+            return Mark::Quiet;
+        };
+        self.listed(&(machine.to_string(), id.to_string()))
+            .map_or(Mark::Quiet, |s| {
+                attention::mark(machine, s, Some(&self.seen))
+            })
+    }
+
+    /// Runs a routine now; its session shows within a moment.
+    fn run_routine(&mut self, key: &(String, String), cx: &mut Context<Self>) {
+        let Some(client) = self.client(&key.0) else {
+            return;
+        };
+        let id = key.1.clone();
+        self.routine_folds.open.insert(key.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let ran = cx
+                .background_executor()
+                .spawn(async move { client.run_routine(&id) })
+                .await;
+            if let Err(err) = ran {
+                let _ = this.update(cx, |root, cx| {
+                    root.notice = Some(format!("Could not run the routine: {err}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the editor of a routine on its machine, or of a new one
+    /// that runs where the open session's project runs.
+    pub(super) fn open_editor(
+        &mut self,
+        routine: Option<&(String, Routine)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let places = match routine {
+            Some((machine, r)) => self
+                .client(machine)
+                .map(|client| Place {
+                    machine: machine.clone(),
+                    cwd: r.cwd.clone(),
+                    client,
+                })
+                .into_iter()
+                .collect(),
+            None => self.places(),
+        };
+        let client = places.first().map(|p| p.client.clone());
+        let editor = cx
+            .new(|cx| RoutineEditor::new(routine.as_ref().map(|(_, r)| r), places, Vec::new(), cx));
+        editor.read(cx).focus_name(window, cx);
+        if let Some(client) = client {
+            Self::fetch_models(client, editor.downgrade(), cx);
+        }
+        let done = cx.subscribe(&editor, |root, _, done: &EditorDone, cx| {
+            root.editor_done(done.clone(), cx);
+        });
+        self.editing = Some(Editing {
+            editor,
+            _done: done,
+        });
+        cx.notify();
+    }
+
+    fn fetch_models(
+        client: Client,
+        editor: gpui::WeakEntity<RoutineEditor>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |_, cx| {
+            let models = cx
+                .background_executor()
+                .spawn(async move { client.models().unwrap_or_default() })
+                .await;
+            let _ = editor.update(cx, |editor, cx| editor.set_models(models.models, cx));
+        })
+        .detach();
+    }
+
+    /// Where a new routine may run: where the open session's project
+    /// runs, Auto first; or else where each machine last ran a session.
+    fn places(&self) -> Vec<Place> {
+        let project = self.selected.as_ref().and_then(|key| {
+            let s = self.listed(key)?;
+            let machines = self.machines.as_ref().ok()?;
+            let all = super::entries(machines);
+            Some(super::Keys::new(&all).of(s))
+        });
+        let mut out = Vec::new();
+        if let Some(placement) = project.and_then(|p| self.placements.projects.get(&p)) {
+            for c in placement.choices.iter().filter(|c| c.usable()) {
+                if let (Some(client), Some(cwd)) = (self.client(&c.machine), &c.cwd) {
+                    out.push(Place {
+                        machine: c.machine.clone(),
+                        cwd: cwd.clone(),
+                        client,
+                    });
+                }
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+        let Ok(machines) = &self.machines else {
+            return out;
+        };
+        for m in machines.iter().filter(|m| m.stale.is_none()) {
+            let newest = m.sessions.iter().flatten().next();
+            if let Some(s) = newest {
+                out.push(Place {
+                    machine: m.server.machine.clone(),
+                    cwd: s.cwd.clone(),
+                    client: m.server.client.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Closes the editor and shows what it saved or deleted before the
+    /// next listing says so.
+    fn editor_done(&mut self, done: EditorDone, cx: &mut Context<Self>) {
+        self.editing = None;
+        if let Ok(machines) = &mut self.machines {
+            match done {
+                EditorDone::Saved(machine, routine) => {
+                    if let Some(m) = machines.iter_mut().find(|m| m.server.machine == machine) {
+                        match m.routines.iter_mut().find(|r| r.id == routine.id) {
+                            Some(old) => *old = *routine,
+                            None => m.routines.push(*routine),
+                        }
+                    }
+                }
+                EditorDone::Deleted(machine, id) => {
+                    if let Some(m) = machines.iter_mut().find(|m| m.server.machine == machine) {
+                        m.routines.retain(|r| r.id != id);
+                    }
+                }
+                EditorDone::Closed => {}
+            }
+        }
+        cx.notify();
+    }
+
+    /// Turns a routine on or off on its machine, showing it at once.
+    fn set_enabled(&mut self, key: &(String, String), enabled: bool, cx: &mut Context<Self>) {
+        let (Some(r), Some(client)) = (self.routine(key).cloned(), self.client(&key.0)) else {
+            return;
+        };
+        if let Some(listed) = self.routine_mut(key) {
+            listed.enabled = enabled;
+        }
+        cx.notify();
+        let spec = RoutineSpec {
+            id: r.id,
+            name: r.name,
+            prompt: r.prompt,
+            schedule: r.schedule,
+            cwd: r.cwd,
+            model: r.model,
+            effort: r.effort,
+            enabled,
+        };
+        cx.background_executor()
+            .spawn(async move { client.put_routine(&spec) })
+            .detach();
+    }
+}
+
+fn icon_button(
+    id: String,
+    icon: Icon,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    clickable(gpui::ElementId::Name(id.into()))
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .hover(|b| b.bg(theme::selected()))
+        .on_click(on_click)
+        .child(icons::icon(icon, 11., theme::muted()))
+}

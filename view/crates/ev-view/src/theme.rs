@@ -110,6 +110,11 @@ pub fn set_appearance(appearance: WindowAppearance) {
     IS_DARK.with(|d| d.set(dark));
 }
 
+/// Whether the dark palette draws this frame.
+pub fn is_dark() -> bool {
+    IS_DARK.with(Cell::get)
+}
+
 fn pick(color: impl Fn(&Palette) -> u32) -> Rgba {
     rgb(color(if IS_DARK.with(Cell::get) {
         &DARK

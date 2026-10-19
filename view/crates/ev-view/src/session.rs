@@ -2046,7 +2046,10 @@ impl SessionView {
                 let collapsed = (!self.folds.open.contains(&entry)).then(|| {
                     let text = prompt(turn);
                     match crate::jev::continuation(text) {
-                        Some(reason) => format!("Continued after Jev \u{b7} {reason}"),
+                        Some(reason) => format!(
+                            "Continued after Jev \u{b7} {}",
+                            crate::cards::capitalize(reason)
+                        ),
                         None => text.to_string(),
                     }
                 });

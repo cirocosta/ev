@@ -51,9 +51,11 @@ pub enum Icon {
     Bookmark,
     Pin,
     Undo,
+    Play,
+    Repeat,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 43] = [
+const ICONS: [(Icon, &str, &[u8]); 45] = [
     (
         Icon::Terminal,
         "terminal",
@@ -260,6 +262,16 @@ const ICONS: [(Icon, &str, &[u8]); 43] = [
         Icon::Undo,
         "undo-2",
         include_bytes!("../assets/icons/undo-2.svg"),
+    ),
+    (
+        Icon::Play,
+        "play",
+        include_bytes!("../assets/icons/play.svg"),
+    ),
+    (
+        Icon::Repeat,
+        "repeat",
+        include_bytes!("../assets/icons/repeat.svg"),
     ),
 ];
 
