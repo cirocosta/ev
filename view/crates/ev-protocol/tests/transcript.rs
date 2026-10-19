@@ -825,6 +825,29 @@ fn voice_lines_and_delegations_fold_into_the_transcript() {
     );
 }
 
+/// A voice that ends and starts again with nothing between reads as one
+/// attachment.
+#[test]
+fn a_restarted_voice_reads_as_one() {
+    let t = Transcript::from_events(&events(&[
+        r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"seq":2,"time":"2026-10-19T10:00:01Z","type":"voice","voice":{"action":"start"}}"#,
+        r#"{"seq":3,"time":"2026-10-19T10:00:02Z","type":"voice","voice":{"action":"utterance","role":"user","text":"hi"}}"#,
+        r#"{"seq":4,"time":"2026-10-19T10:00:03Z","type":"voice","voice":{"action":"end"}}"#,
+        r#"{"seq":5,"time":"2026-10-19T10:00:04Z","type":"voice","voice":{"action":"start"}}"#,
+        r#"{"seq":6,"time":"2026-10-19T10:00:05Z","type":"voice","voice":{"action":"end"}}"#,
+    ]));
+    let actions: Vec<_> = t
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Note(Note::Voice { voice, .. }) => Some(voice.action.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(actions, ["start", "utterance", "end"]);
+}
+
 /// A line heard from the voice shows at once, and the utterance the log
 /// records for it takes its place instead of showing twice.
 #[test]

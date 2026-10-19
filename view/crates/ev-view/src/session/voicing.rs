@@ -183,16 +183,23 @@ impl SessionView {
         )
     }
 
-    /// How far the work of a voice delegation is: what the voice last
-    /// said of it, else how the turn that took it went.
+    /// How far the work of a voice delegation is: how the turn that took
+    /// it ended, else what the voice last said of it, else that it runs or
+    /// waits.
     pub(super) fn delegation(&self, input: &str) -> Option<String> {
-        if let Some(status) = self.voice_requests.get(input) {
-            return Some(status.clone());
+        let live = self.voice_requests.get(input);
+        if live.is_none() && !self.transcript.voice.contains_key(input) {
+            return None;
         }
-        self.transcript
-            .voice
-            .contains_key(input)
-            .then(|| self.turn_status(input).to_string())
+        let status = match self.turn_status(input) {
+            Some(ended) => ended,
+            None => match live {
+                Some(status) => status,
+                None if self.delivered(input) => REQUEST_RUNNING,
+                None => ev_client::REQUEST_SENT,
+            },
+        };
+        Some(status.to_string())
     }
 
     /// A prompt that a voice delegated carries a mark under it.
@@ -213,19 +220,27 @@ impl SessionView {
         }
     }
 
-    /// How the turn that delivered `input` went, as a request status.
-    fn turn_status(&self, input: &str) -> &'static str {
-        let turn = self.transcript.turns().find(|turn| {
+    /// How the turn that delivered `input` ended, as a request status;
+    /// `None` until it ends.
+    fn turn_status(&self, input: &str) -> Option<&'static str> {
+        let (_, end) = self.delivering(input)?.end.as_ref()?;
+        Some(match end.status.as_str() {
+            ev_protocol::TURN_DONE => REQUEST_DONE,
+            _ => REQUEST_FAILED,
+        })
+    }
+
+    fn delivered(&self, input: &str) -> bool {
+        self.delivering(input).is_some()
+    }
+
+    /// The turn that delivered `input`.
+    fn delivering(&self, input: &str) -> Option<&ev_protocol::Turn> {
+        self.transcript.turns().find(|turn| {
             turn.items
                 .iter()
                 .any(|item| matches!(item, ev_protocol::Item::User { input: i, .. } if i == input))
-        });
-        match turn.map(|t| &t.end) {
-            None => ev_client::REQUEST_SENT,
-            Some(None) => REQUEST_RUNNING,
-            Some(Some((_, end))) if ev_protocol::turn_failed(&end.status) => REQUEST_FAILED,
-            Some(Some(_)) => REQUEST_DONE,
-        }
+        })
     }
 
     /// The inspector's voice line, while the voice is on this session.
