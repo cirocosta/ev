@@ -226,6 +226,8 @@ pub struct SessionView {
     streamed: Streamed,
     stream_markdown: Growing,
     summary: summary::Summary,
+    /// The finished turns summarized, kept across events.
+    summary_memo: summary::Memo,
     /// Tool card contents by entry, item, and whether the result arrived,
     /// so that a frame does not parse results again.
     tool_views: ToolCache,
@@ -416,6 +418,7 @@ impl SessionView {
             streamed: Streamed::default(),
             stream_markdown: Growing::default(),
             summary: summary::Summary::default(),
+            summary_memo: summary::Memo::default(),
             tool_views: RefCell::new(HashMap::new()),
             timeline_open: false,
             panel: timeline::Panel::default(),
@@ -476,6 +479,8 @@ impl SessionView {
     fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
         let _trace = crate::perf::span("apply");
         let mut reset = false;
+        // events change only the last entry or add entries.
+        let from = self.transcript.entries.len().saturating_sub(1);
         // a batch of text frames changes only the streaming row.
         let mut only_text = true;
         let mut streamed = false;
@@ -494,6 +499,7 @@ impl SessionView {
                     self.transcript = Transcript::default();
                     streamed |= self.streamed.clear();
                     self.flame_memo.take();
+                    self.summary_memo = summary::Memo::default();
                     self.folds = Folds::default();
                     self.replayed = false;
                     self.markdown.borrow_mut().clear();
@@ -543,12 +549,14 @@ impl SessionView {
             self.deciding = None;
         }
         self.sync_question(cx);
-        self.sync_children(cx);
-        self.relayout(reset);
-        self.flame.replace(None);
+        // a child followed or dropped changes the rows of its call.
+        let from = if self.sync_children(cx) { 0 } else { from };
+        self.relayout_from(reset, from);
+        self.drop_flame();
         self.summary = {
             let _trace = crate::perf::span("summarize");
-            summary::summarize(&self.transcript, chrono::Utc::now().fixed_offset())
+            let now = chrono::Utc::now().fixed_offset();
+            summary::summarize_with(&self.transcript, now, &mut self.summary_memo)
         };
         let placeholder = if self.transcript.state.turn.is_some() {
             "Steer the running turn"
@@ -615,7 +623,7 @@ impl SessionView {
 
     /// Follows the children the transcript shows, folded while they run
     /// or open, and stops following the others.
-    fn sync_children(&mut self, cx: &mut Context<Self>) {
+    fn sync_children(&mut self, cx: &mut Context<Self>) -> bool {
         let wanted = wanted_children(
             &self.transcript,
             &self.folds,
@@ -623,8 +631,10 @@ impl SessionView {
             self.timeline_open,
             self.changing.open,
         );
+        let followed = self.children.len();
         self.children
             .retain(|call, _| wanted.iter().any(|(c, _)| c == call));
+        let mut changed = self.children.len() != followed;
         let shown = |key: &Key| key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c));
         self.markdown.borrow_mut().retain(|key, _| shown(key));
         self.tool_views
@@ -641,14 +651,15 @@ impl SessionView {
             } else {
                 self.clients.borrow().get(&machine).cloned()
             };
-            let child = self
-                .children
-                .entry(call)
-                .or_insert_with(|| Child::new(machine, link.session));
+            let child = self.children.entry(call).or_insert_with(|| {
+                changed = true;
+                Child::new(machine, link.session)
+            });
             if let (true, Some(client)) = (child.waiting(), client) {
                 child.start(call, client, cx);
             }
         }
+        changed
     }
 
     /// Takes what the follow of a child reported.
@@ -658,10 +669,13 @@ impl SessionView {
         batch: Vec<Followed>,
         cx: &mut Context<Self>,
     ) {
+        if !self.children.contains_key(&call) {
+            return;
+        }
+        self.drop_flame();
         let Some(child) = self.children.get_mut(&call) else {
             return;
         };
-        self.flame.replace(None);
         if child.apply(batch) {
             let theirs = |key: &Key| key.call == Some(call);
             self.markdown.borrow_mut().retain(|key, _| !theirs(key));
@@ -1113,13 +1127,28 @@ impl SessionView {
     /// Lays the rows out again and has the list measure only those that
     /// changed: a splice moves a reader scrolled inside it to its start.
     fn relayout(&mut self, reset: bool) {
+        self.relayout_from(reset, 0);
+    }
+
+    /// Lays out the rows of the entries from `from` on, when nothing else
+    /// changed the rows of those before it.
+    fn relayout_from(&mut self, reset: bool, from: usize) {
         let _trace = crate::perf::span("relayout");
+        // new comments may land on the rows of any entry.
+        let placed = self.reviewing.placed_for;
         self.place();
+        let from = if reset || placed != self.reviewing.placed_for {
+            0
+        } else {
+            from
+        };
+        let kept = self.rows.partition_point(|(row, _)| row_entry(*row) < from);
         let mut rows: Vec<(Row, u64)> = rows_with(
             &self.transcript,
             &self.folds,
             &self.children,
             &self.tool_views,
+            from,
         )
         .into_iter()
         .map(|row| {
@@ -1138,7 +1167,7 @@ impl SessionView {
         if reset {
             self.list.reset(rows.len());
         } else {
-            let old = &self.rows;
+            let old = &self.rows[kept..];
             let same = |(a, b): (&(Row, u64), &(Row, u64))| a == b;
             let prefix = old.iter().zip(&rows).take_while(|p| same(*p)).count();
             let room = old.len().min(rows.len()) - prefix;
@@ -1151,10 +1180,12 @@ impl SessionView {
                 .count();
             if prefix + suffix != old.len() || old.len() != rows.len() {
                 let count = rows.len() - prefix - suffix;
-                self.splice(prefix..old.len() - suffix, &rows[prefix..prefix + count]);
+                let range = kept + prefix..kept + old.len() - suffix;
+                self.splice(range, &rows[prefix..prefix + count]);
             }
         }
-        self.rows = rows;
+        self.rows.truncate(kept);
+        self.rows.extend(rows);
         if self.changing.open {
             self.changing.forget();
             self.relayout_pane();
@@ -1642,9 +1673,17 @@ impl SessionView {
 
     fn toggle_timeline(&mut self, cx: &mut Context<Self>) {
         self.timeline_open = !self.timeline_open;
-        self.flame.replace(None);
+        self.drop_flame();
         self.sync_children(cx);
         cx.notify();
+    }
+
+    /// Drops the timeline's model, so the next frame builds it again from
+    /// what it can keep of this one.
+    fn drop_flame(&self) {
+        if let Some((false, model)) = self.flame.take() {
+            self.flame_memo.borrow_mut().recycle(model);
+        }
     }
 
     fn turn_entries(&self) -> Vec<usize> {
@@ -2346,19 +2385,25 @@ fn tool_view(views: &ToolCache, key: Key, tool: &ev_protocol::ToolCallItem) -> R
 }
 
 #[cfg(test)]
-fn rows(t: &Transcript, folds: &Folds, children: &HashMap<(usize, usize), Child>) -> Vec<Row> {
-    rows_with(t, folds, children, &ToolCache::default())
+fn rows(
+    t: &Transcript,
+    folds: &Folds,
+    children: &HashMap<(usize, usize), Child>,
+    from: usize,
+) -> Vec<Row> {
+    rows_with(t, folds, children, &ToolCache::default(), from)
 }
 
-/// The rows of the transcript, with the diffs of `views`.
+/// The rows of the entries from `from` on, with the diffs of `views`.
 fn rows_with(
     t: &Transcript,
     folds: &Folds,
     children: &HashMap<(usize, usize), Child>,
     views: &ToolCache,
+    from: usize,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
-    for (entry, e) in t.entries.iter().enumerate() {
+    for (entry, e) in t.entries.iter().enumerate().skip(from) {
         let turn = match e {
             Entry::Turn(turn) => turn,
             Entry::Note(_) => {
@@ -3057,7 +3102,7 @@ mod tests {
         let mut folds = Folds::default();
         open_all(&t, &mut folds);
         let views = ToolCache::default();
-        let shown = rows_with(&t, &folds, &no_children(), &views);
+        let shown = rows_with(&t, &folds, &no_children(), &views, 0);
         // file changes stand alone, each with its 3 hunks of 23 lines and
         // a header each, in one box.
         assert!(!shown.iter().any(|r| matches!(r, Row::Run(..))));
@@ -3082,11 +3127,11 @@ mod tests {
         assert_eq!(first[1].line, DiffLine::Line(1));
         // building the rows again reuses the diff built once.
         let built = views.borrow().len();
-        rows_with(&t, &folds, &no_children(), &views);
+        rows_with(&t, &folds, &no_children(), &views, 0);
         assert_eq!(views.borrow().len(), built);
         folds.calls.insert(Key::top(entry, item));
         assert_eq!(
-            lines(&rows_with(&t, &folds, &no_children(), &views), item),
+            lines(&rows_with(&t, &folds, &no_children(), &views, 0), item),
             []
         );
     }
@@ -3098,7 +3143,7 @@ mod tests {
         open_all(&t, &mut folds);
         let views = ToolCache::default();
         let diff_rows = |folds: &Folds| -> Vec<DiffRow> {
-            rows_with(&t, folds, &no_children(), &views)
+            rows_with(&t, folds, &no_children(), &views, 0)
                 .into_iter()
                 .filter_map(|r| match r {
                     Row::Diff(d) => Some(d),
@@ -3123,7 +3168,7 @@ mod tests {
         let mut folds = Folds::default();
         open_all(&t, &mut folds);
         let kids = no_children();
-        let shown = rows(&t, &folds, &kids);
+        let shown = rows(&t, &folds, &kids, 0);
         let tests: Vec<TestRow> = shown
             .iter()
             .filter_map(|r| match r {
@@ -3146,7 +3191,7 @@ mod tests {
         // folding the file hides its cases; folding the call, its files.
         folds.tests.insert((failed.key(), 0, None));
         assert_eq!(
-            rows(&t, &folds, &kids)
+            rows(&t, &folds, &kids, 0)
                 .iter()
                 .filter(|r| matches!(r, Row::Test(_)))
                 .count(),
@@ -3154,7 +3199,7 @@ mod tests {
         );
         folds.calls.insert(failed.key());
         assert!(
-            !rows(&t, &folds, &kids)
+            !rows(&t, &folds, &kids, 0)
                 .iter()
                 .any(|r| matches!(r, Row::Test(_)))
         );
@@ -3165,7 +3210,7 @@ mod tests {
         let t = transcript("question");
         let mut folds = Folds::default();
         open_all(&t, &mut folds);
-        let shown: Vec<&Item> = rows(&t, &folds, &no_children())
+        let shown: Vec<&Item> = rows(&t, &folds, &no_children(), 0)
             .into_iter()
             .filter_map(|row| match row {
                 Row::Item(e, i) => match &t.entries[e] {
@@ -3196,13 +3241,13 @@ mod tests {
         let kids = no_children();
         let mut folds = Folds::default();
         assert!(
-            rows(&t, &folds, &kids)
+            rows(&t, &folds, &kids, 0)
                 .iter()
                 .all(|r| matches!(r, Row::Turn(_))),
             "turns start folded"
         );
         open_all(&t, &mut folds);
-        let open = rows(&t, &folds, &kids);
+        let open = rows(&t, &folds, &kids, 0);
         let entry = match open[0] {
             Row::Turn(entry) => entry,
             other => panic!("first row: {other:?}"),
@@ -3220,7 +3265,7 @@ mod tests {
         );
 
         folds.runs.insert(Key::top(entry, start));
-        let unfolded = rows(&t, &folds, &kids);
+        let unfolded = rows(&t, &folds, &kids, 0);
         let nested = unfolded
             .iter()
             .filter(|r| matches!(r, Row::Nested(..)))
@@ -3233,7 +3278,7 @@ mod tests {
         );
 
         folds.open.remove(&entry);
-        let folded = rows(&t, &folds, &kids);
+        let folded = rows(&t, &folds, &kids, 0);
         assert!(
             !folded
                 .iter()
@@ -3248,7 +3293,7 @@ mod tests {
         let mut folds = Folds::default();
         open_all(&t, &mut folds);
         let call = subagent_call(&t);
-        let rows = rows(&t, &folds, &no_children());
+        let rows = rows(&t, &folds, &no_children(), 0);
         assert!(
             rows.contains(&Row::Item(call.0, call.1)),
             "a subagent call has its own line, not a place in a run"
@@ -3267,14 +3312,14 @@ mod tests {
         child.transcript = transcript("child");
         kids.insert(call, child);
 
-        let folded = rows(&t, &folds, &kids);
+        let folded = rows(&t, &folds, &kids, 0);
         assert!(
             !folded.iter().any(|r| matches!(r, Row::Child(..))),
             "a folded call hides its child"
         );
 
         folds.calls.insert(Key::top(call.0, call.1));
-        let open = rows(&t, &folds, &kids);
+        let open = rows(&t, &folds, &kids, 0);
         let at = open
             .iter()
             .position(|r| *r == Row::Item(call.0, call.1))
@@ -3303,7 +3348,7 @@ mod tests {
         );
 
         folds.runs.insert(Key::child(call, 0, start));
-        let nested = rows(&t, &folds, &kids)
+        let nested = rows(&t, &folds, &kids, 0)
             .into_iter()
             .filter(|r| matches!(r, Row::Child(_, Step::Nested(..))))
             .count();
@@ -3332,7 +3377,7 @@ mod tests {
         folds.calls.insert(Key::top(call.0, call.1));
         let mut kids = no_children();
         kids.insert(call, Child::new("xps".into(), "5d78c9487205".into()));
-        let empty = rows(&t, &folds, &kids);
+        let empty = rows(&t, &folds, &kids, 0);
         assert!(
             empty.contains(&Row::Child(call, Step::Empty)),
             "a child with no steps says what it does"
@@ -3350,7 +3395,7 @@ mod tests {
         child.transcript = Transcript::from_events(&events[..=second_call]);
         let run = Row::Child(call, Step::Run(0, 1));
         let before = shape(&t, &folds, &kids, run);
-        assert!(rows(&t, &folds, &kids).contains(&run));
+        assert!(rows(&t, &folds, &kids, 0).contains(&run));
         kids.get_mut(&call).unwrap().transcript =
             Transcript::from_events(&events[..=second_call + 2]);
         assert_ne!(before, shape(&t, &folds, &kids, run));
@@ -3406,7 +3451,7 @@ mod tests {
             .unwrap();
         // items: prompt, plan, write, failed plan, plan, shell, plan, answer.
         assert_eq!(
-            rows(&t, &folds, &kids),
+            rows(&t, &folds, &kids, 0),
             [
                 Row::Turn(e),
                 Row::Item(e, 0),
@@ -3418,7 +3463,7 @@ mod tests {
             "later plan calls neither show nor end the run"
         );
         folds.runs.insert(Key::top(e, 2));
-        let nested: Vec<_> = rows(&t, &folds, &kids)
+        let nested: Vec<_> = rows(&t, &folds, &kids, 0)
             .into_iter()
             .filter(|r| matches!(r, Row::Nested(..)))
             .collect();

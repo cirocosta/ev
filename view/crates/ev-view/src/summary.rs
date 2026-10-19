@@ -41,30 +41,58 @@ impl Touch {
     }
 }
 
+#[cfg(test)]
 pub fn summarize(t: &Transcript, now: Time) -> Summary {
-    let mut summary = Summary::default();
-    for turn in t.turns() {
-        let end = turn.end.as_ref().map_or(now, |(time, _)| *time);
-        let mut busy: Vec<(Time, Time)> = Vec::new();
-        for item in &turn.items {
-            let Item::Tool(tool) = item else { continue };
-            let finished = tool.result.as_ref().map_or(end, |r| r.time);
-            busy.push((tool.time, finished.min(end)));
-            count(&mut summary.tools, &tool.call.name);
-            touch(&mut summary.files, &tool.call);
-            if let Some(child) = &tool.child {
-                let status = crate::tools::status(&tool.call, tool.result.as_ref()).label();
-                summary
-                    .children
-                    .push((child.machine.clone(), child.session.clone(), status));
-            }
-        }
-        stretches(&mut summary.activity, turn.start, end, busy);
+    summarize_with(t, now, &mut Memo::default())
+}
+
+/// What `summarize_with` keeps of the leading finished turns, which never
+/// change. Start a new memo when the transcript starts over.
+#[derive(Debug, Default)]
+pub struct Memo {
+    turns: usize,
+    /// Their summary, with tools in the order first used.
+    summary: Summary,
+}
+
+/// Summarizes `t`, adding to `memo` the turns that finished since, so
+/// that an event costs the turns that run, not the whole session.
+pub fn summarize_with(t: &Transcript, now: Time, memo: &mut Memo) -> Summary {
+    if t.turns().count() < memo.turns {
+        *memo = Memo::default();
+    }
+    let mut turns = t.turns().skip(memo.turns).peekable();
+    while let Some(turn) = turns.next_if(|turn| turn.end.is_some()) {
+        add(&mut memo.summary, turn, now);
+        memo.turns += 1;
+    }
+    let mut summary = memo.summary.clone();
+    for turn in turns {
+        add(&mut summary, turn, now);
     }
     summary
         .tools
         .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     summary
+}
+
+fn add(summary: &mut Summary, turn: &ev_protocol::Turn, now: Time) {
+    let end = turn.end.as_ref().map_or(now, |(time, _)| *time);
+    let mut busy: Vec<(Time, Time)> = Vec::new();
+    for item in &turn.items {
+        let Item::Tool(tool) = item else { continue };
+        let finished = tool.result.as_ref().map_or(end, |r| r.time);
+        busy.push((tool.time, finished.min(end)));
+        count(&mut summary.tools, &tool.call.name);
+        touch(&mut summary.files, &tool.call);
+        if let Some(child) = &tool.child {
+            let status = crate::tools::status(&tool.call, tool.result.as_ref()).label();
+            summary
+                .children
+                .push((child.machine.clone(), child.session.clone(), status));
+        }
+    }
+    stretches(&mut summary.activity, turn.start, end, busy);
 }
 
 fn count(tools: &mut Vec<(String, usize)>, name: &str) {
@@ -176,6 +204,27 @@ mod tests {
                 "done".into()
             )]
         );
+    }
+
+    #[test]
+    fn a_memo_summarizes_what_a_fresh_summary_does() {
+        for name in ["multiturn", "subagent", "approval", "edge"] {
+            let path = format!(
+                "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let (mut t, mut memo) = (Transcript::default(), Memo::default());
+            for line in std::fs::read_to_string(path).unwrap().lines() {
+                let e: Event = serde_json::from_str(line).unwrap();
+                t.push(&e);
+                assert_eq!(
+                    summarize_with(&t, now(), &mut memo),
+                    summarize(&t, now()),
+                    "{name} after event {}",
+                    e.seq
+                );
+            }
+        }
     }
 
     #[test]
