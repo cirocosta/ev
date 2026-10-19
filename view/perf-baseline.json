@@ -168,6 +168,13 @@
       "samples": 60,
       "provisional": true
     },
+    "routines.editor": {
+      "p50_us": 1817,
+      "p95_us": 1916,
+      "max_us": 2686,
+      "samples": 60,
+      "provisional": true
+    },
     "session.rename": {
       "p50_us": 1244,
       "p95_us": 1317,
@@ -215,6 +222,13 @@
       "p50_us": 1177,
       "p95_us": 1238,
       "max_us": 1577,
+      "samples": 60,
+      "provisional": true
+    },
+    "sidebar.routines": {
+      "p50_us": 1099,
+      "p95_us": 1152,
+      "max_us": 1185,
       "samples": 60,
       "provisional": true
     },
