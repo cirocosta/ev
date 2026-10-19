@@ -20,9 +20,9 @@ func TestInterruptDuringDecodeDropsPCMAndPartial(t *testing.T) {
 	s := bareSession()
 	s.audioEvents = make(chan Event, 16)
 	d := gatedDecoder{make(chan struct{}), make(chan struct{})}
-	pending := []byte{9, 9}
+	b := &audioPacketBuffer{pending: []byte{9, 9}}
 	joined := make(chan struct{})
-	go func() { defer close(joined); s.decodeAndEmit(d, []byte{1}, false, pcmFrameSamples, &pending, 0) }()
+	go func() { defer close(joined); s.decodeAndEmit(d, b, []byte{1}, false, pcmFrameSamples) }()
 	<-d.entered
 	if err := s.handleSidebandEvent(
 		[]byte(`{"type":"input_audio_buffer.speech_started"}`),
@@ -34,7 +34,7 @@ func TestInterruptDuringDecodeDropsPCMAndPartial(t *testing.T) {
 	}
 	close(d.release)
 	<-joined
-	if len(pending) != 0 || len(s.audioEvents) != 0 {
+	if len(b.pending) != 0 || len(s.audioEvents) != 0 {
 		t.Fatal("interrupted decode retained PCM")
 	}
 }
