@@ -13,7 +13,7 @@ mod notify;
 mod projects;
 mod routines;
 mod voice;
-pub use projects::{ConfiguredProject, ProjectCreate, ProjectFrame};
+pub use projects::{ConfiguredProject, ProjectCreate};
 
 use std::fmt;
 use std::io::{BufRead, Read};
@@ -167,10 +167,12 @@ pub const LABEL_BLOCKED: &str = "blocked";
 /// One entry of `GET /v1/sessions`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInfo {
+    /// The managed workspace the session runs in, from servers with
+    /// projects.
     #[serde(default)]
-    pub workspace: Option<serde_json::Value>,
+    pub workspace: Option<ev_protocol::WorkspaceIntent>,
     #[serde(default)]
-    pub provisioning: Option<serde_json::Value>,
+    pub provisioning: Option<ev_protocol::WorkspaceState>,
     pub id: String,
     pub cwd: String,
     #[serde(default)]

@@ -489,7 +489,10 @@ mod tests {
     fn persisted_managed_binding_never_becomes_a_legacy_checkout() {
         let mut session = crate::root::fixture::session(0);
         session.repo = "wrong/discovery".into();
-        session.workspace = Some(serde_json::json!({"repository":"host/repo"}));
+        session.workspace = Some(ev_protocol::WorkspaceIntent {
+            repository: "host/repo".into(),
+            ..Default::default()
+        });
         let mut machines = crate::root::fixture::listing(std::iter::once(session));
         for m in &mut machines {
             m.projects = Err("old server".into());

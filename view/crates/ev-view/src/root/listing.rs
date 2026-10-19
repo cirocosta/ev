@@ -223,8 +223,8 @@ impl Keys {
     }
 
     pub(crate) fn of(&self, s: &SessionInfo) -> String {
-        if let Some(repository) = s.workspace.as_ref().and_then(|w| w["repository"].as_str()) {
-            return repository.to_string();
+        if let Some(w) = s.workspace.as_ref().filter(|w| !w.repository.is_empty()) {
+            return w.repository.clone();
         }
         if !s.repo.is_empty() {
             return s.repo.clone();

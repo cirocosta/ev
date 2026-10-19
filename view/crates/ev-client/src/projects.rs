@@ -1,10 +1,10 @@
 use std::io::{BufRead, Read};
 use std::ops::ControlFlow;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, HEAD_TIMEOUT, SessionInfo, answer, encode};
+use crate::{Client, Error, HEAD_TIMEOUT, SessionInfo, answer, encode, http, is_404};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ConfiguredProject {
@@ -25,70 +25,80 @@ pub struct ProjectCreate {
     pub settings: ev_protocol::Settings,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ProjectFrame {
-    #[serde(rename = "type")]
-    pub kind: String,
-    #[serde(default)]
-    pub message: String,
-    pub result: Option<SessionInfo>,
+/// One line of a project stream.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Frame {
+    Progress {
+        #[serde(default)]
+        message: String,
+    },
+    Heartbeat,
+    Error {
+        #[serde(default)]
+        message: String,
+    },
+    Result {
+        result: Option<Box<SessionInfo>>,
+    },
 }
+
+const PROJECT_SESSIONS: &str = "/v1/project-sessions";
+/// How long one project attempt may take, Git included.
+const ATTEMPT: Duration = Duration::from_secs(600);
+const MAX_FRAME: usize = 256 << 10;
+const UNSUPPORTED: &str = "upgrade executing server for projects (no cwd fallback)";
 
 impl Client {
     pub fn projects(&self) -> Result<Vec<ConfiguredProject>, Error> {
-        self.project_support()?;
-        self.get_json("/v1/projects")
+        self.get_json("/v1/projects").map_err(unsupported)
     }
 
-    fn project_support(&self) -> Result<crate::Info, Error> {
+    /// The request that creates a session of `target`, with the server's
+    /// defaults resolved once, so a retry sends the same settings.
+    pub fn project_request(&self, target: &ConfiguredProject) -> Result<ProjectCreate, Error> {
         let info = self.info()?;
         if !info.capabilities.iter().any(|c| c == "projects") {
-            return Err(Error::Invalid(
-                "upgrade executing server for projects (no cwd fallback)".into(),
-            ));
+            return Err(Error::Invalid(UNSUPPORTED.into()));
         }
-        Ok(info)
-    }
-
-    pub fn project_request(&self, target: &ConfiguredProject) -> Result<ProjectCreate, Error> {
         Ok(ProjectCreate {
             id: crate::new_input_id(),
             alias: target.alias.clone(),
             repository: target.repository_key.clone(),
             endpoint_hash: target.endpoint_hash.clone(),
-            settings: self.project_support()?.defaults,
+            settings: info.defaults,
         })
     }
 
     /// One attempt only. Dropping the body cancels the server attempt.
-    /// The callback sees heartbeats too, so cancellation is checked while Git runs.
+    /// `progress` sees each progress message and, as `None`, each
+    /// heartbeat, so cancellation is checked while Git runs.
     pub fn create_project(
         &self,
         request: &ProjectCreate,
-        mut progress: impl FnMut(&ProjectFrame) -> ControlFlow<()>,
+        mut progress: impl FnMut(Option<&str>) -> ControlFlow<()>,
     ) -> Result<SessionInfo, Error> {
-        self.project_support()?;
         let bytes = encode(request)?;
-        let response = crate::http::request_with_deadline(
+        let response = http::request_with_deadline(
             &self.endpoint,
             "POST",
-            "/v1/project-sessions",
+            PROJECT_SESSIONS,
             &self.id,
-            Some(crate::http::Body {
+            Some(http::Body {
                 content_type: "application/json",
                 bytes: &bytes,
                 progress: &mut |_| {},
             }),
             (HEAD_TIMEOUT, Duration::from_secs(20)),
-            Some(Duration::from_secs(600)),
+            Some(ATTEMPT),
         )?;
         if response.status != 200 {
-            answer(response, "/v1/project-sessions")?;
+            answer(response, PROJECT_SESSIONS).map_err(unsupported)?;
             return Err(Error::Decode("missing project response".into()));
         }
         let info = read_stream(response.body, &request.id, &mut progress)?;
         if !info.workspace.as_ref().is_some_and(|w| {
-            w["repository"] == request.repository && w["endpoint_hash"] == request.endpoint_hash
+            w.repository == request.repository && w.endpoint_hash == request.endpoint_hash
         }) {
             return Err(Error::Decode(
                 "project result does not match pinned target".into(),
@@ -98,93 +108,69 @@ impl Client {
     }
 }
 
-struct Deadline<R> {
-    inner: R,
-    until: Instant,
-}
-
-impl<R: Read> Read for Deadline<R> {
-    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        if Instant::now() >= self.until {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "project stream deadline; retry same ID",
-            ));
-        }
-        self.inner.read(bytes)
+/// The error of a server without projects, which answers 404, says to
+/// upgrade it.
+fn unsupported(err: Error) -> Error {
+    if is_404(&err) {
+        Error::Invalid(UNSUPPORTED.into())
+    } else {
+        err
     }
 }
 
+/// Reads frames until the result. The request's deadline bounds the
+/// whole stream.
 fn read_stream(
-    body: impl BufRead,
+    mut body: impl BufRead,
     id: &str,
-    progress: &mut impl FnMut(&ProjectFrame) -> ControlFlow<()>,
+    progress: &mut impl FnMut(Option<&str>) -> ControlFlow<()>,
 ) -> Result<SessionInfo, Error> {
-    let start = Instant::now();
-    let mut body = std::io::BufReader::new(Deadline {
-        inner: body,
-        until: start + Duration::from_secs(600),
-    });
+    let mut line = Vec::new();
     loop {
-        let mut line = Vec::new();
+        line.clear();
         body.by_ref()
-            .take((256 << 10) + 1)
+            .take(MAX_FRAME as u64 + 1)
             .read_until(b'\n', &mut line)?;
-        if line.len() > 256 << 10 || !line.ends_with(b"\n") {
+        if line.len() > MAX_FRAME || !line.ends_with(b"\n") {
             return Err(Error::Decode(format!(
                 "ambiguous project result for {id}; retry same ID"
             )));
         }
-        let frame: ProjectFrame =
-            serde_json::from_slice(&line).map_err(|e| Error::Decode(e.to_string()))?;
-        if start.elapsed() > Duration::from_secs(600) || progress(&frame).is_break() {
+        let frame = serde_json::from_slice(&line).map_err(|e| Error::Decode(e.to_string()))?;
+        let message = match frame {
+            Frame::Progress { message } => Some(message),
+            Frame::Heartbeat => None,
+            Frame::Error { message } => return Err(Error::Invalid(message)),
+            Frame::Result { result } => return ready(result, id),
+        };
+        if progress(message.as_deref()).is_break() {
             return Err(Error::Invalid(format!(
                 "project attempt cancelled; retry same ID {id}"
             )));
         }
-        match frame.kind.as_str() {
-            "progress" | "heartbeat" => {}
-            "error" => return Err(Error::Invalid(frame.message)),
-            "result" => return ready(frame.result, id),
-            _ => return Err(Error::Decode("unknown project frame".into())),
-        }
     }
 }
 
-fn ready(info: Option<SessionInfo>, id: &str) -> Result<SessionInfo, Error> {
-    if let Some(info) = info {
-        let valid = info.id == id
-            && !info.cwd.is_empty()
-            && info.workspace.as_ref().is_some_and(|w| {
-                w["id"] == id
-                    && w["path"] == info.cwd
-                    && w["branch"].as_str().is_some_and(|s| !s.is_empty())
-            })
-            && info.provisioning.as_ref().is_some_and(|p| {
-                p["ready"] == true && p["commit"].as_str().is_some_and(|s| !s.is_empty())
-            });
-        if valid {
-            return Ok(info);
-        }
-    }
-    Err(Error::Decode("invalid project ready binding".into()))
+/// The result when it names session `id` in a provisioned workspace.
+fn ready(info: Option<Box<SessionInfo>>, id: &str) -> Result<SessionInfo, Error> {
+    info.filter(|info| {
+        let bound = info
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.id == id && w.path == info.cwd && !w.branch.is_empty());
+        let provisioned = info
+            .provisioning
+            .as_ref()
+            .is_some_and(|p| p.ready && !p.commit.is_empty());
+        info.id == id && !info.cwd.is_empty() && bound && provisioned
+    })
+    .map(|info| *info)
+    .ok_or_else(|| Error::Decode("invalid project ready binding".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn stream_deadline_also_bounds_partial_frames() {
-        let mut reader = Deadline {
-            inner: b"partial".as_slice(),
-            until: Instant::now(),
-        };
-        assert_eq!(
-            reader.read(&mut [0; 8]).unwrap_err().kind(),
-            std::io::ErrorKind::TimedOut
-        );
-    }
 
     #[test]
     fn stream_requires_bounded_complete_terminal_binding() {
@@ -211,8 +197,11 @@ mod tests {
         assert!(read_stream(raw.as_bytes(), "id", &mut |_| ControlFlow::Break(())).is_err());
         assert!(read_stream(raw.as_bytes(), "other", &mut |_| ControlFlow::Continue(())).is_err());
     }
+
+    /// A server that answers each request in turn with a status and a
+    /// body, and reports each request line and JSON body.
     fn server(
-        responses: Vec<&'static str>,
+        responses: Vec<(u16, &'static str)>,
     ) -> (
         Client,
         std::thread::JoinHandle<Vec<(String, serde_json::Value)>>,
@@ -225,7 +214,7 @@ mod tests {
         );
         let task = std::thread::spawn(move || {
             let mut requests = Vec::new();
-            for response in responses {
+            for (status, response) in responses {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(3)))
@@ -252,7 +241,7 @@ mod tests {
                 requests.push((path, serde_json::from_slice(&body).unwrap_or_default()));
                 write!(
                     socket,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
                     response.len()
                 )
                 .unwrap();
@@ -265,9 +254,8 @@ mod tests {
     #[test]
     fn response_loss_retry_retains_id_target_and_defaults_without_legacy_post() {
         let info = r#"{"api":4,"machine":"host","capabilities":["projects"],"defaults":{"model":"first","effort":"high","permissions":"allow"}}"#;
-        let changed = r#"{"api":4,"machine":"host","capabilities":["projects"],"defaults":{"model":"changed"}}"#;
         let failure = "{\"type\":\"error\",\"message\":\"try again\"}\n";
-        let (client, task) = server(vec![info, changed, "", changed, failure]);
+        let (client, task) = server(vec![(200, info), (200, ""), (200, failure)]);
         let target = ConfiguredProject {
             alias: "alias".into(),
             repository: "ssh://host/repo".into(),
@@ -284,12 +272,13 @@ mod tests {
             );
         }
         let requests = task.join().unwrap();
-        assert_eq!(requests[2].0, "POST /v1/project-sessions HTTP/1.1");
-        assert_eq!(requests[2], requests[4]);
-        assert_eq!(requests[2].1["id"], request.id);
-        assert_eq!(requests[2].1["endpoint_hash"], "pin");
-        assert_eq!(requests[2].1["repository"], "host/repo");
-        assert_eq!(requests[2].1["settings"]["model"], "first");
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[1].0, "POST /v1/project-sessions HTTP/1.1");
+        assert_eq!(requests[1], requests[2]);
+        assert_eq!(requests[1].1["id"], request.id);
+        assert_eq!(requests[1].1["endpoint_hash"], "pin");
+        assert_eq!(requests[1].1["repository"], "host/repo");
+        assert_eq!(requests[1].1["settings"]["model"], "first");
         assert!(
             requests
                 .iter()
@@ -299,13 +288,12 @@ mod tests {
 
     #[test]
     fn ready_from_a_different_target_is_rejected() {
-        let info = r#"{"api":4,"capabilities":["projects"]}"#;
         let result = concat!(
             "{\"type\":\"result\",\"result\":{\"id\":\"id\",\"cwd\":\"/w\",\"status\":\"idle\",\"updated\":\"2026-10-19T00:00:00Z\",",
             "\"workspace\":{\"id\":\"id\",\"path\":\"/w\",\"branch\":\"ev/id\",\"repository\":\"host/other\",\"endpoint_hash\":\"other\"},",
             "\"provisioning\":{\"ready\":true,\"commit\":\"abc\"}}}\n"
         );
-        let (client, task) = server(vec![info, result]);
+        let (client, task) = server(vec![(200, result)]);
         let request = ProjectCreate {
             id: "id".into(),
             alias: "a".into(),
@@ -320,12 +308,23 @@ mod tests {
                 .to_string()
                 .contains("pinned target")
         );
-        assert_eq!(task.join().unwrap().len(), 2);
+        assert_eq!(task.join().unwrap().len(), 1);
     }
 
     #[test]
     fn unsupported_server_never_posts_a_cwd_fallback() {
-        let (client, task) = server(vec![r#"{"api":4,"machine":"old"}"#]);
+        let (client, task) = server(vec![
+            (200, r#"{"api":4,"machine":"old"}"#),
+            (404, "404 page not found\n"),
+            (404, "404 page not found\n"),
+        ]);
+        let target = ConfiguredProject {
+            alias: "a".into(),
+            repository: "ssh://host/repo".into(),
+            base_branch: "main".into(),
+            repository_key: "host/repo".into(),
+            endpoint_hash: "pin".into(),
+        };
         let request = ProjectCreate {
             id: "id".into(),
             alias: "a".into(),
@@ -333,10 +332,21 @@ mod tests {
             endpoint_hash: "pin".into(),
             settings: ev_protocol::Settings::default(),
         };
-        let error = client
-            .create_project(&request, |_| ControlFlow::Continue(()))
-            .unwrap_err();
-        assert!(error.to_string().contains("upgrade executing server"));
-        assert_eq!(task.join().unwrap().len(), 1);
+        let errors = [
+            client.project_request(&target).unwrap_err(),
+            client
+                .create_project(&request, |_| ControlFlow::Continue(()))
+                .unwrap_err(),
+            client.projects().unwrap_err(),
+        ];
+        for error in errors {
+            assert!(error.to_string().contains("upgrade executing server"));
+        }
+        let requests = task.join().unwrap();
+        assert!(
+            requests
+                .iter()
+                .all(|(path, _)| !path.starts_with("POST /v1/sessions "))
+        );
     }
 }
