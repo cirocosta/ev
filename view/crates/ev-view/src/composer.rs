@@ -183,7 +183,7 @@ fn chips(chips: &Chips, view: &Entity<SessionView>) -> Option<gpui::Div> {
                     .text_color(theme::text())
                     .hover(|c| c.bg(theme::hover()))
                     .on_click(move |_, _, cx| view.update(cx, |v, cx| v.send(false, false, cx)))
-                    .child(format!("{} . Send review", crate::review::count(count))),
+                    .child(format!("{} · Send review", crate::review::count(count))),
             )
             .child(
                 div()
