@@ -532,13 +532,18 @@ impl Transcript {
         // once their items are in place.
         let remembers = m.memory.is_some() || m.facts.as_ref().is_some_and(|f| f.memory.is_some());
         let memory = remembers.then(|| m.clone());
-        let tool = m.role == ROLE_TOOL;
+        // a spawn's result shows its delegation's latest state.
+        let spawn = m.role == ROLE_TOOL
+            && self
+                .state
+                .delegations
+                .iter()
+                .any(|d| d.call == m.tool_call_id);
         self.add_message(time, m);
         if let Some(m) = memory {
             self.index_memory(&m);
         }
-        // a spawn's call shows its delegation's latest state.
-        if tool {
+        if spawn {
             self.overlay_delegations(time);
         }
     }

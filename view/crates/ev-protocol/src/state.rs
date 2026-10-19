@@ -300,7 +300,14 @@ impl State {
                         || message.text
                             != format!(
                                 "Subagent {} on {} ({}):\n{}",
-                                d.child, d.machine, d.status, d.text
+                                d.child,
+                                if d.machine.is_empty() {
+                                    "this machine"
+                                } else {
+                                    &d.machine
+                                },
+                                d.status,
+                                d.text
                             )
                 })
             {

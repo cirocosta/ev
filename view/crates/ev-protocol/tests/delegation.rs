@@ -55,7 +55,7 @@ fn idle_result_updates_original_spawn_without_child_connection() {
     apply(
         &mut t,
         "message",
-        json!({"role":"user","delegation":child,"text":format!("Subagent {child} on  (done):\nresult")}),
+        json!({"role":"user","delegation":child,"text":format!("Subagent {child} on this machine (done):\nresult")}),
     );
     assert!(t.state.delegations[0].delivered);
     assert!(
@@ -158,7 +158,7 @@ fn accepted_input_resumes_paused_unfinished_delegations() {
         apply(
             &mut t,
             "message",
-            json!({"role":"user","delegation":child,"text":format!("Subagent {child} on  (done):\nresult")}),
+            json!({"role":"user","delegation":child,"text":format!("Subagent {child} on this machine (done):\nresult")}),
         );
         assert!(t.state.delegations[0].delivered);
     }
@@ -193,7 +193,7 @@ fn voice_input_resumes_delegation_and_generated_context_stays_hidden() {
         apply(
             &mut t,
             "message",
-            json!({"role":"user","delegation":child,"text":format!("Subagent {child} on  (done):\nchild finished")}),
+            json!({"role":"user","delegation":child,"text":format!("Subagent {child} on this machine (done):\nchild finished")}),
         );
         assert!(t.state.delegations[0].delivered);
         assert_eq!(t.turns().last().unwrap().items.len(), 0);
