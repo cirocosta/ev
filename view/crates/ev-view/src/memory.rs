@@ -22,6 +22,10 @@ use crate::theme;
 #[cfg(feature = "perf")]
 pub mod perf;
 
+/// How many facts a panel draws before it offers to show the rest: a
+/// page of 200 facts would take tens of milliseconds a frame.
+const SHOWN: usize = 40;
+
 /// How long a forgotten fact can be brought back with Undo.
 const UNDO_FOR: Duration = Duration::from_secs(10);
 
@@ -113,6 +117,8 @@ pub struct MemoryPanel {
     undo: Option<Undo>,
     /// The fact whose move choices show.
     moving: Option<String>,
+    /// Every fact shows, rather than the first `SHOWN`.
+    all: bool,
     /// Facts with a change on its way.
     busy: HashSet<String>,
     /// Counts the panel's renders, for tests of how often it redraws.
@@ -160,6 +166,7 @@ impl MemoryPanel {
             editing: None,
             undo: None,
             moving: None,
+            all: false,
             busy: HashSet::new(),
             renders: 0,
             settling: None,
@@ -680,8 +687,12 @@ impl Render for MemoryPanel {
                 _ => "Nothing remembered yet.",
             }));
         }
-        for row in shown {
+        let limit = if self.all { usize::MAX } else { SHOWN };
+        for row in shown.iter().take(limit) {
             body = body.child(self.row(row, now, &view));
+        }
+        if shown.len() > limit {
+            body = body.child(more_row(shown.len() - limit, &view));
         }
         if let Some(undo) = &self.undo {
             body = body.child(undo_row(&undo.fact, &view));
@@ -749,7 +760,7 @@ impl MemoryPanel {
                 d.child(Self::actions(f, &group, view))
             });
         let mut row_el = div()
-            .group(group.clone())
+            .group(group)
             .flex()
             .flex_col()
             .gap_0p5()
@@ -776,18 +787,18 @@ impl MemoryPanel {
                 .hover(|b| b.bg(theme::hover()))
                 .child(icons::icon(icon, 12., color))
         };
-        let (pin, mover, forget) = (view.clone(), view.clone(), view.clone());
-        let (a, b, c) = (f.id.clone(), f.id.clone(), f.id.clone());
-        let pin_color = if f.pinned {
-            theme::accent()
-        } else {
-            theme::faint()
-        };
         let hidden = |d: gpui::Stateful<Div>| {
             d.opacity(0.)
                 .group_hover(group.to_string(), |s| s.opacity(1.))
         };
-        let pin_button = button("pin", Icon::Pin, pin_color)
+        let (pin, mover, forget) = (view.clone(), view.clone(), view.clone());
+        let (a, b, c) = (f.id.clone(), f.id.clone(), f.id.clone());
+        let color = if f.pinned {
+            theme::accent()
+        } else {
+            theme::faint()
+        };
+        let pin_button = button("pin", Icon::Pin, color)
             .on_click(move |_, _, cx| pin.update(cx, |p, cx| p.toggle_pin(&a, cx)));
         div()
             .flex_none()
@@ -1048,6 +1059,26 @@ fn editor_box(editor: &Entity<Editor>, saving: bool) -> Div {
         .text_color(theme::text())
         .when(saving, |d| d.opacity(0.6))
         .child(editor.clone())
+}
+
+/// A quiet row that shows the facts past the first `SHOWN`.
+fn more_row(hidden: usize, view: &Entity<MemoryPanel>) -> AnyElement {
+    let view = view.clone();
+    clickable("fact-more")
+        .h(px(22.))
+        .flex()
+        .items_center()
+        .text_xs()
+        .text_color(theme::muted())
+        .hover(|r| r.text_color(theme::link()))
+        .on_click(move |_, _, cx| {
+            view.update(cx, |p, cx| {
+                p.all = true;
+                cx.notify();
+            });
+        })
+        .child(format!("Show {hidden} more"))
+        .into_any_element()
 }
 
 /// The fact just forgotten, with Undo.

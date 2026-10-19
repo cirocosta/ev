@@ -1,5 +1,6 @@
 //! Cases for `ev-view perf` on memory: a project page of 200 facts, the
-//! most a scope holds, with proposals, drawn first and after a change.
+//! most a scope holds (40 draw until the reader asks for all), with
+//! proposals, drawn first and after a change.
 
 use std::time::Duration;
 
@@ -11,9 +12,9 @@ use super::{MemoryPanel, Scope};
 use crate::bench::{self, Case};
 
 pub const CASES: &[Case] = &[
-    Case::new("memory.first_frame", 40_000, first_frame),
+    Case::new("memory.first_frame", 20_000, first_frame),
     // a fact that changed elsewhere: the panel lists again and redraws.
-    Case::new("memory.update", 6_000, update),
+    Case::new("memory.update", 4_000, update),
 ];
 
 const FACTS: usize = 200;
