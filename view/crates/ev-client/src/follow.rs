@@ -124,6 +124,67 @@ impl Client {
     }
 }
 
+/// How long following a server-wide stream waits before it reconnects,
+/// at first and at most.
+const LINES_FIRST_DELAY: Duration = Duration::from_millis(500);
+const LINES_MAX_DELAY: Duration = Duration::from_secs(10);
+
+impl Client {
+    /// Follows the NDJSON stream at `path`, which messages call `what`,
+    /// reconnecting with a growing delay when the connection drops, until
+    /// the handler breaks or the server refuses. `decode` makes a line a
+    /// signal, or `None` to skip it; `lost` makes the signal of a dropped
+    /// connection.
+    pub(crate) fn follow_lines<S>(
+        &self,
+        (path, what): (&str, &str),
+        mut decode: impl FnMut(&str) -> Result<Option<S>, Error>,
+        lost: fn(String) -> S,
+        mut handle: impl FnMut(S) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        let mut delay = LINES_FIRST_DELAY;
+        loop {
+            let err = match self.stream(path) {
+                Ok(body) => {
+                    delay = LINES_FIRST_DELAY;
+                    match lines(body, what, &mut decode, &mut handle) {
+                        Ok(()) => return Ok(()),
+                        Err(err) => err,
+                    }
+                }
+                Err(err @ Error::Refused { .. }) => return Err(err),
+                Err(err) => err,
+            };
+            if handle(lost(err.to_string())).is_break() {
+                return Ok(());
+            }
+            std::thread::sleep(delay);
+            delay = (delay * 2).min(LINES_MAX_DELAY);
+        }
+    }
+}
+
+/// Hands each decoded line of one connection to `handle`.
+fn lines<S>(
+    body: impl BufRead,
+    what: &str,
+    decode: &mut impl FnMut(&str) -> Result<Option<S>, Error>,
+    handle: &mut impl FnMut(S) -> ControlFlow<()>,
+) -> Result<(), Error> {
+    for line in body.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(signal) = decode(&line)?
+            && handle(signal).is_break()
+        {
+            return Ok(());
+        }
+    }
+    Err(ended(what))
+}
+
 /// The sequence number of a line that is JSON but not a readable event.
 fn unreadable_seq(line: &str) -> Option<u64> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
