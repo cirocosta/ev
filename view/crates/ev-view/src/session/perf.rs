@@ -53,6 +53,7 @@ pub const CASES: &[Case] = &[
     Case::new("diagram.large_state", 60_000, |_| {
         large_layouts(&large_state())
     }),
+    Case::new("diagram.large_er", 60_000, |_| large_layouts(&large_er())),
     // a frame of diagrams laid out only tessellates their paths.
     Case::new("diagram.scroll", 1_000, diagram_scroll),
     // refs: an answer with more refs than a server keeps streams like any
@@ -714,6 +715,17 @@ fn example_diagrams() -> Vec<(String, String)> {
             case["source"].as_str().unwrap().to_string(),
         ));
     }
+    let ers = format!(
+        "{}/../ev-mermaid/tests/pele/er.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let ers: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(ers).unwrap()).unwrap();
+    for (i, case) in ers.iter().enumerate() {
+        out.push((
+            format!("er/{i:02}"),
+            case["source"].as_str().unwrap().to_string(),
+        ));
+    }
     out.push((
         "pele/subgraphs".into(),
         "flowchart LR\n  outside --> subgraph1\n  outside --> top2\n  subgraph subgraph1\n    top1[top] --> bottom1[bottom]\n  end\n  subgraph subgraph2\n    top2[top] --> bottom2[bottom]\n  end\n".into(),
@@ -784,6 +796,48 @@ fn large_state() -> String {
         } else {
             let _ = writeln!(s, "  s{a} --> s{b}");
         }
+    }
+    s
+}
+
+/// An ER diagram near the limits: 300 entities of three attributes each,
+/// in 10 subgraphs, and 700 relationships, a tenth of them labeled; about
+/// 42 KB of the 50 KB a diagram may take.
+fn large_er() -> String {
+    let mut state = 13u64;
+    let mut next = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % n
+    };
+    let cards = ["||", "|o", "}o", "}|"];
+    let ends = ["||", "o|", "o{", "|{"];
+    let mut s = String::from("erDiagram\n");
+    for g in 0..10 {
+        let _ = writeln!(s, "  subgraph area{g} [Area {g}]");
+        for e in 0..30 {
+            let n = g * 30 + e;
+            let _ = writeln!(s, "    E{n} {{");
+            for a in 0..3 {
+                let key = if a == 0 { " PK" } else { "" };
+                let _ = writeln!(s, "      string field{a}{key}");
+            }
+            s.push_str("    }\n");
+        }
+        s.push_str("  end\n");
+    }
+    for r in 0..700 {
+        let a = next(300);
+        let b = (a + 1 + next(40)) % 300;
+        let (from, to) = (cards[r % 4], ends[(r / 4) % 4]);
+        let link = if r % 3 == 0 { ".." } else { "--" };
+        let label = if r % 10 == 0 {
+            format!("\"rel {r}\"")
+        } else {
+            "has".into()
+        };
+        let _ = writeln!(s, "  E{a} {from}{link}{to} E{b} : {label}");
     }
     s
 }
