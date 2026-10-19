@@ -4,6 +4,7 @@ mod activity;
 mod attention;
 #[cfg(feature = "perf")]
 mod bench;
+mod border;
 mod cards;
 mod changes;
 mod cli;

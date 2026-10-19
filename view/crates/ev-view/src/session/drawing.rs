@@ -13,6 +13,7 @@ use super::rows::{
     tool_view,
 };
 use super::{Key, SessionView};
+use crate::border;
 use crate::cards;
 use crate::diff;
 use crate::markdown::{self, Block};
@@ -468,14 +469,16 @@ impl SessionView {
         } else {
             6.
         };
-        let hung = div()
-            .ml(px(cards::MARK_CENTER))
-            .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
-            .border_l_1()
-            .border_color(theme::border())
-            .pt(px(top))
-            .child(body)
-            .into_any_element();
+        let hung = border::single(
+            div()
+                .ml(px(cards::MARK_CENTER))
+                .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
+                .border_l_1()
+                .border_color(theme::border())
+                .pt(px(top))
+                .child(body),
+        )
+        .into_any_element();
         pad(hung, 0.)
     }
 
@@ -649,12 +652,14 @@ fn prompt(turn: &Turn) -> &str {
 
 /// Calls inside an open run hang from a rule under its chevron.
 fn nest(body: AnyElement) -> AnyElement {
-    div()
-        .ml(px(14.))
-        .pl(px(8.))
-        .border_l_1()
-        .border_color(theme::border())
-        .pt(px(2.))
-        .child(body)
-        .into_any_element()
+    border::single(
+        div()
+            .ml(px(14.))
+            .pl(px(8.))
+            .border_l_1()
+            .border_color(theme::border())
+            .pt(px(2.))
+            .child(body),
+    )
+    .into_any_element()
 }

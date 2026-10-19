@@ -470,30 +470,32 @@ pub(super) fn render(
         } else {
             (Face::Regular, theme::text(), CELL_TEXT)
         };
-        div()
-            .flex()
-            .text_size(px(size))
-            .when(rule_below, |d| d.border_b_1().border_color(rule(header)))
-            .children(
-                cells
-                    .iter()
-                    .zip(&columns)
-                    .enumerate()
-                    .map(|(c, (cell, w))| {
-                        let cell_div = div()
-                            .flex_none()
-                            .w(px(*w))
-                            .py(px(ROW_PAD))
-                            .when(c > 0, |d| d.pl(px(GAP / 2.)))
-                            .when(c + 1 < count, |d| d.pr(px(GAP / 2.)));
-                        match aligns.get(c) {
-                            Some(Align::Center) => cell_div.text_center(),
-                            Some(Align::Right) => cell_div.text_right(),
-                            _ => cell_div,
-                        }
-                        .child(filled(cell, base, color))
-                    }),
-            )
+        crate::border::single(
+            div()
+                .flex()
+                .text_size(px(size))
+                .when(rule_below, |d| d.border_b_1().border_color(rule(header)))
+                .children(
+                    cells
+                        .iter()
+                        .zip(&columns)
+                        .enumerate()
+                        .map(|(c, (cell, w))| {
+                            let cell_div = div()
+                                .flex_none()
+                                .w(px(*w))
+                                .py(px(ROW_PAD))
+                                .when(c > 0, |d| d.pl(px(GAP / 2.)))
+                                .when(c + 1 < count, |d| d.pr(px(GAP / 2.)));
+                            match aligns.get(c) {
+                                Some(Align::Center) => cell_div.text_center(),
+                                Some(Align::Right) => cell_div.text_right(),
+                                _ => cell_div,
+                            }
+                            .child(filled(cell, base, color))
+                        }),
+                ),
+        )
     };
     let mut hasher = DefaultHasher::new();
     for cell in head {

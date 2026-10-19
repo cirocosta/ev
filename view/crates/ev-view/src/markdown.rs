@@ -863,13 +863,15 @@ pub fn list_item(start: Option<u64>, index: usize, body: AnyElement) -> gpui::Di
 }
 
 fn quote(blocks: &[Block], diagrams: &Diagrams) -> AnyElement {
-    div()
-        .pl_3()
-        .border_l_2()
-        .border_color(theme::border())
-        .text_color(theme::muted())
-        .child(render(blocks, diagrams))
-        .into_any_element()
+    crate::border::single(
+        div()
+            .pl_3()
+            .border_l_2()
+            .border_color(theme::border())
+            .text_color(theme::muted())
+            .child(render(blocks, diagrams)),
+    )
+    .into_any_element()
 }
 
 fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
