@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use ev_client::{SessionShells, Shell};
 use gpui::{Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
-use crate::cards::{chevron, clickable};
+use crate::cards::{chevron, link_button, row_button};
 use crate::machine::MachineView;
 use crate::projects::{heading, note};
 use crate::session::{OpenSession, short};
@@ -24,7 +24,7 @@ impl Expanded {
     }
 
     pub fn contains(&self, session: &str, shell: &str) -> bool {
-        self.0.contains(&(session.to_string(), shell.to_string()))
+        self.0.iter().any(|(s, c)| s == session && c == shell)
     }
 
     pub fn retain(&mut self, sessions: &[SessionShells]) {
@@ -78,6 +78,17 @@ fn elapsed(shell: &Shell, now: ev_protocol::Time) -> String {
     })
 }
 
+/// A command's right-hand note: how long it runs, and whether only the
+/// processes it left in the background still do.
+fn meta(shell: &Shell, now: ev_protocol::Time) -> String {
+    let elapsed = elapsed(shell, now);
+    match (shell.running, elapsed.is_empty()) {
+        (true, _) => elapsed,
+        (false, true) => "In background".into(),
+        (false, false) => format!("In background \u{b7} {elapsed}"),
+    }
+}
+
 pub fn section(
     machine: &str,
     sessions: &[SessionShells],
@@ -86,7 +97,7 @@ pub fn section(
     cx: &mut Context<MachineView>,
 ) -> Div {
     let total = count(sessions);
-    let mut body = div().min_w_0().flex().flex_col().gap_3().child(heading(
+    let body = div().min_w_0().flex().flex_col().gap_3().child(heading(
         "Running commands",
         if total == 0 {
             String::new()
@@ -110,8 +121,7 @@ pub fn section(
         }
         groups = groups.child(group);
     }
-    body = body.child(groups);
-    body
+    body.child(groups)
 }
 
 fn session_row(
@@ -123,18 +133,13 @@ fn session_row(
         machine: machine.to_string(),
         session: session.id.clone(),
     };
-    clickable(gpui::ElementId::Name(
-        format!("command-session/{}", session.id).into(),
-    ))
+    row_button(
+        gpui::ElementId::Name(format!("command-session/{}", session.id).into()),
+        32.,
+    )
     .min_w_0()
-    .flex()
-    .items_center()
     .gap_3()
-    .px_2()
-    .py_1p5()
-    .rounded_md()
     .text_sm()
-    .hover(|row| row.bg(theme::hover()))
     .on_click(cx.listener(move |_, _, _, cx| cx.emit(request.clone())))
     .child(div().flex_1().min_w_0().truncate().child(title(session)))
     .child(
@@ -155,17 +160,12 @@ fn shell_row(
 ) -> Div {
     let session_id = session.id.clone();
     let shell_id = shell.id.clone();
-    let mut row = clickable(gpui::ElementId::Name(
-        format!("command/{session_id}/{shell_id}").into(),
-    ))
+    let row = row_button(
+        gpui::ElementId::Name(format!("command/{session_id}/{shell_id}").into()),
+        32.,
+    )
     .min_w_0()
-    .flex()
-    .items_center()
     .gap_2()
-    .px_2()
-    .py_2()
-    .rounded_md()
-    .hover(|row| row.bg(theme::hover()))
     .on_click(cx.listener(move |this, _, _, cx| {
         this.commands.toggle(session_id.clone(), shell_id.clone());
         cx.notify();
@@ -180,27 +180,19 @@ fn shell_row(
             .text_xs()
             .text_color(theme::muted())
             .child(preview(&shell.command)),
-    );
-    row = row.child(
+    )
+    .child(
         div()
             .flex_none()
             .text_xs()
             .text_color(theme::faint())
-            .child(elapsed(shell, now)),
+            .child(meta(shell, now)),
     );
     div()
         .min_w_0()
         .flex()
         .flex_col()
         .child(row)
-        .children((!shell.running).then(|| {
-            div()
-                .ml(px(30.))
-                .mb_1()
-                .text_xs()
-                .text_color(theme::muted())
-                .child("Background processes remain")
-        }))
         .children(open.then(|| detail(session, shell, cx)))
 }
 
@@ -225,12 +217,11 @@ fn detail(session: &SessionShells, shell: &Shell, cx: &mut Context<MachineView>)
         ));
     }
     let session_id = session.id.clone();
-    let open_session = clickable(gpui::ElementId::Name(
+    let open_session = link_button(gpui::ElementId::Name(
         format!("command-open/{}/{}", session.id, shell.id).into(),
     ))
+    .mx(px(-4.))
     .text_xs()
-    .text_color(theme::muted())
-    .hover(|link| link.text_color(theme::accent()))
     .on_click(cx.listener(move |this, _, _, cx| {
         cx.emit(OpenSession {
             machine: this.machine.clone(),
@@ -240,7 +231,7 @@ fn detail(session: &SessionShells, shell: &Shell, cx: &mut Context<MachineView>)
     .child("View full command and output in session");
     div()
         .min_w_0()
-        .ml(px(23.))
+        .ml(px(10.))
         .mr_2()
         .mb_2()
         .pl_3()
@@ -276,7 +267,7 @@ fn detail(session: &SessionShells, shell: &Shell, cx: &mut Context<MachineView>)
                 .text_color(theme::faint())
                 .child(facts.join(" · ")),
         )
-        .child(open_session)
+        .child(div().flex().child(open_session))
 }
 
 #[cfg(test)]
@@ -362,6 +353,11 @@ mod tests {
         assert_eq!(elapsed(&s, now), "0.0s elapsed");
         s.started = Some(now - chrono::Duration::seconds(125));
         assert_eq!(elapsed(&s, now), "2m 5s elapsed");
+        assert_eq!(meta(&s, now), "2m 5s elapsed");
+        s.running = false;
+        assert_eq!(meta(&s, now), "In background \u{b7} 2m 5s elapsed");
+        s.started = None;
+        assert_eq!(meta(&s, now), "In background");
     }
 
     #[test]
