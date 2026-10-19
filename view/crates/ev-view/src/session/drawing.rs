@@ -230,7 +230,7 @@ impl SessionView {
             }) => {
                 let blocks = self.blocks(key, text);
                 let mut diagrams = self.diagrams(key, view);
-                if key.call.is_none() && !marks.is_empty() {
+                if !marks.is_empty() {
                     diagrams.refs = self.refs(key, text, marks, view);
                 }
                 let markdown = if top {
@@ -550,7 +550,30 @@ impl SessionView {
             .borrow_mut()
             .entry(key)
             .or_insert_with(|| {
-                let tips = refs::tips(&self.transcript, text, marks);
+                let transcript = key
+                    .call
+                    .and_then(|call| self.children.get(&call))
+                    .map_or(&self.transcript, |c| &c.transcript);
+                let mut tips = refs::tips(transcript, text, marks);
+                let files: std::collections::HashMap<_, _> = marks
+                    .iter()
+                    .filter(|m| {
+                        m.kind == ev_protocol::MARK_FILE
+                            && m.invalid.is_empty()
+                            && !m.path.is_empty()
+                    })
+                    .map(|m| (m.src[0], (m.path.clone(), m.line)))
+                    .collect();
+                for (at, (path, _)) in &files {
+                    tips.insert(
+                        *at,
+                        markdown::RefTip {
+                            command: path.clone().into(),
+                            status: "Open in native editor".into(),
+                            excerpt: Vec::new(),
+                        },
+                    );
+                }
                 if tips.is_empty() {
                     return None;
                 }
@@ -559,6 +582,10 @@ impl SessionView {
                 Some(Rc::new(markdown::Refs {
                     tips,
                     open: Rc::new(move |at, _, cx| {
+                        if let Some((path, line)) = files.get(&at) {
+                            view.update(cx, |v, cx| v.open_file(key, path, *line, cx));
+                            return;
+                        }
                         let Some(call) = calls.get(&at) else {
                             return;
                         };

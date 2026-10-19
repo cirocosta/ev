@@ -78,6 +78,7 @@ impl SessionView {
     /// Shows or hides the Changes view; showing it asks every session's
     /// server for its net changes.
     pub fn toggle_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.visible = false;
         self.changing.open = !self.changing.open;
         self.changing.forget();
         self.sync_children(cx);
@@ -524,9 +525,33 @@ impl SessionView {
                     .flex_none()
                     .text_xs()
                     .text_color(theme::faint())
-                    .child(format!("by {}", who.join(", "))),
+                    .child(format!(
+                        "by {}{}",
+                        who.join(", "),
+                        if file.steps.iter().any(|s| s.human) {
+                            " (includes human edits)"
+                        } else {
+                            ""
+                        }
+                    )),
             )
             .child(div().flex_1())
+            .child({
+                let view = view.clone();
+                let source = &model.sources[file.sources[0]];
+                let key = Key {
+                    call: source.call,
+                    entry: 0,
+                    item: 0,
+                };
+                let path = file.path.clone();
+                cards::clickable("edit-file")
+                    .text_xs()
+                    .child("Edit")
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |v, cx| v.open_file(key, &path, 1, cx));
+                    })
+            })
             .child(tab("tab-net", "Net", false))
             .child(tab("tab-steps", "Steps", true))
             .into_any_element()
@@ -629,9 +654,13 @@ impl SessionView {
         };
         let who = model.sources.get(s.source);
         let label = who.map_or("", |w| w.label.as_str());
-        let turn = match who.and_then(|w| w.call) {
-            None => format!("turn {}", self.turn_number(s.entry)),
-            Some(_) => "its subagent".into(),
+        let turn = if s.human {
+            "human file edit".into()
+        } else {
+            match who.and_then(|w| w.call) {
+                None => format!("turn {}", self.turn_number(s.entry)),
+                Some(_) => "its subagent".into(),
+            }
         };
         let jump = {
             let view = view.clone();

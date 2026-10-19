@@ -201,6 +201,10 @@ pub struct Child {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Note {
+    FileEdit {
+        time: Time,
+        edit: crate::FileEdit,
+    },
     Discard {
         time: Time,
         text: String,
@@ -282,6 +286,14 @@ impl Transcript {
             return false;
         }
         match e.kind.as_str() {
+            crate::TYPE_FILE_EDIT => {
+                if let Some(edit) = &e.file_edit {
+                    self.note(Note::FileEdit {
+                        time: e.time,
+                        edit: (**edit).clone(),
+                    });
+                }
+            }
             TYPE_INPUT => {
                 if let Some(input) = &e.input {
                     if let Some(review) = &input.review {

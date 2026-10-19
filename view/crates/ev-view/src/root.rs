@@ -58,6 +58,7 @@ pub struct Root {
     clients: Clients,
     selected: Option<(String, String)>,
     session: Option<Entity<SessionView>>,
+    retained: HashMap<Key, Entity<SessionView>>,
     /// A session to open once a machine lists it.
     open: Option<Wanted>,
     /// Why the last request to open a session failed.
@@ -219,6 +220,7 @@ impl Root {
             clients: Clients::default(),
             selected: None,
             session: None,
+            retained: HashMap::new(),
             open: open.map(|prefix| Wanted {
                 machine: None,
                 prefix,
@@ -296,7 +298,18 @@ impl Root {
 
     /// Follows the window's activation, so that what the reader sees is
     /// read and what they miss may reach macOS.
+    pub fn has_dirty_files(&self, cx: &gpui::App) -> bool {
+        self.retained
+            .values()
+            .any(|view| view.read(cx).file_blocks_close(cx))
+    }
+
     pub fn watch_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            root.upgrade()
+                .is_none_or(|root| !root.read(cx).has_dirty_files(cx))
+        });
         let activation = cx.observe_window_activation(window, |root, window, cx| {
             root.tell_focus(Some(window.is_window_active()), cx);
         });
@@ -474,5 +487,53 @@ impl Root {
             ms.iter()
                 .any(|m| m.server.machine == machine && m.stale.is_some())
         })
+    }
+}
+
+#[cfg(test)]
+mod file_retention_tests {
+    use super::*;
+
+    #[test]
+    fn switching_sessions_reuses_the_original_view_entity() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root
+        });
+        root.update(&mut cx, |root, cx| {
+            let first = (String::from("mac"), format!("{:032x}", 5));
+            let second = (String::from("mac"), format!("{:032x}", 6));
+            root.select(
+                first.0.clone(),
+                first.1.clone(),
+                root.client(&first.0).unwrap(),
+                cx,
+            );
+            let original = root.session.clone().unwrap();
+            root.select(
+                second.0.clone(),
+                second.1.clone(),
+                root.client(&second.0).unwrap(),
+                cx,
+            );
+            assert_ne!(
+                root.session.as_ref().unwrap().entity_id(),
+                original.entity_id()
+            );
+            root.select(
+                first.0.clone(),
+                first.1.clone(),
+                root.client(&first.0).unwrap(),
+                cx,
+            );
+            assert_eq!(
+                root.session.as_ref().unwrap().entity_id(),
+                original.entity_id()
+            );
+            assert_eq!(root.retained.len(), 2);
+        });
     }
 }

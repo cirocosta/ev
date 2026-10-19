@@ -111,6 +111,10 @@ fn note_line(note: &Note) -> String {
     match note {
         Note::Discard { text, reason, .. } => format!("discarded {:?}: {reason}", one_line(text)),
         Note::Compact { .. } => "earlier messages compacted".to_string(),
+        Note::FileEdit { edit, .. } => format!(
+            "Human edit by {}: {} (+{}, -{})",
+            edit.client, edit.edit.path, edit.edit.added, edit.edit.removed
+        ),
         Note::Close { .. } => "session closed".to_string(),
         Note::Voice { voice, .. } => match voice.action.as_str() {
             ev_protocol::VOICE_UTTERANCE => {

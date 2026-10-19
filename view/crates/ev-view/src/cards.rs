@@ -1291,6 +1291,10 @@ pub fn note(note: &Note) -> AnyElement {
     let text = match note {
         Note::Discard { text, reason, .. } => format!("Discarded {text:?}: {reason}"),
         Note::Compact { .. } => "Earlier messages compacted for the model".into(),
+        Note::FileEdit { edit, .. } => format!(
+            "Human edit by {}: {} (+{}, -{})",
+            edit.client, edit.edit.path, edit.edit.added, edit.edit.removed
+        ),
         Note::Close { .. } => "Session closed".into(),
         Note::Voice { voice, .. } => voice_note(voice),
         Note::Error(err) => format!("Could not read {err}"),

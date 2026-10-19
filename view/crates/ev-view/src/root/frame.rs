@@ -43,6 +43,16 @@ impl Render for Root {
         self.show_meter(cx);
         div()
             .track_focus(&self.focus)
+            .on_action(cx.listener(|root, _: &crate::Quit, _, cx| {
+                if root.has_dirty_files(cx) {
+                    root.notice =
+                        Some("Save or explicitly discard all file drafts before quitting".into());
+                    cx.notify();
+                } else {
+                    // the settings window may hold unsaved edits too.
+                    crate::settings::quit(cx);
+                }
+            }))
             .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
                 root.next_needing_you(cx);
             }))

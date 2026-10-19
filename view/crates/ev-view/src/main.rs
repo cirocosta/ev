@@ -16,6 +16,7 @@ mod diff;
 mod dump;
 mod editor;
 mod feed;
+mod file_editor;
 mod flame;
 mod goal;
 mod icons;
@@ -137,6 +138,7 @@ fn open_window(open: Option<String>, settings_only: bool) {
                 KeyBinding::new("cmd-shift-v", voice::ToggleVoice, None),
             ]);
             cx.bind_keys(editor::bindings());
+            cx.bind_keys(file_editor::bindings());
             cx.set_menus(vec![
                 Menu {
                     name: "ev-view".into(),
