@@ -28,6 +28,7 @@ mod project;
 mod routines;
 mod rows;
 mod sidebar;
+mod starting;
 
 use crate::attention::{self, Halos, Seen, Spots};
 use crate::crumbs::Reveal;
@@ -63,6 +64,9 @@ pub struct Root {
     open: Option<Wanted>,
     /// Why the last request to open a session failed.
     notice: Option<String>,
+    starting: HashMap<String, starting::Pending>,
+    composer_focus: Option<gpui::EntityId>,
+    preparing_id: Option<String>,
     project_attempt: Option<project::Attempt>,
     retained_projects: Vec<project::Attempt>,
     project_preparing: Option<Task<()>>,
@@ -263,6 +267,9 @@ impl Root {
                 prefix,
             }),
             notice: None,
+            starting: HashMap::new(),
+            composer_focus: None,
+            preparing_id: None,
             project_attempt: None,
             retained_projects: Vec::new(),
             project_preparing: None,

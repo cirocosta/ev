@@ -30,6 +30,60 @@ pub(super) struct Slash {
 }
 
 impl SessionView {
+    pub(crate) fn has_local_work(&self, cx: &gpui::App) -> bool {
+        self.file_blocks_close(cx)
+            || !self.editor.read(cx).text().is_empty()
+            || !self.sending.is_empty()
+            || self.unsent.is_some()
+            || !self.initial_unsent.is_empty()
+            || !self.handoff_draft.is_empty()
+            || !self.attaching.pending.is_empty()
+    }
+
+    /// Transfers the first prompt without interpreting slash commands or changing its ID.
+    pub(crate) fn accept_initial(
+        &mut self,
+        input: Option<Input>,
+        draft: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.unsent.is_some() || self.editor_sends > 0 {
+            append_draft(&mut self.handoff_draft, draft);
+        } else {
+            let mut text = self.editor.read(cx).text().to_owned();
+            append_draft(&mut text, draft);
+            self.set_box(&text, cx);
+        }
+        if let Some(input) = input {
+            self.submit_initial(input, false);
+        }
+        cx.notify();
+    }
+
+    /// The first prompt never returns to the box: it already holds the next draft.
+    fn submit_initial(&mut self, input: Input, claim: bool) {
+        self.sending.push(input.clone());
+        let sent = input.clone();
+        self.run(
+            claim,
+            move |client, session| client.submit(session, &sent),
+            move |view, result, _| {
+                let Err(err) = result else { return };
+                view.sending.retain(|s| s.id != input.id);
+                if view.transcript.state.seen(&input.id) {
+                    return;
+                }
+                if err.code() == Some("not_controller") {
+                    view.steering.taken();
+                }
+                view.notice = Some(format!(
+                    "Could not send first prompt: {err}. Press Send to retry; your next draft is unchanged."
+                ));
+                view.initial_unsent.push(input);
+            },
+        );
+    }
+
     /// Keys of the box: Enter sends, Esc stops the turn, and while the
     /// box holds a command, keys pick among its suggestions. The send
     /// button and the suggestions follow what the box holds.
@@ -67,7 +121,10 @@ impl SessionView {
     pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
         // a command runs instead; the button that takes control
         // confirms it as a second Enter would.
-        if let Some(items) = &self.slash.items {
+        self.initial_unsent
+            .retain(|input| !self.transcript.state.seen(&input.id));
+        let retrying = !self.initial_unsent.is_empty();
+        if !retrying && let Some(items) = &self.slash.items {
             if let Some(Suggestion {
                 pick: Pick::Run(command),
                 ..
@@ -82,10 +139,14 @@ impl SessionView {
         let text = self.editor.read(cx).text().trim().to_string();
         // drafts go as a review, with the box as its summary.
         let review = self.review(&text);
-        if text.is_empty() && review.is_none() && self.attaching.pending.is_empty() {
+        if !retrying && text.is_empty() && review.is_none() && self.attaching.pending.is_empty() {
             return;
         }
-        let attachments = match self.attaching.ready() {
+        let attachments = match if retrying {
+            Ok(Vec::new())
+        } else {
+            self.attaching.ready()
+        } {
             Ok(attachments) => attachments,
             Err(why) => {
                 self.notice = Some(why);
@@ -112,6 +173,12 @@ impl SessionView {
         };
         self.confirm = None;
         self.notice = None;
+        if retrying {
+            let input = self.initial_unsent.remove(0);
+            self.submit_initial(input, claim);
+            cx.notify();
+            return;
+        }
         // text that failed to send keeps its id, so a send that reached
         // the server after all is not recorded twice.
         let id = match self.unsent.take() {
@@ -133,6 +200,7 @@ impl SessionView {
         let sent = input.clone();
         // a picked model or effort applies from this message on.
         let change = self.change();
+        self.editor_sends += 1;
         self.run(
             claim,
             move |client, session| {
@@ -142,7 +210,9 @@ impl SessionView {
                 client.submit(session, &sent)
             },
             move |view, result, cx| {
+                view.editor_sends -= 1;
                 if result.is_ok() {
+                    view.restore_handoff_draft(cx);
                     view.choice = ev_protocol::Change::default();
                     if let Some(review) = &input.review {
                         view.reviewed(review, cx);
@@ -154,6 +224,15 @@ impl SessionView {
         cx.notify();
     }
 
+    fn restore_handoff_draft(&mut self, cx: &mut Context<Self>) {
+        if self.unsent.is_some() || self.editor_sends > 0 || self.handoff_draft.is_empty() {
+            return;
+        }
+        let mut text = self.editor.read(cx).text().to_owned();
+        append_draft(&mut text, &std::mem::take(&mut self.handoff_draft));
+        self.set_box(&text, cx);
+    }
+
     /// Takes a failed send back into the box, unless the server recorded it.
     fn sent(&mut self, input: Input, result: Outcome, cx: &mut Context<Self>) {
         // a sent input leaves the list when the server records it.
@@ -161,6 +240,7 @@ impl SessionView {
         self.sending.retain(|s| s.id != input.id);
         // the request failed on its way back, but the input arrived.
         if self.transcript.state.seen(&input.id) {
+            self.restore_handoff_draft(cx);
             return;
         }
         let typed = self.editor.read(cx).text().trim().to_string();
@@ -499,7 +579,8 @@ impl SessionView {
     /// The box and what sits around it.
     pub(super) fn composer(&self, view: &Entity<Self>, cx: &mut Context<Self>) -> AnyElement {
         let (model, effort) = self.picked();
-        let empty = self.editor.read(cx).text().trim().is_empty()
+        let empty = self.initial_unsent.is_empty()
+            && self.editor.read(cx).text().trim().is_empty()
             && self.draft_count() == 0
             && self.attaching.pending.is_empty();
         let chips = self.chips(empty);
@@ -530,6 +611,17 @@ impl SessionView {
     }
 }
 
+// keep both drafts; never merge into a failed input's retry payload.
+fn append_draft(text: &mut String, draft: &str) {
+    if draft.is_empty() {
+        return;
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(draft);
+}
+
 pub(super) const PLACEHOLDER: &str = "Send a message";
 
 /// A count of images in words.
@@ -546,6 +638,153 @@ mod tests {
     use super::*;
     use gpui::AppContext as _;
     use serde_json::json;
+
+    #[test]
+    fn handoff_preserves_both_drafts_without_changing_failed_input() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        view.update(&mut cx, |view, cx| {
+            view.set_box("existing draft", cx);
+            view.accept_initial(None, "pending draft", cx);
+            assert_eq!(view.editor.read(cx).text(), "existing draft\npending draft");
+            view.set_box("failed payload", cx);
+            view.unsent = Some(Input {
+                id: "failed-stable-id".into(),
+                text: "failed payload".into(),
+                ..Default::default()
+            });
+            view.accept_initial(None, "protected pending draft", cx);
+            assert_eq!(view.editor.read(cx).text(), "failed payload");
+            view.send(false, false, cx);
+            assert_eq!(view.sending.last().unwrap().id, "failed-stable-id");
+            assert_eq!(view.sending.last().unwrap().text, "failed payload");
+            assert_eq!(view.handoff_draft, "protected pending draft");
+            view.accept_initial(None, "inflight draft", cx);
+            assert_eq!(
+                view.editor.read(cx).text(),
+                "",
+                "handoff cannot enter an in-flight retry's editor"
+            );
+            assert_eq!(
+                view.handoff_draft,
+                "protected pending draft\ninflight draft"
+            );
+        });
+        cx.run_until_parked();
+        view.update(&mut cx, |view, cx| {
+            assert_eq!(view.unsent.as_ref().unwrap().id, "failed-stable-id");
+            assert_eq!(view.editor.read(cx).text(), "failed payload");
+            assert_eq!(
+                view.handoff_draft,
+                "protected pending draft\ninflight draft"
+            );
+            // simulate successful retry, which releases the protected draft.
+            view.unsent = None;
+            view.set_box("", cx);
+            view.restore_handoff_draft(cx);
+            assert_eq!(
+                view.editor.read(cx).text(),
+                "protected pending draft\ninflight draft"
+            );
+            assert_eq!(view.handoff_draft, "");
+            let old = Input {
+                id: "old-initial".into(),
+                text: "old".into(),
+                ..Default::default()
+            };
+            view.initial_unsent.push(old);
+            view.accept_initial(
+                Some(Input {
+                    id: "new-initial".into(),
+                    text: "queued prompt".into(),
+                    mode: QUEUE.into(),
+                    ..Default::default()
+                }),
+                "next draft",
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.update(&mut cx, |view, cx| {
+            assert_eq!(view.initial_unsent.len(), 2);
+            assert_eq!(view.initial_unsent[0].id, "old-initial");
+            assert_eq!(view.initial_unsent[1].id, "new-initial");
+            assert_eq!(view.initial_unsent[1].text, "queued prompt");
+            assert_eq!(view.initial_unsent[1].mode, QUEUE);
+            assert_eq!(
+                view.editor.read(cx).text(),
+                "protected pending draft\ninflight draft\nnext draft"
+            );
+            view.send(false, false, cx);
+            assert_eq!(view.sending.last().unwrap().id, "old-initial");
+            view.send(false, false, cx);
+            assert_eq!(view.sending.last().unwrap().id, "new-initial");
+            assert_eq!(
+                view.editor.read(cx).text(),
+                "protected pending draft\ninflight draft\nnext draft"
+            );
+        });
+    }
+
+    #[test]
+    fn initial_failure_retries_same_input_without_touching_next_draft() {
+        let mut cx = gpui::TestAppContext::single();
+        let input = Input {
+            id: "initial-stable-id".into(),
+            text: "first prompt".into(),
+            mode: QUEUE.into(),
+            ..Default::default()
+        };
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.accept_initial(Some(input.clone()), "next draft", cx);
+            view
+        });
+        cx.run_until_parked();
+        view.update(&mut cx, |view, cx| {
+            assert_eq!(view.editor.read(cx).text(), "next draft");
+            assert_eq!(view.sending, [] as [Input; 0]);
+            view.send(false, false, cx);
+            let retried = view.sending.last().expect("initial input is retryable");
+            assert_eq!(retried.id, input.id);
+            assert_eq!(retried.text, input.text);
+            assert_eq!(retried.mode, QUEUE);
+            assert_eq!(view.editor.read(cx).text(), "next draft");
+        });
+        cx.run_until_parked();
+        view.update(&mut cx, |view, cx| {
+            view.set_box("edited next draft", cx);
+            view.send(false, false, cx);
+            assert_eq!(view.sending.last().unwrap().id, input.id);
+            assert_eq!(view.editor.read(cx).text(), "edited next draft");
+        });
+    }
 
     #[test]
     fn discard_dispatch_requires_accepted_input_and_never_takes_control() {

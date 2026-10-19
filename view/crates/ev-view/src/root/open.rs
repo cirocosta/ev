@@ -23,6 +23,7 @@ pub(super) struct Wanted {
 /// A page the main pane shows instead of a session.
 pub(super) enum Page {
     Machine(Entity<MachineView>),
+    Starting(Entity<super::starting::Starting>),
     /// A project's memory.
     Memory(Entity<crate::memory::ProjectMemory>),
 }
@@ -30,6 +31,7 @@ pub(super) enum Page {
 impl Page {
     pub(super) fn view(&self) -> AnyView {
         match self {
+            Page::Starting(page) => page.clone().into(),
             Page::Machine(page) => page.clone().into(),
             Page::Memory(page) => page.clone().into(),
         }
@@ -238,7 +240,13 @@ impl Root {
     }
 
     /// Shows `page` in place of the selected session.
-    fn show_page(&mut self, page: Page, events: Vec<Subscription>, cx: &mut Context<Self>) {
+    pub(super) fn show_page(
+        &mut self,
+        page: Page,
+        events: Vec<Subscription>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open = None;
         self.page = Some(page);
         self.page_events = events;
         self.selected = None;
@@ -255,7 +263,7 @@ impl Root {
     /// stays open in the background.
     fn drop_hidden(&mut self, keep: Option<&Key>, cx: &mut Context<Self>) {
         self.retained
-            .retain(|k, view| Some(k) == keep || view.read(cx).file_blocks_close(cx));
+            .retain(|k, view| Some(k) == keep || view.read(cx).has_local_work(cx));
     }
 
     /// Hands the machine page the latest listing of its sessions.
@@ -290,28 +298,9 @@ impl Root {
             cwd,
             ..ev_client::Create::default()
         };
-        cx.spawn_in(window, async move |this, cx| {
-            let created = cx
-                .background_executor()
-                .spawn(async move { client.create(&request) })
-                .await;
-            let _ = this.update_in(cx, |root, window, cx| {
-                match created {
-                    Ok(info) => {
-                        let request = OpenSession {
-                            machine,
-                            session: info.id,
-                        };
-                        root.open_new(&request, cx);
-                        if let Some(session) = &root.session {
-                            session.read(cx).focus_box(window, cx);
-                        }
-                    }
-                    Err(err) => root.notice = Some(format!("Could not start a session: {err}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.start_plain(machine, client, request, cx);
+        if let Some(Page::Starting(view)) = &self.page {
+            view.update(cx, |view, cx| view.focus(window, cx));
+        }
     }
 }

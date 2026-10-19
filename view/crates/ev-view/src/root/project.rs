@@ -19,6 +19,9 @@ pub(super) struct Attempt {
 }
 
 impl Attempt {
+    pub(super) fn request_id(&self) -> String {
+        self.request.id.clone()
+    }
     pub(super) fn notice(&self) -> String {
         format!(
             "{}; retained ID {}. Retry uses the original target and settings",
@@ -93,18 +96,64 @@ impl Root {
         };
         // resolve defaults off the terminal owner and retain them before POST.
         let machine = choice.machine;
+        let pending_id = ev_client::new_input_id();
+        self.begin_starting(&pending_id, machine.clone(), client.clone(), None, cx);
+        self.starting.get_mut(&pending_id).unwrap().target = Some(target);
+        if let Some(super::Page::Starting(view)) = &self.page {
+            view.update(cx, |view, cx| view.focus(window, cx));
+        }
+        self.prepare_project(&pending_id, cx);
+    }
+
+    pub(super) fn prepare_project(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.project_preparing.is_some()
+            || self.project_attempt.as_ref().is_some_and(|a| a.running)
+        {
+            return;
+        }
+        if let Some(stopped) = self.project_attempt.take() {
+            self.retained_projects.push(stopped);
+        }
+        let Some(p) = self.starting.get_mut(id) else {
+            return;
+        };
+        let Some(target) = p.target.clone() else {
+            return;
+        };
+        p.cancelled = false;
+        p.view
+            .update(cx, |v, cx| v.status("Preparing session...", cx));
+        let (machine, client) = (p.machine.clone(), p.client.clone());
         let label = format!("{}: {} on {}", target.alias, target.repository, machine);
-        self.notice = Some(format!("Preparing {label}"));
-        self.project_preparing = Some(cx.spawn_in(window, async move |this, cx| {
+        let pending_id = id.to_owned();
+        self.preparing_id = Some(pending_id.clone());
+        self.project_preparing = Some(cx.spawn(async move |this, cx| {
             let pinned = client.clone();
             let request = cx
                 .background_executor()
                 .spawn(async move { pinned.project_request(&target) })
                 .await;
-            let _ = this.update_in(cx, |root, window, cx| {
+            let _ = this.update(cx, |root, cx| {
                 root.project_preparing = None;
+                root.preparing_id = None;
                 match request {
-                    Ok(request) => {
+                    Ok(mut request) => {
+                        request.id.clone_from(&pending_id);
+                        if root.starting.get(&pending_id).is_some_and(|p| p.cancelled) {
+                            root.starting[&pending_id]
+                                .view
+                                .update(cx, super::starting::Starting::stopped);
+                            root.project_attempt = Some(Attempt {
+                                machine,
+                                target: label,
+                                client,
+                                request,
+                                cancel: Arc::new(AtomicBool::new(true)),
+                                running: false,
+                            });
+                            cx.notify();
+                            return;
+                        }
                         root.project_attempt = Some(Attempt {
                             machine,
                             target: label,
@@ -113,10 +162,14 @@ impl Root {
                             cancel: Arc::new(AtomicBool::new(false)),
                             running: false,
                         });
-                        root.retry_project(window, cx);
+                        root.retry_project_background(cx);
                     }
                     Err(e) => {
-                        root.notice = Some(format!("Could not prepare project: {e}"));
+                        if let Some(p) = root.starting.get(&pending_id) {
+                            p.view.update(cx, |v, cx| {
+                                v.fail(format!("Could not prepare project: {e}"), cx);
+                            });
+                        }
                         cx.notify();
                     }
                 }
@@ -134,26 +187,7 @@ impl Root {
         let Some(client) = self.client(&request.machine) else {
             return;
         };
-        cx.spawn(async move |this, cx| {
-            let created = cx
-                .background_executor()
-                .spawn(async move { client.create(&request.request) })
-                .await;
-            let _ = this.update(cx, |root, cx| {
-                match created {
-                    Ok(info) => root.open_new(
-                        &crate::session::OpenSession {
-                            machine: request.machine,
-                            session: info.id,
-                        },
-                        cx,
-                    ),
-                    Err(e) => root.notice = Some(format!("Could not start a session: {e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.start_plain(request.machine, client, request.request, cx);
     }
 
     /// Forgets a stopped attempt: the current one, or retained row
@@ -200,17 +234,53 @@ impl Root {
     }
 
     pub(super) fn cancel_project(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = &self.preparing_id
+            && let Some(p) = self.starting.get_mut(id)
+        {
+            p.cancelled = true;
+        }
         if let Some(a) = &self.project_attempt {
             a.cancel.store(true, Ordering::Relaxed);
-            self.notice = Some(format!(
-                "Cancelling {}; retain ID {} for retry",
-                a.target, a.request.id
-            ));
+            if !self.starting.contains_key(&a.request.id) {
+                self.notice = Some(format!(
+                    "Cancelling {}; retain ID {} for retry",
+                    a.target, a.request.id
+                ));
+            }
             cx.notify();
         }
     }
 
-    pub(super) fn retry_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn retry_project(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.retry_project_background(cx);
+    }
+
+    fn project_progress(
+        &mut self,
+        id: &str,
+        run: u64,
+        label: &str,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .project_attempt
+            .as_ref()
+            .is_some_and(|a| a.running && a.request.id == id)
+        {
+            return;
+        }
+        if let Some(p) = self.starting.get(id) {
+            if p.run == run && !p.cancelled {
+                p.view.update(cx, |v, cx| v.status(message, cx));
+            }
+        } else {
+            self.notice = Some(format!("{label}: {message}"));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn retry_project_background(&mut self, cx: &mut Context<Self>) {
         let Some(a) = &mut self.project_attempt else {
             return;
         };
@@ -221,23 +291,26 @@ impl Root {
         a.cancel = Arc::new(AtomicBool::new(false));
         let (client, request, cancel) = (a.client.clone(), a.request.clone(), a.cancel.clone());
         let label = a.target.clone();
-        self.notice = Some(format!("Provisioning {label}; ID {}", request.id));
-        let (tx, rx) = async_channel::bounded(8);
+        let run = if let Some(p) = self.starting.get_mut(&request.id) {
+            p.run += 1;
+            p.cancelled = false;
+            p.view
+                .update(cx, |v, cx| v.status("Preparing session...", cx));
+            p.run
+        } else {
+            0
+        };
+        if !self.starting.contains_key(&request.id) {
+            self.notice = Some(format!("Provisioning {label}; ID {}", request.id));
+        }
+        let (tx, rx) = async_channel::bounded::<String>(8);
         let progress_label = label.clone();
         let progress_id = request.id.clone();
         cx.spawn(async move |this, cx| {
             while let Ok(message) = rx.recv().await {
                 if this
                     .update(cx, |root, cx| {
-                        if !root
-                            .project_attempt
-                            .as_ref()
-                            .is_some_and(|a| a.running && a.request.id == progress_id)
-                        {
-                            return;
-                        }
-                        root.notice = Some(format!("{progress_label}: {message}"));
-                        cx.notify();
+                        root.project_progress(&progress_id, run, &progress_label, &message, cx);
                     })
                     .is_err()
                 {
@@ -246,7 +319,8 @@ impl Root {
             }
         })
         .detach();
-        cx.spawn_in(window, async move |this, cx| {
+        let completion_id = request.id.clone();
+        cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
                 .spawn(async move {
@@ -261,23 +335,40 @@ impl Root {
                     })
                 })
                 .await;
-            let _ = this.update_in(cx, |root, _, cx| {
+            let _ = this.update(cx, |root, cx| {
                 let Some(a) = &mut root.project_attempt else {
                     return;
                 };
                 a.running = false;
                 match outcome {
                     Ok(info) => {
+                        if root
+                            .starting
+                            .get(&completion_id)
+                            .is_some_and(|p| p.cancelled)
+                        {
+                            cx.notify();
+                            return;
+                        }
                         let (machine, client) = (a.machine.clone(), a.client.clone());
-                        root.select(machine, info.id, client, cx);
+                        if root.starting.contains_key(&completion_id) {
+                            root.finish_starting(&completion_id, info.id, cx);
+                        } else {
+                            root.select(machine, info.id, client, cx);
+                        }
                         root.notice = None;
                         root.project_attempt = None;
                     }
                     Err(e) => {
-                        root.notice = Some(format!(
-                            "{label}: {e}. Retry uses original ID {} and target",
-                            a.request.id
-                        ));
+                        if let Some(p) = root.starting.get(&completion_id) {
+                            p.view
+                                .update(cx, |v, cx| v.fail(format!("Setup failed: {e}"), cx));
+                        } else {
+                            root.notice = Some(format!(
+                                "{label}: {e}. Retry uses original ID {} and target",
+                                a.request.id
+                            ));
+                        }
                     }
                 }
                 cx.notify();
@@ -784,6 +875,7 @@ mod tests {
                 assert!(root.project_attempt.as_ref().unwrap().cancel.load(Ordering::Relaxed));
                 root.project_attempt.as_mut().unwrap().running = false;
                 root.start_project("host/repo", Some("mac"), String::new(), window, cx);
+                assert!(root.page.is_some(), "show setup before any network response");
                 assert!(root.project_preparing.is_some(), "a new start is a new attempt");
                 assert!(root.project_attempt.is_none());
                 assert_eq!(

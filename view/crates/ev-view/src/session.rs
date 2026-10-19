@@ -135,8 +135,14 @@ pub struct SessionView {
     steering: Steering,
     /// Input this viewer sent that the server has not yet recorded.
     sending: Vec<Input>,
+    /// Editor submissions whose replies can still restore the failed payload.
+    editor_sends: usize,
     /// Input that failed to send, back in the box with its id.
     unsent: Option<Input>,
+    /// The first prompt retries separately from the next draft in the box.
+    initial_unsent: Vec<Input>,
+    /// A setup draft held apart until the failed editor payload is sent.
+    handoff_draft: String,
     /// Why the last send failed, or what the next Enter does.
     notice: Option<String>,
     /// What a second Enter does, after a first one while another client
@@ -297,7 +303,10 @@ impl SessionView {
             editor,
             steering,
             sending: Vec::new(),
+            editor_sends: 0,
             unsent: None,
+            initial_unsent: Vec::new(),
+            handoff_draft: String::new(),
             notice: None,
             confirm: None,
             asking,

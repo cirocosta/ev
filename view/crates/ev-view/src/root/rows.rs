@@ -342,6 +342,26 @@ impl Root {
     }
 
     /// Draws row `ix` of the sidebar's list.
+    fn starting_row(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let label = self.starting.get(id).map_or("New session setup", |p| {
+            if p.view.read(cx).failed() {
+                "Session setup stopped"
+            } else {
+                "Preparing new session..."
+            }
+        });
+        let id = id.to_owned();
+        div()
+            .id(gpui::ElementId::Name(format!("starting/{id}").into()))
+            .px_2()
+            .py_1()
+            .text_xs()
+            .cursor_pointer()
+            .child(label)
+            .on_click(cx.listener(move |root, _, _, cx| root.show_starting(&id, cx)))
+            .into_any_element()
+    }
+
     pub(super) fn side_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.side.get(ix) else {
             return div().into_any_element();
@@ -366,6 +386,7 @@ impl Root {
                 .text_color(theme::accent())
                 .child(notice.clone())
                 .into_any_element(),
+            Side::Starting(id) => self.starting_row(id, cx),
             Side::ProjectAttempt(notice, retained) => {
                 self.project_attempt_row(notice, *retained, cx)
             }
