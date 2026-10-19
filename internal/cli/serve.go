@@ -194,9 +194,12 @@ func (a *app) manager(
 	if err != nil {
 		return nil, nil, err
 	}
+	// a broken managed directory disables projects, not the server: cwd
+	// sessions keep working and project creation says why it cannot.
 	provisioner, err := project.NewProvisioner(filepath.Join(a.paths.State, "managed"))
 	if err != nil {
-		return nil, nil, err
+		_, _ = fmt.Fprintf(a.io.Err, "ev: configured projects are disabled: %v\n", err)
+		provisioner = nil
 	}
 	manager, err := session.NewManager(session.Deps{
 		Projects: provisioner, ProjectSettings: filepath.Join(a.paths.ConfigDir, "settings.json"),
