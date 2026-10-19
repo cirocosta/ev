@@ -82,6 +82,20 @@
       "max_us": 2255,
       "samples": 200
     },
+    "editor.scroll": {
+      "p50_us": 214,
+      "p95_us": 226,
+      "max_us": 239,
+      "samples": 200,
+      "provisional": true
+    },
+    "editor.type": {
+      "p50_us": 199,
+      "p95_us": 205,
+      "max_us": 217,
+      "samples": 200,
+      "provisional": true
+    },
     "goal.audit": {
       "p50_us": 1615,
       "p95_us": 1876,
