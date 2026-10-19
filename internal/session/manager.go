@@ -45,6 +45,10 @@ type Deps struct {
 	// Memory keeps the machine and project facts; nil turns memory off,
 	// so that sessions offer no memory tool and see no facts.
 	Memory *memory.Store
+	// Changed, when set, hears of each event that changes what a session
+	// asks of its reader, by session id and event type. It is called with
+	// the session locked, so it must only take note and return.
+	Changed func(session, kind string)
 }
 
 // Manager owns the sessions of a server. Sessions load from disk on first
@@ -310,6 +314,25 @@ func (m *Manager) LoadedFacts() []FactsOf {
 		}
 	}
 	return out
+}
+
+// Describe summarizes one session without loading it: from memory when
+// it is loaded, or else from the start and end of its log.
+func (m *Manager) Describe(id string) (Info, error) {
+	if !event.ValidID(id) {
+		return Info{}, ErrNotFound
+	}
+	m.mu.Lock()
+	s, ok := m.sessions[id]
+	m.mu.Unlock()
+	if ok {
+		return s.Info(), nil
+	}
+	info, err := m.peek(id)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Info{}, ErrNotFound
+	}
+	return info, err
 }
 
 // LoadedShells returns the shell processes of each loaded session, by

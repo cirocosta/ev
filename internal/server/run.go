@@ -35,8 +35,9 @@ type Options struct {
 	// Ready is called once the listeners accept connections, with the
 	// tailnet address, which is empty when there is none.
 	Ready func(tailnet string)
-	// Routines, when set, runs in the background while the server does.
-	Routines *routine.Scheduler
+	// Routines run in the background while the server does, each with
+	// its own budget.
+	Routines []*routine.Scheduler
 	// Report receives errors of background work, such as a failed memory
 	// sync with a peer; nil drops them.
 	Report func(error)
@@ -89,7 +90,7 @@ func Run(ctx context.Context, o Options) error {
 	if o.Ready != nil {
 		o.Ready(address)
 	}
-	wg.Go(func() { background(ctx, o.Routines) })
+	background(ctx, &wg, o)
 	wg.Go(func() { syncMemory(ctx, o) })
 	<-ctx.Done()
 	stopCtx, stop := context.WithTimeout(context.Background(), stopTimeout)
@@ -101,10 +102,13 @@ func Run(ctx context.Context, o Options) error {
 	return errors.Join(err, o.Sessions.Shutdown())
 }
 
-// background runs the routines, if any, until ctx ends.
-func background(ctx context.Context, routines *routine.Scheduler) {
-	if routines != nil {
-		routines.Run(ctx)
+// background runs the routines and the notifications until ctx ends.
+func background(ctx context.Context, wg *sync.WaitGroup, o Options) {
+	for _, r := range o.Routines {
+		wg.Go(func() { r.Run(ctx) })
+	}
+	if o.Notifications != nil {
+		wg.Go(func() { o.Notifications.Run(ctx) })
 	}
 }
 

@@ -474,6 +474,82 @@ each session's label. The `routines` object of `~/.ev/settings.json`
 sets `model`, `budget`, and `off`; `EV_ROUTINES=off` and
 `EV_ROUTINE_MODEL` override it.
 
+### Jev
+
+Jev is gx's independent completion auditor (`jev-1.14.0` on the
+Typesafe API). When the settings turn it on (`"routines": {"jev": {"on":
+true}}`, or `EV_JEV=on`), a routine of its own audits each turn that ends
+done in a session that is not a subagent, once, within 6 hours: it sends
+Jev what gx sends, the turn's first user message as the objective, the
+later ones as updates, the request and answer before a short objective,
+and the turn's last 12 messages and up to 8 earlier tool results, each
+clipped to 2 KiB. Tool results carry their tool's name but never their
+arguments, and what the server observed of the call: the diff of a file
+it changed, the counts of a test run, and the exit code. Jev answers two
+choices: whether the turn finished (finish, continue, awaiting-user,
+blocked, with a confidence) and the main gap (none, unverified,
+incomplete, failing, needs-user, unclear). As in gx, only a choice of at
+least 0.8 confidence counts: a finish is `verified`, a continue is
+`not_done` with the gap as its reason, and anything else is `uncertain`.
+
+The routine keeps a session's last 20 verdicts as its result;
+`GET /v1/sessions/ID/verdicts` lists them, and `GET /v1/sessions` adds
+the verdict on each session's last turn as `jev`, or a verdict of
+`checking` for 10 minutes while one is due, or `unavailable` with the
+error as its reason. A turn's end wakes the routine, which has its own
+budget (`budget`, 20 audits an hour by default). The key comes from
+`key_file`, by default `~/.ev/typesafe-auth.json` (`{"key": "..."}`, as
+gx keeps it), read for each audit and never passed to sessions.
+
+## Notifications
+
+The server brings to the user's attention what needs them, most of it
+with the actions that answer it. A notification fills one slot, updated
+in place as the state behind it moves: `session/ID`, `subagents/PARENT`,
+or `machine/NAME`.
+
+| Kind | When | Level | Actions |
+|---|---|---|---|
+| `approval` | a tool call waits for a decision | important | approve, deny |
+| `question` | an `ask` call waits | important | up to three options of a single question |
+| `failed` | a turn ended with an error | important | retry |
+| `finished` | a turn ended done while no client followed the session | normal | |
+| `jev` | Jev found the turn `not_done` or `uncertain` | important | continue (steers with Jev's reason), dismiss |
+| `subagents` | subagents ended after their parent's turn stopped waiting for them | quiet | |
+| `machine` | a machine with a server missed two discoveries in a row, and its return | important, normal | |
+
+A notification has an `id`, `kind`, `level`, `title`, `detail`,
+`target` (session, machine, directory, repository), `actions` (each with
+an `id`, `label`, typed `effect` and its arguments), `state`, `created`
+and `updated` times, `read`, `done` (how an action answered it), the
+`jev` verdict it shows, and a `version` that orders all changes. A new
+`state`, such as the next approval or another turn's end, raises the
+notification again unread; the same state with other words changes it
+quietly. Once the session moves on, what waited leaves its slot and
+actions on a finished turn are dropped. Read and dismissed are global:
+the user is one person across clients. A dismissed state stays away
+until the state changes.
+
+Sessions tell the center of each event that changes what they ask of the
+reader, without blocking; the center describes the session after
+releasing its own lock, never loading a log, and keeps the notifications
+in `$EV_STATE/notifications.json` (200 at most, 14 days), looking again
+at each remembered session as it starts. Machine notifications come from
+discovery, which only the local server runs.
+
+| Request | Effect |
+|---|---|
+| `GET /v1/notifications` | `version` and `notifications`, the most recently updated first |
+| `GET /v1/notifications/events` | a `snapshot` frame, then `upsert` and `remove` frames and pings, one JSON object per line |
+| `POST /v1/notifications/read` | `{"ids": [...]}` or `{"all": true}` |
+| `POST /v1/notifications/dismiss` | `{"id"}` |
+| `POST /v1/notifications/act` | `{"id", "action", "claim"}` runs an action on its session |
+
+An action runs as the session's own request would, for the client that
+asks: it is refused while another client controls the session, unless
+`claim` takes control first. `open` only marks the notification read;
+the client shows its target.
+
 ## Memory
 
 Memory keeps short facts that save work later, at three levels:
@@ -629,7 +705,8 @@ again. Session facts change in their session's event stream.
 | `tailnet` | the local Tailscale daemon: machines and whois |
 | `server`, `client` | the HTTP API and its client |
 | `subagent` | the subagent and machines tools: child sessions anywhere |
-| `routine` | background routines, their scheduler and results, labels |
+| `routine` | background routines, their scheduler and results, labels, Jev's audits |
 | `memory`, `repo` | facts at three levels, their versions and selection; project keys |
+| `notify` | notifications: derived from sessions, verdicts, and discovery |
 | `term` | the terminal editor, key decoding, and the event view |
 | `cli` | commands, the terminal client loop, the local server, remotes |

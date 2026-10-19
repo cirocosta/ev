@@ -95,11 +95,25 @@ type routines struct {
 	Model string `json:"model"`
 	// Budget limits the runs of all routines in an hour.
 	Budget int `json:"budget"`
+	// Jev audits finished turns; it is off unless turned on.
+	Jev jevSettings `json:"jev"`
+}
+
+// jevSettings turn on the completion audits of Jev, which need a
+// Typesafe API key, and budget them apart from the other routines.
+type jevSettings struct {
+	On bool `json:"on"`
+	// Budget limits the audits in an hour.
+	Budget int `json:"budget"`
+	// KeyFile holds the key as gx keeps it, {"key": "..."}; by default
+	// ~/.ev/typesafe-auth.json.
+	KeyFile string `json:"key_file"`
 }
 
 const (
 	defaultRoutineModel  = "gpt-6-luna"
 	defaultRoutineBudget = 60
+	defaultJevBudget     = 20
 )
 
 func (p paths) routines(getenv func(string) string) routines {
@@ -113,6 +127,17 @@ func (p paths) routines(getenv func(string) string) routines {
 	if r.Budget <= 0 {
 		r.Budget = defaultRoutineBudget
 	}
+	switch getenv("EV_JEV") {
+	case "on":
+		r.Jev.On = true
+	case "off":
+		r.Jev.On = false
+	}
+	r.Jev.On = r.Jev.On && !r.Off
+	if r.Jev.Budget <= 0 {
+		r.Jev.Budget = defaultJevBudget
+	}
+	r.Jev.KeyFile = cmp.Or(r.Jev.KeyFile, filepath.Join(p.ConfigDir, "typesafe-auth.json"))
 	return r
 }
 
