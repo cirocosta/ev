@@ -200,21 +200,24 @@ impl Render for Halos {
     }
 }
 
-/// A small blue count of sessions that need the reader.
+/// A quiet count of sessions that need the reader: blue figures on a
+/// faint blue tint, for a folded group whose dots are hidden.
 pub fn badge(count: usize) -> Div {
+    let mut tint = theme::attention();
+    tint.a = 0.14;
     div()
         .flex_none()
-        .h(px(16.))
-        .min_w(px(16.))
+        .h(px(15.))
+        .min_w(px(15.))
         .px(px(5.))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
-        .bg(theme::attention())
-        .text_color(theme::on_attention())
+        .bg(tint)
+        .text_color(theme::attention())
         .text_size(px(10.5))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .font_weight(gpui::FontWeight::MEDIUM)
         .child(count.to_string())
 }
 

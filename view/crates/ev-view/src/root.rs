@@ -838,7 +838,7 @@ impl Root {
                     .text_xs()
                     .text_color(theme::faint())
                     .child(state)
-                    .children((needing > 0).then(|| attention::badge(needing)))
+                    .children((needing > 0 && !open).then(|| attention::badge(needing)))
                     .child(
                         clickable(gpui::ElementId::Name(format!("fold/{name}").into()))
                             .h(px(20.))
@@ -880,8 +880,10 @@ impl Root {
                 cx.notify();
             }))
             .child(label)
-            .children((needing > 0).then(|| div().ml_1p5().child(attention::badge(needing))))
-            .child(div().ml_auto().child(chevron(open)))
+            .child(div().flex_1())
+            // the rows' dots say it while the section is open.
+            .children((needing > 0 && !open).then(|| div().mr_1().child(attention::badge(needing))))
+            .child(chevron(open))
             .into_any_element()
     }
 
@@ -915,8 +917,12 @@ impl Root {
                     .text_color(theme::faint())
                     .child(count.to_string()),
             )
-            .children((needing > 0).then(|| div().ml_1p5().child(attention::badge(needing))))
-            .child(div().ml_auto().pl_2().child(chevron(open)))
+            .child(div().flex_1())
+            .children(
+                (needing > 0 && !open)
+                    .then(|| div().ml_2().mr_1().child(attention::badge(needing))),
+            )
+            .child(div().pl_2().child(chevron(open)))
             .into_any_element()
     }
 
