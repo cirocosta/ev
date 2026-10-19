@@ -504,7 +504,7 @@ fn footer(system: bool, inbox: &Entity<Inbox>) -> Div {
 }
 
 /// A small switch, on in attention blue.
-fn switch(on: bool) -> Div {
+pub fn switch(on: bool) -> Div {
     let knob = div()
         .size(px(12.))
         .rounded_full()

@@ -504,6 +504,17 @@ is a notification of kind `routine` (or `failed`) whoever watches.
 | `POST /v1/routines/run` | `{"id"}` runs it now, whatever its schedule |
 | `POST /v1/routines/preview` | `{"schedule"}`: `describe` and the next three runs, or `error` |
 
+ev-view lists every machine's routines in a Routines section between
+the projects and the cluster: each with how its last run went, its
+schedule in words, and when it runs next; under the pointer, Run now,
+on or off, and Edit. A click shows its latest runs under it, and they
+leave the project lists. The editor writes a routine in plain parts: a
+name, a prompt, a schedule picked from common shapes (hourly, daily,
+weekdays, weekly, an interval) or written as cron, where it runs (Auto
+first, from the open session's project), and the model and effort; as
+the reader types, the server's preview says the schedule in words and
+when it runs next.
+
 ### Jev
 
 Jev is gx's independent completion auditor (`jev-1.14.0` on the

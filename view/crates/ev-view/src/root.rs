@@ -22,6 +22,7 @@ mod machine_card;
 #[cfg(feature = "perf")]
 pub mod perf;
 mod place;
+mod routines;
 
 use crate::attention::{self, Halos, Mark, Seen, Spots};
 
@@ -63,6 +64,10 @@ pub struct Root {
     machine_events: Vec<Subscription>,
     /// A project's memory page, shown instead of a session.
     memory_page: Option<Entity<crate::memory::ProjectMemory>>,
+    /// What the reader opened of the Routines section, and the editor
+    /// of a routine, while it shows.
+    routine_folds: routines::Folds,
+    editing: Option<routines::Editing>,
     /// Whether the reader folded the projects or the cluster section.
     projects_folded: bool,
     cluster_folded: bool,
@@ -193,6 +198,8 @@ impl Root {
             machine_page: None,
             memory_page: None,
             machine_events: Vec::new(),
+            routine_folds: routines::Folds::default(),
+            editing: None,
             projects_folded: false,
             cluster_folded: false,
             opened_projects: HashSet::new(),
@@ -814,8 +821,15 @@ impl Root {
                 Some(Reveal::Project(key)) => Some(key.as_str()),
                 _ => None,
             };
-            found = self.project_rows(&all, &keys, find, &at, &mut out);
+            // a routine's runs show under it, not among the projects.
+            let projects: Vec<Entry> = all
+                .iter()
+                .copied()
+                .filter(|(_, s)| s.routine.is_none())
+                .collect();
+            found = self.project_rows(&projects, &keys, find, &at, &mut out);
         }
+        self.routine_rows(&all, &at, &mut out);
         if place == Some(&Reveal::Cluster) {
             found = Some(out.len());
         }
@@ -1494,6 +1508,9 @@ impl Root {
                 }
                 None => div().into_any_element(),
             },
+            Side::Routines { open, count } => Self::routines_header(*open, *count, cx),
+            Side::NewRoutine => Self::new_routine_row(cx),
+            Side::Routine { mi, ri, open } => self.routine_row(*mi, *ri, *open, cx),
             Side::MachineError(mi) => div()
                 .px_2()
                 .text_xs()
@@ -1781,6 +1798,19 @@ enum Side {
     },
     Machine(usize),
     MachineError(usize),
+    /// The Routines section's header, open or folded, and how many
+    /// routines it holds.
+    Routines {
+        open: bool,
+        count: usize,
+    },
+    NewRoutine,
+    /// A routine by the index of its machine and its index there.
+    Routine {
+        mi: usize,
+        ri: usize,
+        open: bool,
+    },
 }
 
 /// What a project header folds: a project across machines, or one
@@ -2242,6 +2272,7 @@ impl Render for Root {
             )
             .child(self.toasts.clone())
             .child(self.center.clone())
+            .children(self.editing.as_ref().map(|e| e.editor.clone()))
             .children(menu)
             .children(placing)
             .when(crate::perf::tracing(), |root| {
@@ -2324,6 +2355,7 @@ mod tests {
             approval: None,
             question: None,
             jev: None,
+            routine: None,
         }
     }
 

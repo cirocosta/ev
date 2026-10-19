@@ -25,6 +25,8 @@ pub struct MachineSessions {
     /// What its sessions did in the last hour; `None` from a server
     /// that does not say, or that failed to.
     pub activity: Option<Activity>,
+    /// The user's routines it keeps; empty from a server without them.
+    pub routines: Vec<ev_client::Routine>,
     /// Why the machine missed the last listing, while `sessions` holds
     /// what it listed before, so its rows neither vanish nor move.
     pub stale: Option<String>,
@@ -89,6 +91,7 @@ fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
                     server: server.clone(),
                     sessions: Err("listing panicked".into()),
                     activity: None,
+                    routines: Vec::new(),
                     stale: None,
                     heard: None,
                 })
@@ -105,10 +108,15 @@ fn list_one(server: &Server) -> MachineSessions {
         Err(_) => None,
     };
     let heard = sessions.is_ok().then(Instant::now);
+    let routines = match &sessions {
+        Ok(_) => server.client.routines().ok().flatten().unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
     MachineSessions {
         server: server.clone(),
         sessions,
         activity,
+        routines,
         stale: None,
         heard,
     }
@@ -271,6 +279,7 @@ mod tests {
                 .map(|ids| ids.iter().map(info).collect())
                 .map_err(String::from),
             activity: None,
+            routines: Vec::new(),
             stale: None,
             heard: sessions.is_ok().then(Instant::now),
         }

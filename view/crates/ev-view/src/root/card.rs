@@ -75,7 +75,7 @@ fn takes(s: &SessionInfo, client: &Client) -> Option<&'static str> {
 
 impl Root {
     /// The listed session `key` names.
-    fn listed(&self, (machine, id): &Key) -> Option<&SessionInfo> {
+    pub(super) fn listed(&self, (machine, id): &Key) -> Option<&SessionInfo> {
         self.machines
             .as_ref()
             .ok()?
