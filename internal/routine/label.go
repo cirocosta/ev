@@ -70,33 +70,45 @@ func (l *Label) now() time.Time {
 // recently changed first; a log's size is its marker, since logs only
 // grow.
 func (l *Label) Targets(context.Context) ([]Target, error) {
-	entries, err := os.ReadDir(l.Dir)
+	logs, err := recentLogs(l.Dir, l.now(), l.Since)
 	if err != nil {
 		return nil, err
 	}
-	type found struct {
-		target  Target
-		changed time.Time
+	slices.SortFunc(logs, func(a, b sessionLog) int { return b.changed.Compare(a.changed) })
+	targets := make([]Target, len(logs))
+	for i, log := range logs {
+		targets[i] = Target{ID: log.id, Marker: fmt.Sprint(log.size)}
 	}
-	var all []found
+	return targets, nil
+}
+
+// sessionLog is a session's log file, as its directory lists it.
+type sessionLog struct {
+	id      string
+	size    int64
+	changed time.Time
+}
+
+// recentLogs lists the session logs in dir that changed within since of
+// now.
+func recentLogs(dir string, now time.Time, since time.Duration) ([]sessionLog, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var logs []sessionLog
 	for _, entry := range entries {
 		id, ok := strings.CutSuffix(entry.Name(), ".jsonl")
 		if !ok || !event.ValidID(id) {
 			continue
 		}
 		info, err := entry.Info()
-		if err != nil || l.now().Sub(info.ModTime()) > l.Since {
+		if err != nil || now.Sub(info.ModTime()) > since {
 			continue
 		}
-		target := Target{ID: id, Marker: fmt.Sprint(info.Size())}
-		all = append(all, found{target, info.ModTime()})
+		logs = append(logs, sessionLog{id: id, size: info.Size(), changed: info.ModTime()})
 	}
-	slices.SortFunc(all, func(a, b found) int { return b.changed.Compare(a.changed) })
-	targets := make([]Target, len(all))
-	for i, f := range all {
-		targets[i] = f.target
-	}
-	return targets, nil
+	return logs, nil
 }
 
 // Run labels one session.
@@ -278,11 +290,7 @@ func clip(text string, n int) string {
 	if len(text) <= n {
 		return text
 	}
-	cut := n
-	for cut > 0 && !utf8Start(text[cut]) {
-		cut--
-	}
-	return text[:cut] + "..."
+	return clipBytes(text, n) + "..."
 }
 
 func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
