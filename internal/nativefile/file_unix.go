@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -161,6 +162,7 @@ func (h *Handle) Save(want File) (before, saved File, committed bool, err error)
 	if before.Version != want.Version {
 		return before, saved, false, ErrConflict
 	}
+	h.sweep()
 	temp, name, err := h.temporary(original, want.Content)
 	if err != nil {
 		return before, saved, false, err
@@ -181,8 +183,48 @@ func (h *Handle) Save(want File) (before, saved File, committed bool, err error)
 	return before, saved, true, h.parent.Sync()
 }
 
+// tempPrefix names the temporary file of a save; rand.Text adds 26
+// base32 characters.
+const tempPrefix = ".ev-edit-"
+
+// staleTemp is the age after which a temporary file of ours is a
+// leftover: a save takes milliseconds, but a crash between creating and
+// renaming its file leaves it behind.
+const staleTemp = time.Hour
+
+// sweep removes this user's stale temporary files from the parent.
+func (h *Handle) sweep() {
+	parent := int(h.parent.Fd())
+	fd, err := unix.Openat(parent, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	dir := os.NewFile(uintptr(fd), ".")
+	names, _ := dir.Readdirnames(-1)
+	_ = dir.Close()
+	for _, name := range names {
+		if leftover(parent, name) {
+			_ = unix.Unlinkat(parent, name, 0)
+		}
+	}
+}
+
+func leftover(parent int, name string) bool {
+	random, ok := strings.CutPrefix(name, tempPrefix)
+	if !ok || len(random) != 26 || strings.Trim(random, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" {
+		return false
+	}
+	var st unix.Stat_t
+	if unix.Fstatat(parent, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return false
+	}
+	modified := time.Unix(st.Mtim.Unix())
+	return st.Mode&unix.S_IFMT == unix.S_IFREG && int(st.Uid) == os.Getuid() &&
+		time.Since(modified) > staleTemp
+}
+
 func (h *Handle) temporary(original *os.File, content string) (*os.File, string, error) {
-	name := ".ev-edit-" + rand.Text()
+	name := tempPrefix + rand.Text()
 	fd, err := unix.Openat(
 		int(h.parent.Fd()),
 		name,

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -136,3 +137,32 @@ func TestRejectMetadataRatherThanDiscardIt(t *testing.T) {
 	}
 }
 
+func TestSaveRemovesStaleTemporaryFiles(t *testing.T) {
+	dir, h, f := fixture(t, "old")
+	old := time.Now().Add(-2 * staleTemp)
+	write := func(name string, at time.Time) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	stale := write(tempPrefix+strings.Repeat("A", 26), old)
+	fresh := write(tempPrefix+strings.Repeat("B", 26), time.Now())
+	other := write(tempPrefix+"notours", old)
+	f.Content = "new"
+	if _, _, committed, err := h.Save(f); err != nil || !committed {
+		t.Fatalf("commit %v: %v", committed, err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale temporary file kept: %v", err)
+	}
+	for _, path := range []string{fresh, other} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("removed %s: %v", path, err)
+		}
+	}
+}
