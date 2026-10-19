@@ -357,15 +357,11 @@ impl SessionView {
         }
     }
 
-    /// How the goal stands for the box's suggestions: empty without one.
-    fn goal_status(&self) -> String {
+    /// How the goal stands for the box's suggestions.
+    fn goal_status(&self) -> Option<crate::goal::Stand> {
         let running = self.transcript.state.turn.is_some();
-        self.transcript
-            .state
-            .goal
-            .as_ref()
-            .map(|g| crate::goal::status(g, running).0.to_string())
-            .unwrap_or_default()
+        let goal = self.transcript.state.goal.as_ref()?;
+        Some(crate::goal::Stand::of(goal, running))
     }
 
     /// Acts on the goal from its line: Edit puts it in the box to change;

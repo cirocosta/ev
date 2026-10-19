@@ -1,6 +1,8 @@
 //! Slash commands of the message box: what `/` and the text after it
 //! suggest, as a cheap filter over a short list.
 
+use crate::goal::Stand;
+
 /// A command the message box runs instead of sending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -79,8 +81,8 @@ pub struct Choices<'a> {
     pub efforts: &'a [String],
     pub model: &'a str,
     pub effort: &'a str,
-    /// The status of the session's goal, empty without one.
-    pub goal: &'a str,
+    /// Where the session's goal stands, if it has one.
+    pub goal: Option<Stand>,
 }
 
 /// The suggestions for the text of the box, best first; `None` when the
@@ -124,13 +126,13 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
 /// What `/goal` offers: the actions on the goal there is, and setting
 /// the words written after it as the goal; always at least one, so that
 /// Enter never sends the command as a message.
-fn goal_suggestions(arg: &str, status: &str) -> Vec<Suggestion> {
-    let actions: &[(&str, &str)] = match status {
-        "working" | "auditing" => &[
+fn goal_suggestions(arg: &str, stand: Option<Stand>) -> Vec<Suggestion> {
+    let actions: &[(&str, &str)] = match stand {
+        Some(Stand::Working | Stand::Auditing) => &[
             ("pause", "Pause it after this turn"),
             ("clear", "Clear the goal"),
         ],
-        "paused" => &[
+        Some(Stand::Paused) => &[
             ("resume", "Resume work toward it"),
             ("clear", "Clear the goal"),
         ],
@@ -221,7 +223,7 @@ mod tests {
             efforts,
             model: "gpt-5",
             effort: "low",
-            goal: "",
+            goal: None,
         }
     }
 
@@ -280,7 +282,7 @@ mod tests {
             Pick::With(Command::Goal, "Add the parser".into())
         );
         let paused = Choices {
-            goal: "paused",
+            goal: Some(Stand::Paused),
             ..choices(&[], &[])
         };
         let s = suggest("/goal re", &paused).unwrap();
