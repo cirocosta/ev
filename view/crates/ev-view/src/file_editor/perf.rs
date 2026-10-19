@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, EntityInputHandler, WindowHandle, point, px};
+use gpui::{App, AppContext as _, EntityInputHandler, ScrollDelta, WindowHandle, point, px};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{FileEditor, display_segment};
@@ -83,7 +83,7 @@ fn editor_visual_block(cx: &mut App) -> Vec<Duration> {
             let start = Instant::now();
             window
                 .update(cx, |editor, _, cx| {
-                    editor.scroll(point(px(0.), px(22.)), cx);
+                    editor.scroll(ScrollDelta::Pixels(point(px(0.), px(22.))), cx);
                 })
                 .unwrap();
             start.elapsed() + bench::draw(cx, window)
@@ -101,7 +101,9 @@ fn editor_scroll(cx: &mut App) -> Vec<Duration> {
             let dy = if i < FRAMES / 2 { -22. } else { 22. };
             let start = Instant::now();
             window
-                .update(cx, |editor, _, cx| editor.scroll(point(px(0.), px(dy)), cx))
+                .update(cx, |editor, _, cx| {
+                    editor.scroll(ScrollDelta::Pixels(point(px(0.), px(dy))), cx);
+                })
                 .unwrap();
             start.elapsed() + bench::draw(cx, window)
         })

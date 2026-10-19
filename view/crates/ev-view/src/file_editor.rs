@@ -122,7 +122,15 @@ pub struct FileEditor {
     baseline: String,
     buffer: Buffer,
     first_line: usize,
+    /// how far the view sits below the top of the first line, in pixels:
+    /// wheel scrolling moves by pixels, not whole rows.
+    offset: Pixels,
     horizontal: usize,
+    /// wheel movement not yet worth a whole column.
+    horizontal_rest: Pixels,
+    /// the size of a row and of a column as last drawn.
+    line_height: Pixels,
+    column_width: Pixels,
     visible_rows: usize,
     focus: FocusHandle,
     selected: Range<usize>,
@@ -158,7 +166,11 @@ impl FileEditor {
             baseline: String::new(),
             buffer: Buffer::default(),
             first_line: 0,
+            offset: px(0.),
             horizontal: 0,
+            horizontal_rest: px(0.),
+            line_height: px(20.),
+            column_width: px(8.),
             visible_rows: 25,
             focus: cx.focus_handle(),
             selected: 0..0,
@@ -224,6 +236,7 @@ impl FileEditor {
         self.buffer.goto(line);
         self.selected = self.buffer.cursor..self.buffer.cursor;
         self.first_line = self.buffer.row(self.buffer.cursor);
+        self.offset = px(0.);
         self.marked = None;
         self.goal = None;
         self.goal_column = None;
@@ -267,10 +280,12 @@ impl FileEditor {
     fn reveal(&mut self) {
         self.reveal_pending = true;
         let row = self.buffer.row(self.cursor());
-        if row < self.first_line {
+        if row < self.first_line || (row == self.first_line && self.offset > px(0.)) {
             self.first_line = row;
+            self.offset = px(0.);
         } else if row >= self.first_line + self.visible_rows {
             self.first_line = row.saturating_sub(self.visible_rows.saturating_sub(1));
+            self.offset = px(0.);
         }
     }
     /// measure fresh text, including input that has not been painted yet.
@@ -310,19 +325,21 @@ impl FileEditor {
         if self.buffer.insert { px(1.5) } else { px(8.) }
     }
 
-    /// moves the viewport by a scroll wheel's movement: three rows, or
-    /// eight columns, a step.
-    fn scroll(&mut self, movement: Point<Pixels>, cx: &mut Context<Self>) {
-        if movement.x < px(0.) {
-            self.horizontal += 8;
-        } else if movement.x > px(0.) {
-            self.horizontal = self.horizontal.saturating_sub(8);
-        }
-        if movement.y > px(0.) {
-            self.first_line = self.first_line.saturating_sub(3);
-        } else if movement.y < px(0.) {
-            self.first_line = (self.first_line + 3).min(self.buffer.rows() - 1);
-        }
+    /// moves the viewport by a scroll wheel's movement, pixel for pixel.
+    fn scroll(&mut self, delta: gpui::ScrollDelta, cx: &mut Context<Self>) {
+        let movement = delta.pixel_delta(self.line_height);
+        (self.first_line, self.offset) = scrolled(
+            (self.first_line, self.offset),
+            movement.y,
+            self.line_height,
+            self.buffer.rows() - 1,
+        );
+        (self.horizontal, self.horizontal_rest) = scrolled(
+            (self.horizontal, self.horizontal_rest),
+            movement.x,
+            self.column_width,
+            usize::MAX,
+        );
         cx.notify();
     }
 
@@ -912,6 +929,26 @@ fn shape(
         .next()
 }
 
+/// a scroll position, as a whole step and the pixels past it, moved by a
+/// wheel's pixels; a positive delta scrolls back. the step stays within
+/// `0..=last`. f64, since f32 pixels lose whole pixels deep in a long file.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn scrolled(
+    (step, rest): (usize, Pixels),
+    delta: Pixels,
+    unit: Pixels,
+    last: usize,
+) -> (usize, Pixels) {
+    let unit = f64::from(f32::from(unit)).max(1.);
+    let at = step as f64 * unit + f64::from(f32::from(rest)) - f64::from(f32::from(delta));
+    let at = at.clamp(0., last as f64 * unit);
+    let step = (at / unit).floor() as usize;
+    (step, px((at - step as f64 * unit) as f32))
+}
 /// the text with tabs expanded to four-column stops, from grapheme `skip`
 /// for at most 256 graphemes, and the map from offsets in `text` to
 /// offsets in what shows, which keeps hit testing on the original bytes.
@@ -1053,7 +1090,16 @@ impl Element for FileEditorElement {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let rows = ((bounds.size.height / line_height).ceil() as usize).clamp(1, 256);
         let width = (bounds.size.width - GUTTER).max(px(0.));
+        let column_width = window
+            .text_system()
+            .em_advance(
+                window.text_system().resolve_font(&style.font()),
+                style.font_size.to_pixels(window.rem_size()),
+            )
+            .unwrap_or(px(8.));
         self.editor.update(cx, |editor, _| {
+            editor.line_height = line_height;
+            editor.column_width = column_width;
             if editor.visible_rows != rows {
                 editor.visible_rows = rows;
                 editor.reveal();
@@ -1064,9 +1110,10 @@ impl Element for FileEditorElement {
         });
         let editor = self.editor.read(cx);
         let buffer = &editor.buffer;
-        let last = (editor.first_line + rows).min(buffer.rows());
+        let partial = usize::from(editor.offset > px(0.));
+        let last = (editor.first_line + rows + partial).min(buffer.rows());
         let mut lines = Vec::new();
-        let mut top = px(0.);
+        let mut top = -editor.offset;
         for row in editor.first_line.min(last)..last {
             let start = buffer.row_start(row);
             let original = &buffer.text()[start..buffer.row_end(row)];
@@ -1105,6 +1152,21 @@ impl Element for FileEditorElement {
         bounds: Bounds<Pixels>,
         (): &mut Self::RequestLayoutState,
         painted: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // a row scrolled partly out of view must not draw past the edges.
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            self.paint_clipped(bounds, painted, window, cx);
+        });
+    }
+}
+
+impl FileEditorElement {
+    fn paint_clipped(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        painted: &mut Painted,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -1231,7 +1293,7 @@ impl Render for FileEditor {
                 }),
             )
             .on_scroll_wheel(cx.listener(|editor, e: &gpui::ScrollWheelEvent, _, cx| {
-                editor.scroll(e.delta.pixel_delta(px(22.)), cx);
+                editor.scroll(e.delta, cx);
                 cx.stop_propagation();
             }))
             .on_action(cx.listener(|e, _: &VisualBlock, _, cx| {
@@ -1263,6 +1325,52 @@ impl Render for FileEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::ScrollDelta;
+
+    #[test]
+    fn wheel_pixels_move_the_view_pixel_for_pixel() {
+        let lh = px(20.);
+        // slow trackpad movement adds up instead of jumping whole rows.
+        let mut at = (0, px(0.));
+        for _ in 0..3 {
+            at = scrolled(at, px(-5.), lh, 100);
+        }
+        assert_eq!(at, (0, px(15.)));
+        assert_eq!(scrolled(at, px(-5.), lh, 100), (1, px(0.)));
+        // a fast flick moves as far as it says, no more.
+        assert_eq!(scrolled((1, px(0.)), px(-45.), lh, 100), (3, px(5.)));
+        // a positive delta scrolls back across a row edge.
+        assert_eq!(scrolled((3, px(5.)), px(10.), lh, 100), (2, px(15.)));
+        // the view stops at the first and the last row.
+        assert_eq!(scrolled((1, px(4.)), px(100.), lh, 100), (0, px(0.)));
+        assert_eq!(scrolled((99, px(0.)), px(-100.), lh, 100), (100, px(0.)));
+        // deep in a long file, whole pixels still count.
+        assert_eq!(
+            scrolled((900_000, px(0.)), px(-1.), lh, 1_000_000),
+            (900_000, px(1.))
+        );
+    }
+
+    #[gpui::test]
+    fn wheel_lines_scroll_by_the_row_height(cx: &mut gpui::TestAppContext) {
+        let text = "x\n".repeat(50);
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 1, cx));
+        cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.line_height = px(20.);
+                for _ in 0..3 {
+                    editor.sync_command("j", cx);
+                }
+                editor.scroll(ScrollDelta::Lines(point(0., -3.)), cx);
+                assert_eq!((editor.first_line, editor.offset), (3, px(0.)));
+                editor.scroll(ScrollDelta::Pixels(point(px(0.), px(-8.))), cx);
+                assert_eq!((editor.first_line, editor.offset), (3, px(8.)));
+                // a command on the partly hidden top row shows it whole.
+                editor.sync_command("0", cx);
+                assert_eq!((editor.first_line, editor.offset), (3, px(0.)));
+            });
+        });
+    }
 
     #[test]
     fn local_grapheme_boundaries_match_a_whole_text_scan() {
