@@ -15,8 +15,8 @@ use crate::session::{Described, Field, Naming, OpenSession, SessionView, short};
 use crate::summary::{Activity, Summary};
 use crate::theme;
 
-/// The sections that start folded: only the summary and the session's
-/// facts show.
+/// The sections that start folded. The rest read top down: what the
+/// session is for, where it stands and runs, then its plan and summary.
 pub const FOLDED: [&str; 3] = ["Linked sessions", "Tools", "Files"];
 
 /// A section the reader can fold: a small header with its count and a
@@ -90,6 +90,53 @@ fn fact(icon: Icon, text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
+/// The state as a fact: its dot in the icon column, a faint ring when
+/// the tone has none, then the word in its color and the detail.
+fn state(status: &Status) -> AnyElement {
+    let (dot, word) = attention::tone_colors(status.tone);
+    let mark = div().size(px(7.)).rounded_full();
+    let mark = match dot {
+        Some(color) => mark.bg(color),
+        None => mark.border_1().border_color(theme::faint()),
+    };
+    // one text, so the detail follows the word and wraps under it.
+    let mut line = status.word.to_string();
+    if !status.detail.is_empty() {
+        line = format!("{line}  {}", status.detail);
+    }
+    let word = (
+        0..status.word.len(),
+        gpui::HighlightStyle {
+            color: Some(word.into()),
+            font_weight: Some(FontWeight::MEDIUM),
+            ..Default::default()
+        },
+    );
+    let text = div()
+        .ml_2()
+        .flex_1()
+        .min_w_0()
+        .line_clamp(3)
+        .text_color(theme::muted())
+        .child(gpui::StyledText::new(line).with_highlights([word]));
+    div()
+        .flex()
+        .items_start()
+        .min_w_0()
+        .child(
+            div()
+                .w(px(13.))
+                .h(px(13. * 1.4))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mark),
+        )
+        .child(text)
+        .into_any_element()
+}
+
 /// A faint line of secondary facts.
 fn note(text: impl Into<SharedString>) -> AnyElement {
     div()
@@ -103,7 +150,7 @@ fn note(text: impl Into<SharedString>) -> AnyElement {
 pub struct Details<'a> {
     pub transcript: &'a Transcript,
     pub summary: &'a Summary,
-    /// The state line at the top.
+    /// The state, first of the session's facts.
     pub status: &'a Status,
     /// What the session is for, and its editor while it is edited.
     pub description: Option<Described>,
@@ -132,7 +179,8 @@ pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
         .flex()
         .flex_col()
         .gap_4()
-        .child(attention::status_line(d.status, 13.).ml(px(-3.)))
+        .child(section.make("Description", None, description(d, view)))
+        .child(section.make("Session", None, session(d.status, d.transcript, d.machine)))
         .children(
             d.transcript
                 .state
@@ -140,13 +188,11 @@ pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
                 .as_ref()
                 .map(|p| section.make("Plan", None, plan(p))),
         )
-        .child(section.make("Description", None, description(d, view)))
         .children(
             d.label
                 .filter(|l| !l.summary.is_empty() || !l.next.is_empty())
                 .map(|l| section.make("Summary", None, about(l))),
-        )
-        .child(section.make("Session", None, session(d.transcript, d.machine)));
+        );
     if let Some(memory) = d.memory {
         let count = Some(d.transcript.memory.len()).filter(|n| *n > 0);
         let panel = div()
@@ -338,10 +384,11 @@ fn about(label: &ev_client::Label) -> Vec<AnyElement> {
     rows
 }
 
-fn session(t: &Transcript, machine: &str) -> Vec<AnyElement> {
+fn session(status: &Status, t: &Transcript, machine: &str) -> Vec<AnyElement> {
     let s = &t.state;
     let settings = &s.session.settings;
     let mut rows = vec![
+        state(status),
         fact(Icon::Server, machine.to_string()),
         fact(Icon::Folder, tilde(&s.session.cwd)),
         note(
