@@ -36,6 +36,13 @@
       "samples": 3,
       "provisional": true
     },
+    "diagram.large_state": {
+      "p50_us": 11453,
+      "p95_us": 11589,
+      "max_us": 11589,
+      "samples": 3,
+      "provisional": true
+    },
     "diagram.layout": {
       "p50_us": 8,
       "p95_us": 35,
