@@ -216,3 +216,85 @@ func TestDelegationPersistsResolvedMachineAndStopsOnLaunchFailure(t *testing.T) 
 		t.Fatalf("lost resolved machine or terminal failure: %+v", got)
 	}
 }
+
+// offlineDelegate never reaches its machine.
+type offlineDelegate struct{}
+
+func (offlineDelegate) Machines(context.Context, tool.Call) (string, error) { return "", nil }
+func (offlineDelegate) Run(context.Context, tool.Call, tool.SubagentRequest) tool.Result {
+	return tool.Result{Failed: true, Text: "xps runs no ev server of this version"}
+}
+
+func (o offlineDelegate) Observe(
+	ctx context.Context,
+	c tool.Call,
+	r tool.SubagentRequest,
+) tool.Result {
+	return o.Run(ctx, c, r)
+}
+
+func (o offlineDelegate) Stop(
+	ctx context.Context,
+	c tool.Call,
+	r tool.SubagentRequest,
+) tool.Result {
+	return o.Run(ctx, c, r)
+}
+
+// startOffline records the launch of a child that will never start.
+func startOffline(t *testing.T) (*Session, *delegator, string) {
+	t.Helper()
+	h := newHarnessWith(t, offlineDelegate{}, say("noted"), say("noted"))
+	s := h.create(event.FullAccess)
+	child := event.ChildID(s.state.Session.ID, "launch")
+	s.mu.Lock()
+	err := s.appendLocked(event.Event{
+		Type: event.TypeDelegation,
+		Delegation: &event.Delegation{
+			Action: "start", Child: child, Call: "launch", Machine: "xps", Task: "work",
+			Permissions: event.FullAccess, Status: "starting",
+		},
+	})
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, &delegator{s: s, transport: offlineDelegate{}}, child
+}
+
+func TestAChildThatNeverStartsFailsInBoundedTime(t *testing.T) {
+	retry := followRetry
+	followRetry = time.Millisecond
+	defer func() { followRetry = retry }()
+	s, d, child := startOffline(t)
+	s.mu.Lock()
+	state := *s.state.Delegation(child)
+	s.mu.Unlock()
+	d.follow(state, tool.Call{Session: s.state.Session.ID})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	got := s.state.Delegation(child)
+	if got.Status != event.Failed {
+		t.Fatalf("status = %q, want failed", got.Status)
+	}
+	if s.state.DelegationActive() != 0 {
+		t.Fatal("a child that never started still holds a slot")
+	}
+}
+
+func TestStoppingAnUnreachableChildAbandonsIt(t *testing.T) {
+	s, d, child := startOffline(t)
+	result := d.existing(
+		context.Background(),
+		tool.Call{Session: s.state.Session.ID},
+		tool.SubagentRequest{Session: child, Action: "stop"},
+	)
+	if result.Failed {
+		t.Fatalf("stop failed: %s", result.Text)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if got := s.state.Delegation(child).Status; got != event.Interrupted {
+		t.Fatalf("status = %q, want interrupted", got)
+	}
+}
