@@ -136,6 +136,25 @@ impl Focusable for FileEditor {
     }
 }
 
+/// The grapheme boundary before `offset`.
+fn previous_grapheme(text: &str, offset: usize) -> usize {
+    text[..offset]
+        .grapheme_indices(true)
+        .next_back()
+        .map_or(0, |(i, _)| i)
+}
+
+/// The grapheme boundary after `offset`.
+fn next_grapheme(text: &str, offset: usize) -> usize {
+    text[offset..]
+        .grapheme_indices(true)
+        .nth(1)
+        .map_or(text.len(), |(i, _)| offset + i)
+}
+
+/// Lines longer than this, in bytes, count characters for the status.
+const LONG_LINE: usize = 16 * 1024;
+
 impl FileEditor {
     fn status(&self) -> String {
         let cursor = self.cursor();
@@ -144,10 +163,14 @@ impl FileEditor {
             .filter(|b| *b == b'\n')
             .count()
             + 1;
-        let column = self.buffer.text[line_start(&self.buffer.text, cursor)..cursor]
-            .graphemes(true)
-            .count()
-            + 1;
+        let before = &self.buffer.text[line_start(&self.buffer.text, cursor)..cursor];
+        // a long line (minified JSON) counts characters, a fast scan, not
+        // graphemes, on each frame.
+        let column = if before.len() > LONG_LINE {
+            before.chars().count()
+        } else {
+            before.graphemes(true).count()
+        } + 1;
         format!(
             "{} {}  {}  {}:{}",
             self.buffer.status(),
@@ -368,21 +391,14 @@ impl FileEditor {
         cx.notify();
     }
 
+    // boundaries come from the text next to the offset: segmenting from
+    // the far end of a large file cost about 10 ms a keystroke.
     fn previous_boundary(&self, offset: usize) -> usize {
-        self.buffer
-            .text
-            .grapheme_indices(true)
-            .rev()
-            .find_map(|(i, _)| (i < offset).then_some(i))
-            .unwrap_or(0)
+        previous_grapheme(&self.buffer.text, offset)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
-        self.buffer
-            .text
-            .grapheme_indices(true)
-            .find_map(|(i, _)| (i > offset).then_some(i))
-            .unwrap_or(self.buffer.text.len())
+        next_grapheme(&self.buffer.text, offset)
     }
 
     /// the offset one row above or below the cursor, in the column the
@@ -1329,6 +1345,27 @@ impl Render for FileEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_grapheme_boundaries_match_a_whole_text_scan() {
+        let text = "ab\u{301}c \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} d\r\ne\u{301}\u{301}f";
+        let all: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+        for offset in all.iter().copied().chain([text.len()]) {
+            let before = all
+                .iter()
+                .rev()
+                .find(|i| **i < offset)
+                .copied()
+                .unwrap_or(0);
+            let after = all
+                .iter()
+                .find(|i| **i > offset)
+                .copied()
+                .unwrap_or(text.len());
+            assert_eq!(previous_grapheme(text, offset), before, "before {offset}");
+            assert_eq!(next_grapheme(text, offset), after, "after {offset}");
+        }
+    }
 
     #[test]
     fn words_and_lines_have_edges() {

@@ -147,25 +147,21 @@ impl Buffer {
                 .nth(column)
                 .map_or(line.len(), |(i, _)| i);
     }
+    // words are searched from the cursor outward, not collected for the
+    // whole file on each press.
     fn word(&mut self, back: bool) {
-        let mut positions: Vec<_> = self
-            .text
-            .split_word_bound_indices()
-            .filter(|(_, s)| !s.trim().is_empty())
-            .map(|(i, _)| i)
-            .collect();
-        if back {
-            positions.reverse();
-            self.cursor = positions
-                .into_iter()
-                .find(|i| *i < self.cursor)
-                .unwrap_or(0);
+        let cursor = self.cursor;
+        self.cursor = if back {
+            word_back(&self.text, cursor)
         } else {
-            self.cursor = positions
-                .into_iter()
-                .find(|i| *i > self.cursor)
-                .unwrap_or(self.text.len());
-        }
+            // a newline always bounds words, so segmenting from the line's
+            // start agrees with segmenting the whole text.
+            let start = self.text[..cursor].rfind('\n').map_or(0, |i| i + 1);
+            self.text[start..]
+                .split_word_bound_indices()
+                .find(|(i, s)| start + i > cursor && !s.trim().is_empty())
+                .map_or(self.text.len(), |(i, _)| start + i)
+        };
     }
     fn delete_line(&mut self) {
         let start = self.start();
@@ -261,9 +257,62 @@ impl Buffer {
     }
 }
 
+/// The start of the word before `cursor`, segmenting whole lines from
+/// the cursor's line back, as a whole-text scan would.
+fn word_back(text: &str, cursor: usize) -> usize {
+    let mut limit = cursor;
+    loop {
+        let start = text[..limit].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[limit..].find('\n').map_or(text.len(), |i| limit + i);
+        let found = text[start..end]
+            .split_word_bound_indices()
+            .rev()
+            .map(|(i, s)| (start + i, s))
+            .find(|(i, s)| *i < cursor && !s.trim().is_empty());
+        if let Some((i, _)) = found {
+            return i;
+        }
+        if start == 0 {
+            return 0;
+        }
+        limit = start - 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn word_moves_match_a_whole_text_scan() {
+        let text = "fn main() {\n    let x_1 = foo.bar(\"e\u{301}\", 42);  // ok\n}";
+        let starts: Vec<usize> = text
+            .split_word_bound_indices()
+            .filter(|(_, s)| !s.trim().is_empty())
+            .map(|(i, _)| i)
+            .collect();
+        for (cursor, _) in text.char_indices().chain([(text.len(), ' ')]) {
+            for back in [false, true] {
+                let want = if back {
+                    starts
+                        .iter()
+                        .rev()
+                        .find(|i| **i < cursor)
+                        .copied()
+                        .unwrap_or(0)
+                } else {
+                    starts
+                        .iter()
+                        .find(|i| **i > cursor)
+                        .copied()
+                        .unwrap_or(text.len())
+                };
+                let mut b = Buffer::new(text.into());
+                b.cursor = cursor;
+                b.word(back);
+                assert_eq!(b.cursor, want, "cursor {cursor} back {back}");
+            }
+        }
+    }
     #[test]
     fn insert_block_is_one_undo() {
         let mut b = Buffer::new("hello".into());
