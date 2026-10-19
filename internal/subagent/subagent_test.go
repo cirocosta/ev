@@ -477,44 +477,39 @@ func TestCallLimit(t *testing.T) {
 	}
 }
 
-func TestWaitAgain(t *testing.T) {
+// stop finds an owned child by its full or short id, and refuses a
+// child of another session and a top-level session.
+func TestStopResolvesOwnedChildren(t *testing.T) {
 	w := newWorld(t)
 	call := newCall(t, "call_1")
-	first, _ := w.run(t, call, tool.SubagentRequest{Task: "hello"})
+	if _, failed := w.run(t, call, tool.SubagentRequest{Task: "hello"}); failed {
+		t.Fatal("call failed")
+	}
 	child := event.ChildID(call.Session, call.ID)
 	call.ID = "call_2"
-	result, failed := w.run(t, call, tool.SubagentRequest{Session: child})
-	if failed || result != first {
-		t.Fatalf("result = %q, want %q", result, first)
+	stop := func(c tool.Call, ref string) tool.Result {
+		return w.runner.Stop(t.Context(), c, tool.SubagentRequest{Session: ref})
 	}
-	// the short id that results show works too.
-	if result, failed := w.run(t, call, tool.SubagentRequest{Session: child[:12]}); failed ||
-		result != first {
-		t.Fatalf("short id: %q", result)
+	finished := "subagent " + child[:12] + " already finished"
+	for _, ref := range []string{child, child[:12]} {
+		if r := stop(call, ref); r.Failed || r.Text != finished {
+			t.Fatalf("%s: %+v", ref, r)
+		}
 	}
-	if result, failed := w.run(t, call, tool.SubagentRequest{Session: "ffff"}); !failed ||
-		!strings.HasPrefix(result, "no subagent ffff of this session on ") {
-		t.Fatalf("unknown short id: %q", result)
+	if r := stop(call, "ffff"); !r.Failed ||
+		!strings.HasPrefix(r.Text, "no subagent ffff of this session on ") {
+		t.Fatalf("unknown short id: %+v", r)
 	}
-	// another session's child and a top-level session are refused.
 	other := newCall(t, "call_1")
-	if result, failed := w.run(t, other, tool.SubagentRequest{Session: child}); !failed ||
-		result != child+" is not a subagent of this session" {
-		t.Fatalf("other parent: %q", result)
+	if r := stop(other, child); !r.Failed || r.Text != child+" is not a subagent of this session" {
+		t.Fatalf("other parent: %+v", r)
 	}
 	top := event.NewID()
 	if _, err := w.local("x").Create(t.Context(), server.CreateRequest{ID: top}); err != nil {
 		t.Fatal(err)
 	}
-	if result, _ := w.run(
-		t,
-		call,
-		tool.SubagentRequest{Session: top},
-	); result != top+" is not a subagent of this session" {
-		t.Fatalf("top-level: %q", result)
-	}
-	if n := count(events(t, w.local("x"), child), event.TypeInput); n != 1 {
-		t.Fatalf("inputs = %d", n)
+	if r := stop(call, top); r.Text != top+" is not a subagent of this session" {
+		t.Fatalf("top-level: %+v", r)
 	}
 }
 

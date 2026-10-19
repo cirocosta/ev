@@ -130,7 +130,7 @@ func TestObservePinsOriginalResult(t *testing.T) {
 	if turns != 2 {
 		t.Fatal("later turn did not end")
 	}
-	result := w.runner.Observe(t.Context(), call, tool.SubagentRequest{Session: child})
+	result := w.runner.Observe(t.Context(), call, tool.SubagentRequest{Task: "original"})
 	if result.Failed || !strings.Contains(result.Text, "answer: original") {
 		t.Fatal(result)
 	}

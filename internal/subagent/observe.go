@@ -11,8 +11,9 @@ import (
 
 var _ tool.AsyncSubagents = (*Runner)(nil)
 
-// Observe reconciles a stable launch intent and follows only its task. Canceling
-// observation withdraws approval relays, but never interrupts the child.
+// Observe starts the child of call, or finds it started, and follows only
+// the turn of its task. Canceling observation withdraws approval relays,
+// but never interrupts the child.
 func (r *Runner) Observe(
 	ctx context.Context,
 	call tool.Call,
@@ -22,19 +23,19 @@ func (r *Runner) Observe(
 	if err != nil {
 		return launchFailure(err, call, request)
 	}
-	w := &waiter{target: t, call: call, text: request.Task}
-	if request.Session != "" {
-		w.child, err = t.resolve(ctx, call.Session, request.Session)
-	} else {
-		w.child = event.ChildID(call.Session, call.ID)
-		err = t.start(ctx, call, request.Task, w.child)
+	child := event.ChildID(call.Session, call.ID)
+	w := &waiter{
+		target: t,
+		call:   call,
+		child:  child,
+		task:   event.TaskInputID(child),
+		text:   request.Task,
 	}
-	w.task = event.TaskInputID(w.child)
-	if err != nil {
+	if err := t.start(ctx, call, request.Task, child); err != nil {
 		return w.startFailure(err, request)
 	}
-	// Replay verifies ownership before announcing a resolved child. Startup also
-	// verifies it here, rather than trusting an idempotent create response.
+	// the replay verifies ownership too, rather than trusting an
+	// idempotent create response.
 	w.catchUp = true
 	err = w.follow(ctx)
 	w.catchUp = false
