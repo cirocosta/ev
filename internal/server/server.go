@@ -590,7 +590,7 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 
 func stream(ctx context.Context, w *ndjson, sub *session.Subscription) {
 	for _, e := range sub.Replay {
-		if w.send(e) != nil {
+		if w.write(e) != nil {
 			return
 		}
 	}

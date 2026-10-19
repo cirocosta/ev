@@ -1,10 +1,11 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -122,28 +123,35 @@ func BenchmarkList(b *testing.B) {
 	}
 }
 
-// BenchmarkReplay streams a log of about 4000 events to a new watcher.
+// BenchmarkReplay streams a log of about 4000 events to a new watcher
+// over a loopback connection, up to the live frame.
 func BenchmarkReplay(b *testing.B) {
 	manager, _, dir := benchServer(b)
 	id := benchLog(b, dir, b.TempDir(), 600)
-	s, err := manager.Get(id)
-	if err != nil {
-		b.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	server := httptest.NewServer(Handler(Config{Sessions: manager, Dir: b.TempDir()}, true, ""))
+	defer server.Close()
 	b.ReportAllocs()
 	for b.Loop() {
-		sub, err := s.Subscribe(0, "")
+		request, err := http.NewRequest(
+			http.MethodGet,
+			server.URL+"/v1/sessions/"+id+"/events",
+			nil,
+		)
 		if err != nil {
 			b.Fatal(err)
 		}
-		stream(ctx, newNDJSON(discard{httptest.NewRecorder()}), sub)
-		sub.Close()
+		request.Header.Set(HeaderClient, "bench")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			b.Fatal(err)
+		}
+		lines := bufio.NewScanner(response.Body)
+		lines.Buffer(nil, 1<<20)
+		for lines.Scan() {
+			if bytes.Contains(lines.Bytes(), []byte(`"type":"live"`)) {
+				break
+			}
+		}
+		_ = response.Body.Close()
 	}
 }
-
-// discard is a response writer that drops the body.
-type discard struct{ *httptest.ResponseRecorder }
-
-func (discard) Write(p []byte) (int, error) { return io.Discard.Write(p) }
