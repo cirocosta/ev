@@ -104,49 +104,67 @@ func parseCron(text string) (*cron, error) {
 }
 
 func parseField(text string, bounds [2]int, names []string, fromOne bool) (field, error) {
-	lo, hi := bounds[0], bounds[1]
-	f := field{set: make([]bool, hi+1), any: text == "*"}
+	f := field{set: make([]bool, bounds[1]+1), any: text == "*"}
+	weekday := names != nil && !fromOne
 	for item := range strings.SplitSeq(text, ",") {
-		step := 1
-		if base, s, ok := strings.Cut(item, "/"); ok {
-			n, err := strconv.Atoi(s)
-			if err != nil || n <= 0 {
-				return field{}, fmt.Errorf("bad step %q", item)
-			}
-			item, step = base, n
+		from, to, step, err := parseItem(item, bounds, names, fromOne)
+		if err != nil {
+			return field{}, err
 		}
-		from, to := lo, hi
-		if item != "*" {
-			a, b, isRange := strings.Cut(item, "-")
-			var err error
-			if from, err = value(a, names, fromOne); err != nil {
-				return field{}, err
-			}
-			to = from
-			if isRange {
-				if to, err = value(b, names, fromOne); err != nil {
-					return field{}, err
-				}
-			} else if step > 1 {
-				to = hi
-			}
-		}
-		// 7 also names Sunday.
-		if names != nil && !fromOne && to == 7 {
-			f.set[0] = true
-			from, to = min(from, 6), 6
-			if from == 6 && to == 6 && item == "7" {
-				continue
-			}
-		}
-		if from < lo || to > hi || from > to {
-			return field{}, fmt.Errorf("%q is out of range %d-%d", item, lo, hi)
-		}
-		for v := from; v <= to; v += step {
-			f.set[v] = true
+		if err := f.fill(from, to, step, bounds, weekday); err != nil {
+			return field{}, fmt.Errorf("%q: %w", item, err)
 		}
 	}
 	return f, nil
+}
+
+// fill sets every step of a range in bounds. Of weekdays, 7 also
+// names Sunday.
+func (f *field) fill(from, to, step int, bounds [2]int, weekday bool) error {
+	if weekday && to == 7 {
+		f.set[0] = true
+		if from == 7 {
+			return nil
+		}
+		to = 6
+	}
+	if from < bounds[0] || to > bounds[1] || from > to {
+		return fmt.Errorf("out of range %d-%d", bounds[0], bounds[1])
+	}
+	for v := from; v <= to; v += step {
+		f.set[v] = true
+	}
+	return nil
+}
+
+// parseItem reads one item of a field: *, a value, or a range, with an
+// optional step; a value with a step runs to the field's end.
+func parseItem(item string, bounds [2]int, names []string, fromOne bool) (int, int, int, error) {
+	base, stepText, stepped := strings.Cut(item, "/")
+	step := 1
+	if stepped {
+		n, err := strconv.Atoi(stepText)
+		if err != nil || n <= 0 {
+			return 0, 0, 0, fmt.Errorf("bad step %q", item)
+		}
+		step = n
+	}
+	if base == "*" {
+		return bounds[0], bounds[1], step, nil
+	}
+	a, b, isRange := strings.Cut(base, "-")
+	from, err := value(a, names, fromOne)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	switch {
+	case isRange:
+		to, err := value(b, names, fromOne)
+		return from, to, step, err
+	case stepped:
+		return from, bounds[1], step, nil
+	}
+	return from, from, step, nil
 }
 
 func value(text string, names []string, fromOne bool) (int, error) {
@@ -245,47 +263,59 @@ func plural(n int, unit string) string {
 	return fmt.Sprintf("%d %ss", n, unit)
 }
 
-// describe words the common shapes: a time on every day, on weekdays,
-// on some weekdays, or on a day of the month, and hourly steps.
+// describe words the common shapes: steps of minutes or hours, and a
+// time on every day, on weekdays, on some weekdays, or on a day of the
+// month.
 func describe(f []string) (string, bool) {
-	minute, hour, dom, month, dow := f[0], f[1], f[2], f[3], f[4]
-	if month != "*" {
+	if f[3] != "*" {
 		return "", false
 	}
-	if step, ok := strings.CutPrefix(hour, "*/"); ok && dom == "*" && dow == "*" {
-		if m, err := strconv.Atoi(minute); err == nil {
-			return fmt.Sprintf("every %s hours at :%02d", step, m), true
-		}
+	if text, ok := steps(f[0], f[1], f[2], f[4]); ok {
+		return text, true
 	}
-	if hour == "*" && dom == "*" && dow == "*" {
-		if m, err := strconv.Atoi(minute); err == nil {
-			return fmt.Sprintf("every hour at :%02d", m), true
-		}
-		if step, ok := strings.CutPrefix(minute, "*/"); ok {
-			return "every " + step + " minutes", true
-		}
-	}
-	m, errM := strconv.Atoi(minute)
-	h, errH := strconv.Atoi(hour)
+	m, errM := strconv.Atoi(f[0])
+	h, errH := strconv.Atoi(f[1])
 	if errM != nil || errH != nil {
 		return "", false
 	}
-	at := fmt.Sprintf("at %d:%02d", h, m)
+	return days(f[2], f[4], fmt.Sprintf("at %d:%02d", h, m))
+}
+
+// steps words a schedule that repeats within each day.
+func steps(minute, hour, dom, dow string) (string, bool) {
+	if dom != "*" || dow != "*" {
+		return "", false
+	}
+	m, err := strconv.Atoi(minute)
+	every, stepped := strings.CutPrefix(hour, "*/")
+	switch {
+	case stepped && err == nil:
+		return fmt.Sprintf("every %s hours at :%02d", every, m), true
+	case hour == "*" && err == nil:
+		return fmt.Sprintf("every hour at :%02d", m), true
+	case hour == "*" && strings.HasPrefix(minute, "*/"):
+		return "every " + strings.TrimPrefix(minute, "*/") + " minutes", true
+	}
+	return "", false
+}
+
+// days words the days a daily time runs on.
+func days(dom, dow, at string) (string, bool) {
+	weekdaysOnly := dow == "1-5" || strings.EqualFold(dow, "mon-fri")
+	weekend := dow == "0,6" || dow == "6,0" || strings.EqualFold(dow, "sat,sun")
 	switch {
 	case dom == "*" && dow == "*":
 		return "every day " + at, true
-	case dom == "*" && (dow == "1-5" || strings.EqualFold(dow, "mon-fri")):
+	case dom == "*" && weekdaysOnly:
 		return "every weekday " + at, true
-	case dom == "*" && (dow == "0,6" || dow == "6,0" || strings.EqualFold(dow, "sat,sun")):
+	case dom == "*" && weekend:
 		return "every weekend day " + at, true
 	case dom == "*":
-		if days, ok := dayNames(dow); ok {
-			return "every " + days + " " + at, true
-		}
+		names, ok := dayNames(dow)
+		return "every " + names + " " + at, ok
 	case dow == "*":
-		if d, err := strconv.Atoi(dom); err == nil {
-			return fmt.Sprintf("on day %d of every month %s", d, at), true
-		}
+		d, err := strconv.Atoi(dom)
+		return fmt.Sprintf("on day %d of every month %s", d, at), err == nil
 	}
 	return "", false
 }
