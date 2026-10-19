@@ -363,9 +363,9 @@ pub struct Mark {
     pub calls: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
-    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub line: usize,
-    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub end_line: usize,
     /// Why a link shows as plain words.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -384,6 +384,11 @@ impl Mark {
         let valid = self.kind == MARK_REF && self.invalid.is_empty();
         self.calls.first().filter(|_| valid).map(String::as_str)
     }
+}
+
+/// Whether a number is zero, which serde leaves out.
+pub(crate) fn is_zero<T: Default + PartialEq>(n: &T) -> bool {
+    *n == T::default()
 }
 
 /// Decodes a list or nothing, so a malformed list never fails its message.
@@ -798,11 +803,6 @@ impl Usage {
     }
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
-fn is_zero(n: &i64) -> bool {
-    *n == 0
-}
-
 /// Replaces the messages before `start` with `summary` in the model's
 /// context; the log keeps them. Newer servers time the summarizing call
 /// and estimate the context's tokens before and after.
@@ -812,15 +812,10 @@ pub struct Compact {
     pub start: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<ModelCall>,
-    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub before_tokens: usize,
-    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub after_tokens: usize,
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
-fn is_zero_usize(n: &usize) -> bool {
-    *n == 0
 }
 
 /// What a running turn is doing, such as "responding".
@@ -979,13 +974,8 @@ pub struct Version {
     pub by: FactSource,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reason: String,
-    #[serde(skip_serializing_if = "is_zero_u64")]
+    #[serde(skip_serializing_if = "is_zero")]
     pub seq: u64,
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
-fn is_zero_u64(n: &u64) -> bool {
-    *n == 0
 }
 
 // memory tool actions.
@@ -1011,6 +1001,6 @@ pub struct Recall {
     pub facts: Vec<Fact>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub forgotten: Vec<String>,
-    #[serde(skip_serializing_if = "is_zero_usize")]
+    #[serde(skip_serializing_if = "is_zero")]
     pub more: usize,
 }
