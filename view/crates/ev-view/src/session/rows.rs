@@ -1,0 +1,1192 @@
+//! The rows of the transcript list: which rows the entries show, given
+//! what the reader opened or folded, and the shape of each, which changes
+//! when its row needs measuring again.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use ev_protocol::{Entry, Item, Streamed, Transcript, Turn};
+
+use super::Key;
+use crate::diff;
+use crate::markdown::{self, Block, Growing};
+use crate::subagent::Child;
+use crate::tools;
+/// A row inside one turn: an item, a run of calls, or a call inside an
+/// open run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Step {
+    Item(usize, usize),
+    Run(usize, usize),
+    Nested(usize, usize),
+    /// The turn's plan, where its first plan call is.
+    Plan(usize, usize),
+    /// What a child does while it has no steps to show.
+    Empty,
+}
+
+/// One row of the transcript list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Row {
+    Turn(usize),
+    Item(usize, usize),
+    /// A run of tool calls that starts at an item, shown as one line.
+    Run(usize, usize),
+    /// A tool call inside an open run.
+    Nested(usize, usize),
+    /// The turn's plan, at its first plan call.
+    Plan(usize, usize),
+    /// How a finished turn went.
+    TurnEnd(usize),
+    Note(usize),
+    /// A step of the child of a subagent call, under that call.
+    Child((usize, usize), Step),
+    /// A file of the tests a shell call ran, or one of its cases, under
+    /// that call.
+    Test(TestRow),
+    /// A line of the diff of a file change, under its call.
+    Diff(DiffRow),
+    /// A block of the text the model streams, at the end of the running
+    /// turn, until its message replaces it: one row per final block and
+    /// one for the blocks that may still change, so that a frame lays out
+    /// only the blocks in view.
+    Stream(usize, usize),
+}
+
+/// A file of a test run, or a case of it when `case` is set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TestRow {
+    pub(super) entry: usize,
+    pub(super) item: usize,
+    pub(super) file: usize,
+    pub(super) case: Option<usize>,
+    /// The call shows inside an open run.
+    pub(super) nested: bool,
+}
+
+impl TestRow {
+    pub(super) fn key(self) -> Key {
+        Key::top(self.entry, self.item)
+    }
+}
+
+/// A line of the diff a call shows, or the row that shows the lines a
+/// long diff hides; `edge` says where it sits in the diff's box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct DiffRow {
+    pub(super) entry: usize,
+    pub(super) item: usize,
+    pub(super) line: DiffLine,
+    pub(super) edge: diff::Edge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum DiffLine {
+    Line(usize),
+    /// "Show all", and how many lines it shows.
+    ShowAll(usize),
+}
+
+/// What a reader opened or folded.
+#[derive(Debug, Default)]
+pub(super) struct Folds {
+    /// Tool calls whose output, or child, shows.
+    pub(super) calls: HashSet<Key>,
+    /// Runs of calls shown one per line, by their first item.
+    pub(super) runs: HashSet<Key>,
+    /// Turns shown open, by entry; the others show as one line.
+    pub(super) open: HashSet<usize>,
+    /// Prompts and open calls that show all of their text, not only its
+    /// start.
+    pub(super) full: HashSet<Key>,
+    /// Plans the reader opened or folded, by their first call: a plan is
+    /// open while its turn runs, and folds once the turn ends.
+    pub(super) plans: HashSet<Key>,
+    /// Files and cases of test runs the reader opened or folded, by call,
+    /// file, and case: those that failed open, the others fold.
+    pub(super) tests: HashSet<(Key, usize, Option<usize>)>,
+    /// Diagrams shown as their source, by message and source hash.
+    pub(super) sources: HashSet<(Key, u64)>,
+}
+
+impl Folds {
+    pub(super) fn plan_open(&self, turn: &Turn, key: Key) -> bool {
+        turn.end.is_none() != self.plans.contains(&key)
+    }
+
+    /// Whether a call's tests show their files: those of a run that
+    /// failed do until the reader folds them, the others once opened.
+    pub(super) fn tests_open(&self, key: Key, failed: bool) -> bool {
+        failed != self.calls.contains(&key)
+    }
+
+    pub(super) fn test_open(&self, row: TestRow, failed: bool) -> bool {
+        failed != self.tests.contains(&(row.key(), row.file, row.case))
+    }
+
+    /// Whether a call's diff shows: open until the reader folds it.
+    pub(super) fn diff_open(&self, key: Key) -> bool {
+        !self.calls.contains(&key)
+    }
+}
+
+pub(super) type ToolCache = RefCell<HashMap<(Key, bool), Rc<ToolView>>>;
+
+/// What a tool card shows, built once per result.
+pub(super) struct ToolView {
+    pub(super) status: tools::Status,
+    pub(super) body: tools::Body,
+    pub(super) tests: Option<tools::Tests>,
+}
+
+/// The tool that asks the reader questions.
+const ASK: &str = "ask";
+
+/// The most children the open timeline follows beyond those shown in
+/// place, so a session with many subagents stays cheap.
+const TIMELINE_CHILDREN: usize = 32;
+
+/// Whether an item joins runs: a subagent call with a child stands on
+/// its own line, so that it can open in place, an ask call shows as its
+/// questions, and a test run that failed shows its failures.
+fn joins_runs(item: &Item) -> bool {
+    matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
+        && !tools::has_diff(&tool.call, tool.result.as_ref())
+        && !tools::writes_memory(&tool.call, tool.result.as_ref()))
+        && test_facts(Some(item)).is_none_or(|t| t.totals.failed == 0)
+}
+
+/// Whether an item is an ask call whose questions the turn shows.
+fn shown_as_question(turn: &Turn, item: &Item) -> bool {
+    let Item::Tool(tool) = item else { return false };
+    tool.call.name == ASK
+        && turn.items.iter().any(
+            |i| matches!(i, Item::Question { question, .. } if question.call_id == tool.call.id),
+        )
+}
+
+fn is_plan(item: &Item) -> bool {
+    matches!(item, Item::Tool(tool) if tool.is_plan())
+}
+
+/// The turn's first plan call, where its plan shows; later plan calls
+/// update that plan in place.
+fn first_plan(turn: &Turn) -> Option<usize> {
+    turn.items.iter().position(is_plan)
+}
+
+/// Runs of two or more tool calls in a row, as item ranges. The first
+/// plan call stands apart, and later ones neither join nor end a run.
+pub(super) fn runs(turn: &Turn) -> Vec<(usize, usize)> {
+    let plan = first_plan(turn);
+    let mut runs = Vec::new();
+    // the first item of the open run and how many calls it has.
+    let mut open: Option<(usize, usize)> = None;
+    for (index, item) in turn.items.iter().enumerate() {
+        if is_plan(item) && Some(index) != plan {
+            continue;
+        }
+        match open {
+            _ if joins_runs(item) && !is_plan(item) => {
+                let (first, calls) = open.unwrap_or((index, 0));
+                open = Some((first, calls + 1));
+            }
+            Some((first, calls)) => {
+                if calls > 1 {
+                    runs.push((first, index));
+                }
+                open = None;
+            }
+            None => {}
+        }
+    }
+    if let Some((first, calls)) = open
+        && calls > 1
+    {
+        runs.push((first, turn.items.len()));
+    }
+    runs
+}
+
+/// Where the run that starts at `start` ends.
+pub(super) fn run_end(turn: &Turn, start: usize) -> usize {
+    runs(turn)
+        .into_iter()
+        .find(|r| r.0 == start)
+        .map_or(start, |r| r.1)
+}
+
+/// The steps of one turn: its items, with runs of calls as one step and,
+/// when `open` says a run is open, its calls under it.
+fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool) -> Vec<Step> {
+    let runs = runs(turn);
+    let plan = first_plan(turn).filter(|_| turn.plan().is_some());
+    let mut steps = Vec::new();
+    let mut item = 0;
+    while item < turn.items.len() {
+        if let Some(&(start, end)) = runs.iter().find(|r| r.0 == item) {
+            steps.push(Step::Run(entry, start));
+            if open(start) {
+                let calls = (start..end).filter(|i| !is_plan(&turn.items[*i]));
+                steps.extend(calls.map(|i| Step::Nested(entry, i)));
+            }
+            item = end;
+            continue;
+        }
+        if Some(item) == plan {
+            steps.push(Step::Plan(entry, item));
+        } else if !is_plan(&turn.items[item]) && !shown_as_question(turn, &turn.items[item]) {
+            steps.push(Step::Item(entry, item));
+        }
+        item += 1;
+    }
+    steps
+}
+
+/// The steps a child shows under its call: what it did and said, without
+/// the task it was given, which the call already shows.
+fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize)) -> Vec<Step> {
+    let mut all = Vec::new();
+    for (entry, e) in t.entries.iter().enumerate() {
+        let Entry::Turn(turn) = e else { continue };
+        let open = |start| folds.runs.contains(&Key::child(call, entry, start));
+        all.extend(steps(turn, entry, open).into_iter().filter(
+            |s| !matches!(s, Step::Item(_, i) if matches!(turn.items[*i], Item::User { .. })),
+        ));
+    }
+    if all.is_empty() {
+        all.push(Step::Empty);
+    }
+    all
+}
+
+/// What a tool card shows, from the cache or built once.
+pub(super) fn tool_view(
+    views: &ToolCache,
+    key: Key,
+    tool: &ev_protocol::ToolCallItem,
+) -> Rc<ToolView> {
+    let result = tool.result.as_ref();
+    views
+        .borrow_mut()
+        .entry((key, result.is_some()))
+        .or_insert_with(|| {
+            Rc::new(ToolView {
+                status: tools::status(&tool.call, result),
+                body: tools::body(&tool.call, result),
+                tests: tools::tests(&tool.call, result),
+            })
+        })
+        .clone()
+}
+
+/// The rows of the entries from `from` on, with the diffs of `views`.
+pub(super) fn rows_with(
+    t: &Transcript,
+    folds: &Folds,
+    children: &HashMap<(usize, usize), Child>,
+    views: &ToolCache,
+    from: usize,
+) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (entry, e) in t.entries.iter().enumerate().skip(from) {
+        let turn = match e {
+            Entry::Turn(turn) => turn,
+            Entry::Note(_) => {
+                rows.push(Row::Note(entry));
+                continue;
+            }
+        };
+        rows.push(Row::Turn(entry));
+        if !folds.open.contains(&entry) {
+            continue;
+        }
+        let open = |start| folds.runs.contains(&Key::top(entry, start));
+        for step in steps(turn, entry, open) {
+            match step {
+                Step::Run(e, i) => rows.push(Row::Run(e, i)),
+                Step::Nested(e, i) => {
+                    rows.push(Row::Nested(e, i));
+                    test_rows(turn, folds, (e, i), true, &mut rows);
+                }
+                Step::Plan(e, i) => rows.push(Row::Plan(e, i)),
+                Step::Item(e, i) => {
+                    rows.push(Row::Item(e, i));
+                    test_rows(turn, folds, (e, i), false, &mut rows);
+                    diff_rows(turn, folds, views, (e, i), &mut rows);
+                    let child = children.get(&(e, i));
+                    if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
+                        let steps = child_steps(&child.transcript, folds, (e, i));
+                        rows.extend(steps.into_iter().map(|s| Row::Child((e, i), s)));
+                    }
+                }
+                Step::Empty => {}
+            }
+        }
+        if turn.end.is_some() {
+            rows.push(Row::TurnEnd(entry));
+        }
+    }
+    rows
+}
+
+/// The tests a finished shell call reported, when the call has them.
+fn test_facts(item: Option<&Item>) -> Option<&ev_protocol::TestFacts> {
+    let Some(Item::Tool(tool)) = item else {
+        return None;
+    };
+    let result = tool
+        .result
+        .as_ref()
+        .filter(|r| !r.failed && !r.interrupted)?;
+    let tests = result.facts.as_ref()?.tests.as_ref()?;
+    (tool.call.name == "shell" && tests.totals.tests > 0).then_some(tests)
+}
+
+/// The files of the tests a call ran, while they show, and the cases of
+/// the files that are open.
+fn test_rows(
+    turn: &Turn,
+    folds: &Folds,
+    (entry, item): (usize, usize),
+    nested: bool,
+    rows: &mut Vec<Row>,
+) {
+    let Some(tests) = test_facts(turn.items.get(item)) else {
+        return;
+    };
+    if !folds.tests_open(Key::top(entry, item), tests.totals.failed > 0) {
+        return;
+    }
+    for (file, f) in tests.files.iter().enumerate() {
+        let row = TestRow {
+            entry,
+            item,
+            file,
+            case: None,
+            nested,
+        };
+        rows.push(Row::Test(row));
+        if folds.test_open(row, f.failed() > 0) {
+            rows.extend((0..f.cases.len()).map(|case| {
+                Row::Test(TestRow {
+                    case: Some(case),
+                    ..row
+                })
+            }));
+        }
+    }
+}
+
+/// The lines of a call's diff while it shows, up to "Show all" unless
+/// the reader asked for all.
+fn diff_rows(
+    turn: &Turn,
+    folds: &Folds,
+    views: &ToolCache,
+    (entry, item): (usize, usize),
+    rows: &mut Vec<Row>,
+) {
+    let Some(Item::Tool(tool)) = turn.items.get(item) else {
+        return;
+    };
+    let key = Key::top(entry, item);
+    if !tools::has_diff(&tool.call, tool.result.as_ref()) || !folds.diff_open(key) {
+        return;
+    }
+    let shown = tool_view(views, key, tool);
+    let tools::Body::Diff(diff) = &shown.body else {
+        return;
+    };
+    let (count, hidden) = diff::shown(diff, folds.full.contains(&key));
+    let total = count + usize::from(hidden > 0);
+    let lines = (0..count).map(DiffLine::Line);
+    let more = (hidden > 0).then_some(DiffLine::ShowAll(hidden));
+    rows.extend(lines.chain(more).enumerate().map(|(n, line)| {
+        Row::Diff(DiffRow {
+            entry,
+            item,
+            line,
+            edge: diff::Edge {
+                first: n == 0,
+                last: n + 1 == total,
+            },
+        })
+    }));
+}
+
+/// The subagent calls whose children to follow: those the reader opened
+/// and, once the stream is live, those that run.
+pub(super) fn wanted_children(
+    t: &Transcript,
+    folds: &Folds,
+    live: bool,
+    timeline: bool,
+    changes: bool,
+) -> Vec<((usize, usize), ev_protocol::Child)> {
+    let mut wanted = Vec::new();
+    let mut extra = 0;
+    for (entry, e) in t.entries.iter().enumerate() {
+        let Entry::Turn(turn) = e else { continue };
+        for (item, i) in turn.items.iter().enumerate() {
+            let Item::Tool(tool) = i else { continue };
+            let Some(child) = &tool.child else { continue };
+            let running = live && turn.end.is_none() && tool.result.is_none();
+            // the Changes view shows what every child changed.
+            if running || changes || folds.calls.contains(&Key::top(entry, item)) {
+                wanted.push(((entry, item), child.clone()));
+            } else if timeline && extra < TIMELINE_CHILDREN {
+                // the timeline shows what every child did.
+                extra += 1;
+                wanted.push(((entry, item), child.clone()));
+            }
+        }
+    }
+    wanted
+}
+
+/// Whether a step of a child sits tight against the step before it.
+pub(super) fn step_quiet(t: &Transcript, step: Step) -> bool {
+    match step {
+        Step::Item(e, i) => matches!(
+            t.entries.get(e),
+            Some(Entry::Turn(turn)) if matches!(turn.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
+        ),
+        Step::Run(..) | Step::Nested(..) | Step::Empty => true,
+        Step::Plan(..) => false,
+    }
+}
+
+/// What can change in a row once it is shown: a turn ends or folds, a
+/// run grows or opens, a call gets its result or shows it, an approval
+/// gets its decision.
+pub(super) fn shape(
+    t: &Transcript,
+    folds: &Folds,
+    children: &HashMap<(usize, usize), Child>,
+    row: Row,
+) -> u64 {
+    let Some(Entry::Turn(turn)) = t.entries.get(row_entry(row)) else {
+        return 0;
+    };
+    match row {
+        Row::Turn(entry) => {
+            u64::from(turn.end.is_some()) | u64::from(folds.open.contains(&entry)) << 1
+        }
+        Row::Run(entry, start) => run_shape(turn, folds, Key::top(entry, start)),
+        Row::Plan(entry, item) => plan_shape(turn, folds, Key::top(entry, item)),
+        Row::Item(entry, item) | Row::Nested(entry, item) => {
+            item_shape(turn, folds, Key::top(entry, item))
+        }
+        Row::Child(call, step) => children
+            .get(&call)
+            .map_or(0, |child| step_shape(&child.transcript, folds, call, step)),
+        Row::Test(row) => test_facts(turn.items.get(row.item))
+            .and_then(|t| t.files.get(row.file))
+            .map_or(0, |file| {
+                let failed = match row.case {
+                    None => file.failed() > 0,
+                    Some(case) => file
+                        .cases
+                        .get(case)
+                        .is_some_and(ev_protocol::TestCase::failed),
+                };
+                u64::from(folds.test_open(row, failed))
+            }),
+        // relayout gives the streaming rows their own shapes; a diff
+        // row's place is part of the row.
+        Row::TurnEnd(_) | Row::Note(_) | Row::Stream(..) | Row::Diff(_) => 0,
+    }
+}
+
+/// The entry of the turn whose streaming text shows, while the running
+/// turn is open and the model streams text.
+fn stream_entry(t: &Transcript, folds: &Folds, streamed: &Streamed) -> Option<usize> {
+    let entry = t.entries.len().checked_sub(1)?;
+    let running = matches!(t.entries.get(entry), Some(Entry::Turn(turn)) if turn.end.is_none());
+    (running && !streamed.text.is_empty() && folds.open.contains(&entry)).then_some(entry)
+}
+
+/// The streaming rows with their shapes, after parsing what the text
+/// added: a row per final block, which never changes, then one for the
+/// blocks that may, shaped by the text's length.
+pub(super) fn stream_rows(
+    t: &Transcript,
+    folds: &Folds,
+    streamed: &Streamed,
+    growing: &mut Growing,
+) -> Vec<(Row, u64)> {
+    let Some(entry) = stream_entry(t, folds, streamed) else {
+        return Vec::new();
+    };
+    growing.update(&streamed.text);
+    let [kept, tail] = growing.parts();
+    // a part's diagrams shown as source change its height.
+    let sources = |blocks: &[Block]| {
+        stream_key(t).map_or(0, |key| {
+            markdown::diagram_hashes(blocks)
+                .into_iter()
+                .filter(|&hash| folds.sources.contains(&(key, hash)))
+                .fold(0, |shape, hash| shape ^ hash)
+        })
+    };
+    let mut rows: Vec<(Row, u64)> = (0..kept.len())
+        .map(|part| (Row::Stream(entry, part), sources(&kept[part..=part])))
+        .collect();
+    if !tail.is_empty() || rows.is_empty() {
+        let shape = streamed.text.len() as u64 ^ sources(tail);
+        rows.push((Row::Stream(entry, kept.len()), shape));
+    }
+    rows
+}
+
+/// The key the streaming text's message will have once it lands, so that
+/// a diagram shown as source while streaming stays so.
+pub(super) fn stream_key(t: &Transcript) -> Option<Key> {
+    let entry = t.entries.len().checked_sub(1)?;
+    match t.entries.get(entry) {
+        Some(Entry::Turn(turn)) => Some(Key::top(entry, turn.items.len())),
+        _ => None,
+    }
+}
+
+fn step_shape(t: &Transcript, folds: &Folds, call: (usize, usize), step: Step) -> u64 {
+    let (Step::Run(entry, item)
+    | Step::Item(entry, item)
+    | Step::Nested(entry, item)
+    | Step::Plan(entry, item)) = step
+    else {
+        return 0;
+    };
+    let Some(Entry::Turn(turn)) = t.entries.get(entry) else {
+        return 0;
+    };
+    let key = Key::child(call, entry, item);
+    match step {
+        Step::Run(..) => run_shape(turn, folds, key),
+        Step::Plan(..) => plan_shape(turn, folds, key),
+        _ => item_shape(turn, folds, key),
+    }
+}
+
+/// A plan changes with every plan call, and when it opens or folds.
+fn plan_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    turn.plan().hash(&mut hasher);
+    folds.plan_open(turn, key).hash(&mut hasher);
+    hasher.finish()
+}
+
+fn run_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
+    let end = run_end(turn, key.item);
+    let done = turn.items[key.item..end]
+        .iter()
+        .filter(|i| matches!(i, Item::Tool(tool) if tool.result.is_some()))
+        .count();
+    let open = folds.runs.contains(&key);
+    (end as u64) << 32 | (done as u64) << 1 | u64::from(open)
+}
+
+fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
+    match turn.items.get(key.item) {
+        Some(Item::Tool(tool)) => {
+            u64::from(tool.result.is_some())
+                | u64::from(folds.calls.contains(&key)) << 1
+                | u64::from(folds.full.contains(&key)) << 2
+        }
+        Some(Item::Approval { decision, .. }) => {
+            u64::from(decision.is_some()) | u64::from(folds.full.contains(&key)) << 1
+        }
+        Some(Item::Question { answer, .. }) => {
+            u64::from(answer.is_some()) | u64::from(folds.calls.contains(&key)) << 1
+        }
+        Some(Item::User { .. }) => u64::from(folds.full.contains(&key)),
+        Some(Item::Memory { .. }) => u64::from(folds.calls.contains(&key)),
+        // a diagram shown as source is as tall as its source.
+        Some(Item::Assistant { .. }) => folds
+            .sources
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .fold(0, |shape, &(_, hash)| shape ^ hash),
+        _ => 0,
+    }
+}
+
+pub(super) fn row_entry(row: Row) -> usize {
+    match row {
+        Row::Turn(e)
+        | Row::Item(e, _)
+        | Row::Run(e, _)
+        | Row::Nested(e, _)
+        | Row::Plan(e, _)
+        | Row::TurnEnd(e)
+        | Row::Note(e)
+        | Row::Stream(e, _)
+        | Row::Child((e, _), _)
+        | Row::Test(TestRow { entry: e, .. })
+        | Row::Diff(DiffRow { entry: e, .. }) => e,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixture;
+    use super::*;
+    use ev_protocol::Event;
+
+    fn rows(
+        t: &Transcript,
+        folds: &Folds,
+        children: &HashMap<(usize, usize), Child>,
+        from: usize,
+    ) -> Vec<Row> {
+        rows_with(t, folds, children, &ToolCache::default(), from)
+    }
+
+    fn events(name: &str) -> Vec<Event> {
+        let path = format!(
+            "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// Showing all of an approval's effect changes its row's shape, so
+    /// the list measures it again rather than drawing it over the next.
+    #[test]
+    fn an_unfolded_effect_measures_its_row_again() {
+        let t = transcript("approval");
+        let (entry, item) = t
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(e, entry)| match entry {
+                Entry::Turn(turn) => turn
+                    .items
+                    .iter()
+                    .position(|i| matches!(i, Item::Approval { .. }))
+                    .map(|i| (e, i)),
+                Entry::Note(_) => None,
+            })
+            .expect("an approval");
+        let row = Row::Item(entry, item);
+        let mut folds = Folds::default();
+        let folded = shape(&t, &folds, &HashMap::new(), row);
+        folds.full.insert(Key::top(entry, item));
+        assert_ne!(shape(&t, &folds, &HashMap::new(), row), folded);
+    }
+
+    fn transcript(name: &str) -> Transcript {
+        Transcript::from_events(&events(name))
+    }
+
+    fn open_all(t: &Transcript, folds: &mut Folds) {
+        folds.open.extend(
+            t.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| matches!(e, Entry::Turn(_)))
+                .map(|(i, _)| i),
+        );
+    }
+
+    /// The subagent call of the parent fixture, by entry and item.
+    fn subagent_call(t: &Transcript) -> (usize, usize) {
+        t.entries
+            .iter()
+            .enumerate()
+            .find_map(|(entry, e)| match e {
+                Entry::Turn(turn) => turn
+                    .items
+                    .iter()
+                    .position(|i| matches!(i, Item::Tool(tool) if tool.child.is_some()))
+                    .map(|item| (entry, item)),
+                Entry::Note(_) => None,
+            })
+            .expect("the fixture has a subagent call")
+    }
+
+    fn no_children() -> HashMap<(usize, usize), Child> {
+        HashMap::new()
+    }
+
+    #[test]
+    fn a_diff_shows_its_lines_under_its_call_until_folded() {
+        let t = Transcript::from_events(&fixture::diff_session(3, 3));
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let views = ToolCache::default();
+        let shown = rows_with(&t, &folds, &no_children(), &views, 0);
+        // file changes stand alone, each with its 3 hunks of 23 lines and
+        // a header each, in one box.
+        assert!(!shown.iter().any(|r| matches!(r, Row::Run(..))));
+        let lines = |rows: &[Row], item: usize| -> Vec<DiffRow> {
+            rows.iter()
+                .filter_map(|r| match r {
+                    Row::Diff(d) if d.item == item => Some(*d),
+                    _ => None,
+                })
+                .collect()
+        };
+        let Some(Row::Item(entry, item)) = shown
+            .iter()
+            .find(|r| matches!(r, Row::Item(_, i) if !lines(&shown, *i).is_empty()))
+            .copied()
+        else {
+            panic!("no diff rows: {shown:?}");
+        };
+        let first = lines(&shown, item);
+        assert_eq!(first.len(), 3 * 24);
+        assert!(first[0].edge.first && first.last().unwrap().edge.last);
+        assert_eq!(first[1].line, DiffLine::Line(1));
+        // building the rows again reuses the diff built once.
+        let built = views.borrow().len();
+        rows_with(&t, &folds, &no_children(), &views, 0);
+        assert_eq!(views.borrow().len(), built);
+        folds.calls.insert(Key::top(entry, item));
+        assert_eq!(
+            lines(&rows_with(&t, &folds, &no_children(), &views, 0), item),
+            []
+        );
+    }
+
+    #[test]
+    fn a_long_diff_shows_all_on_request() {
+        let t = Transcript::from_events(&fixture::diff_session(1, 8));
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let views = ToolCache::default();
+        let diff_rows = |folds: &Folds| -> Vec<DiffRow> {
+            rows_with(&t, folds, &no_children(), &views, 0)
+                .into_iter()
+                .filter_map(|r| match r {
+                    Row::Diff(d) => Some(d),
+                    _ => None,
+                })
+                .collect()
+        };
+        let folded = diff_rows(&folds);
+        assert_eq!(folded.len(), diff::SHOWN + 1);
+        assert_eq!(
+            folded.last().unwrap().line,
+            DiffLine::ShowAll(8 * 24 - diff::SHOWN)
+        );
+        let key = Key::top(folded[0].entry, folded[0].item);
+        folds.full.insert(key);
+        assert_eq!(diff_rows(&folds).len(), 8 * 24);
+    }
+
+    #[test]
+    fn failed_test_runs_open_to_their_failures() {
+        let t = transcript("tests");
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let kids = no_children();
+        let shown = rows(&t, &folds, &kids, 0);
+        let tests: Vec<TestRow> = shown
+            .iter()
+            .filter_map(|r| match r {
+                Row::Test(row) => Some(*row),
+                _ => None,
+            })
+            .collect();
+        // the failed run stands apart from the call before it, its file
+        // opens to its three cases, and the failed case to its message.
+        let (entry, item) = (tests[0].entry, tests[0].item);
+        assert!(shown.contains(&Row::Item(entry, item)));
+        assert!(!shown.iter().any(|r| matches!(r, Row::Run(..))));
+        let cases: Vec<_> = tests.iter().map(|r| (r.file, r.case)).collect();
+        assert_eq!(cases, [(0, None), (0, Some(0)), (0, Some(1)), (0, Some(2))]);
+        let failed = tests[3];
+        let shape = |folds: &Folds, row| shape(&t, folds, &kids, Row::Test(row));
+        assert_eq!(shape(&folds, failed), 1);
+        assert_eq!(shape(&folds, tests[1]), 0);
+
+        // folding the file hides its cases; folding the call, its files.
+        folds.tests.insert((failed.key(), 0, None));
+        assert_eq!(
+            rows(&t, &folds, &kids, 0)
+                .iter()
+                .filter(|r| matches!(r, Row::Test(_)))
+                .count(),
+            1
+        );
+        folds.calls.insert(failed.key());
+        assert!(
+            !rows(&t, &folds, &kids, 0)
+                .iter()
+                .any(|r| matches!(r, Row::Test(_)))
+        );
+    }
+
+    #[test]
+    fn an_ask_call_shows_as_its_questions() {
+        let t = transcript("question");
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let shown: Vec<&Item> = rows(&t, &folds, &no_children(), 0)
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Item(e, i) => match &t.entries[e] {
+                    Entry::Turn(turn) => turn.items.get(i),
+                    Entry::Note(_) => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !shown
+                .iter()
+                .any(|i| matches!(i, Item::Tool(tool) if tool.call.name == ASK)),
+            "an ask call with questions is hidden"
+        );
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|i| matches!(i, Item::Question { .. }))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn folds_hide_turns_and_runs() {
+        let t = transcript("child");
+        let kids = no_children();
+        let mut folds = Folds::default();
+        assert!(
+            rows(&t, &folds, &kids, 0)
+                .iter()
+                .all(|r| matches!(r, Row::Turn(_))),
+            "turns start folded"
+        );
+        open_all(&t, &mut folds);
+        let open = rows(&t, &folds, &kids, 0);
+        let entry = match open[0] {
+            Row::Turn(entry) => entry,
+            other => panic!("first row: {other:?}"),
+        };
+        let Some(Entry::Turn(turn)) = t.entries.get(entry) else {
+            panic!("not a turn")
+        };
+        let Some(&(start, end)) = runs(turn).first() else {
+            panic!("the fixture has a run of calls")
+        };
+        assert!(open.contains(&Row::Run(entry, start)));
+        assert!(
+            !open.contains(&Row::Item(entry, start)),
+            "a run hides its calls"
+        );
+
+        folds.runs.insert(Key::top(entry, start));
+        let unfolded = rows(&t, &folds, &kids, 0);
+        let nested = unfolded
+            .iter()
+            .filter(|r| matches!(r, Row::Nested(..)))
+            .count();
+        assert_eq!(nested, end - start);
+        assert_ne!(
+            shape(&t, &folds, &kids, Row::Run(entry, start)),
+            shape(&t, &Folds::default(), &kids, Row::Run(entry, start)),
+            "opening a run changes its shape, so the list measures it again"
+        );
+
+        folds.open.remove(&entry);
+        let folded = rows(&t, &folds, &kids, 0);
+        assert!(
+            !folded
+                .iter()
+                .any(|r| row_entry(*r) == entry && *r != Row::Turn(entry)),
+            "a folded turn shows only its header"
+        );
+    }
+
+    #[test]
+    fn subagent_calls_stand_alone() {
+        let t = transcript("subagent");
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let call = subagent_call(&t);
+        let rows = rows(&t, &folds, &no_children(), 0);
+        assert!(
+            rows.contains(&Row::Item(call.0, call.1)),
+            "a subagent call has its own line, not a place in a run"
+        );
+        assert!(!rows.iter().any(|r| matches!(r, Row::Run(..))));
+    }
+
+    #[test]
+    fn an_open_subagent_call_shows_its_child_under_it() {
+        let t = transcript("subagent");
+        let call = subagent_call(&t);
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let mut kids = no_children();
+        let mut child = Child::new("xps".into(), "5d78c9487205".into());
+        child.transcript = transcript("child");
+        kids.insert(call, child);
+
+        let folded = rows(&t, &folds, &kids, 0);
+        assert!(
+            !folded.iter().any(|r| matches!(r, Row::Child(..))),
+            "a folded call hides its child"
+        );
+
+        folds.calls.insert(Key::top(call.0, call.1));
+        let open = rows(&t, &folds, &kids, 0);
+        let at = open
+            .iter()
+            .position(|r| *r == Row::Item(call.0, call.1))
+            .unwrap();
+        let steps: Vec<Step> = open[at + 1..]
+            .iter()
+            .map_while(|r| match r {
+                Row::Child(c, s) if *c == call => Some(*s),
+                _ => None,
+            })
+            .collect();
+        let child = &kids[&call].transcript;
+        let Some(Entry::Turn(turn)) = child.entries.first() else {
+            panic!("the child fixture starts with a turn")
+        };
+        let (start, end) = runs(turn)[0];
+        assert_eq!(
+            steps,
+            vec![Step::Run(0, start), Step::Item(0, end)],
+            "the child's calls fold into a run, its answer follows, its task does not show"
+        );
+        assert_eq!(
+            open.len(),
+            folded.len() + steps.len(),
+            "the child's rows are the only new rows"
+        );
+
+        folds.runs.insert(Key::child(call, 0, start));
+        let nested = rows(&t, &folds, &kids, 0)
+            .into_iter()
+            .filter(|r| matches!(r, Row::Child(_, Step::Nested(..))))
+            .count();
+        assert_eq!(
+            nested,
+            end - start,
+            "an open run in a child lists its calls"
+        );
+        assert_ne!(
+            shape(&t, &folds, &kids, Row::Child(call, Step::Run(0, start))),
+            shape(
+                &t,
+                &Folds::default(),
+                &kids,
+                Row::Child(call, Step::Run(0, start))
+            ),
+        );
+    }
+
+    #[test]
+    fn a_growing_child_changes_its_rows() {
+        let t = transcript("subagent");
+        let call = subagent_call(&t);
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        folds.calls.insert(Key::top(call.0, call.1));
+        let mut kids = no_children();
+        kids.insert(call, Child::new("xps".into(), "5d78c9487205".into()));
+        let empty = rows(&t, &folds, &kids, 0);
+        assert!(
+            empty.contains(&Row::Child(call, Step::Empty)),
+            "a child with no steps says what it does"
+        );
+
+        // the child's calls arrive one at a time; the run that holds them
+        // grows, so its shape changes and the list measures it again.
+        let events = events("child");
+        let first_call = events
+            .iter()
+            .position(|e| e.message.as_ref().is_some_and(|m| m.role == "tool"))
+            .unwrap();
+        let second_call = first_call + 2;
+        let child = kids.get_mut(&call).unwrap();
+        child.transcript = Transcript::from_events(&events[..=second_call]);
+        let run = Row::Child(call, Step::Run(0, 1));
+        let before = shape(&t, &folds, &kids, run);
+        assert!(rows(&t, &folds, &kids, 0).contains(&run));
+        kids.get_mut(&call).unwrap().transcript =
+            Transcript::from_events(&events[..=second_call + 2]);
+        assert_ne!(before, shape(&t, &folds, &kids, run));
+    }
+
+    #[test]
+    fn only_open_or_live_running_children_are_followed() {
+        let all = events("subagent");
+        // stop before the subagent's result: the call runs.
+        let result = all
+            .iter()
+            .rposition(|e| e.message.as_ref().is_some_and(|m| m.role == "tool"))
+            .unwrap();
+        let running = Transcript::from_events(&all[..result]);
+        let folds = Folds::default();
+        assert!(
+            wanted_children(&running, &folds, false, false, false).is_empty(),
+            "a replay does not load every child it passes"
+        );
+        assert_eq!(
+            wanted_children(&running, &folds, true, false, false).len(),
+            1
+        );
+
+        let done = transcript("subagent");
+        assert!(
+            wanted_children(&done, &folds, true, false, false).is_empty(),
+            "a finished child shows only when opened"
+        );
+        assert_eq!(
+            wanted_children(&done, &folds, false, true, false).len(),
+            1,
+            "the open timeline follows every child"
+        );
+        let mut folds = Folds::default();
+        let call = subagent_call(&done);
+        folds.calls.insert(Key::top(call.0, call.1));
+        let wanted = wanted_children(&done, &folds, false, false, false);
+        assert_eq!(wanted.len(), 1);
+        assert_eq!(wanted[0].1.machine, "xps");
+    }
+
+    #[test]
+    fn a_turn_shows_its_plan_once_where_it_began() {
+        let t = transcript("plan");
+        let kids = no_children();
+        let mut folds = Folds::default();
+        open_all(&t, &mut folds);
+        let e = t
+            .entries
+            .iter()
+            .position(|e| matches!(e, Entry::Turn(_)))
+            .unwrap();
+        // items: prompt, plan, write, failed plan, plan, shell, plan, answer.
+        assert_eq!(
+            rows(&t, &folds, &kids, 0),
+            [
+                Row::Turn(e),
+                Row::Item(e, 0),
+                Row::Plan(e, 1),
+                Row::Run(e, 2),
+                Row::Item(e, 7),
+                Row::TurnEnd(e)
+            ],
+            "later plan calls neither show nor end the run"
+        );
+        folds.runs.insert(Key::top(e, 2));
+        let nested: Vec<_> = rows(&t, &folds, &kids, 0)
+            .into_iter()
+            .filter(|r| matches!(r, Row::Nested(..)))
+            .collect();
+        assert_eq!(nested, [Row::Nested(e, 2), Row::Nested(e, 5)]);
+    }
+
+    #[test]
+    fn a_plan_is_open_while_its_turn_runs() {
+        let mut events = events("plan");
+        let ended = transcript("plan");
+        events.pop();
+        let running = Transcript::from_events(&events);
+        let turn = |t: &Transcript| t.turns().next().unwrap().clone();
+        let key = Key::top(0, 1);
+        let mut folds = Folds::default();
+        assert!(folds.plan_open(&turn(&running), key));
+        assert!(!folds.plan_open(&turn(&ended), key));
+        folds.plans.insert(key);
+        assert!(folds.plan_open(&turn(&ended), key), "the reader opened it");
+        let before = plan_shape(&turn(&ended), &folds, key);
+        folds.plans.clear();
+        assert_ne!(before, plan_shape(&turn(&ended), &folds, key));
+    }
+
+    #[test]
+    fn streamed_text_shows_at_the_end_of_the_open_running_turn() {
+        let mut events = events("plan");
+        let ended = transcript("plan");
+        events.pop();
+        let running = Transcript::from_events(&events);
+        let streamed = Streamed {
+            text: "## So far".into(),
+            gap: false,
+        };
+        let mut folds = Folds::default();
+        open_all(&ended, &mut folds);
+        let e = running.entries.len() - 1;
+        assert_eq!(stream_entry(&running, &folds, &streamed), Some(e));
+        assert_eq!(
+            stream_entry(&ended, &folds, &streamed),
+            None,
+            "the turn ended"
+        );
+        assert_eq!(stream_entry(&running, &folds, &Streamed::default()), None);
+        folds.open.clear();
+        assert_eq!(stream_entry(&running, &folds, &streamed), None, "folded");
+    }
+
+    #[test]
+    fn streamed_text_shows_a_row_per_final_block() {
+        let mut events = events("plan");
+        events.pop();
+        let running = Transcript::from_events(&events);
+        let mut folds = Folds::default();
+        open_all(&running, &mut folds);
+        let e = running.entries.len() - 1;
+        let mut growing = Growing::default();
+        let mut streamed = Streamed {
+            text: "## So far".into(),
+            gap: false,
+        };
+        let rows = stream_rows(&running, &folds, &streamed, &mut growing);
+        assert_eq!(rows, [(Row::Stream(e, 0), 9)]);
+        streamed.text.push_str("\n\nOne.\n\nTwo.\n\nThree");
+        let rows = stream_rows(&running, &folds, &streamed, &mut growing);
+        let parts: Vec<Row> = rows.iter().map(|(row, _)| *row).collect();
+        assert_eq!(parts.len(), growing.parts()[0].len() + 1);
+        assert!(parts.len() > 1, "final blocks get rows of their own");
+        assert_eq!(
+            rows.last(),
+            Some(&(Row::Stream(e, parts.len() - 1), streamed.text.len() as u64))
+        );
+        assert!(
+            rows[..rows.len() - 1].iter().all(|(_, shape)| *shape == 0),
+            "final blocks never change"
+        );
+    }
+
+    /// A streamed diagram shown as source re-measures its row, keyed as
+    /// the message will land, so the choice survives the message.
+    #[test]
+    fn a_streamed_diagram_shown_as_source_changes_its_row() {
+        let mut events = events("plan");
+        events.pop();
+        let running = Transcript::from_events(&events);
+        let mut folds = Folds::default();
+        open_all(&running, &mut folds);
+        let streamed = Streamed {
+            text: "Look:\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\nMore.\n\nAnd more".into(),
+            gap: false,
+        };
+        let mut growing = Growing::default();
+        let before = stream_rows(&running, &folds, &streamed, &mut growing);
+        let hash = crate::diagram::hash("flowchart LR\n  A --> B");
+        let key = stream_key(&running).expect("a running turn");
+        folds.sources.insert((key, hash));
+        let after = stream_rows(&running, &folds, &streamed, &mut growing);
+        let changed: Vec<_> = before
+            .iter()
+            .zip(&after)
+            .filter(|(a, b)| a != b)
+            .map(|(_, b)| b.1)
+            .collect();
+        assert_eq!(changed, [hash], "only the diagram's row changes");
+    }
+}
