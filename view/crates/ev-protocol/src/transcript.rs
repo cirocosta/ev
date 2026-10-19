@@ -8,7 +8,7 @@ use crate::event::{
     Message, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Recall, Review, Run,
     TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT,
     TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, TYPE_VOICE, Time,
-    ToolCall, TurnEnd, VOICE_UTTERANCE, Voice, VoiceInput,
+    ToolCall, TurnEnd, VOICE_END, VOICE_START, VOICE_UTTERANCE, Voice, VoiceInput,
 };
 use crate::state::{FoldError, State};
 
@@ -395,11 +395,36 @@ impl Transcript {
             self.pending -= 1;
             return;
         }
+        // a voice that ends and starts again with nothing between, as when
+        // it moves or restarts, reads as one.
+        if voice.action == VOICE_START && self.drop_voice_end() {
+            return;
+        }
         self.note(Note::Voice {
             time,
             voice: voice.clone(),
             pending: false,
         });
+    }
+
+    /// Drops the last note when it is the end of a voice.
+    fn drop_voice_end(&mut self) -> bool {
+        let ended =
+            |note: &Note| matches!(note, Note::Voice { voice, .. } if voice.action == VOICE_END);
+        match self.entries.last_mut() {
+            Some(Entry::Note(note)) if ended(note) => {
+                self.entries.pop();
+                true
+            }
+            Some(Entry::Turn(turn))
+                if turn.end.is_none()
+                    && matches!(turn.items.last(), Some(Item::Note(note)) if ended(note)) =>
+            {
+                turn.items.pop();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Marks a pending line that `voice` records as recorded, searching
