@@ -61,7 +61,7 @@ type Manager struct {
 	// started is when the manager started; recovery writes after it.
 	started time.Time
 	cache   activityCache
-	tails   tailCache
+	peeks   peekCache
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -303,9 +303,9 @@ func (m *Manager) forget(ids []string, loaded map[string]*Session) {
 			stored[id] = true
 		}
 	}
-	m.tails.mu.Lock()
-	maps.DeleteFunc(m.tails.logs, func(id string, _ logTail) bool { return !stored[id] })
-	m.tails.mu.Unlock()
+	m.peeks.mu.Lock()
+	maps.DeleteFunc(m.peeks.logs, func(id string, _ peeked) bool { return !stored[id] })
+	m.peeks.mu.Unlock()
 	m.cache.mu.Lock()
 	maps.DeleteFunc(m.cache.logs, func(id string, _ cachedLog) bool { return !stored[id] })
 	m.cache.mu.Unlock()

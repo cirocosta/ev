@@ -123,8 +123,8 @@ func TestCachesForgetLogsThatAreGoneOrLoaded(t *testing.T) {
 	if infos, err := other.manager.List(); err != nil || len(infos) != 2 {
 		t.Fatalf("list = %+v, %v", infos, err)
 	}
-	if n := len(other.manager.tails.logs); n != 2 {
-		t.Fatalf("%d cached tails", n)
+	if n := len(other.manager.peeks.logs); n != 2 {
+		t.Fatalf("%d cached peeks", n)
 	}
 	if err := os.Remove(h.manager.path(removed.Info().ID)); err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestCachesForgetLogsThatAreGoneOrLoaded(t *testing.T) {
 	if _, err := other.manager.List(); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(other.manager.tails.logs); n != 0 {
-		t.Fatalf("%d cached tails after a removal and a load", n)
+	if n := len(other.manager.peeks.logs); n != 0 {
+		t.Fatalf("%d cached peeks after a removal and a load", n)
 	}
 }
