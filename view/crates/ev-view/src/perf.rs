@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use gpui::{Animation, AnimationElement, AnimationExt, ElementId, IntoElement};
 
 /// A frame at 120 Hz.
-pub const FRAME_BUDGET: Duration = Duration::from_micros(8333);
+const FRAME_BUDGET: Duration = Duration::from_micros(8333);
 
 #[derive(Default)]
 struct Tally {

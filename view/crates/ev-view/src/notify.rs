@@ -78,7 +78,7 @@ impl EventEmitter<InboxEvent> for Inbox {}
 
 /// The notifications of one machine, the most recently updated first.
 #[derive(Debug, Default)]
-pub struct Items {
+struct Items {
     list: Vec<Notification>,
     /// Whether a snapshot came, so that the notifications a machine
     /// already had do not all raise toasts when the window opens.

@@ -10,12 +10,12 @@ use image::{DynamicImage, Frame, ImageFormat, RgbaImage};
 
 /// The longest side an upload keeps: larger screenshots cost the model
 /// more and show it nothing more.
-pub const MAX_SIDE: u32 = 2048;
+const MAX_SIDE: u32 = 2048;
 /// The height of a thumbnail in the transcript, in pixels; the texture
 /// has twice as many, for Retina screens.
-pub const THUMB_HEIGHT: f32 = 80.;
+const THUMB_HEIGHT: f32 = 80.;
 /// The widest a thumbnail shows; a wider image is cropped to its middle.
-pub const THUMB_MAX_WIDTH: f32 = 240.;
+const THUMB_MAX_WIDTH: f32 = 240.;
 /// The side of a chip's square icon, in pixels.
 pub const ICON: f32 = 20.;
 

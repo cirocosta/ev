@@ -1122,7 +1122,7 @@ const EFFECT_LINES: usize = 4;
 
 /// What an approval's effect shows: its first lines unless `full`, and
 /// how many lines it leaves out. A line that runs on wraps.
-pub fn effect_shown(effect: &str, full: bool) -> (String, usize) {
+fn effect_shown(effect: &str, full: bool) -> (String, usize) {
     let effect = effect.trim();
     let lines = effect.lines().count();
     if full || lines <= EFFECT_LINES + 1 {

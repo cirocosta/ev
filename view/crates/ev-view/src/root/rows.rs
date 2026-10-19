@@ -20,7 +20,7 @@ use crate::theme;
 impl Root {
     /// A machine's row: its name opens the machine's page, and its
     /// chevron folds its sessions.
-    pub(super) fn machine_header(
+    fn machine_header(
         &self,
         m: &MachineSessions,
         open: bool,
@@ -98,7 +98,7 @@ impl Root {
     }
 
     /// A section's header, such as Projects, which folds the section.
-    pub(super) fn section_header(
+    fn section_header(
         label: &'static str,
         open: bool,
         needing: usize,
@@ -197,7 +197,7 @@ impl Root {
     /// dashes only under the pointer. In a project across machines it
     /// starts where Auto places it; its chevron, a right click, or an
     /// Option-click opens the placement menu instead.
-    pub(super) fn new_row(
+    fn new_row(
         group: &Group,
         (machine, s): Entry,
         auto: Option<&(String, String)>,
@@ -237,7 +237,7 @@ impl Root {
     }
 
     /// A faint row that shows or hides what was archived under it.
-    pub(super) fn archived_row(
+    fn archived_row(
         archive: &Archive,
         label: String,
         shown: bool,
@@ -497,7 +497,7 @@ impl Root {
 
     /// The row's archive button, which shows while the pointer is on it.
     /// While `armed`, it asks before it stops what runs or takes control.
-    pub(super) fn archive_button(
+    fn archive_button(
         machine: &str,
         id: &str,
         armed: bool,

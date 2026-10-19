@@ -21,7 +21,7 @@ pub enum Command {
 }
 
 /// Every command, by name, with a line that says what it does.
-pub const COMMANDS: [(Command, &str, &str); 11] = [
+const COMMANDS: [(Command, &str, &str); 11] = [
     (Command::New, "/new", "Start a session in this directory"),
     (
         Command::Model,

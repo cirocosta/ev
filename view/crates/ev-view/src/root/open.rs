@@ -66,7 +66,7 @@ impl Root {
     }
 
     /// Opens a session another view points at, such as a subagent's child.
-    pub(super) fn open_session(&mut self, request: &OpenSession, cx: &mut Context<Self>) {
+    fn open_session(&mut self, request: &OpenSession, cx: &mut Context<Self>) {
         // a link from an older server names no machine.
         self.open = Some(Wanted {
             machine: Some(request.machine.clone()).filter(|m| !m.is_empty()),
@@ -218,12 +218,7 @@ impl Root {
     }
 
     /// Shows `page` in place of the selected session.
-    pub(super) fn show_page(
-        &mut self,
-        page: Page,
-        events: Vec<Subscription>,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_page(&mut self, page: Page, events: Vec<Subscription>, cx: &mut Context<Self>) {
         self.page = Some(page);
         self.page_events = events;
         self.selected = None;

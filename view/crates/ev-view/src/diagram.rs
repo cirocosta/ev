@@ -126,7 +126,7 @@ const MIN_SCALE: f32 = 0.75;
 /// The scale for diagrams of `widths` in a column `room` wide: all at
 /// one scale, so their text matches, at most 1, and at least
 /// `MIN_SCALE`.
-pub fn shared_scale(room: f32, widths: &[f32]) -> f32 {
+fn shared_scale(room: f32, widths: &[f32]) -> f32 {
     widths
         .iter()
         .filter(|&&w| w > 0.)

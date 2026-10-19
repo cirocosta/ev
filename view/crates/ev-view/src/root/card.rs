@@ -125,7 +125,7 @@ impl Root {
         matches!(&self.card, Some(Hover::Session(k)) if k == key)
     }
 
-    pub(super) fn hide_card_later(cx: &mut Context<Self>) {
+    fn hide_card_later(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HIDE_AFTER).await;
             let _ = this.update(cx, |root, cx| {

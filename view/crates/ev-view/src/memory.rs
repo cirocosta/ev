@@ -110,7 +110,7 @@ pub enum Gone {
 
 /// The second line of a session's row in words: a link to where the
 /// session met the fact, and what became of the fact since, if anything.
-pub fn provenance(row: &Shown) -> (Option<&'static str>, Option<&'static str>) {
+fn provenance(row: &Shown) -> (Option<&'static str>, Option<&'static str>) {
     let action = row.written.as_ref().map(|(_, a)| a.as_str());
     let link = match action {
         Some("update") => Some("Updated in this session"),
@@ -388,7 +388,7 @@ impl MemoryPanel {
         cx.notify();
     }
 
-    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if self.editing.take().is_some() {
             cx.notify();
         }
@@ -455,7 +455,7 @@ impl MemoryPanel {
         current.or_else(|| self.uses.iter().find(|u| u.fact.id == id).map(|u| &u.fact))
     }
 
-    pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(pinned) = self.fact(id).map(|f| !f.pinned) else {
             return;
         };

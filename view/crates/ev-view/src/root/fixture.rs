@@ -10,7 +10,7 @@ pub const SESSIONS: usize = 300;
 pub const PROJECTS: usize = 24;
 /// The machines of [`machines`].
 #[cfg(feature = "perf")]
-pub const MACHINES: [&str; 3] = ["mac", "xps", "gcp-tokyo-01"];
+const MACHINES: [&str; 3] = ["mac", "xps", "gcp-tokyo-01"];
 
 pub fn at(minutes_ago: i64) -> ev_protocol::Time {
     (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago)).fixed_offset()

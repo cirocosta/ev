@@ -32,9 +32,9 @@ use crate::feed::MachineSessions;
 use crate::root::{Entry, Keys, archived, entries};
 
 /// The free memory under which a machine is a last resort.
-pub const MIN_FREE: u64 = 1 << 30;
+const MIN_FREE: u64 = 1 << 30;
 /// The steps of load per CPU that tell machines apart.
-pub const LOAD_STEP: f64 = 0.25;
+const LOAD_STEP: f64 = 0.25;
 
 /// What the policy knows of a machine.
 #[derive(Debug, Clone, Copy)]

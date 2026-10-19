@@ -18,7 +18,7 @@ const LIST_EVERY: Duration = Duration::from_secs(5);
 const HEALTH_EVERY: Duration = Duration::from_secs(3);
 const DISCOVER_EVERY: Duration = Duration::from_secs(60);
 /// How far back a machine's activity goes.
-pub const ACTIVITY_WINDOW: &str = "1h";
+const ACTIVITY_WINDOW: &str = "1h";
 
 /// The sessions of one server, or why they could not be listed.
 #[derive(Debug, Clone)]
