@@ -141,18 +141,7 @@ func transcript(messages []llm.Message) string {
 		if m.Role == llm.User && event.IsMemory(m.Text) {
 			continue
 		}
-		fmt.Fprintf(&out, "[%s] %s\n", m.Role, tool.CapAt(m.Text, maxQuoted))
-		for _, a := range m.Attachments {
-			fmt.Fprintf(&out, "[image %s, %dx%d]\n", a.Name, a.Width, a.Height)
-		}
-		for _, call := range m.ToolCalls {
-			fmt.Fprintf(
-				&out,
-				"[call %s] %s\n",
-				call.Name,
-				tool.CapAt(string(call.Arguments), maxQuoted),
-			)
-		}
+		writeMessage(&out, m)
 	}
 	text := out.String()
 	if len(text) > maxTranscript {
@@ -163,4 +152,15 @@ func transcript(messages []llm.Message) string {
 		text = "[earlier transcript omitted]\n" + text[start:]
 	}
 	return text
+}
+
+// writeMessage renders one message, its images, and its tool calls.
+func writeMessage(out *strings.Builder, m llm.Message) {
+	fmt.Fprintf(out, "[%s] %s\n", m.Role, tool.CapAt(m.Text, maxQuoted))
+	for _, a := range m.Attachments {
+		fmt.Fprintf(out, "[image %s, %dx%d]\n", a.Name, a.Width, a.Height)
+	}
+	for _, call := range m.ToolCalls {
+		fmt.Fprintf(out, "[call %s] %s\n", call.Name, tool.CapAt(string(call.Arguments), maxQuoted))
+	}
 }
