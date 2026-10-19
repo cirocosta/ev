@@ -44,6 +44,8 @@ pub struct Naming {
     pub saving: bool,
     /// Why the last save failed.
     pub error: Option<String>,
+    /// What the editor started from: saving it unchanged edits nothing.
+    seed: String,
     take_focus: bool,
     _events: Subscription,
 }
@@ -105,6 +107,10 @@ impl SessionView {
 
     /// Opens `field` for editing, holding what it shows now.
     pub fn start_naming(&mut self, field: Field, cx: &mut Context<Self>) {
+        if !self.replayed {
+            self.pending_naming = Some(field);
+            return;
+        }
         let text = self.current(field);
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(field.placeholder(), cx);
@@ -122,6 +128,7 @@ impl SessionView {
             editor,
             saving: false,
             error: None,
+            seed: text,
             take_focus: true,
             _events: events,
         });
@@ -158,7 +165,7 @@ impl SessionView {
         let unchanged = if text.is_empty() {
             !self.set_by_person(field)
         } else {
-            text == self.current(field)
+            text == naming.seed.trim()
         };
         if unchanged {
             self.cancel_naming(cx);
@@ -185,10 +192,16 @@ impl SessionView {
                 ..MetaChange::default()
             },
         };
-        if let Some(naming) = self.naming.as_mut() {
-            naming.saving = true;
-            naming.error = None;
-        }
+        // the editor this save closes, if it is still the open one.
+        let editor = self
+            .naming
+            .as_mut()
+            .filter(|n| n.field == field)
+            .map(|naming| {
+                naming.saving = true;
+                naming.error = None;
+                naming.editor.entity_id()
+            });
         cx.notify();
         let (client, session) = (self.client.clone(), self.id.clone());
         cx.spawn(async move |this, cx| {
@@ -197,16 +210,21 @@ impl SessionView {
                 .spawn(async move { client.set_meta(&session, &change) })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                let open = view
+                    .naming
+                    .as_ref()
+                    .is_some_and(|n| Some(n.editor.entity_id()) == editor);
                 match result {
-                    Ok(()) => view.naming = None,
+                    Ok(()) if open => view.naming = None,
+                    Ok(()) => {}
                     Err(err) => {
                         let why = format!("Could not save the {}: {err}", field.noun());
-                        if let Some(naming) = view.naming.as_mut() {
+                        if let Some(naming) = view.naming.as_mut().filter(|_| open) {
                             naming.saving = false;
                             naming.error = Some(why.clone());
                         }
                         // the bar has no room for why; the message box does.
-                        if field == Field::Title || view.naming.is_none() {
+                        if field == Field::Title || !open {
                             view.notice = Some(why);
                         }
                     }
@@ -308,6 +326,7 @@ mod tests {
                 .map(|e| Followed::Signal(Signal::Event(Box::new(e))))
                 .collect();
             view.apply(batch, cx);
+            view.replayed = true;
             view.label = Some(ev_client::Label {
                 title: "Auto".into(),
                 description: "Auto description.".into(),

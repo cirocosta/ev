@@ -140,7 +140,7 @@ pub fn render(d: &Details, view: &Entity<SessionView>) -> AnyElement {
         .child(section.make("Description", None, description(d, view)))
         .children(
             d.label
-                .filter(|l| !l.summary.is_empty())
+                .filter(|l| !l.summary.is_empty() || !l.next.is_empty())
                 .map(|l| section.make("Summary", None, about(l))),
         )
         .child(section.make("Session", None, session(d.transcript, d.machine)));
