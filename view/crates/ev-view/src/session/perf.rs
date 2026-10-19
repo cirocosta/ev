@@ -46,6 +46,8 @@ pub const CASES: &[Case] = &[
     // each frame that opens the timeline lays out what it has time for:
     // about 7 ms the frame, over some ten frames on this session.
     Case::new("timeline.first_frame", 8_333, timeline_first_frame),
+    // all of those frames: the timeline of the long session complete.
+    Case::new("timeline.open", 50_000, timeline_open),
     // an event places only the running turn and paints a bounded number
     // of quads: about 2 ms on this session.
     Case::new("timeline.live", 8_333, timeline_live),
@@ -536,23 +538,38 @@ fn open_timeline(cx: &mut App, events: &[Event]) -> WindowHandle<SessionView> {
 /// that shows it to the one that has laid out every turn: the window
 /// shows the transcript first.
 fn timeline_first_frame(cx: &mut App) -> Vec<Duration> {
+    timeline_opens(cx).concat()
+}
+
+/// The time from the toggle until the timeline of the long session has
+/// laid out every turn, over its frames.
+fn timeline_open(cx: &mut App) -> Vec<Duration> {
+    timeline_opens(cx)
+        .iter()
+        .map(|frames| frames.iter().sum())
+        .collect()
+}
+
+/// The frames of each of a few opens of the long session's timeline.
+fn timeline_opens(cx: &mut App) -> Vec<Vec<Duration>> {
     let events = long();
-    let mut frames = Vec::new();
-    for _ in 0..FIRST_FRAMES {
-        let window = open(cx, &events);
-        bench::draw(cx, window);
-        let start = Instant::now();
-        window
-            .update(cx, |view, _, cx| view.toggle_timeline(cx))
-            .unwrap();
-        bench::draw(cx, window);
-        frames.push(start.elapsed());
-        while laying_out(cx, window) {
-            frames.push(bench::draw(cx, window));
-        }
-        bench::close(cx, window);
-    }
-    frames
+    (0..FIRST_FRAMES)
+        .map(|_| {
+            let window = open(cx, &events);
+            bench::draw(cx, window);
+            let start = Instant::now();
+            window
+                .update(cx, |view, _, cx| view.toggle_timeline(cx))
+                .unwrap();
+            bench::draw(cx, window);
+            let mut frames = vec![start.elapsed()];
+            while laying_out(cx, window) {
+                frames.push(bench::draw(cx, window));
+            }
+            bench::close(cx, window);
+            frames
+        })
+        .collect()
 }
 
 /// Whether the timeline still has turns to lay out.

@@ -61,11 +61,7 @@ impl SessionView {
         let mut cache = self.strip.model.borrow_mut();
         let graph = self.panel.graph;
         if cache.as_ref().is_none_or(|(built, _)| *built != graph) {
-            let children: flame::Children = self
-                .children
-                .iter()
-                .map(|(call, child)| (*call, &child.transcript))
-                .collect();
+            let children = self.flame_children();
             let now = chrono::Utc::now().fixed_offset();
             let _trace = crate::perf::span("flame build");
             let memo = &mut self.strip.memo.borrow_mut();
@@ -93,9 +89,20 @@ impl SessionView {
         if self.strip.laying_out() {
             crate::perf::next_frame(window);
         }
-        Some(timeline::render(&self.panel, &model, view))
+        let detail = self.panel.detail(&model, |span| {
+            span.detail(&self.transcript, &self.flame_children())
+        });
+        Some(timeline::render(&self.panel, &model, detail, view))
+    }
+
+    /// The children's transcripts, by the call that started each.
+    fn flame_children(&self) -> flame::Children<'_> {
+        self.children
+            .iter()
+            .map(|(call, child)| (*call, &child.transcript))
+            .collect()
     }
 }
 
 /// How long a frame may spend laying out the turns of the timeline.
-const LAY_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+const LAY_BUDGET: std::time::Duration = std::time::Duration::from_micros(3200);

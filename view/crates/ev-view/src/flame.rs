@@ -48,10 +48,78 @@ pub struct Span {
     pub kind: Kind,
     pub label: Rc<str>,
     /// What the line under the chart says while the pointer is over it.
-    pub detail: Rc<str>,
+    pub detail: Detail,
     /// The call in this session's transcript that it stands for.
     pub target: Option<(usize, usize)>,
     pub call: Option<ModelCall>,
+}
+
+/// What the line under the chart says of a span, kept as what it needs,
+/// so that only the span under the pointer makes its text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Detail {
+    Text(Rc<str>),
+    Turn {
+        number: usize,
+        ms: i64,
+        status: String,
+        tokens: Option<i64>,
+    },
+    Model {
+        ms: i64,
+    },
+    Queued {
+        ms: i64,
+    },
+    /// A tool call: item `at` of a turn in the transcript, or in the
+    /// child of the call `within`.
+    Tool {
+        ms: i64,
+        at: (usize, usize),
+        within: Option<(usize, usize)>,
+    },
+}
+
+impl Span {
+    /// The text of the line under the chart while the pointer is over
+    /// the span, from the transcript `t` it was built from.
+    pub fn detail(&self, t: &Transcript, children: &Children) -> String {
+        match &self.detail {
+            Detail::Text(text) => text.to_string(),
+            Detail::Turn {
+                number,
+                ms,
+                status,
+                tokens,
+            } => {
+                let tokens = tokens
+                    .map(|n| format!(" · {} tokens", theme::tokens(n)))
+                    .unwrap_or_default();
+                format!(
+                    "Turn {number} · {} · {status}{tokens} · {}",
+                    theme::duration(*ms),
+                    self.label
+                )
+            }
+            Detail::Model { ms } => model_detail("model", *ms, self.call.as_ref()),
+            Detail::Queued { ms } => format!(
+                "queued · {} · {} behind the calls before it",
+                self.label,
+                theme::duration(*ms)
+            ),
+            Detail::Tool { ms, at, within } => {
+                let t = match within {
+                    Some(call) => children.get(call).copied(),
+                    None => Some(t),
+                };
+                let tool = t.and_then(|t| match t.entries.get(at.0) {
+                    Some(Entry::Turn(turn)) => tool_at(turn, Some(at.1)),
+                    _ => None,
+                });
+                tool.map_or_else(|| self.label.to_string(), |tool| tool_detail(tool, *ms))
+            }
+        }
+    }
 }
 
 /// A stretch of idle time between turns, folded on the axis.
@@ -304,7 +372,7 @@ fn lay(turn: &Turn, entry: usize, number: usize, children: &Children, now: Time)
     );
     Laid {
         finished: false,
-        node: turn_node(turn, entry, number, &steps, Some(children), now),
+        node: turn_node(turn, (entry, number), &steps, Some(children), None, now),
         frame: std::cell::OnceCell::new(),
         busy,
     }
@@ -317,15 +385,15 @@ struct Node {
     end: Time,
     kind: Kind,
     label: Rc<str>,
-    detail: Rc<str>,
+    detail: Detail,
     target: Option<(usize, usize)>,
     call: Option<ModelCall>,
     children: Vec<Node>,
 }
 
-/// The turns of a child session `t` with their steps; its own subagent
-/// calls do not nest further.
-fn turn_nodes(t: &Transcript, now: Time) -> Vec<Node> {
+/// The turns of a child session `t`, the child of the call `within`,
+/// with their steps; its own subagent calls do not nest further.
+fn turn_nodes(t: &Transcript, within: (usize, usize), now: Time) -> Vec<Node> {
     t.entries
         .iter()
         .enumerate()
@@ -334,45 +402,44 @@ fn turn_nodes(t: &Transcript, now: Time) -> Vec<Node> {
             Entry::Note(_) | Entry::Setup(_) => None,
         })
         .enumerate()
-        .map(|(i, (entry, turn))| turn_node(turn, entry, i + 1, &turn.steps(now), None, now))
+        .map(|(i, (entry, turn))| {
+            let steps = turn.steps(now);
+            turn_node(turn, (entry, i + 1), &steps, None, Some(within), now)
+        })
         .collect()
 }
 
-/// The node of turn `number`, over its steps.
+/// The node of the turn at `entry`, the `number`th, over its steps; a
+/// turn of the child of the call `within`.
 fn turn_node(
     turn: &Turn,
-    entry: usize,
-    number: usize,
+    (entry, number): (usize, usize),
     steps: &[Step],
     children: Option<&Children>,
+    within: Option<(usize, usize)>,
     now: Time,
 ) -> Node {
     let end = turn.end_time(now);
-    let prompt = prompt(turn);
     let status = turn
         .end
         .as_ref()
         .map_or("running", |(_, end)| end.status.as_str());
-    let tokens = turn
-        .end
-        .as_ref()
-        .map(|(_, end)| format!(" · {} tokens", theme::tokens(end.usage.total())))
-        .unwrap_or_default();
     Node {
         start: turn.start,
         end,
         kind: Kind::Turn,
-        detail: format!(
-            "Turn {number} · {} · {status}{tokens} · {prompt}",
-            theme::duration((end - turn.start).num_milliseconds())
-        )
-        .into(),
-        label: prompt.into(),
+        detail: Detail::Turn {
+            number,
+            ms: (end - turn.start).num_milliseconds(),
+            status: status.to_string(),
+            tokens: turn.end.as_ref().map(|(_, end)| end.usage.total()),
+        },
+        label: prompt(turn).into(),
         target: None,
         call: None,
         children: steps
             .iter()
-            .map(|step| step_node(turn, entry, step, children, now))
+            .map(|step| step_node(turn, entry, step, (children, within), now))
             .collect(),
     }
 }
@@ -399,7 +466,7 @@ fn step_node(
     turn: &Turn,
     entry: usize,
     step: &Step,
-    children: Option<&Children>,
+    (children, within): (Option<&Children>, Option<(usize, usize)>),
     now: Time,
 ) -> Node {
     let ms = step.ms();
@@ -408,7 +475,7 @@ fn step_node(
         end: step.end,
         kind: Kind::Model,
         label: "".into(),
-        detail: "".into(),
+        detail: Detail::Text("".into()),
         target: None,
         call: step.call,
         children: Vec::new(),
@@ -416,17 +483,17 @@ fn step_node(
     match step.kind {
         StepKind::Model => {
             node.label = "model".into();
-            node.detail = model_detail("model", ms, step.call.as_ref()).into();
+            node.detail = Detail::Model { ms };
         }
         StepKind::Compact => {
             node.kind = Kind::Compact;
             node.label = "compaction".into();
-            node.detail = compact_detail(turn, step, ms).into();
+            node.detail = Detail::Text(compact_detail(turn, step, ms).into());
         }
         StepKind::Approval => {
             node.kind = Kind::Approval;
             node.label = "approval".into();
-            node.detail = approval_detail(turn, step, ms).into();
+            node.detail = Detail::Text(approval_detail(turn, step, ms).into());
         }
         StepKind::Queued | StepKind::Tool => {
             let Some(tool) = tool_at(turn, step.item) else {
@@ -437,12 +504,7 @@ fn step_node(
             node.label = format!("{} {}", tool.call.name, tools::hint(&tool.call)).into();
             if step.kind == StepKind::Queued {
                 node.kind = Kind::Queued;
-                node.detail = format!(
-                    "queued · {} · {} behind the calls before it",
-                    node.label,
-                    theme::duration(ms)
-                )
-                .into();
+                node.detail = Detail::Queued { ms };
                 return node;
             }
             node.kind = if tool.child.is_some() {
@@ -450,11 +512,13 @@ fn step_node(
             } else {
                 Kind::Tool
             };
-            node.detail = tool_detail(tool, ms).into();
+            if let Some(at) = target {
+                node.detail = Detail::Tool { ms, at, within };
+            }
             if let (Some(children), Some(target)) = (children, target)
                 && let Some(child) = children.get(&target)
             {
-                node.children = turn_nodes(child, now);
+                node.children = turn_nodes(child, target, now);
             }
         }
     }
@@ -988,7 +1052,8 @@ mod tests {
         let tool = chart.spans.iter().find(|s| s.kind == Kind::Tool).unwrap();
         assert_eq!(&*tool.label, "shell make test");
         assert_eq!(tool.target, Some((0, 1)));
-        assert!(tool.detail.contains("exit 0"), "{}", tool.detail);
+        let detail = tool.detail(&t, &Children::new());
+        assert!(detail.contains("exit 0"), "{detail}");
     }
 
     #[test]
@@ -1038,10 +1103,17 @@ mod tests {
             );
         }
         let model = &chart.spans[chart.rows[1][0]];
+        let detail = model.detail(&parent, &children);
+        assert!(detail.contains("first output 3.0s"), "{detail}");
+        let tool = chart.rows[3]
+            .iter()
+            .map(|&i| &chart.spans[i])
+            .find(|s| s.kind == Kind::Tool)
+            .unwrap();
+        let detail = tool.detail(&parent, &children);
         assert!(
-            model.detail.contains("first output 3.0s"),
-            "{}",
-            model.detail
+            detail.starts_with("shell · "),
+            "a child's call reads from the child: {detail}"
         );
     }
 
@@ -1110,7 +1182,7 @@ mod tests {
             end: at(to),
             kind: Kind::Subagent,
             label: "".into(),
-            detail: "".into(),
+            detail: Detail::Text("".into()),
             target: None,
             call: None,
             children,
