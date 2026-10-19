@@ -2,7 +2,8 @@
 
 ev is a coding agent for the terminal. Its sessions live on a server: the
 terminal is always a client. On your machine the server starts on demand.
-On another machine, run `ev serve --listen` and connect to it with
+On another machine, run `ev serve` for Tailscale, or `ev serve --listen ADDR` for
+token-authenticated access, and connect to it with
 `--remote`. The same session can be left, resumed, watched from a second
 terminal, and continued after a network drop or a server restart.
 
@@ -18,16 +19,26 @@ See [docs/design.md](docs/design.md) for how it works.
 
 ## Get started
 
+Install Go 1.27.1 or newer (see `go.mod`). From a checkout:
+
+```sh
+make install
+```
+
+Put the directory printed by `go env GOBIN` on your `PATH`, or
+`$(go env GOPATH)/bin` when
+`GOBIN` is empty. To try ev without installing it, use `make build`
+and run `bin/ev` instead.
+
 ev uses your Codex credentials. Log in once with the Codex CLI
 (`codex login`); ev reads `~/.codex/auth.json` and never writes it. A
 token saved in `~/.ev/codex-auth.json` is used first; ev keeps that one
 fresh. `CODEX_HOME` moves `~/.codex`, as it does for the Codex CLI.
 
 ```sh
-make build
-bin/ev                     # start a session in the current directory
-bin/ev "fix the tests"     # start one with a first prompt
-bin/ev ask "what does this repo do?"   # one turn, answer on stdout
+ev                         # start a session in the current directory
+ev "fix the tests"         # start one with a first prompt
+ev ask "what does this repo do?"   # one turn, answer on stdout
 ```
 
 The default model is `gpt-6.1-sol` with `low` effort. `~/.ev/settings.json`
@@ -50,6 +61,7 @@ In a session:
 | Ctrl-Z | suspend the terminal client |
 
 Commands: `/new`, `/resume [ID]`, `/close`, `/quit`, `/help`.
+`/model NAME` and `/effort LEVEL` change settings from the next turn on.
 
 ```sh
 ev sessions                # list sessions
@@ -142,6 +154,11 @@ attached, and lets you take part in them.
 - **Timeline**: above the transcript, one turn laid out in time, with a
   lane for the model, one for local tools, and one per machine that ran a
   subagent. Click a bar to jump to its call.
+- **Changes**: files changed by the session and its subagents, with each
+  file's net diff or the individual edit steps.
+- **Reviews**: hover over transcript items or diff lines to add anchored
+  comments. Collect comments in a draft, then use **Send review** to send
+  them together with your summary as session input.
 - **Details**: the session's model, status, time split between model and
   tools, linked sessions, tool counts, and the files it read or changed.
 - **Message box**: under the transcript. Enter sends: into the running turn
@@ -160,7 +177,7 @@ Rust with [rustup](https://rustup.rs) and put `~/.cargo/bin` on your
 on first use. Full Xcode is not needed.
 
 ```sh
-make view-install          # build ev-view and install it beside ev
+make install view-install  # install ev, then build and install ev-view
 ev view                    # open the window
 ev view open 3f2a          # start on a session (id prefix)
 ev view sessions           # list sessions of every machine
@@ -201,9 +218,13 @@ view/crates/
 
 ev-view folds the event stream with the same rules as `internal/event`.
 Following a session loads it into its server's memory, and loading a log
-that a crash left open appends recovery events, so ev-view follows only
-the selected session; the sidebar uses only `GET /v1/sessions`. Each request or stream runs on a thread of its own and
-reports to the window over a channel, which applies a batch per redraw.
+that a crash left open appends recovery events, so following a session
+is not read-only. ev-view follows the selected session and relevant
+subagent sessions: running or expanded calls, children
+shown in the timeline, and all children when Changes is open. The sidebar
+uses `GET /v1/sessions` rather than following every session. Each request
+or stream runs on a thread of its own and reports to the window over a
+channel, which applies a batch per redraw.
 
 ev-view bundles IBM Plex Sans and IBM Plex Mono under the SIL Open Font
 License 1.1 (`view/crates/ev-view/assets/fonts/OFL.txt`).

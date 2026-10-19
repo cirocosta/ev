@@ -108,8 +108,9 @@ unsupported kind of another `ev:` link), `src` (the whole link) and
 `text` (its words) as UTF-8 byte offsets into the message text, and
 `invalid` with the reason when a client should show only the words. A
 `ref` names a shell id and resolves, among the messages the model saw, to
-the latest `run` of that id and the polls after it (`calls`); a shell id
-may repeat after a server restart. An answer makes at most 5 refs. A
+the latest `run` of that id and the polls and stops after it (`calls`); a
+shell id may repeat after a server restart. If compaction removed the run,
+the latest matching result stands alone. An answer makes at most 5 refs. A
 `file` mark has `path`, relative to the session directory, and the
 `line` and `end_line` of a `#L12-L20` fragment. The server parses
 CommonMark with strikethrough, as ev-view does, so both find the same
@@ -140,7 +141,8 @@ A few frames are live only and never written: `status` (what the turn
 does, such as "responding" or "running shell"), `text` (streamed
 assistant text), `control` (which client controls the session), `live`
 (the end of a replay, with the current status, controller, and streamed
-text), and `ping` (a keep-alive). A client that misses them loses nothing
+text), `child.activity` (a subagent's current activity for the parent
+client), and `ping` (a keep-alive). A client that misses them loses nothing
 that the log holds.
 
 ### Streamed text
@@ -359,8 +361,9 @@ The child's id is derived from the parent session and the tool call, and
 the task's input id from the child's id, so a call that is retried after a
 crash or a dropped connection finds the same child and submits nothing new.
 Consecutive `subagent` calls in one response run in parallel, at most 4,
-and their results are recorded in call order. A child cannot start
-subagents (depth 1).
+and their results are recorded in call order. Calls beyond four in one
+batch fail without starting a child; they do not wait for a slot. A child
+cannot start subagents (depth 1).
 
 The parent's turn owns its children: interrupting it interrupts them, and a
 child's approval in ask mode is asked in the parent and the answer sent to
