@@ -56,6 +56,9 @@ pub const CASES: &[Case] = &[
         large_layouts(&large_state())
     }),
     Case::new("diagram.large_er", 60_000, |_| large_layouts(&large_er())),
+    Case::new("diagram.large_class", 60_000, |_| {
+        large_layouts(&large_class())
+    }),
     // a frame of diagrams laid out only tessellates their paths.
     Case::new("diagram.scroll", 1_000, diagram_scroll),
     // refs: an answer with more refs than a server keeps streams like any
@@ -741,6 +744,18 @@ fn example_diagrams() -> Vec<(String, String)> {
             case["source"].as_str().unwrap().to_string(),
         ));
     }
+    let classes = format!(
+        "{}/../ev-mermaid/tests/pele/class.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let classes: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(classes).unwrap()).unwrap();
+    for (i, case) in classes.iter().enumerate() {
+        out.push((
+            format!("class/{i:02}"),
+            case["source"].as_str().unwrap().to_string(),
+        ));
+    }
     let ers = format!(
         "{}/../ev-mermaid/tests/pele/er.json",
         env!("CARGO_MANIFEST_DIR")
@@ -864,6 +879,43 @@ fn large_er() -> String {
             "has".into()
         };
         let _ = writeln!(s, "  E{a} {from}{link}{to} E{b} : {label}");
+    }
+    s
+}
+
+/// A class diagram near the limits: 300 classes of two members each, in
+/// 10 namespaces, and 700 relationships of every kind, a tenth of them
+/// with cardinalities and a label.
+fn large_class() -> String {
+    let mut state = 17u64;
+    let mut next = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % n
+    };
+    let arrows = ["<|--", "*--", "o--", "-->", "..>", "..|>", "--"];
+    let mut s = String::from("classDiagram\n");
+    for g in 0..10 {
+        let _ = writeln!(s, "  namespace Area{g} {{");
+        for c in 0..30 {
+            let n = g * 30 + c;
+            let _ = writeln!(
+                s,
+                "    class C{n} {{\n      +int id\n      +run() bool\n    }}"
+            );
+        }
+        s.push_str("  }\n");
+    }
+    for r in 0..700 {
+        let a = next(300);
+        let b = (a + 1 + next(40)) % 300;
+        let arrow = arrows[r % arrows.len()];
+        if r % 10 == 0 {
+            let _ = writeln!(s, "  C{a} \"1\" {arrow} \"*\" C{b} : rel {r}");
+        } else {
+            let _ = writeln!(s, "  C{a} {arrow} C{b}");
+        }
     }
     s
 }
