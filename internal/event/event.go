@@ -139,6 +139,8 @@ type Session struct {
 	Cwd string `json:"cwd"`
 	// Workspace makes this an inert managed intent until workspace_ready.
 	Workspace *WorkspaceIntent `json:"workspace,omitzero"`
+	// Discovery carries the validated owned boundary for cwd children and /new.
+	Discovery *DiscoveryContext `json:"discovery,omitzero"`
 	// Instructions are the project instructions read when the session
 	// started, so that a resumed session sees the same ones.
 	Instructions string   `json:"instructions,omitzero"`

@@ -52,7 +52,9 @@ func (r *repos) fill(infos []session.Info) {
 		r.byDir[dir] = repoEntry{repo: found[i], at: now}
 	}
 	for i := range infos {
-		infos[i].Repo = r.byDir[infos[i].Cwd].repo
+		if infos[i].Repo == "" {
+			infos[i].Repo = r.byDir[infos[i].Cwd].repo
+		}
 	}
 }
 
@@ -64,6 +66,9 @@ func (r *repos) missing(infos []session.Info) []string {
 	seen := make(map[string]bool)
 	var dirs []string
 	for _, info := range infos {
+		if info.Repo != "" {
+			continue
+		}
 		entry, ok := r.byDir[info.Cwd]
 		if seen[info.Cwd] || ok && time.Since(entry.at) < repoTTL {
 			continue

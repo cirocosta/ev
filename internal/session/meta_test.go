@@ -127,6 +127,10 @@ func TestCachesForgetLogsThatAreGoneOrLoaded(t *testing.T) {
 	if err := os.Remove(h.manager.path(removed.Info().ID)); err != nil {
 		t.Fatal(err)
 	}
+	// release the original writer before loading the same log elsewhere.
+	if err := h.manager.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := other.manager.Get(kept.Info().ID); err != nil {
 		t.Fatal(err)
 	}

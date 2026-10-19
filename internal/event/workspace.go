@@ -153,3 +153,22 @@ func (s *State) applyWorkspaceError(e Event) error {
 	s.Workspace.Error = &copyProblem
 	return nil
 }
+
+// DiscoveryContext identifies an owned workspace without provisioning another.
+// Only the executing manager may resolve it from its recorded owner binding.
+type DiscoveryContext struct {
+	Owner      string `json:"owner"`
+	Root       string `json:"root"`
+	Repository string `json:"repository"`
+}
+
+func (d *DiscoveryContext) check(cwd string) error {
+	rel, err := filepath.Rel(d.Root, cwd)
+	if !ValidID(d.Owner) || d.Repository == "" || !filepath.IsAbs(d.Root) ||
+		filepath.Clean(d.Root) != d.Root ||
+		err != nil ||
+		!filepath.IsLocal(rel) {
+		return errors.New("discovery context does not contain session cwd")
+	}
+	return nil
+}

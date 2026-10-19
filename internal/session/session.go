@@ -84,8 +84,12 @@ type Session struct {
 
 // Info summarizes a session for listings.
 type Info struct {
-	ID  string `json:"id"`
-	Cwd string `json:"cwd"`
+	// Workspace is the immutable managed intent; Provisioning is folded progress.
+	Discovery    *event.DiscoveryContext `json:"discovery,omitzero"`
+	Workspace    *event.WorkspaceIntent  `json:"workspace,omitzero"`
+	Provisioning *event.WorkspaceState   `json:"provisioning,omitzero"`
+	ID           string                  `json:"id"`
+	Cwd          string                  `json:"cwd"`
 	// Title is the title a person set, else the start of the first input;
 	// a client that shows labels prefers Meta, then Label, then Title.
 	Title  string `json:"title"`
@@ -179,7 +183,14 @@ const (
 
 // newSession returns a session of deps whose log is j. parent is the
 // session's parent link, nil for a session that is not a subagent.
-func newSession(deps *Deps, j *journal, cwd string, env []string, parent *event.Parent) *Session {
+func newSession(
+	deps *Deps,
+	j *journal,
+	cwd string,
+	env []string,
+	parent *event.Parent,
+	project string,
+) *Session {
 	shells := shell.New(env)
 	// a child session never starts subagents of its own
 	var subagents tool.Subagents
@@ -191,10 +202,11 @@ func newSession(deps *Deps, j *journal, cwd string, env []string, parent *event.
 	if parent == nil {
 		tools = tools.Asking()
 	}
-	project := ""
 	if deps.Memory != nil {
 		tools = tools.Remembering(deps.Memory)
-		project = deps.Memory.Project(cwd)
+		if project == "" {
+			project = deps.Memory.Project(cwd)
+		}
 	}
 	return &Session{
 		deps:    deps,
@@ -244,6 +256,7 @@ func (s *Session) Info() Info {
 		info.Title = info.Meta.Title.Text
 	}
 	info.Updated = updated(s.events)
+	info.managed(s.state)
 	for _, p := range s.shells.List() {
 		if p.Running {
 			info.Shells++
@@ -339,6 +352,9 @@ func (s *Session) Blob(ref string) ([]byte, error) {
 // since. Input with a review gets the review's text. An idle session
 // starts a turn.
 func (s *Session) Submit(client string, input event.Input) error {
+	if err := s.verifyWorkspace(); err != nil {
+		return err
+	}
 	input, err := s.prepare(input)
 	if err != nil {
 		return err

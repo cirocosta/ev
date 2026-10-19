@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"syscall"
 
 	"github.com/cirocosta/ev/internal/event"
 )
@@ -24,8 +25,14 @@ var errLogFull = errors.New("the session log reached its size limit; start a new
 // journal is the append-only file of a session log: one JSON event per
 // line.
 type journal struct {
-	file *os.File
+	file journalFile
 	size int64
+}
+
+type journalFile interface {
+	Write([]byte) (int, error)
+	Sync() error
+	Close() error
 }
 
 // createJournal creates a new, empty log at path.
@@ -34,15 +41,32 @@ func createJournal(path string) (*journal, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		return nil, errors.New("session journal already has a writer")
+	}
 	return &journal{file: file}, nil
 }
 
 // openJournal opens the log at path and reads its events. A torn last
 // line, left by a crash during a write, is removed.
 func openJournal(path string) (*journal, []event.Event, error) {
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0o600)
+	file, err := os.OpenFile(
+		path,
+		os.O_RDWR|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK,
+		0o600,
+	)
 	if err != nil {
 		return nil, nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		return nil, nil, errors.New("session journal already has a writer")
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxLogBytes+endingHeadroom {
+		_ = file.Close()
+		return nil, nil, errors.New("session journal must be a bounded regular file")
 	}
 	events, size, err := readEvents(file)
 	if err == nil {
@@ -103,8 +127,12 @@ func (j *journal) fits(n int, limit int64) error {
 // write appends one encoded event. sync makes it durable before
 // returning.
 func (j *journal) write(data []byte, sync bool) error {
-	if _, err := j.file.Write(data); err != nil {
+	n, err := j.file.Write(data)
+	if err != nil {
 		return err
+	}
+	if n != len(data) {
+		return io.ErrShortWrite
 	}
 	j.size += int64(len(data))
 	if sync {
