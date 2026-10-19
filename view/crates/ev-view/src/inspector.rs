@@ -438,6 +438,16 @@ fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
     }
     detail.push(short(&s.session.id).to_string());
     rows.push(note(detail.join(" · ")));
+    // the turns and tokens, once in a line under the bar.
+    let turns = d.transcript.turns().count();
+    if turns > 0 {
+        rows.push(note(format!(
+            "{turns} {} · {} in · {} out",
+            if turns == 1 { "turn" } else { "turns" },
+            theme::tokens(s.usage.input_tokens),
+            theme::tokens(s.usage.output_tokens)
+        )));
+    }
     rows
 }
 
