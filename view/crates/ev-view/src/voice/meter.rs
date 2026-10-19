@@ -25,7 +25,7 @@ pub struct Levels {
 /// How long a level holds before the meter counts it as gone.
 const HOLD: Duration = Duration::from_millis(400);
 /// The level that moves the meter.
-const SOUND: f32 = 0.025;
+const SOUND: f32 = 0.15;
 
 impl Levels {
     /// Whether there is sound to show at `now`.
@@ -166,7 +166,7 @@ fn paint_group(
     let mut bar = 0.;
     for shape in SHAPE {
         let wobble = 0.8 + 0.2 * (time * (7. + bar * 2.3)).sin();
-        let share = (level * 1.6 * shape * wobble).clamp(0., 1.);
+        let share = (level * shape * wobble).clamp(0., 1.);
         let height = px(BAR) + (full - px(BAR)) * share;
         let at = point(
             left + px(bar * (BAR + GAP)),
@@ -187,7 +187,7 @@ mod tests {
     fn levels_count_while_fresh_and_loud() {
         let now = Instant::now();
         let quiet = Levels {
-            mic: 0.01,
+            mic: 0.1,
             out: 0.0,
             at: Some(now),
         };

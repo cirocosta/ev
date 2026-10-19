@@ -15,8 +15,6 @@ use ev_client::{
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
 mod bar;
-#[cfg(debug_assertions)]
-mod fake;
 mod meter;
 #[cfg(feature = "perf")]
 pub mod perf;
@@ -43,7 +41,6 @@ pub enum VoiceEvent {
     Changed,
     /// A final line was spoken in the session the voice is on.
     Spoken {
-        machine: String,
         session: String,
         role: String,
         text: String,
@@ -80,6 +77,10 @@ pub struct Voice {
     /// Whether the voice speaks now, from the speaker's level.
     pub speaking: bool,
     quiet_since: Option<Instant>,
+    /// When the speaker was last heard, and the check that ends speaking
+    /// once level frames stop or fall quiet.
+    heard: Option<Instant>,
+    quiet_check: Option<Task<()>>,
     pub problem: Option<Problem>,
     /// An action on its way.
     pub busy: bool,
@@ -89,16 +90,15 @@ pub struct Voice {
     pub levels: Rc<Cell<Levels>>,
     pub meter: Entity<Meter>,
     _follow: Task<()>,
-    #[cfg(debug_assertions)]
-    fake: Option<fake::Fake>,
 }
 
 impl EventEmitter<VoiceEvent> for Voice {}
 
-/// The speaker's level that counts as speech, and how long it stays
-/// under the quiet level before the voice counts as listening again.
-const SPEECH: f32 = 0.06;
-const QUIET: f32 = 0.03;
+/// The speaker's level, as the meter shows it, that counts as speech, and
+/// how long it stays under the quiet level before the voice counts as
+/// listening again.
+const SPEECH: f32 = 0.35;
+const QUIET: f32 = 0.2;
 const PAUSE: Duration = Duration::from_millis(700);
 
 impl Voice {
@@ -106,14 +106,6 @@ impl Voice {
     pub fn new(endpoint: Endpoint, cx: &mut Context<Self>) -> Self {
         let levels = Rc::new(Cell::new(Levels::default()));
         let meter = cx.new(|_| Meter::new(levels.clone()));
-        #[cfg(debug_assertions)]
-        let fake = fake::Fake::wanted().then(|| fake::Fake::new(cx));
-        #[cfg(debug_assertions)]
-        let follow = match fake {
-            Some(_) => Task::ready(()),
-            None => Self::follow(&endpoint, cx),
-        };
-        #[cfg(not(debug_assertions))]
         let follow = Self::follow(&endpoint, cx);
         Self {
             endpoint,
@@ -123,14 +115,14 @@ impl Voice {
             requests: HashMap::new(),
             speaking: false,
             quiet_since: None,
+            heard: None,
+            quiet_check: None,
             problem: None,
             busy: false,
             local: String::new(),
             levels,
             meter,
             _follow: follow,
-            #[cfg(debug_assertions)]
-            fake,
         }
     }
 
@@ -148,14 +140,14 @@ impl Voice {
             requests: HashMap::new(),
             speaking: false,
             quiet_since: None,
+            heard: None,
+            quiet_check: None,
             problem: None,
             busy: false,
             local: String::new(),
             levels,
             meter,
             _follow: Task::ready(()),
-            #[cfg(debug_assertions)]
-            fake: None,
         }
     }
 
@@ -172,16 +164,24 @@ impl Voice {
     }
 
     /// The voice's state when it is attached to, or failed on, a session.
-    pub fn on(&self, machine: &str, session: &str) -> Option<&VoiceState> {
+    /// Sessions are matched by id, which is unique across machines: the
+    /// server names its own machine as it knows it, which may differ from
+    /// the name a listing gives it.
+    pub fn on(&self, _machine: &str, session: &str) -> Option<&VoiceState> {
         let s = &self.state;
-        (s.on(machine, session) && (s.attached() || s.status == VOICE_ERROR)).then_some(s)
+        (s.session == session && (s.attached() || s.status == VOICE_ERROR)).then_some(s)
     }
 
     /// The problem to show for a session.
     pub fn problem_on(&self, machine: &str, session: &str) -> Option<&Problem> {
         self.problem
             .as_ref()
-            .filter(|p| p.machine == machine && p.session == session)
+            .filter(|p| p.session == session && (p.machine == machine || p.machine.is_empty()))
+    }
+
+    /// Whether the voice hears a test file rather than the microphone.
+    pub fn test_audio(&self) -> bool {
+        self.state.source == ev_client::VOICE_SOURCE_FILE
     }
 
     /// Where the session runs, when that is not this machine.
@@ -249,7 +249,7 @@ impl Voice {
         if state == self.state {
             return;
         }
-        let moved = !state.on(&self.state.machine, &self.state.session);
+        let moved = state.session != self.state.session;
         if state.status == VOICE_ERROR {
             self.problem = Some(Problem {
                 text: friendly(&state.error),
@@ -278,6 +278,7 @@ impl Voice {
     }
 
     fn level(&mut self, mic: f32, out: f32, cx: &mut Context<Self>) {
+        let (mic, out) = (loudness(mic), loudness(out));
         let now = Instant::now();
         self.levels.set(Levels {
             mic,
@@ -291,6 +292,7 @@ impl Voice {
         }
         let speaking = if out >= SPEECH {
             self.quiet_since = None;
+            self.heard = Some(now);
             true
         } else if out < QUIET {
             let since = *self.quiet_since.get_or_insert(now);
@@ -302,6 +304,33 @@ impl Voice {
             self.speaking = speaking;
             cx.notify();
         }
+        if self.speaking && self.quiet_check.is_none() {
+            self.quiet_check = Some(Self::check_quiet(cx));
+        }
+    }
+
+    /// Ends speaking once the speaker has not been heard for a pause,
+    /// even when level frames stop coming.
+    fn check_quiet(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PAUSE).await;
+                let done = this.update(cx, |voice, cx| {
+                    let heard = voice.heard.is_some_and(|at| at.elapsed() < PAUSE);
+                    if voice.speaking && !heard {
+                        voice.speaking = false;
+                        cx.notify();
+                    }
+                    if !voice.speaking {
+                        voice.quiet_check = None;
+                    }
+                    !voice.speaking
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+        })
     }
 
     fn line(&mut self, line: VoiceLine, cx: &mut Context<Self>) {
@@ -313,7 +342,6 @@ impl Voice {
             let text = line.text.trim();
             if !text.is_empty() {
                 cx.emit(VoiceEvent::Spoken {
-                    machine: self.state.machine.clone(),
                     session: self.state.session.clone(),
                     role: line.role,
                     text: text.to_string(),
@@ -333,8 +361,14 @@ impl Voice {
     /// another.
     pub fn start(&mut self, target: Target, cx: &mut Context<Self>) {
         self.problem = None;
+        // the server takes an empty machine as its own.
+        let machine = if target.machine == self.local {
+            String::new()
+        } else {
+            target.machine.clone()
+        };
         let action = VoiceAction::Start {
-            machine: target.machine.clone(),
+            machine,
             session: target.session.clone(),
         };
         // the state answered names the session; until then, it shows as
@@ -347,11 +381,6 @@ impl Voice {
         };
         connecting.voice.clone_from(&self.state.voice);
         self.set_state(connecting, cx);
-        #[cfg(debug_assertions)]
-        if let Some(fake) = &mut self.fake {
-            fake.start(target);
-            return;
-        }
         let client = Client::new(self.endpoint.clone(), target.client.id());
         self.act(client, action, Some((target.machine, target.session)), cx);
     }
@@ -380,11 +409,6 @@ impl Voice {
     }
 
     fn request(&mut self, action: VoiceAction, cx: &mut Context<Self>) {
-        #[cfg(debug_assertions)]
-        if let Some(fake) = &mut self.fake {
-            fake.act(&action);
-            return;
-        }
         let client = Client::new(self.endpoint.clone(), ev_client::new_client_id());
         let target = Some((self.state.machine.clone(), self.state.session.clone()));
         self.act(client, action, target, cx);
@@ -435,6 +459,15 @@ impl Voice {
         })
         .detach();
     }
+}
+
+/// How loud a raw RMS level sounds, from 0 at -50 dB to 1 at -10 dB, so
+/// that ordinary speech fills most of the meter and room noise none.
+pub fn loudness(rms: f32) -> f32 {
+    if rms <= 0. {
+        return 0.;
+    }
+    ((20. * rms.log10() + 50.) / 40.).clamp(0., 1.)
 }
 
 /// An error of the voice in words that say what to do next.
@@ -509,7 +542,6 @@ mod tests {
         frame(cx, &hub, line("u1", "run the tests ", true));
         hub.read_with(cx, |v, _| assert_eq!(v.lines, []));
         assert!(spoken.borrow().contains(&VoiceEvent::Spoken {
-            machine: "air".into(),
             session: "s1".into(),
             role: "user".into(),
             text: "run the tests".into(),
@@ -537,5 +569,14 @@ mod tests {
         assert!(friendly("realtime: 401 unauthorized").contains("codex login"));
         assert_eq!(friendly("connection reset"), "Connection reset");
         assert_eq!(friendly(" "), "Voice stopped");
+    }
+
+    #[test]
+    fn speech_fills_the_meter_and_noise_does_not() {
+        assert_eq!(loudness(0.), 0.);
+        assert_eq!(loudness(0.002), 0.);
+        let speech = loudness(0.1);
+        assert!((0.7..0.8).contains(&speech), "{speech}");
+        assert_eq!(loudness(1.), 1.);
     }
 }

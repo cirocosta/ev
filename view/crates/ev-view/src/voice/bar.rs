@@ -53,6 +53,15 @@ pub fn bar(b: Bar, cx: &App) -> Option<AnyElement> {
                 .child(format!("on {machine}")),
         );
     }
+    if voice.test_audio() {
+        words = words.child(
+            div()
+                .ml_1p5()
+                .flex_none()
+                .text_color(theme::faint())
+                .child("test audio"),
+        );
+    }
     let mute = {
         let hub = b.hub.clone();
         quiet_button(

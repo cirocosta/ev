@@ -74,7 +74,7 @@ fn voice_level(cx: &mut App) -> Vec<Duration> {
     let frames = (0..FRAMES)
         .map(|_| {
             phase += 0.7;
-            let level = 0.3 + 0.3 * phase.sin().abs();
+            let level = 0.05 + 0.1 * phase.sin().abs();
             signal(
                 cx,
                 &hub,
