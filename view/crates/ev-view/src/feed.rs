@@ -2,14 +2,15 @@
 //! window. The client blocks, so each feed runs on a thread of its own and
 //! stops when the window drops the receiving end.
 
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use ev_client::{
-    Activity, Client, Endpoint, Error, Host, MachineReport, NotifySignal, Server, SessionInfo,
-    Signal,
+    Activity, Client, Endpoint, Error, Host, Listed, MachineReport, NotifySignal, Server,
+    SessionInfo, Signal,
 };
 use ev_protocol::Version;
 use gpui::{Context, Task};
@@ -47,6 +48,7 @@ pub fn machines() -> Receiver<Result<Vec<MachineSessions>, String>> {
         );
         let mut servers: Option<(Instant, Vec<Server>)> = None;
         let mut known: Vec<MachineSessions> = Vec::new();
+        let mut listed: HashMap<String, Listed> = HashMap::new();
         loop {
             let stale = servers
                 .as_ref()
@@ -62,7 +64,7 @@ pub fn machines() -> Receiver<Result<Vec<MachineSessions>, String>> {
                 }
             }
             let update = match (&servers, failure) {
-                (Some((_, list)), _) => Ok(remember(&mut known, list_all(list))),
+                (Some((_, list)), _) => Ok(remember(&mut known, list_all(list, &mut listed))),
                 (None, Some(why)) => Err(format!(
                     "local ev server: {why}; run ev or ev serve to start one"
                 )),
@@ -78,12 +80,18 @@ pub fn machines() -> Receiver<Result<Vec<MachineSessions>, String>> {
 }
 
 /// Lists every server at once, so a slow machine costs the time of the
-/// slowest request, not the sum of all of them.
-fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
-    thread::scope(|scope| {
+/// slowest request, not the sum of all of them. `listed` keeps what each
+/// machine answered last, which an unchanged listing reuses.
+fn list_all(servers: &[Server], listed: &mut HashMap<String, Listed>) -> Vec<MachineSessions> {
+    let mut lasts: Vec<Listed> = servers
+        .iter()
+        .map(|server| listed.remove(&server.machine).unwrap_or_default())
+        .collect();
+    let out = thread::scope(|scope| {
         let handles: Vec<_> = servers
             .iter()
-            .map(|server| scope.spawn(move || list_one(server)))
+            .zip(lasts.iter_mut())
+            .map(|(server, last)| scope.spawn(move || list_one(server, last)))
             .collect();
         servers
             .iter()
@@ -100,17 +108,19 @@ fn list_all(servers: &[Server]) -> Vec<MachineSessions> {
                 })
             })
             .collect()
-    })
+    });
+    listed.extend(servers.iter().map(|s| s.machine.clone()).zip(lasts));
+    out
 }
 
 /// Lists one server, asking for its sessions, routines and projects at
 /// once.
-fn list_one(server: &Server) -> MachineSessions {
+fn list_one(server: &Server, last: &mut Listed) -> MachineSessions {
     let client = &server.client;
     let (sessions, routines, projects) = thread::scope(|scope| {
         let routines = scope.spawn(|| client.routines());
         let projects = scope.spawn(|| client.projects().map_err(|e| e.to_string()));
-        let sessions = client.list().map_err(|err| err.to_string());
+        let sessions = client.list_again(last).map_err(|err| err.to_string());
         let projects = projects
             .join()
             .unwrap_or_else(|_| Err("listing panicked".into()));
