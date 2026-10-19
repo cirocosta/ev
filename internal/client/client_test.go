@@ -356,3 +356,37 @@ func TestStreamFailsWhenHeadersDoNotArrive(t *testing.T) {
 		t.Fatalf("follow of a frozen server = %v, context %v", err, ctx.Err())
 	}
 }
+
+func TestVoiceEventsReachTheLogAsTheirClient(t *testing.T) {
+	s := start(t)
+	id := s.create(t)
+	ctx := t.Context()
+	if err := s.client.Voice(
+		ctx,
+		id,
+		event.Voice{Action: event.VoiceStart, By: "spoofed"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	err := s.client.Voice(
+		ctx,
+		id,
+		event.Voice{Action: event.VoiceUtterance, Role: "robot", Text: "x"},
+	)
+	if !IsCode(err, server.CodeInvalid) {
+		t.Fatalf("bad line: %v", err)
+	}
+	got := make(chan event.Voice, 1)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	_ = s.client.Follow(ctx, FollowOptions{Session: id}, func(e event.Event) error {
+		if e.Type == event.TypeVoice {
+			got <- *e.Voice
+			return errors.New("seen")
+		}
+		return nil
+	})
+	if v := <-got; v.Action != event.VoiceStart || v.By != "a" {
+		t.Fatalf("voice = %+v", v)
+	}
+}
