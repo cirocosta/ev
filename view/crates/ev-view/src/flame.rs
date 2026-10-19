@@ -70,6 +70,9 @@ pub struct Chart {
     pub breaks: Vec<Break>,
     /// The length of the axis.
     pub length: f64,
+    /// The real start and end of each span, in milliseconds, to place it
+    /// again on another axis.
+    times: Vec<(i64, i64)>,
 }
 
 /// A frame of the flame graph: the time of everything under it.
@@ -108,10 +111,32 @@ pub fn build(t: &Transcript, children: &Children, now: Time) -> Model {
 #[derive(Default)]
 pub struct Memo {
     turns: HashMap<usize, (u64, Rc<Laid>)>,
+    /// The leading finished turns placed on the last chart.
+    placed: Vec<Placed>,
+    /// The last chart model, whose spans the next build reuses.
+    spare: Option<Rc<Model>>,
+}
+
+impl Memo {
+    /// Hands back a chart model that `build_with` made, so that the next
+    /// build places only the turns that changed and moves the others to
+    /// the new axis. A model still shared is dropped.
+    pub fn recycle(&mut self, model: Rc<Model>) {
+        self.spare = Some(model);
+    }
+}
+
+/// A finished turn placed on the chart, and the chart's spans and rows
+/// up to and including it.
+struct Placed {
+    laid: Rc<Laid>,
+    spans: usize,
+    rows: Vec<usize>,
 }
 
 /// A turn laid out for the chart, the graph and the busy times.
 struct Laid {
+    finished: bool,
     node: Node,
     frame: Frame,
     /// Turns never overlap, so the session's busy time is the sum of its
@@ -138,7 +163,9 @@ pub fn build_with(
         let laid = match memo.turns.get(&entry) {
             Some((s, laid)) if turn.end.is_some() && *s == stamp => Rc::clone(laid),
             _ => {
-                let laid = Rc::new(lay(turn, entry, turns.len() + 1, children, now));
+                let mut laid = lay(turn, entry, turns.len() + 1, children, now);
+                laid.finished = turn.end.is_some();
+                let laid = Rc::new(laid);
                 if turn.end.is_some() {
                     memo.turns.insert(entry, (stamp, Rc::clone(&laid)));
                 }
@@ -156,20 +183,63 @@ pub fn build_with(
         };
     }
     let axis = Axis::new(turns.iter().map(|laid| &laid.node));
-    let mut chart = Chart {
-        length: axis.length,
-        breaks: axis.breaks(),
-        ..Chart::default()
-    };
-    let mut frontier = Vec::new();
-    for laid in &turns {
+    let (mut chart, kept) = reuse(memo, &turns, &axis);
+    chart.length = axis.length;
+    chart.breaks = axis.breaks();
+    let mut frontier: Vec<f64> = chart
+        .rows
+        .iter()
+        .map(|row| row.last().map_or(f64::MIN, |&i| chart.spans[i].end))
+        .collect();
+    for (k, laid) in turns.iter().enumerate().skip(kept) {
         place(&mut chart, &mut frontier, &axis, &laid.node, 0);
+        if laid.finished && memo.placed.len() == k {
+            memo.placed.push(Placed {
+                laid: Rc::clone(laid),
+                spans: chart.spans.len(),
+                rows: chart.rows.iter().map(Vec::len).collect(),
+            });
+        }
     }
     Model {
         chart,
         graph: Frame::new("session", Kind::Session),
         summary,
     }
+}
+
+/// The chart of the recycled model cut back to the leading turns that it
+/// placed and that did not change, moved to `axis`, and how many turns
+/// that is; else an empty chart.
+fn reuse(memo: &mut Memo, turns: &[Rc<Laid>], axis: &Axis) -> (Chart, usize) {
+    let spare = memo.spare.take().and_then(|m| Rc::try_unwrap(m).ok());
+    let kept = memo
+        .placed
+        .iter()
+        .zip(turns)
+        .take_while(|(p, laid)| Rc::ptr_eq(&p.laid, laid))
+        .count();
+    memo.placed.truncate(kept);
+    let chart = spare
+        .map(|m| m.chart)
+        .zip(memo.placed.last())
+        .filter(|(chart, last)| chart.spans.len() >= last.spans);
+    let Some((mut chart, last)) = chart else {
+        memo.placed.clear();
+        return (Chart::default(), 0);
+    };
+    chart.spans.truncate(last.spans);
+    chart.times.truncate(last.spans);
+    chart.rows.truncate(last.rows.len());
+    for (row, &len) in chart.rows.iter_mut().zip(&last.rows) {
+        row.truncate(len);
+    }
+    let mut hint = 0;
+    for (span, &(from, to)) in chart.spans.iter_mut().zip(&chart.times) {
+        span.start = axis.at_ms(from, &mut hint);
+        span.end = axis.at_ms(to, &mut hint).max(span.start);
+    }
+    (chart, kept)
 }
 
 /// Changes whenever a child the view follows under a turn changes, by the
@@ -195,6 +265,7 @@ fn lay(turn: &Turn, entry: usize, number: usize, children: &Children, now: Time)
             .filter_map(|step| busy_kind(turn, step).map(|kind| (kind, step.start, step.end))),
     );
     Laid {
+        finished: false,
         node: turn_node(turn, entry, number, &steps, Some(children), now),
         frame,
         busy,
@@ -515,8 +586,9 @@ impl Axis {
         axis
     }
 
-    fn at(&self, time: Time) -> f64 {
-        let t = ms(time);
+    /// Where a time in milliseconds falls on the axis. `hint` is the piece
+    /// the last time fell in, which the next most often does.
+    fn at_ms(&self, t: i64, hint: &mut usize) -> f64 {
         let Some(first) = self.pieces.first() else {
             return 0.;
         };
@@ -524,7 +596,13 @@ impl Axis {
             return 0.;
         }
         // pieces are in time order: find the first that ends at or after t.
-        let i = self.pieces.partition_point(|&(_, to, _, _)| to < t);
+        let fits = |i: usize| {
+            self.pieces.get(i).is_some_and(|p| p.1 >= t) && (i == 0 || self.pieces[i - 1].1 < t)
+        };
+        if !fits(*hint) {
+            *hint = self.pieces.partition_point(|&(_, to, _, _)| to < t);
+        }
+        let i = *hint;
         let Some(&(from, _, start, scale)) = self.pieces.get(i) else {
             return self.length;
         };
@@ -563,7 +641,13 @@ fn idle(ms: i64) -> String {
 /// Places a node in the first row at or below `row` where it fits, and its
 /// children below it. `frontier` holds where each row's last span ends.
 fn place(chart: &mut Chart, frontier: &mut Vec<f64>, axis: &Axis, node: &Node, row: usize) {
-    let (start, end) = (axis.at(node.start), axis.at(node.end));
+    let times = (ms(node.start), ms(node.end));
+    let mut hint = 0;
+    let (start, end) = (
+        axis.at_ms(times.0, &mut hint),
+        axis.at_ms(times.1, &mut hint),
+    );
+    chart.times.push(times);
     let mut at = row;
     while frontier.get(at).is_some_and(|&f| f > start) {
         at += 1;
@@ -1035,12 +1119,16 @@ mod tests {
                 t.push(e);
                 let none = Children::new();
                 for graph in [false, true] {
+                    let model = build_with(&t, &none, now(), &mut memo, graph);
                     assert_eq!(
-                        build_with(&t, &none, now(), &mut memo, graph),
+                        model,
                         build_with(&t, &none, now(), &mut Memo::default(), graph),
                         "{name} after event {}",
                         e.seq
                     );
+                    if !graph {
+                        memo.recycle(Rc::new(model));
+                    }
                 }
             }
         }

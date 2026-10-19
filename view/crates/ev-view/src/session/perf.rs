@@ -37,8 +37,8 @@ pub const CASES: &[Case] = &[
     // a frame lays out only the blocks of the answer in view: about 1 ms.
     Case::new("session.stream", 12_000, session_stream),
     Case::new("timeline.first_frame", 80_000, timeline_first_frame),
-    // too slow: about 20 ms an event on this session, which lays out the
-    // whole chart again; the budget keeps it from getting worse.
+    // an event places only the running turn and paints a bounded number
+    // of quads: about 2 ms on this session.
     Case::new("timeline.live", 32_000, timeline_live),
     // diagrams: the examples take 5 to 70 us to lay out; one near the
     // input limits may take a frame or two, once.
@@ -551,11 +551,13 @@ fn updates(mode: Mode) -> Vec<Duration> {
     let views = ToolCache::default();
     let mut shown = layout(&t, &folds, &children, &views);
     let mut memo = flame::Memo::default();
+    let mut summary_memo = summary::Memo::default();
     if mode == Mode::Timeline {
         // the timeline opened before these events: its first build lays
         // out every finished turn, which timeline.first_frame times.
         let now = chrono::Utc::now().fixed_offset();
-        flame::build_with(&t, &flame::Children::new(), now, &mut memo, false);
+        let model = flame::build_with(&t, &flame::Children::new(), now, &mut memo, false);
+        memo.recycle(Rc::new(model));
     }
     let mut times = Vec::with_capacity(TIMED);
     for e in &events[split..] {
@@ -572,15 +574,11 @@ fn updates(mode: Mode) -> Vec<Duration> {
         black_box(changed(&shown, &rows));
         shown = rows;
         let now = chrono::Utc::now().fixed_offset();
-        black_box(summary::summarize(&t, now));
+        black_box(summary::summarize_with(&t, now, &mut summary_memo));
         if timeline {
-            black_box(flame::build_with(
-                &t,
-                &flame::Children::new(),
-                now,
-                &mut memo,
-                false,
-            ));
+            // the view hands each model back once the next event drops it.
+            let model = flame::build_with(&t, &flame::Children::new(), now, &mut memo, false);
+            memo.recycle(Rc::new(black_box(model)));
         }
         times.push(pushed + start.elapsed());
     }
@@ -811,7 +809,7 @@ fn layout(
     children: &HashMap<(usize, usize), Child>,
     views: &ToolCache,
 ) -> Vec<(Row, u64)> {
-    rows_with(t, folds, children, views)
+    rows_with(t, folds, children, views, 0)
         .into_iter()
         .map(|row| (row, shape(t, folds, children, row)))
         .collect()
