@@ -85,6 +85,7 @@ type Event struct {
 	TurnEnd   *TurnEnd    `json:"turn_end,omitzero"`
 	Compact   *Compact    `json:"compact,omitzero"`
 	Settings  *Change     `json:"settings,omitzero"`
+	Goal      *GoalChange `json:"goal,omitzero"`
 	Meta      *MetaChange `json:"meta,omitzero"`
 	Memory    *Version    `json:"memory,omitzero"`
 

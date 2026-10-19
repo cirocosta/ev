@@ -204,6 +204,10 @@ func perform(s *session.Session, client string, a notify.Action) error {
 		})
 	case notify.EffectSteer, notify.EffectRetry:
 		return s.Submit(client, event.Input{ID: event.NewID(), Text: a.Text, Mode: event.Queue})
+	case notify.EffectResumeGoal:
+		return s.Goal(client, event.GoalChange{Action: event.GoalResume})
+	case notify.EffectClearGoal:
+		return s.Goal(client, event.GoalChange{Action: event.GoalClear})
 	}
 	return errors.New("the action has an effect this server does not run")
 }
@@ -251,10 +255,36 @@ func (h *handler) audits(infos []session.Info, now time.Time) {
 	}
 }
 
-func (h *handler) audit(info session.Info, now time.Time) *event.Verdict {
+// audited reports whether Jev audits a session's last turn: one that
+// ended done in an idle session that is not a subagent.
+func audited(info session.Info) bool {
 	end := info.Ended
-	if end == nil || end.Status != event.Done || info.Parent != nil ||
-		info.Status != session.StatusIdle {
+	return end != nil && end.Status == event.Done && info.Parent == nil &&
+		info.Status == session.StatusIdle
+}
+
+// goalAudit is the verdict on the last turn of a session whose goal
+// audits its own turns, and whether the goal speaks for the turn.
+func goalAudit(info session.Info) (*event.Verdict, bool) {
+	g, end := info.Goal, info.Ended
+	if g == nil || end == nil {
+		return nil, false
+	}
+	switch v := g.Last(); {
+	case v != nil && v.Turn == end.Turn:
+		return v, true
+	case g.Status == session.GoalAuditing:
+		return &event.Verdict{Turn: end.Turn, Ended: end.Time, Verdict: event.VerdictChecking}, true
+	}
+	return nil, g.Active()
+}
+
+func (h *handler) audit(info session.Info, now time.Time) *event.Verdict {
+	if v, ok := goalAudit(info); ok {
+		return v
+	}
+	end := info.Ended
+	if !audited(info) {
 		return nil
 	}
 	result, err := h.config.Results.Get(routine.JevName, info.ID)

@@ -32,6 +32,8 @@ const (
 	KindMemory = "memory"
 	// KindRoutine is a run of a routine of the user that finished.
 	KindRoutine = "routine"
+	// KindGoal is a goal that Jev verified, or that paused for the user.
+	KindGoal = "goal"
 )
 
 // Levels say how loudly a client may show a notification: an important
@@ -52,6 +54,9 @@ const (
 	EffectSteer   = "steer"
 	EffectRetry   = "retry"
 	EffectDismiss = "dismiss"
+	// EffectResumeGoal and EffectClearGoal act on the session's goal.
+	EffectResumeGoal = "resume_goal"
+	EffectClearGoal  = "clear_goal"
 )
 
 // Notification is one thing that asks for the user's attention.
@@ -123,6 +128,10 @@ func (a Action) Done() string {
 		return "Continued"
 	case EffectRetry:
 		return "Retried"
+	case EffectResumeGoal:
+		return "Resumed"
+	case EffectClearGoal:
+		return "Cleared"
 	}
 	return ""
 }
@@ -149,6 +158,8 @@ func FromSession(s session.Info, verdict *event.Verdict, prev *Notification) *No
 		return nil
 	case s.Approval != nil:
 		return approval(s)
+	case goalSpeaks(s):
+		return goal(s, prev)
 	case s.Question != nil:
 		return question(s)
 	case s.Status == session.StatusRunning || s.Ended == nil:
@@ -335,6 +346,49 @@ func failedTitle(s session.Info) string {
 		return "Routine failed"
 	}
 	return "Turn failed"
+}
+
+// goalSpeaks reports whether a session's goal, rather than its turns,
+// says what the session needs: while it works or once it ended its work.
+func goalSpeaks(s session.Info) bool {
+	return s.Goal != nil && s.Goal.Status != event.GoalCleared &&
+		s.Status != session.StatusRunning && s.Question == nil
+}
+
+// goal is the notification of a goal that ended its work: verified, or
+// paused for the user with Resume and Clear. A goal at work speaks when
+// it ends, not after each turn.
+func goal(s session.Info, prev *Notification) *Notification {
+	g := s.Goal
+	state := "goal:" + g.ID + ":" + g.Status + ":" + fmt.Sprint(g.Used)
+	switch g.Status {
+	case event.GoalVerified:
+		return &Notification{
+			Kind:  KindGoal,
+			Level: LevelNormal,
+			Title: "Goal verified",
+			Detail: join(
+				oneLine(g.Objective, 120),
+				fmt.Sprintf("Jev verified it after %d turns", g.Used),
+			),
+			State: state,
+			Jev:   g.Last(),
+		}
+	case event.GoalPaused:
+		return &Notification{
+			Kind:   KindGoal,
+			Level:  LevelImportant,
+			Title:  "Goal paused",
+			Detail: join(oneLine(g.Objective, 120), g.Reason),
+			State:  state,
+			Jev:    g.Last(),
+			Actions: []Action{
+				{ID: "resume", Label: "Resume", Effect: EffectResumeGoal, Primary: true},
+				{ID: "clear", Label: "Clear", Effect: EffectClearGoal},
+			},
+		}
+	}
+	return settled(prev)
 }
 
 // Title names a session as lists do: the routine that started it, its

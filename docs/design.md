@@ -43,6 +43,7 @@ Each event has a sequence number, a time, a type, and one payload.
 | `question`, `answer` | an `ask` call waits for the reader's answers, and the answers |
 | `compact` | older messages are summarized for the model; the log keeps them |
 | `settings` | the model or the reasoning effort changes from the next turn on |
+| `goal` | the session's goal is set, edited, paused, resumed, cleared, or audited |
 | `meta` | a person sets or clears the session's title or description |
 | `memory` | a person changed one of the session's facts, or moved one in or out (see Memory) |
 | `close` | the session ended |
@@ -541,6 +542,37 @@ error as its reason. A turn's end wakes the routine, which has its own
 budget (`budget`, 20 audits an hour by default). The key comes from
 `key_file`, by default `~/.ev/typesafe-auth.json` (`{"key": "..."}`, as
 gx keeps it), read for each audit and never passed to sessions.
+
+## Goals
+
+A goal is an objective the session keeps working toward across turns,
+within a budget of turns (8 by default, at most 50), until Jev verifies
+it done, as gx's goal mode does with `--continuation jev`. The log holds
+it: `goal` events with an `id`, an `action` (`set`, `edit`, `pause`,
+`resume`, `clear`, `audit`), the `objective` and `budget` of a set or an
+edit, the `reason` of a pause, and the `verdict` of an audit. The fold
+keeps the goal: its `status` (`working`, `verified`, `paused`,
+`cleared`), the turns `used`, the `since` sequence where its evidence
+starts, and its last 20 verdicts. An audit moves it on in the fold, so
+every client reads the same status: `verified` ends it, `not_done` keeps
+it working until its budget runs out, and anything else pauses it.
+
+`POST /v1/sessions/ID/goal` takes a change from the controller. Setting a
+goal sends its objective as input. When a turn ends done and no input
+waits, the session sends Jev the goal's objective, the user's own words
+since, and the transcript of its work across its turns (never its
+generated steers), off the session's lock; a working goal is `auditing`
+in listings meanwhile. A `not_done` verdict queues the next turn with
+Jev's reason and the objective, in the words of Jev's Continue. A turn
+that the reader stopped or that failed, a Jev that cannot judge, or a
+server restart pauses the goal; resuming an idle goal queues a turn that
+resumes it. A verdict that comes back after the goal or the session moved
+on is dropped. Goals need Jev; a server without it refuses them, and the
+background audit leaves a session with an active goal to the goal's own.
+A goal that works raises no notification per turn; one that pauses
+raises an important one with Resume and Clear, and one that Jev verifies
+a normal one. In the terminal, `/goal OBJECTIVE` sets one, `/goal pause`,
+`resume`, and `clear` act on it, and `/goal` alone says how it stands.
 
 ## Notifications
 

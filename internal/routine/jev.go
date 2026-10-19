@@ -153,6 +153,10 @@ func (j *Jev) Run(ctx context.Context, target Target, previous *Result) (json.Ra
 	if !ok || turn.end.ID != target.Marker || turn.end.Status != event.Done {
 		return nil, errors.New("the turn to audit is no longer the last one")
 	}
+	if goalActive(events) {
+		// the goal audits its own turns; this audit would only repeat it.
+		return previousData(previous), nil
+	}
 	evidence := JevEvidence(events, turn)
 	if strings.TrimSpace(evidence.Objective) == "" {
 		return nil, errors.New("the turn has no text request to audit")
@@ -175,6 +179,19 @@ func (j *Jev) Run(ctx context.Context, target Target, previous *Result) (json.Ra
 		history = history[len(history)-jevKeep:]
 	}
 	return json.Marshal(jevData{Verdicts: history})
+}
+
+// goalActive reports whether a session's goal still works or waits.
+func goalActive(events []event.Event) bool {
+	return event.FoldGoal(events).Active()
+}
+
+// previousData keeps what a result held, as empty verdicts when none.
+func previousData(previous *Result) json.RawMessage {
+	if previous != nil && len(previous.Data) > 0 {
+		return previous.Data
+	}
+	return json.RawMessage(`{"verdicts":[]}`)
 }
 
 // jevData is what the routine stores for a session.
@@ -297,19 +314,74 @@ func JevEvidence(events []event.Event, turn turnSpan) Evidence {
 	if len(evidence.Objective) < 200 {
 		evidence.Clarification = clarification(events[:turn.start])
 	}
+	evidence.transcript(messages)
+	return evidence
+}
+
+// transcript fills the evidence with the last messages and, before them,
+// the last tool results of older ones.
+func (e *Evidence) transcript(messages []event.Message) {
 	names := toolNames(messages)
 	start := max(0, len(messages)-recentMessages)
-	evidence.Truncated = start > 0
-	evidence.Earlier = earlier(messages[:start], names, &evidence.Truncated)
+	e.Truncated = start > 0
+	e.Earlier = earlier(messages[:start], names, &e.Truncated)
 	for _, message := range messages[start:] {
 		m, clipped := evidenceMessage(message, names)
 		if m.Content == "" {
 			continue
 		}
-		evidence.Recent = append(evidence.Recent, m)
-		evidence.Truncated = evidence.Truncated || clipped
+		e.Recent = append(e.Recent, m)
+		e.Truncated = e.Truncated || clipped
 	}
+}
+
+// GoalEvidence is what an audit of a goal sends Jev: the goal's
+// objective, the user's own words since it was set, and the transcript
+// of its work, across all its turns.
+func GoalEvidence(events []event.Event, goal event.GoalState) Evidence {
+	from := slices.IndexFunc(events, func(e event.Event) bool { return e.Seq > goal.Since })
+	if from < 0 {
+		from = len(events)
+	}
+	users, messages := split(events[from:])
+	users = slices.DeleteFunc(users, func(text string) bool {
+		return text == goal.Objective || isContinuation(text) ||
+			strings.HasPrefix(text, resumePrefix)
+	})
+	evidence := Evidence{
+		Objective:   clipBytes(goal.Objective, objectiveBytes),
+		UserUpdates: users,
+		Recent:      []EvidenceMessage{},
+	}
+	evidence.transcript(messages)
 	return evidence
+}
+
+// resumePrefix starts the steer that resumes a paused goal.
+const resumePrefix = "Resume working toward the goal: "
+
+// AuditGoal judges a goal's latest chunk of work.
+func (j *Jev) AuditGoal(
+	ctx context.Context,
+	events []event.Event,
+	goal event.GoalState,
+) (*event.Verdict, error) {
+	evidence := GoalEvidence(events, goal)
+	key, err := j.Key()
+	if err != nil {
+		return nil, err
+	}
+	answer, err := j.ask(ctx, key, evidence)
+	if err != nil {
+		return nil, err
+	}
+	v := answer.verdict()
+	v.Evidence = evidence.summary()
+	v.Model, v.Time = JevModel, j.now()
+	if n := len(events); n > 0 {
+		v.Ended = events[n-1].Time
+	}
+	return &v, nil
 }
 
 // split separates the words of the user in a turn from its other

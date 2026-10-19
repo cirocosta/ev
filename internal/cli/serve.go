@@ -95,11 +95,14 @@ func (a *app) serverConfig(
 	if err != nil {
 		return server.Config{}, nil, err
 	}
-	audits := a.audits(settings, results)
+	jev, audits := a.audits(settings, results)
+	var auditGoal session.GoalAuditor
 	if audits != nil {
 		audits.Done = func(r routine.Result) { center.Changed(r.Target) }
+		auditGoal = jev.AuditGoal
 	}
-	manager, store, err := a.manager(providers, daemon, changed(center, audits))
+	hooks := sessionHooks{changed: changed(center, audits), auditGoal: auditGoal}
+	manager, store, err := a.manager(providers, daemon, hooks)
 	if err != nil {
 		return server.Config{}, nil, err
 	}
@@ -172,10 +175,17 @@ func startRun(manager *session.Manager, defaults event.Settings, job routine.Job
 
 // manager returns the session manager of a server and its memory store,
 // nil when memory is off.
+// sessionHooks are what sessions call back into: the notifications'
+// note of each change, and Jev's audit of a goal's turns.
+type sessionHooks struct {
+	changed   func(id, kind string)
+	auditGoal session.GoalAuditor
+}
+
 func (a *app) manager(
 	providers func(event.Settings) (llm.Provider, error),
 	daemon *tailnet.Daemon,
-	changed func(id, kind string),
+	hooks sessionHooks,
 ) (*session.Manager, *memory.Store, error) {
 	store, err := a.memoryStore()
 	if err != nil {
@@ -192,7 +202,8 @@ func (a *app) manager(
 
 		Annotations: a.paths.annotations(a.io.Getenv),
 		Memory:      store,
-		Changed:     changed,
+		Changed:     hooks.changed,
+		AuditGoal:   hooks.auditGoal,
 	})
 	return manager, store, err
 }
@@ -324,9 +335,9 @@ func (a *app) report(err error) {
 
 // audits is the scheduler of Jev's completion audits, or nil when they
 // are off. It has a budget of its own, so labels never wait for it.
-func (a *app) audits(settings routines, results *routine.Store) *routine.Scheduler {
+func (a *app) audits(settings routines, results *routine.Store) (*routine.Jev, *routine.Scheduler) {
 	if !settings.Jev.On {
-		return nil
+		return nil, nil
 	}
 	keyFile := settings.Jev.KeyFile
 	jev := &routine.Jev{
@@ -334,7 +345,7 @@ func (a *app) audits(settings routines, results *routine.Store) *routine.Schedul
 		Key:   func() (string, error) { return routine.ReadKey(keyFile) },
 		Since: 6 * time.Hour,
 	}
-	return &routine.Scheduler{
+	return jev, &routine.Scheduler{
 		Routines: []routine.Routine{jev},
 		Store:    results,
 		Every:    30 * time.Second,

@@ -391,3 +391,33 @@ func TestMemoryProposalsCountInOneSlot(t *testing.T) {
 		t.Error("the slot stays with none open")
 	}
 }
+
+// TestGoalsSpeakWhenTheyEnd stays quiet while a goal works, then says it
+// paused, with Resume and Clear, or that Jev verified it.
+func TestGoalsSpeakWhenTheyEnd(t *testing.T) {
+	c, fake, at := newCenter(t)
+	s := endedAs(idle(sessID, "x"), "t1", event.Done, "")
+	s.Goal = &event.GoalState{
+		ID:        "g",
+		Objective: "Ship the parser",
+		Status:    event.GoalWorking,
+		Budget:    8,
+		Used:      1,
+	}
+	if n := c.look(fake, s); n != nil {
+		t.Fatalf("a working goal spoke: %+v", n)
+	}
+	at.tick()
+	s.Goal.Status, s.Goal.Reason = event.GoalPaused, "Not confident either way"
+	n := c.look(fake, s)
+	if n == nil || n.Kind != KindGoal || n.Title != "Goal paused" || n.Level != LevelImportant ||
+		len(n.Actions) != 2 || n.Actions[0].Effect != EffectResumeGoal {
+		t.Fatalf("paused: %+v", n)
+	}
+	at.tick()
+	s.Goal.Status, s.Goal.Used = event.GoalVerified, 2
+	if n := c.look(fake, s); n == nil || n.Title != "Goal verified" ||
+		n.Detail != "Ship the parser: Jev verified it after 2 turns" {
+		t.Errorf("verified: %+v", n)
+	}
+}
