@@ -1,9 +1,11 @@
 package claude
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -62,6 +64,7 @@ type protocolFrame struct {
 	Request   protocolRequest `json:"request"`
 	Subtype   string          `json:"subtype"`
 	IsError   bool            `json:"is_error"`
+	Result    string          `json:"result"`
 	Message   struct {
 		ID      string          `json:"id"`
 		Content []protocolBlock `json:"content"`
@@ -115,9 +118,7 @@ func (p *protocol) consume(ctx context.Context, raw []byte) (bool, llm.Usage, er
 	case "result":
 		p.done = true
 		if f.IsError || f.Subtype != "success" {
-			return true, llm.Usage{}, errors.New(
-				"claude turn failed; check claude auth status and retry the request",
-			)
+			return true, llm.Usage{}, failure(f)
 		}
 		return true, llm.Usage{
 			InputTokens:       f.Usage.Input + f.Usage.Read + f.Usage.Create,
@@ -127,6 +128,23 @@ func (p *protocol) consume(ctx context.Context, raw []byte) (bool, llm.Usage, er
 		}, nil
 	}
 	return false, llm.Usage{}, nil
+}
+
+// failure describes a failed Claude Code run by its result, which may
+// name the cause, such as a prompt that is too long.
+func failure(f protocolFrame) error {
+	text := strings.TrimSpace(f.Result)
+	if len(text) > 200 {
+		text = text[:200] + "..."
+	}
+	if text == "" {
+		text = "no reason given"
+	}
+	return fmt.Errorf(
+		"claude turn failed (%s): %s; if the conversation is too long, start a new session, else check claude auth status and retry",
+		cmp.Or(f.Subtype, "error"),
+		text,
+	)
 }
 
 func (p *protocol) duplicateFrame(id string) bool {
