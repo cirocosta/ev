@@ -150,7 +150,7 @@ func listen(o Options) ([]endpoint, error) {
 		_ = local.Close()
 		return nil, err
 	}
-	endpoints := []endpoint{{local, Handler(o.Config, true, "")}}
+	endpoints := []endpoint{{buffered{local}, Handler(o.Config, true, "")}}
 	if o.Listen == "" {
 		return endpoints, nil
 	}
@@ -160,6 +160,23 @@ func listen(o Options) ([]endpoint, error) {
 		return nil, err
 	}
 	return append(endpoints, endpoint{remote, Handler(o.Config, false, o.Token)}), nil
+}
+
+// localBuffer is the send buffer of each local connection. With the
+// system's default (8 KiB on macOS), a replay's 64 KiB write waits for
+// a client that decodes as it reads, so encoding and decoding take
+// turns instead of overlapping.
+const localBuffer = 1 << 20
+
+// buffered gives each connection it accepts a larger send buffer.
+type buffered struct{ net.Listener }
+
+func (l buffered) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if c, ok := conn.(*net.UnixConn); ok {
+		_ = c.SetWriteBuffer(localBuffer)
+	}
+	return conn, err
 }
 
 func tokenListener(o Options) (net.Listener, error) {
