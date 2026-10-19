@@ -168,7 +168,8 @@ func managedInstructions(workspace, configDir string) string {
 	}
 	defer func() { _ = file.Close() }()
 	data, err := instructionData(file)
-	if err != nil || len(data) == 0 || len(global)+len(data) > maxInstructionTotal {
+	if err != nil || len(data) == 0 || len(data) > maxInstructionFile ||
+		len(global)+len(data) > maxInstructionTotal {
 		return global
 	}
 	return strings.TrimSpace(
