@@ -107,7 +107,7 @@ func TestInfoReportsTheHost(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&info); err != nil || w.Code != http.StatusOK {
 		t.Fatalf("info = %d, %v", w.Code, err)
 	}
-	if info.API != 4 || info.Host == nil {
+	if info.API != 5 || info.Host == nil {
 		t.Fatalf("info = %+v", info)
 	}
 	if info.Host.CPUs < 1 || info.Host.Dir != config.Dir ||

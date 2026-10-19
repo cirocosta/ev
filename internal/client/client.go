@@ -166,6 +166,13 @@ func (c *Client) SetMeta(ctx context.Context, id string, change event.MetaChange
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/meta", change, nil)
 }
 
+// Voice appends a voice event to a session: the start or end of a voice
+// attachment, or a transcript line. It needs no control. Events have no
+// id, so a failed request is not retried.
+func (c *Client) Voice(ctx context.Context, id string, v event.Voice) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/voice", v, nil)
+}
+
 // Models lists the models and efforts a session may switch to.
 func (c *Client) Models(ctx context.Context) (server.Models, error) {
 	var models server.Models

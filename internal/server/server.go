@@ -26,7 +26,7 @@ import (
 
 // API is the version of this HTTP API. Clients refuse a server with
 // another one.
-const API = 4
+const API = 5
 
 // HeaderClient names the client that makes a request.
 const HeaderClient = "X-Ev-Client"
@@ -184,6 +184,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/settings", h.configure)
 	mux.HandleFunc("POST /v1/sessions/{id}/goal", h.goal)
 	mux.HandleFunc("POST /v1/sessions/{id}/meta", h.meta)
+	mux.HandleFunc("POST /v1/sessions/{id}/voice", h.voice)
 	mux.HandleFunc("GET /v1/models", h.models)
 	mux.HandleFunc("POST /v1/sessions/{id}/close", h.close)
 	mux.HandleFunc("POST /v1/shutdown", h.shutdown)
@@ -422,6 +423,15 @@ func (h *handler) meta(w http.ResponseWriter, r *http.Request) {
 	var change event.MetaChange
 	if s, client, ok := h.target(w, r, &change); ok {
 		done(w, s.SetMeta(client, change))
+	}
+}
+
+// voice appends a voice event, such as a transcript line, for the client
+// that runs the voice; it needs no control, since it changes no turn.
+func (h *handler) voice(w http.ResponseWriter, r *http.Request) {
+	var v event.Voice
+	if s, client, ok := h.target(w, r, &v); ok {
+		done(w, s.Voice(client, v))
 	}
 }
 
