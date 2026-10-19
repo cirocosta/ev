@@ -544,6 +544,49 @@ impl Client {
         self.post(&format!("/v1/sessions/{session}/answer"), &body)
     }
 
+    /// Uploads an image to a session, for an input to name, and answers
+    /// how the server describes it. `progress` learns how many bytes
+    /// were written.
+    pub fn upload(
+        &self,
+        session: &str,
+        mime: &str,
+        bytes: &[u8],
+        progress: &mut dyn FnMut(usize),
+    ) -> Result<ev_protocol::Attachment, Error> {
+        let body = http::Body {
+            content_type: mime,
+            bytes,
+            progress,
+        };
+        let path = format!("/v1/sessions/{session}/blobs");
+        let response = http::upload(&self.endpoint, &path, &self.id, body, HEAD_TIMEOUT)?;
+        let mut answer = Vec::new();
+        response.body.take(MAX_RESPONSE).read_to_end(&mut answer)?;
+        if response.status != 200 {
+            return Err(refusal(response.status, &answer));
+        }
+        serde_json::from_slice(&answer).map_err(|err| Error::Decode(err.to_string()))
+    }
+
+    /// The bytes of an image a session keeps.
+    pub fn blob(&self, session: &str, reference: &str) -> Result<Vec<u8>, Error> {
+        let path = format!("/v1/sessions/{session}/blobs/{reference}");
+        let response = http::get(&self.endpoint, &path, &self.id, HEAD_TIMEOUT, HEAD_TIMEOUT)?;
+        let mut body = Vec::new();
+        response
+            .body
+            .take(MAX_RESPONSE + 1)
+            .read_to_end(&mut body)?;
+        if body.len() as u64 > MAX_RESPONSE {
+            return Err(Error::Decode(format!("{path}: response too large")));
+        }
+        if response.status != 200 {
+            return Err(refusal(response.status, &body));
+        }
+        Ok(body)
+    }
+
     fn post(&self, path: &str, body: &[u8]) -> Result<(), Error> {
         self.send(path, body).map(drop)
     }
@@ -682,6 +725,84 @@ mod tests {
         assert_eq!(c.endpoint(), &Endpoint::Tcp("100.70.24.49:7448".into()));
         assert!(Client::from_url("https://host:1", "x").is_err());
         assert!(Client::from_url("http://host:1/v1", "x").is_err());
+    }
+
+    /// An upload sends the image as it is, with its type, reports its
+    /// progress, and reads the server's description.
+    #[test]
+    fn uploads_report_progress_and_decode_the_reply() {
+        use std::io::{BufRead, BufReader, Write};
+        let dir = std::env::temp_dir().join(format!("ev-up-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let socket = dir.join("s");
+        let _ = std::fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; 200_000];
+            reader.read_exact(&mut body).unwrap();
+            let reply =
+                r#"{"ref":"ab","name":"","mime":"image/png","size":200000,"width":4,"height":3}"#;
+            write!(
+                &conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            (head, body)
+        });
+        let client = Client::new(Endpoint::Socket(socket), "v");
+        let image = vec![7u8; 200_000];
+        let mut reports = Vec::new();
+        let got = client
+            .upload("s1", "image/png", &image, &mut |n| reports.push(n))
+            .unwrap();
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /v1/sessions/s1/blobs HTTP/1.1"));
+        assert!(head.contains("Content-Type: image/png\r\n"));
+        assert_eq!(body, image);
+        assert_eq!(reports.last(), Some(&200_000));
+        assert!(reports.len() > 1);
+        assert_eq!(
+            (got.reference.as_str(), got.width, got.height),
+            ("ab", 4, 3)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn input_names_attachments_by_ref() {
+        let mut input = Input {
+            id: "i".into(),
+            text: "t".into(),
+            mode: "steer".into(),
+            ..Input::default()
+        };
+        assert!(
+            !String::from_utf8(encode(&input).unwrap())
+                .unwrap()
+                .contains("attachments")
+        );
+        input.attachments.push(ev_protocol::Attachment {
+            reference: "ab".into(),
+            name: "Screenshot 1".into(),
+            ..Default::default()
+        });
+        let json = String::from_utf8(encode(&input).unwrap()).unwrap();
+        assert!(
+            json.contains(r#""attachments":[{"ref":"ab","name":"Screenshot 1""#),
+            "{json}"
+        );
     }
 
     #[test]

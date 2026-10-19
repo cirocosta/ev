@@ -3,7 +3,8 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 
 use crate::event::{
-    Answer, Approval, Decision, Event, Facts, MEMORY_HEADER, Mark, ModelCall, Plan, Question,
+    Answer, Approval, Attachment, Decision, Event, Facts, MEMORY_HEADER, Mark, ModelCall, Plan,
+    Question,
     ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Review, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE,
     TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT, TYPE_MESSAGE, TYPE_QUESTION,
     TYPE_TURN_END, TYPE_TURN_START, Time, ToolCall, TurnEnd,
@@ -77,6 +78,8 @@ pub enum Item {
         text: String,
         /// The input this message delivers, empty for one from the server.
         input: String,
+        /// The images it carries.
+        attachments: Vec<Attachment>,
     },
     Assistant {
         time: Time,
@@ -289,6 +292,7 @@ impl Transcript {
                 time: e.time,
                 text: m.text.clone(),
                 input: m.input.clone(),
+                attachments: m.attachments.clone(),
             }),
             ROLE_TOOL => attach_result(turn, e.time, m),
             ROLE_ASSISTANT => {
