@@ -85,6 +85,7 @@ pub struct Font {
     pub size: f32,
     pub weight: Weight,
     pub mono: bool,
+    pub italic: bool,
 }
 
 impl Font {
@@ -93,6 +94,7 @@ impl Font {
             size,
             weight,
             mono: false,
+            italic: false,
         }
     }
 

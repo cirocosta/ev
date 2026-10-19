@@ -49,6 +49,40 @@ pub fn prepare(source: &str) -> Result<Vec<Line>, Error> {
     Ok(lines)
 }
 
+/// A `true` or `false` setting named `key` in the front matter or an
+/// `%%{init}%%` directive of `source`, wherever it nests: the few
+/// settings that change a layout are read; the rest only style.
+pub fn setting(source: &str, key: &str) -> Option<bool> {
+    let mut front_matter = false;
+    let mut found = None;
+    for (i, raw) in source.lines().enumerate() {
+        let text = raw.trim();
+        if text == "---" && (front_matter || i == 0) {
+            front_matter = !front_matter;
+            continue;
+        }
+        let directive = text.starts_with("%%{") && text.contains("init");
+        if !front_matter && !directive {
+            continue;
+        }
+        let mut rest = text;
+        while let Some(at) = rest.find(key) {
+            let after = rest[at + key.len()..].trim_start_matches(['"', '\'']);
+            let after = after.trim_start();
+            if let Some(value) = after.strip_prefix(':') {
+                let value = value.trim_start();
+                if value.starts_with("true") {
+                    found = Some(true);
+                } else if value.starts_with("false") {
+                    found = Some(false);
+                }
+            }
+            rest = &rest[at + key.len()..];
+        }
+    }
+    found
+}
+
 /// A statement without the `:::class` suffixes of its nodes, which only
 /// style them.
 pub fn without_classes(text: &str) -> String {
@@ -77,6 +111,22 @@ mod tests {
                 .expect("prepares");
         let texts: Vec<_> = lines.iter().map(|l| (l.num, l.text.as_str())).collect();
         assert_eq!(texts, [(6, "flowchart LR"), (8, "A --> B")]);
+    }
+
+    #[test]
+    fn reads_layout_settings() {
+        let front =
+            "---\nconfig:\n  class:\n    hierarchicalNamespaces: false\n---\nclassDiagram\n";
+        assert_eq!(setting(front, "hierarchicalNamespaces"), Some(false));
+        let init = "%%{init: {\"class\": {\"hideEmptyMembersBox\": true}}}%%\nclassDiagram\n";
+        assert_eq!(setting(init, "hideEmptyMembersBox"), Some(true));
+        assert_eq!(
+            setting(
+                "classDiagram\n  A : hideEmptyMembersBox: true\n",
+                "hideEmptyMembersBox"
+            ),
+            None
+        );
     }
 
     #[test]

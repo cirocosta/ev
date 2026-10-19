@@ -79,6 +79,9 @@ fn font(font: Font) -> gpui::Font {
         Weight::Medium => FontWeight::MEDIUM,
         Weight::Semibold => FontWeight::SEMIBOLD,
     };
+    if font.italic {
+        f.style = gpui::FontStyle::Italic;
+    }
     f
 }
 
