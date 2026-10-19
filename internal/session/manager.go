@@ -90,6 +90,28 @@ func (m *Manager) Create(
 	settings event.Settings,
 	parent *event.Parent,
 ) (*Session, error) {
+	return m.create(id, cwd, env, settings, &event.Session{Parent: parent})
+}
+
+// CreateRun starts a session for a run of a routine of the user, which
+// it names.
+func (m *Manager) CreateRun(
+	id, cwd string,
+	env []string,
+	settings event.Settings,
+	run *event.RoutineRun,
+) (*Session, error) {
+	return m.create(id, cwd, env, settings, &event.Session{Routine: run})
+}
+
+// create starts a session with the links of links.
+func (m *Manager) create(
+	id, cwd string,
+	env []string,
+	settings event.Settings,
+	links *event.Session,
+) (*Session, error) {
+	parent := links.Parent
 	if err := validCreate(id, cwd, parent); err != nil {
 		return nil, err
 	}
@@ -115,6 +137,7 @@ func (m *Manager) Create(
 		Instructions: projectInstructions(cwd, m.deps.UserHome, m.deps.ConfigDir),
 		Settings:     settings,
 		Parent:       parent,
+		Routine:      links.Routine,
 	}})
 	if err != nil {
 		_ = j.close()

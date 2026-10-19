@@ -136,6 +136,14 @@ type Session struct {
 	Settings     Settings `json:"settings"`
 	// Parent links a subagent's session to the session that started it.
 	Parent *Parent `json:"parent,omitzero"`
+	// Routine marks a session that a routine of the user started.
+	Routine *RoutineRun `json:"routine,omitzero"`
+}
+
+// RoutineRun links a session to the routine that started it.
+type RoutineRun struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // Parent links a child session to the session and tool call that started

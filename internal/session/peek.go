@@ -40,6 +40,7 @@ func (m *Manager) peek(id string) (Info, error) {
 		case e.Session != nil:
 			info.Cwd = e.Session.Cwd
 			info.Parent = e.Session.Parent
+			info.Routine = e.Session.Routine
 			info.Model, info.Effort = e.Session.Settings.Model, e.Session.Settings.Effort
 		case e.Input != nil:
 			info.Title = event.Title(e.Input.Text)

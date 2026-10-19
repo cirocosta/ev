@@ -114,6 +114,8 @@ type Info struct {
 	// show and answer them.
 	Approval *PendingApproval `json:"approval,omitzero"`
 	Question *event.Question  `json:"question,omitzero"`
+	// Routine names the routine of the user that started the session.
+	Routine *event.RoutineRun `json:"routine,omitzero"`
 	// Watchers counts the clients that follow the session now.
 	Watchers int `json:"watchers,omitzero"`
 	// Jev is the last completion audit of the session's last turn, or
@@ -210,11 +212,12 @@ func (s *Session) Info() Info {
 		Status:     StatusIdle,
 		Controller: s.controller,
 		// the parent link never changes once the session starts.
-		Parent: s.state.Session.Parent,
-		Plan:   planProgress(s.state.Plan),
-		Model:  s.state.Session.Settings.Model,
-		Effort: s.state.Session.Settings.Effort,
-		Ended:  ended(s.state.Ended, s.state.EndTime),
+		Parent:  s.state.Session.Parent,
+		Routine: s.state.Session.Routine,
+		Plan:    planProgress(s.state.Plan),
+		Model:   s.state.Session.Settings.Model,
+		Effort:  s.state.Session.Settings.Effort,
+		Ended:   ended(s.state.Ended, s.state.EndTime),
 
 		Watchers: len(s.subs),
 	}
