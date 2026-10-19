@@ -41,6 +41,7 @@ impl SessionView {
     pub(super) fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
         let _trace = crate::perf::span("apply");
         let mut reset = false;
+        let was_replayed = self.replayed;
         // events change only the last entry or add entries.
         let last = self.transcript.entries.len().saturating_sub(1);
         // a child's lifecycle can change any earlier spawn card; without
@@ -88,7 +89,12 @@ impl SessionView {
                 Followed::Ended(why) => self.ended(why),
             }
         }
-        let from = if lifecycle || setup_changed { 0 } else { last };
+        // completing replay opens earlier turns, not just the last entry.
+        let from = if lifecycle || setup_changed || (!was_replayed && self.replayed) {
+            0
+        } else {
+            last
+        };
         if lifecycle {
             self.summary_memo.children_changed();
             self.forget_spawn_views();
@@ -189,12 +195,8 @@ impl SessionView {
                 self.steering.set_controller(live.controller);
                 if !self.replayed {
                     self.replayed = true;
-                    // a turn that runs when the reader arrives opens.
-                    if self.transcript.state.turn.is_some()
-                        && let Some(last) = self.turn_entries().last()
-                    {
-                        self.folds.open.insert(*last);
-                    }
+                    // open history once; later frames respect the reader's folds.
+                    self.folds.open.extend(self.turn_entries());
                 }
             }
             TYPE_CONTROL => {
@@ -342,5 +344,127 @@ impl SessionView {
         {
             self.start_naming(field, surface, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::rows::Row;
+    use ev_client::{Client, Endpoint};
+    use serde_json::json;
+
+    fn apply(view: &mut SessionView, cx: &mut Context<SessionView>, value: serde_json::Value) {
+        let mut value = value;
+        value["seq"] = (view.transcript.state.last_seq + 1).into();
+        value["time"] = "2026-10-18T12:00:00Z".into();
+        view.apply(
+            vec![Followed::Signal(Signal::Event(Box::new(
+                serde_json::from_value(value).unwrap(),
+            )))],
+            cx,
+        );
+    }
+
+    #[test]
+    fn replay_opens_completed_turns_and_follows_tail() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = Client::new(
+                Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            apply(
+                &mut view,
+                cx,
+                json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),
+            );
+            for id in ["first", "second"] {
+                apply(
+                    &mut view,
+                    cx,
+                    json!({"type":"turn.start","turn_start":{"id":id}}),
+                );
+                apply(
+                    &mut view,
+                    cx,
+                    json!({"type":"message","message":{"role":"assistant","text":"Done."}}),
+                );
+                apply(
+                    &mut view,
+                    cx,
+                    json!({"type":"turn.end","turn_end":{"id":id,"status":"done"}}),
+                );
+            }
+            apply(&mut view, cx, json!({"type":"live","live":{}}));
+            let turns = view.turn_entries();
+            assert_eq!(turns.len(), 2);
+            for entry in &turns {
+                assert!(
+                    view.folds.open.contains(entry),
+                    "replayed turn {entry} must open"
+                );
+                assert!(
+                    view.rows
+                        .iter()
+                        .any(|(row, _)| matches!(row, Row::Item(e, _) if *e == *entry)),
+                    "replayed turn {entry} must lay out its contents"
+                );
+            }
+            assert_eq!(view.list.logical_scroll_top().item_ix, view.rows.len());
+            view.fold_all(true, cx);
+            apply(&mut view, cx, json!({"type":"live","live":{}}));
+            assert!(
+                view.folds.open.is_empty(),
+                "later live frames must respect manual folding"
+            );
+            assert!(!view.at_tail.get());
+            apply(
+                &mut view,
+                cx,
+                json!({"type":"turn.start","turn_start":{"id":"next"}}),
+            );
+            assert_eq!(view.folds.open.len(), 1, "only the new turn opens");
+            assert!(
+                view.folds
+                    .open
+                    .contains(view.turn_entries().last().unwrap())
+            );
+
+            let mut replay = vec![Followed::Signal(Signal::Reset)];
+            replay.extend(
+                crate::session::fixture::diff_session(0, 0)
+                    .into_iter()
+                    .map(|event| Followed::Signal(Signal::Event(Box::new(event)))),
+            );
+            for value in [
+                json!({"type":"turn.start","turn_start":{"id":"running"}}),
+                json!({"type":"live","live":{}}),
+            ] {
+                let mut value = value;
+                value["seq"] = replay.len().into();
+                value["time"] = "2026-10-18T12:00:00Z".into();
+                replay.push(Followed::Signal(Signal::Event(Box::new(
+                    serde_json::from_value(value).unwrap(),
+                ))));
+            }
+            view.apply(replay, cx);
+            assert_eq!(view.turn_entries().len(), 2);
+            assert_eq!(
+                view.folds.open.len(),
+                2,
+                "reset opens completed and running turns"
+            );
+            view
+        });
     }
 }
