@@ -31,7 +31,6 @@ pub const GOAL_AUDITING: &str = "auditing";
 // unavailable when Jev could not audit the turn.
 pub const VERDICT_VERIFIED: &str = "verified";
 pub const VERDICT_NOT_DONE: &str = "not_done";
-pub const VERDICT_UNCERTAIN: &str = "uncertain";
 pub const VERDICT_CHECKING: &str = "checking";
 pub const VERDICT_UNAVAILABLE: &str = "unavailable";
 
@@ -117,14 +116,6 @@ impl Goal {
     /// The latest verdict, if any.
     pub fn last(&self) -> Option<&Verdict> {
         self.audits.last()
-    }
-
-    /// Whether the goal still works or waits for the reader.
-    pub fn active(&self) -> bool {
-        matches!(
-            self.status.as_str(),
-            GOAL_WORKING | GOAL_PAUSED | GOAL_AUDITING
-        )
     }
 
     /// A goal set by `change` at `seq`.
@@ -240,7 +231,6 @@ mod tests {
         .unwrap();
         g.apply(&audit("verified")).unwrap();
         assert_eq!(g.status, "verified");
-        assert!(!g.active());
         assert_eq!(g.last().unwrap().verdict, "verified");
         assert!(g.apply(&GoalChange::default()).is_err());
     }

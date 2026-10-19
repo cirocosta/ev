@@ -15,6 +15,6 @@ pub use goal::*;
 pub use state::{FoldError, State, title};
 pub use steps::{Step as TurnStep, StepKind};
 pub use transcript::{
-    Child, Entry, Item, MemoryUse, Note, PLAN_TOOL, Response, ToolCallItem, ToolResult, Transcript,
-    Turn, child_id,
+    Child, Entry, Item, MemoryUse, Note, Response, ToolCallItem, ToolResult, Transcript, Turn,
+    child_id,
 };
