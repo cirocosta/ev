@@ -356,9 +356,10 @@ pub struct Message {
     pub failed: bool,
     #[serde(default)]
     pub interrupted: bool,
-    /// What a tool call did, from servers that record it.
+    /// What a tool call did, from servers that record it; boxed, as
+    /// most messages have none.
     #[serde(default)]
-    pub facts: Option<Facts>,
+    pub facts: Option<Box<Facts>>,
     /// The model call that produced an assistant message, from servers
     /// that record it.
     #[serde(default)]

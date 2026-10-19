@@ -66,7 +66,7 @@ fn read(path: &str) -> Result<Transcript, String> {
         let line = line.map_err(|err| format!("read {path}: {err}"))?;
         let event: Event =
             serde_json::from_str(&line).map_err(|err| format!("{path}:{}: {err}", index + 1))?;
-        transcript.push(&event);
+        transcript.push_owned(Box::new(event));
     }
     Ok(transcript)
 }
@@ -100,7 +100,7 @@ fn fetch(prefix: &str) -> Result<Transcript, String> {
         .follow(&id, 0, |signal| match signal {
             Signal::Event(e) if e.kind == TYPE_LIVE => ControlFlow::Break(()),
             Signal::Event(e) => {
-                transcript.push(&e);
+                transcript.push_owned(e);
                 ControlFlow::Continue(())
             }
             Signal::Unreadable(seq, why) => {

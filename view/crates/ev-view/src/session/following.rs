@@ -66,7 +66,7 @@ impl SessionView {
                 Followed::Signal(Signal::Unreadable(seq, why)) => {
                     self.transcript.unreadable(seq, why);
                 }
-                Followed::Signal(Signal::Event(e)) => self.event(*e),
+                Followed::Signal(Signal::Event(e)) => self.event(e),
                 Followed::Ended(why) => self.ended(why),
             }
         }
@@ -138,7 +138,7 @@ impl SessionView {
     }
 
     /// Applies one event or live frame of the stream.
-    fn event(&mut self, e: ev_protocol::Event) {
+    fn event(&mut self, e: Box<ev_protocol::Event>) {
         match e.kind.as_str() {
             TYPE_STATUS => {
                 self.activity = e.status.map(|s| s.activity).unwrap_or_default();
@@ -170,8 +170,9 @@ impl SessionView {
                 if let Some(m) = &e.message {
                     self.attaching.want(&m.attachments);
                 }
-                self.transcript.push(&e);
-                if e.kind == TYPE_TURN_START && self.replayed {
+                let started = e.kind == TYPE_TURN_START;
+                self.transcript.push_owned(e);
+                if started && self.replayed {
                     let last = self.transcript.entries.len().saturating_sub(1);
                     self.folds.open.insert(last);
                 }
