@@ -341,3 +341,24 @@ fn notifications_redraw_only_themselves() {
     );
     assert_eq!(toasts.read_with(cx, |t, _| t.len()), 1, "an approval stays");
 }
+
+/// With no session open, a breath leaves the empty main pane as it was:
+/// building it walks every listed session.
+#[test]
+fn a_breath_leaves_the_empty_pane() {
+    let mut cx = TestAppContext::single();
+    let (root, cx) = window(&mut cx, listing((0..SESSIONS).map(session)), true);
+    frame(&root, cx);
+    let (halos, empty) =
+        root.read_with(cx, |root, _| (root.halos.clone(), root.empty_view.clone()));
+    let before = empty.read_with(cx, |e, _| e.renders);
+    assert!(before > 0, "the empty pane never drew");
+    for _ in 0..30 {
+        halos.update(cx, |_, cx| cx.notify());
+    }
+    assert_eq!(
+        empty.read_with(cx, |e, _| e.renders),
+        before,
+        "a breath drew the empty pane again"
+    );
+}
