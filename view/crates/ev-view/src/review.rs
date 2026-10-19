@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ev_protocol::{
     COMMENT_DIFF, COMMENT_PLAN, COMMENT_PROMPT, COMMENT_QUESTION, COMMENT_TEST, COMMENT_TEXT,
@@ -312,19 +312,13 @@ pub struct Drafts {
 impl Drafts {
     /// The drafts of a session in `$EV_STATE/view-reviews`, or none.
     pub fn load(machine: &str, session: &str) -> Self {
-        let path = ev_client::default_socket().parent().map(|dir| {
-            dir.join("view-reviews")
-                .join(format!("{}-{session}.json", file_name(machine)))
-        });
+        let name = format!("{}-{session}.json", file_name(machine));
+        let path = crate::record::path(Path::new("view-reviews").join(name));
         Self::load_from(path)
     }
 
     pub fn load_from(path: Option<PathBuf>) -> Self {
-        let mut drafts = path
-            .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|bytes| serde_json::from_slice::<Drafts>(&bytes).ok())
-            .unwrap_or_default();
+        let mut drafts: Drafts = crate::record::load(path.as_deref()).unwrap_or_default();
         drafts.path = path;
         drafts
     }
@@ -341,16 +335,11 @@ impl Drafts {
 
 /// Writes a snapshot of drafts; a failure only loses drafts on restart.
 pub fn save((path, bytes): (PathBuf, Option<Vec<u8>>)) {
-    let Some(bytes) = bytes else {
-        let _ = std::fs::remove_file(&path);
-        return;
-    };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    match bytes {
+        Some(bytes) => crate::record::save((path, bytes)),
+        None => {
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }
 

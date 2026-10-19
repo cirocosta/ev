@@ -47,14 +47,8 @@ impl Global for Panes {}
 impl Panes {
     /// The record in `$EV_STATE`, or the defaults.
     pub fn load() -> Self {
-        let path = ev_client::default_socket()
-            .parent()
-            .map(|dir| dir.join("view-layout.json"));
-        let mut panes = path
-            .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|bytes| serde_json::from_slice::<Panes>(&bytes).ok())
-            .unwrap_or_default();
+        let path = crate::record::path("view-layout.json");
+        let mut panes: Panes = crate::record::load(path.as_deref()).unwrap_or_default();
         panes.inspector = panes.inspector.clamp(NARROWEST, WIDEST);
         panes.sidebar = panes.sidebar.clamp(SIDEBAR_NARROWEST, SIDEBAR_WIDEST);
         panes.path = path;
@@ -129,7 +123,7 @@ impl Panes {
             return;
         };
         if let Ok(bytes) = serde_json::to_vec(&panes) {
-            let _ = std::fs::write(path, bytes);
+            crate::record::save((path, bytes));
         }
     }
 

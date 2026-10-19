@@ -321,14 +321,8 @@ pub struct Preferences {
 
 impl Preferences {
     pub fn load() -> Self {
-        let path = ev_client::default_socket()
-            .parent()
-            .map(|dir| dir.join("view-placement.json"));
-        let mut prefs = path
-            .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
-            .unwrap_or_default();
+        let path = crate::record::path("view-placement.json");
+        let mut prefs: Self = crate::record::load(path.as_deref()).unwrap_or_default();
         prefs.path = path;
         prefs
     }

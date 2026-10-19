@@ -11,7 +11,6 @@ use gpui::{
 use super::Root;
 use super::card::META;
 use super::listing::project_name;
-use crate::attention;
 use crate::cards::clickable;
 use crate::icons::{self, Icon};
 use crate::inspector::tilde;
@@ -93,7 +92,7 @@ impl Root {
             self.replace();
             if let Some(snapshot) = self.prefs.snapshot() {
                 cx.background_executor()
-                    .spawn(async move { attention::save(snapshot) })
+                    .spawn(async move { crate::record::save(snapshot) })
                     .detach();
             }
         }

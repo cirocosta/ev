@@ -418,13 +418,8 @@ const KEEP_DAYS: i64 = 60;
 impl Seen {
     /// The record in `$EV_STATE`, or a new one that starts now.
     pub fn load() -> Self {
-        let path = ev_client::default_socket()
-            .parent()
-            .map(|dir| dir.join("view-seen.json"));
-        let mut seen = path
-            .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|bytes| serde_json::from_slice::<Seen>(&bytes).ok())
+        let path = crate::record::path("view-seen.json");
+        let mut seen = crate::record::load::<Seen>(path.as_deref())
             .unwrap_or_else(|| Self::new(chrono::Utc::now().fixed_offset()));
         seen.path = path;
         seen
@@ -494,14 +489,6 @@ impl Seen {
         self.sessions.retain(|_, t| *t > cutoff);
         let bytes = serde_json::to_vec(self).ok()?;
         Some((self.path.clone()?, bytes))
-    }
-}
-
-/// Writes a snapshot of the record; a failure only costs unread marks.
-pub fn save((path, bytes): (PathBuf, Vec<u8>)) {
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
     }
 }
 
