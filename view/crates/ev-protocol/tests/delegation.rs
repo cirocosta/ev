@@ -210,3 +210,37 @@ fn voice_input_resumes_delegation_and_generated_context_stays_hidden() {
         assert_eq!(text, "run the tests");
     }
 }
+
+#[test]
+fn result_text_matches_go_delegation_text() {
+    let mut d = ev_protocol::DelegationState {
+        child: "c1".into(),
+        status: "done".into(),
+        text: "out\nmore".into(),
+        ..Default::default()
+    };
+    // event.DelegationText names this machine when the child names none.
+    assert!(d.is_result_text("Subagent c1 on this machine (done):\nout\nmore"));
+    assert!(!d.is_result_text("Subagent c1 on  (done):\nout\nmore"));
+    assert!(!d.is_result_text("Subagent c1 on this machine (done):\nout"));
+    d.machine = "xps".into();
+    assert!(d.is_result_text("Subagent c1 on xps (done):\nout\nmore"));
+    assert!(!d.is_result_text("Subagent c1 on this machine (done):\nout\nmore"));
+}
+
+#[test]
+fn paused_children_stay_pending_in_any_status() {
+    let mut d = ev_protocol::DelegationState {
+        status: "starting".into(),
+        paused: true,
+        ..Default::default()
+    };
+    for status in ["starting", "running", "unreachable"] {
+        d.status = status.into();
+        assert!(ev_protocol::delegation_pending(&d.call_text()), "{status}");
+    }
+    for status in ["done", "error", "interrupted"] {
+        d.status = status.into();
+        assert!(!ev_protocol::delegation_pending(&d.call_text()), "{status}");
+    }
+}

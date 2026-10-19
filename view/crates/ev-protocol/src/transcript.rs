@@ -344,13 +344,15 @@ impl Transcript {
             TYPE_ANSWER => self.answer(e),
             TYPE_TURN_END => self.end_turn(e),
             TYPE_DISCARD => {
-                let d = e.discard.clone().unwrap_or_default();
-                self.note(Note::Discard {
-                    time: e.time,
-                    text: discarded.unwrap_or_default(),
-                    reason: d.reason,
-                    input: d.input,
-                });
+                // the fold refuses a discard without its payload.
+                if let Some(d) = &e.discard {
+                    self.note(Note::Discard {
+                        time: e.time,
+                        text: discarded.unwrap_or_default(),
+                        reason: d.reason.clone(),
+                        input: d.input.clone(),
+                    });
+                }
             }
             TYPE_COMPACT => {
                 let c = e.compact.clone().unwrap_or_default();
@@ -716,18 +718,9 @@ impl Transcript {
                 });
                 tool.result = Some(ToolResult {
                     time,
-                    text: format!(
-                        "{}{}\n\n{}",
-                        d.status,
-                        if d.paused && !d.delivered {
-                            " (paused)"
-                        } else {
-                            ""
-                        },
-                        d.text
-                    ),
-                    failed: d.status == "error",
-                    interrupted: d.status == "interrupted",
+                    text: d.call_text(),
+                    failed: d.status == crate::TURN_FAILED,
+                    interrupted: d.status == crate::TURN_INTERRUPTED,
                     facts: None,
                     run: None,
                 });

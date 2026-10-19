@@ -154,7 +154,7 @@ impl State {
                     || !matches!(c.permissions.as_str(), "ask" | "full-access")
                     || c.call.is_empty()
                     || c.task.is_empty()
-                    || c.status != "starting"
+                    || c.status != crate::DELEGATION_STARTING
                     || self
                         .delegations
                         .iter()
@@ -176,7 +176,12 @@ impl State {
             "update" => {
                 if !matches!(
                     c.status.as_str(),
-                    "starting" | "running" | "unreachable" | "done" | "error" | "interrupted"
+                    crate::DELEGATION_STARTING
+                        | crate::DELEGATION_RUNNING
+                        | crate::DELEGATION_UNREACHABLE
+                        | crate::TURN_DONE
+                        | crate::TURN_FAILED
+                        | crate::TURN_INTERRUPTED
                 ) {
                     return Err("invalid delegation status".into());
                 }
@@ -307,20 +312,7 @@ impl State {
             if message.role != crate::ROLE_USER
                 || !message.input.is_empty()
                 || child.is_none_or(|d| {
-                    !d.terminal()
-                        || d.delivered
-                        || message.text
-                            != format!(
-                                "Subagent {} on {} ({}):\n{}",
-                                d.child,
-                                if d.machine.is_empty() {
-                                    "this machine"
-                                } else {
-                                    &d.machine
-                                },
-                                d.status,
-                                d.text
-                            )
+                    !d.terminal() || d.delivered || !d.is_result_text(&message.text)
                 })
             {
                 return Err("message must deliver a pending terminal delegation result".into());

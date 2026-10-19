@@ -1072,10 +1072,64 @@ pub struct DelegationState {
     pub paused: bool,
     pub delivered: bool,
 }
+// the statuses of a delegation before its child ends, which then takes
+// the status of a turn: TURN_DONE, TURN_FAILED, or TURN_INTERRUPTED.
+pub const DELEGATION_STARTING: &str = "starting";
+pub const DELEGATION_RUNNING: &str = "running";
+pub const DELEGATION_UNREACHABLE: &str = "unreachable";
+
+/// Who runs a child that names no machine, in the result the model reads.
+const DELEGATION_HERE: &str = "this machine";
+/// What follows the status of a paused delegation in its call's result.
+const DELEGATION_PAUSED: &str = " (paused)";
+
 impl DelegationState {
     pub fn terminal(&self) -> bool {
-        matches!(self.status.as_str(), "done" | "error" | "interrupted")
+        matches!(
+            self.status.as_str(),
+            TURN_DONE | TURN_FAILED | TURN_INTERRUPTED
+        )
     }
+
+    /// Whether `text` is the result the server delivers to the model, as
+    /// `event.DelegationText` writes it, compared without building it.
+    pub fn is_result_text(&self, text: &str) -> bool {
+        let machine = if self.machine.is_empty() {
+            DELEGATION_HERE
+        } else {
+            &self.machine
+        };
+        let rest = text
+            .strip_prefix("Subagent ")
+            .and_then(|t| t.strip_prefix(self.child.as_str()))
+            .and_then(|t| t.strip_prefix(" on "))
+            .and_then(|t| t.strip_prefix(machine))
+            .and_then(|t| t.strip_prefix(" ("))
+            .and_then(|t| t.strip_prefix(self.status.as_str()))
+            .and_then(|t| t.strip_prefix("):\n"));
+        rest == Some(self.text.as_str())
+    }
+
+    /// The result its spawning call shows: the status, marked when the
+    /// delegation is paused, then what the child last reported.
+    pub fn call_text(&self) -> String {
+        let paused = if self.paused && !self.delivered {
+            DELEGATION_PAUSED
+        } else {
+            ""
+        };
+        format!("{}{paused}\n\n{}", self.status, self.text)
+    }
+}
+
+/// Whether the result of a `subagent` call, as
+/// [`DelegationState::call_text`] writes it, says the child still works.
+pub fn delegation_pending(text: &str) -> bool {
+    let status = text.lines().next().unwrap_or_default();
+    matches!(
+        status.strip_suffix(DELEGATION_PAUSED).unwrap_or(status),
+        DELEGATION_STARTING | DELEGATION_RUNNING | DELEGATION_UNREACHABLE
+    )
 }
 
 /// A human save, distinct from a model tool call.
