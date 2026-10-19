@@ -28,6 +28,7 @@ use crate::theme;
 const WINDOW: Duration = Duration::from_secs(120);
 /// How many samples a sparkline shows: one per 2px of its width.
 const SLOTS: usize = 40;
+const SESSION_PAGE_SIZE: usize = 25;
 
 /// One answer of the machine.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,6 +77,9 @@ pub struct MachineView {
     history: History,
     pub(crate) commands: processes::Expanded,
     sessions: Result<Vec<SessionInfo>, String>,
+    session_page: usize,
+    scroll: gpui::ScrollHandle,
+    sessions_anchor: gpui::ScrollAnchor,
     /// What the sessions did lately; `None` hides the section.
     activity: Option<Activity>,
     /// What runs on the machine; `Ok(None)` from a server without the
@@ -104,7 +108,10 @@ impl MachineView {
                 session: open.session.clone(),
             });
         });
+        let scroll = gpui::ScrollHandle::new();
         Self {
+            sessions_anchor: gpui::ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
             memory,
             _memory_events: memory_events,
             machine: server.machine.clone(),
@@ -113,6 +120,7 @@ impl MachineView {
             history: History::default(),
             commands: processes::Expanded::default(),
             sessions,
+            session_page: 0,
             activity: None,
             report: None,
             _poll: task,
@@ -125,13 +133,17 @@ impl MachineView {
         let memory =
             cx.new(|_| MemoryPanel::detached(crate::bench::offline_client(), Scope::Machine));
         let memory_events = cx.subscribe(&memory, |_, _, _: &OpenSource, _| {});
+        let scroll = gpui::ScrollHandle::new();
         Self {
+            sessions_anchor: gpui::ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
             machine: "fixture-machine".into(),
             host: None,
             error: None,
             history: History::default(),
             commands: processes::Expanded::default(),
             sessions: Ok(Vec::new()),
+            session_page: 0,
             activity: None,
             report: None,
             memory,
@@ -165,6 +177,9 @@ impl MachineView {
 
     /// Takes the latest listing of the machine's sessions.
     pub fn set_sessions(&mut self, sessions: Result<Vec<SessionInfo>, String>) {
+        if let Ok(sessions) = &sessions {
+            self.session_page = self.session_page.min(last_session_page(sessions.len()));
+        }
         self.sessions = sessions;
     }
 
@@ -279,8 +294,9 @@ impl MachineView {
             );
         }
         let now = chrono::Utc::now().fixed_offset();
-        let mut list = list;
-        for (name, members) in machine_projects(&self.machine, sessions) {
+        let page = session_page(sessions, self.session_page);
+        let mut list = list.child(self.session_pager(sessions.len(), "top", cx));
+        for (name, members) in machine_projects(&self.machine, sessions, &page) {
             list = list.child(
                 div()
                     .mt_2()
@@ -307,7 +323,70 @@ impl MachineView {
                 list = list.child(self.session_row(s, now, cx));
             }
         }
-        list
+        list.child(self.session_pager(sessions.len(), "bottom", cx))
+    }
+
+    fn session_pager(
+        &self,
+        total: usize,
+        position: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let page = self.session_page.min(last_session_page(total));
+        let start = page * SESSION_PAGE_SIZE;
+        let mut row = div()
+            .id(gpui::ElementId::Name(
+                format!("machine-pager/{position}").into(),
+            ))
+            .flex()
+            .items_center()
+            .gap_3()
+            .py_2()
+            .text_xs()
+            .when(position == "top", |row| {
+                row.anchor_scroll(Some(self.sessions_anchor.clone()))
+            });
+        if total <= SESSION_PAGE_SIZE {
+            return row;
+        }
+        row = row.child(format!(
+            "{}-{} of {} conversations",
+            start + 1,
+            (start + SESSION_PAGE_SIZE).min(total),
+            total
+        ));
+        for (label, target) in [
+            ("Previous", page.checked_sub(1)),
+            (
+                "Next",
+                (page < last_session_page(total)).then_some(page + 1),
+            ),
+        ] {
+            row = row.child(
+                clickable(gpui::ElementId::Name(
+                    format!("machine-sessions/{position}/{label}").into(),
+                ))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .text_color(if target.is_some() {
+                    theme::muted()
+                } else {
+                    theme::faint()
+                })
+                .when_some(target, |button, target| {
+                    button.hover(|b| b.bg(theme::hover())).on_click(cx.listener(
+                        move |view, _, window, cx| {
+                            view.session_page = target;
+                            view.sessions_anchor.scroll_to(window, cx);
+                            cx.notify();
+                        },
+                    ))
+                })
+                .child(label),
+            );
+        }
+        row
     }
 
     /// A session as the sidebar shows it: a status mark, the title, and
@@ -446,6 +525,7 @@ impl Render for MachineView {
             .child(
                 div()
                     .id("machine-page")
+                    .track_scroll(&self.scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -594,9 +674,86 @@ pub(crate) fn uptime(seconds: u64) -> String {
     }
 }
 
+fn last_session_page(total: usize) -> usize {
+    total.saturating_sub(1) / SESSION_PAGE_SIZE
+}
+
+fn session_page(sessions: &[SessionInfo], page: usize) -> Vec<SessionInfo> {
+    let mut sorted: Vec<_> = sessions.iter().collect();
+    sorted.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
+    sorted
+        .into_iter()
+        .skip(page.min(last_session_page(sessions.len())) * SESSION_PAGE_SIZE)
+        .take(SESSION_PAGE_SIZE)
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn conversations(count: usize) -> Vec<SessionInfo> {
+        (0..count)
+            .map(|i| {
+                serde_json::from_value(serde_json::json!({
+                    "id": format!("{i:03}"), "cwd": format!("/project/{}", i % 3),
+                    "status": "idle", "updated": "2026-01-01T00:00:00Z"
+                }))
+                .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn conversation_pages_are_bounded_and_disjoint() {
+        let mut sessions = conversations(53);
+        sessions.reverse();
+        let first = session_page(&sessions, 0);
+        let second = session_page(&sessions, 1);
+        let last = session_page(&sessions, 2);
+        assert_eq!(first.len(), 25);
+        assert_eq!(second.len(), 25);
+        assert_eq!(last.len(), 3);
+        assert_eq!(first[0].id, "000");
+        assert_eq!(second[0].id, "025");
+        assert_eq!(last[0].id, "050");
+        assert_eq!(session_page(&sessions, usize::MAX)[0].id, last[0].id);
+        assert_eq!(session_page(&[], 0).len(), 0);
+    }
+
+    #[test]
+    fn conversation_page_keeps_project_metadata_from_other_pages() {
+        let mut sessions = conversations(26);
+        for session in &mut sessions {
+            session.cwd = "/checkout".into();
+        }
+        sessions[25].repo = "github.com/owner/repository".into();
+        let page = session_page(&sessions, 0);
+        let groups = machine_projects("local", &sessions, &page);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, "owner/repository");
+        assert_eq!(groups[0].1.len(), 25);
+    }
+
+    #[test]
+    fn conversation_pages_select_recent_sessions_across_projects() {
+        let mut sessions = conversations(26);
+        sessions[25].updated += chrono::Duration::seconds(1);
+        let page = session_page(&sessions, 0);
+        assert_eq!(page[0].id, "025");
+        assert_eq!(page.len(), 25);
+        assert!(!page.iter().any(|s| s.id == "024"));
+        let groups = machine_projects("local", &sessions, &page);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|(_, members)| members.len())
+                .sum::<usize>(),
+            25
+        );
+    }
 
     fn sample(at: Instant, load1: f64) -> Sample {
         Sample {
