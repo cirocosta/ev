@@ -179,15 +179,13 @@ func completeLines(r io.Reader, f func(line []byte)) error {
 // lineType returns the type of the event on a log line without decoding
 // it: the first "type" key is the event's, since seq and time precede it.
 func lineType(line []byte) []byte {
-	const key = `"type":"`
-	start := bytes.Index(line, []byte(key))
-	if start < 0 {
+	_, rest, ok := bytes.Cut(line, []byte(`"type":"`))
+	if !ok {
 		return nil
 	}
-	rest := line[start+len(key):]
-	end := bytes.IndexByte(rest, '"')
-	if end < 0 {
+	kind, _, ok := bytes.Cut(rest, []byte(`"`))
+	if !ok {
 		return nil
 	}
-	return rest[:end]
+	return kind
 }

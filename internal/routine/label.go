@@ -294,5 +294,3 @@ func clip(text string, n int) string {
 	}
 	return clipBytes(text, n) + "..."
 }
-
-func utf8Start(b byte) bool { return b&0xC0 != 0x80 }

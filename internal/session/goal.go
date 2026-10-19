@@ -131,15 +131,13 @@ func (s *Session) startAuditLocked(goal *event.GoalState, turn string) {
 	s.auditing, s.cancelAudit = true, cancel
 	events := slices.Clip(s.events)
 	snapshot := *goal
-	s.turns.Add(1)
-	go func() {
-		defer s.turns.Done()
+	s.turns.Go(func() {
 		defer cancel()
 		verdict, err := s.deps.AuditGoal(ctx, events, snapshot)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.finishAuditLocked(snapshot.ID, turn, verdict, err)
-	}()
+	})
 }
 
 // finishAuditLocked records Jev's verdict, unless the goal or the

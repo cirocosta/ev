@@ -3,6 +3,7 @@ package memory
 import (
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -44,10 +45,8 @@ func Secret(text string) (string, bool) {
 	if assignsSecret(text) {
 		return "it assigns a value to a secret's name", true
 	}
-	for _, word := range strings.FieldsFunc(text, notTokenRune) {
-		if randomLooking(word) {
-			return "it holds a long random-looking string", true
-		}
+	if slices.ContainsFunc(strings.FieldsFunc(text, notTokenRune), randomLooking) {
+		return "it holds a long random-looking string", true
 	}
 	return "", false
 }

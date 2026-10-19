@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/routine"
@@ -441,7 +442,7 @@ func oneLine(text string, n int) string {
 	if len(line) <= n {
 		return line
 	}
-	for n > 0 && line[n]&0xC0 == 0x80 {
+	for n > 0 && !utf8.RuneStart(line[n]) {
 		n--
 	}
 	return strings.TrimSpace(line[:n]) + "..."

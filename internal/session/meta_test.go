@@ -8,8 +8,6 @@ import (
 	"github.com/cirocosta/ev/internal/event"
 )
 
-func text(s string) *string { return &s }
-
 // any client may rename a session without taking control, and even after
 // it closed; the listing shows the person's title and keeps its order.
 func TestSetMetaNeedsNoControl(t *testing.T) {
@@ -23,7 +21,7 @@ func TestSetMetaNeedsNoControl(t *testing.T) {
 	}
 	before := s.Info()
 	change := event.MetaChange{
-		Title: text("  Parser   tabs "), Description: text(" Accept tabs. "), Client: "x",
+		Title: new("  Parser   tabs "), Description: new(" Accept tabs. "), Client: "x",
 	}
 	if err := s.SetMeta("b", change); err != nil {
 		t.Fatal(err)
@@ -35,14 +33,14 @@ func TestSetMetaNeedsNoControl(t *testing.T) {
 		t.Fatalf("info = %+v, meta %+v", info, info.Meta)
 	}
 	// the same values again record nothing.
-	if err := s.SetMeta("b", event.MetaChange{Title: text("Parser tabs")}); err != nil {
+	if err := s.SetMeta("b", event.MetaChange{Title: new("Parser tabs")}); err != nil {
 		t.Fatal(err)
 	}
 	if n := countType(s, event.TypeMeta); n != 1 {
 		t.Fatalf("%d meta events", n)
 	}
 	// an empty title clears it back to the first input's.
-	if err := s.SetMeta("c", event.MetaChange{Title: text("")}); err != nil {
+	if err := s.SetMeta("c", event.MetaChange{Title: new("")}); err != nil {
 		t.Fatal(err)
 	}
 	if info := s.Info(); info.Title != "fix the parser" || info.Meta.Title != nil ||
@@ -56,8 +54,8 @@ func TestSetMetaChecksItsInput(t *testing.T) {
 	s := h.create(event.FullAccess)
 	for _, change := range []event.MetaChange{
 		{},
-		{Title: text(strings.Repeat("x", 81))},
-		{Description: text(strings.Repeat("x", 601))},
+		{Title: new(strings.Repeat("x", 81))},
+		{Description: new(strings.Repeat("x", 601))},
 	} {
 		if err := s.SetMeta("a", change); err == nil {
 			t.Errorf("accepted %+v", change)
@@ -81,8 +79,8 @@ func TestListReadsMetaOfStoredSessions(t *testing.T) {
 	}
 	updated := s.Info().Updated
 	for _, change := range []event.MetaChange{
-		{Title: text("Old"), Description: text("What it is for.")},
-		{Title: text("Listed")},
+		{Title: new("Old"), Description: new("What it is for.")},
+		{Title: new("Listed")},
 	} {
 		if err := s.SetMeta("b", change); err != nil {
 			t.Fatal(err)
