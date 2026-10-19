@@ -2,8 +2,6 @@ package server
 
 import (
 	"cmp"
-	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -312,9 +310,7 @@ func (h *handler) memoryWatch(w http.ResponseWriter, r *http.Request) {
 	}
 	watcher := store.Watch(after)
 	defer watcher.Close()
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-store")
-	out := &versionWriter{encoder: json.NewEncoder(w), controller: http.NewResponseController(w)}
+	out := newNDJSON(w)
 	for _, v := range watcher.Replay {
 		if out.send(v) != nil {
 			return
@@ -323,40 +319,7 @@ func (h *handler) memoryWatch(w http.ResponseWriter, r *http.Request) {
 	if out.send(event.Version{}) != nil {
 		return
 	}
-	ticker := time.NewTicker(keepAlive)
-	defer ticker.Stop()
-	for out.next(r.Context(), watcher.C, ticker.C) {
-	}
-}
-
-type versionWriter struct {
-	encoder    *json.Encoder
-	controller *http.ResponseController
-}
-
-// next writes the next version or ping and reports whether the stream
-// goes on.
-func (w *versionWriter) next(
-	ctx context.Context,
-	versions <-chan event.Version,
-	ticks <-chan time.Time,
-) bool {
-	select {
-	case v, ok := <-versions:
-		return ok && w.send(v) == nil
-	case <-ticks:
-		return w.send(event.Version{}) == nil
-	case <-ctx.Done():
-		return false
-	}
-}
-
-func (w *versionWriter) send(v event.Version) error {
-	_ = w.controller.SetWriteDeadline(time.Now().Add(writeDeadline))
-	if err := w.encoder.Encode(v); err != nil {
-		return err
-	}
-	return w.controller.Flush()
+	follow(r.Context(), out, watcher.C, func() event.Version { return event.Version{} })
 }
 
 // memoryReply answers a change with the fact as it is now.
