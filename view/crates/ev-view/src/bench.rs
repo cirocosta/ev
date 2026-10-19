@@ -74,6 +74,7 @@ fn cases() -> Vec<&'static Case> {
         crate::session::perf::CASES,
         crate::root::perf::CASES,
         crate::memory::perf::CASES,
+        crate::voice::perf::CASES,
     ]
     .into_iter()
     .flatten()

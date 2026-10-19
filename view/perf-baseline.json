@@ -291,6 +291,20 @@
       "max_us": 1095,
       "samples": 200
     },
+    "voice.level": {
+      "p50_us": 172,
+      "p95_us": 180,
+      "max_us": 205,
+      "samples": 200,
+      "provisional": true
+    },
+    "voice.transcript": {
+      "p50_us": 1478,
+      "p95_us": 1641,
+      "max_us": 4064,
+      "samples": 200,
+      "provisional": true
+    },
     "window.open": {
       "p50_us": 5209,
       "p95_us": 6526,
