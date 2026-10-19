@@ -1,0 +1,284 @@
+use super::*;
+
+#[test]
+fn character_selection_is_inclusive_and_reversible() {
+    let mut b = Buffer::new("e\u{301}😀\r\nxy".into());
+    b.command("l");
+    b.command("v");
+    b.command("h");
+    assert_eq!(b.visual_mode(), Some(VisualMode::Character));
+    assert_eq!(b.visual_ranges(), vec![0..7]);
+    assert_eq!(b.visual_text().as_deref(), Some("e\u{301}😀"));
+    b.command("d");
+    assert_eq!(b.text(), "\r\nxy");
+    b.command("u");
+    assert_eq!(b.text(), "e\u{301}😀\r\nxy");
+}
+
+#[test]
+fn line_selection_yank_and_change() {
+    let mut b = Buffer::new("ab\r\ncd\r\nef".into());
+    b.command("V");
+    b.command("j");
+    assert_eq!(b.visual_text().as_deref(), Some("ab\r\ncd\r\n"));
+    b.command("y");
+    assert_eq!(b.visual_mode(), None);
+    assert!(b.undo.is_empty());
+    b.command("V");
+    b.command("c");
+    assert!(b.insert);
+    b.splice(b.cursor..b.cursor, "new");
+    b.escape();
+    b.command("u");
+    assert_eq!(b.text(), "ab\r\ncd\r\nef");
+}
+
+#[test]
+fn block_keeps_column_across_short_and_empty_rows() {
+    let mut b = Buffer::new("abcd\nx\n\nabcdef".into());
+    b.command("$");
+    b.command("ctrl-v");
+    for _ in 0..3 {
+        b.command("j");
+    }
+    assert_eq!(b.cursor, 11);
+    assert_eq!(b.visual_text().as_deref(), Some("d\n\n\nd"));
+    b.command("x");
+    assert_eq!(b.text(), "abc\nx\n\nabcef");
+    b.command("u");
+    assert_eq!(b.text(), "abcd\nx\n\nabcdef");
+}
+
+#[test]
+fn block_tabs_use_four_column_stops() {
+    let mut b = Buffer::new("abcd\n\txy".into());
+    b.command("l");
+    b.command("ctrl-v");
+    b.command("j");
+    assert_eq!(b.visual_text().as_deref(), Some("b\n\t"));
+    b.escape();
+    assert_eq!(b.visual_text(), None);
+    b.command("v");
+    b.enter();
+    assert_eq!(b.visual_mode(), None);
+}
+
+#[test]
+fn deleting_on_short_row_keeps_the_block_goal() {
+    let mut b = Buffer::new("abcd\nx".into());
+    b.command("$");
+    b.command("ctrl-v");
+    b.command("j");
+    assert_eq!(b.visual_text().as_deref(), Some("d\n"));
+    b.command("d");
+    assert_eq!(b.text(), "abc\nx");
+}
+
+#[test]
+fn reversed_block_and_line_ranges_stay_in_document_order() {
+    let mut b = Buffer::new("abcd\r\nx\r\nefgh".into());
+    b.command("G");
+    b.command("$");
+    b.command("ctrl-v");
+    b.command("g");
+    b.command("g");
+    assert_eq!(b.visual_text().as_deref(), Some("abcd\nx\nefgh"));
+    b.command("V");
+    assert_eq!(b.visual_ranges(), vec![0..13]);
+    b.command("v");
+    b.command("w");
+    b.command("b");
+    assert_eq!(b.visual_mode(), Some(VisualMode::Character));
+    b.command("escape");
+    assert_eq!(b.visual_ranges(), Vec::<Range<usize>>::new());
+}
+
+#[test]
+fn empty_character_selection_and_last_line_keep_crlf_whole() {
+    let mut b = Buffer::new("ab\r\n\r\nz".into());
+    b.command("j");
+    b.command("v");
+    assert_eq!(b.visual_text().as_deref(), Some("\r\n"));
+    b.command("x");
+    assert_eq!(b.text(), "ab\r\nz");
+    b.command("u");
+    b.command("G");
+    b.command("V");
+    b.command("d");
+    assert_eq!(b.text(), "ab\r\n");
+    b.command("u");
+    assert_eq!(b.text(), "ab\r\n\r\nz");
+}
+
+#[test]
+fn line_change_preserves_separator() {
+    for newline in ["\n", "\r\n"] {
+        let original = format!("one{newline}two");
+        let mut b = Buffer::new(original.clone());
+        b.command("V");
+        b.command("c");
+        b.splice(b.cursor..b.cursor, "new");
+        b.cursor += 3;
+        b.escape();
+        assert_eq!(b.text(), format!("new{newline}two"));
+        b.undo(false);
+        assert_eq!(b.text(), original);
+    }
+}
+
+#[test]
+fn block_change_replicates_and_undoes_together() {
+    let original = "abcd\nx\n\nabcd";
+    let mut b = Buffer::new(original.into());
+    b.command("l");
+    b.command("ctrl-v");
+    for _ in 0..3 {
+        b.command("j");
+    }
+    b.command("c");
+    b.enter();
+    b.splice(b.cursor..b.cursor, "NEW");
+    b.cursor += 3;
+    b.splice(b.cursor - 1..b.cursor, "!");
+    b.escape();
+    // like vim, a row that ends where the block starts gets the text too;
+    // the empty row ends before it and stays as it is.
+    assert_eq!(b.text(), "aNE!cd\nxNE!\n\naNE!cd");
+    b.undo(false);
+    assert_eq!(b.text(), original);
+    b.undo(true);
+    assert_eq!(b.text(), "aNE!cd\nxNE!\n\naNE!cd");
+}
+
+#[test]
+fn last_line_visual_delete_takes_previous_separator() {
+    for newline in ["\n", "\r\n"] {
+        for key in ["d", "x"] {
+            let mut b = Buffer::new(format!("one{newline}two"));
+            b.command("G");
+            b.command("V");
+            assert_eq!(b.visual_text().as_deref(), Some("two"));
+            b.command(key);
+            assert_eq!(b.text(), "one");
+            b.undo(false);
+            assert_eq!(b.text(), format!("one{newline}two"));
+        }
+    }
+}
+
+#[test]
+fn viewport_ranges_clip_every_visual_mode() {
+    for mode in ["v", "V", "ctrl-v"] {
+        let mut b = Buffer::new("abc\ndef\nghi\njkl".into());
+        b.command(mode);
+        b.command("G");
+        let ranges = b.visual_ranges_for_rows(1..2);
+        assert_eq!(
+            ranges,
+            if mode == "ctrl-v" {
+                std::iter::once(4..5).collect::<Vec<_>>()
+            } else {
+                std::iter::once(4..8).collect::<Vec<_>>()
+            }
+        );
+        assert_eq!(b.visual_ranges_for_rows(4..99), Vec::<Range<usize>>::new());
+    }
+}
+
+#[test]
+fn empty_selection_can_change_without_panicking() {
+    for text in ["", "one\n"] {
+        for mode in ["v", "V", "ctrl-v"] {
+            let mut b = Buffer::new(text.into());
+            b.command("G");
+            b.command(mode);
+            b.command("c");
+            b.escape();
+            assert_eq!(b.text(), text);
+        }
+    }
+}
+
+#[test]
+fn unsupported_block_edits_cancel_replication_but_keep_one_undo() {
+    for multiline in [false, true] {
+        let mut b = Buffer::new("abc\nabc".into());
+        b.command("ctrl-v");
+        b.command("j");
+        b.command("c");
+        if multiline {
+            b.splice(0..0, "X\nY");
+        } else {
+            b.splice(1..1, "X");
+        }
+        b.escape();
+        assert_eq!(b.text(), if multiline { "X\nYbc\nbc" } else { "bXc\nbc" });
+        b.undo(false);
+        assert_eq!(b.text(), "abc\nabc");
+    }
+}
+
+#[test]
+fn ex_commands_in_visual_mode_do_not_edit_the_selection() {
+    let mut b = Buffer::new("abc\ndef".into());
+    b.command("v");
+    b.command("l");
+    b.command(":");
+    assert!(!b.is_visual_command("x"));
+    b.command("x");
+    assert_eq!(b.text(), "abc\ndef");
+    b.command("escape");
+    assert_eq!(b.text(), "abc\ndef");
+}
+
+#[test]
+fn block_change_starts_on_the_first_row_the_block_reaches() {
+    let mut b = Buffer::new("a\nabcd".into());
+    b.command("j");
+    b.command("l");
+    b.command("l");
+    b.command("ctrl-v");
+    b.command("k");
+    assert_eq!(b.visual_text().as_deref(), Some("\nc"));
+    b.command("c");
+    b.splice(b.cursor..b.cursor, "X");
+    b.cursor += 1;
+    b.escape();
+    assert_eq!(b.text(), "a\nabXd");
+}
+
+#[test]
+fn a_tab_under_the_block_cursor_selects_its_full_width() {
+    let mut b = Buffer::new("\tx\nabcdef".into());
+    b.command("ctrl-v");
+    b.command("j");
+    assert_eq!(b.visual_text().as_deref(), Some("\t\nabcd"));
+}
+
+#[test]
+fn visual_ops_leave_the_cursor_at_the_selection_start() {
+    let mut b = Buffer::new("hello".into());
+    b.command("v");
+    b.command("l");
+    b.command("l");
+    b.command("y");
+    assert_eq!(b.cursor, 0);
+    b.command("$");
+    b.command("v");
+    b.command("h");
+    b.command("d");
+    assert_eq!(b.text(), "hel");
+    b.command("0");
+    b.command("u");
+    assert_eq!((b.text(), b.cursor), ("hello", 3));
+}
+
+#[test]
+fn moving_the_cursor_outside_vim_resets_the_block_column() {
+    let mut b = Buffer::new("abcd\nabcd".into());
+    b.command("ctrl-v");
+    b.command("l");
+    b.command("j");
+    b.set_cursor(8);
+    assert_eq!(b.visual_text().as_deref(), Some("abcd\nabcd"));
+}

@@ -257,7 +257,7 @@ impl FileEditor {
         if matches!(key, "u" | "ctrl-r") && self.buffer.insert {
             self.buffer.escape();
         }
-        if matches!(key, "y" | "d" | "x" | "c")
+        if self.buffer.is_visual_command(key)
             && let Some(text) = self.buffer.visual_text()
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -343,9 +343,19 @@ impl FileEditor {
         cx.notify();
     }
 
-    /// scroll one row, moving the cursor only when the top edge passes it.
-    fn scroll_down(&mut self, cx: &mut Context<Self>) {
+    /// ctrl-v outside insert mode; inside, the key goes on as text input.
+    fn visual_block(&mut self, _: &VisualBlock, _: &mut Window, cx: &mut Context<Self>) {
         if self.buffer.insert {
+            cx.propagate();
+        } else {
+            self.sync_command("ctrl-v", cx);
+        }
+    }
+
+    /// scroll one row, moving the cursor only when the top edge passes it.
+    fn scroll_down(&mut self, _: &ScrollDown, _: &mut Window, cx: &mut Context<Self>) {
+        if self.buffer.insert {
+            cx.propagate();
             return;
         }
         self.first_line = (self.first_line + 1).min(self.buffer.rows() - 1);
@@ -355,6 +365,7 @@ impl FileEditor {
             self.buffer.move_to_row(self.first_line);
             self.selected = self.buffer.cursor..self.buffer.cursor;
             self.reversed = false;
+            self.reveal_pending = true;
         }
         cx.notify();
     }
@@ -382,7 +393,7 @@ impl FileEditor {
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.marked = None;
         self.selected = offset..offset;
-        self.buffer.cursor = offset;
+        self.buffer.set_cursor(offset);
         self.reversed = false;
         self.goal = None;
         self.goal_column = None;
@@ -1296,12 +1307,8 @@ impl Render for FileEditor {
                 editor.scroll(e.delta, cx);
                 cx.stop_propagation();
             }))
-            .on_action(cx.listener(|e, _: &VisualBlock, _, cx| {
-                if !e.buffer.insert {
-                    e.sync_command("ctrl-v", cx);
-                }
-            }))
-            .on_action(cx.listener(|e, _: &ScrollDown, _, cx| e.scroll_down(cx)))
+            .on_action(cx.listener(Self::visual_block))
+            .on_action(cx.listener(Self::scroll_down))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))

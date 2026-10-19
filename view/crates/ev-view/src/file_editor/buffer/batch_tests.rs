@@ -136,7 +136,7 @@ fn empty_first_row_remains_the_insertion_and_cursor_anchor() {
     buffer.escape();
     assert_eq!((buffer.text.as_str(), buffer.cursor), ("N\nNbc\nNbc", 0));
     buffer.undo(false);
-    assert_eq!((buffer.text.as_str(), buffer.cursor), ("\nabc\nabc", 5));
+    assert_eq!((buffer.text.as_str(), buffer.cursor), ("\nabc\nabc", 0));
     buffer.undo(true);
     assert_eq!((buffer.text.as_str(), buffer.cursor), ("N\nNbc\nNbc", 0));
     assert_lines(&buffer);
@@ -153,6 +153,8 @@ fn tall_narrow_changes_keep_only_changed_bytes_in_history() {
         buffer.command("g");
         buffer.command("ctrl-v");
         buffer.command("G");
+        // stop above the empty row after the final newline.
+        buffer.command("k");
         buffer.command("c");
         buffer.splice(0..0, "NEW");
         buffer.cursor = 3;
