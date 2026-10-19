@@ -30,6 +30,9 @@ pub const CASES: &[Case] = &[
     // scrolling the long session in the whole window, sidebar open: a
     // frame draws what the scroll changed, as the app does.
     Case::new("window.scroll", 8_333, window_scroll),
+    // switching sessions from the open sidebar: the sidebar, the
+    // inspector and the transcript of the session replayed so far.
+    Case::new("window.switch", 50_000, switch),
     // dragging the inspector's edge over the long session: each frame
     // lays the transcript out at a new width.
     Case::new("window.resize", 8_333, window_resize),
@@ -462,4 +465,41 @@ fn window_scroll(cx: &mut App) -> Vec<Duration> {
         .collect();
     bench::close(cx, window);
     frames
+}
+
+/// Frames that switch between two sessions of the open sidebar, each a
+/// view fed the long session, as it shows once its replay arrived.
+fn switch(cx: &mut App) -> Vec<Duration> {
+    let root = root(cx, true);
+    let picks: Vec<(String, String, ev_client::Client)> = root.read_with(cx, |root, _| {
+        let machines = root.machines.as_ref().unwrap();
+        machines
+            .iter()
+            .take(2)
+            .map(|m| {
+                let s = &m.sessions.as_ref().unwrap()[0];
+                (
+                    m.server.machine.clone(),
+                    s.id.clone(),
+                    m.server.client.clone(),
+                )
+            })
+            .collect()
+    });
+    let window = bench::window(cx, |_, _| root.clone());
+    bench::draw(cx, window);
+    let events = crate::session::perf::long();
+    (0..10)
+        .map(|i| {
+            let (machine, id, client) = picks[i % picks.len()].clone();
+            let view = crate::session::perf::replayed_view(cx, &events);
+            root.update(cx, |root, _| {
+                root.retained.insert((machine.clone(), id.clone()), view);
+            });
+            let start = std::time::Instant::now();
+            root.update(cx, |root, cx| root.select(machine, id, client, cx));
+            bench::draw(cx, window);
+            start.elapsed()
+        })
+        .collect()
 }

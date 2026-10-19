@@ -212,6 +212,17 @@ impl EventEmitter<Named> for SessionView {}
 impl EventEmitter<Reveal> for SessionView {}
 impl EventEmitter<JevContinue> for SessionView {}
 
+impl Drop for SessionView {
+    /// Frees the transcript on another thread: a long session's takes
+    /// milliseconds, which would hold the frame that switches away.
+    fn drop(&mut self) {
+        let transcript = std::mem::take(&mut self.transcript);
+        if !transcript.entries.is_empty() {
+            std::thread::spawn(move || drop(transcript));
+        }
+    }
+}
+
 type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
 
 impl SessionView {
