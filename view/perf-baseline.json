@@ -29,6 +29,20 @@
       "samples": 340,
       "provisional": true
     },
+    "diff.relayout": {
+      "p50_us": 71,
+      "p95_us": 134,
+      "max_us": 160,
+      "samples": 120,
+      "provisional": true
+    },
+    "diff.scroll": {
+      "p50_us": 2249,
+      "p95_us": 2310,
+      "max_us": 2378,
+      "samples": 200,
+      "provisional": true
+    },
     "markdown.stream": {
       "p50_us": 0,
       "p95_us": 1,
@@ -48,9 +62,9 @@
       "samples": 400
     },
     "model.update.open": {
-      "p50_us": 1215,
-      "p95_us": 1339,
-      "max_us": 1930,
+      "p50_us": 1755,
+      "p95_us": 1903,
+      "max_us": 2608,
       "samples": 400
     },
     "model.update.timeline": {
