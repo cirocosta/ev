@@ -9,7 +9,7 @@ use gpui::{
 use super::{Connection, SessionView};
 use crate::cards;
 use crate::crumbs::{self, Trail};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::theme;
 use crate::tools;
 
@@ -85,17 +85,12 @@ impl SessionView {
             .child({
                 let open = crate::layout::Panes::of(cx).inspector_open;
                 div().ml_1().flex_none().child(
-                    bar_button("inspector-toggle", open)
-                        .py_1()
-                        .on_click(|_, _, cx| {
+                    cards::panel_toggle("inspector-toggle", Icon::PanelRight, open).on_click(
+                        |_, _, cx| {
                             crate::layout::Panes::toggle(cx);
                             crate::layout::Panes::save(cx);
-                        })
-                        .child(icons::icon(
-                            Icon::PanelRight,
-                            13.,
-                            if open { theme::text() } else { theme::muted() },
-                        )),
+                        },
+                    ),
                 )
             })
     }

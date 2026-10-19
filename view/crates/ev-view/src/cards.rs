@@ -58,6 +58,24 @@ pub fn clickable(id: impl Into<ElementId>) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+/// matching controls for the window's left and right panels.
+pub fn panel_toggle(id: &'static str, icon: Icon, open: bool) -> Stateful<Div> {
+    clickable(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .when(open, |button| button.bg(theme::selected()))
+        .hover(|button| button.bg(theme::hover()))
+        .child(icons::icon(
+            icon,
+            13.,
+            if open { theme::text() } else { theme::muted() },
+        ))
+}
+
 /// A strip that moves the window when dragged and zooms it on a double
 /// click, as a title bar does.
 pub fn drag_region(id: impl Into<ElementId>) -> Stateful<Div> {

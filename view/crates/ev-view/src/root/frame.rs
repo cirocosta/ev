@@ -176,25 +176,17 @@ fn main_pane(view: AnyView, width: f32) -> impl IntoElement {
 /// Stays reachable even when the sidebar takes no space.
 fn sidebar_toggle(width: f32) -> impl IntoElement {
     let open = width > 0.;
-    crate::cards::clickable("sidebar-toggle")
+    crate::cards::panel_toggle("sidebar-toggle", crate::icons::Icon::PanelLeft, open)
         .debug_selector(|| "sidebar-toggle".into())
         .absolute()
         // the native traffic lights start at x=16; leave their cluster
         // and its trailing gap clear even when no sidebar is drawn.
         .left(px(if open { width - 72. } else { 80. }))
-        .top(px((theme::BAR - 28.) / 2.))
-        .size(px(28.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .bg(theme::ground())
-        .hover(|b| b.bg(theme::hover()))
+        .top(px((theme::BAR - 21.) / 2.))
         .on_click(|_, _, cx| {
             crate::layout::Panes::toggle_sidebar(cx);
             crate::layout::Panes::save(cx);
         })
-        .child(if open { "<" } else { ">" })
 }
 
 /// What a drag of the sidebar's edge carries; it draws nothing under the
