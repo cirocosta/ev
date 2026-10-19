@@ -16,6 +16,7 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
+	Delete      *DeleteIntent
 	Session     Session
 	Workspace   *WorkspaceState
 	Delegations []DelegationState
@@ -59,6 +60,7 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
+	TypeDelete:         (*State).applyDelete,
 	TypeFileEdit:       (*State).applyFileEdit,
 	TypeSession:        (*State).applySession,
 	TypeWorkspaceBase:  (*State).applyWorkspaceBase,
@@ -97,6 +99,9 @@ func (s *State) Apply(e Event) error {
 		return errors.New(
 			"workspace provisioning incomplete; retry creation before submitting input",
 		)
+	}
+	if s.Delete != nil {
+		return errors.New("session deletion is in progress")
 	}
 	apply, ok := appliers[e.Type]
 	if !ok {

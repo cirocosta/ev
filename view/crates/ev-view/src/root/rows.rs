@@ -244,6 +244,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let toggled = archive.clone();
+        let deleting = archive.clone();
         clickable(gpui::ElementId::Name(format!("archived/{archive}").into()))
             .flex()
             .items_center()
@@ -259,6 +260,16 @@ impl Root {
             }))
             .child(label)
             .child(div().ml_1().child(chevron(shown)))
+            .child(
+                div()
+                    .id("delete-archived")
+                    .ml_2()
+                    .child("Delete archived...")
+                    .on_click(cx.listener(move |root, _, _, cx| {
+                        cx.stop_propagation();
+                        root.delete_group(&deleting, cx);
+                    })),
+            )
             .into_any_element()
     }
 

@@ -50,6 +50,8 @@ func (m *Manager) CreateProject(
 	env []string,
 	progress ...chan<- string,
 ) (*Session, error) {
+	m.lifecycle.RLock()
+	defer m.lifecycle.RUnlock()
 	if request.Base != nil {
 		base := *request.Base
 		request.Base = &base
@@ -192,6 +194,9 @@ func (m *Manager) provision(
 		return nil, errors.New(
 			"unsupported managed workspace layout; preserve data and inspect with a compatible binary",
 		)
+	}
+	if p.state.Delete != nil {
+		return nil, ErrClosed
 	}
 	if !p.state.Runnable() {
 		if err = m.provisionPending(ctx, p, progress); err != nil {
@@ -367,6 +372,9 @@ func (m *Manager) recoverRuntime(id string) (*Session, error) {
 		return nil, err
 	}
 	defer func() { _ = p.close() }()
+	if p.state.Delete != nil {
+		return nil, ErrClosed
+	}
 	if !p.state.Runnable() {
 		return nil, ErrProvisioning
 	}

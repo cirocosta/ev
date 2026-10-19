@@ -97,6 +97,9 @@ func (p *Provisioner) Checkout(
 		return err
 	}
 	defer unlock()
+	if _, err := os.Lstat(p.removalPath(w) + ".json"); !os.IsNotExist(err) {
+		return errors.New("workspace removal started; finish deletion instead of provisioning")
+	}
 	if published, err := p.published(w, recipe); published || err != nil {
 		return err
 	}

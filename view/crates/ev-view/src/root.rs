@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 mod card;
+mod delete;
 mod empty;
 #[cfg(any(test, feature = "perf"))]
 pub(crate) mod fixture;
@@ -123,6 +124,8 @@ pub struct Root {
     /// An action that takes control from another client, armed by a
     /// first click.
     armed: Option<(Key, card::Act)>,
+    deletion: Option<delete::Confirmation>,
+    deleting: delete::Execution,
     /// Actions on their way.
     sending: HashSet<(Key, card::Act)>,
     /// The fastest frame interval the dots drawn last asked for, and the
@@ -293,6 +296,8 @@ impl Root {
             prefs: Preferences::default(),
             placing: None,
             armed: None,
+            deletion: None,
+            deleting: delete::Execution::Idle,
             sending: HashSet::new(),
             frames: Cell::new(None),
             breath: None,

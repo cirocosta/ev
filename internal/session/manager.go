@@ -68,10 +68,11 @@ type Manager struct {
 	cache   activityCache
 	peeks   peekCache
 
-	mu       sync.Mutex
-	sessions map[string]*Session
-	pending  map[string]*projectAttempt
-	closed   bool
+	lifecycle sync.RWMutex
+	mu        sync.Mutex
+	sessions  map[string]*Session
+	pending   map[string]*projectAttempt
+	closed    bool
 }
 
 // NewManager returns a manager for the logs in deps.Dir.
@@ -131,6 +132,8 @@ func (m *Manager) create(
 	settings event.Settings,
 	links *event.Session,
 ) (*Session, error) {
+	m.lifecycle.RLock()
+	defer m.lifecycle.RUnlock()
 	parent := links.Parent
 	if err := validCreate(id, cwd, parent); err != nil {
 		return nil, invalid{err}
@@ -227,6 +230,8 @@ func (m *Manager) checkParentLocked(parent *event.Parent) error {
 
 // Get returns a session, loading it from disk when needed.
 func (m *Manager) Get(id string) (*Session, error) {
+	m.lifecycle.RLock()
+	defer m.lifecycle.RUnlock()
 	if !event.ValidID(id) {
 		return nil, ErrNotFound
 	}
@@ -302,6 +307,10 @@ func (m *Manager) load(id string) (*Session, error) {
 			_ = j.close()
 			return nil, fmt.Errorf("session %s: %w", id, err)
 		}
+	}
+	if state.Delete != nil {
+		_ = j.close()
+		return nil, ErrClosed
 	}
 	if !state.Runnable() {
 		_ = j.close()
@@ -459,7 +468,6 @@ func (m *Manager) LoadedShells() map[string][]shell.Info {
 func (m *Manager) Shutdown() error {
 	m.mu.Lock()
 	m.closed = true
-	sessions := slices.Collect(maps.Values(m.sessions))
 	attempts := slices.Collect(maps.Values(m.pending))
 	for _, a := range attempts {
 		a.cancel()
@@ -468,6 +476,11 @@ func (m *Manager) Shutdown() error {
 	for _, a := range attempts {
 		<-a.done
 	}
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	m.mu.Lock()
+	sessions := slices.Collect(maps.Values(m.sessions))
+	m.mu.Unlock()
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
