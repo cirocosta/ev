@@ -21,12 +21,19 @@ func newNDJSON(w http.ResponseWriter) *ndjson {
 	return &ndjson{encoder: json.NewEncoder(w), controller: http.NewResponseController(w)}
 }
 
+// send writes v and flushes it to the client.
 func (w *ndjson) send(v any) error {
-	_ = w.controller.SetWriteDeadline(time.Now().Add(writeDeadline))
-	if err := w.encoder.Encode(v); err != nil {
+	if err := w.write(v); err != nil {
 		return err
 	}
 	return w.controller.Flush()
+}
+
+// write writes v without flushing, for a run of values such as a
+// replay, which the next send flushes.
+func (w *ndjson) write(v any) error {
+	_ = w.controller.SetWriteDeadline(time.Now().Add(writeDeadline))
+	return w.encoder.Encode(v)
 }
 
 // follow writes each value of c, and ping's value when nothing happened
