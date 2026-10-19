@@ -31,6 +31,7 @@ type attachment struct {
 	sending map[string]string
 	replies replies
 	results chan func()
+	voice   voiceView
 
 	done bool
 	next string
@@ -133,6 +134,13 @@ func (s *attachment) goLive(live *event.Live) {
 	if start > 0 {
 		s.ui.print("\x1b[90m[%d earlier events not shown]\x1b[0m\n", start)
 	}
+	// voice inputs print nothing, but the view needs them to show the
+	// delegations of the shown turns as what was said.
+	for _, e := range s.replay[:start] {
+		if e.Type == event.TypeInput && e.Input.Voice != nil {
+			_ = s.view.Apply(e)
+		}
+	}
 	for _, e := range s.replay[start:] {
 		_ = s.view.Apply(e)
 	}
@@ -143,6 +151,7 @@ func (s *attachment) goLive(live *event.Live) {
 		return
 	}
 	s.refresh()
+	s.watchVoice()
 	if s.prompt != "" {
 		s.send(s.prompt, event.Queue)
 	}
@@ -234,6 +243,9 @@ func (s *attachment) drawStatus() {
 			".",
 			s.dots,
 		) + "  (Esc to interrupt)"
+	}
+	if voice := s.voiceStatusRow(); voice != "" {
+		status = strings.TrimSpace(voice + "   " + status)
 	}
 	s.ui.editor.SetStatus(status)
 	s.ui.editor.Draw()
