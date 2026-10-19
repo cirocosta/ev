@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,8 +55,8 @@ func (a *app) serve(ctx context.Context, args []string) error {
 		return err
 	}
 	options := server.Options{
-		Config:   config,
-		Routines: routines,
+		Config:     config,
+		Background: routines,
 		Report: func(err error) {
 			_, _ = fmt.Fprintf(a.io.Err, "ev: %v\n", err)
 		},
@@ -103,6 +104,11 @@ func (a *app) serverConfig(
 		return server.Config{}, nil, err
 	}
 	a.watch(center, manager, results)
+	jobs, err := routine.LoadJobs(filepath.Join(a.paths.State, "routines.json"))
+	if err != nil {
+		return server.Config{}, nil, err
+	}
+	runs, user := a.userRoutines(jobs, results, manager, defaults)
 	config := server.Config{
 		Sessions: manager, Defaults: defaults, Dir: dir, Build: a.build,
 		Results:       results,
@@ -110,10 +116,58 @@ func (a *app) serverConfig(
 		Models:        a.paths.models(defaults, settings.Model),
 		Notifications: center,
 		Audits:        audits != nil,
+		Routines:      &server.RoutinesConfig{Jobs: jobs, Runs: runs, Wake: user.Wake},
 	}
 	background := a.schedulers(settings, results, providers, audits, store, manager)
 	watchProposals(center, store, background)
-	return config, background, nil
+	return config, append(background, user), nil
+}
+
+// userRoutines runs the user's routines as sessions when they are due,
+// within a budget of their own; they run even when the background
+// routines are off, since the user asked for them.
+func (a *app) userRoutines(
+	jobs *routine.Jobs,
+	results *routine.Store,
+	manager *session.Manager,
+	defaults event.Settings,
+) (*routine.Runs, *routine.Scheduler) {
+	runs := &routine.Runs{
+		Jobs:  jobs,
+		Store: results,
+		Start: func(_ context.Context, job routine.Job) (string, error) {
+			return startRun(manager, defaults, job)
+		},
+	}
+	return runs, &routine.Scheduler{
+		Routines: []routine.Routine{runs},
+		Store:    results,
+		Every:    30 * time.Second,
+		Retry:    30 * time.Minute,
+		Budget:   userRoutineBudget,
+		Report:   a.report,
+	}
+}
+
+// userRoutineBudget bounds the runs of all user routines in an hour.
+const userRoutineBudget = 30
+
+// runClient names the client that starts the sessions of routines.
+const runClient = "routine"
+
+// startRun starts a session for a run of job and sends its prompt.
+func startRun(manager *session.Manager, defaults event.Settings, job routine.Job) (string, error) {
+	settings := defaults
+	settings.Model = cmp.Or(job.Model, settings.Model)
+	settings.Effort = cmp.Or(job.Effort, settings.Effort)
+	id := event.NewID()
+	s, err := manager.CreateRun(id, job.Cwd, os.Environ(), settings,
+		&event.RoutineRun{ID: job.ID, Name: job.Name})
+	if err != nil {
+		return "", err
+	}
+	input := event.Input{ID: event.NewID(), Text: job.Prompt, Mode: event.Queue}
+	return id, s.Submit(runClient, input)
 }
 
 // manager returns the session manager of a server and its memory store,

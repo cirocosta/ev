@@ -69,6 +69,8 @@ type Config struct {
 	// Audits says that the jev routine audits finished turns, so that a
 	// listing says Jev is checking a turn that waits for its verdict.
 	Audits bool
+	// Routines keeps and runs the user's routines; nil serves none.
+	Routines *RoutinesConfig
 }
 
 // Info describes a server.
@@ -193,6 +195,11 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/notifications/read", h.readNotifications)
 	mux.HandleFunc("POST /v1/notifications/dismiss", h.dismissNotification)
 	mux.HandleFunc("POST /v1/notifications/act", h.act)
+	mux.HandleFunc("GET /v1/routines", h.listRoutines)
+	mux.HandleFunc("POST /v1/routines", h.putRoutine)
+	mux.HandleFunc("POST /v1/routines/delete", h.deleteRoutine)
+	mux.HandleFunc("POST /v1/routines/run", h.runRoutine)
+	mux.HandleFunc("POST /v1/routines/preview", h.previewRoutine)
 	return mux
 }
 
