@@ -892,3 +892,17 @@ fn a_spoken_line_waits_for_its_utterance() {
         "a line the log recorded first shows once"
     );
 }
+
+#[test]
+fn settings_switch_the_provider() {
+    let t = Transcript::from_events(&events(&[
+        r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}"#,
+        r#"{"seq":2,"time":"2026-10-19T10:00:01Z","type":"settings","settings":{"provider":"claude","model":"default"}}"#,
+        r#"{"seq":3,"time":"2026-10-19T10:00:02Z","type":"settings","settings":{"model":"opus"}}"#,
+    ]));
+    let settings = &t.state.session.settings;
+    assert_eq!(
+        (settings.provider.as_str(), settings.model.as_str()),
+        ("claude", "opus")
+    );
+}

@@ -418,6 +418,7 @@ fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
         fact(Icon::Folder, tilde(&s.session.cwd)),
         note(
             [
+                settings.provider.as_str(),
                 settings.model.as_str(),
                 settings.effort.as_str(),
                 "·",

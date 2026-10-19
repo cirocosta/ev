@@ -311,10 +311,42 @@ pub struct Create {
 /// `GET /v1/models`: what a session may switch to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Models {
+    /// The models of the first provider, from servers that predate
+    /// providers too.
     #[serde(default)]
     pub models: Vec<String>,
     #[serde(default)]
     pub efforts: Vec<String>,
+    /// What may run a session's turns, the first one for sessions that
+    /// name none.
+    #[serde(default)]
+    pub providers: Vec<Provider>,
+}
+
+/// A choice of what runs a session's turns, with its models, the default
+/// first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Provider {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+impl Models {
+    /// The models of `provider`: the first provider's for an empty name,
+    /// or `models` from a server that lists no providers.
+    pub fn of(&self, provider: &str) -> &[String] {
+        match self.providers.first() {
+            None => &self.models,
+            Some(first) if provider.is_empty() => &first.models,
+            Some(_) => self
+                .providers
+                .iter()
+                .find(|p| p.name == provider)
+                .map_or(&[], |p| &p.models),
+        }
+    }
 }
 
 /// A session described in a few words by a routine that reads its log.
@@ -881,6 +913,23 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_follow_the_sessions_provider() {
+        let provider = |name: &str, models: &[&str]| Provider {
+            name: name.into(),
+            models: models.iter().map(ToString::to_string).collect(),
+        };
+        let mut models = Models {
+            models: vec!["a".into()],
+            ..Models::default()
+        };
+        assert_eq!(models.of("claude"), ["a"], "a server without providers");
+        models.providers = vec![provider("codex", &["a"]), provider("claude", &["default"])];
+        assert_eq!(models.of(""), ["a"]);
+        assert_eq!(models.of("claude"), ["default"]);
+        assert_eq!(models.of("other"), [] as [String; 0]);
+    }
 
     #[test]
     fn discard_posts_the_input_id_without_claiming_control() {

@@ -231,8 +231,11 @@ impl State {
         let change = e
             .settings
             .as_ref()
-            .filter(|c| !c.model.is_empty() || !c.effort.is_empty())
+            .filter(|c| **c != crate::Change::default())
             .ok_or("missing settings")?;
+        if !change.provider.is_empty() {
+            self.session.settings.provider.clone_from(&change.provider);
+        }
         if !change.model.is_empty() {
             self.session.settings.model.clone_from(&change.model);
         }

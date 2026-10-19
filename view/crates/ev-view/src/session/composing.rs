@@ -265,7 +265,9 @@ impl SessionView {
         let text = self.editor.read(cx).text().to_string();
         let (model, effort) = self.picked();
         let choices = commands::Choices {
-            models: &self.models.models,
+            models: self
+                .models
+                .of(&self.transcript.state.session.settings.provider),
             efforts: &self.models.efforts,
             model: &model,
             effort: &effort,
@@ -443,6 +445,7 @@ impl SessionView {
         ev_protocol::Change {
             model: differs(&self.choice.model, &current.model),
             effort: differs(&self.choice.effort, &current.effort),
+            ..Default::default()
         }
     }
 
@@ -505,7 +508,9 @@ impl SessionView {
             choice: Choice {
                 model: &model,
                 effort: &effort,
-                models: &self.models.models,
+                models: self
+                    .models
+                    .of(&self.transcript.state.session.settings.provider),
                 efforts: &self.models.efforts,
                 open: self.picker,
                 view,
