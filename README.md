@@ -8,12 +8,12 @@ token-authenticated access, and connect to it with
 terminal, and continued after a network drop or a server restart.
 
 Because every session is a log on a server, other clients can show it
-too. ev-view is a native macOS app that shows the sessions of all your
-machines side by side: it follows a session live, shows where each turn
-spent its time, and links the subagent sessions that one session starts on
-other machines.
+too. ev-view is a native macOS app for the sessions of all your
+machines: it follows each session live, tells you which ones wait on
+you, shows the plan, the changes, and where the time went, and lets you
+steer, answer, and review without a terminal.
 
-![ev-view: a session with its timeline, transcript, and details](docs/images/ev-view-transcript.png)
+![ev-view: a session with its plan, tool calls, and answer, and the inspector on the right](docs/images/ev-view-transcript.png)
 
 See [docs/design.md](docs/design.md) for how it works.
 
@@ -62,6 +62,8 @@ In a session:
 
 Commands: `/new`, `/resume [ID]`, `/close`, `/quit`, `/help`.
 `/model NAME` and `/effort LEVEL` change settings from the next turn on.
+`/goal OBJECTIVE` keeps the session working toward an objective (see
+[Goals](#goals)).
 
 ```sh
 ev sessions                # list sessions
@@ -127,60 +129,200 @@ at three levels: the session (it outlives compaction), the project (every
 checkout of the repository, on every machine), and the machine
 (toolchains, paths, quirks). A pitfall one session solved, such as "tests
 need `TZ=UTC`", reaches the next session in that project at its first
-turn. ev refuses facts that look like secrets. To turn memory off, set
-`"memory": false` in `~/.ev/settings.json`, or `EV_MEMORY=off`.
+turn. ev refuses facts that look like secrets. With the labeling
+routine, a consolidation pass suggests moving a fact to a broader level,
+or forgetting one that newer facts make obsolete. Accept or reject each
+suggestion in ev-view, where you can also add, edit, move, and forget
+facts. To turn memory off, set `"memory": false` in
+`~/.ev/settings.json`, or `EV_MEMORY=off`.
 
 ## Routines
 
 The server labels your sessions as they run: a cheap model
-(`gpt-6-luna`) reads each session, new or changed, and writes a short title,
-a summary, a state (working, waiting, done, or blocked), and what is
-left. ev-view shows them in the sidebar and the session's details. It is
-at most 60 model calls an hour by default; set `"routines": {"off":
-true}` in `~/.ev/settings.json`, or `EV_ROUTINES=off`, to stop it, and
-`"model"` or `"budget"` in the same object to change it.
+(`gpt-6-luna`) reads each session, new or changed, and writes a short
+title, a description, a summary, a state (working, waiting, done, or
+blocked), and the next step. ev-view shows them in the sidebar and the
+inspector. It is at most 60 model calls an hour by default; set
+`"routines": {"off": true}` in `~/.ev/settings.json`, or `EV_ROUTINES=off`,
+to stop it, and `"model"` or `"budget"` in the same object (or
+`EV_ROUTINE_MODEL`) to change it.
+
+Your own routines are prompts that run on a schedule, each as a session
+of its own: hourly, daily, on weekdays, weekly, every N minutes (at least
+5), or a cron expression. A routine lives on the machine it runs on, in
+`$EV_STATE/routines.json`, and runs while that machine runs, whatever
+client is open. Create and edit them in ev-view (Routines, then New
+routine).
+
+## Goals
+
+A goal keeps a session working toward an objective across turns, until
+Jev verifies that it is done or its budget of turns (8 by default, at
+most 50) runs out. Jev is gx's independent completion auditor, on the
+Typesafe API. It is off by default. To turn it on, set
+`"routines": {"jev": {"on": true}}` in `~/.ev/settings.json`, or
+`EV_JEV=on`, and keep the key in `~/.ev/typesafe-auth.json`
+(`{"key": "..."}`; `"key_file"` in the same object moves it). Jev then
+also audits each finished turn, at most 20 audits an hour by default.
+
+```text
+/goal make the flaky TestAttach pass 20 times in a row
+/goal pause
+/goal resume
+/goal clear
+```
+
+A server without Jev refuses goals.
 
 ## Files
 
 ev keeps its state in `$EV_STATE` (default `~/.local/state/ev`): the local
 socket, the server lock and log, the server token, the remotes, one log
-per session in `sessions/`, the results of routines in `routines/`, and the
-machine and project facts in `memory/`. It reads `~/.ev/settings.json`,
-`~/.ev/models.json`, `~/.ev/AGENTS.md`, and the `AGENTS.md` files of your
-projects, and never changes them. `$EV_HOME` moves `~/.ev`.
+per session in `sessions/`, the results of routines in `routines/`, your
+routines in `routines.json`, notifications in `notifications.json`, and
+the machine and project facts in `memory/`. ev-view keeps its own files
+there too: `view-layout.json`, `view-seen.json`, `view-placement.json`,
+`view-notifications.json`, and review drafts in `view-reviews/`. ev reads
+`~/.ev/settings.json`, `~/.ev/models.json`, `~/.ev/AGENTS.md`, the
+`AGENTS.md` files of your projects, and `~/.ev/typesafe-auth.json` when
+Jev is on, and never changes them. `$EV_HOME` moves `~/.ev`.
 
 ## See every session with ev-view
 
-ev-view shows what your sessions do, on every machine, without a terminal
-attached, and lets you take part in them.
+ev-view shows what your sessions do, on every machine, and lets you take
+part in them. It follows the system's light or dark appearance; set
+`EV_VIEW_THEME=light` or `EV_VIEW_THEME=dark` to choose one.
 
-- **Transcript**: the sessions of each machine on the left, grouped
-  by directory, with subagent sessions under their parent. The selected
-  session follows new events live: Markdown answers, tool calls with their
-  results, shell exit codes, edit diffs, and approvals. Turns start
-  folded to one line each, and each run of tool calls to a summary such
-  as "27 tool calls: ran 25 commands, changed 1 file"; click to open
-  them. A turn that starts while you watch opens.
-  Click a subagent call to open its session, on whatever machine it runs.
-- **Timeline**: above the transcript, one turn laid out in time, with a
-  lane for the model, one for local tools, and one per machine that ran a
-  subagent. Click a bar to jump to its call.
-- **Changes**: files changed by the session and its subagents, with each
-  file's net diff or the individual edit steps.
-- **Reviews**: hover over transcript items or diff lines to add anchored
-  comments. Collect comments in a draft, then use **Send review** to send
-  them together with your summary as session input.
-- **Details**: the session's model, status, time split between model and
-  tools, linked sessions, tool counts, and the files it read or changed.
-- **Message box**: under the transcript. Enter sends: into the running turn
-  at its next step, or as a new turn. Shift-Enter starts a new line, and
-  Cmd-Enter queues the message for the next turn. Stop (or Esc in the box)
-  stops the running turn, and a waiting approval has Approve and Deny.
+### Sidebar
 
-  One client controls a session at a time, and the last to take control
+![The sidebar with Projects, Routines, and Cluster, and the hover card of a session](docs/images/ev-view-sidebar.png)
+
+- **Projects**: the checkouts of one repository, on any machine, form
+  one project, named by its `origin` remote. Each session is one line:
+  a dot, its title, its subagent count, and how long ago it changed.
+  Subagent sessions fold under their parent. Closed sessions and
+  projects fold under "N archived".
+- **Dots**: blue and breathing when an approval or a question waits,
+  blue when a turn finished since you last looked, red when the last
+  turn failed or the session is blocked, and a quiet pulse while a turn
+  runs. Rows keep their place while the pointer is over the sidebar.
+- **Hover cards**: rest the pointer on a session to see its state,
+  summary, machine, directory, model, and plan progress, with Open,
+  Rename, and Archive (and Stop while a turn runs), or Approve and Deny
+  when an approval waits.
+  Right-click a session for the same actions and Mark as Read.
+- **New session**: under each project. Auto picks an online machine
+  with a checkout of the project, and prefers free memory and low load.
+  Alt-click or right-click to choose the machine.
+- **Routines**: your scheduled prompts, with their next run, Run now,
+  on or off, and Edit. New routine opens the editor.
+- **Cluster**: each machine with its own sessions. Click a machine for
+  its load, memory, background processes, projects, and facts.
+- **Cmd-J** opens the next session that waits on you. With no session
+  open, the window offers New session and "N waiting on you".
+
+### Transcript
+
+![A Mermaid sequence diagram drawn natively in an answer](docs/images/ev-view-mermaid.png)
+
+- Answers stream in as the model writes them, as Markdown: headings,
+  lists, tables, links, and inline code.
+- Mermaid blocks are drawn natively: flowchart, sequence, state, ER, and
+  class diagrams. Source switches to the text.
+- Turns start folded to one line each, and each run of tool calls to a
+  summary such as "7 tool calls, ran 7 commands". Click to open them;
+  a turn that starts while you watch opens. Unfold all in the session
+  bar opens every turn, and Fold all closes them.
+- Tool calls read as short verb lines: commands with exit codes, edits
+  with diffs, and test runs with their results ("Ran 42 tests, 1
+  failed") for `go test`, `cargo test`, pytest, vitest, jest, and the
+  npm, pnpm, yarn, and bun test runners.
+- The plan of the session shows its steps as the model marks them done.
+- A subagent call opens in place, on whatever machine it runs; Open
+  goes to its session.
+- Hover a message or an answer to copy it.
+- Approvals have Approve and Deny. Questions from the model show as a
+  form, one question at a time.
+
+### Timeline
+
+![The timeline over a session that delegated work to three subagents](docs/images/ev-view-timeline.png)
+
+Timeline in the session bar (or `/timeline`) lays the whole session out
+in time: turns, model calls, tool calls, and the steps of each subagent
+below the call that started it. The header sums the busy time, the model
+and tool time, and the tokens. Click a span to zoom into it and jump to
+its call. Flame graph adds the same time up by what ran.
+
+### Message box
+
+- Enter sends: into the running turn at its next step, or as a new turn.
+  Shift-Enter starts a new line, and Cmd-Enter queues the message for
+  the next turn. Esc, or Stop in the session bar, stops the running
+  turn.
+- Type `/` for commands, shown as chips: `/new`, `/model`, `/effort`,
+  `/stop`, `/goal`, `/fold`, `/unfold`, `/timeline`, `/close`, and
+  `/help`. Up and Down pick one, Enter or Tab runs it. The model and
+  the effort also have menus under the box.
+- Paste a screenshot or drop image files (PNG, JPEG, GIF, WebP, BMP,
+  TIFF) to attach them. They show as small chips; click one to preview
+  it.
+- When the box is empty, a chip offers the next step from the session's
+  label; click it to put the text in the box.
+- One client controls a session at a time, and the last to take control
   wins. ev-view takes control only when you ask: when another client has
-  it, the button reads "Take control and send", or a second Enter confirms.
-  A terminal that loses control says so, and Enter there takes it back.
+  it, the button reads "Take control and send", or a second Enter
+  confirms. A terminal that loses control says so, and Enter there takes
+  it back.
+
+### Changes and reviews
+
+![The Changes tab with a diff and a draft review comment](docs/images/ev-view-changes.png)
+
+- **Changes** (Cmd-Shift-C) lists the files changed by the session and
+  its subagents, by machine and directory, with each file's net diff
+  (Net) or the individual edits (Steps). j and k, or Up and Down, move
+  between files.
+- **Reviews**: hover a diff line, a tool call, an answer, or a plan step
+  and click the comment button to add an anchored comment. Comments
+  collect in a draft; "N comments, Send review" sends them, with what
+  you type as the summary, as one message to the session.
+
+### Inspector
+
+The inspector on the right reads top to bottom:
+
+- **Description**: what the session is for. Click to edit it; Reset to
+  auto restores the generated one. Click the title in the session bar to
+  rename the session.
+- **Session**: the state first (such as "Idle since 12:32"), then the
+  machine, the directory, the model, the effort, and the permissions.
+- **Plan**, **Summary** (with the next step), and **Memory** (the facts
+  this session used or added; Remember something adds one).
+- **Activity** (time split between the model and tools), **Linked
+  sessions**, **Tools**, and **Files**.
+
+Drag its left edge to resize it; drag it narrow to hide it. The panel
+button at the end of the session bar, Cmd-Shift-I, and View > Toggle
+Inspector show or hide it. ev-view keeps the width in
+`$EV_STATE/view-layout.json`.
+
+### Notifications
+
+- The bell at the top of the sidebar opens the notification center:
+  approvals, questions, failed turns, finished turns you did not watch,
+  machines that go offline or come back, routine runs, goals, and Jev
+  verdicts. Each has its actions, such as Approve, Deny, Retry, or
+  Continue. Opening one opens its session; Mark all read clears the
+  count.
+- Toasts show at the bottom right while the window is open. Important
+  ones stay until you act or close them.
+- Turn on macOS notifications in the notification center to get a banner
+  for important ones while ev-view is in the background. A banner only
+  tells you; clicking it does not open the session.
+
+### Install and run
+
 ev-view is written in Rust with [GPUI](https://www.gpui.rs), the UI
 framework of the Zed editor, which draws on the GPU through Metal. Install
 Rust with [rustup](https://rustup.rs) and put `~/.cargo/bin` on your
@@ -198,12 +340,21 @@ ev view dump --live 3f2a   # print a session as text
 `ev view` starts the local server when none runs, then opens ev-view
 detached from the terminal. The local server lists the machines of your
 tailnet, and each machine's server answers for its own sessions.
-The sidebar lists projects first: the checkouts of one repository, on
-any machine, form one project, named by their `origin` remote. Below the
-projects, the cluster lists each machine with its own sessions.
 
-ev-view follows the system's light or dark appearance. Set
-`EV_VIEW_THEME=light` or `EV_VIEW_THEME=dark` to choose one.
+### Keys
+
+| Key | Action |
+|---|---|
+| Cmd-J | open the next session that waits on you |
+| Cmd-Shift-C | show or hide Changes |
+| Cmd-Shift-I | show or hide the inspector |
+| Enter | send, or run the highlighted command |
+| Shift-Enter | new line |
+| Cmd-Enter | queue for the next turn; in a comment, add it |
+| Esc | stop the running turn; in a comment or an edit, cancel |
+| Tab | complete a command |
+| j, k | next and previous file in Changes |
+| Cmd-Q | quit |
 
 ## Development
 
@@ -212,9 +363,14 @@ make test        # go test -race ./...
 make check       # go vet and golangci-lint
 make view-test   # ev-view tests
 make view-check  # rustfmt and clippy, with warnings as errors
+make view-perf   # ev-view frame times against view/perf-baseline.json
 make view        # build view/target/release/ev-view
 make view-run    # build and open ev-view from the checkout
 ```
+
+`make view-perf` draws real views in a hidden window and fails when a
+case's p95 is 30% slower than `view/perf-baseline.json` or over its
+budget. Run it after each change under `view/`.
 
 ev-view lives in `view/`, a Cargo workspace beside the Go module:
 
@@ -223,8 +379,9 @@ view/crates/
   ev-protocol/   event types, the fold, and the transcript model; no I/O
   ev-client/     a blocking HTTP/1.1 client with the standard library:
                  session lists, machine discovery, and the live follow
-  ev-view/       the GPUI app: window, transcript, timeline, details,
-                 Markdown, and the debug commands
+  ev-mermaid/    Mermaid diagrams, parsed and laid out into a plain scene
+  ev-view/       the GPUI app: window, sidebar, transcript, timeline,
+                 inspector, Markdown, and the debug commands
 ```
 
 ev-view folds the event stream with the same rules as `internal/event`.
