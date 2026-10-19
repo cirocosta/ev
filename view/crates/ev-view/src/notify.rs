@@ -182,7 +182,7 @@ impl Inbox {
         self.feeds.retain(|f| {
             servers
                 .iter()
-                .any(|(m, c)| *m == f.machine && same(c, &f.client))
+                .any(|(m, c)| *m == f.machine && c.endpoint() == f.client.endpoint())
         });
         for (machine, client) in servers {
             if self.feeds.iter().any(|f| f.machine == *machine) {
@@ -491,11 +491,6 @@ impl Default for Inbox {
 
 fn action_name((machine, id): &Key, action: &str) -> String {
     format!("{machine}/{id}/{action}")
-}
-
-/// Whether two clients reach the same server.
-fn same(a: &Client, b: &Client) -> bool {
-    format!("{:?}", a.endpoint()) == format!("{:?}", b.endpoint())
 }
 
 /// The session whose notification a signal changes.
