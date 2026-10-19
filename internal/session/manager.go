@@ -1,10 +1,7 @@
 package session
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -53,6 +50,7 @@ type Manager struct {
 	// started is when the manager started; recovery writes after it.
 	started time.Time
 	cache   activityCache
+	tails   tailCache
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -277,87 +275,6 @@ func (m *Manager) LoadedShells() map[string][]shell.Info {
 		}
 	}
 	return shells
-}
-
-// peek reads the session event and the first input of a log that is not
-// loaded.
-func (m *Manager) peek(id string) (Info, error) {
-	file, err := os.Open(m.path(id))
-	if err != nil {
-		return Info{}, err
-	}
-	defer func() { _ = file.Close() }()
-	info := Info{ID: id, Status: StatusIdle}
-	last, err := lastEvent(file)
-	if err != nil {
-		return Info{}, err
-	}
-	// the last event's time, as a loaded session reports: the file's
-	// time moves when nothing happened, and reordered listings.
-	info.Updated = last.Time
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(nil, maxLogBytes)
-	for scanner.Scan() && info.Title == "" {
-		var e event.Event
-		if json.Unmarshal(scanner.Bytes(), &e) != nil {
-			break
-		}
-		switch {
-		case e.Session != nil:
-			info.Cwd = e.Session.Cwd
-			info.Parent = e.Session.Parent
-			info.Model, info.Effort = e.Session.Settings.Model, e.Session.Settings.Effort
-		case e.Input != nil:
-			info.Title = event.Title(e.Input.Text)
-		}
-	}
-	switch {
-	case last.Type == event.TypeClose:
-		info.Status = StatusClosed
-	case last.TurnEnd != nil:
-		info.Ended = ended(last.TurnEnd, last.Time)
-	}
-	return info, nil
-}
-
-// lastEvent reads the last complete event of a log from its end, in
-// growing chunks, since one event may be long; a torn last line, from a
-// crash, is skipped as loading skips it.
-func lastEvent(file *os.File) (event.Event, error) {
-	stat, err := file.Stat()
-	if err != nil {
-		return event.Event{}, err
-	}
-	size := stat.Size()
-	for chunk := int64(4 << 10); ; chunk *= 4 {
-		start := max(size-chunk, 0)
-		buffer := make([]byte, size-start)
-		if _, err := file.ReadAt(buffer, start); err != nil {
-			return event.Event{}, err
-		}
-		if e, ok := lastIn(buffer, start > 0); ok {
-			return e, nil
-		}
-		if start == 0 {
-			return event.Event{}, errors.New("the log holds no event")
-		}
-	}
-}
-
-// lastIn finds the last event in a chunk of a log; the first line of a
-// chunk that starts mid-file may be cut, so it is never read.
-func lastIn(chunk []byte, cut bool) (event.Event, bool) {
-	lines := bytes.Split(bytes.TrimRight(chunk, "\n"), []byte("\n"))
-	if cut {
-		lines = lines[1:]
-	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		var e event.Event
-		if json.Unmarshal(lines[i], &e) == nil && !e.Time.IsZero() {
-			return e, true
-		}
-	}
-	return event.Event{}, false
 }
 
 // Shutdown stops every loaded session.
