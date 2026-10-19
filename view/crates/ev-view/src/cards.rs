@@ -187,6 +187,9 @@ pub fn user(
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let text = text.trim();
+    if let Some(reason) = crate::jev::continuation(text) {
+        return crate::jev::continued(reason);
+    }
     let lines = text.lines().count();
     let long = lines > PROMPT_LINES + 3;
     let shown = if long && !full {

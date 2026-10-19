@@ -40,9 +40,17 @@ pub enum Icon {
     Pencil,
     Image,
     RotateCw,
+    Bell,
+    CircleX,
+    CircleHelp,
+    WifiOff,
+    Wifi,
+    CheckCheck,
+    CornerDownRight,
+    BadgeCheck,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 32] = [
+const ICONS: [(Icon, &str, &[u8]); 40] = [
     (
         Icon::Terminal,
         "terminal",
@@ -198,6 +206,46 @@ const ICONS: [(Icon, &str, &[u8]); 32] = [
         Icon::RotateCw,
         "rotate-cw",
         include_bytes!("../assets/icons/rotate-cw.svg"),
+    ),
+    (
+        Icon::Bell,
+        "bell",
+        include_bytes!("../assets/icons/bell.svg"),
+    ),
+    (
+        Icon::CircleX,
+        "circle-x",
+        include_bytes!("../assets/icons/circle-x.svg"),
+    ),
+    (
+        Icon::CircleHelp,
+        "circle-help",
+        include_bytes!("../assets/icons/circle-help.svg"),
+    ),
+    (
+        Icon::WifiOff,
+        "wifi-off",
+        include_bytes!("../assets/icons/wifi-off.svg"),
+    ),
+    (
+        Icon::Wifi,
+        "wifi",
+        include_bytes!("../assets/icons/wifi.svg"),
+    ),
+    (
+        Icon::CheckCheck,
+        "check-check",
+        include_bytes!("../assets/icons/check-check.svg"),
+    ),
+    (
+        Icon::CornerDownRight,
+        "corner-down-right",
+        include_bytes!("../assets/icons/corner-down-right.svg"),
+    ),
+    (
+        Icon::BadgeCheck,
+        "badge-check",
+        include_bytes!("../assets/icons/badge-check.svg"),
     ),
 ];
 

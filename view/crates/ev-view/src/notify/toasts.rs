@@ -1,0 +1,390 @@
+//! Toasts: a notification that is news shows for a moment at the bottom
+//! right, over the inspector, so it never covers the message box. One
+//! that waits for an answer stays until it is answered or closed; the
+//! others leave after a few seconds, but never while the pointer rests
+//! on them or the window is in the background.
+
+use std::time::Duration;
+
+use ev_client::Notification;
+use gpui::{
+    Animation, AnyElement, Context, Div, Entity, FontWeight, IntoElement, ParentElement, Render,
+    SharedString, Stateful, Styled, Subscription, Task, WeakEntity, Window, div, ease_out_quint,
+    prelude::*, px,
+};
+
+use super::{Inbox, InboxEvent, Key, look};
+use crate::cards::clickable;
+use crate::icons::{self, Icon};
+use crate::theme;
+
+/// How long a toast that asks nothing shows.
+const SHOW_FOR: Duration = Duration::from_secs(6);
+/// How long an answered toast shows what was done.
+const DONE_FOR: Duration = Duration::from_millis(2200);
+/// The most toasts that show at once.
+const MAX: usize = 3;
+/// The toasts' width: the inspector's, less its margins.
+pub const WIDTH: f32 = 284.;
+
+pub struct Toasts {
+    inbox: Entity<Inbox>,
+    /// The toasts, oldest first; the newest shows nearest the corner.
+    stack: Vec<Toast>,
+    hovered: bool,
+    /// Counts toasts, so that each enters with an animation of its own.
+    born: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+struct Toast {
+    key: Key,
+    id: u64,
+    /// Removes the toast when it is due; none while it waits for an
+    /// answer.
+    hide: Option<Task<()>>,
+}
+
+impl Toasts {
+    pub fn new(inbox: Entity<Inbox>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.subscribe(&inbox, |toasts, _, event: &InboxEvent, cx| {
+                if let InboxEvent::Raised(key) = event {
+                    toasts.raise(key.clone(), cx);
+                }
+            }),
+            cx.observe(&inbox, |toasts, _, cx| toasts.follow(cx)),
+        ];
+        Self {
+            inbox,
+            stack: Vec::new(),
+            hovered: false,
+            born: 0,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Shows a notification as the newest toast.
+    pub fn raise(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.stack.retain(|t| t.key != key);
+        let sticky = self.inbox.read(cx).get(&key).is_some_and(waits);
+        self.born += 1;
+        let hide = (!sticky).then(|| Self::hide_later(key.clone(), SHOW_FOR, cx));
+        self.stack.push(Toast {
+            key,
+            id: self.born,
+            hide,
+        });
+        while self.stack.len() > MAX {
+            // the oldest toast that asks nothing leaves first.
+            let at = self
+                .stack
+                .iter()
+                .position(|t| t.hide.is_some())
+                .unwrap_or(0);
+            self.stack.remove(at);
+        }
+        cx.notify();
+    }
+
+    fn hide_later(key: Key, after: Duration, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = this.update(cx, |toasts, cx| toasts.expire(&key, cx));
+        })
+    }
+
+    /// Removes a toast that is due, unless the reader may still be
+    /// reading it: then it waits another while.
+    fn expire(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let away = !self.inbox.read(cx).active();
+        if self.hovered || away {
+            let again = Self::hide_later(key.clone(), SHOW_FOR, cx);
+            if let Some(t) = self.stack.iter_mut().find(|t| t.key == *key) {
+                t.hide = Some(again);
+            }
+            return;
+        }
+        self.close(key, cx);
+    }
+
+    fn close(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let before = self.stack.len();
+        self.stack.retain(|t| t.key != *key);
+        if self.stack.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// Follows the inbox: a toast whose notification left goes, one
+    /// that was read elsewhere goes, and one that was answered says so
+    /// for a moment.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let inbox = self.inbox.clone();
+        let mut gone = Vec::new();
+        let mut done = Vec::new();
+        for t in &self.stack {
+            match inbox.read(cx).get(&t.key) {
+                None => gone.push(t.key.clone()),
+                Some(n) if !n.done.is_empty() => done.push(t.key.clone()),
+                Some(n) if n.read => gone.push(t.key.clone()),
+                Some(_) => {}
+            }
+        }
+        for key in done {
+            let scheduled = self.stack.iter().any(|t| t.key == key && t.hide.is_some());
+            if !scheduled {
+                let task = Self::hide_later(key.clone(), DONE_FOR, cx);
+                if let Some(t) = self.stack.iter_mut().find(|t| t.key == key) {
+                    t.hide = Some(task);
+                }
+            }
+        }
+        for key in gone {
+            self.close(&key, cx);
+        }
+    }
+
+    /// Closes a toast for good: it stays in the center, read.
+    fn dismiss(&mut self, key: &Key, cx: &mut Context<Self>) {
+        self.close(key, cx);
+        self.inbox
+            .update(cx, |inbox, cx| inbox.read(std::slice::from_ref(key), cx));
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.stack.len()
+    }
+
+    #[cfg(feature = "perf")]
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.stack.clear();
+        cx.notify();
+    }
+}
+
+/// Whether a notification waits for an answer, and so stays.
+fn waits(n: &Notification) -> bool {
+    n.important() && !n.actions.is_empty() && n.done.is_empty()
+}
+
+impl Render for Toasts {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _trace = crate::perf::span("toasts");
+        if self.stack.is_empty() {
+            return div().into_any_element();
+        }
+        let me = cx.entity().downgrade();
+        let inbox = self.inbox.read(cx);
+        let cards: Vec<AnyElement> = self
+            .stack
+            .iter()
+            .filter_map(|t| {
+                let n = inbox.get(&t.key)?;
+                Some(toast(t, n, inbox, &self.inbox, &me))
+            })
+            .collect();
+        div()
+            .id("toasts")
+            .absolute()
+            .right(px(8.))
+            .bottom(px(12.))
+            .w(px(WIDTH))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .on_hover(cx.listener(|toasts, on: &bool, _, _| toasts.hovered = *on))
+            .children(cards)
+            .into_any_element()
+    }
+}
+
+/// One toast: what happened, its actions, and a close button.
+fn toast(
+    t: &Toast,
+    n: &Notification,
+    inbox: &Inbox,
+    handle: &Entity<Inbox>,
+    me: &WeakEntity<Toasts>,
+) -> AnyElement {
+    let key = t.key.clone();
+    let (icon, color) = look(n);
+    let (open, close) = (key.clone(), key.clone());
+    let (on_open, on_close) = (me.clone(), me.clone());
+    let mut card = clickable(gpui::ElementId::Name(format!("toast/{}", t.id).into()))
+        .occlude()
+        .w_full()
+        .pl_3()
+        .pr_2()
+        .py_2p5()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .rounded(px(10.))
+        .bg(theme::raised())
+        .border_1()
+        .border_color(theme::border())
+        .shadow_lg()
+        .text_color(theme::text())
+        .font_family(theme::SANS)
+        .on_click(move |_, _, cx| {
+            let _ = on_open.update(cx, |toasts, cx| {
+                toasts.close(&open, cx);
+                toasts.inbox.update(cx, |inbox, cx| inbox.open(&open, cx));
+            });
+        })
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap_2p5()
+                .child(div().pt(px(2.)).child(icons::icon(icon, 15., color)))
+                .child(summary(n))
+                .child(close_button(t.id, move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = on_close.update(cx, |toasts, cx| toasts.dismiss(&close, cx));
+                })),
+        );
+    if !n.done.is_empty() {
+        card = card.child(done_line(&n.done));
+    } else if !n.actions.is_empty() {
+        card = card.child(actions(&key, n, inbox, "toast", handle, 2));
+    }
+    crate::perf::animate(
+        card,
+        gpui::ElementId::Name(format!("toast-in/{}", t.id).into()),
+        Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+        |card, delta| card.opacity(delta).relative().top(px(10. * (1. - delta))),
+    )
+    .into_any_element()
+}
+
+/// A notification's title and its faint detail.
+fn summary(n: &Notification) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .truncate()
+                .child(n.title.clone()),
+        )
+        .children((!n.detail.is_empty()).then(|| {
+            div()
+                .text_size(px(12.5))
+                .text_color(theme::muted())
+                .line_clamp(2)
+                .child(n.detail.clone())
+        }))
+}
+
+fn close_button(
+    id: u64,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    clickable(gpui::ElementId::Name(format!("toast-close/{id}").into()))
+        .flex_none()
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .hover(|b| b.bg(theme::hover()))
+        .on_click(on_click)
+        .child(icons::icon(Icon::X, 12., theme::faint()))
+}
+
+/// What an action did, once one answered the notification.
+pub fn done_line(done: &str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_size(px(12.))
+        .text_color(theme::muted())
+        .child(icons::icon(Icon::Check, 12., theme::added()))
+        .child(done.to_string())
+}
+
+/// A notification's actions as quiet buttons, the primary one first,
+/// at most `most`, with a note when one would take control.
+pub fn actions(
+    key: &Key,
+    n: &Notification,
+    inbox: &Inbox,
+    place: &str,
+    handle: &Entity<Inbox>,
+    most: usize,
+) -> Div {
+    let mut armed_note = None;
+    let buttons: Vec<Stateful<Div>> = n
+        .actions
+        .iter()
+        .take(most)
+        .map(|a| {
+            let (busy, armed) = inbox.state(key, &a.id);
+            if armed.is_some() {
+                armed_note = Some("Another client has control; click again to take it");
+            }
+            let label = match (busy, armed) {
+                (true, _) => "Sending".to_string(),
+                (_, Some(_)) => "Click again".to_string(),
+                _ => a.label.clone(),
+            };
+            let id = format!("{place}/{}/{}/{}", key.0, key.1, a.id);
+            let (key, action, handle) = (key.clone(), a.id.clone(), handle.clone());
+            button(id, &label, a.primary, armed.is_some()).when(!busy, |b| {
+                b.on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    handle.update(cx, |inbox, cx| inbox.act(&key, &action, cx));
+                })
+            })
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap_1p5()
+        .child(div().flex().justify_end().gap_1p5().children(buttons))
+        .children(armed_note.map(|note| {
+            div()
+                .text_size(px(11.5))
+                .text_color(theme::attention())
+                .child(note)
+        }))
+}
+
+/// A quiet button, as the reference toast's Undo: a hairline and the
+/// label, the primary one in full text color.
+pub fn button(id: String, label: &str, primary: bool, armed: bool) -> Stateful<Div> {
+    let color = match (armed, primary) {
+        (true, _) => theme::attention(),
+        (_, true) => theme::text(),
+        _ => theme::muted(),
+    };
+    clickable(gpui::ElementId::Name(id.into()))
+        .h(px(26.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(if armed {
+            theme::attention()
+        } else {
+            theme::border()
+        })
+        .bg(theme::raised())
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color)
+        .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+        .child(SharedString::from(label.to_string()))
+}

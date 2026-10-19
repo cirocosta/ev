@@ -358,6 +358,7 @@ impl Root {
             }))
             .child(heading(s, now))
             .children(self.decision(key, s, &client, cx))
+            .children(self.notification(key, s, cx))
             .child(self.meta(&key.0, s))
             .child(self.footer(key, s, cx));
         let anchored = anchored()
@@ -453,6 +454,62 @@ impl Root {
                 })
                 .child(note)
         })))
+    }
+
+    /// The session's notification beyond what waits, such as Jev's
+    /// verdict or a failure, with the actions that answer it, as the
+    /// toast and the notification center offer them.
+    fn notification(&self, key: &Key, s: &SessionInfo, cx: &mut Context<Self>) -> Option<Div> {
+        if s.approval.is_some() || s.question.is_some() {
+            return None;
+        }
+        let inbox = self.inbox.read(cx);
+        let n = inbox.of_session(&key.0, &key.1)?;
+        if !matches!(n.kind.as_str(), "jev" | "failed") {
+            return None;
+        }
+        let (icon, color) = crate::notify::look(n);
+        let slot = (key.0.clone(), n.id.clone());
+        let reason = n
+            .jev
+            .as_ref()
+            .map(|v| v.reason.clone())
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| n.detail.clone());
+        let mut body = div().flex().flex_col().gap_2().child(
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .child(div().pt(px(2.)).child(icons::icon(icon, 13., color)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(n.title.clone()),
+                        )
+                        .child(faint(reason).line_clamp(2)),
+                ),
+        );
+        if !n.done.is_empty() {
+            body = body.child(crate::notify::done_line(&n.done));
+        } else if !n.actions.is_empty() {
+            body = body.child(crate::notify::actions(
+                &slot,
+                n,
+                inbox,
+                "card",
+                &self.inbox,
+                2,
+            ));
+        }
+        Some(body)
     }
 
     /// The details the one-line row leaves out, in faint type.

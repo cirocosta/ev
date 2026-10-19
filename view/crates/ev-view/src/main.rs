@@ -20,9 +20,11 @@ mod flame;
 mod icons;
 mod images;
 mod inspector;
+mod jev;
 mod machine;
 mod mark;
 mod markdown;
+mod notify;
 mod perf;
 mod placement;
 mod processes;
@@ -75,6 +77,15 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// A client of no server, for tests.
+#[cfg(test)]
+pub fn bench_client() -> ev_client::Client {
+    ev_client::Client::new(
+        ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+        "ev-view-test",
+    )
 }
 
 fn exit_on_error(result: Result<(), String>) {
@@ -141,6 +152,7 @@ fn open_window(open: Option<String>) {
                         })
                         .detach();
                     let root = cx.new(|cx| root::Root::new(open, cx));
+                    root.update(cx, |root, cx| root.watch_window(window, cx));
                     window.focus(&root.read(cx).focus);
                     root
                 },

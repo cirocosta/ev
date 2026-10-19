@@ -323,6 +323,16 @@ pub struct SessionView {
     /// Images on their way with the next message, and the thumbnails of
     /// those sent.
     attaching: attaching::Attaching,
+    /// Jev's verdicts on the turns, shown under each turn's end.
+    jev: crate::jev::Verdicts,
+}
+
+/// The reader asked to continue the session as Jev's verdict suggests,
+/// which its notification's action does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JevContinue {
+    pub machine: String,
+    pub session: String,
 }
 
 type Call = Box<dyn FnOnce(&Client, &str) -> Outcome + Send>;
@@ -343,6 +353,7 @@ impl EventEmitter<OpenSession> for SessionView {}
 impl EventEmitter<NewSession> for SessionView {}
 impl EventEmitter<Named> for SessionView {}
 impl EventEmitter<Reveal> for SessionView {}
+impl EventEmitter<JevContinue> for SessionView {}
 
 type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
 type ToolCache = RefCell<HashMap<(Key, bool), Rc<ToolView>>>;
@@ -405,6 +416,7 @@ impl SessionView {
         let (jobs, rx) = async_channel::unbounded();
         let worker = Self::worker(rx, client.clone(), id.clone(), cx);
         Self::fetch_models(client.clone(), cx);
+        Self::fetch_verdicts(client.clone(), id.clone(), cx);
         let events = [
             cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| match e {
                 EditorEvent::Pasted => view.attach_pasted(cx),
@@ -480,7 +492,107 @@ impl SessionView {
             reviewing,
             changing,
             attaching,
+            jev: crate::jev::Verdicts::default(),
         }
+    }
+
+    /// Asks the server for Jev's verdicts on the session's turns.
+    fn fetch_verdicts(client: Client, id: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let verdicts = cx
+                .background_executor()
+                .spawn(async move { client.verdicts(&id).unwrap_or_default() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                let mut changed = false;
+                for v in verdicts {
+                    changed |= view.jev.put(v);
+                }
+                if changed {
+                    view.relayout(false);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shows the verdict a listing carries on the last turn.
+    pub fn set_verdict(&mut self, verdict: Option<ev_client::Verdict>, cx: &mut Context<Self>) {
+        if let Some(v) = verdict
+            && self.jev.put(v)
+        {
+            self.relayout(false);
+            cx.notify();
+        }
+    }
+
+    /// Shows what the session's notification says: its verdict, and
+    /// whether it offers Continue.
+    pub fn set_notification(
+        &mut self,
+        notification: Option<(Option<ev_client::Verdict>, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        let (verdict, continues) = notification.unwrap_or((None, false));
+        let mut changed = verdict.is_some_and(|v| self.jev.put(v));
+        if self.jev.can_continue != continues {
+            self.jev.can_continue = continues;
+            changed = true;
+        }
+        if changed {
+            self.relayout(false);
+            cx.notify();
+        }
+    }
+
+    /// Opens or closes what Jev read for a turn.
+    pub fn toggle_why(&mut self, turn: &str, cx: &mut Context<Self>) {
+        self.jev.toggle(turn);
+        self.relayout(false);
+        cx.notify();
+    }
+
+    /// Continues the session with Jev's reason, through its notification.
+    pub fn continue_jev(&mut self, cx: &mut Context<Self>) {
+        cx.emit(JevContinue {
+            machine: self.machine.clone(),
+            session: self.id.clone(),
+        });
+    }
+
+    /// The shape of a turn end's verdict line.
+    fn verdict_shape(&self, row: Row) -> u64 {
+        let Row::TurnEnd(entry) = row else {
+            return 0;
+        };
+        match self.transcript.entries.get(entry) {
+            Some(Entry::Turn(turn)) => self
+                .jev
+                .shape(&turn.id, entry + 1 == self.transcript.entries.len()),
+            _ => 0,
+        }
+    }
+
+    /// A finished turn's end: how long it worked, and Jev's verdict.
+    fn turn_end(&self, entry: usize, turn: &ev_protocol::Turn, view: &Entity<Self>) -> AnyElement {
+        let end = cards::turn_end(turn);
+        let Some(v) = self.jev.get(&turn.id) else {
+            return end;
+        };
+        let last = entry + 1 == self.transcript.entries.len();
+        let continues = last && self.jev.can_continue && v.verdict != "verified";
+        div()
+            .flex()
+            .flex_col()
+            .child(end)
+            .child(crate::jev::line(
+                v,
+                self.jev.is_open(&turn.id),
+                continues,
+                view,
+            ))
+            .into_any_element()
     }
 
     /// Asks the server what models a session may switch to.
@@ -1233,7 +1345,8 @@ impl SessionView {
         .map(|row| {
             let shape = shape(&self.transcript, &self.folds, &self.children, row)
                 ^ self.draft_shape(row)
-                ^ self.comment_shape(row);
+                ^ self.comment_shape(row)
+                ^ self.verdict_shape(row);
             (row, shape)
         })
         .collect();
@@ -1892,9 +2005,20 @@ impl SessionView {
             .map(|r| r.0);
         let body = match row {
             Row::Turn(entry) => {
-                let collapsed = (!self.folds.open.contains(&entry)).then(|| prompt(turn));
-                let header =
-                    cards::turn_header(turn, self.turn_number(entry), entry, collapsed, view);
+                let collapsed = (!self.folds.open.contains(&entry)).then(|| {
+                    let text = prompt(turn);
+                    match crate::jev::continuation(text) {
+                        Some(reason) => format!("Continued after Jev \u{b7} {reason}"),
+                        None => text.to_string(),
+                    }
+                });
+                let header = cards::turn_header(
+                    turn,
+                    self.turn_number(entry),
+                    entry,
+                    collapsed.as_deref(),
+                    view,
+                );
                 let top = match previous {
                     None => 14.,
                     Some(Row::Turn(e)) if !self.folds.open.contains(&e) => 6.,
@@ -1902,7 +2026,7 @@ impl SessionView {
                 };
                 return pad(header, top);
             }
-            Row::TurnEnd(_) => return pad(cards::turn_end(turn), 10.),
+            Row::TurnEnd(entry) => return pad(self.turn_end(entry, turn, view), 10.),
             Row::Child(call, step) => return self.render_step(ix, call, step, previous, view),
             Row::Test(test) => return self.test_row(ix, turn, test, view),
             Row::Diff(row) => return self.diff_row(ix, turn, row, view),
