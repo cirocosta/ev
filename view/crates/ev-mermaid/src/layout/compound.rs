@@ -7,7 +7,7 @@
 //! diagram drawn as nodes and edges (flowchart, state, class, and ER)
 //! lays out through `layout`.
 
-#![allow(clippy::too_many_lines, clippy::needless_range_loop)] // a port of typed-array code
+#![allow(clippy::too_many_lines)] // a port of typed-array code
 
 use std::collections::HashMap;
 
@@ -253,6 +253,43 @@ impl Compound<'_> {
     }
 }
 
+/// The levels found so far on the way down the tree of groups, and each
+/// node's depth in it.
+struct Walk {
+    levels: Vec<Level>,
+    level_of: HashMap<Option<usize>, usize>,
+    depth: Vec<usize>,
+    placed: Vec<bool>,
+}
+
+impl Walk {
+    /// Adds the level that lays out `group`'s members.
+    fn open(&mut self, group: usize, dir: Dir, children: &[Vec<usize>]) {
+        let mut level = Level::new(Some(group), dir);
+        level.items.clone_from(&children[group]);
+        self.level_of.insert(Some(group), self.levels.len());
+        self.levels.push(level);
+    }
+
+    /// Places the items of the levels from `from` on, adding a level for
+    /// each group among them, breadth first.
+    fn descend(&mut self, from: usize, children: &[Vec<usize>], nodes: &[CNode]) {
+        let mut q = from;
+        while q < self.levels.len() {
+            let (id, dir) = (self.levels[q].id, self.levels[q].dir);
+            let items = self.levels[q].items.clone();
+            for item in items {
+                self.placed[item] = true;
+                self.depth[item] = id.map_or(0, |g| self.depth[g] + 1);
+                if nodes[item].is_group {
+                    self.open(item, nodes[item].dir.unwrap_or(dir), children);
+                }
+            }
+            q += 1;
+        }
+    }
+}
+
 /// Lays out `nodes` and `edges` in direction `root_dir`, writing node
 /// centers, group sizes, and edge routes.
 pub fn layout(nodes: &mut [CNode], edges: &mut [CEdge], root_dir: Dir, opt: &Options) -> Size {
@@ -268,74 +305,39 @@ pub fn layout(nodes: &mut [CNode], edges: &mut [CEdge], root_dir: Dir, opt: &Opt
             }
         }
     }
-    let mut levels = vec![Level::new(None, root_dir)];
-    levels[0].items = root_items;
-    let mut level_of = HashMap::from([(None, 0usize)]);
-    let mut depth = vec![0usize; n];
-    let mut placed = vec![false; n];
-    let descend = |levels: &mut Vec<Level>,
-                   level_of: &mut HashMap<Option<usize>, usize>,
-                   depth: &mut Vec<usize>,
-                   placed: &mut Vec<bool>,
-                   children: &[Vec<usize>],
-                   nodes: &[CNode],
-                   from: usize| {
-        let mut q = from;
-        while q < levels.len() {
-            let (id, dir) = (levels[q].id, levels[q].dir);
-            let items = levels[q].items.clone();
-            for item in items {
-                placed[item] = true;
-                depth[item] = id.map_or(0, |g| depth[g] + 1);
-                if nodes[item].is_group {
-                    let mut child = Level::new(Some(item), nodes[item].dir.unwrap_or(dir));
-                    child.items.clone_from(&children[item]);
-                    level_of.insert(Some(item), levels.len());
-                    levels.push(child);
-                }
-            }
-            q += 1;
-        }
+    let mut walk = Walk {
+        levels: vec![Level::new(None, root_dir)],
+        level_of: HashMap::from([(None, 0usize)]),
+        depth: vec![0usize; n],
+        placed: vec![false; n],
     };
-    descend(
-        &mut levels,
-        &mut level_of,
-        &mut depth,
-        &mut placed,
-        &children,
-        nodes,
-        0,
-    );
+    walk.levels[0].items = root_items;
+    walk.descend(0, &children, nodes);
     // groups that contain each other are unreachable from the root; lift
     // them out.
     for i in 0..n {
-        if placed[i] {
+        if walk.placed[i] {
             continue;
         }
         if let Some(former) = nodes[i].parent {
             children[former].retain(|&c| c != i);
         }
         nodes[i].parent = None;
-        levels[0].items.push(i);
-        placed[i] = true;
-        depth[i] = 0;
+        walk.levels[0].items.push(i);
+        walk.placed[i] = true;
+        walk.depth[i] = 0;
         if nodes[i].is_group {
-            let from = levels.len();
-            let mut child = Level::new(Some(i), nodes[i].dir.unwrap_or(root_dir));
-            child.items.clone_from(&children[i]);
-            level_of.insert(Some(i), levels.len());
-            levels.push(child);
-            descend(
-                &mut levels,
-                &mut level_of,
-                &mut depth,
-                &mut placed,
-                &children,
-                nodes,
-                from,
-            );
+            let from = walk.levels.len();
+            walk.open(i, nodes[i].dir.unwrap_or(root_dir), &children);
+            walk.descend(from, &children, nodes);
         }
     }
+    let Walk {
+        mut levels,
+        level_of,
+        depth,
+        ..
+    } = walk;
 
     for q in (1..levels.len()).rev() {
         let seq = levels[q].items.iter().map(|&i| nodes[i].seq).min();
