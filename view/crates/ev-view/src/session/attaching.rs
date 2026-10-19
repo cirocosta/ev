@@ -34,6 +34,8 @@ pub struct Attaching {
     wanted: Vec<String>,
     loading: bool,
     pub preview: Option<Preview>,
+    /// Counts previews opened.
+    opened: u64,
     focus: FocusHandle,
 }
 
@@ -47,6 +49,7 @@ impl Attaching {
             wanted: Vec::new(),
             loading: false,
             preview: None,
+            opened: 0,
             focus: cx.focus_handle(),
         }
     }
@@ -62,7 +65,8 @@ impl Attaching {
     /// Asks for the thumbnails of images not yet fetched.
     pub fn want<'a>(&mut self, attachments: impl IntoIterator<Item = &'a Attachment>) {
         for a in attachments {
-            if !self.thumbs.contains_key(&a.reference) {
+            // a fetch that failed, as while the server was away, runs again.
+            if matches!(self.thumbs.get(&a.reference), None | Some(Loaded::Failed)) {
                 self.thumbs.insert(a.reference.clone(), Loaded::Loading);
                 self.wanted.push(a.reference.clone());
             }
@@ -131,6 +135,8 @@ enum Source {
 
 /// An image shown over the window.
 pub struct Preview {
+    /// Tells this preview from one opened later.
+    id: u64,
     pub name: String,
     pub size: u64,
     pub width: u32,
@@ -401,7 +407,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         let thumb = self.attaching.thumb(&a.reference).map(|t| t.image.clone());
-        self.open_preview(
+        let id = self.open_preview(
             Preview {
                 name: a.name.clone(),
                 size: a.size,
@@ -409,13 +415,14 @@ impl SessionView {
                 height: a.height,
                 image: None,
                 thumb,
+                id: 0,
             },
             window,
         );
         let client = self.client.clone();
         let session = self.id.clone();
         let reference = a.reference.clone();
-        Self::decode_preview(cx, move || {
+        Self::decode_preview(id, cx, move || {
             client.blob(&session, &reference).map_err(|e| e.to_string())
         });
         cx.notify();
@@ -429,7 +436,7 @@ impl SessionView {
         let (name, size) = (p.name.clone(), p.size);
         match (&p.state, p.prepared.clone()) {
             (_, Some(prepared)) => {
-                self.open_preview(
+                let id = self.open_preview(
                     Preview {
                         name,
                         size,
@@ -437,10 +444,11 @@ impl SessionView {
                         height: prepared.thumb.height,
                         image: None,
                         thumb: Some(prepared.thumb.image.clone()),
+                        id: 0,
                     },
                     window,
                 );
-                Self::decode_preview(cx, move || Ok(prepared.bytes.clone()));
+                Self::decode_preview(id, cx, move || Ok(prepared.bytes.clone()));
             }
             (Upload::Ready(a), None) => {
                 let a = a.clone();
@@ -451,12 +459,19 @@ impl SessionView {
         cx.notify();
     }
 
-    fn open_preview(&mut self, preview: Preview, window: &mut Window) {
+    /// Shows a preview and answers its id, which its decode checks.
+    fn open_preview(&mut self, mut preview: Preview, window: &mut Window) -> u64 {
+        self.attaching.opened += 1;
+        preview.id = self.attaching.opened;
         self.attaching.preview = Some(preview);
         self.attaching.focus.focus(window);
+        self.attaching.opened
     }
 
+    /// Decodes the full image of preview `id`, unless another preview
+    /// opened meanwhile.
     fn decode_preview(
+        id: u64,
         cx: &mut Context<Self>,
         bytes: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
     ) {
@@ -466,9 +481,13 @@ impl SessionView {
                 .spawn(async move { images::decode_full(&bytes()?) })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if let (Some(preview), Ok(image)) = (view.attaching.preview.as_mut(), image) {
-                    preview.image = Some(image);
-                    cx.notify();
+                match (view.attaching.preview.as_mut(), image) {
+                    (Some(preview), Ok(image)) if preview.id == id => {
+                        preview.image = Some(image);
+                        cx.notify();
+                    }
+                    // a later preview, or none, shows now.
+                    _ => {}
                 }
             });
         })

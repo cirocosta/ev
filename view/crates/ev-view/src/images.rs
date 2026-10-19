@@ -19,6 +19,8 @@ pub const THUMB_MAX_WIDTH: f32 = 240.;
 /// The side of a chip's square icon, in pixels.
 pub const ICON: f32 = 20.;
 
+/// The most bytes the server takes for one image.
+const MAX_BYTES: usize = 8 << 20;
 /// A PNG at least this large is compared with a JPEG of the same image.
 const PNG_LARGE: usize = 1 << 20;
 
@@ -55,7 +57,7 @@ pub fn prepare(raw: &[u8]) -> Result<Prepared, String> {
         _ => None,
     };
     let (image, bytes, mime) = match kept {
-        Some(mime) if fits => (decoded, raw.to_vec(), mime),
+        Some(mime) if fits && raw.len() <= MAX_BYTES => (decoded, raw.to_vec(), mime),
         _ => {
             let scaled = if fits {
                 decoded
@@ -73,8 +75,9 @@ pub fn prepare(raw: &[u8]) -> Result<Prepared, String> {
     })
 }
 
-/// Encodes PNG, unless a JPEG is a third of its size or less: UI
-/// screenshots stay sharp, photos stay small.
+/// Encodes PNG, unless a JPEG is a third of its size or less, or the PNG
+/// is past what the server takes: UI screenshots stay sharp, photos stay
+/// small.
 fn encode(image: &DynamicImage) -> Result<(Vec<u8>, &'static str), String> {
     let mut png = Vec::new();
     image
@@ -83,16 +86,23 @@ fn encode(image: &DynamicImage) -> Result<(Vec<u8>, &'static str), String> {
     if png.len() < PNG_LARGE {
         return Ok((png, "image/png"));
     }
-    let mut jpeg = Vec::new();
-    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85);
-    if DynamicImage::ImageRgb8(image.to_rgb8())
-        .write_with_encoder(encoder)
-        .is_ok()
-        && jpeg.len() * 3 <= png.len()
-    {
+    let jpeg = jpeg(image)?;
+    if jpeg.len() * 3 <= png.len() || png.len() > MAX_BYTES {
+        if jpeg.len() > MAX_BYTES {
+            return Err("This image is too large to send".into());
+        }
         return Ok((jpeg, "image/jpeg"));
     }
     Ok((png, "image/png"))
+}
+
+fn jpeg(image: &DynamicImage) -> Result<Vec<u8>, String> {
+    let mut jpeg = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85);
+    DynamicImage::ImageRgb8(image.to_rgb8())
+        .write_with_encoder(encoder)
+        .map_err(|err| err.to_string())?;
+    Ok(jpeg)
 }
 
 /// Decodes an image the server keeps into what the transcript draws.
@@ -194,6 +204,25 @@ mod tests {
         let back = image::load_from_memory(&prepared.bytes).unwrap();
         assert_eq!((back.width(), back.height()), (2048, 256));
         assert_eq!((prepared.thumb.width, prepared.thumb.height), (2048, 256));
+    }
+
+    /// A noisy image whose PNG is past the server's limit goes as JPEG.
+    #[test]
+    fn an_image_past_the_limit_becomes_jpeg() {
+        let mut seed = 7u32;
+        let noise = RgbaImage::from_fn(2048, 1600, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let [a, b, c, _] = seed.to_le_bytes();
+            image::Rgba([a, b, c, 255])
+        });
+        let mut raw = Vec::new();
+        DynamicImage::ImageRgba8(noise)
+            .write_to(&mut Cursor::new(&mut raw), ImageFormat::Png)
+            .unwrap();
+        assert!(raw.len() > MAX_BYTES);
+        let prepared = prepare(&raw).unwrap();
+        assert_eq!(prepared.mime, "image/jpeg");
+        assert!(prepared.bytes.len() <= MAX_BYTES);
     }
 
     #[test]
