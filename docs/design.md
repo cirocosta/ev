@@ -367,6 +367,10 @@ turn's `turn` id, `activity`, and `started` time, and the `model` and
 (`time`, `status`, and `error`), read from the tail of a log that is not
 loaded.
 
+The list carries a strong `ETag` over its body. A client that polls
+sends it back in `If-None-Match` and gets `304 Not Modified` with no
+body while nothing changed.
+
 ## Control
 
 Any number of terminals may attach to a session and see the same events.
