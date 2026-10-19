@@ -187,29 +187,34 @@ impl SessionView {
     /// Shows or hides a tool call's output, or a subagent's child.
     pub fn toggle(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.calls, key);
-        self.sync_children(cx);
-        self.relayout(false);
+        // a child followed or dropped changes the rows of its call.
+        let from = if self.sync_children(cx) {
+            0
+        } else {
+            key.row_entry()
+        };
+        self.relayout_from(false, from);
         cx.notify();
     }
 
     /// Shows all of a long prompt or of a call's output, or only its start.
     pub fn toggle_full(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.full, key);
-        self.relayout(false);
+        self.relayout_from(false, key.row_entry());
         cx.notify();
     }
 
     /// Shows a message's diagram as its source, or as a diagram again.
     pub fn toggle_source(&mut self, key: Key, hash: u64, cx: &mut Context<Self>) {
         flip(&mut self.folds.sources, (key, hash));
-        self.relayout(false);
+        self.relayout_from(false, key.row_entry());
         cx.notify();
     }
 
     /// Opens a plan into its steps, or folds it to its line.
     pub fn toggle_plan(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.plans, key);
-        self.relayout(false);
+        self.relayout_from(false, key.row_entry());
         cx.notify();
     }
 
@@ -217,20 +222,20 @@ impl SessionView {
     /// message, or folds it.
     pub(super) fn toggle_test(&mut self, row: TestRow, cx: &mut Context<Self>) {
         flip(&mut self.folds.tests, (row.key(), row.file, row.case));
-        self.relayout(false);
+        self.relayout_from(false, row.entry);
         cx.notify();
     }
 
     pub fn toggle_setup(&mut self, entry: usize, cx: &mut Context<Self>) {
         flip(&mut self.folds.setup, entry);
-        self.relayout(false);
+        self.relayout_from(false, entry);
         cx.notify();
     }
 
     /// Opens a run of tool calls into one line per call, or closes it.
     pub fn toggle_run(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.runs, key);
-        self.relayout(false);
+        self.relayout_from(false, key.row_entry());
         cx.notify();
     }
 
@@ -238,7 +243,7 @@ impl SessionView {
     pub fn toggle_turn(&mut self, entry: usize, cx: &mut Context<Self>) {
         flip(&mut self.folds.open, entry);
         self.at_tail.set(false);
-        self.relayout(false);
+        self.relayout_from(false, entry);
         cx.notify();
     }
 
@@ -312,5 +317,85 @@ impl SessionView {
     pub fn scroll_transcript(&mut self, by: Pixels, cx: &mut Context<Self>) {
         self.list.scroll_by(by);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::AppContext as _;
+
+    use super::*;
+
+    /// A view fed a recorded fixture, as its replay shows it.
+    fn with_fixture(name: &str, check: impl FnOnce(&mut SessionView, &mut Context<SessionView>)) {
+        let path = format!(
+            "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let batch = std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let e = serde_json::from_str(line).unwrap();
+                crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e)))
+            })
+            .collect();
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.apply(batch, cx);
+            check(&mut view, cx);
+            view
+        });
+    }
+
+    #[test]
+    fn a_toggle_lays_out_what_a_full_layout_does() {
+        for name in ["multiturn", "shell", "tests", "plan", "facts"] {
+            with_fixture(name, |view, cx| {
+                let check = |view: &mut SessionView, what: &str| {
+                    let rows = view.rows.clone();
+                    view.relayout(false);
+                    assert!(view.rows == rows, "{name}: {what}");
+                };
+                for entry in view.turn_entries() {
+                    view.toggle_turn(entry, cx);
+                    check(view, "turn");
+                }
+                let rows: Vec<Row> = view.rows.iter().map(|(row, _)| *row).collect();
+                for row in rows {
+                    match row {
+                        Row::Run(entry, start) => {
+                            view.toggle_run(Key::top(entry, start), cx);
+                            check(view, "run");
+                        }
+                        Row::Item(entry, item) => {
+                            let key = Key::top(entry, item);
+                            view.toggle(key, cx);
+                            check(view, "call");
+                            view.toggle_full(key, cx);
+                            check(view, "full");
+                        }
+                        Row::Plan(entry, item) => {
+                            view.toggle_plan(Key::top(entry, item), cx);
+                            check(view, "plan");
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
     }
 }
