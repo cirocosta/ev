@@ -44,6 +44,7 @@ Each event has a sequence number, a time, a type, and one payload.
 | `compact` | older messages are summarized for the model; the log keeps them |
 | `settings` | the model or the reasoning effort changes from the next turn on |
 | `meta` | a person sets or clears the session's title or description |
+| `memory` | a person changed one of the session's facts, or moved one in or out (see Memory) |
 | `close` | the session ended |
 
 A tool result message may carry `facts`: what the call did, for clients
@@ -61,6 +62,7 @@ shell run may add `tests` and a file change adds `diff`:
 | `search` | `glob_files`, `grep_files` | `matches`, `files`, `limited` |
 | `subagent` | `subagent` | `child` session, `machine`, the child's turn `status` |
 | `plan` | `plan` | `title`, `goal`, `steps` (each `text` and `status`: `pending`, `in_progress`, `done`) |
+| `memory` | `memory` | `action`, and `facts`: those the call wrote, as they are now, or found |
 
 A shell run that finished with all its output gets `tests` when its
 command runs a known test runner and the output confirms it: go test
@@ -444,6 +446,113 @@ each session's label. The `routines` object of `~/.ev/settings.json`
 sets `model`, `budget`, and `off`; `EV_ROUTINES=off` and
 `EV_ROUTINE_MODEL` override it.
 
+## Memory
+
+Memory keeps short facts that save work later, at three levels:
+
+| Level | Holds | Seen by | Stored |
+|---|---|---|---|
+| `session` | what one session learned; it outlives compaction | that session | its log |
+| `machine` | toolchains, paths, and quirks of one computer | every session on it | its server |
+| `project` | conventions, commands, and pitfalls of one repository | every session in a checkout of it | every server |
+
+A fact is one or two sentences, at most 300 characters, with an `id`
+(`m` and 10 hex digits), its `level` and `scope` (the session id, the
+project key, or nothing for the machine), optional `tags`, `pinned`,
+`source` (the session, turn, and tool call that added it, or the client
+of a person), `created`, `updated`, `verified` (the last time someone
+confirmed it), and `forgotten`. A project is keyed by the normalized
+origin remote of the checkout that holds the session's directory, as
+`GET /v1/sessions` names a session's `repo`, so ssh and https clones
+share it and a fork has its own; a directory outside a checkout with an
+origin has no project level.
+
+### Storage
+
+Each change writes a version: the whole fact after the change, with the
+`change` (`add`, `update`, `forget`, `restore`, `pin`, `unpin`, `move`,
+`revert`), who made it (`by`, with its machine), and an optional
+`reason`. Forgetting writes a version marked `forgotten`, a tombstone,
+so nothing is lost and any change can be undone with a `revert`: a new
+version that copies an older one.
+
+Session facts live in the session's log, since a session is its log: a
+memory call's result carries the facts it wrote, and a person's change
+is a `memory` event whose payload is the version. The fold keeps the
+session's facts, tombstones included. Machine and project facts live in
+the server's store, appended to JSON lines files under
+`$EV_STATE/memory`: `machine.jsonl` and one file per project in
+`projects/`. The server loads them at start and answers from memory; a
+write appends one line under the store's lock, never under a session's.
+A fact is its newest version, by `updated`, then by machine name. A new
+version is stamped later than every version the store holds, so a change
+supersedes what it changes even when this machine's clock is behind the
+one that wrote it.
+
+Moving a fact keeps its id: the old level gets a tombstone and the new
+level the fact, so a fact lives at one level at a time. Project memory
+lives on every server, not in the repository, where it would leak into
+commits, and not on one home server, which would make it unavailable
+while that machine sleeps. Since versions never change and a fact is its
+newest version, two servers converge by exchanging the versions the
+other lacks, tombstones included.
+
+### The memory tool and injection
+
+The `memory` tool takes an `action`: `add` (`level`, `text`, `tags`),
+`update` (`id`, and a new `text`, `level`, or both; an update also
+marks the fact verified), `forget` (`id`, `reason`), and `search`
+(`query`, optional `level`). Adding a fact close to one of its scope
+(most of their words shared) fails and names that fact, so the model
+updates instead of duplicating. Text, tags, and reasons that look like
+secrets (known token prefixes, private keys, credentials in URLs, a
+value given to a password or token, or a long random-looking string of
+mixed case and digits; hex digests and UUIDs pass) are refused, by the
+tool and by the endpoints alike, without repeating the match. The
+refused call's arguments stay in the session's log, as every call's do.
+A session holds at most 100 facts and a project or the machine 200. A
+result carries `memory` facts: the `action` and the facts it wrote or
+found.
+
+At the start of each turn, before the user's message, the session adds a
+memory message when there is something to tell: a user message whose
+text starts with `[ev memory]`, frames the facts as notes rather than
+instructions, and whose `memory` field lists the facts it shows. It
+shows the facts that changed or were forgotten since the model saw them,
+then facts it has not seen: pinned first, then by the words they share
+with the turn's input, then the newest, within 6 KB for the first
+message (3 KB in a subagent's session) and 2 KB later, when only pinned
+facts and facts that share words with the input are new to show. It
+ends with how many more facts the model could search. Facts the model
+wrote or found with the tool count as seen. A compaction's summary
+leaves memory messages out, and the session adds a fresh one right
+after it. Choosing the facts reads only memory, under a millisecond for
+a full store, so turns do not wait on it.
+
+The instructions gain a paragraph on what to remember (a pitfall and
+its fix, an undocumented command or setting, a stated preference) and
+what not (secrets, transient state, guesses, what the project's docs
+already say). The memory message sits in the log like any message, so
+clients show which facts a session saw, and the system instructions
+never change, which keeps the provider's prompt cache. Memory is on
+unless `"memory": false` in `~/.ev/settings.json` or `EV_MEMORY=off`.
+
+### Endpoints
+
+| Request | Does |
+|---|---|
+| `GET /v1/memory?level=L&scope=S` | the facts of a level and scope, forgotten ones too with `all=1`, the store's `seq` and `epoch`, and the `machine` |
+| `GET /v1/memory?session=ID` | the facts a session sees, its own, its project's, and the machine's, and its `project` |
+| `POST /v1/memory/facts` | add a fact as a person: `level`, `scope`, `text`, `tags`, `pinned`, and `force` to add it despite a similar one |
+| `POST /v1/memory/facts/ID` | change a fact: `text`, `tags`, `pinned`, `forgotten`, `level` and `scope`, `reason`, or `revert` to the version written at that time; `session` names the session of a session fact |
+| `GET /v1/memory/facts/ID/history` | every version of a fact, oldest first; `session` adds those in its log |
+| `GET /v1/memory/watch?after=SEQ` | the store's versions after `seq`, then new ones as they are written, one JSON object per line, with `{"seq":0}` as the end of the replay and as a keep-alive |
+
+A similar fact refuses an add or a change with status 409 and code
+`similar`. Sequence numbers count the versions of one load of the store,
+which `epoch` names; a client that finds another epoch lists the facts
+again. Session facts change in their session's event stream.
+
 ## Packages
 
 | Package | Role |
@@ -457,5 +566,6 @@ sets `model`, `budget`, and `off`; `EV_ROUTINES=off` and
 | `server`, `client` | the HTTP API and its client |
 | `subagent` | the subagent and machines tools: child sessions anywhere |
 | `routine` | background routines, their scheduler and results, labels |
+| `memory`, `repo` | facts at three levels, their versions and selection; project keys |
 | `term` | the terminal editor, key decoding, and the event view |
 | `cli` | commands, the terminal client loop, the local server, remotes |
