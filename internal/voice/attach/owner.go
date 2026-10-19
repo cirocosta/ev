@@ -65,9 +65,12 @@ type voiceSession interface {
 type Owner struct {
 	cfg Config
 
-	mu       sync.Mutex
-	state    voice.State
-	current  *attachment
+	mu      sync.Mutex
+	state   voice.State
+	current *attachment
+	// last is the latest attachment, which may still release the audio
+	// devices after it stopped; the next one waits for it.
+	last     *attachment
 	subs     map[chan any]struct{}
 	closed   bool
 	finished sync.WaitGroup
@@ -81,10 +84,20 @@ func New(cfg Config) *Owner {
 		}
 	}
 	return &Owner{
-		cfg:   cfg,
-		state: voice.State{Status: voice.StatusOff, Voice: voiceName(cfg.Voice)},
-		subs:  make(map[chan any]struct{}),
+		cfg: cfg,
+		state: voice.State{
+			Status: voice.StatusOff, Voice: voiceName(cfg.Voice), Source: source(cfg.Audio),
+		},
+		subs: make(map[chan any]struct{}),
 	}
+}
+
+// source names what voice hears: test sources replace both devices.
+func source(a audio.Config) string {
+	if a.Input != "" || a.Output != "" {
+		return voice.SourceFile
+	}
+	return voice.SourceMicrophone
 }
 
 func voiceName(name string) string {
@@ -130,8 +143,8 @@ func (o *Owner) start(client, machine, id string) (voice.State, error) {
 	if o.current != nil {
 		o.current.stop()
 	}
-	a := newAttachment(o, client, machine, id, o.current)
-	o.current = a
+	a := newAttachment(o, client, machine, id, o.last)
+	o.current, o.last = a, a
 	o.setLocked(voice.State{
 		Status: voice.StatusConnecting, Machine: machine, Session: id, Since: time.Now(),
 	})
@@ -146,8 +159,10 @@ func (o *Owner) start(client, machine, id string) (voice.State, error) {
 func (o *Owner) stop() voice.State {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.current != nil {
-		o.current.stop()
+	if o.current != nil || o.state.Status == voice.StatusError {
+		if o.current != nil {
+			o.current.stop()
+		}
 		o.current = nil
 		o.setLocked(voice.State{Status: voice.StatusOff, Since: time.Now()})
 	}
@@ -207,7 +222,7 @@ func (o *Owner) dropLocked(ch chan any) {
 // setLocked changes the state, keeping the voice name, and tells every
 // client.
 func (o *Owner) setLocked(s voice.State) {
-	s.Voice = o.state.Voice
+	s.Voice, s.Source = o.state.Voice, o.state.Source
 	if s == o.state {
 		return
 	}

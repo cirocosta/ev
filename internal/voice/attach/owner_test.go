@@ -16,6 +16,7 @@ import (
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/voice"
+	"github.com/cirocosta/ev/internal/voice/audio"
 )
 
 // fakeVoice is a connected voice session that records what it is told.
@@ -26,6 +27,9 @@ type fakeVoice struct {
 	muted   bool
 	done    chan struct{}
 	once    sync.Once
+	// gate, when set, holds Close until it closes, as audio devices that
+	// take a while to release do.
+	gate chan struct{}
 }
 
 func (f *fakeVoice) Update(u voice.Update) error {
@@ -35,8 +39,18 @@ func (f *fakeVoice) Update(u voice.Update) error {
 	return nil
 }
 
-func (f *fakeVoice) SetMuted(m bool)       { f.mu.Lock(); f.muted = m; f.mu.Unlock() }
-func (f *fakeVoice) Close() error          { f.once.Do(func() { close(f.done) }); return nil }
+func (f *fakeVoice) SetMuted(m bool) { f.mu.Lock(); f.muted = m; f.mu.Unlock() }
+func (f *fakeVoice) Close() error {
+	f.mu.Lock()
+	gate := f.gate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	f.once.Do(func() { close(f.done) })
+	return nil
+}
+
 func (f *fakeVoice) Done() <-chan struct{} { return f.done }
 func (f *fakeVoice) Err() error            { return nil }
 
@@ -246,5 +260,39 @@ func TestVoiceEndpointsNeedTheLocalSocket(t *testing.T) {
 	h.ServeHTTP(w, request)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("remote voice = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAStartAfterAStopWaitsForTheAudioToBeReleased(t *testing.T) {
+	r := newRig(t, nil)
+	first, second := r.session(), r.session()
+	r.control(voice.Control{Action: voice.ActionStart, Session: first.Info().ID})
+	r.await(status(voice.StatusLive))
+	v := <-r.voices
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	v.mu.Lock()
+	v.gate = gate
+	v.mu.Unlock()
+	r.control(voice.Control{Action: voice.ActionStop})
+	r.control(voice.Control{Action: voice.ActionStart, Session: second.Info().ID})
+	select {
+	case <-r.voices:
+		t.Fatal("a second call started while the first held the audio")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	<-r.voices
+	r.await(status(voice.StatusLive))
+}
+
+func TestStateSaysWhatVoiceHears(t *testing.T) {
+	if s := New(Config{}).State(); s.Source != voice.SourceMicrophone {
+		t.Fatalf("native = %+v", s)
+	}
+	o := New(Config{Audio: audio.Config{Input: "in.wav"}})
+	if s := o.State(); s.Source != voice.SourceFile {
+		t.Fatalf("test input = %+v", s)
 	}
 }

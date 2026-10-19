@@ -131,7 +131,7 @@ func (t *sessionTarget) Submit(ctx context.Context, r voice.Request) (string, er
 	t.mu.Lock()
 	t.tracker.track(request{id: r.ID, revision: r.Revision, input: id, text: r.HumanText})
 	t.mu.Unlock()
-	return id, t.link.submit(ctx, event.Input{
+	err := t.link.submit(ctx, event.Input{
 		ID:   id,
 		Mode: event.Steer,
 		Text: r.Text,
@@ -139,6 +139,14 @@ func (t *sessionTarget) Submit(ctx context.Context, r voice.Request) (string, er
 			Request: r.ID, Human: r.HumanText, Revision: r.Revision, Correction: r.Correction,
 		},
 	})
+	if err != nil {
+		// the request reports failed; a late copy of its input must not
+		// report progress after that.
+		t.mu.Lock()
+		delete(t.tracker.pending, id)
+		t.mu.Unlock()
+	}
+	return id, err
 }
 
 func (t *sessionTarget) Updates() <-chan Update { return t.updates }
