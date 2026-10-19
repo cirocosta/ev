@@ -196,6 +196,9 @@ pub struct SessionInfo {
     /// The routine of the user that started the session.
     #[serde(default)]
     pub routine: Option<RoutineRun>,
+    /// The session's goal, `auditing` while Jev judges its last turn.
+    #[serde(default)]
+    pub goal: Option<ev_protocol::Goal>,
 }
 
 impl SessionInfo {
@@ -553,6 +556,12 @@ impl Client {
     pub fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
         let body = encode(decision)?;
         self.post(&format!("/v1/sessions/{session}/decide"), &body)
+    }
+
+    /// Sets, edits, pauses, resumes, or clears the session's goal.
+    pub fn goal(&self, session: &str, change: &ev_protocol::GoalChange) -> Result<(), Error> {
+        let body = encode(change)?;
+        self.post(&format!("/v1/sessions/{session}/goal"), &body)
     }
 
     /// Answers a question, if it still waits.

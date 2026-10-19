@@ -5,11 +5,13 @@
 //! log: the server, the terminal, and this viewer fold the same events.
 
 mod event;
+mod goal;
 mod state;
 mod steps;
 mod transcript;
 
 pub use event::*;
+pub use goal::*;
 pub use state::{FoldError, State, title};
 pub use steps::{Step as TurnStep, StepKind};
 pub use transcript::{

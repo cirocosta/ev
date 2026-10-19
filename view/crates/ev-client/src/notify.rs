@@ -1,7 +1,6 @@
 //! Notifications: what a server brings to the user's attention, the
 //! actions that answer each, and Jev's verdicts on finished turns.
 
-use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -82,45 +81,7 @@ pub struct Action {
     pub text: String,
 }
 
-/// What Jev decided about one finished turn.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Verdict {
-    pub turn: String,
-    pub ended: Option<Time>,
-    /// `verified`, `not_done`, or `uncertain`; in a listing also
-    /// `checking` or `unavailable`.
-    pub verdict: String,
-    pub reason: String,
-    /// `finish`, `continue`, `awaiting-user`, or `blocked`.
-    pub choice: String,
-    pub confidence: f64,
-    pub probabilities: BTreeMap<String, f64>,
-    pub gap: String,
-    pub gap_confidence: f64,
-    pub evidence: Option<VerdictEvidence>,
-    pub model: String,
-    pub usage: Option<VerdictUsage>,
-    pub time: Option<Time>,
-}
-
-/// What an audit read of the transcript.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct VerdictEvidence {
-    pub objective: String,
-    pub updates: u32,
-    pub messages: u32,
-    pub tool_results: u32,
-    pub truncated: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default)]
-pub struct VerdictUsage {
-    pub input_tokens: i64,
-    pub output_tokens: i64,
-}
+pub use ev_protocol::{Verdict, VerdictEvidence, VerdictUsage};
 
 /// What following a server's notifications reports.
 #[derive(Debug, Clone, PartialEq)]

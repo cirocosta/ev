@@ -82,6 +82,8 @@ pub struct Event {
     pub settings: Option<Change>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<MetaChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<crate::GoalChange>,
     /// A person's change of one of the session's facts; dropped when
     /// malformed.
     #[serde(
