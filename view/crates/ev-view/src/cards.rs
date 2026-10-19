@@ -36,7 +36,8 @@ pub fn chevron(open: bool) -> Div {
 }
 
 /// A small text button that copies `text`; it shows while the pointer is
-/// over its message.
+/// over its message or over the button itself, which may sit outside the
+/// message. Faded out rather than hidden: a hidden element takes no clicks.
 fn copy_button(id: ElementId, text: &str) -> impl IntoElement {
     let text = text.to_string();
     div()
@@ -44,9 +45,9 @@ fn copy_button(id: ElementId, text: &str) -> impl IntoElement {
         .p_1()
         .rounded_md()
         .cursor_pointer()
-        .invisible()
-        .group_hover("message", gpui::StyleRefinement::visible)
-        .hover(|b| b.bg(theme::hover()))
+        .opacity(0.)
+        .group_hover("message", |b| b.opacity(1.))
+        .hover(|b| b.opacity(1.).bg(theme::hover()))
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
         .child(icons::icon(Icon::Copy, 13., theme::faint()))
 }
