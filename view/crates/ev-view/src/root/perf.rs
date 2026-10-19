@@ -10,7 +10,8 @@ use gpui::{App, AppContext as _, WindowHandle, px};
 use super::fixture::{PROJECTS, at, machines};
 use super::listing::{Keys, by_project, entries, nest};
 use super::sidebar::{Archive, Group};
-use super::{Key, Root, Seen};
+use super::card::Hover;
+use super::{Root, Seen};
 use crate::bench::{self, Case};
 use crate::feed::MachineSessions;
 use crate::placement;
@@ -174,7 +175,7 @@ fn changes(cx: &mut App, unfolded: bool) -> Vec<Duration> {
 /// Frames with a hover card that opens and closes.
 fn card(cx: &mut App) -> Vec<Duration> {
     let window = open(cx, true);
-    let key: Key = ("mac".into(), format!("{:032x}", 0));
+    let key = Hover::Session(("mac".into(), format!("{:032x}", 0)));
     frames(cx, window, |root, i| {
         root.card = (i % 2 == 0).then(|| key.clone());
     })

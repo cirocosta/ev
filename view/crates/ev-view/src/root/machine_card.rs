@@ -11,8 +11,8 @@ use gpui::{
     prelude::*, px, relative,
 };
 
+use super::Root;
 use super::listing::{Entry, project_name};
-use super::{Key, Root};
 use crate::attention;
 use crate::cards::clickable;
 use crate::feed::MachineSessions;
@@ -25,11 +25,6 @@ const CARD_WIDTH: f32 = 316.;
 const META: f32 = 12.;
 /// How many of a machine's projects the card names.
 const PROJECTS: usize = 3;
-
-/// The hover key of a machine's row: a session key without an id.
-pub(super) fn key(machine: &str) -> Key {
-    (machine.to_string(), String::new())
-}
 
 impl Root {
     /// The card of machine `m`, beside its row.
