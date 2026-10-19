@@ -370,7 +370,15 @@ pub fn disclosure(open: bool) -> Div {
 /// What a call did in words: the verb, then its argument, a command in
 /// mono and other arguments in the text face.
 fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
-    let arg = div().ml_1().min_w_0().truncate().child(hint);
+    let arg = div().ml_1().min_w_0().truncate();
+    // a fact reads as the model wrote it: its code in mono on a fill.
+    let arg = if name == "memory" {
+        arg.child(crate::markdown::render_text(&crate::markdown::inline(
+            &hint,
+        )))
+    } else {
+        arg.child(hint)
+    };
     let arg = if name == "shell" {
         arg.font_family(theme::MONO).text_xs()
     } else {
@@ -1320,7 +1328,9 @@ pub fn recalled(
                         .min_w_0()
                         .text_size(px(theme::SMALL))
                         .text_color(theme::muted())
-                        .child(f.text.clone()),
+                        .child(crate::markdown::render_text(&crate::markdown::inline(
+                            &f.text,
+                        ))),
                 )
         });
         card = card.child(

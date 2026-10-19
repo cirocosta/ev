@@ -89,6 +89,25 @@ pub fn parse(source: &str) -> Vec<Block> {
     builder.finish()
 }
 
+/// The inline Markdown of a short text, such as a fact: code spans,
+/// emphasis, and links of its one paragraph. Text that is not one
+/// paragraph, such as a list, stays plain.
+pub fn inline(source: &str) -> Inline {
+    match parse(source).as_slice() {
+        [Block::Paragraph(inline)] => inline.clone(),
+        _ => Inline {
+            text: source.to_string(),
+            spans: Vec::new(),
+        },
+    }
+}
+
+/// Draws inline Markdown as an answer's paragraph draws it: code in mono
+/// on a light fill, links in the link color.
+pub fn render_text(inline: &Inline) -> AnyElement {
+    render_inline(inline, &Diagrams::default())
+}
+
 /// Whether a fenced code block's source, from its opening fence, ends in
 /// a closing fence.
 fn fence_closed(block: &str) -> bool {
@@ -1004,6 +1023,16 @@ fn interactive_refs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fact_keeps_its_code_and_emphasis() {
+        let fact = inline("Run `TZ=UTC make test`; **never** edit files.");
+        assert_eq!(fact.text, "Run TZ=UTC make test; never edit files.");
+        let kinds: Vec<_> = fact.spans.iter().map(|(_, s)| *s).collect();
+        assert!(kinds.contains(&Span::Code) && kinds.contains(&Span::Strong));
+        // what is not one paragraph stays as written.
+        assert_eq!(inline("- a\n- b").text, "- a\n- b");
+    }
 
     fn paragraph(blocks: &[Block]) -> &Inline {
         match &blocks[0] {

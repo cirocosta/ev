@@ -295,6 +295,10 @@ impl Root {
                     self.sync_notification(cx);
                 }
             }
+            InboxEvent::OpenMemory { machine, repo } if repo.is_empty() => {
+                self.show_machine(machine, cx);
+            }
+            InboxEvent::OpenMemory { repo, .. } => self.show_memory(repo, cx),
             InboxEvent::Raised(_) => {}
         }
     }
