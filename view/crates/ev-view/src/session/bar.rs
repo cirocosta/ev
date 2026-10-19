@@ -1,5 +1,4 @@
-//! The bar atop the session: where it sits, what it does, and the
-//! view's controls; and the session's state for the inspector.
+//! Session navigation and compact controls, with details in the inspector.
 
 use ev_client::LABEL_BLOCKED;
 use gpui::{
@@ -7,6 +6,7 @@ use gpui::{
 };
 
 use super::{Connection, SessionView};
+use crate::attention::{Status, Tone};
 use crate::cards;
 use crate::crumbs::{self, Trail};
 use crate::icons::Icon;
@@ -14,15 +14,13 @@ use crate::theme;
 use crate::tools;
 
 impl SessionView {
-    /// The bar along the top: where the session sits, what it is doing,
-    /// and the view's controls, in a window `width` wide.
+    /// Navigation and controls in a window `width` wide.
     pub(super) fn bar(&self, title: String, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let running = self.transcript.state.can_stop();
         let room = width
             - crate::layout::Panes::sidebar_width(cx)
             - crate::layout::Panes::inspector_width(cx);
         let crumbs = self.crumbs(title, room, &cx.entity());
-        let status = self.status();
         let all_folded = self.folds.open.is_empty() && self.transcript.turns().next().is_some();
         cards::drag_region("session-bar")
             .h(px(theme::BAR))
@@ -30,67 +28,59 @@ impl SessionView {
             .flex()
             .items_center()
             .px_6()
-            .child(crumbs)
-            .child(
-                div()
-                    .ml_4()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .text_xs()
-                    .text_color(if running {
-                        theme::accent()
-                    } else {
-                        theme::faint()
-                    })
-                    .child(div().size(px(6.)).rounded_full().bg(if running {
-                        theme::accent()
-                    } else {
-                        theme::border()
-                    }))
-                    .child(div().ml_1p5().max_w(px(220.)).truncate().child(status))
-                    .children(self.current_step().map(|step| {
-                        div()
-                            .ml_2()
-                            .max_w(px(220.))
-                            .truncate()
-                            .text_color(theme::faint())
-                            .child(step)
-                    })),
-            )
+            .debug_selector(|| "session-bar".into())
+            .child(crumbs.debug_selector(|| "bar-crumbs".into()))
             .children(running.then(|| self.stop_button(cx)))
             .child(
                 div().ml_4().flex_none().child(
-                    bar_button("fold-all", false)
-                        .on_click(cx.listener(|view, _, _, cx| view.toggle_all(cx)))
-                        .child(if all_folded { "Unfold all" } else { "Fold all" }),
+                    bar_button(
+                        "fold-all",
+                        false,
+                        if all_folded {
+                            Icon::UnfoldVertical
+                        } else {
+                            Icon::FoldVertical
+                        },
+                        if all_folded { "Unfold all" } else { "Fold all" },
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_all(cx))),
                 ),
             )
             .child(
                 div().ml_1().flex_none().child(
-                    bar_button("changes-toggle", self.changing.open)
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.toggle_changes(window, cx)),
-                        )
-                        .child("Changes"),
+                    bar_button(
+                        "changes-toggle",
+                        self.changing.open,
+                        Icon::FilePen,
+                        "Changes",
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| view.toggle_changes(window, cx))),
                 ),
             )
             .child(
                 div().ml_1().flex_none().child(
-                    bar_button("timeline-toggle", self.strip.open)
-                        .on_click(cx.listener(|view, _, _, cx| view.toggle_timeline(cx)))
-                        .child("Timeline"),
+                    bar_button(
+                        "timeline-toggle",
+                        self.strip.open,
+                        Icon::ChartGantt,
+                        "Timeline",
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_timeline(cx))),
                 ),
             )
             .child({
                 let open = crate::layout::Panes::of(cx).inspector_open;
                 div().ml_1().flex_none().child(
-                    cards::panel_toggle("inspector-toggle", Icon::PanelRight, open).on_click(
-                        |_, _, cx| {
-                            crate::layout::Panes::toggle(cx);
-                            crate::layout::Panes::save(cx);
-                        },
-                    ),
+                    bar_button(
+                        "inspector-toggle",
+                        open,
+                        Icon::PanelRight,
+                        "Toggle session details",
+                    )
+                    .on_click(|_, _, cx| {
+                        crate::layout::Panes::toggle(cx);
+                        crate::layout::Panes::save(cx);
+                    }),
                 )
             })
     }
@@ -133,6 +123,18 @@ impl SessionView {
     /// The session's state for the inspector: from its log and the live
     /// status, which are fresher than a listing.
     pub fn state_line(&self) -> crate::attention::Status {
+        let (tone, word, detail) = match &self.connection {
+            Connection::Connecting => (Tone::Idle, "Connecting", String::new()),
+            Connection::Lost(why) => (Tone::Blocked, "Reconnecting", why.clone()),
+            Connection::Ended(Some(why)) => (Tone::Failed, "Stopped", why.clone()),
+            Connection::Ended(None) => (Tone::Closed, "Closed", String::new()),
+            Connection::Live => return self.live_state_line(),
+        };
+        Status { tone, word, detail }
+    }
+
+    /// The session state once the stream is live.
+    fn live_state_line(&self) -> Status {
         let state = &self.transcript.state;
         let last = self.transcript.turns().last();
         let status = if state.closed {
@@ -187,28 +189,14 @@ impl SessionView {
         crate::attention::status(&facts, chrono::Utc::now().fixed_offset())
     }
 
-    /// The plan step in progress while a turn runs, for the bar.
-    fn current_step(&self) -> Option<String> {
-        let state = &self.transcript.state;
-        let plan = state.plan.as_ref().filter(|_| state.turn.is_some())?;
-        let step = plan.current()?;
-        let number = plan.steps.iter().position(|s| std::ptr::eq(s, step))? + 1;
-        Some(format!("{number}/{} {}", plan.steps.len(), step.text))
-    }
-
-    /// About how much of the bar its status and buttons take.
+    /// Fixed icon hit areas and their gaps, including Stop while running.
     fn controls_width(&self) -> f32 {
         let stop = if self.transcript.state.can_stop() {
-            90.
+            44.
         } else {
             0.
         };
-        // the status and the step truncate at 220 pixels.
-        #[allow(clippy::cast_precision_loss)]
-        let truncated = |text: &str| (text.chars().count() as f32 * 6.5).min(220.);
-        let status = truncated(&self.status());
-        let plan = self.current_step().map_or(0., |s| truncated(&s) + 8.);
-        status + plan + 230. + stop
+        140. + stop
     }
 
     /// Stops the running turn; it names the take-over when another client
@@ -219,33 +207,17 @@ impl SessionView {
             (None, Some(_)) => "Take control and stop",
             (None, None) => "Stop",
         };
-        let button = bar_button("stop", false)
+        let button = bar_button("stop", false, Icon::Square, label)
             .text_color(theme::danger())
-            .child(label);
+            .when(self.steering.stopping.is_some(), |b| {
+                b.opacity(0.4).cursor_default()
+            });
         let button = if self.steering.stopping.is_some() {
             button
         } else {
             button.on_click(cx.listener(|view, _, _, cx| view.interrupt(cx)))
         };
         div().ml_4().flex_none().child(button)
-    }
-
-    /// What the session is doing, or why the view lost it.
-    fn status(&self) -> String {
-        let s = &self.transcript.state;
-        match &self.connection {
-            Connection::Connecting => "connecting".into(),
-            Connection::Live if s.turn.is_some() && !self.activity.is_empty() => {
-                self.activity.clone()
-            }
-            Connection::Live if s.turn.is_some() => "running".into(),
-            Connection::Live if s.closed => "closed".into(),
-            Connection::Live if s.can_stop() => "background work".into(),
-            Connection::Live => "idle".into(),
-            Connection::Lost(why) => format!("reconnecting: {why}"),
-            Connection::Ended(None) => "closed".into(),
-            Connection::Ended(Some(why)) => format!("stopped: {why}"),
-        }
     }
 }
 
@@ -254,19 +226,43 @@ impl SessionView {
 const CHROME: f32 = 20. + 48.;
 
 /// A quiet button in the session's bar.
-fn bar_button(id: &'static str, active: bool) -> Stateful<Div> {
+fn bar_button(id: &'static str, active: bool, icon: Icon, label: &'static str) -> Stateful<Div> {
+    let color = if id == "stop" {
+        theme::danger()
+    } else if active {
+        theme::text()
+    } else {
+        theme::muted()
+    };
     cards::clickable(id)
-        .px_2()
-        .py_0p5()
+        .debug_selector(move || id.into())
+        .size(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(move |_, cx| cx.new(|_| BarTip(label)).into())
         .rounded_md()
         .text_xs()
-        .text_color(if active {
-            theme::text()
-        } else {
-            theme::muted()
-        })
+        .text_color(color)
         .when(active, |b| b.bg(theme::selected()))
         .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+        .child(icons::icon(icon, 14., color))
+}
+
+struct BarTip(&'static str);
+
+impl gpui::Render for BarTip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(theme::raised())
+            .text_xs()
+            .text_color(theme::text())
+            .child(self.0)
+    }
 }
 
 #[cfg(test)]
@@ -275,6 +271,81 @@ mod tests {
     use crate::session::Key;
     use crate::session::rows::tool_view;
     use serde_json::json;
+
+    struct Header(Entity<SessionView>);
+
+    impl gpui::Render for Header {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let bar = self.0.update(cx, |view, cx| {
+                view.bar("A long session title ".repeat(20), 500., cx)
+            });
+            div().w(px(500.)).child(bar)
+        }
+    }
+
+    #[gpui::test]
+    fn icon_controls_leave_room_for_navigation_while_running(cx: &mut gpui::TestAppContext) {
+        for running in [true, false] {
+            let view = cx.new(|cx| {
+                let (_tx, rx) = async_channel::unbounded();
+                let mut view = SessionView::with_feed(
+                    "test".into(),
+                    "test".into(),
+                    crate::bench_client(),
+                    crate::subagent::Clients::default(),
+                    rx,
+                    cx,
+                );
+                view.trail.project = Some(("ev".into(), "ev".into()));
+                apply(&mut view, cx, "session", json!({"id":"test","cwd":"/tmp"}));
+                apply(&mut view, cx, "turn.start", json!({"id":"turn"}));
+                if !running {
+                    apply(
+                        &mut view,
+                        cx,
+                        "turn.end",
+                        json!({"id":"turn","status":"done"}),
+                    );
+                }
+                view
+            });
+            let (_, cx) = cx.add_window_view(|_, _| Header(view.clone()));
+            cx.update(|window, cx| window.draw(cx).clear());
+            let bar = cx.debug_bounds("session-bar").unwrap();
+            let crumbs = cx.debug_bounds("bar-crumbs").unwrap();
+            assert!(
+                crumbs.size.width >= px(200.),
+                "navigation should get the remaining width"
+            );
+            let mut right = crumbs.right();
+            for selector in [
+                "stop",
+                "fold-all",
+                "changes-toggle",
+                "timeline-toggle",
+                "inspector-toggle",
+            ] {
+                let bounds = cx.debug_bounds(selector);
+                if selector == "stop" && !running {
+                    assert!(bounds.is_none());
+                    continue;
+                }
+                let bounds = bounds.unwrap();
+                assert_eq!(bounds.size, gpui::size(px(28.), px(28.)), "{selector}");
+                assert!(bounds.left() >= right, "{selector} overlaps its neighbor");
+                assert!(
+                    bounds.right() <= bar.right() - px(24.),
+                    "{selector} overflows the header"
+                );
+                right = bounds.right();
+            }
+            let timeline = cx.debug_bounds("timeline-toggle").unwrap().center();
+            for expected in [true, false] {
+                cx.simulate_click(timeline, gpui::Modifiers::default());
+                assert_eq!(view.read_with(cx, |view, _| view.strip.open), expected);
+            }
+        }
+    }
 
     fn with_background(mut check: impl FnMut(&mut SessionView, &mut Context<SessionView>)) {
         let mut cx = gpui::TestAppContext::single();
@@ -321,14 +392,38 @@ mod tests {
     }
 
     #[test]
-    fn background_children_are_explicit_on_both_status_surfaces() {
+    fn background_children_are_explicit_in_session_details() {
         with_background(|view, _| {
             assert!(view.transcript.state.turn.is_none());
             assert!(view.transcript.state.can_stop());
-            assert_eq!(view.status(), "background work");
             let line = view.state_line();
             assert_eq!(line.word, "Running");
             assert_eq!(line.detail, "background work");
+        });
+    }
+
+    #[test]
+    fn inspector_reports_connection_state_instead_of_stale_activity() {
+        with_background(|view, _| {
+            for (connection, word, detail) in [
+                (Connection::Connecting, "Connecting", ""),
+                (
+                    Connection::Lost("offline".into()),
+                    "Reconnecting",
+                    "offline",
+                ),
+                (
+                    Connection::Ended(Some("broken stream".into())),
+                    "Stopped",
+                    "broken stream",
+                ),
+                (Connection::Ended(None), "Closed", ""),
+            ] {
+                view.connection = connection;
+                let line = view.state_line();
+                assert_eq!(line.word, word);
+                assert_eq!(line.detail, detail);
+            }
         });
     }
 
