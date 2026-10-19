@@ -46,7 +46,7 @@ func (f *fakePeers) WhoIs(context.Context, string) (tailnet.Caller, error) {
 	return tailnet.Caller{}, nil
 }
 
-func (f *fakePeers) ask(_ context.Context, url string) (*Host, bool) {
+func (f *fakePeers) ask(_ context.Context, url string) (*Info, bool) {
 	if f.block != nil {
 		f.entered <- struct{}{}
 		<-f.block
@@ -57,7 +57,7 @@ func (f *fakePeers) ask(_ context.Context, url string) (*Host, bool) {
 	if !f.live[url] {
 		return nil, false
 	}
-	return &Host{OS: "linux", CPUs: 16, Load1: 0.4}, true
+	return &Info{API: API, Build: "v1", Host: &Host{OS: "linux", CPUs: 16, Load1: 0.4}}, true
 }
 
 // probes returns the URLs asked since the last call.
@@ -115,7 +115,7 @@ func TestDiscoveryKeepsTheHostAndRemembersThePort(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := xps(t, machines)
-	if m.URL != xps7448 || m.Host == nil || m.Host.CPUs != 16 {
+	if m.URL != xps7448 || m.Host == nil || m.Host.CPUs != 16 || m.Build != "v1" {
 		t.Fatalf("xps = %+v", m)
 	}
 	if asked := f.probes(); len(asked) != len(Ports) {
