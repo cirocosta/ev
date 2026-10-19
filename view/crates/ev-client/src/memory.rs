@@ -28,6 +28,9 @@ pub struct MemoryList {
     pub project: String,
     /// Consolidation's last change of a fact, by the fact it changed.
     pub tidied: std::collections::HashMap<String, Tidy>,
+    /// For each forgotten fact listed that consolidation merged into
+    /// another, that fact.
+    pub replaced: std::collections::HashMap<String, String>,
 }
 
 /// Consolidation's last change of a fact: why, and the facts it merged
@@ -90,9 +93,10 @@ pub struct Proposal {
 
 impl Client {
     /// The facts a session sees: its own, its project's, and the
-    /// machine's. `None` from a server that keeps no memory.
+    /// machine's, forgotten ones too. `None` from a server that keeps no
+    /// memory.
     pub fn session_memory(&self, session: &str) -> Result<Option<MemoryList>, Error> {
-        optional(self.get_json(&format!("/v1/memory?session={session}")))
+        optional(self.get_json(&format!("/v1/memory?session={session}&all=1")))
     }
 
     /// The facts of the machine, or of a project by key. `None` from a
