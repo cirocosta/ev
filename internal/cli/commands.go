@@ -25,6 +25,8 @@ Commands:
   /effort LEVEL   switch the reasoning effort from the next turn on
   /goal OBJECTIVE keep working toward it across turns until Jev
                   verifies it; /goal pause, resume, or clear
+  /voice          talk to this session through the microphone; /voice
+                  status, mute, unmute, or off. Approvals stay typed
   /quit           detach; the session keeps running
   /help           show this help
 `
@@ -52,6 +54,8 @@ func (s *attachment) command(line string) {
 		s.configure(fields[0], fields[1:])
 	case "/goal":
 		s.goal(strings.TrimSpace(strings.TrimPrefix(line, "/goal")))
+	case "/voice":
+		s.voiceCommand(fields[1:])
 	default:
 		s.ui.print("ev: unknown command %s; /help lists them\n", fields[0])
 	}
