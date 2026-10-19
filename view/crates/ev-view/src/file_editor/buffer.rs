@@ -1,46 +1,238 @@
+use std::collections::VecDeque;
+use std::ops::Range;
+
 use unicode_segmentation::UnicodeSegmentation;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Snapshot {
-    text: String,
-    cursor: usize,
+/// Undo steps kept; older ones are dropped.
+const HISTORY: usize = 100;
+
+/// One replacement in the text: what it removed at `at`, and what it put
+/// there.
+struct Edit {
+    at: usize,
+    removed: String,
+    inserted: String,
 }
 
-#[derive(Default)]
+/// What one undo reverts: an insert block, or one normal command.
+struct Step {
+    edits: Vec<Edit>,
+    /// where the cursor goes back to on undo, and on to on redo.
+    before: usize,
+    after: usize,
+}
+
+impl Step {
+    fn at(cursor: usize) -> Self {
+        Self {
+            edits: Vec::new(),
+            before: cursor,
+            after: cursor,
+        }
+    }
+
+    /// adds an edit, folding it into the last one when it replaces the end
+    /// of what that one inserted, as typing, backspacing and composing do.
+    fn push(&mut self, edit: Edit) {
+        if let Some(last) = self.edits.last_mut()
+            && edit.at >= last.at
+            && edit.at + edit.removed.len() == last.at + last.inserted.len()
+        {
+            last.inserted.truncate(edit.at - last.at);
+            last.inserted.push_str(&edit.inserted);
+            if last.removed == last.inserted {
+                self.edits.pop();
+            }
+            return;
+        }
+        self.edits.push(edit);
+    }
+}
+
 pub struct Buffer {
-    pub text: String,
+    text: String,
+    /// the offset each line starts at, the first always 0.
+    lines: Vec<usize>,
+    /// counts changes to the text.
+    revision: u64,
     pub cursor: usize,
     pub insert: bool,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
-    block: Option<Snapshot>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
+    /// the step an insert block is building.
+    block: Option<Step>,
     pending: String,
     goal: Option<usize>,
 }
 
+impl Default for Buffer {
+    fn default() -> Self {
+        Self::new(String::new())
+    }
+}
+
 impl Buffer {
     pub fn new(text: String) -> Self {
+        let lines = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
         Self {
             text,
-            ..Self::default()
+            lines,
+            revision: 0,
+            cursor: 0,
+            insert: false,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            block: None,
+            pending: String::new(),
+            goal: None,
         }
     }
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            text: self.text.clone(),
-            cursor: self.cursor,
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// how many lines the text has; an empty text has one.
+    pub fn rows(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// the line an offset is on, from 0.
+    pub fn row(&self, offset: usize) -> usize {
+        self.lines.partition_point(|&start| start <= offset) - 1
+    }
+
+    pub fn row_start(&self, row: usize) -> usize {
+        self.lines[row]
+    }
+
+    /// where a line's text ends, before its "\n".
+    pub fn row_end(&self, row: usize) -> usize {
+        self.lines
+            .get(row + 1)
+            .map_or(self.text.len(), |next| next - 1)
+    }
+
+    pub fn line_start(&self, offset: usize) -> usize {
+        self.row_start(self.row(offset))
+    }
+
+    pub fn line_end(&self, offset: usize) -> usize {
+        self.row_end(self.row(offset))
+    }
+
+    /// the start of the line above or below the one `offset` is on.
+    pub fn adjacent(&self, offset: usize, down: bool) -> Option<usize> {
+        let row = self.row(offset);
+        let row = if down { row + 1 } else { row.checked_sub(1)? };
+        self.lines.get(row).copied()
+    }
+
+    /// the offset `column` graphemes into the line starting at `start`,
+    /// or the line's end when it is shorter.
+    pub fn column_offset(&self, start: usize, column: usize) -> usize {
+        let end = self.line_end(start);
+        start
+            + self.text[start..end]
+                .grapheme_indices(true)
+                .nth(column)
+                .map_or(end - start, |(i, _)| i)
+    }
+
+    /// an offset made safe to slice at: within the text, on a character.
+    pub fn clamp_offset(&self, offset: usize) -> usize {
+        let mut offset = offset.min(self.text.len());
+        while !self.text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    }
+
+    // boundaries come from the text next to the offset: segmenting from
+    // the far end of a large file cost about 10 ms a keystroke.
+    /// the grapheme boundary before `offset`.
+    pub fn previous_at(&self, offset: usize) -> usize {
+        self.text[..offset]
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+
+    /// the grapheme boundary after `offset`.
+    pub fn next_at(&self, offset: usize) -> usize {
+        self.text[offset..]
+            .graphemes(true)
+            .next()
+            .map_or(offset, |g| offset + g.len())
+    }
+
+    /// replaces `range` with `text`, as one edit of the insert block or a
+    /// step of its own. returns whether the text changed.
+    pub fn splice(&mut self, range: Range<usize>, text: &str) -> bool {
+        if self.text[range.clone()] == *text {
+            return false;
+        }
+        let edit = Edit {
+            at: range.start,
+            removed: self.text[range.clone()].to_owned(),
+            inserted: text.to_owned(),
+        };
+        self.replace(range, text);
+        if let Some(step) = self.block.as_mut() {
+            step.push(edit);
+        } else {
+            let mut step = Step::at(self.cursor);
+            step.push(edit);
+            self.commit(step);
+        }
+        true
+    }
+
+    /// replaces text without recording it, keeping line starts in step.
+    fn replace(&mut self, range: Range<usize>, text: &str) {
+        let first = self.lines.partition_point(|&s| s <= range.start);
+        let last = self.lines.partition_point(|&s| s <= range.end);
+        let starts: Vec<usize> = text
+            .match_indices('\n')
+            .map(|(i, _)| range.start + i + 1)
+            .collect();
+        let after = first + starts.len();
+        self.lines.splice(first..last, starts);
+        for start in &mut self.lines[after..] {
+            *start = *start - range.len() + text.len();
+        }
+        self.text.replace_range(range, text);
+        self.revision += 1;
+    }
+
+    fn commit(&mut self, step: Step) {
+        if step.edits.is_empty() {
+            return;
+        }
+        if self.undo.len() >= HISTORY {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(step);
+        self.redo.clear();
+    }
+
+    /// runs a normal command's edits as one undo step.
+    fn change(&mut self, edit: impl FnOnce(&mut Self)) {
+        self.block = Some(Step::at(self.cursor));
+        edit(self);
+        if let Some(step) = self.block.take() {
+            self.commit(step);
         }
     }
-    fn restore(&mut self, s: Snapshot) {
-        self.text = s.text;
-        self.cursor = s.cursor;
-        self.clamp();
-    }
+
     pub fn clamp(&mut self) {
-        self.cursor = self.cursor.min(self.text.len());
-        while !self.text.is_char_boundary(self.cursor) {
-            self.cursor -= 1;
-        }
+        self.cursor = self.clamp_offset(self.cursor);
     }
     fn clamp_normal(&mut self) {
         self.clamp();
@@ -52,28 +244,20 @@ impl Buffer {
         &self.pending
     }
     pub fn start(&self) -> usize {
-        self.text[..self.cursor].rfind('\n').map_or(0, |i| i + 1)
+        self.line_start(self.cursor)
     }
     pub fn end(&self) -> usize {
-        self.text[self.cursor..]
-            .find('\n')
-            .map_or(self.text.len(), |i| self.cursor + i)
+        self.line_end(self.cursor)
     }
-    pub fn previous(&self) -> usize {
-        self.text[..self.cursor]
-            .grapheme_indices(true)
-            .next_back()
-            .map_or(0, |(i, _)| i)
+    fn previous(&self) -> usize {
+        self.previous_at(self.cursor)
     }
-    pub fn next(&self) -> usize {
-        self.text[self.cursor..]
-            .graphemes(true)
-            .next()
-            .map_or(self.cursor, |s| self.cursor + s.len())
+    fn next(&self) -> usize {
+        self.next_at(self.cursor)
     }
     pub fn enter(&mut self) {
         if !self.insert {
-            self.block = Some(self.snapshot());
+            self.block = Some(Step::at(self.cursor));
             self.insert = true;
         }
     }
@@ -81,71 +265,45 @@ impl Buffer {
         let was_insert = self.insert;
         self.insert = false;
         self.pending.clear();
-        if let Some(s) = self.block.take() {
-            self.record(s);
+        if let Some(step) = self.block.take() {
+            self.commit(step);
         }
         if was_insert && self.cursor > self.start() {
             self.cursor = self.previous();
         }
     }
-    fn record(&mut self, s: Snapshot) {
-        if s.text != self.text {
-            if self.undo.len() >= 100 {
-                self.undo.remove(0);
-            }
-            self.undo.push(s);
-            self.redo.clear();
-        }
-    }
     pub fn undo(&mut self, redo: bool) {
-        let s = if redo {
-            self.redo.pop()
-        } else {
-            self.undo.pop()
-        };
-        if let Some(s) = s {
-            let now = self.snapshot();
-            if redo {
-                self.undo.push(now);
-            } else {
-                self.redo.push(now);
+        if redo {
+            let Some(mut step) = self.redo.pop() else {
+                return;
+            };
+            for e in &step.edits {
+                self.replace(e.at..e.at + e.removed.len(), &e.inserted);
             }
-            self.restore(s);
+            step.before = std::mem::replace(&mut self.cursor, step.after);
+            self.undo.push_back(step);
+        } else {
+            let Some(mut step) = self.undo.pop_back() else {
+                return;
+            };
+            for e in step.edits.iter().rev() {
+                self.replace(e.at..e.at + e.inserted.len(), &e.removed);
+            }
+            step.after = std::mem::replace(&mut self.cursor, step.before);
+            self.redo.push(step);
         }
+        self.clamp();
     }
+    /// moves to the start of a line, counted from 1.
     pub fn goto(&mut self, line: usize) {
-        self.cursor = self
-            .text
-            .match_indices('\n')
-            .take(line.saturating_sub(1))
-            .last()
-            .map_or(0, |(i, _)| i + 1);
-        if line <= 1 {
-            self.cursor = 0;
-        }
+        self.cursor = self.row_start(line.saturating_sub(1).min(self.rows() - 1));
     }
     fn vertical(&mut self, down: bool) {
         let column = self.text[self.start()..self.cursor].graphemes(true).count();
         let column = *self.goal.get_or_insert(column);
-        let start = if down {
-            if self.end() == self.text.len() {
-                return;
-            }
-            self.end() + 1
-        } else {
-            if self.start() == 0 {
-                return;
-            }
-            self.text[..self.start() - 1]
-                .rfind('\n')
-                .map_or(0, |i| i + 1)
-        };
-        let line = self.text[start..].split('\n').next().unwrap_or("");
-        self.cursor = start
-            + line
-                .grapheme_indices(true)
-                .nth(column)
-                .map_or(line.len(), |(i, _)| i);
+        if let Some(start) = self.adjacent(self.cursor, down) {
+            self.cursor = self.column_offset(start, column);
+        }
     }
     // words are searched from the cursor outward, not collected for the
     // whole file on each press.
@@ -164,23 +322,21 @@ impl Buffer {
         };
     }
     fn delete_line(&mut self) {
-        let start = self.start();
-        let end = self.end();
-        let range = if end < self.text.len() {
-            start..end + 1
-        } else if start > 0 {
-            start - 1..end
-        } else {
-            start..end
+        let row = self.row(self.cursor);
+        let range = match self.lines.get(row + 1) {
+            Some(&next) => self.lines[row]..next,
+            // the last line takes the line ending before it.
+            None if row > 0 => self.row_end(row - 1)..self.text.len(),
+            None => 0..self.text.len(),
         };
-        self.text.replace_range(range.clone(), "");
         self.cursor = range.start;
+        self.splice(range, "");
     }
     fn prefix(&mut self, key: &str) {
         let pending = std::mem::take(&mut self.pending);
         match (pending.as_str(), key) {
             ("g", "g") => self.cursor = 0,
-            ("d", "d") => self.delete_line(),
+            ("d", "d") => self.change(Self::delete_line),
             _ => {}
         }
     }
@@ -213,9 +369,7 @@ impl Buffer {
             return self.ex(key);
         }
         if !self.pending.is_empty() {
-            let before = self.snapshot();
             self.prefix(key);
-            self.record(before);
             self.clamp_normal();
             return false;
         }
@@ -228,7 +382,7 @@ impl Buffer {
             "$" => self.cursor = self.end(),
             "w" => self.word(false),
             "b" => self.word(true),
-            "G" => self.cursor = self.text.rfind('\n').map_or(0, |i| i + 1),
+            "G" => self.cursor = self.row_start(self.rows() - 1),
             "g" | "d" => self.pending = key.into(),
             "i" => self.enter(),
             "a" => {
@@ -238,15 +392,13 @@ impl Buffer {
             "o" | "O" => {
                 self.enter();
                 let at = if key == "o" { self.end() } else { self.start() };
-                self.text.insert(at, '\n');
+                self.splice(at..at, "\n");
                 self.cursor = at + usize::from(key == "o");
             }
-            "x" => {
-                let before = self.snapshot();
-                let end = self.next().min(self.end());
-                self.text.replace_range(self.cursor..end, "");
-                self.record(before);
-            }
+            "x" => self.change(|b| {
+                let end = b.next().min(b.end());
+                b.splice(b.cursor..end, "");
+            }),
             "u" => self.undo(false),
             "ctrl-r" => self.undo(true),
             ":" => self.pending = ":".into(),
@@ -317,7 +469,7 @@ mod tests {
     fn insert_block_is_one_undo() {
         let mut b = Buffer::new("hello".into());
         b.command("i");
-        b.text.insert_str(0, "new ");
+        b.splice(0..0, "new ");
         b.cursor = 4;
         b.escape();
         b.command("u");
@@ -342,7 +494,7 @@ mod tests {
     fn open_above_undo_includes_newline() {
         let mut b = Buffer::new("abc".into());
         b.command("O");
-        b.text.insert_str(0, "new");
+        b.splice(0..0, "new");
         b.escape();
         b.command("u");
         assert_eq!(b.text, "abc");
@@ -401,5 +553,89 @@ mod motion_tests {
         b.command("h");
         b.command("g");
         assert_eq!(b.cursor, 4);
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    fn starts(text: &str) -> Vec<usize> {
+        Buffer::new(text.into()).lines
+    }
+
+    #[test]
+    fn line_starts_follow_every_edit_and_undo() {
+        let mut b = Buffer::new("one\ntwo\r\nthree\n".into());
+        let edits: [(Range<usize>, &str); 5] = [
+            (0..0, "zero\n"),
+            (6..12, ""),
+            (2..2, "a\nb\nc"),
+            (0..3, "\r\n"),
+            (5..9, "x"),
+        ];
+        let mut texts = vec![b.text.clone()];
+        for (range, text) in edits {
+            b.change(|b| {
+                b.splice(range, text);
+            });
+            assert_eq!(b.lines, starts(&b.text), "after {text:?}");
+            texts.push(b.text.clone());
+        }
+        texts.pop();
+        while let Some(want) = texts.pop() {
+            b.undo(false);
+            assert_eq!(b.text, want);
+            assert_eq!(b.lines, starts(&b.text));
+        }
+    }
+
+    #[test]
+    fn a_typed_block_keeps_one_edit_of_what_it_typed() {
+        let text = "x".repeat(1 << 20);
+        let mut b = Buffer::new(text.clone());
+        b.cursor = 10;
+        b.enter();
+        for i in 0..50 {
+            b.splice(10 + i..10 + i, "ab");
+            b.splice(11 + i..12 + i, "");
+        }
+        b.escape();
+        let step = b.undo.back().unwrap();
+        assert_eq!(step.edits.len(), 1);
+        assert_eq!(step.edits[0].inserted, "a".repeat(50));
+        b.undo(false);
+        assert_eq!(b.text, text);
+        // a deleted line keeps only that line.
+        b.change(Buffer::delete_line);
+        assert_eq!(b.undo.back().unwrap().edits[0].removed.len(), 1 << 20);
+        b.undo(false);
+        b.command("x");
+        assert_eq!(b.undo.back().unwrap().edits[0].removed, "x");
+    }
+
+    #[test]
+    fn typing_and_erasing_records_nothing() {
+        let mut b = Buffer::new("abc".into());
+        b.command("a");
+        b.splice(1..1, "z");
+        b.splice(1..2, "");
+        b.escape();
+        assert!(b.undo.is_empty());
+    }
+
+    #[test]
+    fn redo_returns_the_cursor_undo_left() {
+        let mut b = Buffer::new("one\ntwo".into());
+        b.command("j");
+        b.command("x");
+        assert_eq!(b.text, "one\nwo");
+        b.command("u");
+        assert_eq!((b.text.as_str(), b.cursor), ("one\ntwo", 4));
+        b.command("g");
+        b.command("g");
+        assert_eq!(b.cursor, 0);
+        b.command("ctrl-r");
+        assert_eq!((b.text.as_str(), b.cursor), ("one\nwo", 4));
     }
 }

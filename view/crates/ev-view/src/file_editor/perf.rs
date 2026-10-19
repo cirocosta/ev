@@ -2,6 +2,7 @@
 //! frames as the reader types in the middle of it, and frames as the
 //! reader scrolls through it.
 
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext as _, EntityInputHandler, WindowHandle, point, px};
@@ -23,9 +24,7 @@ fn source() -> String {
     let mut text = String::with_capacity(1 << 20);
     let mut i = 0;
     while text.len() < 1 << 20 {
-        text.push_str(&format!(
-            "    let value_{i} = compute(value, {i}); // step\n"
-        ));
+        let _ = writeln!(text, "    let value_{i} = compute(value, {i}); // step");
         i += 1;
     }
     text
@@ -34,9 +33,7 @@ fn source() -> String {
 /// A window of the editor on the file, at `line`, drawn once.
 fn window(cx: &mut App, line: usize) -> WindowHandle<FileEditor> {
     let text = source();
-    let window = bench::window(cx, |_, cx| {
-        cx.new(|cx| FileEditor::new("big.rs", text, line, cx))
-    });
+    let window = bench::window(cx, |_, cx| cx.new(|cx| FileEditor::new(text, line, cx)));
     bench::draw(cx, window);
     window
 }
