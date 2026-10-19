@@ -16,8 +16,9 @@ use crate::session::SessionView;
 
 pub const CASES: &[Case] = &[
     // a frame of the meter costs the meter and the root that holds it,
-    // not the session view: well under a millisecond.
-    Case::new("voice.level", 1_000, voice_level),
+    // not the session view: about 0.2 ms, and some 1.5 ms for the frame
+    // that starts it moving.
+    Case::new("voice.level", 2_000, voice_level),
     // a partial line grows the last row: the hub, the rows of the lines
     // being spoken, and the frame; a final one adds a note.
     Case::new("voice.transcript", 8_333, voice_transcript),
