@@ -357,7 +357,7 @@ func TestBargeInRejectsReceivedAndBufferedAudio(t *testing.T) {
 		if err := s.playFrame(old); err != nil {
 			panic(err)
 		}
-		s.playback()
+		_ = s.playback()
 	}()
 	take(t, received)
 	// the old PCM is already received, but has not entered device.Play.
