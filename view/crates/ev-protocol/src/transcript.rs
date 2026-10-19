@@ -729,7 +729,7 @@ impl Transcript {
     }
 
     fn approval(&mut self, e: &Event) {
-        let Some(approval) = e.approval.clone() else {
+        let Some(approval) = e.approval.as_deref().cloned() else {
             return;
         };
         if let Some(turn) = self.entries.iter_mut().rev().find_map(|e| match e {
@@ -775,7 +775,7 @@ impl Transcript {
     }
 
     fn question(&mut self, e: &Event) {
-        let Some(question) = e.question.clone() else {
+        let Some(question) = e.question.as_deref().cloned() else {
             return;
         };
         if let Some(turn) = self.open_turn() {
@@ -788,7 +788,7 @@ impl Transcript {
     }
 
     fn answer(&mut self, e: &Event) {
-        let Some(answer) = e.answer.clone() else {
+        let Some(answer) = e.answer.as_deref().cloned() else {
             return;
         };
         let Some(turn) = self.open_turn() else { return };

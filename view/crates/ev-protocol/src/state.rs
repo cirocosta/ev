@@ -252,7 +252,7 @@ impl State {
                 "a parent needs a session id of 32 lowercase hex characters and a call id".into(),
             );
         }
-        self.session = session.clone();
+        self.session = (**session).clone();
         Ok(())
     }
 
@@ -346,7 +346,7 @@ impl State {
             Some(a)
                 if self.approval.is_none() && (self.turn.is_some() || !a.delegation.is_empty()) =>
             {
-                self.approval = Some(a.clone());
+                self.approval = Some((**a).clone());
                 Ok(())
             }
             _ => Err("approval outside a turn or while another waits".into()),
@@ -367,7 +367,7 @@ impl State {
     fn apply_question(&mut self, e: &Event) -> Result<(), String> {
         match &e.question {
             Some(q) if self.turn.is_some() && self.question.is_none() => {
-                self.question = Some(q.clone());
+                self.question = Some((**q).clone());
                 Ok(())
             }
             _ => Err("question outside a turn or while another waits".into()),
@@ -414,7 +414,7 @@ impl State {
     fn apply_compact(&mut self, e: &Event) -> Result<(), String> {
         match &e.compact {
             Some(c) if c.start >= self.compact.start && c.start <= self.messages => {
-                self.compact = c.clone();
+                self.compact = (**c).clone();
                 Ok(())
             }
             _ => Err("compaction outside the conversation".into()),

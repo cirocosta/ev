@@ -59,7 +59,8 @@ pub const ROLE_ASSISTANT: &str = "assistant";
 pub const ROLE_TOOL: &str = "tool";
 
 /// One entry of a session log, or a live frame when `seq` is zero.
-/// Exactly one payload is set, matching `kind`.
+/// Exactly one payload is set, matching `kind`. Large payloads that few
+/// events carry are boxed: a long log's events move and free faster.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Event {
     #[serde(default)]
@@ -69,7 +70,7 @@ pub struct Event {
     pub kind: String,
 
     #[serde(default)]
-    pub session: Option<Session>,
+    pub session: Option<Box<Session>>,
     #[serde(default)]
     pub delegation: Option<Box<DelegationChange>>,
     #[serde(default)]
@@ -77,7 +78,7 @@ pub struct Event {
     #[serde(default)]
     pub workspace_base: Option<WorkspaceBase>,
     #[serde(default)]
-    pub workspace_ready: Option<WorkspaceReady>,
+    pub workspace_ready: Option<Box<WorkspaceReady>>,
     #[serde(default)]
     pub workspace_error: Option<WorkspaceError>,
     #[serde(default)]
@@ -89,27 +90,27 @@ pub struct Event {
     #[serde(default)]
     pub message: Option<Message>,
     #[serde(default)]
-    pub approval: Option<Approval>,
+    pub approval: Option<Box<Approval>>,
     #[serde(default)]
     pub decision: Option<Decision>,
     #[serde(default)]
-    pub question: Option<Question>,
+    pub question: Option<Box<Question>>,
     #[serde(default)]
-    pub answer: Option<Answer>,
+    pub answer: Option<Box<Answer>>,
     #[serde(default)]
     pub turn_end: Option<TurnEnd>,
     #[serde(default)]
-    pub compact: Option<Compact>,
+    pub compact: Option<Box<Compact>>,
     #[serde(default)]
     pub settings: Option<Change>,
     #[serde(default)]
-    pub meta: Option<MetaChange>,
+    pub meta: Option<Box<MetaChange>>,
     #[serde(default)]
-    pub goal: Option<crate::GoalChange>,
+    pub goal: Option<Box<crate::GoalChange>>,
     /// A person's change of one of the session's facts; dropped when
     /// malformed.
     #[serde(default, deserialize_with = "lenient")]
-    pub memory: Option<Version>,
+    pub memory: Option<Box<Version>>,
     /// What a voice attachment did; dropped when malformed. Boxed to
     /// keep events small.
     #[serde(default, deserialize_with = "lenient")]
