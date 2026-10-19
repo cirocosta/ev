@@ -1,6 +1,7 @@
 package event
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -405,5 +406,6 @@ func (s *State) validDelegationMessage(m *Message) bool {
 
 // DelegationText attributes child data explicitly in model context.
 func DelegationText(d DelegationState) string {
-	return fmt.Sprintf("Subagent %s on %s (%s):\n%s", d.Child, d.Machine, d.Status, d.Text)
+	machine := cmp.Or(d.Machine, "this machine")
+	return fmt.Sprintf("Subagent %s on %s (%s):\n%s", d.Child, machine, d.Status, d.Text)
 }
