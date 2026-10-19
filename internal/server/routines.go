@@ -128,7 +128,7 @@ func (h *handler) deleteRoutine(w http.ResponseWriter, r *http.Request) {
 	if !ok || !decode(w, r, &request) {
 		return
 	}
-	routineDone(w, rc.Jobs.Delete(r.Context(), request.ID))
+	done(w, rc.Jobs.Delete(r.Context(), request.ID))
 }
 
 // runRoutine runs a routine now, whatever its schedule; the session
@@ -140,7 +140,7 @@ func (h *handler) runRoutine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := rc.Runs.RunNow(request.ID); err != nil {
-		routineDone(w, err)
+		failWith(w, err)
 		return
 	}
 	if rc.Wake != nil {
@@ -172,12 +172,4 @@ func (h *handler) previewRoutine(w http.ResponseWriter, r *http.Request) {
 		at = next
 	}
 	reply(w, out)
-}
-
-func routineDone(w http.ResponseWriter, err error) {
-	if errors.Is(err, routine.ErrNoJob) {
-		fail(w, http.StatusNotFound, CodeNotFound, err)
-		return
-	}
-	done(w, err)
 }

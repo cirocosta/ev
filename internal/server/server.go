@@ -599,11 +599,16 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func done(w http.ResponseWriter, err error) {
+	replyOr(w, struct{}{}, err)
+}
+
+// replyOr answers v, or fails with err when it is not nil.
+func replyOr(w http.ResponseWriter, v any, err error) {
 	if err != nil {
 		failWith(w, err)
 		return
 	}
-	reply(w, struct{}{})
+	reply(w, v)
 }
 
 func reply(w http.ResponseWriter, v any) {
@@ -612,9 +617,14 @@ func reply(w http.ResponseWriter, v any) {
 }
 
 func failWith(w http.ResponseWriter, err error) {
+	var similar *memory.Similar
 	switch {
-	case errors.Is(err, session.ErrNotFound), errors.Is(err, tailnet.ErrUnavailable):
+	case errors.Is(err, session.ErrNotFound), errors.Is(err, tailnet.ErrUnavailable),
+		errors.Is(err, memory.ErrNotFound), errors.Is(err, notify.ErrNotFound),
+		errors.Is(err, routine.ErrNoJob):
 		fail(w, http.StatusNotFound, CodeNotFound, err)
+	case errors.As(err, &similar):
+		fail(w, http.StatusConflict, CodeSimilar, err)
 	case errors.Is(err, session.ErrNotController):
 		fail(w, http.StatusConflict, CodeNotController, err)
 	case errors.Is(err, session.ErrClosed):

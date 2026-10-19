@@ -107,7 +107,7 @@ func (h *handler) dismissNotification(w http.ResponseWriter, r *http.Request) {
 	if !ok || !decode(w, r, &request) {
 		return
 	}
-	notFound(w, c.Dismiss(request.ID))
+	done(w, c.Dismiss(request.ID))
 }
 
 // act runs an action of a notification on its session, as the session's
@@ -121,7 +121,7 @@ func (h *handler) act(w http.ResponseWriter, r *http.Request) {
 	client := r.Header.Get(HeaderClient)
 	n, found := c.Get(request.ID)
 	if !found {
-		notFound(w, notify.ErrNotFound)
+		failWith(w, notify.ErrNotFound)
 		return
 	}
 	i := slices.IndexFunc(n.Actions, func(a notify.Action) bool { return a.ID == request.Action })
@@ -137,7 +137,7 @@ func (h *handler) act(w http.ResponseWriter, r *http.Request) {
 	action := n.Actions[i]
 	switch action.Effect {
 	case notify.EffectDismiss:
-		notFound(w, c.Dismiss(n.ID))
+		done(w, c.Dismiss(n.ID))
 		return
 	case notify.EffectOpen:
 		c.Read([]string{n.ID}, false)
@@ -179,14 +179,6 @@ func perform(s *session.Session, client string, a notify.Action) error {
 		return s.Goal(client, event.GoalChange{Action: event.GoalClear})
 	}
 	return errors.New("the action has an effect this server does not run")
-}
-
-func notFound(w http.ResponseWriter, err error) {
-	if errors.Is(err, notify.ErrNotFound) {
-		fail(w, http.StatusNotFound, CodeNotFound, err)
-		return
-	}
-	done(w, err)
 }
 
 // verdicts lists Jev's verdicts on a session's turns.

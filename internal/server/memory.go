@@ -150,7 +150,7 @@ func (h *handler) memoryAdd(w http.ResponseWriter, r *http.Request) {
 	by := event.FactSource{Client: client}
 	if request.Level != event.LevelSession {
 		v, err := store.Add(request.Draft, by, request.Force)
-		memoryReply(w, v.Fact, err)
+		replyOr(w, v.Fact, err)
 		return
 	}
 	s, err := h.config.Sessions.Get(request.Scope)
@@ -160,7 +160,7 @@ func (h *handler) memoryAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	by.Machine = store.Machine
 	f, err := s.AddFact(request.Draft, by, request.Force)
-	memoryReply(w, f, err)
+	replyOr(w, f, err)
 }
 
 func (h *handler) memoryChange(w http.ResponseWriter, r *http.Request) {
@@ -184,12 +184,12 @@ func (h *handler) memoryChange(w http.ResponseWriter, r *http.Request) {
 		}
 		if sessionFact(s, id) {
 			f, err := h.changeSession(s, id, request, by)
-			memoryReply(w, f, err)
+			replyOr(w, f, err)
 			return
 		}
 	}
 	f, err := h.changeStored(store, id, request, by)
-	memoryReply(w, f, err)
+	replyOr(w, f, err)
 }
 
 // sessionFact reports whether s holds the fact with id, forgotten or
@@ -322,21 +322,6 @@ func (h *handler) memoryWatch(w http.ResponseWriter, r *http.Request) {
 	follow(r.Context(), out, watcher.C, func() event.Version { return event.Version{} })
 }
 
-// memoryReply answers a change with the fact as it is now.
-func memoryReply(w http.ResponseWriter, f event.Fact, err error) {
-	var similar *memory.Similar
-	switch {
-	case errors.As(err, &similar):
-		fail(w, http.StatusConflict, CodeSimilar, err)
-	case errors.Is(err, memory.ErrNotFound):
-		fail(w, http.StatusNotFound, CodeNotFound, err)
-	case err != nil:
-		failWith(w, err)
-	default:
-		reply(w, f)
-	}
-}
-
 // Proposals answers GET /v1/memory/proposals: the open proposals of
 // consolidation, oldest first.
 type Proposals struct {
@@ -388,7 +373,7 @@ func (h *handler) memoryDecide(w http.ResponseWriter, r *http.Request) {
 			p,
 			event.FactSource{Client: client, Machine: store.Machine},
 		); err != nil {
-			memoryReply(w, event.Fact{}, err)
+			failWith(w, err)
 			return
 		}
 	}

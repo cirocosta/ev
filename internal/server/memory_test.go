@@ -129,6 +129,9 @@ func TestMemoryEndpointsEditFactsAtEveryLevel(t *testing.T) {
 	if len(history.Versions) != 2 || history.Versions[1].Change != event.ChangeForget {
 		t.Fatalf("history = %+v", history.Versions)
 	}
+	if code := getJSON(t, h, "/v1/memory/facts/m0000000000/history", nil); code != 404 {
+		t.Fatalf("history of an unknown fact = %d", code)
+	}
 	first := history.Versions[0].Updated
 	restored := decodeFact(t, post(t, h, "/v1/memory/facts/"+ours.ID,
 		ChangeFactRequest{Session: id, Revert: &first}))
