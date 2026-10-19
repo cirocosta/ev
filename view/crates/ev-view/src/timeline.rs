@@ -29,6 +29,8 @@ const CHAR_WIDTH: f32 = 6.;
 const CRUMB_CHARS: usize = 36;
 /// The narrowest zoom, in milliseconds of the axis.
 const MIN_WINDOW: f64 = 50.;
+/// The narrowest break that paints, in pixels.
+const BREAK_MIN: f32 = 6.;
 
 /// What the panel shows and where the reader is in it.
 #[derive(Debug, Default)]
@@ -538,23 +540,36 @@ fn paint_chart(
         if brk.end < start || brk.start > end {
             continue;
         }
-        paint_break(b, (x(brk.start), x(brk.end)), &brk.label, window, cx);
+        let (x0, x1) = (x(brk.start), x(brk.end));
+        // a break too narrow for its two hairlines shows nothing.
+        if x1 - x0 < BREAK_MIN {
+            continue;
+        }
+        paint_break(b, (x0, x1), &brk.label, window, cx);
     }
     for (row, spans) in chart.rows.iter().enumerate() {
         let first = spans.partition_point(|&i| chart.spans[i].end < start);
-        let mut last_px = f32::MIN;
+        let mut run = Run::default();
         for &i in &spans[first..] {
             let span = &chart.spans[i];
             if span.start > end {
                 break;
             }
             let (x0, x1) = (x(span.start).max(-2.), x(span.end).min(width + 2.));
-            // slivers that fall on a pixel already painted add nothing.
-            if x1 - x0 < 1. && x0.floor() <= last_px {
+            let hovered = hover == Some(Hover::Span(i));
+            // narrow spans that touch paint as runs of a few pixels, each
+            // in the color of the kind that takes most of it, so a
+            // zoomed-out chart paints a bounded number of quads a row
+            // rather than one per span.
+            if x1 - x0 < NARROW && !hovered {
+                if !run.extend(x0, x1, span.kind) {
+                    run.paint(b, row, window, cx);
+                    run = Run::new(x0, x1, span.kind);
+                }
                 continue;
             }
-            last_px = x1.ceil();
-            let hovered = hover == Some(Hover::Span(i));
+            run.paint(b, row, window, cx);
+            run = Run::default();
             paint_span(
                 b,
                 row,
@@ -574,6 +589,52 @@ fn paint_chart(
                 paint_cached(b, row, (x0, x1), &call.usage, window);
             }
         }
+        run.paint(b, row, window, cx);
+    }
+}
+
+/// Spans narrower than this, in pixels, merge with the narrow spans they
+/// touch, into runs at most [`RUN`] wide.
+const NARROW: f32 = 3.;
+const RUN: f32 = 4.;
+
+/// Narrow spans that touch, painted as one.
+#[derive(Default)]
+struct Run {
+    x0: f32,
+    x1: f32,
+    /// Pixels of the run by kind; empty while there is no run.
+    kinds: Vec<(Kind, f32)>,
+}
+
+impl Run {
+    fn new(x0: f32, x1: f32, kind: Kind) -> Self {
+        Self {
+            x0,
+            x1,
+            kinds: vec![(kind, x1 - x0)],
+        }
+    }
+
+    /// Adds a span that touches the run and keeps it narrow; false when
+    /// it does not.
+    fn extend(&mut self, x0: f32, x1: f32, kind: Kind) -> bool {
+        if self.kinds.is_empty() || x0 > self.x1 + 1. || x1 - self.x0 > RUN {
+            return false;
+        }
+        self.x1 = self.x1.max(x1);
+        match self.kinds.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, px)) => *px += x1 - x0,
+            None => self.kinds.push((kind, x1 - x0)),
+        }
+        true
+    }
+
+    fn paint(&self, b: Bounds<Pixels>, row: usize, window: &mut Window, cx: &mut App) {
+        let Some(&(kind, _)) = self.kinds.iter().max_by(|a, c| a.1.total_cmp(&c.1)) else {
+            return;
+        };
+        paint_span(b, row, (self.x0, self.x1), kind, "", false, window, cx);
     }
 }
 
@@ -805,10 +866,8 @@ mod tests {
 
     #[test]
     fn panning_stays_on_the_axis() {
-        let chart = Chart {
-            length: 1000.,
-            ..Chart::default()
-        };
+        let mut chart = Chart::default();
+        chart.length = 1000.;
         let mut panel = Panel::default();
         assert!(!panel.pan(&chart, 10., 100.), "nothing pans unzoomed");
         panel.zoom.push((100., 200., "x".into()));
