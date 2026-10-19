@@ -18,6 +18,7 @@ pub const TYPE_TURN_END: &str = "turn.end";
 pub const TYPE_COMPACT: &str = "compact";
 pub const TYPE_CLOSE: &str = "close";
 pub const TYPE_SETTINGS: &str = "settings";
+pub const TYPE_META: &str = "meta";
 
 // live-only frames: no sequence number, never persisted, may be missed.
 pub const TYPE_STATUS: &str = "status";
@@ -25,6 +26,12 @@ pub const TYPE_TEXT: &str = "text";
 pub const TYPE_LIVE: &str = "live";
 pub const TYPE_CONTROL: &str = "control";
 pub const TYPE_PING: &str = "ping";
+
+/// Whether a turn that ended with `status` failed: Go writes `error`;
+/// older viewers and fixtures say `failed`.
+pub fn turn_failed(status: &str) -> bool {
+    status == "error" || status == "failed"
+}
 
 // input delivery modes.
 pub const STEER: &str = "steer";
@@ -69,6 +76,8 @@ pub struct Event {
     pub compact: Option<Compact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Change>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<MetaChange>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
@@ -120,6 +129,55 @@ pub struct Change {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub effort: String,
+}
+
+/// A person's edit of what names a session. `None` keeps a field, and an
+/// empty one clears it, so that the label routine's shows again. The
+/// server fills in the client.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetaChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client: String,
+}
+
+/// What people set of a session; it wins over the label routine's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Meta {
+    pub title: Option<Edited>,
+    pub description: Option<Edited>,
+}
+
+impl Meta {
+    /// Applies a person's change made at `time`.
+    pub fn edit(&mut self, change: &MetaChange, time: Time) {
+        let field = |old: &mut Option<Edited>, text: &Option<String>| match text.as_deref() {
+            None => {}
+            Some("") => *old = None,
+            Some(text) => {
+                *old = Some(Edited {
+                    text: text.to_string(),
+                    client: change.client.clone(),
+                    time: Some(time),
+                });
+            }
+        };
+        field(&mut self.title, &change.title);
+        field(&mut self.description, &change.description);
+    }
+}
+
+/// Text a person set, the client that set it, and when.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Edited {
+    pub text: String,
+    pub client: String,
+    pub time: Option<Time>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

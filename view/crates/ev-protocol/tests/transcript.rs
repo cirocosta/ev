@@ -642,3 +642,34 @@ fn inputs_keep_their_reviews() {
     assert_eq!((input.as_str(), review.summary.as_str()), ("a", "s"));
     assert_eq!(review.comments[0].anchor, "diff:c1:2-3");
 }
+
+#[test]
+fn meta_edits_fold_one_field_at_a_time() {
+    let events = [
+        event(
+            r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s1","cwd":"/tmp"}}"#,
+        ),
+        event(
+            r#"{"seq":2,"time":"2026-10-19T10:00:01Z","type":"input","input":{"id":"i","text":"fix it","mode":"queue"}}"#,
+        ),
+        event(
+            r#"{"seq":3,"time":"2026-10-19T10:00:02Z","type":"meta","meta":{"title":"Mine","description":"For tabs.","client":"view"}}"#,
+        ),
+        event(r#"{"seq":4,"time":"2026-10-19T10:00:03Z","type":"meta","meta":{"title":""}}"#),
+        event(r#"{"seq":5,"time":"2026-10-19T10:00:04Z","type":"meta","meta":{}}"#),
+    ];
+    let t = Transcript::from_events(&events[..3]);
+    let meta = &t.state.meta;
+    assert_eq!(meta.title.as_ref().map(|e| e.text.as_str()), Some("Mine"));
+    assert_eq!(meta.title.as_ref().map(|e| e.client.as_str()), Some("view"));
+    let t = Transcript::from_events(&events);
+    assert_eq!(t.state.title, "fix it");
+    assert!(t.state.meta.title.is_none());
+    assert_eq!(
+        t.state.meta.description.as_ref().map(|e| e.text.as_str()),
+        Some("For tabs.")
+    );
+    // an empty change is refused and noted, as Go refuses it.
+    assert!(t.entries.iter().any(|e| matches!(e, Entry::Note(_))));
+    assert_eq!(t.state.last_seq, 5);
+}
