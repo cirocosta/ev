@@ -320,7 +320,7 @@ impl SessionView {
                 .flex()
                 .flex_col()
                 .child(card)
-                .child(crate::voice::delegation(&status))
+                .child(crate::voice::delegation(status))
                 .into_any_element();
         }
         let whole = review::Spot {

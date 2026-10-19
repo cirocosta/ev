@@ -424,7 +424,7 @@ impl Root {
         let (hover, menu_key) = (Hover::Session(key.clone()), key);
         let archive = (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx));
         let stale = self.stale(&machine);
-        let voice = self.voice_mark(&machine, &s.id, cx);
+        let voice = self.voice_mark(&s.id, cx);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .group("session-row")
             .when(stale, |row| row.opacity(0.55))
@@ -487,9 +487,9 @@ impl Root {
     }
 
     /// The mark of the session the voice is on.
-    fn voice_mark(&self, machine: &str, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+    fn voice_mark(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
         let voice = self.voice.as_ref()?.read(cx);
-        let state = voice.on(machine, id).filter(|s| s.attached())?;
+        let state = voice.on(id).filter(|s| s.attached())?;
         Some(crate::voice::sidebar_mark(
             state.status == ev_client::VOICE_MUTED,
         ))

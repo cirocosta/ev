@@ -2,8 +2,7 @@
 //! the keys and the menu, its bar, the lines spoken as they come, and the
 //! status of the work it delegated.
 
-use ev_client::{REQUEST_DONE, REQUEST_FAILED, REQUEST_RUNNING, VOICE_MUTED};
-use std::collections::HashMap;
+use ev_client::{REQUEST_DONE, REQUEST_FAILED, REQUEST_RUNNING, VOICE_MUTED, VoiceLine};
 
 use gpui::{AnyElement, Context, Entity, Subscription};
 
@@ -51,7 +50,7 @@ impl SessionView {
         let Some(hub) = self.hub() else {
             return Here::Off;
         };
-        match hub.read(cx).on(&self.machine, &self.id) {
+        match hub.read(cx).on(&self.id) {
             Some(s) if s.status == VOICE_MUTED => Here::Muted,
             Some(s) if s.attached() => Here::Live,
             _ => Here::Off,
@@ -61,28 +60,29 @@ impl SessionView {
     /// Takes the lines being spoken here and the status of the work the
     /// voice delegated, when they changed.
     fn voice_changed(&mut self, cx: &mut Context<Self>) {
-        let (lines, requests): (_, HashMap<String, String>) =
-            self.hub().map_or_else(Default::default, |hub| {
-                let voice = hub.read(cx);
-                match voice.on(&self.machine, &self.id) {
-                    Some(_) => (
-                        voice.lines.clone(),
-                        voice
-                            .requests
-                            .iter()
-                            .map(|(input, r)| (input.clone(), r.status.clone()))
-                            .collect(),
-                    ),
-                    None => Default::default(),
-                }
-            });
+        let Some(hub) = self.hub().cloned() else {
+            return;
+        };
+        let voice = hub.read(cx);
+        let here = voice.on(&self.id).is_some();
         // a delegation that stopped being reported keeps its last status.
-        if !requests.is_empty() && requests != self.voice_requests {
-            self.voice_requests = requests;
+        let requests = &voice.requests;
+        let reported = here
+            && !requests.is_empty()
+            && (requests.len() != self.voice_requests.len()
+                || requests
+                    .iter()
+                    .any(|(input, r)| self.voice_requests.get(input) != Some(&r.status)));
+        if reported {
+            self.voice_requests = requests
+                .iter()
+                .map(|(input, r)| (input.clone(), r.status.clone()))
+                .collect();
             self.relayout(false);
         }
-        if lines != self.voice_lines {
-            self.voice_lines = lines;
+        let lines: &[VoiceLine] = if here { &voice.lines } else { &[] };
+        if lines != self.voice_lines.as_slice() {
+            self.voice_lines = lines.to_vec();
             self.revoice();
             self.keep_tail();
         }
@@ -119,7 +119,7 @@ impl SessionView {
             ("off" | "end" | "mute" | "unmute", Here::Off) => {
                 self.notice = Some("Voice is not on in this session".into());
             }
-            ("off" | "end", _) => hub.update(cx, super::super::voice::Voice::stop),
+            ("off" | "end", _) => hub.update(cx, Voice::stop),
             ("mute", _) => hub.update(cx, |v, cx| v.mute(true, cx)),
             ("unmute", _) => hub.update(cx, |v, cx| v.mute(false, cx)),
             (other, _) => {
@@ -218,20 +218,21 @@ impl SessionView {
     /// How far the work of a voice delegation is: how the turn that took
     /// it ended, else what the voice last said of it, else that it runs or
     /// waits.
-    pub(super) fn delegation(&self, input: &str) -> Option<String> {
-        let live = self.voice_requests.get(input);
+    pub(super) fn delegation(&self, input: &str) -> Option<&str> {
+        let live = self.voice_requests.get(input).map(String::as_str);
         if live.is_none() && !self.transcript.voice.contains_key(input) {
             return None;
         }
-        let status = match self.turn_status(input) {
-            Some(ended) => ended,
-            None => match live {
-                Some(status) => status,
-                None if self.delivered(input) => REQUEST_RUNNING,
-                None => ev_client::REQUEST_SENT,
-            },
-        };
-        Some(status.to_string())
+        let turn = self.delivering(input);
+        Some(match turn.and_then(|t| t.end.as_ref()) {
+            Some((_, end)) if end.status == ev_protocol::TURN_DONE => REQUEST_DONE,
+            Some(_) => REQUEST_FAILED,
+            None => live.unwrap_or(if turn.is_some() {
+                REQUEST_RUNNING
+            } else {
+                ev_client::REQUEST_SENT
+            }),
+        })
     }
 
     /// A prompt that a voice delegated carries a mark under it.
@@ -252,20 +253,6 @@ impl SessionView {
         }
     }
 
-    /// How the turn that delivered `input` ended, as a request status;
-    /// `None` until it ends.
-    fn turn_status(&self, input: &str) -> Option<&'static str> {
-        let (_, end) = self.delivering(input)?.end.as_ref()?;
-        Some(match end.status.as_str() {
-            ev_protocol::TURN_DONE => REQUEST_DONE,
-            _ => REQUEST_FAILED,
-        })
-    }
-
-    fn delivered(&self, input: &str) -> bool {
-        self.delivering(input).is_some()
-    }
-
     /// The turn that delivered `input`.
     fn delivering(&self, input: &str) -> Option<&ev_protocol::Turn> {
         self.transcript.turns().find(|turn| {
@@ -279,7 +266,7 @@ impl SessionView {
     pub(super) fn voice_line(&self, cx: &gpui::App) -> Option<AnyElement> {
         let hub = self.hub()?;
         let voice = hub.read(cx);
-        let state = voice.on(&self.machine, &self.id)?;
+        let state = voice.on(&self.id)?;
         state
             .attached()
             .then(|| voice::inspector_line(hub, state.status == VOICE_MUTED))
