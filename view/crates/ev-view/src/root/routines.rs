@@ -7,7 +7,9 @@ use std::collections::HashSet;
 use ev_client::{Client, Routine, RoutineSpec};
 use gpui::{AnyElement, Context, Entity, Subscription, Window, div, prelude::*, px};
 
-use super::{Entry, INDENT, Located, Root, Side, SideRow};
+use super::Root;
+use super::listing::{Entry, Keys, entries};
+use super::sidebar::{INDENT, Located, Side, SideRow, toggle};
 use crate::attention::{self, Mark};
 use crate::cards::{chevron, clickable};
 use crate::icons::{self, Icon};
@@ -160,7 +162,7 @@ impl Root {
         .rounded_md()
         .hover(|row| row.bg(theme::hover()))
         .on_click(cx.listener(move |root, _, _, cx| {
-            super::toggle(&mut root.routine_folds.open, toggled.clone());
+            toggle(&mut root.routine_folds.open, toggled.clone());
             cx.notify();
         }))
         .child(attention::dot(mark, None))
@@ -379,8 +381,8 @@ impl Root {
         let project = self.selected.as_ref().and_then(|key| {
             let s = self.listed(key)?;
             let machines = self.machines.as_ref().ok()?;
-            let all = super::entries(machines);
-            Some(super::Keys::new(&all).of(s))
+            let all = entries(machines);
+            Some(Keys::new(&all).of(s))
         });
         let mut out = Vec::new();
         if let Some(placement) = project.and_then(|p| self.placements.projects.get(&p)) {

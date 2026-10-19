@@ -8,7 +8,8 @@ use std::time::Duration;
 use gpui::{App, AppContext as _, WindowHandle, px};
 
 use super::fixture::{PROJECTS, at, machines};
-use super::{Key, Keys, Root, Seen, by_project, entries, nest};
+use super::listing::{Keys, by_project, entries, nest};
+use super::{Key, Root, Seen};
 use crate::bench::{self, Case};
 use crate::feed::MachineSessions;
 use crate::placement;

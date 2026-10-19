@@ -1,0 +1,605 @@
+//! The sidebar's rows: the projects across machines, the routines, and
+//! the cluster of machines, laid out as plain values that its list draws
+//! only while in view, and kept in place while the pointer is over it.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+
+use ev_client::SessionInfo;
+use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
+
+use super::Root;
+use super::empty::Facts;
+use super::listing::{
+    Entry, Keys, Slot, archived, by_project, entries, is_child, live_count, nest, newest, slots,
+};
+use crate::attention::{self, Mark};
+use crate::cards::drag_region;
+use crate::crumbs::Reveal;
+use crate::feed::MachineSessions;
+use crate::placement::Placement;
+use crate::theme;
+
+impl Root {
+    /// Redraws the dots as often as the moving ones drawn last ask, and
+    /// not at all when none moves.
+    pub(super) fn sync_breath(&mut self, cx: &mut Context<Self>) {
+        let want = self.frames.get();
+        if self.breath.as_ref().map(|(every, _)| *every) == want {
+            return;
+        }
+        let halos = self.halos.downgrade();
+        self.breath = want.map(|every| {
+            let task = cx.spawn(async move |_, cx| {
+                loop {
+                    cx.background_executor().timer(every).await;
+                    if halos.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            });
+            (every, task)
+        });
+    }
+
+    /// Notes that a dot of `mark` is drawn this frame.
+    pub(super) fn drawn(&self, mark: Mark) {
+        if let Some(every) = attention::frame_interval([mark]) {
+            let fastest = self.frames.get().map_or(every, |f| f.min(every));
+            self.frames.set(Some(fastest));
+        }
+    }
+
+    /// Unfolds a project or the cluster, and scrolls the sidebar there.
+    pub(super) fn reveal_place(&mut self, place: Reveal, cx: &mut Context<Self>) {
+        match &place {
+            Reveal::Project(key) => {
+                self.projects_folded = false;
+                self.opened_projects.insert(key.clone());
+            }
+            Reveal::Cluster => self.cluster_folded = false,
+        }
+        self.scroll_to = Some(place);
+        cx.notify();
+    }
+
+    /// Freezes the sidebar's order while the pointer is over it, and lets
+    /// it catch up when the pointer leaves.
+    pub(super) fn hold_order(&mut self, hovered: bool) {
+        self.frozen = None;
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        if hovered {
+            let ranks = entries(machines)
+                .iter()
+                .enumerate()
+                .map(|(i, (m, s))| ((m.to_string(), s.id.clone()), i))
+                .collect();
+            self.frozen = Some(ranks);
+        }
+    }
+
+    /// Opens the project and parent that hold a session, in both sections,
+    /// so the sidebar shows it.
+    pub(super) fn reveal(&mut self, machine: &str, id: &str) {
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        let all = entries(machines);
+        let Some(&entry) = all.iter().find(|(m, s)| *m == machine && s.id == id) else {
+            return;
+        };
+        let keys = Keys::new(&all);
+        // a nested subagent shows under its parent, in the parent's project.
+        let parent = all.iter().copied().find(|&p| is_child(entry, p));
+        let project = keys.of(parent.unwrap_or(entry).1);
+        // a machine's own list nests only under a parent on that machine.
+        let local = parent.filter(|(m, _)| *m == machine).unwrap_or(entry);
+        let local = (machine.to_string(), keys.of(local.1));
+        let closed = archived(parent.map_or(entry.1, |p| p.1));
+        let parent = parent.map(|(m, s)| (m.to_string(), s.id.clone()));
+        self.unfolded.extend(parent);
+        if closed {
+            self.archives.insert("projects".into());
+            self.archives.insert(format!("p/{project}"));
+            self.archives.insert(format!("m/{machine}"));
+            self.archives.insert(format!("m/{machine}/{}", local.1));
+        }
+        self.projects_folded = false;
+        self.opened_projects.insert(project);
+        self.opened.insert(local);
+    }
+
+    pub(super) fn sidebar(
+        &mut self,
+        scroll_to: Option<&Reveal>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let bar = drag_region("sidebar-bar").h(px(theme::BAR)).flex_none();
+        let (rows, at) = self.side_rows(scroll_to);
+        self.splice_side(rows);
+        if let Some(at) = at {
+            self.sidebar_list.scroll_to(ListOffset {
+                item_ix: at,
+                offset_in_item: px(0.),
+            });
+        }
+        let root = cx.entity().downgrade();
+        let rows = list(self.sidebar_list.clone(), move |ix, _, cx| {
+            root.update(cx, |root, cx| root.side_row(ix, cx))
+                .unwrap_or_else(|_| div().into_any_element())
+        })
+        .flex_1()
+        .pb_4();
+        let list = div()
+            .id("sidebar")
+            .on_hover(cx.listener(|root, hovered: &bool, _, cx| {
+                root.hold_order(*hovered);
+                cx.notify();
+            }))
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(rows);
+        // the root sizes the cached view; a full width follows its edge.
+        div()
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme::panel())
+            .border_r_1()
+            .border_color(theme::border())
+            .child(bar)
+            .child(list)
+            .into_any_element()
+    }
+
+    /// Has the list measure only the rows that changed. A reader whose
+    /// top row stays keeps it in place, wherever it moved.
+    pub(super) fn splice_side(&mut self, rows: Vec<SideRow>) {
+        let old = &self.side;
+        let prefix = old.iter().zip(&rows).take_while(|(a, b)| a == b).count();
+        let room = old.len().min(rows.len()) - prefix;
+        let suffix = old
+            .iter()
+            .rev()
+            .zip(rows.iter().rev())
+            .take(room)
+            .take_while(|(a, b)| a == b)
+            .count();
+        if prefix + suffix != old.len() || old.len() != rows.len() {
+            let range = prefix..old.len() - suffix;
+            let new = &rows[prefix..rows.len() - suffix];
+            let top = self.sidebar_list.logical_scroll_top();
+            let keep = old
+                .get(top.item_ix)
+                .filter(|_| range.contains(&top.item_ix))
+                .and_then(|row| new.iter().position(|r| r == row))
+                .map(|at| ListOffset {
+                    item_ix: prefix + at,
+                    offset_in_item: top.offset_in_item,
+                });
+            self.sidebar_list.splice(range, new.len());
+            if let Some(top) = keep {
+                self.sidebar_list.scroll_to(top);
+            }
+        }
+        self.side = rows;
+    }
+
+    /// The sidebar's rows: the projects across machines, then the cluster
+    /// of machines, each under a header that folds it; and where `place`
+    /// is among them.
+    pub(super) fn side_rows(&self, place: Option<&Reveal>) -> (Vec<SideRow>, Option<usize>) {
+        let mut out = Vec::new();
+        if let Some(notice) = &self.notice {
+            out.push(SideRow::new(0., Side::Notice(notice.clone())));
+        }
+        let machines = match &self.machines {
+            Err(why) => {
+                out.push(SideRow::new(0., Side::Message(why.clone(), true)));
+                return (out, None);
+            }
+            Ok(machines) if machines.is_empty() => {
+                let looking = "Looking for ev servers".to_string();
+                out.push(SideRow::new(0., Side::Message(looking, false)));
+                return (out, None);
+            }
+            Ok(machines) => machines,
+        };
+        let at = locate(machines);
+        let mut all = entries(machines);
+        if let Some(frozen) = &self.frozen {
+            // sessions new since the pointer came keep their place at the
+            // top; the rest keep the order the reader saw.
+            all.sort_by_key(|(m, s)| {
+                frozen
+                    .get(&(m.to_string(), s.id.clone()))
+                    .map_or(0, |i| i + 1)
+            });
+        }
+        let keys = Keys::new(&all);
+        let needing = self.needing(&all);
+        // the empty pane draws after the sidebar and says the same.
+        *self.facts.borrow_mut() = Some(Facts {
+            waiting: needing,
+            start: self.start_of(&all, &keys),
+        });
+        out.push(SideRow::new(
+            0.,
+            Side::Section {
+                projects: true,
+                open: !self.projects_folded,
+                needing,
+            },
+        ));
+        let mut found = None;
+        if !self.projects_folded {
+            let find = match place {
+                Some(Reveal::Project(key)) => Some(key.as_str()),
+                _ => None,
+            };
+            // a routine's runs show under it, not among the projects.
+            let projects: Vec<Entry> = all
+                .iter()
+                .copied()
+                .filter(|(_, s)| s.routine.is_none())
+                .collect();
+            found = self.project_rows(&projects, &keys, find, &at, &mut out);
+        }
+        self.routine_rows(&all, &at, &mut out);
+        if place == Some(&Reveal::Cluster) {
+            found = Some(out.len());
+        }
+        out.push(SideRow::new(
+            0.,
+            Side::Section {
+                projects: false,
+                open: !self.cluster_folded,
+                needing: 0,
+            },
+        ));
+        if !self.cluster_folded {
+            for (mi, m) in machines.iter().enumerate() {
+                self.machine_rows(mi, m, &keys, &at, &mut out);
+            }
+        }
+        (out, found)
+    }
+
+    /// Every project across machines, most recently updated first; and
+    /// where the header of the project keyed `find` is.
+    pub(super) fn project_rows(
+        &self,
+        all: &[Entry],
+        keys: &Keys,
+        find: Option<&str>,
+        at: &Located,
+        out: &mut Vec<SideRow>,
+    ) -> Option<usize> {
+        let mut found = None;
+        let (top, children) = nest(all);
+        let shown = self.archives.contains("projects");
+        for slot in slots(by_project(&top, keys), shown) {
+            let (key, members) = match slot {
+                Slot::Archived(n) => {
+                    let label = archived_projects(n);
+                    let key = "projects".to_string();
+                    out.push(SideRow::new(INDENT, Side::Archived { key, label, shown }));
+                    continue;
+                }
+                Slot::Project(key, members) => (key, members),
+            };
+            if find == Some(key.as_str()) {
+                found = Some(out.len());
+            }
+            let open = self.opened_projects.contains(&key);
+            out.push(SideRow::new(
+                INDENT,
+                Side::Project {
+                    id: format!("project/{key}"),
+                    key: key.clone(),
+                    count: (live_count(&members), self.needing(&members)),
+                    open,
+                    toggle: Toggle::Project(key.clone()),
+                },
+            ));
+            if open {
+                let auto = self
+                    .placements
+                    .projects
+                    .get(&key)
+                    .and_then(Placement::auto)
+                    .map(|c| (c.machine.clone(), c.cwd.clone().unwrap_or_default()));
+                let new = Side::New {
+                    key: format!("new/{key}"),
+                    at: at.of(newest(&members)),
+                    project: Some(key.clone()),
+                    auto,
+                };
+                out.push(SideRow::new(2. * INDENT, new));
+                let archive = format!("p/{key}");
+                self.session_rows(&members, &children, &archive, 2. * INDENT, at, out);
+            }
+        }
+        found
+    }
+
+    /// A machine's row, then its sessions grouped by project when open.
+    pub(super) fn machine_rows(
+        &self,
+        mi: usize,
+        m: &MachineSessions,
+        keys: &Keys,
+        at: &Located,
+        out: &mut Vec<SideRow>,
+    ) {
+        out.push(SideRow::new(INDENT, Side::Machine(mi)));
+        if !self.opened_machines.contains(&m.server.machine) {
+            return;
+        }
+        let Ok(sessions) = &m.sessions else {
+            out.push(SideRow::new(2. * INDENT, Side::MachineError(mi)));
+            return;
+        };
+        let machine = m.server.machine.as_str();
+        let mine: Vec<Entry> = sessions.iter().map(|s| (machine, s)).collect();
+        let (top, children) = nest(&mine);
+        let archive = format!("m/{machine}");
+        let shown = self.archives.contains(&archive);
+        for slot in slots(by_project(&top, keys), shown) {
+            let (key, members) = match slot {
+                Slot::Archived(n) => {
+                    let label = archived_projects(n);
+                    let key = archive.clone();
+                    out.push(SideRow::new(
+                        2. * INDENT,
+                        Side::Archived { key, label, shown },
+                    ));
+                    continue;
+                }
+                Slot::Project(key, members) => (key, members),
+            };
+            let rows_key = format!("m/{machine}/{key}");
+            let open = self.opened.contains(&(machine.to_string(), key.clone()));
+            out.push(SideRow::new(
+                2. * INDENT,
+                Side::Project {
+                    id: format!("project/{machine}/{key}"),
+                    key: key.clone(),
+                    count: (live_count(&members), self.needing(&members)),
+                    open,
+                    toggle: Toggle::Machine(machine.to_string(), key.clone()),
+                },
+            ));
+            if open {
+                let new = Side::New {
+                    key: format!("new/{rows_key}"),
+                    at: at.of(newest(&members)),
+                    project: None,
+                    auto: None,
+                };
+                out.push(SideRow::new(3. * INDENT, new));
+                self.session_rows(&members, &children, &rows_key, 3. * INDENT, at, out);
+            }
+        }
+    }
+
+    /// A project's sessions: the live ones, then a row that shows the
+    /// archived ones, which follow when the reader asked to see them.
+    pub(super) fn session_rows(
+        &self,
+        members: &[Entry],
+        children: &[Entry],
+        archive: &str,
+        indent: f32,
+        at: &Located,
+        out: &mut Vec<SideRow>,
+    ) {
+        let (live, gone): (Vec<Entry>, Vec<Entry>) =
+            members.iter().copied().partition(|e| !archived(e.1));
+        for &entry in &live {
+            self.session_tree(entry, children, indent, at, out);
+        }
+        if gone.is_empty() {
+            return;
+        }
+        let shown = self.archives.contains(archive);
+        // a project whose sessions all closed shows them without asking.
+        if !live.is_empty() {
+            let label = format!("{} archived", gone.len());
+            let key = archive.to_string();
+            out.push(SideRow::new(indent, Side::Archived { key, label, shown }));
+        }
+        if live.is_empty() || shown {
+            for &entry in &gone {
+                self.session_tree(entry, children, indent, at, out);
+            }
+        }
+    }
+
+    /// A session's row, followed by its subagents' rows when unfolded.
+    pub(super) fn session_tree(
+        &self,
+        entry: Entry,
+        children: &[Entry],
+        indent: f32,
+        at: &Located,
+        out: &mut Vec<SideRow>,
+    ) {
+        let mine: Vec<Entry> = children
+            .iter()
+            .copied()
+            .filter(|&c| is_child(c, entry))
+            .collect();
+        let unfolded = self
+            .unfolded
+            .contains(&(entry.0.to_string(), entry.1.id.clone()));
+        self.drawn(attention::mark(entry.0, entry.1, Some(&self.seen)));
+        out.push(SideRow::new(
+            indent,
+            Side::Session {
+                at: at.of(entry),
+                kids: mine.len(),
+                unfolded,
+                parent_gone: false,
+            },
+        ));
+        if unfolded {
+            let gone = archived(entry.1);
+            // subagents line up with the parent's title, past its status dot.
+            for child in mine {
+                self.drawn(attention::mark(child.0, child.1, Some(&self.seen)));
+                out.push(SideRow::new(
+                    indent + ROW_INSET + 14.,
+                    Side::Session {
+                        at: at.of(child),
+                        kids: 0,
+                        unfolded: false,
+                        parent_gone: gone,
+                    },
+                ));
+            }
+        }
+    }
+
+    /// Draws the sidebar for its own view: the moving dots it draws
+    /// decide how often the halos redraw.
+    pub(super) fn draw_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let _trace = crate::perf::span("sidebar");
+        let scroll_to = self.scroll_to.take();
+        self.spots.borrow_mut().clear();
+        self.frames.set(None);
+        let sidebar = self.sidebar(scroll_to.as_ref(), cx);
+        self.sync_breath(cx);
+        sidebar
+    }
+}
+
+/// The sidebar's padding on each side of its rows.
+pub(super) const SIDE_PAD: f32 = 8.;
+
+/// Where a row's text starts, past its padding.
+pub(super) const ROW_INSET: f32 = 8.;
+
+/// How far a group's rows sit in from their header's text.
+pub(super) const INDENT: f32 = 16.;
+
+/// A row of the sidebar's list. The list draws only the rows in view, so
+/// a row holds what draws it, not elements.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct SideRow {
+    pub(super) indent: f32,
+    pub(super) side: Side,
+}
+
+impl SideRow {
+    pub(super) fn new(indent: f32, side: Side) -> Self {
+        Self { indent, side }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Side {
+    Notice(String),
+    /// Why there is nothing to list, and whether it went wrong.
+    Message(String, bool),
+    Section {
+        projects: bool,
+        open: bool,
+        needing: usize,
+    },
+    Project {
+        id: String,
+        key: String,
+        /// The live sessions and those that need the reader.
+        count: (usize, usize),
+        open: bool,
+        toggle: Toggle,
+    },
+    Archived {
+        key: String,
+        label: String,
+        shown: bool,
+    },
+    /// A row that starts a session: in a project across machines, where
+    /// Auto places it, or else where `at` runs.
+    New {
+        key: String,
+        at: At,
+        project: Option<String>,
+        auto: Option<(String, String)>,
+    },
+    Session {
+        at: At,
+        kids: usize,
+        unfolded: bool,
+        parent_gone: bool,
+    },
+    Machine(usize),
+    MachineError(usize),
+    /// The Routines section's header, open or folded, and how many
+    /// routines it holds.
+    Routines {
+        open: bool,
+        count: usize,
+    },
+    NewRoutine,
+    /// A routine by the index of its machine and its index there.
+    Routine {
+        mi: usize,
+        ri: usize,
+        open: bool,
+    },
+}
+
+/// What a project header folds: a project across machines, or one
+/// machine's sessions of it.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Toggle {
+    Project(String),
+    Machine(String, String),
+}
+
+/// A listed session by the index of its machine and its index there.
+pub(super) type At = (usize, usize);
+
+/// Where each listed session is, by address.
+pub(super) struct Located(HashMap<*const SessionInfo, At>);
+
+impl Located {
+    pub(super) fn of(&self, (_, s): Entry) -> At {
+        self.0
+            .get(&std::ptr::from_ref(s))
+            .copied()
+            .unwrap_or((usize::MAX, 0))
+    }
+}
+
+pub(super) fn locate(machines: &[MachineSessions]) -> Located {
+    let mut at = HashMap::new();
+    for (mi, m) in machines.iter().enumerate() {
+        for (si, s) in m.sessions.iter().flatten().enumerate() {
+            at.insert(std::ptr::from_ref(s), (mi, si));
+        }
+    }
+    Located(at)
+}
+
+pub(super) fn toggle<T: Eq + Hash>(set: &mut HashSet<T>, key: T) {
+    if !set.remove(&key) {
+        set.insert(key);
+    }
+}
+
+/// The label of the row that holds `n` archived projects.
+pub(super) fn archived_projects(n: usize) -> String {
+    if n == 1 {
+        "1 archived project".into()
+    } else {
+        format!("{n} archived projects")
+    }
+}

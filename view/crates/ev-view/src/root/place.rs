@@ -8,7 +8,8 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::{Root, project_name};
+use super::Root;
+use super::listing::project_name;
 use crate::attention;
 use crate::cards::clickable;
 use crate::icons::{self, Icon};
