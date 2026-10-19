@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use ev_client::SessionInfo;
 
+use super::Key;
 use crate::crumbs::{Crumb, Trail};
 use crate::feed::MachineSessions;
 use crate::session::short;
@@ -29,6 +30,19 @@ pub(crate) fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
             .then_with(|| a.id.cmp(&b.id))
     });
     all
+}
+
+/// The listed session `key` names.
+pub(super) fn listed<'a>(
+    machines: &'a [MachineSessions],
+    (machine, id): &Key,
+) -> Option<&'a SessionInfo> {
+    machines
+        .iter()
+        .filter(|m| m.server.machine == *machine)
+        .filter_map(|m| m.sessions.as_ref().ok())
+        .flatten()
+        .find(|s| s.id == *id)
 }
 
 /// Whether `child` is a subagent session that `parent` started. Session

@@ -457,13 +457,7 @@ impl Root {
         let (Some(key), Ok(machines)) = (&self.selected, &self.machines) else {
             return;
         };
-        let shown = machines
-            .iter()
-            .filter(|m| m.server.machine == key.0)
-            .filter_map(|m| m.sessions.as_ref().ok())
-            .flatten()
-            .find(|s| s.id == key.1);
-        if let Some(s) = shown
+        if let Some(s) = listing::listed(machines, key)
             && self.seen.mark(&key.0, s)
         {
             self.save_seen(cx);
@@ -515,17 +509,11 @@ impl Root {
     /// Gives the open session the label its server last listed, and
     /// where it sits among the sessions of every machine.
     fn sync_label(&mut self, cx: &mut Context<Self>) {
-        let (Some((machine, id)), Some(view), Ok(machines)) =
-            (&self.selected, &self.session, &self.machines)
+        let (Some(key), Some(view), Ok(machines)) = (&self.selected, &self.session, &self.machines)
         else {
             return;
         };
-        let listed = machines
-            .iter()
-            .filter(|m| m.server.machine == *machine)
-            .filter_map(|m| m.sessions.as_ref().ok())
-            .flatten()
-            .find(|s| s.id == *id);
+        let listed = listing::listed(machines, key);
         let label = listed.and_then(|s| s.label.clone());
         let verdict = listed.and_then(|s| s.jev.clone());
         let titles = machines
@@ -539,7 +527,7 @@ impl Root {
             .iter()
             .find(|m| m.server.local)
             .map(|m| m.server.machine.as_str());
-        let trail = trail(&all, &Keys::new(&all), (machine, id), local);
+        let trail = trail(&all, &Keys::new(&all), (&key.0, &key.1), local);
         view.update(cx, |view, cx| {
             view.set_label(label, titles, cx);
             view.set_trail(trail, cx);
@@ -626,17 +614,20 @@ impl Root {
         Some(m.server.client.clone())
     }
 
-    fn mark_closed(&mut self, machine: &str, id: &str) {
-        let Ok(machines) = &mut self.machines else {
-            return;
-        };
-        let sessions = machines
+    /// The listed session `key` names.
+    fn listed(&self, key: &Key) -> Option<&SessionInfo> {
+        listing::listed(self.machines.as_ref().ok()?, key)
+    }
+
+    fn listed_mut(&mut self, (machine, id): &Key) -> Option<&mut SessionInfo> {
+        self.machines
+            .as_mut()
+            .ok()?
             .iter_mut()
-            .filter(|m| m.server.machine == machine)
-            .filter_map(|m| m.sessions.as_mut().ok());
-        for s in sessions.flatten().filter(|s| s.id == id) {
-            s.status = "closed".into();
-        }
+            .filter(|m| m.server.machine == *machine)
+            .filter_map(|m| m.sessions.as_mut().ok())
+            .flatten()
+            .find(|s| s.id == *id)
     }
 
     /// Whether a machine missed the last listing and shows what it
