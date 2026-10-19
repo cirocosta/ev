@@ -131,7 +131,7 @@ impl Root {
         .detach();
     }
 
-    fn hide_card_later(cx: &mut Context<Self>) {
+    pub(super) fn hide_card_later(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HIDE_AFTER).await;
             let _ = this.update(cx, |root, cx| {

@@ -72,6 +72,7 @@ pub fn listing(sessions: impl Iterator<Item = SessionInfo>) -> Vec<MachineSessio
         sessions: Ok(sessions.collect()),
         activity: None,
         stale: None,
+        heard: Some(std::time::Instant::now()),
     }]
 }
 
