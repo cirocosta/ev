@@ -130,7 +130,10 @@ impl Root {
             )
             .child(
                 ghost(format!("machine-card/new/{machine}"), Icon::Plus, label).on_click(
-                    cx.listener(move |root, _, window, cx| {
+                    cx.listener(move |root, e: &gpui::ClickEvent, window, cx| {
+                        if !e.standard_click() {
+                            return;
+                        }
                         root.hide_card(cx);
                         root.new_session(here.clone(), cwd.clone(), window, cx);
                     }),
@@ -265,7 +268,7 @@ fn counts(sessions: &[SessionInfo], waiting: usize) -> Div {
     ))
 }
 
-/// The system, the server's build, and when it last answered.
+/// The system, when it last answered, and the server's build.
 fn about(m: &MachineSessions) -> Div {
     let mut parts = Vec::new();
     if let Some(h) = &m.server.host {
@@ -274,11 +277,11 @@ fn about(m: &MachineSessions) -> Div {
             parts.push(format!("up {}", uptime(h.uptime)));
         }
     }
-    if !m.server.build.is_empty() {
-        parts.push(format!("ev {}", m.server.build));
-    }
     if let Some(at) = m.heard {
         parts.push(format!("heard {}", heard(at, Instant::now())));
+    }
+    if !m.server.build.is_empty() {
+        parts.push(format!("ev {}", m.server.build));
     }
     meta(parts.join(" \u{b7} "))
 }

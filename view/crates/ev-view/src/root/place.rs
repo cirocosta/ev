@@ -16,7 +16,7 @@ use crate::inspector::tilde;
 use crate::placement::{self, Choice};
 use crate::theme;
 
-const MENU_WIDTH: f32 = 340.;
+const MENU_WIDTH: f32 = 380.;
 const META: f32 = 12.;
 
 impl Root {
@@ -68,6 +68,9 @@ impl Root {
                     .hover(|h| h.bg(theme::hover()))
                     .on_click(cx.listener(move |root, e: &gpui::ClickEvent, _, cx| {
                         cx.stop_propagation();
+                        if !e.standard_click() {
+                            return;
+                        }
                         root.open_placing(project.clone(), e.position(), cx);
                     }))
                     .child(icons::icon(Icon::ChevronDown, 11., theme::faint())),
@@ -122,7 +125,10 @@ impl Root {
         let key = project.clone();
         let auto_row = menu_row(format!("placing/{project}/auto"), auto.is_some())
             .when(auto.is_some(), |row| {
-                row.on_click(cx.listener(move |root, _, window, cx| {
+                row.on_click(cx.listener(move |root, e: &gpui::ClickEvent, window, cx| {
+                    if !e.standard_click() {
+                        return;
+                    }
                     root.choose(&key, None, window, cx);
                 }))
             })
@@ -162,7 +168,8 @@ impl Root {
                 placed
                     .choices
                     .iter()
-                    .map(|c| Self::choice_row(&project, c, cx)),
+                    .enumerate()
+                    .map(|(i, c)| Self::choice_row(&project, c, i == 0 && auto.is_some(), cx)),
             );
         Some(
             deferred(
@@ -178,7 +185,7 @@ impl Root {
 
     /// A machine of the menu: its name, its checkout, and its load, with
     /// a faint word on why Auto picked it or not.
-    fn choice_row(project: &str, c: &Choice, cx: &mut Context<Self>) -> AnyElement {
+    fn choice_row(project: &str, c: &Choice, picked: bool, cx: &mut Context<Self>) -> AnyElement {
         let usable = c.usable();
         let (key, machine) = (project.to_string(), c.machine.clone());
         let path = c.cwd.as_deref().map(tilde).unwrap_or_default();
@@ -186,12 +193,16 @@ impl Root {
         if let Some(load) = c.load.filter(|_| c.online) {
             detail.push(format!("load {load:.2}"));
         }
-        if !c.why.is_empty() {
+        // the Auto row already says why it picked its machine.
+        if !c.why.is_empty() && !picked {
             detail.push(c.why.to_string());
         }
         menu_row(format!("placing/{project}/{}", c.machine), usable)
             .when(usable, |row| {
-                row.on_click(cx.listener(move |root, _, window, cx| {
+                row.on_click(cx.listener(move |root, e: &gpui::ClickEvent, window, cx| {
+                    if !e.standard_click() {
+                        return;
+                    }
                     root.choose(&key, Some(&machine), window, cx);
                 }))
             })

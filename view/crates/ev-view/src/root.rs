@@ -1024,6 +1024,10 @@ impl Root {
             .text_color(theme::faint())
             .hover(|h| h.border_color(theme::border()).text_color(theme::muted()))
             .on_click(cx.listener(move |root, e: &gpui::ClickEvent, window, cx| {
+                // a right click opens the menu on its way down.
+                if !e.standard_click() {
+                    return;
+                }
                 if let Some(project) = clicked.clone().filter(|_| e.modifiers().alt) {
                     root.open_placing(project, e.position(), cx);
                     return;
