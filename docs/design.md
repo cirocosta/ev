@@ -778,17 +778,14 @@ the client shows its target.
 
 ev-view follows the notifications of every listed machine. A bell at the
 right of the sidebar's top bar counts what is unread and opens the
-notification center: one card per notification, today's first, with its
-actions, "Mark all read", and the switch for macOS notifications. News,
-a new notification or one whose state moved that the reader is not
-already looking at, shows as a toast at the bottom right, over the
-inspector, so it never covers the message box: an important one with
-actions stays until it is answered or closed, the others leave after 6
+notification center: compact rows, today's first, with their actions and
+"Mark all read". News, a new notification or one whose state moved that
+the reader is not already looking at, shows as a toast at the bottom
+right, over the inspector, so it never covers the message box: an
+important one with actions stays until it is answered or closed, the
+others leave after 6
 seconds, but never under the pointer or while the window is in the
-background. With the switch on, an important notification that arrives
-while the window is in the background also reaches macOS, through System
-Events; macOS shows it as theirs, so a click there does not open the
-session, and the toast waits in the window instead. The bell, the toasts,
+background. Notifications stay inside ev-view. The bell, the toasts,
 and the center are views of their own, so a notification redraws them and
 leaves the sidebar and the transcript as they were. Under the end of each
 turn, a line names Jev and its verdict, with a "Why" that shows what was
