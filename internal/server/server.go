@@ -736,8 +736,8 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 }
 
 func stream(ctx context.Context, w *ndjson, sub *session.Subscription) {
-	for _, e := range sub.Replay {
-		if w.write(e) != nil {
+	for i := range sub.Replay {
+		if w.write(&sub.Replay[i]) != nil {
 			return
 		}
 	}
