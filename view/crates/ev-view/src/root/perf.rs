@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use gpui::{App, AppContext as _, WindowHandle, point, px};
+use gpui::{App, AppContext as _, WindowHandle, px};
 
 use super::fixture::{at, machines};
 use super::{Key, Keys, Root, Seen, by_project, entries, nest};
@@ -14,13 +14,12 @@ use crate::bench::{self, Case};
 pub const CASES: &[Case] = &[
     // a frame after the root changed, which draws the sidebar again.
     Case::new("sidebar.folded", 6_000, |cx| changes(cx, false)),
-    // too slow: every row lays out and paints, shown or not; the budget
-    // keeps it from getting worse until the list draws only what shows.
-    // about 16 ms on a quiet M2 for some 600 rows in both sections.
-    Case::new("sidebar.open", 40_000, |cx| changes(cx, true)),
-    Case::new("sidebar.card", 40_000, card),
+    // some 600 rows in both sections, of which the list draws those in
+    // view: about 1 ms.
+    Case::new("sidebar.open", 4_000, |cx| changes(cx, true)),
+    Case::new("sidebar.card", 4_000, card),
     Case::new("sidebar.first_frame", 80_000, first_frame),
-    Case::new("sidebar.scroll", 40_000, scroll),
+    Case::new("sidebar.scroll", 4_000, scroll),
     // a frame of the halos reuses the sidebar and the session view.
     Case::new("sidebar.halo", 3_000, halo),
 ];
@@ -133,11 +132,10 @@ fn scroll(cx: &mut App) -> Vec<Duration> {
     let window = open(cx, true);
     bench::draw(cx, window);
     let frames = (0..SCROLL_FRAMES)
-        .map(|i| {
+        .map(|_| {
             window
                 .update(cx, |root, _, cx| {
-                    let y = SCROLL_STEP * f32::from(u16::try_from(i + 1).unwrap());
-                    root.sidebar_scroll.set_offset(point(px(0.), px(-y)));
+                    root.sidebar_list.scroll_by(px(SCROLL_STEP));
                     // a scroll wheel event draws the scrolled view again.
                     root.sidebar_view.update(cx, |_, cx| cx.notify());
                 })
