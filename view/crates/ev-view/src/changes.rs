@@ -166,7 +166,7 @@ fn entry_edits(entry: &Entry) -> Vec<(usize, &str, u64, u64, bool)> {
                 edit(i).map(|(path, added, removed)| (item, path, added, removed, false))
             })
             .collect(),
-        Entry::Note(_) => Vec::new(),
+        Entry::Note(_) | Entry::Setup(_) => Vec::new(),
     }
 }
 
