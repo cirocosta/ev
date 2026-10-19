@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block recorded on Apple M4 Pro (Mac16,8), macOS 26.7, load 1.66; editor.block_* and editor.long_line_map recorded on Apple M4 Pro (Mac16,8), macOS 26.7, load 2.39 after sparse edit batching and single-pass display mapping",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits",
   "cases": {
     "changes.open": {
       "p50_us": 2731,
@@ -89,33 +89,33 @@
       "samples": 200
     },
     "editor.block_change": {
-      "p50_us": 4529,
-      "p95_us": 4661,
-      "max_us": 4661,
+      "p50_us": 5288,
+      "p95_us": 5723,
+      "max_us": 5723,
       "samples": 20
     },
     "editor.block_delete": {
-      "p50_us": 2002,
-      "p95_us": 2074,
-      "max_us": 2074,
+      "p50_us": 2983,
+      "p95_us": 3256,
+      "max_us": 3256,
       "samples": 20
     },
     "editor.block_redo": {
-      "p50_us": 979,
-      "p95_us": 1013,
-      "max_us": 1013,
+      "p50_us": 1179,
+      "p95_us": 1303,
+      "max_us": 1303,
       "samples": 20
     },
     "editor.block_undo": {
-      "p50_us": 1032,
-      "p95_us": 1053,
-      "max_us": 1053,
+      "p50_us": 1260,
+      "p95_us": 1321,
+      "max_us": 1321,
       "samples": 20
     },
     "editor.long_line_map": {
-      "p50_us": 4963,
-      "p95_us": 5035,
-      "max_us": 5035,
+      "p50_us": 8039,
+      "p95_us": 8100,
+      "max_us": 8100,
       "samples": 20
     },
     "editor.scroll": {
@@ -133,9 +133,9 @@
       "provisional": true
     },
     "editor.visual_block": {
-      "p50_us": 174,
-      "p95_us": 178,
-      "max_us": 327,
+      "p50_us": 207,
+      "p95_us": 224,
+      "max_us": 492,
       "samples": 200
     },
     "goal.audit": {
