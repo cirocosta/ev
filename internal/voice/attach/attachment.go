@@ -78,8 +78,12 @@ func (a *attachment) run() {
 	if a.ctx.Err() != nil {
 		err = nil
 	}
-	a.drainLines(t)
-	a.record(t, event.Voice{Action: event.VoiceEnd})
+	// one deadline for the last writes, so that a gone target cannot hold
+	// a stopping server.
+	ctx, cancel := context.WithTimeout(context.Background(), recordTimeout)
+	defer cancel()
+	a.drainLines(ctx, t)
+	_ = t.Record(ctx, event.Voice{Action: event.VoiceEnd})
 	a.owner.finish(a, err)
 }
 
@@ -210,11 +214,11 @@ func (a *attachment) transcript(role, text string, final bool) {
 }
 
 // drainLines records the final lines that arrived before the end.
-func (a *attachment) drainLines(t Target) {
+func (a *attachment) drainLines(ctx context.Context, t Target) {
 	for {
 		select {
 		case v := <-a.lines:
-			a.record(t, v)
+			_ = t.Record(ctx, v)
 		default:
 			return
 		}

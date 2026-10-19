@@ -1,8 +1,11 @@
 package attach
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
@@ -106,5 +109,43 @@ func TestTrackerTellsTheVoiceOfTypedWorkAndDrops(t *testing.T) {
 	}
 	if got := statuses(updates); !strings.HasSuffix(got, "d2:failed") {
 		t.Fatalf("statuses = %s", got)
+	}
+}
+
+type refusingLink struct{ events chan event.Event }
+
+func (l refusingLink) submit(context.Context, event.Input) error { return errors.New("refused") }
+func (refusingLink) record(context.Context, event.Voice) error   { return nil }
+func (refusingLink) label(context.Context) *event.Label          { return nil }
+func (l refusingLink) follow(ctx context.Context, handle func(event.Event) error) error {
+	for {
+		select {
+		case e := <-l.events:
+			if err := handle(e); err != nil {
+				return err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func TestARefusedSubmitIsNotTrackedLater(t *testing.T) {
+	l := refusingLink{events: make(chan event.Event, 4)}
+	target := newSessionTarget(l, "")
+	defer func() { _ = target.Close() }()
+	l.events <- event.Event{Seq: 1, Type: event.TypeSession, Session: &event.Session{ID: "s"}}
+	l.events <- event.Event{Type: event.TypeLive, Live: &event.Live{}}
+	input, err := target.Submit(t.Context(), voice.Request{ID: "d1", Revision: 1, Text: "x"})
+	if err == nil {
+		t.Fatal("submit did not fail")
+	}
+	l.events <- event.Event{Seq: 2, Type: event.TypeInput, Input: &event.Input{
+		ID: input, Mode: event.Steer, Text: "x",
+	}}
+	select {
+	case u := <-target.Updates():
+		t.Fatalf("update after a refused submit: %+v", u)
+	case <-time.After(100 * time.Millisecond):
 	}
 }

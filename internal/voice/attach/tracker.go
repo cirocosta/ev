@@ -125,6 +125,8 @@ func (t *tracker) delivered(input string) {
 	}
 	delete(t.pending, input)
 	t.turn = append(t.turn, r)
+	// an answer the turn gave before the request arrived is not its result.
+	t.answer = ""
 	t.emit(r, voice.RequestRunning, false,
 		"The session started working on the request. A final result is still pending.")
 }

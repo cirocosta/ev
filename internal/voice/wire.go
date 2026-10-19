@@ -11,15 +11,23 @@ const (
 	StatusError      = "error"
 )
 
+// Audio sources of a server's voice.
+const (
+	SourceMicrophone = "microphone"
+	SourceFile       = "file"
+)
+
 // State is a server's voice attachment as clients see it: the session it
 // talks to, on which machine, and since when. Error says why voice
-// stopped, when it did.
+// stopped, when it did. Source says whether voice hears the microphone
+// or a test file, so that scripts can refuse to start the microphone.
 type State struct {
 	Status  string    `json:"status"`
 	Machine string    `json:"machine"`
 	Session string    `json:"session"`
 	Since   time.Time `json:"since,omitzero"`
 	Voice   string    `json:"voice"`
+	Source  string    `json:"source"`
 	Error   string    `json:"error"`
 }
 
