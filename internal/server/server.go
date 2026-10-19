@@ -148,6 +148,8 @@ const (
 	CodeCursor        = "cursor"
 	CodeUnauthorized  = "unauthorized"
 	CodeForbidden     = "forbidden"
+	// CodeUnavailable refuses a create that may succeed when tried again.
+	CodeUnavailable = "unavailable"
 )
 
 // Handler serves the API. trusted handlers, such as the one on the local
@@ -342,7 +344,13 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 		request.Parent,
 	)
 	if err != nil {
-		failWith(w, err)
+		status, code := classify(err)
+		if code == CodeInvalid && !errors.Is(err, session.ErrInvalid) {
+			// the request did not cause it: a disk or git error may clear,
+			// so a subagent runner tries again.
+			status, code = http.StatusServiceUnavailable, CodeUnavailable
+		}
+		fail(w, status, code, err)
 		return
 	}
 	reply(w, s.Info())
@@ -666,32 +674,36 @@ func reply(w http.ResponseWriter, v any) {
 }
 
 func failWith(w http.ResponseWriter, err error) {
+	status, code := classify(err)
+	fail(w, status, code, err)
+}
+
+// classify is the status and code of a failed request; an error without
+// a name is the request's fault.
+func classify(err error) (int, string) {
 	var saved *session.SavedError
-	if errors.As(err, &saved) {
-		fail(w, http.StatusInternalServerError, saved.Code, err)
-		return
-	}
 	var similar *memory.Similar
 	switch {
+	case errors.As(err, &saved):
+		return http.StatusInternalServerError, saved.Code
 	case errors.Is(err, session.ErrNotFound), errors.Is(err, tailnet.ErrUnavailable),
 		errors.Is(err, memory.ErrNotFound), errors.Is(err, notify.ErrNotFound),
 		errors.Is(err, routine.ErrNoJob):
-		fail(w, http.StatusNotFound, CodeNotFound, err)
+		return http.StatusNotFound, CodeNotFound
 	case errors.As(err, &similar):
-		fail(w, http.StatusConflict, CodeSimilar, err)
+		return http.StatusConflict, CodeSimilar
 	case errors.Is(err, session.ErrConflict):
-		fail(w, http.StatusConflict, "conflict", err)
+		return http.StatusConflict, "conflict"
 	case errors.Is(err, session.ErrBusy):
-		fail(w, http.StatusConflict, "busy", err)
+		return http.StatusConflict, "busy"
 	case errors.Is(err, session.ErrNotController):
-		fail(w, http.StatusConflict, CodeNotController, err)
+		return http.StatusConflict, CodeNotController
 	case errors.Is(err, session.ErrClosed):
-		fail(w, http.StatusGone, CodeClosed, err)
+		return http.StatusGone, CodeClosed
 	case errors.Is(err, session.ErrCursor):
-		fail(w, http.StatusConflict, CodeCursor, err)
-	default:
-		fail(w, http.StatusBadRequest, CodeInvalid, err)
+		return http.StatusConflict, CodeCursor
 	}
+	return http.StatusBadRequest, CodeInvalid
 }
 
 func fail(w http.ResponseWriter, status int, code string, err error) {
