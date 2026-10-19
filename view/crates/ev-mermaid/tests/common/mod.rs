@@ -73,3 +73,43 @@ pub fn elements(svg: &str) -> Vec<Element> {
     }
     out
 }
+
+/// The points of an SVG path's `d`, as x, y pairs in absolute
+/// coordinates: `H` and `V` take the coordinate they leave out from the
+/// point before. Handles the M, L, H, V, C, and Z commands Pele writes.
+pub fn path_points(d: &str) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    let mut command = 'M';
+    let mut numbers: Vec<f64> = Vec::new();
+    let flush = |command: char, numbers: &mut Vec<f64>, out: &mut Vec<f64>| {
+        let (x, y) = match out.len() {
+            0 | 1 => (0., 0.),
+            n => (out[n - 2], out[n - 1]),
+        };
+        match command {
+            'H' => numbers.iter().for_each(|&v| out.extend([v, y])),
+            'V' => numbers.iter().for_each(|&v| out.extend([x, v])),
+            _ => out.append(numbers),
+        }
+        numbers.clear();
+    };
+    let mut token = String::new();
+    for c in d.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_digit() || c == '.' || (c == '-' && token.is_empty()) {
+            token.push(c);
+            continue;
+        }
+        if !token.is_empty() {
+            numbers.push(token.parse().expect("a number"));
+            token.clear();
+        }
+        if c == '-' {
+            token.push(c);
+        } else if c.is_ascii_alphabetic() {
+            flush(command, &mut numbers, &mut out);
+            command = c.to_ascii_uppercase();
+        }
+    }
+    flush(command, &mut numbers, &mut out);
+    out
+}
