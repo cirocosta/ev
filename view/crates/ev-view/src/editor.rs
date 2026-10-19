@@ -131,8 +131,9 @@ pub struct Editor {
     /// Suggestions show above the box, so the arrows and Tab move
     /// through them instead of the text.
     suggesting: bool,
-    /// Images pasted and not yet taken.
-    pasted: Vec<gpui::Image>,
+    /// Images pasted and not yet taken; `None` when the owner takes no
+    /// images.
+    pasted: Option<Vec<gpui::Image>>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -157,13 +158,19 @@ impl Editor {
             selecting: false,
             goal: None,
             suggesting: false,
-            pasted: Vec::new(),
+            pasted: None,
         }
+    }
+
+    /// Lets Cmd-V with an image hand it to the owner; other boxes ignore
+    /// images.
+    pub fn take_images(&mut self) {
+        self.pasted.get_or_insert_default();
     }
 
     /// The images pasted since the last call.
     pub fn take_pasted(&mut self) -> Vec<gpui::Image> {
-        std::mem::take(&mut self.pasted)
+        self.pasted.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     pub fn text(&self) -> &str {
@@ -485,8 +492,10 @@ impl Editor {
                 gpui::ClipboardEntry::String(_) => None,
             })
             .collect();
-        if !images.is_empty() {
-            self.pasted.extend(images);
+        if let Some(pasted) = self.pasted.as_mut()
+            && !images.is_empty()
+        {
+            pasted.extend(images);
             cx.emit(EditorEvent::Pasted);
         }
     }
