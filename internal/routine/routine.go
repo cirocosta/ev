@@ -54,23 +54,51 @@ type Result struct {
 }
 
 // Store keeps the last result of each routine and target as a file:
-// dir/<routine>/<target>.json.
+// dir/<routine>/<target>.json. It is the only writer of its files, so it
+// remembers what it read or wrote, absent results included, and reads a
+// file at most once.
 type Store struct {
 	dir string
+
+	mu      sync.Mutex
+	results map[string]*Result
 }
 
 // NewStore returns a store of results under dir.
 func NewStore(dir string) *Store {
-	return &Store{dir: dir}
+	return &Store{dir: dir, results: make(map[string]*Result)}
 }
 
 func (s *Store) path(routine, target string) string {
 	return filepath.Join(s.dir, routine, target+".json")
 }
 
-// Get returns the last result of routine for target, or nil.
+// Get returns the last result of routine for target, or nil. Callers
+// must not change the result.
 func (s *Store) Get(routine, target string) (*Result, error) {
-	data, err := os.ReadFile(s.path(routine, target))
+	path := s.path(routine, target)
+	s.mu.Lock()
+	result, ok := s.results[path]
+	s.mu.Unlock()
+	if ok {
+		return result, nil
+	}
+	result, err := read(path)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// a Put while the file was read wins.
+	if now, ok := s.results[path]; ok {
+		return now, nil
+	}
+	s.results[path] = result
+	return result, nil
+}
+
+func read(path string) (*Result, error) {
+	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -79,7 +107,7 @@ func (s *Store) Get(routine, target string) (*Result, error) {
 	}
 	var result Result
 	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("%s: %w", s.path(routine, target), err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return &result, nil
 }
@@ -94,7 +122,13 @@ func (s *Store) Put(ctx context.Context, result Result) error {
 	if err != nil {
 		return err
 	}
-	return fsutil.Replace(ctx, path, data)
+	if err := fsutil.Replace(ctx, path, data); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.results[path] = &result
+	s.mu.Unlock()
+	return nil
 }
 
 // Scheduler runs routines on their targets, one run at a time.
