@@ -56,7 +56,7 @@ func (o *options) validateProjectOverrides() error {
 	if o.projectRetry == "" {
 		return nil
 	}
-	for _, flag := range []string{"project", "base", "cwd", "model", "effort", "permissions"} {
+	for _, flag := range []string{"project", "base", "cwd", "provider", "model", "effort", "permissions"} {
 		if o.present[flag] {
 			return errors.New(
 				"--project-retry uses the original request; do not supply creation overrides",
@@ -143,8 +143,16 @@ func (a *app) projectRequest(
 	if err != nil {
 		return server.ProjectCreateRequest{}, err
 	}
-	settings := serverInfo.Defaults
-	settings.Model = cmp.Or(o.model, settings.Model)
+	var models server.Models
+	if o.provider != "" {
+		if models, err = t.client.Models(ctx); err != nil {
+			return server.ProjectCreateRequest{}, err
+		}
+	}
+	settings, err := models.Select(serverInfo.Defaults, o.provider, o.model)
+	if err != nil {
+		return server.ProjectCreateRequest{}, err
+	}
 	settings.Effort = cmp.Or(o.effort, settings.Effort)
 	settings.Permissions = cmp.Or(o.permissions, settings.Permissions)
 	request := server.ProjectCreateRequest{

@@ -173,8 +173,12 @@ func header(id, machine string, info event.Session) string {
 		text += " | "
 	}
 	settings := info.Settings
+	model := settings.Model
+	if settings.Provider != "" {
+		model = settings.Provider + " " + model
+	}
 	return text + fmt.Sprintf("%s | %s %s | %s",
-		info.Cwd, settings.Model, settings.Effort, settings.Permissions)
+		info.Cwd, model, settings.Effort, settings.Permissions)
 }
 
 // recentTurns returns the index of the n-th last turn start in events.

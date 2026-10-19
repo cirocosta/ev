@@ -28,6 +28,7 @@ func (a *app) create(ctx context.Context, t target, o *options) (session.Info, e
 	}
 	request := server.CreateRequest{
 		ID:          event.NewID(),
+		Provider:    o.provider,
 		Model:       o.model,
 		Effort:      o.effort,
 		Permissions: o.permissions,

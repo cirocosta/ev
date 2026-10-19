@@ -21,6 +21,9 @@ Commands:
   /new            start a new session in the same directory
   /resume [ID]    list sessions, or switch to one
   /close          end this session and leave
+  /provider NAME [MODEL]
+                  switch what runs the turns (codex, claude) from the
+                  next turn on, with its default model or MODEL
   /model NAME     switch the model from the next turn on
   /effort LEVEL   switch the reasoning effort from the next turn on
   /goal OBJECTIVE keep working toward it across turns until Jev
@@ -50,7 +53,7 @@ func (s *attachment) command(line string) {
 		s.newSession()
 	case "/resume":
 		s.resumeSession(fields[1:])
-	case "/model", "/effort":
+	case "/provider", "/model", "/effort":
 		s.configure(fields[0], fields[1:])
 	case "/goal":
 		s.goal(strings.TrimSpace(strings.TrimPrefix(line, "/goal")))
@@ -109,17 +112,18 @@ func (s *attachment) listSessions(infos []session.Info) {
 	s.ui.print("%sswitch with: /resume ID\n", out.String())
 }
 
-// configure switches the model or the effort, after checking the choice
-// against what the server offers.
+// configure switches the provider, the model, or the effort, after
+// checking the choice against what the server offers.
 func (s *attachment) configure(command string, args []string) {
 	client := s.ui.target.client
+	current := s.state.Session.Settings
 	var change event.Change
 	s.async(func() error {
 		models, err := client.Models(s.ctx)
 		if err != nil {
 			return err
 		}
-		if change, err = settingsChange(command, args, models); err != nil {
+		if change, err = settingsChange(command, args, models, current); err != nil {
 			return err
 		}
 		return client.Configure(s.ctx, s.id, change)
@@ -127,9 +131,16 @@ func (s *attachment) configure(command string, args []string) {
 		s.report(err)
 		if err == nil {
 			s.ui.print("ev: %s set to %s from the next turn\n",
-				strings.TrimPrefix(command, "/"), cmp.Or(change.Model, change.Effort))
+				strings.TrimPrefix(command, "/"), changeText(change))
 		}
 	})
+}
+
+func changeText(c event.Change) string {
+	if c.Provider != "" {
+		return c.Provider + " with model " + c.Model
+	}
+	return cmp.Or(c.Model, c.Effort)
 }
 
 // goal sets the session's goal, or pauses, resumes, or clears it; with
@@ -173,22 +184,64 @@ func goalLine(g *event.GoalState) string {
 	return line
 }
 
-// settingsChange reads /model NAME or /effort LEVEL. An empty list from
-// the server accepts any name.
-func settingsChange(command string, args []string, models server.Models) (event.Change, error) {
-	what, choices := "model", models.Models
-	if command == "/effort" {
-		what, choices = "effort", models.Efforts
+// settingsChange reads /provider NAME [MODEL], /model NAME, or /effort
+// LEVEL for a session with settings current. An empty list from the
+// server accepts any name.
+func settingsChange(
+	command string,
+	args []string,
+	models server.Models,
+	current event.Settings,
+) (event.Change, error) {
+	switch command {
+	case "/provider":
+		return providerChange(args, models, current)
+	case "/effort":
+		effort, err := choose(command, "LEVEL", args, models.Efforts)
+		return event.Change{Effort: effort}, err
 	}
+	model, err := choose(command, "NAME", args, models.Of(current.Provider))
+	return event.Change{Model: model}, err
+}
+
+// providerChange switches to provider args[0] with its default model, or
+// with model args[1].
+func providerChange(
+	args []string,
+	models server.Models,
+	current event.Settings,
+) (event.Change, error) {
+	if len(args) < 1 || len(args) > 2 {
+		return event.Change{}, errors.New("usage: /provider NAME [MODEL]")
+	}
+	next, err := models.Select(current, args[0], "")
+	if err != nil {
+		return event.Change{}, err
+	}
+	if len(args) == 2 {
+		if next.Model, err = choose(
+			"/provider "+args[0],
+			"MODEL",
+			args[1:],
+			models.Of(args[0]),
+		); err != nil {
+			return event.Change{}, err
+		}
+	}
+	if next.Provider == current.Provider {
+		return event.Change{Model: next.Model}, nil
+	}
+	return event.Change{Provider: next.Provider, Model: next.Model}, nil
+}
+
+// choose returns the one argument of command when it is one of choices.
+func choose(command, what string, args, choices []string) (string, error) {
 	if len(args) != 1 || len(choices) > 0 && !slices.Contains(choices, args[0]) {
-		usage := fmt.Sprintf("usage: %s %s", command, strings.ToUpper(what))
+		usage := fmt.Sprintf("usage: %s %s", command, what)
 		if len(choices) > 0 {
 			usage += "; one of " + strings.Join(choices, ", ")
 		}
-		return event.Change{}, errors.New(usage)
+		return "", errors.New(usage)
 	}
-	if what == "model" {
-		return event.Change{Model: args[0]}, nil
-	}
-	return event.Change{Effort: args[0]}, nil
+	return args[0], nil
 }

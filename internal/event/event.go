@@ -106,11 +106,12 @@ type Event struct {
 	Control       *Control       `json:"control,omitzero"`
 }
 
-// Change switches the model or the reasoning effort of a session from its
-// next turn on; an empty field keeps its value.
+// Change switches the provider, the model, or the reasoning effort of a
+// session from its next turn on; an empty field keeps its value.
 type Change struct {
-	Model  string `json:"model,omitzero"`
-	Effort string `json:"effort,omitzero"`
+	Provider string `json:"provider,omitzero"`
+	Model    string `json:"model,omitzero"`
+	Effort   string `json:"effort,omitzero"`
 }
 
 // MetaChange is a person's edit of what names a session: its title and
@@ -184,8 +185,12 @@ func (p *Parent) Check() error {
 	return nil
 }
 
-// Settings selects the model and how tools are approved.
+// Settings selects who runs the turns, the model, and how tools are
+// approved. Provider names what runs the turns: empty is codex, ev's own
+// loop with a Codex model; others, such as claude, are listed by the
+// server. Model is a model of that provider.
 type Settings struct {
+	Provider    string `json:"provider,omitzero"`
 	Model       string `json:"model"`
 	Effort      string `json:"effort,omitzero"`
 	Permissions string `json:"permissions"`

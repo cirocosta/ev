@@ -39,7 +39,10 @@ Flags:
                          remote (default: the local one)
   --cwd DIR              session directory (default: current directory;
                          for a remote server, its start directory)
-  --model ID             model (default from ~/.ev/settings.json)
+  --provider NAME        what runs the turns: codex (default, ev's own
+                         loop) or claude (Claude Code)
+  --model ID             model of the provider (default from
+                         ~/.ev/settings.json, else the provider's default)
   --effort LEVEL         reasoning effort
   --permissions MODE     full-access (default) or ask
 
@@ -82,6 +85,7 @@ type options struct {
 	present      map[string]bool
 	remote       string
 	cwd          string
+	provider     string
 	model        string
 	effort       string
 	permissions  string
@@ -93,6 +97,7 @@ func (o *options) register(flags *flag.FlagSet) {
 	flags.StringVar(&o.projectRetry, "project-retry", "", "retry the saved project request id")
 	flags.StringVar(&o.remote, "remote", "", "remote server name")
 	flags.StringVar(&o.cwd, "cwd", "", "session directory")
+	flags.StringVar(&o.provider, "provider", "", "provider: codex or claude")
 	flags.StringVar(&o.model, "model", "", "model")
 	flags.StringVar(&o.effort, "effort", "", "reasoning effort")
 	flags.StringVar(&o.permissions, "permissions", "", "full-access or ask")

@@ -118,7 +118,7 @@ func (a *app) serverConfig(
 		Sessions:        manager, Defaults: defaults, Dir: dir, Build: a.build,
 		Results:       results,
 		Memory:        store,
-		Models:        a.paths.models(defaults, settings.Model),
+		Providers:     a.paths.catalog(defaults, settings.Model),
 		Notifications: center,
 		Audits:        audits != nil,
 		Routines:      &server.RoutinesConfig{Jobs: jobs, Runs: runs, Wake: user.Wake},

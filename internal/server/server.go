@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -60,9 +61,10 @@ type Config struct {
 	// Results holds what routines wrote, such as session labels; nil
 	// when routines are off.
 	Results *routine.Store
-	// Models are the models a client may pick for a session, the default
-	// first.
-	Models []string
+	// Providers are what may run a session's turns, each with the models
+	// a client may pick, its default first. The first provider runs the
+	// sessions that name none.
+	Providers []Provider
 	// Memory keeps the machine and project facts; nil when memory is off.
 	Memory *memory.Store
 	// Notifications keeps what needs the user; nil serves none.
@@ -91,6 +93,7 @@ type CreateRequest struct {
 	ID          string   `json:"id"`
 	Cwd         string   `json:"cwd,omitzero"`
 	Env         []string `json:"env,omitzero"`
+	Provider    string   `json:"provider,omitzero"`
 	Model       string   `json:"model,omitzero"`
 	Effort      string   `json:"effort,omitzero"`
 	Permissions string   `json:"permissions,omitzero"`
@@ -116,8 +119,85 @@ type Changes struct {
 
 // Models answers GET /v1/models.
 type Models struct {
+	// Models are those of the first provider, for clients that predate
+	// providers.
 	Models  []string `json:"models"`
 	Efforts []string `json:"efforts"`
+	// Providers are what may run a session's turns, the first one for
+	// sessions that name none.
+	Providers []Provider `json:"providers,omitzero"`
+}
+
+// Provider is a choice of what runs a session's turns, such as codex
+// (ev's own loop with a Codex model) or claude (Claude Code), with the
+// models it offers, its default first.
+type Provider struct {
+	Name   string   `json:"name"`
+	Models []string `json:"models"`
+}
+
+// Select returns s switched to provider and model; an empty one keeps
+// its value. A new provider must be one of m's, unless m lists none, and
+// brings its default model unless model names one.
+func (m Models) Select(s event.Settings, provider, model string) (event.Settings, error) {
+	if provider != "" && !m.runs(s, provider) {
+		models, err := m.listed(provider)
+		if err != nil {
+			return s, err
+		}
+		s.Provider = provider
+		if len(models) > 0 {
+			s.Model = models[0]
+		}
+	}
+	s.Model = cmp.Or(model, s.Model)
+	return s, nil
+}
+
+// runs reports whether provider runs a session with settings s; the
+// first provider runs the sessions that name none.
+func (m Models) runs(s event.Settings, provider string) bool {
+	return provider == s.Provider ||
+		s.Provider == "" && len(m.Providers) > 0 && provider == m.Providers[0].Name
+}
+
+// listed returns the models of provider, which must be one of m's unless
+// m lists none.
+func (m Models) listed(provider string) ([]string, error) {
+	if len(m.Providers) == 0 {
+		return nil, nil
+	}
+	for _, p := range m.Providers {
+		if p.Name == provider {
+			return p.Models, nil
+		}
+	}
+	names := make([]string, len(m.Providers))
+	for i, p := range m.Providers {
+		names[i] = p.Name
+	}
+	return nil, fmt.Errorf(
+		"unknown provider %q; use one of %s",
+		provider,
+		strings.Join(names, ", "),
+	)
+}
+
+// Of returns the models of provider, those of the first provider for an
+// empty name, or Models when m lists no providers.
+func (m Models) Of(provider string) []string {
+	if len(m.Providers) == 0 {
+		return m.Models
+	}
+	if provider == "" {
+		return m.Providers[0].Models
+	}
+	for _, p := range m.Providers {
+		if p.Name == provider {
+			return p.Models
+		}
+	}
+	return nil
 }
 
 // Efforts are the reasoning efforts a session may use.
@@ -319,8 +399,11 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &request) {
 		return
 	}
-	settings := h.config.Defaults
-	settings.Model = cmp.Or(request.Model, settings.Model)
+	settings, err := h.catalog().Select(h.config.Defaults, request.Provider, request.Model)
+	if err != nil {
+		fail(w, http.StatusBadRequest, CodeInvalid, err)
+		return
+	}
 	settings.Effort = cmp.Or(request.Effort, settings.Effort)
 	settings.Permissions = cmp.Or(request.Permissions, settings.Permissions)
 	if !event.ValidPermissions(settings.Permissions) {
@@ -459,9 +542,20 @@ func (h *handler) interrupt(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) configure(w http.ResponseWriter, r *http.Request) {
 	var change event.Change
-	if s, client, ok := h.target(w, r, &change); ok {
-		done(w, s.Configure(client, change))
+	s, client, ok := h.target(w, r, &change)
+	if !ok {
+		return
 	}
+	if change.Provider != "" {
+		// a provider change comes with a model of that provider.
+		settings, err := h.catalog().Select(event.Settings{}, change.Provider, change.Model)
+		if err != nil {
+			fail(w, http.StatusBadRequest, CodeInvalid, err)
+			return
+		}
+		change.Model = settings.Model
+	}
+	done(w, s.Configure(client, change))
 }
 
 // meta sets the title or the description a person gave the session; it
@@ -492,7 +586,16 @@ func (h *handler) goal(w http.ResponseWriter, r *http.Request) {
 
 // models lists the models a client may pick, and the reasoning efforts.
 func (h *handler) models(w http.ResponseWriter, _ *http.Request) {
-	reply(w, Models{Models: h.config.Models, Efforts: Efforts})
+	reply(w, h.catalog())
+}
+
+// catalog lists what a session may switch to.
+func (h *handler) catalog() Models {
+	models := Models{Efforts: Efforts, Providers: h.config.Providers}
+	if len(models.Providers) > 0 {
+		models.Models = models.Providers[0].Models
+	}
+	return models
 }
 
 func (h *handler) decide(w http.ResponseWriter, r *http.Request) {
