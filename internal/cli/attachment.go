@@ -248,10 +248,11 @@ func (s *attachment) drawStatus() {
 		if status != "" {
 			status += " | "
 		}
-		status += fmt.Sprintf("%d background children", active)
+		children := "children"
 		if active == 1 {
-			status = strings.TrimSuffix(status, "children") + "child"
+			children = "child"
 		}
+		status += fmt.Sprintf("%d background %s", active, children)
 		if s.state.Turn == "" && s.state.DelegationWorking() {
 			status += "  (Esc to pause continuation)"
 		}
