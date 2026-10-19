@@ -673,3 +673,29 @@ fn meta_edits_fold_one_field_at_a_time() {
     assert!(t.entries.iter().any(|e| matches!(e, Entry::Note(_))));
     assert_eq!(t.state.last_seq, 5);
 }
+
+#[test]
+fn memory_messages_are_not_prompts() {
+    let lines = [
+        r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w","settings":{"model":"m","permissions":"full-access"}}}"#,
+        r#"{"seq":2,"time":"2026-10-19T10:00:01Z","type":"input","input":{"id":"i","text":"hi","mode":"queue"}}"#,
+        r#"{"seq":3,"time":"2026-10-19T10:00:01Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+        r#"{"seq":4,"time":"2026-10-19T10:00:01Z","type":"message","message":{"role":"user","text":"[ev memory] Notes kept from earlier work.","memory":{"facts":[{"id":"m0123456789","level":"machine","text":"x"}]}}}"#,
+        r#"{"seq":5,"time":"2026-10-19T10:00:01Z","type":"message","message":{"role":"user","text":"hi","input":"i"}}"#,
+        r#"{"seq":6,"time":"2026-10-19T10:00:02Z","type":"memory","memory":{"id":"m0123456789","level":"session","scope":"s","text":"y","change":"add"}}"#,
+    ];
+    let events: Vec<Event> = lines
+        .iter()
+        .map(|l| serde_json::from_str(l).expect("decode"))
+        .collect();
+    let t = Transcript::from_events(&events);
+    let users: Vec<_> = only_turn(&t)
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users, ["hi"]);
+}
