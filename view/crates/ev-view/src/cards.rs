@@ -1286,6 +1286,7 @@ pub fn note(note: &Note) -> AnyElement {
         Note::Discard { text, reason, .. } => format!("Discarded {text:?}: {reason}"),
         Note::Compact { .. } => "Earlier messages compacted for the model".into(),
         Note::Close { .. } => "Session closed".into(),
+        Note::Voice { voice, .. } => voice_note(voice),
         Note::Error(err) => format!("Could not read {err}"),
     };
     div()
@@ -1297,6 +1298,15 @@ pub fn note(note: &Note) -> AnyElement {
         .child(div().mx_2().child(text))
         .child(div().flex_1().h(px(1.)).bg(theme::border()))
         .into_any_element()
+}
+
+/// A voice event in words, for the notes that bracket an attachment.
+fn voice_note(voice: &ev_protocol::Voice) -> String {
+    match voice.action.as_str() {
+        ev_protocol::VOICE_START => "Voice started".into(),
+        ev_protocol::VOICE_END => "Voice ended".into(),
+        _ => voice.text.clone(),
+    }
 }
 
 /// A fact's level as a small quiet chip: project, machine, or session.

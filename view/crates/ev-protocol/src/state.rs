@@ -181,6 +181,11 @@ impl State {
         }
         self.seen.insert(input.id.clone());
         self.queue.push(input.clone());
+        if self.title.is_empty()
+            && let Some(voice) = &input.voice
+        {
+            self.title = title(&voice.human);
+        }
         if self.title.is_empty() {
             self.title = title(&input.text);
         }

@@ -124,6 +124,7 @@ impl SessionView {
             mode: if queue { QUEUE } else { STEER }.into(),
             review,
             attachments,
+            voice: None,
         };
         self.sending.push(input.clone());
         self.editor.update(cx, |editor, cx| editor.set_text("", cx));

@@ -756,3 +756,104 @@ fn a_session_that_recalls_shows_memory_apart() {
     assert_eq!(t.memory.len(), 1);
     assert!(t.memory[0].recalled.is_some() && t.memory[0].written.is_none());
 }
+
+/// A voice attachment: start and end bracket it, final lines become
+/// notes between turns or inside the running turn, and a delegated input
+/// keeps what the voice asked for.
+#[test]
+fn voice_lines_and_delegations_fold_into_the_transcript() {
+    let t = Transcript::from_events(&events(&[
+        r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"seq":2,"time":"2026-10-19T10:00:01Z","type":"voice","voice":{"action":"start","by":"ev-view-1"}}"#,
+        r#"{"seq":3,"time":"2026-10-19T10:00:02Z","type":"voice","voice":{"action":"utterance","role":"user","text":"run the tests"}}"#,
+        r#"{"seq":4,"time":"2026-10-19T10:00:03Z","type":"input","input":{"id":"in1","text":"Live voice delegation context (voice request d1, revision 1). Run the tests.","mode":"steer","voice":{"request":"d1","human":"run the tests","revision":1}}}"#,
+        r#"{"seq":5,"time":"2026-10-19T10:00:04Z","type":"turn.start","turn_start":{"id":"t1"}}"#,
+        r#"{"seq":6,"time":"2026-10-19T10:00:04Z","type":"message","message":{"role":"user","text":"Live voice delegation context (voice request d1, revision 1). Run the tests.","input":"in1"}}"#,
+        r#"{"seq":7,"time":"2026-10-19T10:00:05Z","type":"voice","voice":{"action":"utterance","role":"assistant","text":"On it."}}"#,
+        r#"{"seq":8,"time":"2026-10-19T10:00:06Z","type":"turn.end","turn_end":{"id":"t1","status":"done"}}"#,
+        r#"{"seq":9,"time":"2026-10-19T10:00:07Z","type":"voice","voice":{"action":"end"}}"#,
+        r#"{"seq":10,"time":"2026-10-19T10:00:08Z","type":"voice","voice":"malformed"}"#,
+        r#"{"seq":11,"time":"2026-10-19T10:00:09Z","type":"turn.start","turn_start":{"id":"t2"}}"#,
+        r#"{"seq":12,"time":"2026-10-19T10:00:09Z","type":"message","message":{"role":"user","text":"Voice discussion context (transcripts may be inaccurate; ...):\nuser: run the tests\n","voice":true}}"#,
+        r#"{"seq":13,"time":"2026-10-19T10:00:10Z","type":"turn.end","turn_end":{"id":"t2","status":"done"}}"#,
+    ]));
+    assert_eq!(
+        t.state.title, "run the tests",
+        "a voice input titles by its words"
+    );
+    let notes: Vec<&ev_protocol::Voice> = t
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Note(Note::Voice { voice, pending, .. }) => {
+                assert!(!pending);
+                Some(voice)
+            }
+            _ => None,
+        })
+        .collect();
+    let actions: Vec<_> = notes.iter().map(|v| v.action.as_str()).collect();
+    assert_eq!(actions, ["start", "utterance", "end"]);
+    assert_eq!(notes[0].by, "ev-view-1");
+    assert_eq!(
+        (notes[1].role.as_str(), notes[1].text.as_str()),
+        ("user", "run the tests")
+    );
+    let turns: Vec<_> = t.turns().collect();
+    assert!(
+        turns[1].items.is_empty(),
+        "the discussion context is not a prompt"
+    );
+    let turn = turns[0];
+    assert!(
+        matches!(&turn.items[0], Item::User { text, .. } if text == "run the tests"),
+        "a voice input reads as what the person said"
+    );
+    assert!(matches!(&turn.items[1],
+        Item::Note(Note::Voice { voice, .. }) if voice.role == "assistant" && voice.text == "On it."));
+    let delegation = &t.voice["in1"];
+    assert_eq!(
+        (delegation.request.as_str(), delegation.revision),
+        ("d1", 1)
+    );
+    assert_eq!(delegation.human, "run the tests");
+    assert!(
+        t.entries
+            .iter()
+            .all(|e| !matches!(e, Entry::Note(Note::Error(_)))),
+        "a malformed voice event folds as nothing"
+    );
+}
+
+/// A line heard from the voice shows at once, and the utterance the log
+/// records for it takes its place instead of showing twice.
+#[test]
+fn a_spoken_line_waits_for_its_utterance() {
+    let mut t = Transcript::from_events(&events(&[
+        r#"{"seq":1,"time":"2026-10-19T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"}}"#,
+    ]));
+    let now = "2026-10-19T10:00:01Z".parse().unwrap();
+    t.spoken(now, "user", " hello there ");
+    t.spoken(now, "assistant", "Hi.");
+    let pending = |t: &Transcript| {
+        t.entries
+            .iter()
+            .filter(|e| matches!(e, Entry::Note(Note::Voice { pending: true, .. })))
+            .count()
+    };
+    assert_eq!(pending(&t), 2);
+    t.push(&event(
+        r#"{"seq":2,"time":"2026-10-19T10:00:02Z","type":"voice","voice":{"action":"utterance","role":"user","text":"hello there"}}"#,
+    ));
+    assert_eq!(
+        t.entries.len(),
+        2,
+        "the utterance took the pending line's place"
+    );
+    assert_eq!(pending(&t), 1);
+    t.push(&event(
+        r#"{"seq":3,"time":"2026-10-19T10:00:03Z","type":"voice","voice":{"action":"utterance","role":"assistant","text":"Something else."}}"#,
+    ));
+    assert_eq!(t.entries.len(), 3, "an utterance nobody heard is added");
+    assert_eq!(pending(&t), 1);
+}

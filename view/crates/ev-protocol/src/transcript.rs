@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
@@ -6,8 +7,8 @@ use crate::event::{
     Answer, Approval, Attachment, Decision, Event, Fact, Facts, MEMORY_HEADER, MEMORY_SEARCH, Mark,
     Message, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Recall, Review, Run,
     TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT,
-    TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, Time, ToolCall,
-    TurnEnd,
+    TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, TYPE_VOICE, Time,
+    ToolCall, TurnEnd, VOICE_UTTERANCE, Voice, VoiceInput,
 };
 use crate::state::{FoldError, State};
 
@@ -22,6 +23,10 @@ pub struct Transcript {
     pub reviews: Vec<(String, Review)>,
     /// The facts the session saw or wrote, in the order it met them.
     pub memory: Vec<MemoryUse>,
+    /// The voice delegations that inputs carried out, by input id.
+    pub voice: HashMap<String, VoiceInput>,
+    /// How many spoken lines wait for the log to record them.
+    pending: usize,
 }
 
 /// How a session met one fact: the fact as its log last showed it, where
@@ -211,6 +216,14 @@ pub enum Note {
     Close {
         time: Time,
     },
+    /// A voice attachment started or ended, or a line was spoken.
+    /// `pending` marks a line a client heard from the voice that the log
+    /// has not recorded yet.
+    Voice {
+        time: Time,
+        voice: Voice,
+        pending: bool,
+    },
     /// An event this viewer could not read or that broke the fold. The
     /// rest of the log is still shown.
     Error(FoldError),
@@ -247,10 +260,18 @@ impl Transcript {
         }
         match e.kind.as_str() {
             TYPE_INPUT => {
-                if let Some(input) = &e.input
-                    && let Some(review) = &input.review
-                {
-                    self.reviews.push((input.id.clone(), review.clone()));
+                if let Some(input) = &e.input {
+                    if let Some(review) = &input.review {
+                        self.reviews.push((input.id.clone(), review.clone()));
+                    }
+                    if let Some(voice) = &input.voice {
+                        self.voice.insert(input.id.clone(), voice.clone());
+                    }
+                }
+            }
+            TYPE_VOICE => {
+                if let Some(voice) = &e.voice {
+                    self.voice_event(e.time, voice);
                 }
             }
             TYPE_TURN_START => self.start_turn(e),
@@ -352,6 +373,63 @@ impl Transcript {
         }
     }
 
+    /// Adds a final line the voice reports before the log records it; the
+    /// recorded utterance with the same role and text takes its place.
+    pub fn spoken(&mut self, time: Time, role: &str, text: &str) {
+        let voice = Voice {
+            action: VOICE_UTTERANCE.into(),
+            role: role.into(),
+            text: text.trim().into(),
+            by: String::new(),
+        };
+        self.pending += 1;
+        self.note(Note::Voice {
+            time,
+            voice,
+            pending: true,
+        });
+    }
+
+    fn voice_event(&mut self, time: Time, voice: &Voice) {
+        if voice.action == VOICE_UTTERANCE && self.pending > 0 && self.confirm(voice) {
+            self.pending -= 1;
+            return;
+        }
+        self.note(Note::Voice {
+            time,
+            voice: voice.clone(),
+            pending: false,
+        });
+    }
+
+    /// Marks a pending line that `voice` records as recorded, searching
+    /// from the end, where pending lines are.
+    fn confirm(&mut self, voice: &Voice) -> bool {
+        let text = voice.text.trim();
+        let confirm = |note: &mut Note| match note {
+            Note::Voice {
+                voice: v, pending, ..
+            } if *pending && v.role == voice.role && v.text == text => {
+                *pending = false;
+                true
+            }
+            _ => false,
+        };
+        for entry in self.entries.iter_mut().rev() {
+            let found = match entry {
+                Entry::Note(note) => confirm(note),
+                Entry::Turn(turn) => turn.items.iter_mut().rev().any(|item| match item {
+                    Item::Note(note) => confirm(note),
+                    _ => false,
+                }),
+            };
+            if found {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Records an event that could not even be decoded, and steps over it.
     pub fn unreadable(&mut self, seq: u64, message: String) {
         self.state.skip(seq);
@@ -395,10 +473,11 @@ impl Transcript {
     fn message(&mut self, e: &Event) {
         let Some(m) = &e.message else { return };
         // generated context is not a message from the person.
-        if !m.skill.is_empty() {
+        if !m.skill.is_empty() || m.voice || m.text.starts_with(crate::event::VOICE_HEADER) {
             return;
         }
         let parent = &self.state.session.id;
+        let voice = &self.voice;
         let Some(turn) = open_turn(&mut self.entries) else {
             return;
         };
@@ -411,7 +490,7 @@ impl Transcript {
             }
             ROLE_USER => turn.items.push(Item::User {
                 time: e.time,
-                text: m.text.clone(),
+                text: prompt(voice, m),
                 input: m.input.clone(),
                 attachments: m.attachments.clone(),
             }),
@@ -520,6 +599,17 @@ impl Transcript {
             turn.end = Some((e.time, end));
         }
     }
+}
+
+/// What the person asked in a user message: for a voice delegation,
+/// which the model reads wrapped in context, their own words.
+fn prompt(voice: &HashMap<String, VoiceInput>, m: &Message) -> String {
+    let human = (!m.input.is_empty())
+        .then(|| voice.get(&m.input))
+        .flatten()
+        .map(|v| v.human.trim())
+        .filter(|h| !h.is_empty());
+    human.unwrap_or(&m.text).to_string()
 }
 
 fn open_turn(entries: &mut [Entry]) -> Option<&mut Turn> {
