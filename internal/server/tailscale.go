@@ -53,7 +53,8 @@ func listenTailnet(ctx context.Context, o Options) (endpoint, error) {
 		o.learned.Store(&self.Name)
 	}
 	owners := &owners{tailnet: o.Tailnet, owner: self.User, seen: make(map[string]time.Time)}
-	return endpoint{listener, authenticate(routes(o.Config, false), o.Token, owners.check)}, nil
+	handler := authenticate(routes(o.Config, false), o.Token, owners.check)
+	return endpoint{listener, gzipped(handler)}, nil
 }
 
 // owners admits the devices of one Tailscale user, remembering each

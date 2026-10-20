@@ -236,12 +236,13 @@ const (
 
 // Handler serves the API. trusted handlers, such as the one on the local
 // socket, skip authentication and may stop the server and pass the
-// client's environment to its sessions; others require token.
+// client's environment to its sessions; others require token and gzip
+// large answers for clients that accept it.
 func Handler(config Config, trusted bool, token string) http.Handler {
 	if trusted {
 		return routes(config, true)
 	}
-	return authenticate(routes(config, false), token, nil)
+	return gzipped(authenticate(routes(config, false), token, nil))
 }
 
 // routes serves the API without authentication; trusted routes may stop
