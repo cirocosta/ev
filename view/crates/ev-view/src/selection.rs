@@ -340,6 +340,9 @@ impl Selection {
                 && selection.contains(event.position)
             {
                 selection.begin(event.position, window);
+                // an ancestor that tracks focus, such as the session view,
+                // would otherwise take focus back on this same press.
+                window.prevent_default();
             }
         });
         let selection = self.clone();
@@ -749,43 +752,51 @@ impl Element for Leaf {
 mod tests {
     use super::*;
     use gpui::{
-        Context, Entity, ParentElement, Render, Styled, TestAppContext, VisualTestContext, div,
+        Context, Entity, InteractiveElement, ParentElement, Render, Styled, TestAppContext,
+        VisualTestContext, div,
     };
 
     struct Output {
         text: String,
         align: gpui::TextAlign,
         selection: Option<Selection>,
+        focus: FocusHandle,
     }
     impl Render for Output {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(scope(|selection| {
-                self.selection = Some(selection.clone());
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(px(100.))
-                    .text_align(self.align)
-                    .child(selection.text(
-                        StyledText::new(self.text.clone()),
-                        self.text.clone(),
-                        Join::BLOCK.aligned(self.align),
-                    ))
-                    .child(selection.text(
-                        StyledText::new("last paragraph"),
-                        "last paragraph",
-                        Join::BLOCK.aligned(self.align),
-                    ))
-                    .into_any_element()
-            }))
+            // the root tracks focus as the session view does, which takes
+            // focus on any press that does not prevent it.
+            div()
+                .size_full()
+                .track_focus(&self.focus)
+                .child(scope(|selection| {
+                    self.selection = Some(selection.clone());
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w(px(100.))
+                        .text_align(self.align)
+                        .child(selection.text(
+                            StyledText::new(self.text.clone()),
+                            self.text.clone(),
+                            Join::BLOCK.aligned(self.align),
+                        ))
+                        .child(selection.text(
+                            StyledText::new("last paragraph"),
+                            "last paragraph",
+                            Join::BLOCK.aligned(self.align),
+                        ))
+                        .into_any_element()
+                }))
         }
     }
 
     fn fixture(cx: &mut TestAppContext) -> (Entity<Output>, &mut VisualTestContext) {
-        let (view, cx) = cx.add_window_view(|_, _| Output {
+        let (view, cx) = cx.add_window_view(|_, cx| Output {
             text: "hello 世界\nsecond line".into(),
             align: gpui::TextAlign::Left,
             selection: None,
+            focus: cx.focus_handle(),
         });
         cx.update(|window, cx| window.draw(cx).clear());
         (view, cx)
