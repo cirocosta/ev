@@ -3,6 +3,7 @@
 
 use ev_protocol::{Facts, TEST_FAIL, TEST_SKIP, TestFacts, ToolCall, ToolCallItem, ToolResult};
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::diff::{self, Diff};
@@ -171,6 +172,30 @@ pub fn display_hint(item: &ToolCallItem) -> String {
         }
         _ => hint(&item.call),
     }
+}
+
+/// What a session's activity says, with a remote tool named as its calls
+/// read: `running mcp__S__T` reads `running T on S`. The turn, when given,
+/// names the tool by the identity its running call recorded.
+pub fn activity<'a>(text: &'a str, turn: Option<&ev_protocol::Turn>) -> Cow<'a, str> {
+    let Some(name) = text
+        .strip_prefix("running ")
+        .filter(|n| n.starts_with("mcp_"))
+    else {
+        return Cow::Borrowed(text);
+    };
+    let recorded = turn.and_then(|turn| {
+        turn.items.iter().rev().find_map(|item| match item {
+            ev_protocol::Item::Tool(tool) if tool.call.name == name && tool.result.is_none() => {
+                Some(display_name(tool))
+            }
+            _ => None,
+        })
+    });
+    Cow::Owned(format!(
+        "running {}",
+        recorded.unwrap_or_else(|| tool_label(name))
+    ))
 }
 
 fn preview(text: &str) -> String {
@@ -941,6 +966,38 @@ mod tests {
         assert_eq!(display_name(&item), "legacy_custom");
         assert_eq!(display_hint(&item), hint(&item.call));
         assert!(!is_mcp(&call("mcp_custom", json!({}))));
+    }
+
+    #[test]
+    fn activity_names_remote_tools_as_their_calls_read() {
+        assert_eq!(activity("running shell", None), "running shell");
+        assert_eq!(activity("responding", None), "responding");
+        assert_eq!(
+            activity("running mcp__fake__sleep", None),
+            "running sleep on fake"
+        );
+        assert_eq!(activity("running mcp_search", None), "running MCP search");
+        assert_eq!(activity("running mcp__odd", None), "running mcp__odd");
+        // a cleaned, hashed callable reads by the tool its call recorded.
+        let mut turn = ev_protocol::Turn {
+            id: "t".into(),
+            start: result("", false).time,
+            end: None,
+            items: Vec::new(),
+            calls: Vec::new(),
+        };
+        let mut running = mcp_item("jira.get", json!({}));
+        running.call.name = "mcp__work__jira_get_1a2b3c4d".into();
+        let mut done = running.clone();
+        done.mcp.as_mut().unwrap().tool = "older".into();
+        done.result = Some(result("ok", false));
+        turn.items = vec![
+            ev_protocol::Item::Tool(done),
+            ev_protocol::Item::Tool(running),
+        ];
+        let text = "running mcp__work__jira_get_1a2b3c4d";
+        assert_eq!(activity(text, Some(&turn)), "running jira.get on work");
+        assert_eq!(activity(text, None), "running jira_get_1a2b3c4d on work");
     }
 
     #[test]
