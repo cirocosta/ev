@@ -465,24 +465,28 @@ fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
     rows
 }
 
+/// when the session started, then its short id, which copies the full id.
 fn session_identity(session: &ev_protocol::Session) -> AnyElement {
-    let mut detail = Vec::new();
-    if let Some(created) = session.created {
-        detail.push(format!(
-            "Started {}",
-            theme::local(created, "%b %-d, %H:%M")
-        ));
-    }
-    detail.push(short(&session.id).to_string());
     let id = session.id.clone();
-    clickable("session-id")
+    let copy = clickable("session-id")
         .debug_selector(|| "session-id".into())
         .rounded_md()
         .hover(|row| row.bg(theme::hover()))
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
         })
-        .child(note(detail.join(" · ")))
+        .child(short(&session.id).to_string());
+    div()
+        .flex()
+        .text_xs()
+        .text_color(theme::faint())
+        .when_some(session.created, |row, created| {
+            row.child(div().mr_1().child(format!(
+                "Started {} \u{b7}",
+                theme::local(created, "%b %-d, %H:%M")
+            )))
+        })
+        .child(copy)
         .into_any_element()
 }
 
@@ -857,6 +861,7 @@ mod tests {
         ) -> impl IntoElement {
             session_identity(&ev_protocol::Session {
                 id: self.0.clone(),
+                created: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").ok(),
                 ..Default::default()
             })
         }
@@ -872,6 +877,15 @@ mod tests {
             window.draw(cx).clear();
         });
         let bounds = cx.debug_bounds("session-id").expect("session ID rendered");
+        // the start time beside the id is plain text.
+        let date = gpui::point(bounds.origin.x - px(20.), bounds.center().y);
+        cx.simulate_click(date, gpui::Modifiers::default());
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("unchanged".into())
+            );
+        });
         cx.simulate_click(bounds.center(), gpui::Modifiers::default());
         cx.update(|_, cx| {
             assert_eq!(
