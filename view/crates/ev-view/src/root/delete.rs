@@ -1123,14 +1123,14 @@ mod tests {
     fn archived_row_hover_delete_confirms_only_that_session(cx: &mut gpui::TestAppContext) {
         use gpui::{AppContext, Entity, Modifiers, Render, Window};
 
-        // the chosen archived row, and an open subagent of an archived
-        // parent, which shows neither delete nor archive.
+        // the chosen archived row, an open subagent of an archived parent,
+        // which shows neither delete nor archive, and an active row.
         struct Row(Entity<Root>);
         impl Render for Row {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let rows = self.0.update(cx, |root, cx| {
                     let sessions = root.machines.as_ref().unwrap()[0].sessions.clone().unwrap();
-                    [(0, false), (2, true)].map(|(ix, parent_gone)| {
+                    [(0, false), (2, true), (3, false)].map(|(ix, parent_gone)| {
                         root.session_row(
                             ("mac", &sessions[ix]),
                             (0, false),
@@ -1161,6 +1161,7 @@ mod tests {
                     target("mac", "chosen", None, "closed").session,
                     target("mac", "other", None, "closed").session,
                     target("mac", "kid", Some("other"), "idle").session,
+                    target("mac", "live", None, "idle").session,
                 ]
                 .into_iter(),
             ));
@@ -1169,6 +1170,11 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| Row(root.clone()));
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("archive/mac/chosen").is_none());
+        assert!(cx.debug_bounds("archive/mac/live").is_none());
+        let live = cx.debug_bounds("mac/live").expect("active row");
+        cx.simulate_mouse_move(live.center(), None, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("archive/mac/live").is_some());
         let kid = cx.debug_bounds("mac/kid").expect("subagent row");
         cx.simulate_mouse_move(kid.center(), None, Modifiers::default());
         cx.update(|window, cx| {
@@ -1199,7 +1205,7 @@ mod tests {
                     .as_ref()
                     .unwrap()
                     .len(),
-                3
+                4
             );
         });
     }
