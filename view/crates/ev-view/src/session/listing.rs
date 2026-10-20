@@ -312,11 +312,12 @@ impl SessionView {
     }
 
     /// Scrolls the transcript as a scroll wheel over it does: the list
-    /// moves and the view that holds it draws again.
+    /// moves and the view that holds it, the transcript's pane, draws
+    /// again; the bar, the inspector and the box are reused.
     #[cfg(feature = "perf")]
     pub fn scroll_transcript(&mut self, by: Pixels, cx: &mut Context<Self>) {
         self.list.scroll_by(by);
-        cx.notify();
+        self.panes.redraw_transcript(cx);
     }
 }
 

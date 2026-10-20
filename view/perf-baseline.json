@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally; editor.type, editor.scroll, editor.visual_block, editor.block_delete, editor.block_undo and editor.block_redo re-recorded at load 2.53 after 13/20 px editor type (29% more rows in view; at the old metrics the frame allocates as before); model.update.open re-recorded at load 1.93 after diff line counts are cached across layouts (PR #232; f6b0545 counted every unbuilt diff again on each layout); mcp cases added provisionally (load 2.3); instructions (median per sample on the drawing thread, fewest of 3 runs at loads 2.5-13) recorded for every case at 7a3e897 when the instruction gate came in (counts hardly move with load); explorer.file_type added provisionally (load 20) when file edits stopped redrawing every pane; session.settle added provisionally (load 6-20): the frame in which a streamed answer lands lays it out whole; window.resize_answers added provisionally (load 6-20): an answer in view is laid out whole at each width; explorer.scroll and explorer.badges re-recorded provisionally (load 4-6) after the explorer reuses its flattened rows until the tree changes",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally; editor.type, editor.scroll, editor.visual_block, editor.block_delete, editor.block_undo and editor.block_redo re-recorded at load 2.53 after 13/20 px editor type (29% more rows in view; at the old metrics the frame allocates as before); model.update.open re-recorded at load 1.93 after diff line counts are cached across layouts (PR #232; f6b0545 counted every unbuilt diff again on each layout); mcp cases added provisionally (load 2.3); instructions (median per sample on the drawing thread, fewest of 3 runs at loads 2.5-13) recorded for every case at 7a3e897 when the instruction gate came in (counts hardly move with load); explorer.file_type added provisionally (load 20) when file edits stopped redrawing every pane; session.settle added provisionally (load 6-20): the frame in which a streamed answer lands lays it out whole; window.resize_answers added provisionally (load 6-20): an answer in view is laid out whole at each width; explorer.scroll and explorer.badges re-recorded provisionally (load 4-6) after the explorer reuses its flattened rows until the tree changes; transcript.scroll, markdown.scroll, window.scroll, diff.scroll and images.scroll re-recorded quiet (load 2.9) after their wheel step redraws only the transcript's pane, as a real wheel does (the bar, inspector and box were drawn again on every step, ~30% of those frames)",
   "cases": {
     "changes.open": {
       "p50_us": 2731,
@@ -138,13 +138,13 @@
       "instructions": 1597037
     },
     "diff.scroll": {
-      "p50_us": 2160,
-      "p95_us": 2202,
-      "p99_us": 0,
-      "max_us": 2255,
+      "p50_us": 938,
+      "p95_us": 973,
+      "p99_us": 1096,
+      "max_us": 1116,
       "samples": 200,
-      "allocs": 3334,
-      "instructions": 14384505
+      "allocs": 2079,
+      "instructions": 10632121
     },
     "editor.block_change": {
       "p50_us": 4447,
@@ -279,14 +279,13 @@
       "provisional": true
     },
     "images.scroll": {
-      "p50_us": 602,
-      "p95_us": 726,
-      "p99_us": 0,
-      "max_us": 771,
+      "p50_us": 399,
+      "p95_us": 508,
+      "p99_us": 563,
+      "max_us": 570,
       "samples": 200,
-      "allocs": 2388,
-      "instructions": 8275398,
-      "provisional": true
+      "allocs": 1251,
+      "instructions": 4957570
     },
     "inspector.scroll": {
       "p50_us": 6946,
@@ -309,13 +308,13 @@
       "provisional": true
     },
     "markdown.scroll": {
-      "p50_us": 1234,
-      "p95_us": 2182,
-      "p99_us": 3425,
-      "max_us": 4829,
+      "p50_us": 956,
+      "p95_us": 1896,
+      "p99_us": 3227,
+      "max_us": 4518,
       "samples": 200,
-      "allocs": 6017,
-      "instructions": 16377698
+      "allocs": 4876,
+      "instructions": 13047680
     },
     "markdown.stream": {
       "p50_us": 0,
@@ -797,13 +796,13 @@
       "provisional": true
     },
     "transcript.scroll": {
-      "p50_us": 1033,
-      "p95_us": 1063,
-      "p99_us": 0,
-      "max_us": 1095,
+      "p50_us": 709,
+      "p95_us": 736,
+      "p99_us": 767,
+      "max_us": 816,
       "samples": 200,
-      "allocs": 3399,
-      "instructions": 12930241
+      "allocs": 2038,
+      "instructions": 8738083
     },
     "transcript.toggle": {
       "p50_us": 1166,
@@ -875,13 +874,13 @@
       "provisional": true
     },
     "window.scroll": {
-      "p50_us": 1315,
-      "p95_us": 1335,
-      "p99_us": 0,
-      "max_us": 1485,
+      "p50_us": 919,
+      "p95_us": 946,
+      "p99_us": 1034,
+      "max_us": 1034,
       "samples": 100,
-      "allocs": 3579,
-      "instructions": 15103820
+      "allocs": 2174,
+      "instructions": 10789006
     },
     "window.switch": {
       "p50_us": 4276,
