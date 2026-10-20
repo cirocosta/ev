@@ -308,7 +308,7 @@ impl Meta {
 }
 
 /// Text a person set, the client that set it, and when.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Edited {
     pub text: String,

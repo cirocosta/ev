@@ -463,6 +463,17 @@ const (
 // renamed; the event names the client. An edit to the current values
 // records nothing.
 func (s *Session) SetMeta(client string, change event.MetaChange) error {
+	return s.SetMetaIfTitle(client, change, nil)
+}
+
+// SetMetaIfTitle applies an edit only if the current title still matches
+// expected. A nil expected title makes the edit unconditional. A mismatch
+// records nothing, so a refresh cannot discard a newer rename.
+func (s *Session) SetMetaIfTitle(
+	client string,
+	change event.MetaChange,
+	expected *event.Edited,
+) error {
 	change, err := cleanMeta(change)
 	if err != nil {
 		return err
@@ -474,6 +485,9 @@ func (s *Session) SetMeta(client string, change event.MetaChange) error {
 		return s.broken
 	}
 	current := s.state.Meta
+	if !matchesTitle(current.Title, expected) {
+		return nil
+	}
 	if same(current.Title, change.Title) {
 		change.Title = nil
 	}
@@ -484,6 +498,11 @@ func (s *Session) SetMeta(client string, change event.MetaChange) error {
 		return nil
 	}
 	return s.appendLocked(event.Event{Type: event.TypeMeta, Meta: &change})
+}
+
+func matchesTitle(current, expected *event.Edited) bool {
+	return expected == nil || (current != nil && current.Text == expected.Text &&
+		current.Client == expected.Client && current.Time.Equal(expected.Time))
 }
 
 // cleanMeta trims an edit and checks its sizes: a title is one line.

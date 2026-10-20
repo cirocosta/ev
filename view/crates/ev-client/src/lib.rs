@@ -595,6 +595,22 @@ impl Client {
         self.post(&format!("/v1/sessions/{session}/meta"), change)
     }
 
+    /// Returns a custom title to auto only if no newer edit replaced it.
+    pub fn reset_title(&self, session: &str, expected: &ev_protocol::Edited) -> Result<(), Error> {
+        #[derive(Serialize)]
+        struct Reset<'a> {
+            title: &'a str,
+            if_title: &'a ev_protocol::Edited,
+        }
+        self.post(
+            &format!("/v1/sessions/{session}/meta"),
+            &Reset {
+                title: "",
+                if_title: expected,
+            },
+        )
+    }
+
     /// Regenerates the AI title and summary without changing personal
     /// metadata. A server that predates refreshes answers 404 without a
     /// code (an unknown session has one).

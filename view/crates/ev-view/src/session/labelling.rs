@@ -1,4 +1,4 @@
-//! On-demand AI titles and summaries, without changing personal metadata.
+//! On-demand AI labels. Title refresh also returns a custom title to auto.
 
 use gpui::{
     App, Context, Div, Entity, InteractiveElement, Stateful, Styled, Window, prelude::*, px,
@@ -65,36 +65,63 @@ impl SessionView {
             cx.new(|_| {
                 cards::Tip(if pending {
                     "Refreshing AI title and summary..."
+                } else if id == TITLE {
+                    "Generate AI title and summary (replaces custom title)"
                 } else {
-                    "Refresh AI title and summary (keeps custom titles)"
+                    "Refresh AI summary (keeps custom title)"
                 })
             })
             .into()
         })
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            view.update(cx, Self::refresh_label);
+            view.update(cx, |view, cx| view.refresh_label(id, cx));
         })
     }
 
-    fn refresh_label(&mut self, cx: &mut Context<Self>) {
+    fn refresh_label(&mut self, id: &'static str, cx: &mut Context<Self>) {
         if self.refreshing_label {
             return;
         }
         self.refreshing_label = true;
         self.notice = None;
         cx.notify();
+        let title = self
+            .transcript
+            .state
+            .meta
+            .title
+            .clone()
+            .filter(|_| id == TITLE);
         let (client, session) = (self.client.clone(), self.id.clone());
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let (label_client, label_session) = (client.clone(), session.clone());
+            let mut result = cx
                 .background_executor()
-                .spawn(async move { client.refresh_label(&session) })
-                .await;
+                .spawn(async move { label_client.refresh_label(&label_session) })
+                .await
+                .map(|_| ())
+                .map_err(|err| format!("Could not refresh the AI title and summary: {err}"));
+            // only a successful title refresh discards the override. Do not
+            // discard a newer edit received while the model was running.
+            let reset = result.is_ok()
+                && title.is_some()
+                && this
+                    .update(cx, |view, _| view.transcript.state.meta.title == title)
+                    .unwrap_or(false);
+            if let Some(title) = title.filter(|_| reset) {
+                result = cx
+                    .background_executor()
+                    .spawn(async move { client.reset_title(&session, &title) })
+                    .await
+                    .map_err(|err| {
+                        format!("AI label refreshed, but could not replace the custom title: {err}")
+                    });
+            }
             let _ = this.update(cx, |view, cx| {
                 view.refreshing_label = false;
                 if let Err(err) = result {
-                    view.notice =
-                        Some(format!("Could not refresh the AI title and summary: {err}"));
+                    view.notice = Some(err);
                 }
                 // keep the listing as the sole label source; an older
                 // in-flight listing could undo an optimistic response.
@@ -130,16 +157,36 @@ mod tests {
         })
     }
 
+    // bound missing-request failures instead of leaving worker.join() blocked.
+    fn accept(listener: &std::net::TcpListener) -> Option<std::net::TcpStream> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => return Some(stream),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(err) => panic!("accept: {err}"),
+            }
+        }
+    }
+
     fn server(answers: Vec<(u16, String)>) -> (Client, std::thread::JoinHandle<Vec<String>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(
             Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
             "viewer",
         );
+        listener.set_nonblocking(true).unwrap();
         let worker = std::thread::spawn(move || {
             let mut requests = Vec::new();
             for (status, body) in answers {
-                let (mut stream, _) = listener.accept().unwrap();
+                let Some(mut stream) = accept(&listener) else {
+                    return requests;
+                };
                 stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -160,6 +207,8 @@ mod tests {
                 }
                 let mut bytes = vec![0; length];
                 reader.read_exact(&mut bytes).unwrap();
+                request.push_str("\r\n");
+                request.push_str(std::str::from_utf8(&bytes).unwrap());
                 requests.push(request);
                 write!(stream, "HTTP/1.1 {status} Result\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
@@ -190,8 +239,8 @@ mod tests {
                 "title": {"text": "Mine", "client": "viewer", "time": "2026-10-19T10:00:00Z"}
             }))
             .unwrap();
-            v.refresh_label(cx);
-            v.refresh_label(cx);
+            v.refresh_label(SUMMARY, cx);
+            v.refresh_label(SUMMARY, cx);
             assert!(v.refreshing_label);
         });
         cx.run_until_parked();
@@ -214,6 +263,116 @@ mod tests {
     }
 
     #[test]
+    fn title_refresh_clears_the_custom_title_after_generation() {
+        let mut cx = TestAppContext::single();
+        let (client, worker) = server(vec![
+            (200, r#"{"title":"Fresh","summary":"New summary"}"#.into()),
+            (200, "{}".into()),
+        ]);
+        let view = view(&mut cx, client);
+        view.update(&mut cx, |v, cx| {
+            v.transcript.state.meta = serde_json::from_value(serde_json::json!({
+                "title": {"text": "test", "client": "viewer"},
+                "description": {"text": "My goal", "client": "viewer"}
+            }))
+            .unwrap();
+            v.refresh_label(TITLE, cx);
+        });
+        cx.run_until_parked();
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(), 2, "refresh must reset the title to auto");
+        assert!(requests[0].starts_with("POST /v1/sessions/test/label HTTP/1.1\r\n"));
+        assert!(requests[1].starts_with("POST /v1/sessions/test/meta HTTP/1.1\r\n"));
+        let body = requests[1].split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            serde_json::json!({"title": "", "if_title": {"text": "test", "client": "viewer", "time": null}})
+        );
+        view.update(&mut cx, |v, cx| {
+            assert!(!v.refreshing_label);
+            assert!(v.notice.is_none());
+            // the stream, not the HTTP response, owns personal metadata.
+            assert_eq!(v.title(), "test");
+            v.transcript.state.meta.edit(
+                &ev_protocol::MetaChange {
+                    title: Some(String::new()),
+                    ..Default::default()
+                },
+                ev_protocol::Time::default(),
+            );
+            v.set_label(
+                Some(Label {
+                    title: "Fresh".into(),
+                    ..Default::default()
+                }),
+                std::collections::HashMap::new(),
+                cx,
+            );
+            assert_eq!(v.title(), "Fresh");
+            assert_eq!(v.description().unwrap().text, "My goal");
+        });
+    }
+
+    #[test]
+    fn title_refresh_failure_keeps_the_custom_title() {
+        for (answers, notice) in [
+            (
+                vec![(503, r#"{"error":"try again","code":"unavailable"}"#.into())],
+                "Could not refresh the AI title and summary:",
+            ),
+            (
+                vec![
+                    (200, r#"{"title":"Fresh"}"#.into()),
+                    (500, r#"{"error":"disk full","code":"internal"}"#.into()),
+                ],
+                "AI label refreshed, but could not replace the custom title:",
+            ),
+        ] {
+            let mut cx = TestAppContext::single();
+            let count = answers.len();
+            let (client, worker) = server(answers);
+            let view = view(&mut cx, client);
+            view.update(&mut cx, |v, cx| {
+                v.transcript.state.meta.title = Some(ev_protocol::Edited {
+                    text: "test".into(),
+                    ..Default::default()
+                });
+                v.refresh_label(TITLE, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(worker.join().unwrap().len(), count);
+            view.read_with(&cx, |v, _| {
+                assert!(!v.refreshing_label);
+                assert_eq!(v.title(), "test");
+                assert!(v.notice.as_ref().unwrap().starts_with(notice));
+            });
+        }
+    }
+
+    #[test]
+    fn title_refresh_preserves_a_newer_custom_title() {
+        let mut cx = TestAppContext::single();
+        let (client, worker) = server(vec![(200, r#"{"title":"Fresh"}"#.into())]);
+        let view = view(&mut cx, client);
+        view.update(&mut cx, |v, cx| {
+            v.transcript.state.meta.title = Some(ev_protocol::Edited {
+                text: "test".into(),
+                ..Default::default()
+            });
+            v.refresh_label(TITLE, cx);
+            // an edit arrives after the click, before the refresh completes.
+            v.transcript.state.meta.title.as_mut().unwrap().text = "Newer edit".into();
+        });
+        cx.run_until_parked();
+        assert_eq!(worker.join().unwrap().len(), 1);
+        view.read_with(&cx, |v, _| {
+            assert!(!v.refreshing_label);
+            assert!(v.notice.is_none());
+            assert_eq!(v.title(), "Newer edit");
+        });
+    }
+
+    #[test]
     fn failed_refresh_keeps_the_label_and_allows_retry() {
         let mut cx = TestAppContext::single();
         let label = Label {
@@ -227,14 +386,14 @@ mod tests {
         let view = view(&mut cx, client);
         view.update(&mut cx, |v, cx| {
             v.label = Some(label.clone());
-            v.refresh_label(cx);
+            v.refresh_label(SUMMARY, cx);
         });
         cx.run_until_parked();
         view.update(&mut cx, |v, cx| {
             assert!(!v.refreshing_label);
             assert_eq!(v.label, Some(label));
             assert!(v.notice.as_ref().unwrap().contains("try again"));
-            v.refresh_label(cx);
+            v.refresh_label(SUMMARY, cx);
             assert!(v.refreshing_label);
         });
         cx.run_until_parked();
