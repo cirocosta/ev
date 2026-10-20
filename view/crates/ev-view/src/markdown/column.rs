@@ -284,6 +284,7 @@ fn measure_far(
     far: &[(Pixels, usize, bool)],
     mut budget: Pixels,
     children: &mut [Option<AnyElement>],
+    (selection, slots): (Option<&Selection>, &[Range<usize>]),
     placed: &mut Placed,
     heights: &Rc<RefCell<Vec<Option<Pixels>>>>,
     width: Pixels,
@@ -313,6 +314,11 @@ fn measure_far(
             window,
             cx,
         );
+        // texts that place themselves as they are laid out, such as code
+        // and table cells, were not drawn: keep them out of hit tests.
+        if let Some(selection) = selection {
+            selection.unplace(slots[ix].clone());
+        }
         let now = heights.borrow()[ix].unwrap_or(was);
         placed.heights[ix] = now;
         placed.exact[ix] = true;
@@ -614,6 +620,7 @@ impl Element for Column {
         let heights = layout.heights.clone();
         let width = bounds.size.width;
         let children = &mut self.children;
+        let texts = (self.selection.as_ref(), self.slots.as_slice());
         let (kept, unsure, moved) =
             window.with_element_state(id, |placed: Option<Placed>, window| {
                 let mut placed = placed.unwrap_or_default();
@@ -630,6 +637,7 @@ impl Element for Column {
                             &far,
                             budget,
                             children,
+                            texts,
                             &mut placed,
                             &heights,
                             width,
@@ -1181,5 +1189,92 @@ mod tests {
             assert!(frames < 50, "the column settles");
         }
         assert!(frames > 0, "measured once it rests");
+    }
+
+    /// A long answer of real blocks, whose code and table cells place
+    /// their texts as they are laid out.
+    struct Selectable {
+        list: ListState,
+        width: Rc<Cell<Option<Pixels>>>,
+        pending: super::Pending,
+        blocks: Vec<crate::markdown::Block>,
+    }
+
+    impl Render for Selectable {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let (width, blocks, pending) = (
+                self.width.clone(),
+                self.blocks.clone(),
+                self.pending.clone(),
+            );
+            let list =
+                gpui::list(self.list.clone(), move |ix, _, _| {
+                    let (width, blocks, pending) = (width.clone(), blocks.clone(), pending.clone());
+                    crate::selection::scope_as("answer".into(), move |selection| {
+                        let key = width.get().map(|w| (1, w));
+                        let shift = super::Shift { row: ix, pending };
+                        let mut column =
+                            Column::new("blocks".into(), key, Some(selection.clone()), None)
+                                .guessed(|_, _| px(40.), super::Lean::Tail, Some(shift));
+                        let diagrams =
+                            crate::markdown::Diagrams::default().selectable(selection.clone());
+                        for block in &blocks {
+                            let from = selection.len();
+                            let child = crate::markdown::render_block(block, &diagrams);
+                            column.block(child, from..selection.len());
+                        }
+                        column.into_any_element()
+                    })
+                    .into_any_element()
+                })
+                .size_full();
+            gpui::div().size_full().child(Probe {
+                child: list.into_any_element(),
+                width: self.width.clone(),
+                shift: Some((self.list.clone(), self.pending.clone())),
+            })
+        }
+    }
+
+    /// A press over an answer while its column measures blocks out of
+    /// view finds only texts laid out in view.
+    #[gpui::test]
+    fn a_press_while_measuring_hits_only_texts_in_view(cx: &mut gpui::TestAppContext) {
+        let mut source = String::new();
+        for p in 0..40 {
+            source.push_str("| a | b |\n|---|---|\n| `x` | y |\n\n");
+            source.push_str(&"word `code` ".repeat(10 + p % 20));
+            source.push_str("\n\n");
+        }
+        let list = ListState::new(0, ListAlignment::Top, px(200.));
+        let view = Selectable {
+            list: list.clone(),
+            width: Rc::default(),
+            pending: Rc::default(),
+            blocks: crate::markdown::parse(&source),
+        };
+        let (_, cx) = cx.add_window_view(|_, _| view);
+        cx.simulate_resize(gpui::size(px(500.), px(400.)));
+        list.reset(1);
+        list.scroll_to(gpui::ListOffset {
+            item_ix: 1,
+            offset_in_item: px(0.),
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        };
+        draw(cx);
+        // this frame measures blocks above the view.
+        draw(cx);
+        let at = gpui::point(px(100.), px(300.));
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
     }
 }
