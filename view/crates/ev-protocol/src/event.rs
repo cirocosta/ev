@@ -1205,6 +1205,19 @@ impl DelegationState {
         };
         format!("{}{paused}\n\n{}", self.status, self.text)
     }
+
+    /// Whether `text` is what [`DelegationState::call_text`] writes.
+    pub fn is_call_text(&self, text: &str) -> bool {
+        let paused = if self.paused && !self.delivered {
+            DELEGATION_PAUSED
+        } else {
+            ""
+        };
+        text.strip_prefix(self.status.as_str())
+            .and_then(|t| t.strip_prefix(paused))
+            .and_then(|t| t.strip_prefix("\n\n"))
+            == Some(self.text.as_str())
+    }
 }
 
 /// Whether the result of a `subagent` call, as
