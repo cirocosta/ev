@@ -941,8 +941,7 @@ mod tests {
         open_all(&t, &mut folds);
         let views = ToolCache::default();
         let shown = rows_with(&t, &folds, &no_children(), &views, 0);
-        // file changes stand alone, each with its 3 hunks of 23 lines and
-        // a header each, in one box.
+        // file changes stand alone, each preview in one box.
         assert!(!shown.iter().any(|r| matches!(r, Row::Run(..))));
         let lines = |rows: &[Row], item: usize| -> Vec<DiffRow> {
             rows.iter()
@@ -960,9 +959,10 @@ mod tests {
             panic!("no diff rows: {shown:?}");
         };
         let first = lines(&shown, item);
-        assert_eq!(first.len(), 3 * 24);
+        assert_eq!(first.len(), 11);
         assert!(first[0].edge.first && first.last().unwrap().edge.last);
-        assert_eq!(first[1].line, DiffLine::Line(1));
+        assert_eq!(first[9].line, DiffLine::Line(9));
+        assert_eq!(first[10].line, DiffLine::ShowAll(3 * 24 - 10));
         // laying out keeps the line counts and builds no diff.
         let counted = views.diff_lens.borrow().len();
         assert!(counted > 0);

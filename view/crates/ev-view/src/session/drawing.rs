@@ -763,3 +763,65 @@ mod selection_identity_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod diff_preview_tests {
+    use super::*;
+    use gpui::{AppContext as _, Context, Render, TestAppContext};
+
+    struct DiffPreview(Entity<SessionView>);
+
+    impl Render for DiffPreview {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = self.0.read(cx);
+            div().flex().flex_col().children(
+                view.rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (row, _))| matches!(row, Row::Diff(_)))
+                    .map(|(ix, _)| view.render_row(ix, &self.0)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_ellipsis_expands_the_diff(cx: &mut TestAppContext) {
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+            view.folds.open.insert(0);
+            view.relayout(true);
+            view
+        });
+        let diff_rows = |view: &SessionView| {
+            view.rows
+                .iter()
+                .filter(|(row, _)| matches!(row, Row::Diff(_)))
+                .count()
+        };
+        view.update(cx, |view, _| assert_eq!(diff_rows(view), 11));
+        let (_, cx) = cx.add_window_view(|_, _| DiffPreview(view.clone()));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let expand = cx.debug_bounds("diff-expand").expect("expansion control");
+        cx.simulate_click(expand.center(), gpui::Modifiers::default());
+        view.update(cx, |view, cx| {
+            assert_eq!(diff_rows(view), 24);
+            assert!(view.folds.full.contains(&Key::top(0, 1)));
+            view.toggle_full(Key::top(0, 1), cx);
+            assert_eq!(diff_rows(view), 11);
+        });
+    }
+}

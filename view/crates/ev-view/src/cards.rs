@@ -1290,7 +1290,7 @@ fn expanded_body(
                     .mt_1()
                     .text_size(px(theme::SMALL))
                     .on_click(move |e, w, cx| show_diff(e, w, cx))
-                    .child(format!("Show all ({hidden} more lines)"))
+                    .child(format!("... ({hidden} more lines)"))
             });
             return border::single(
                 panel
