@@ -219,6 +219,8 @@ pub struct Session {
     pub workspace: Option<WorkspaceIntent>,
     pub id: String,
     pub cwd: String,
+    /// When the session started: the `session` event's time, which the
+    /// fold fills in. Only old logs write it.
     pub created: Option<Time>,
     #[serde(default)]
     pub instructions: String,

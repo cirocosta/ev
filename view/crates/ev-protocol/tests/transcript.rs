@@ -56,6 +56,20 @@ fn tools(turn: &Turn) -> Vec<&ev_protocol::ToolCallItem> {
 }
 
 #[test]
+fn session_starts_at_its_first_event() {
+    let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+    let log = events(&[
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w"}}"#,
+        r#"{"seq":2,"time":"2026-10-18T11:00:00Z","type":"input","input":{"id":"i1","text":"go","mode":"queue"}}"#,
+    ]);
+    let started = Transcript::from_events(&log).state.session.created;
+    assert_eq!(started, at("2026-10-18T10:00:00Z"));
+    // old logs wrote the start time in the session itself.
+    let old = Transcript::from_events(&load("edge")).state.session.created;
+    assert_eq!(old, at("2026-10-18T10:00:00+02:00"));
+}
+
+#[test]
 fn real_logs_fold_without_errors() {
     for name in [
         "approval",
