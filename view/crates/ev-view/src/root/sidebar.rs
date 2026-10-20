@@ -438,9 +438,13 @@ impl Root {
             .copied()
             .filter(|&c| is_child(c, entry))
             .collect();
-        let unfolded = self
-            .unfolded
-            .contains(&(entry.0.to_string(), entry.1.id.clone()));
+        // only a session with subagents shows whether it is unfolded;
+        // the set is small, and a lookup by key would copy both strings.
+        let unfolded = !mine.is_empty()
+            && self
+                .unfolded
+                .iter()
+                .any(|(m, id)| m == entry.0 && *id == entry.1.id);
         self.drawn(attention::mark(entry.0, entry.1, Some(&self.seen)));
         out.push(SideRow::new(
             indent,
