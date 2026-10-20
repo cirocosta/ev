@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 // replies collects the answers to the waiting question, one per Enter,
@@ -58,7 +59,9 @@ func (s *attachment) reply(text string) {
 		func(err error) {
 			if err != nil {
 				s.ui.print("ev: answer not sent: %v\n", err)
-				s.replies = replies{}
+				if s.replies.retry(q.ID) && s.ui.editor.Draft() == "" {
+					s.ui.editor.SetDraft(text)
+				}
 			}
 			s.refresh()
 		},
@@ -68,6 +71,17 @@ func (s *attachment) reply(text string) {
 // parseReply reads option numbers, such as "2" or "1,3", or else takes
 // text as the reader's own words.
 func parseReply(query event.Query, text string) (event.Reply, error) {
+	r, err := readReply(query, text)
+	if err != nil {
+		return event.Reply{}, err
+	}
+	if err := tool.CheckReplies([]event.Query{query}, []event.Reply{r}); err != nil {
+		return event.Reply{}, err
+	}
+	return r, nil
+}
+
+func readReply(query event.Query, text string) (event.Reply, error) {
 	fields := strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ' ' })
 	var options []int
 	for _, f := range fields {
@@ -84,4 +98,13 @@ func parseReply(query event.Query, text string) (event.Reply, error) {
 		return event.Reply{}, fmt.Errorf("pick one option")
 	}
 	return event.Reply{Options: options}, nil
+}
+
+// retry retains earlier answers and reopens the last draft after a send failure.
+func (r *replies) retry(id string) bool {
+	if r.question != id || len(r.got) == 0 {
+		return false
+	}
+	r.got = r.got[:len(r.got)-1]
+	return true
 }

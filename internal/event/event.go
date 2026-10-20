@@ -573,6 +573,7 @@ type Query struct {
 
 // Option is one answer the model offers.
 type Option struct {
+	Recommended bool   `json:"recommended,omitzero"`
 	Title       string `json:"title"`
 	Description string `json:"description,omitzero"`
 }
