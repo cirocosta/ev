@@ -2,8 +2,6 @@ package session
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -201,8 +199,7 @@ func TestMCPDefinitionChangesWhileApprovalWaits(t *testing.T) {
 }
 
 func TestMCPSelectCannotCallInSameResponse(t *testing.T) {
-	sum := sha256.Sum256([]byte("fetch"))
-	guessed := "mcp__fixture__" + hex.EncodeToString(sum[:12])
+	guessed := "mcp__fixture__fetch"
 	batch := func(context.Context, llm.Request, llm.Stream) (llm.Response, error) {
 		return llm.Response{Message: llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{
 			{

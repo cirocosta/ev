@@ -57,7 +57,9 @@ type configFile struct {
 	Servers map[string]Server `json:"servers"`
 }
 
-var safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
+// safeName joins letters and digits with single hyphens or underscores,
+// so mcp__SERVER__TOOL names a single server.
+var safeName = regexp.MustCompile(`^[A-Za-z0-9]+([_-][A-Za-z0-9]+)*$`)
 
 // StartupTimeout is the bounded connection deadline.
 func (s Server) StartupTimeout() time.Duration { return timeout(s.StartupTimeoutMS, 10*time.Second) }
@@ -76,9 +78,10 @@ func timeout(v *int, d time.Duration) time.Duration {
 
 // ValidateServer checks a complete definition without resolving credentials.
 func ValidateServer(name string, s Server) error {
-	if !safeName.MatchString(name) {
+	if len(name) > 32 || !safeName.MatchString(name) {
 		return errors.New(
-			"MCP server name must use 1-32 ASCII letters, digits, underscores or hyphens",
+			"MCP server name must be 1-32 ASCII letters and digits, " +
+				"joined by single hyphens or underscores",
 		)
 	}
 	if err := validateTransport(s); err != nil {
@@ -261,7 +264,7 @@ func loadConfig(path string, private bool) (configFile, error) {
 }
 
 func safeLabel(s string) string {
-	if !safeName.MatchString(s) {
+	if len(s) > 32 || !safeName.MatchString(s) {
 		return "invalid-name"
 	}
 	return s

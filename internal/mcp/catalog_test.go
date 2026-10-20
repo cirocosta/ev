@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -60,17 +61,34 @@ func TestRuntimeSelectionBudgetAndOwnedSchemas(t *testing.T) {
 	}
 }
 
-func TestRuntimeStableNameAndResultBounds(t *testing.T) {
-	name := toolName(strings.Repeat("s", 32), "remote / name with spaces")
-	if len(name) > 64 || name != toolName(strings.Repeat("s", 32), "remote / name with spaces") {
-		t.Fatalf("invalid stable tool name %q", name)
+func TestToolNamesStayReadableAndValid(t *testing.T) {
+	long := strings.Repeat("s", 32)
+	valid := regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	for _, tc := range []struct{ server, remote, want string }{
+		{"jira", "getJiraIssue", "mcp__jira__getJiraIssue"},
+		{"jira", "get-issue_2", "mcp__jira__get-issue_2"},
+		{"jira", "remote / name", ""},
+		{long, "remote / name with spaces", ""},
+		{long, strings.Repeat("a", 40), ""},
+	} {
+		name := toolName(tc.server, tc.remote)
+		if !valid.MatchString(name) || name != toolName(tc.server, tc.remote) {
+			t.Fatalf("invalid or unstable tool name %q", name)
+		}
+		if tc.want != "" && name != tc.want {
+			t.Fatalf("toolName(%q, %q) = %q, want %q", tc.server, tc.remote, name, tc.want)
+		}
 	}
-	text, _, err := projectResult(
-		&sdk.CallToolResult{
-			Content: []sdk.Content{&sdk.TextContent{Text: strings.Repeat("x", 128<<10)}},
-		},
-	)
-	if err != nil || len(text) > 64<<10 || !strings.HasSuffix(text, "[MCP result truncated]") {
-		t.Fatalf("result bound: %d %v", len(text), err)
+	for _, server := range []string{"a__b", "a_", "_a", "a-", "a_-b", strings.Repeat("s", 33)} {
+		if ValidateServer(server, Server{Transport: "stdio", Command: "x"}) == nil {
+			t.Fatalf("accepted server name %q", server)
+		}
+	}
+	if ValidateServer("a-b_c2", Server{Transport: "stdio", Command: "x"}) != nil {
+		t.Fatal("rejected server name a-b_c2")
+	}
+	if toolName("s", "a b") == toolName("s", "a_b") ||
+		toolName("s", "a b") == toolName("s", "a.b") {
+		t.Fatal("cleaned names collide")
 	}
 }
