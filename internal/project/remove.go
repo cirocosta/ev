@@ -298,7 +298,7 @@ func inspectIndex(ctx context.Context, path string) error {
 	}
 	for entry := range strings.SplitSeq(out, "\x00") {
 		if entry != "" && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
-			return errors.New("index flags may hide local changes")
+			return errors.New("index flags that may hide local changes")
 		}
 	}
 	return nil

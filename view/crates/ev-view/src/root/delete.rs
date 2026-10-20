@@ -255,10 +255,12 @@ impl Root {
                 }
             }
         }
-        self.notice = Some(format!(
-            "Deleted {}",
-            count(removed.len(), "session", "sessions")
-        ));
+        if !removed.is_empty() {
+            self.notice = Some(format!(
+                "Deleted {}",
+                count(removed.len(), "session", "sessions")
+            ));
+        }
         match error {
             Some((Some(key), text)) => {
                 plan.targets.retain(|t| !removed.contains(&t.key));
@@ -450,12 +452,14 @@ fn send_deletes(plan: &Confirmation) -> Outcome {
         let workspace = plan.workspace && t.session.workspace.is_some();
         let force = plan.dirty.as_ref().is_some_and(|(key, _)| key == &t.key);
         if let Err(e) = t.client.delete_session(&t.key.1, workspace, force) {
-            let dirty = (e.code() == Some("workspace_dirty")).then(|| t.key.clone());
             let name = match t.session.display_title() {
                 "" => t.key.1.as_str(),
                 title => title,
             };
-            return (removed, Some((dirty, format!("{name}: {e}"))));
+            if e.code() == Some("workspace_dirty") {
+                return (removed, Some((Some(t.key.clone()), dirty_reason(name, &e))));
+            }
+            return (removed, Some((None, format!("{name}: {e}"))));
         }
         removed.push(t.key.clone());
     }
@@ -464,7 +468,12 @@ fn send_deletes(plan: &Confirmation) -> Outcome {
 
 /// What the deletion removes, in a sentence or two.
 fn describe(plan: &Confirmation) -> String {
-    let mut about = "Its history and attachments are removed for good.".to_string();
+    let mut about = if plan.targets.len() == 1 {
+        "Its history and attachments are removed for good."
+    } else {
+        "Their history and attachments are removed for good."
+    }
+    .to_string();
     let children = plan
         .targets
         .iter()
@@ -489,6 +498,18 @@ fn describe(plan: &Confirmation) -> String {
     }
     about.push_str("; if one fails, the rest are kept.");
     about
+}
+
+/// Says what a server found in a workspace it refused to remove: the
+/// detail after its fixed message, such as "modified, untracked, or
+/// ignored files".
+fn dirty_reason(name: &str, e: &ev_client::Error) -> String {
+    let text = match e {
+        ev_client::Error::Refused { text, .. } => text.as_str(),
+        _ => "",
+    };
+    let detail = text.rsplit_once(": ").map_or(text, |(_, detail)| detail);
+    format!("{name}: its workspace has uncommitted files or unpushed commits ({detail}).")
 }
 
 fn muted(text: String) -> gpui::Div {

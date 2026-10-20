@@ -760,6 +760,10 @@ impl Root {
         if s.status != SESSION_CLOSED {
             items.push(Some((Act::Archive, Icon::Archive, "Archive".into(), "")));
         }
+        // a section with nothing in it leaves no rule behind.
+        if matches!(items.last(), Some(None)) {
+            items.pop();
+        }
         items
     }
 
