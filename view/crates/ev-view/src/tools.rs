@@ -166,7 +166,7 @@ pub fn display_hint(item: &ToolCallItem) -> String {
             let mut label = display_name(item);
             if let Some(more) = present::hint(item) {
                 label.push(' ');
-                label.push_str(&more);
+                label.push_str(more);
             }
             label
         }
