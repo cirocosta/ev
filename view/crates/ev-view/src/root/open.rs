@@ -135,16 +135,56 @@ impl Root {
         // a newer choice replaces a request still waiting for its session.
         self.open = None;
         self.notice = None;
-        let key = (machine.clone(), id.clone());
-        self.drop_hidden(Some(&key), cx);
+        let key = (machine, id);
+        let session = self.ensure_tab(key.clone(), client, cx);
+        self.tab_reveal = Some(key);
+        self.session = Some(session);
+        self.mark_shown(cx);
+        self.sync_label(cx);
+        self.sync_focus(cx);
+        self.sync_notification(cx);
+        cx.notify();
+    }
+
+    /// Retains one view and one set of listeners per conversation, even off screen.
+    pub(super) fn ensure_tab(
+        &mut self,
+        key: Key,
+        client: Client,
+        cx: &mut Context<Self>,
+    ) -> Entity<SessionView> {
+        if !self.tabs.contains(&key) {
+            self.tabs.push(key.clone());
+        }
+        let (machine, id) = key.clone();
         let session = self
             .retained
-            .entry(key)
+            .entry(key.clone())
             .or_insert_with(|| {
                 cx.new(|cx| SessionView::new(machine, id, client, self.clients.clone(), cx))
             })
             .clone();
-        self.session_events = vec![
+        if self.session_events.contains_key(&key) {
+            return session;
+        }
+        let events = vec![
+            cx.subscribe(
+                &session,
+                |root, view, settled: &crate::session::ForkSettled, cx| {
+                    let key = {
+                        let view = view.read(cx);
+                        (view.machine.clone(), view.id.clone())
+                    };
+                    if !root.tabs.contains(&key)
+                        && let Some(error) = &settled.0
+                    {
+                        root.notice = Some(error.clone());
+                        root.tabs.push(key);
+                    }
+                    root.drop_hidden(None, cx);
+                    cx.notify();
+                },
+            ),
             cx.subscribe(&session, |root, _, request: &OpenSession, cx| {
                 root.open_session(request, cx);
             }),
@@ -161,8 +201,8 @@ impl Root {
                     );
                 },
             ),
-            cx.subscribe(&session, |root, _, NewSession(request), cx| {
-                root.open_new(request, cx);
+            cx.subscribe(&session, |root, view, NewSession(request), cx| {
+                root.created_from(&view, request, cx);
             }),
             cx.subscribe(&session, |root, _, reveal: &Reveal, cx| {
                 root.reveal_place(reveal.clone(), cx);
@@ -183,12 +223,31 @@ impl Root {
                     .update(cx, |inbox, cx| inbox.act(&key, "continue", cx));
             }),
         ];
-        self.session = Some(session);
-        self.mark_shown(cx);
-        self.sync_label(cx);
-        self.sync_focus(cx);
-        self.sync_notification(cx);
-        cx.notify();
+        self.session_events.insert(key, events);
+        session
+    }
+
+    fn created_from(
+        &mut self,
+        source: &Entity<SessionView>,
+        request: &OpenSession,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self.session.as_ref().is_some_and(|view| view == source);
+        if active {
+            self.open_new(request, cx);
+            self.composer_focus = self.session.as_ref().map(Entity::entity_id);
+        } else if let Some(client) = self
+            .client(&request.machine)
+            .or_else(|| self.clients.borrow().get(&request.machine).cloned())
+        {
+            self.ensure_tab(
+                (request.machine.clone(), request.session.clone()),
+                client,
+                cx,
+            );
+            cx.notify();
+        }
     }
 
     /// Opens the next session that needs the reader, after the open one.
@@ -315,19 +374,25 @@ impl Root {
         self.selected = None;
         self.sync_focus(cx);
         self.session = None;
-        self.session_events.clear();
         self.drop_hidden(None, cx);
         self.notice = None;
         cx.notify();
     }
 
-    /// Drops the views of sessions that no longer show, with their
-    /// streams, but `keep`: a session holding local work (a file or
-    /// message draft, or a send still on its way) stays open in the
-    /// background.
-    fn drop_hidden(&mut self, keep: Option<&Key>, cx: &mut Context<Self>) {
-        self.retained
-            .retain(|k, view| Some(k) == keep || view.read(cx).has_local_work(cx));
+    /// Releases closed views without local work, never open tabs.
+    pub(super) fn drop_hidden(&mut self, keep: Option<&Key>, cx: &mut Context<Self>) {
+        self.retained.retain(|k, view| {
+            self.tabs.contains(k)
+                || Some(k) == keep
+                || (view.read(cx).has_local_work(cx) || view.read(cx).has_fork_work())
+        });
+        self.session_events.retain(|key, _| {
+            self.tabs.contains(key)
+                || self
+                    .retained
+                    .get(key)
+                    .is_some_and(|view| view.read(cx).has_fork_work())
+        });
     }
 
     /// Hands the machine page the latest listing of its sessions.

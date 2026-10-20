@@ -548,7 +548,15 @@ impl SessionView {
             })
             .collect();
         let full = self.folds.full.contains(&key);
-        cards::user(ix, key, text, &shots, full, view)
+        cards::user(
+            ix,
+            key,
+            text,
+            &shots,
+            self.fork_button(key, view),
+            full,
+            view,
+        )
     }
 
     /// The chips above the box, in a row that scrolls and fades at its

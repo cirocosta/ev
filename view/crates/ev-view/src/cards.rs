@@ -316,15 +316,33 @@ pub fn user(
     key: Key,
     text: &str,
     shots: &[Shot],
+    fork: Option<AnyElement>,
     full: bool,
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let text = text.trim();
+    let hover = || SessionView::fork_hover(key, view);
     if let Some(reason) = crate::jev::continuation(text) {
-        return crate::jev::continued(reason);
+        return div()
+            .id(hashed("user-message", key))
+            .on_hover(hover())
+            .group("message")
+            .flex()
+            .items_center()
+            .child(crate::jev::continued(reason))
+            .children(fork)
+            .into_any_element();
     }
     if text.starts_with(crate::jev::RESUME) {
-        return crate::jev::resumed();
+        return div()
+            .id(hashed("user-message", key))
+            .on_hover(hover())
+            .group("message")
+            .flex()
+            .items_center()
+            .child(crate::jev::resumed())
+            .children(fork)
+            .into_any_element();
     }
     let lines = text.lines().count();
     let long = lines > PROMPT_LINES + 3;
@@ -363,24 +381,27 @@ pub fn user(
     // the reader's words sit on the left like the rest, set apart by a
     // light fill.
     let message = div()
-        .group("message")
         .flex()
         .items_start()
-        .when(!text.is_empty(), |m| {
-            m.child(bubble)
-                .child(div().ml_1().mt_1().flex_none().child(copy_button(
-                    ElementId::NamedInteger("copy".into(), row as u64),
-                    text,
-                )))
-        });
-    if shots.is_empty() {
-        return message.into_any_element();
-    }
-    div()
-        .flex()
-        .flex_col()
-        .child(message)
+        .when(!text.is_empty(), |m| m.child(bubble))
         .child(
+            div()
+                .ml_1()
+                .mt_1()
+                .flex_none()
+                .flex()
+                .when(!text.is_empty(), |controls| {
+                    controls.child(copy_button(
+                        ElementId::NamedInteger("copy".into(), row as u64),
+                        text,
+                    ))
+                })
+                .children(fork),
+        );
+    let message = if shots.is_empty() {
+        message
+    } else {
+        div().flex().flex_col().child(message).child(
             div()
                 .when(!text.is_empty(), gpui::Styled::mt_1p5)
                 .flex()
@@ -393,6 +414,11 @@ pub fn user(
                         .map(|(ix, shot)| thumbnail(row, ix, shot, view)),
                 ),
         )
+    };
+    message
+        .id(hashed("user-message", key))
+        .on_hover(hover())
+        .group("message")
         .into_any_element()
 }
 
@@ -429,7 +455,22 @@ fn thumbnail(row: usize, ix: usize, (a, image): &Shot, view: &Entity<SessionView
 /// An assistant message: its Markdown, drawn by the caller, and a copy
 /// button for its text.
 pub fn assistant(row: usize, text: &str, markdown: AnyElement, interrupted: bool) -> AnyElement {
-    let mut message = div().group("message").relative().child(markdown);
+    assistant_body(row, text, markdown, interrupted).into_any_element()
+}
+
+pub(super) fn assistant_body(
+    row: usize,
+    text: &str,
+    markdown: AnyElement,
+    interrupted: bool,
+) -> Div {
+    // include the controls above the text in the message's hover hitbox.
+    let mut message = div()
+        .group("message")
+        .relative()
+        .mt(px(-22.))
+        .pt(px(22.))
+        .child(markdown);
     if interrupted {
         message = message.child(
             div()
@@ -439,12 +480,10 @@ pub fn assistant(row: usize, text: &str, markdown: AnyElement, interrupted: bool
                 .child("Interrupted"),
         );
     }
-    message
-        .child(div().absolute().top(px(-22.)).right_0().child(copy_button(
-            ElementId::NamedInteger("copy".into(), row as u64),
-            text,
-        )))
-        .into_any_element()
+    message.child(div().absolute().top_0().right_0().child(copy_button(
+        ElementId::NamedInteger("copy".into(), row as u64),
+        text,
+    )))
 }
 
 /// An id named `name` for `value`, hashed so that drawing a row

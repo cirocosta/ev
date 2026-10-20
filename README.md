@@ -805,6 +805,28 @@ part in them. It follows the system's light or dark appearance; set
 - **Cmd-J** opens the next session that waits on you. With no session
   open, the window offers New session and "N waiting on you".
 
+### Conversation tabs and forks
+
+Each conversation you open gets a tab above the transcript. Select a tab to
+return to its draft, scroll position, and folded turns. Opening the same
+conversation again selects its existing tab. Use Ctrl-Tab or Ctrl-Shift-Tab
+to switch tabs. Close a tab to remove it from this window; the conversation
+keeps running and remains in the sidebar.
+
+Hover a recorded message or answer and click the fork icon beside Copy to
+start a separate conversation through that message, inclusive. The new tab
+opens idle with an empty message box; write your next prompt to continue.
+Later messages in the original conversation are not included. The fork
+keeps its own history and attachments, and its session bar links back to
+the original conversation.
+
+**Files stay shared.** A fork runs on the original machine in the same
+directory. It does not copy or roll back files. Commands in either
+conversation can change files used by the other. Running tools, approvals,
+questions, queued inputs, and subagents do not resume in the fork. Forking
+requires an executing server that advertises `session-fork`; update ev on
+that machine if the viewer asks you to.
+
 ### Transcript
 
 ![A Mermaid sequence diagram drawn natively in an answer](docs/images/ev-view-mermaid.png)
