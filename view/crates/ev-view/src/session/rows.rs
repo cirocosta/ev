@@ -137,7 +137,26 @@ impl Folds {
     }
 }
 
-pub(super) type ToolCache = RefCell<HashMap<(Key, bool), Rc<ToolView>>>;
+/// Tool cards built once per result, and the line counts of diffs not
+/// built yet, which every layout of open turns needs again.
+#[derive(Default)]
+pub(super) struct ToolCache {
+    views: RefCell<HashMap<(Key, bool), Rc<ToolView>>>,
+    diff_lens: RefCell<HashMap<(Key, bool), usize>>,
+}
+
+impl ToolCache {
+    /// Keeps only the entries of calls `keep` accepts.
+    pub(super) fn retain(&self, mut keep: impl FnMut(&Key) -> bool) {
+        self.views.borrow_mut().retain(|(key, _), _| keep(key));
+        self.diff_lens.borrow_mut().retain(|(key, _), _| keep(key));
+    }
+
+    pub(super) fn clear(&self) {
+        self.views.borrow_mut().clear();
+        self.diff_lens.borrow_mut().clear();
+    }
+}
 
 /// What a tool card shows, built once per result.
 pub(super) struct ToolView {
@@ -275,6 +294,7 @@ pub(super) fn tool_view(
 ) -> Rc<ToolView> {
     let result = tool.result.as_ref();
     views
+        .views
         .borrow_mut()
         .entry((key, result.is_some()))
         .or_insert_with(|| {
@@ -409,10 +429,13 @@ fn diff_rows(
         return;
     }
     // a diff is built when its rows draw; counting its lines is cheaper,
-    // which matters when a long session opens with its turns open.
+    // which matters when a long session opens with its turns open. the
+    // count is kept: every layout of open turns needs it again.
+    let cached = (key, tool.result.is_some());
     let built = views
+        .views
         .borrow()
-        .get(&(key, tool.result.is_some()))
+        .get(&cached)
         .map(|view| match &view.body {
             tools::Body::Diff(diff) => Some(diff.lines.len()),
             _ => None,
@@ -420,7 +443,11 @@ fn diff_rows(
     let lines = match built {
         Some(Some(lines)) => lines,
         Some(None) => return,
-        None => tools::diff_len(&tool.call, tool.result.as_ref()),
+        None => *views
+            .diff_lens
+            .borrow_mut()
+            .entry(cached)
+            .or_insert_with(|| tools::diff_len(&tool.call, tool.result.as_ref())),
     };
     let (count, hidden) = diff::split_shown(lines, folds.full.contains(&key));
     let total = count + usize::from(hidden > 0);
@@ -831,10 +858,12 @@ mod tests {
         assert_eq!(first.len(), 3 * 24);
         assert!(first[0].edge.first && first.last().unwrap().edge.last);
         assert_eq!(first[1].line, DiffLine::Line(1));
-        // building the rows again reuses the diff built once.
-        let built = views.borrow().len();
+        // laying out keeps the line counts and builds no diff.
+        let counted = views.diff_lens.borrow().len();
+        assert!(counted > 0);
         rows_with(&t, &folds, &no_children(), &views, 0);
-        assert_eq!(views.borrow().len(), built);
+        assert_eq!(views.diff_lens.borrow().len(), counted);
+        assert!(views.views.borrow().is_empty());
         folds.calls.insert(Key::top(entry, item));
         assert_eq!(
             lines(&rows_with(&t, &folds, &no_children(), &views, 0), item),
