@@ -780,7 +780,7 @@ fn files(summary: &Summary, cwd: &str) -> Vec<AnyElement> {
 /// copies the skill's path.
 fn skills(root: &str, catalog: &[ev_protocol::Skill]) -> Vec<AnyElement> {
     let mut rows = Vec::new();
-    for (group, entries) in crate::skills::groups(root, catalog) {
+    for (group, entries) in crate::skills::split(root, catalog) {
         if entries.is_empty() {
             continue;
         }
@@ -800,7 +800,7 @@ fn skills(root: &str, catalog: &[ev_protocol::Skill]) -> Vec<AnyElement> {
                 .into_iter()
                 .take(SKILLS_SHOWN)
                 .enumerate()
-                .map(|(ix, entry)| skill(cards::hashed(group.label(), ix), entry.skill)),
+                .map(|(ix, entry)| skill(cards::hashed(group.label(), ix), entry)),
         );
         if more > 0 {
             rows.push(note(format!("{more} more")));
@@ -812,9 +812,11 @@ fn skills(root: &str, catalog: &[ev_protocol::Skill]) -> Vec<AnyElement> {
 fn skill(id: ElementId, skill: &ev_protocol::Skill) -> AnyElement {
     let path = skill.path.clone();
     // one text, so the line ends in an ellipsis at the pane's edge.
-    let mut line = skill.name.clone();
+    let mut line = String::with_capacity(skill.name.len() + 2 + skill.description.len());
+    line.push_str(&skill.name);
     if !skill.description.is_empty() {
-        line = format!("{line}  {}", skill.description);
+        line.push_str("  ");
+        line.push_str(&skill.description);
     }
     let name = (
         0..skill.name.len(),

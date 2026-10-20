@@ -29,16 +29,22 @@ pub(crate) struct Entry<'a> {
 
 fn normalized(path: &str) -> PathBuf {
     let mut result = PathBuf::new();
+    normalize_into(path, &mut result);
+    result
+}
+
+/// [`normalized`] into `out`, whose buffer it reuses.
+fn normalize_into(path: &str, out: &mut PathBuf) {
+    out.as_mut_os_string().clear();
     for part in Path::new(path).components() {
         match part {
             Component::ParentDir => {
-                result.pop();
+                out.pop();
             }
             Component::CurDir => {}
-            _ => result.push(part),
+            _ => out.push(part),
         }
     }
-    result
 }
 
 /// Project skills sit under `root`, compared by whole components; the
@@ -46,30 +52,48 @@ fn normalized(path: &str) -> PathBuf {
 /// resolved skill paths, so a root under macOS's /tmp or /var also
 /// matches under /private, where those links lead.
 pub(crate) fn groups<'a>(root: &str, skills: &'a [Skill]) -> [(Group, Vec<Entry<'a>>); 2] {
+    let mut project = Vec::new();
+    let mut global = Vec::new();
+    classify(root, skills, |skill, relative| match relative {
+        Some(relative) => project.push(Entry {
+            skill,
+            path: relative.to_string_lossy().into_owned(),
+        }),
+        None => global.push(Entry {
+            skill,
+            path: skill.path.clone(),
+        }),
+    });
+    [(Group::Project, project), (Group::Global, global)]
+}
+
+/// [`groups`] without the paths, for a view that shows only the skills.
+pub(crate) fn split<'a>(root: &str, skills: &'a [Skill]) -> [(Group, Vec<&'a Skill>); 2] {
+    let mut project = Vec::new();
+    let mut global = Vec::new();
+    classify(root, skills, |skill, relative| match relative {
+        Some(_) => project.push(skill),
+        None => global.push(skill),
+    });
+    [(Group::Project, project), (Group::Global, global)]
+}
+
+/// Calls `each` with every skill and its path relative to `root`, or
+/// `None` for a global skill.
+fn classify<'a>(root: &str, skills: &'a [Skill], mut each: impl FnMut(&'a Skill, Option<&Path>)) {
     let absolute = Path::new(root).is_absolute();
     let root = normalized(root);
     let private = Path::new("/private").join(root.strip_prefix("/").unwrap_or(&root));
-    let mut project = Vec::new();
-    let mut global = Vec::new();
+    let mut path = PathBuf::new();
     for skill in skills {
-        let path = normalized(&skill.path);
+        normalize_into(&skill.path, &mut path);
         let relative = path
             .strip_prefix(&root)
             .or_else(|_| path.strip_prefix(&private))
             .ok()
             .filter(|_| absolute && Path::new(&skill.path).is_absolute());
-        match relative {
-            Some(relative) => project.push(Entry {
-                skill,
-                path: relative.to_string_lossy().into_owned(),
-            }),
-            None => global.push(Entry {
-                skill,
-                path: skill.path.clone(),
-            }),
-        }
+        each(skill, relative);
     }
-    [(Group::Project, project), (Group::Global, global)]
 }
 
 #[cfg(test)]
