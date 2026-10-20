@@ -84,6 +84,22 @@ body. The command:
   allocations over the rounds. A case whose work a time budget splits
   into frames sets its own tolerance (`allocs_vary`, the timeline open)
   or reports without a gate (`allocs_ungated`, each frame of that open);
+- fails when a case's median instructions per sample (`kinstr`, read
+  from the kernel's counters for the thread that runs the case) rise
+  more than 10% and 50,000 instructions over the baseline, at any load:
+  5 full runs at loads of 2.5 to 13 differed by under 1% for most cases;
+  cases that allocate a lot while other threads free memory
+  (`session.open`, `model.update.open`) moved by up to 5%, as malloc
+  waits on its locks. Cases with their own allocation tolerance use it
+  here too, if larger, and `allocs_ungated` cases report without a
+  gate. Instructions compare two builds on a busy machine where timings
+  cannot: compare the `kinstr` columns of both;
+- runs the drawing thread at the user-interactive QoS class, as a
+  window's main thread is, so a busy machine keeps it on the
+  performance cores: at loads of 6 to 17, the p95 of 7 cases varied by
+  about 9% between runs instead of about 25% (`EV_PERF_QOS=default`
+  turns this off). The `E%` column is the share of a case's cycles on
+  the efficiency cores; timings with a high share are not comparable;
 - fails when a case's p95 is more than 30% (or the case's own
   tolerance) and 50 us over `view/perf-baseline.json`, when its max
   more than doubles and grows by more than 1 ms, with at least 20 samples
@@ -109,12 +125,20 @@ case that cannot wait for a quiet machine gets a provisional entry with
 `./view/target/release/ev-view perf --write-baseline --provisional
 CASE_PREFIX`, which records only missing or provisional entries. `ev-view perf CASE_PREFIX` runs only some cases, for example
 `./view/target/release/ev-view perf sidebar` after `make view-perf`.
-A change that allocates more on purpose re-records only the
-allocations, at any load, with `./view/target/release/ev-view perf
---write-allocs CASE_PREFIX`; say why in the commit message.
+A change that allocates or computes more on purpose re-records only
+the allocations and instructions, at any load, with
+`./view/target/release/ev-view perf --write-counts CASE_PREFIX`; say
+why in the commit message.
 
-The counting allocator (`bench/alloc.rs`, the only module that may use
-unsafe code) is installed only with the `perf` feature, which
+Every run appends its numbers, with the commit and the checkout, to
+`~/.local/state/ev-view/perf-history.jsonl` (`EV_VIEW_PERF_HISTORY`
+moves it); `./view/target/release/ev-view perf --history CASE_PREFIX`
+prints the last 20 runs of each matching case, to see a trend across
+commits and checkouts. The file stays out of the repository.
+
+The counting allocator (`bench/alloc.rs`; it and the counter reads in
+`bench/cpu.rs` are the only modules that may use unsafe code) is
+installed only with the `perf` feature, which
 `make view-perf` builds; `make view` and `make view-test` keep the
 system allocator.
 

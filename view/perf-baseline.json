@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally; editor.type, editor.scroll, editor.visual_block, editor.block_delete, editor.block_undo and editor.block_redo re-recorded at load 2.53 after 13/20 px editor type (29% more rows in view; at the old metrics the frame allocates as before); model.update.open re-recorded at load 1.93 after diff line counts are cached across layouts (PR #232; f6b0545 counted every unbuilt diff again on each layout); mcp cases added provisionally (load 2.3)",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally; editor.type, editor.scroll, editor.visual_block, editor.block_delete, editor.block_undo and editor.block_redo re-recorded at load 2.53 after 13/20 px editor type (29% more rows in view; at the old metrics the frame allocates as before); model.update.open re-recorded at load 1.93 after diff line counts are cached across layouts (PR #232; f6b0545 counted every unbuilt diff again on each layout); mcp cases added provisionally (load 2.3); instructions (median per sample on the drawing thread, fewest of 3 runs at loads 2.5-13) recorded for every case at 7a3e897 when the instruction gate came in (counts hardly move with load)",
   "cases": {
     "changes.open": {
       "p50_us": 2731,
@@ -8,6 +8,7 @@
       "max_us": 4779,
       "samples": 5,
       "allocs": 4542,
+      "instructions": 16549101,
       "provisional": true
     },
     "changes.step": {
@@ -17,6 +18,7 @@
       "max_us": 4683,
       "samples": 120,
       "allocs": 5207,
+      "instructions": 21005720,
       "provisional": true
     },
     "comment.toggle": {
@@ -25,7 +27,8 @@
       "p99_us": 0,
       "max_us": 2826,
       "samples": 120,
-      "allocs": 3455
+      "allocs": 3455,
+      "instructions": 20228979
     },
     "composer.type": {
       "p50_us": 395,
@@ -34,6 +37,7 @@
       "max_us": 450,
       "samples": 120,
       "allocs": 555,
+      "instructions": 4048627,
       "provisional": true
     },
     "delegation.long": {
@@ -42,7 +46,8 @@
       "p99_us": 0,
       "max_us": 130,
       "samples": 120,
-      "allocs": 20
+      "allocs": 20,
+      "instructions": 1043895
     },
     "delegation.update": {
       "p50_us": 129,
@@ -50,7 +55,8 @@
       "p99_us": 0,
       "max_us": 148,
       "samples": 120,
-      "allocs": 67
+      "allocs": 67,
+      "instructions": 2409660
     },
     "diagram.large_class": {
       "p50_us": 5449,
@@ -59,6 +65,7 @@
       "max_us": 5480,
       "samples": 3,
       "allocs": 29518,
+      "instructions": 75296006,
       "provisional": true
     },
     "diagram.large_er": {
@@ -68,6 +75,7 @@
       "max_us": 7969,
       "samples": 3,
       "allocs": 57683,
+      "instructions": 95221013,
       "provisional": true
     },
     "diagram.large_flowchart": {
@@ -77,6 +85,7 @@
       "max_us": 12956,
       "samples": 3,
       "allocs": 57767,
+      "instructions": 136552030,
       "provisional": true
     },
     "diagram.large_sequence": {
@@ -86,6 +95,7 @@
       "max_us": 886,
       "samples": 3,
       "allocs": 21740,
+      "instructions": 12168489,
       "provisional": true
     },
     "diagram.large_state": {
@@ -95,6 +105,7 @@
       "max_us": 11589,
       "samples": 3,
       "allocs": 65730,
+      "instructions": 156300089,
       "provisional": true
     },
     "diagram.layout": {
@@ -104,6 +115,7 @@
       "max_us": 35,
       "samples": 17,
       "allocs": 287,
+      "instructions": 153536,
       "provisional": true
     },
     "diagram.scroll": {
@@ -113,6 +125,7 @@
       "max_us": 124,
       "samples": 340,
       "allocs": 352,
+      "instructions": 458970,
       "provisional": true
     },
     "diff.relayout": {
@@ -121,7 +134,8 @@
       "p99_us": 0,
       "max_us": 139,
       "samples": 120,
-      "allocs": 36
+      "allocs": 36,
+      "instructions": 1597037
     },
     "diff.scroll": {
       "p50_us": 2160,
@@ -129,7 +143,8 @@
       "p99_us": 0,
       "max_us": 2255,
       "samples": 200,
-      "allocs": 3334
+      "allocs": 3334,
+      "instructions": 14384505
     },
     "editor.block_change": {
       "p50_us": 4447,
@@ -137,7 +152,8 @@
       "p99_us": 0,
       "max_us": 4552,
       "samples": 20,
-      "allocs": 41604
+      "allocs": 41604,
+      "instructions": 89849131
     },
     "editor.block_delete": {
       "p50_us": 2848,
@@ -145,7 +161,8 @@
       "p99_us": 3124,
       "max_us": 3124,
       "samples": 20,
-      "allocs": 21578
+      "allocs": 21578,
+      "instructions": 51772244
     },
     "editor.block_redo": {
       "p50_us": 1570,
@@ -153,7 +170,8 @@
       "p99_us": 1693,
       "max_us": 1693,
       "samples": 20,
-      "allocs": 1027
+      "allocs": 1027,
+      "instructions": 28899164
     },
     "editor.block_undo": {
       "p50_us": 1643,
@@ -161,7 +179,8 @@
       "p99_us": 1719,
       "max_us": 1719,
       "samples": 20,
-      "allocs": 1023
+      "allocs": 1023,
+      "instructions": 29968674
     },
     "editor.long_line_map": {
       "p50_us": 3923,
@@ -169,7 +188,8 @@
       "p99_us": 0,
       "max_us": 3977,
       "samples": 20,
-      "allocs": 13
+      "allocs": 13,
+      "instructions": 92101350
     },
     "editor.scroll": {
       "p50_us": 362,
@@ -177,7 +197,8 @@
       "p99_us": 408,
       "max_us": 416,
       "samples": 200,
-      "allocs": 693
+      "allocs": 693,
+      "instructions": 4499521
     },
     "editor.type": {
       "p50_us": 350,
@@ -185,7 +206,8 @@
       "p99_us": 383,
       "max_us": 389,
       "samples": 200,
-      "allocs": 694
+      "allocs": 694,
+      "instructions": 4111818
     },
     "editor.visual_block": {
       "p50_us": 389,
@@ -193,7 +215,8 @@
       "p99_us": 437,
       "max_us": 1253,
       "samples": 200,
-      "allocs": 745
+      "allocs": 745,
+      "instructions": 4815742
     },
     "explorer.badges": {
       "p50_us": 2522,
@@ -202,6 +225,7 @@
       "max_us": 2706,
       "samples": 200,
       "allocs": 53315,
+      "instructions": 42163632,
       "provisional": true
     },
     "explorer.flatten": {
@@ -211,6 +235,7 @@
       "max_us": 2076,
       "samples": 30,
       "allocs": 81932,
+      "instructions": 40221716,
       "provisional": true
     },
     "explorer.scroll": {
@@ -220,6 +245,7 @@
       "max_us": 2570,
       "samples": 200,
       "allocs": 53015,
+      "instructions": 40169641,
       "provisional": true
     },
     "goal.audit": {
@@ -229,6 +255,7 @@
       "max_us": 4165,
       "samples": 40,
       "allocs": 3690,
+      "instructions": 15395300,
       "provisional": true
     },
     "images.chip": {
@@ -238,6 +265,7 @@
       "max_us": 837,
       "samples": 120,
       "allocs": 91,
+      "instructions": 1140802,
       "provisional": true
     },
     "images.scroll": {
@@ -247,6 +275,7 @@
       "max_us": 771,
       "samples": 200,
       "allocs": 2388,
+      "instructions": 8275398,
       "provisional": true
     },
     "inspector.scroll": {
@@ -256,6 +285,7 @@
       "max_us": 7639,
       "samples": 200,
       "allocs": 94,
+      "instructions": 3310796,
       "provisional": true
     },
     "inspector.skills": {
@@ -265,6 +295,7 @@
       "max_us": 5749,
       "samples": 60,
       "allocs": 9686,
+      "instructions": 73233945,
       "provisional": true
     },
     "markdown.scroll": {
@@ -273,7 +304,8 @@
       "p99_us": 3425,
       "max_us": 4829,
       "samples": 200,
-      "allocs": 6611
+      "allocs": 6611,
+      "instructions": 16608617
     },
     "markdown.stream": {
       "p50_us": 0,
@@ -281,7 +313,8 @@
       "p99_us": 0,
       "max_us": 10,
       "samples": 2497,
-      "allocs": 15
+      "allocs": 15,
+      "instructions": 21326
     },
     "mcp.collapsed": {
       "p50_us": 733,
@@ -290,6 +323,7 @@
       "max_us": 794,
       "samples": 61,
       "allocs": 2588,
+      "instructions": 9119893,
       "provisional": true
     },
     "mcp.expanded": {
@@ -299,6 +333,7 @@
       "max_us": 1043,
       "samples": 61,
       "allocs": 2641,
+      "instructions": 13061059,
       "provisional": true
     },
     "mcp.pending": {
@@ -308,6 +343,7 @@
       "max_us": 925,
       "samples": 61,
       "allocs": 2993,
+      "instructions": 10646324,
       "provisional": true
     },
     "memory.first_frame": {
@@ -317,6 +353,7 @@
       "max_us": 12474,
       "samples": 5,
       "allocs": 20893,
+      "instructions": 120786246,
       "provisional": true
     },
     "memory.page_first_frame": {
@@ -325,7 +362,8 @@
       "p99_us": 0,
       "max_us": 7950,
       "samples": 5,
-      "allocs": 6623
+      "allocs": 6623,
+      "instructions": 69981814
     },
     "memory.page_hover": {
       "p50_us": 628,
@@ -333,7 +371,8 @@
       "p99_us": 0,
       "max_us": 703,
       "samples": 60,
-      "allocs": 2198
+      "allocs": 2198,
+      "instructions": 7865492
     },
     "memory.update": {
       "p50_us": 2156,
@@ -342,6 +381,7 @@
       "max_us": 2768,
       "samples": 60,
       "allocs": 9540,
+      "instructions": 28995769,
       "provisional": true
     },
     "model.load": {
@@ -350,7 +390,8 @@
       "p99_us": 0,
       "max_us": 14983,
       "samples": 5,
-      "allocs": 211035
+      "allocs": 211035,
+      "instructions": 157005239
     },
     "model.update.live": {
       "p50_us": 113,
@@ -358,7 +399,8 @@
       "p99_us": 0,
       "max_us": 1326,
       "samples": 400,
-      "allocs": 133
+      "allocs": 133,
+      "instructions": 1652843
     },
     "model.update.open": {
       "p50_us": 1201,
@@ -366,7 +408,8 @@
       "p99_us": 1351,
       "max_us": 2070,
       "samples": 400,
-      "allocs": 8986
+      "allocs": 8986,
+      "instructions": 16593153
     },
     "model.update.timeline": {
       "p50_us": 395,
@@ -374,7 +417,8 @@
       "p99_us": 0,
       "max_us": 1510,
       "samples": 400,
-      "allocs": 2219
+      "allocs": 2219,
+      "instructions": 5951722
     },
     "notify.arrive": {
       "p50_us": 415,
@@ -383,6 +427,7 @@
       "max_us": 824,
       "samples": 60,
       "allocs": 902,
+      "instructions": 4525951,
       "provisional": true
     },
     "notify.center": {
@@ -392,6 +437,7 @@
       "max_us": 3113,
       "samples": 60,
       "allocs": 3183,
+      "instructions": 16032449,
       "provisional": true
     },
     "notify.toast": {
@@ -401,6 +447,7 @@
       "max_us": 752,
       "samples": 60,
       "allocs": 308,
+      "instructions": 2757512,
       "provisional": true
     },
     "placement.all": {
@@ -410,6 +457,7 @@
       "max_us": 99,
       "samples": 60,
       "allocs": 1137,
+      "instructions": 672660,
       "provisional": true
     },
     "preview.markdown_scroll": {
@@ -419,6 +467,7 @@
       "max_us": 285,
       "samples": 200,
       "allocs": 915,
+      "instructions": 3277124,
       "provisional": true
     },
     "preview.mermaid_scroll": {
@@ -428,6 +477,7 @@
       "max_us": 216,
       "samples": 200,
       "allocs": 925,
+      "instructions": 2556180,
       "provisional": true
     },
     "processes.collapsed": {
@@ -437,6 +487,7 @@
       "max_us": 189,
       "samples": 60,
       "allocs": 521,
+      "instructions": 2195351,
       "provisional": true
     },
     "processes.empty": {
@@ -446,6 +497,7 @@
       "max_us": 21,
       "samples": 60,
       "allocs": 52,
+      "instructions": 246826,
       "provisional": true
     },
     "processes.expanded": {
@@ -455,6 +507,7 @@
       "max_us": 414,
       "samples": 60,
       "allocs": 987,
+      "instructions": 4543303,
       "provisional": true
     },
     "processes.narrow": {
@@ -464,6 +517,7 @@
       "max_us": 154,
       "samples": 60,
       "allocs": 521,
+      "instructions": 1825173,
       "provisional": true
     },
     "processes.narrow_empty": {
@@ -473,6 +527,7 @@
       "max_us": 21,
       "samples": 60,
       "allocs": 52,
+      "instructions": 246759,
       "provisional": true
     },
     "processes.narrow_expanded": {
@@ -482,6 +537,7 @@
       "max_us": 319,
       "samples": 60,
       "allocs": 987,
+      "instructions": 3789754,
       "provisional": true
     },
     "refs.stream": {
@@ -491,6 +547,7 @@
       "max_us": 9,
       "samples": 1045,
       "allocs": 16,
+      "instructions": 23317,
       "provisional": true
     },
     "refs.tips": {
@@ -500,6 +557,7 @@
       "max_us": 531,
       "samples": 5,
       "allocs": 20,
+      "instructions": 3082929,
       "provisional": true
     },
     "routines.editor": {
@@ -509,6 +567,7 @@
       "max_us": 2686,
       "samples": 60,
       "allocs": 5895,
+      "instructions": 20875170,
       "provisional": true
     },
     "session.decode": {
@@ -517,7 +576,8 @@
       "p99_us": 0,
       "max_us": 36131,
       "samples": 5,
-      "allocs": 272030
+      "allocs": 272030,
+      "instructions": 495550807
     },
     "session.first_frame": {
       "p50_us": 16347,
@@ -525,7 +585,8 @@
       "p99_us": 0,
       "max_us": 16561,
       "samples": 5,
-      "allocs": 11266
+      "allocs": 11266,
+      "instructions": 142678686
     },
     "session.open": {
       "p50_us": 9859,
@@ -533,7 +594,8 @@
       "p99_us": 0,
       "max_us": 10119,
       "samples": 5,
-      "allocs": 41365
+      "allocs": 41365,
+      "instructions": 98599483
     },
     "session.rename": {
       "p50_us": 1244,
@@ -542,6 +604,7 @@
       "max_us": 1546,
       "samples": 120,
       "allocs": 1139,
+      "instructions": 5797158,
       "provisional": true
     },
     "session.replayed": {
@@ -550,7 +613,8 @@
       "p99_us": 0,
       "max_us": 14123,
       "samples": 5,
-      "allocs": 64589
+      "allocs": 64589,
+      "instructions": 138770599
     },
     "session.stream": {
       "p50_us": 965,
@@ -558,7 +622,8 @@
       "p99_us": 0,
       "max_us": 2824,
       "samples": 416,
-      "allocs": 1814
+      "allocs": 1814,
+      "instructions": 8574841
     },
     "sidebar.card": {
       "p50_us": 1235,
@@ -566,7 +631,8 @@
       "p99_us": 0,
       "max_us": 1868,
       "samples": 60,
-      "allocs": 4764
+      "allocs": 4764,
+      "instructions": 15672201
     },
     "sidebar.first_frame": {
       "p50_us": 8236,
@@ -574,7 +640,8 @@
       "p99_us": 0,
       "max_us": 8961,
       "samples": 5,
-      "allocs": 6449
+      "allocs": 6449,
+      "instructions": 71992620
     },
     "sidebar.folded": {
       "p50_us": 811,
@@ -582,7 +649,8 @@
       "p99_us": 0,
       "max_us": 899,
       "samples": 60,
-      "allocs": 2760
+      "allocs": 2760,
+      "instructions": 10465992
     },
     "sidebar.halo": {
       "p50_us": 149,
@@ -590,7 +658,8 @@
       "p99_us": 0,
       "max_us": 164,
       "samples": 60,
-      "allocs": 134
+      "allocs": 134,
+      "instructions": 1886460
     },
     "sidebar.open": {
       "p50_us": 956,
@@ -598,7 +667,8 @@
       "p99_us": 0,
       "max_us": 1041,
       "samples": 60,
-      "allocs": 4151
+      "allocs": 4151,
+      "instructions": 11304780
     },
     "sidebar.placing": {
       "p50_us": 1177,
@@ -607,6 +677,7 @@
       "max_us": 1577,
       "samples": 60,
       "allocs": 4569,
+      "instructions": 14284876,
       "provisional": true
     },
     "sidebar.resize": {
@@ -616,6 +687,7 @@
       "max_us": 4783,
       "samples": 100,
       "allocs": 12118,
+      "instructions": 40906632,
       "provisional": true
     },
     "sidebar.routines": {
@@ -625,6 +697,7 @@
       "max_us": 1185,
       "samples": 60,
       "allocs": 4199,
+      "instructions": 11527235,
       "provisional": true
     },
     "sidebar.scroll": {
@@ -633,7 +706,8 @@
       "p99_us": 0,
       "max_us": 1221,
       "samples": 100,
-      "allocs": 4213
+      "allocs": 4213,
+      "instructions": 11748494
     },
     "sidebar.thousand": {
       "p50_us": 1564,
@@ -642,6 +716,7 @@
       "max_us": 2004,
       "samples": 60,
       "allocs": 6095,
+      "instructions": 13920044,
       "provisional": true
     },
     "table.layout": {
@@ -651,6 +726,7 @@
       "max_us": 66,
       "samples": 5,
       "allocs": 647,
+      "instructions": 1402902,
       "provisional": true
     },
     "table.stream": {
@@ -660,6 +736,7 @@
       "max_us": 48,
       "samples": 278,
       "allocs": 323,
+      "instructions": 494413,
       "provisional": true
     },
     "timeline.first_frame": {
@@ -668,7 +745,8 @@
       "p99_us": 0,
       "max_us": 6496,
       "samples": 25,
-      "allocs": 58028
+      "allocs": 58028,
+      "instructions": 47131205
     },
     "timeline.live": {
       "p50_us": 1986,
@@ -676,7 +754,8 @@
       "p99_us": 0,
       "max_us": 4320,
       "samples": 100,
-      "allocs": 5826
+      "allocs": 5826,
+      "instructions": 24469846
     },
     "timeline.open": {
       "p50_us": 21528,
@@ -684,7 +763,8 @@
       "p99_us": 0,
       "max_us": 21860,
       "samples": 5,
-      "allocs": 194507
+      "allocs": 194507,
+      "instructions": 212844091
     },
     "transcript.first_frame": {
       "p50_us": 14175,
@@ -693,6 +773,7 @@
       "max_us": 14653,
       "samples": 5,
       "allocs": 11012,
+      "instructions": 141848983,
       "provisional": true
     },
     "transcript.scroll": {
@@ -701,7 +782,8 @@
       "p99_us": 0,
       "max_us": 1095,
       "samples": 200,
-      "allocs": 3433
+      "allocs": 3433,
+      "instructions": 12867791
     },
     "transcript.toggle": {
       "p50_us": 1166,
@@ -709,7 +791,8 @@
       "p99_us": 0,
       "max_us": 1524,
       "samples": 100,
-      "allocs": 3475
+      "allocs": 3475,
+      "instructions": 12985708
     },
     "voice.level": {
       "p50_us": 166,
@@ -718,6 +801,7 @@
       "max_us": 1471,
       "samples": 200,
       "allocs": 35,
+      "instructions": 1872802,
       "provisional": true
     },
     "voice.transcript": {
@@ -727,6 +811,7 @@
       "max_us": 4064,
       "samples": 200,
       "allocs": 3360,
+      "instructions": 13609983,
       "provisional": true
     },
     "window.halo": {
@@ -736,6 +821,7 @@
       "max_us": 701,
       "samples": 60,
       "allocs": 223,
+      "instructions": 4429632,
       "provisional": true
     },
     "window.open": {
@@ -745,6 +831,7 @@
       "max_us": 6526,
       "samples": 10,
       "allocs": 69,
+      "instructions": 30372446,
       "provisional": true
     },
     "window.resize": {
@@ -754,6 +841,7 @@
       "max_us": 3115,
       "samples": 100,
       "allocs": 7650,
+      "instructions": 30489420,
       "provisional": true
     },
     "window.scroll": {
@@ -762,7 +850,8 @@
       "p99_us": 0,
       "max_us": 1485,
       "samples": 100,
-      "allocs": 3613
+      "allocs": 3613,
+      "instructions": 15079023
     },
     "window.switch": {
       "p50_us": 4276,
@@ -770,7 +859,8 @@
       "p99_us": 0,
       "max_us": 7708,
       "samples": 10,
-      "allocs": 9726
+      "allocs": 9726,
+      "instructions": 32555058
     },
     "window.type": {
       "p50_us": 653,
@@ -779,6 +869,7 @@
       "max_us": 815,
       "samples": 120,
       "allocs": 738,
+      "instructions": 6142950,
       "provisional": true
     }
   }
