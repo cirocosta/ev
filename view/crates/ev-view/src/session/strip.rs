@@ -63,7 +63,7 @@ impl SessionView {
         if cache.as_ref().is_none_or(|(built, _)| *built != graph) {
             let children = self.flame_children();
             let now = chrono::Utc::now().fixed_offset();
-            let _trace = crate::perf::span("flame build");
+            let _trace = crate::perf::span(c"flame build");
             let memo = &mut self.strip.memo.borrow_mut();
             let model = flame::build_within(
                 &self.transcript,

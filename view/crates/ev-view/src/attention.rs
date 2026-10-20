@@ -176,7 +176,7 @@ impl Halos {
 
 impl Render for Halos {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _trace = crate::perf::span("halos");
+        let _trace = crate::perf::span(c"halos");
         self.frames += 1;
         self.drawn = Some(cx.background_executor().now());
         let phase = breath(self.start, Instant::now());

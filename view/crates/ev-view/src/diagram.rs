@@ -62,7 +62,7 @@ fn scene(hash: u64, measure: &dyn Measure) -> Option<Rc<Scene>> {
         let mut cache = cache.borrow_mut();
         let entry = cache.get_mut(&hash)?;
         if entry.scene.is_none() {
-            let _trace = crate::perf::span("diagram layout");
+            let _trace = crate::perf::span(c"diagram layout");
             let diagram = entry.parsed.as_ref().as_ref().ok()?;
             entry.scene = Some(Rc::new(diagram.layout(measure)));
             LAYOUTS.with(|n| n.set(n.get() + 1));
@@ -240,7 +240,7 @@ impl Element for Canvas {
         let Some(scene) = laid.scene.as_ref() else {
             return;
         };
-        let _trace = crate::perf::span("diagram paint");
+        let _trace = crate::perf::span(c"diagram paint");
         let room = f32::from(bounds.size.width);
         let scale = laid.scale.get();
         let drawn = scene.width * scale;

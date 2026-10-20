@@ -1,7 +1,24 @@
-//! Render timings and frame counters. With `EV_VIEW_TRACE` set, a line
-//! a second sums the frames and the parts of each render, so regressions
-//! in smoothness show as numbers; `EV_VIEW_TRACE=json` writes the same as
-//! one JSON object per line, for comparisons.
+//! Render timings and frame counters. `EV_VIEW_TRACE` turns tracing on;
+//! it takes a comma-separated list of outputs:
+//!
+//! - `1` (or anything else): a line a second on stderr sums the frames,
+//!   their phases and the parts of each render, so regressions in
+//!   smoothness show as numbers; `json` writes the same as one JSON
+//!   object per line, for comparisons.
+//! - `signpost`: `os_signpost` intervals for each frame, phase and span,
+//!   which Instruments shows in its Points of Interest track and `log
+//!   stream --signpost` prints.
+//! - `chrome:PATH`: a Chrome trace event file of the same intervals,
+//!   with the instructions each frame retired and the GPU's busy time,
+//!   for Perfetto (ui.perfetto.dev).
+//!
+//! A frame's phases come from the root view: `layout` from its render
+//! until the first element prepaints (nested views render as they are
+//! laid out), `prepaint` until the last element prepaints, `paint` from
+//! the first element's paint to the last's. A build with the `trace`
+//! feature adds GPUI's own spans: `gpui draw`, `gpui present` (handing
+//! the scene to Metal) and `gpui event` (dispatching an input event).
+//! Once a second, the trace reads the GPU time the process used.
 //!
 //! With tracing on, the steps of startup print once each, with the time
 //! since `main` began: the fonts, the window, the first frame, the first
@@ -10,11 +27,23 @@
 //! The counters run always: the idle check in the tests asserts that a
 //! window with nothing running draws no frames.
 
+mod chrome;
+pub mod cpu;
+mod gpu;
+#[cfg(feature = "trace")]
+mod gpui_spans;
+mod signpost;
+
 use std::cell::{Cell, RefCell};
+use std::ffi::CStr;
+use std::fmt::Write as _;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{Animation, AnimationElement, AnimationExt, ElementId, IntoElement};
+
+use chrome::Chrome;
+use signpost::Signposts;
 
 /// A frame at 120 Hz.
 const FRAME_BUDGET: Duration = Duration::from_micros(8333);
@@ -34,23 +63,58 @@ impl Tally {
     }
 }
 
+/// What the per-second lines on stderr look like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
+enum Print {
     Off,
     Text,
     Json,
 }
 
+/// An interval being timed: when it began, its signpost's id, and
+/// what the thread had retired then, for intervals whose instructions
+/// a Chrome trace shows.
+#[derive(Clone, Copy)]
+struct Open {
+    name: &'static CStr,
+    start: Instant,
+    signpost: u64,
+    cpu: Option<cpu::Count>,
+}
+
+/// Whether an interval's instructions and cycles go into the trace:
+/// a frame's, its phases' and GPUI's, not each view's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Counted {
+    Yes,
+    No,
+}
+
+/// The frame being drawn, from the root's render.
+struct Frame {
+    open: Open,
+    /// The phase it is in.
+    phase: Option<Open>,
+}
+
 struct Trace {
-    mode: Mode,
+    on: bool,
+    print: Print,
+    signposts: Option<Signposts>,
+    chrome: Option<Chrome>,
     since: Instant,
-    parts: Vec<(&'static str, Tally)>,
-    /// When the frame being drawn started, from the root's render.
-    frame_start: Option<Instant>,
+    parts: Vec<(&'static CStr, Tally)>,
+    frame: Option<Frame>,
     frames: Tally,
     /// Frames of the last second longer than [`FRAME_BUDGET`].
     slow: u32,
     animated: u64,
+    /// The process's GPU time: where to read it, and the last reading.
+    gpu: Option<gpu::Gpu>,
+    gpu_ns: Option<u64>,
+    /// GPUI spans entered and not yet left.
+    #[cfg(feature = "trace")]
+    gpui: Vec<Open>,
     /// Startup steps printed so far, and the one the next frame ends.
     steps: Vec<&'static str>,
     next_frame_step: Option<&'static str>,
@@ -70,17 +134,20 @@ pub struct Counters {
 
 thread_local! {
     static TRACE: RefCell<Trace> = RefCell::new(Trace {
-        mode: match std::env::var("EV_VIEW_TRACE").as_deref() {
-            Err(_) => Mode::Off,
-            Ok("json") => Mode::Json,
-            Ok(_) => Mode::Text,
-        },
+        on: false,
+        print: Print::Off,
+        signposts: None,
+        chrome: None,
         since: Instant::now(),
         parts: Vec::new(),
-        frame_start: None,
+        frame: None,
         frames: Tally::default(),
         slow: 0,
         animated: 0,
+        gpu: None,
+        gpu_ns: None,
+        #[cfg(feature = "trace")]
+        gpui: Vec::new(),
         steps: Vec::new(),
         next_frame_step: None,
     });
@@ -96,12 +163,43 @@ pub fn counters() -> Counters {
 
 /// Whether render timings are on, so a frame can add what measures it.
 pub fn tracing() -> bool {
-    TRACE.with(|t| t.borrow().mode != Mode::Off)
+    TRACE.with(|t| t.borrow().on)
 }
 
-/// Notes when the process began; `main` calls it first.
+/// Notes when the process began and sets up the outputs
+/// `EV_VIEW_TRACE` asks for, on the thread that draws; `main` calls it
+/// first.
 pub fn started() {
-    STARTED.get_or_init(Instant::now);
+    let since = *STARTED.get_or_init(Instant::now);
+    let Ok(spec) = std::env::var("EV_VIEW_TRACE") else {
+        return;
+    };
+    TRACE.with(|t| {
+        let mut t = t.borrow_mut();
+        t.on = true;
+        let mut print = None;
+        for output in spec.split(',').map(str::trim) {
+            if output == "signpost" {
+                t.signposts = Signposts::new();
+            } else if let Some(path) = output.strip_prefix("chrome:") {
+                match Chrome::create(path, since) {
+                    Ok(chrome) => t.chrome = Some(chrome),
+                    Err(err) => eprintln!("ev-view trace: {path}: {err}"),
+                }
+            } else if output == "json" {
+                print = Some(Print::Json);
+            } else {
+                print = Some(Print::Text);
+            }
+        }
+        let quiet = t.signposts.is_some() || t.chrome.is_some();
+        t.print = print.unwrap_or(if quiet { Print::Off } else { Print::Text });
+        let mut gpu = gpu::Gpu::new();
+        t.gpu_ns = gpu.busy_ns();
+        t.gpu = Some(gpu);
+    });
+    #[cfg(feature = "trace")]
+    gpui_spans::install();
 }
 
 /// Prints, once, that startup reached `step`.
@@ -113,7 +211,7 @@ pub fn startup(step: &'static str) {
 pub fn startup_frame(step: &'static str) {
     TRACE.with(|t| {
         let mut t = t.borrow_mut();
-        if t.mode != Mode::Off && !t.steps.contains(&step) && t.next_frame_step.is_none() {
+        if t.on && !t.steps.contains(&step) && t.next_frame_step.is_none() {
             t.next_frame_step = Some(step);
         }
     });
@@ -128,27 +226,67 @@ pub fn frame_start() {
     });
     TRACE.with(|t| {
         let mut t = t.borrow_mut();
-        if t.mode != Mode::Off {
-            t.frame_start = Some(Instant::now());
+        if t.on {
+            let open = t.open(c"frame", Counted::Yes);
+            t.frame = Some(Frame { open, phase: None });
+            t.phase(Some(c"layout"));
         }
     });
+}
+
+/// The frame's elements begin to prepaint: layout is done.
+pub fn prepaint_start() {
+    TRACE.with(|t| t.borrow_mut().phase(Some(c"prepaint")));
+}
+
+/// The frame's last element prepainted.
+pub fn prepaint_end() {
+    TRACE.with(|t| t.borrow_mut().phase(None));
+}
+
+/// The frame's elements begin to paint.
+pub fn paint_start() {
+    TRACE.with(|t| t.borrow_mut().phase(Some(c"paint")));
 }
 
 /// Ends the frame [`frame_start`] began, once the last element painted.
 pub fn frame_end() {
     TRACE.with(|t| {
         let mut t = t.borrow_mut();
-        if let Some(start) = t.frame_start.take() {
-            let took = start.elapsed();
-            t.frames.add(took);
-            if took > FRAME_BUDGET {
-                t.slow += 1;
-            }
-            t.step("first frame");
-            if let Some(step) = t.next_frame_step.take() {
-                t.step(step);
-            }
-            t.flush();
+        t.phase(None);
+        let Some(frame) = t.frame.take() else { return };
+        let took = frame.open.start.elapsed();
+        t.frames.add(took);
+        t.close(frame.open, "frame", false);
+        if took > FRAME_BUDGET {
+            t.slow += 1;
+        }
+        t.step("first frame");
+        if let Some(step) = t.next_frame_step.take() {
+            t.step(step);
+        }
+        t.flush();
+    });
+}
+
+/// GPUI entered one of its spans that a trace shows.
+#[cfg(feature = "trace")]
+fn enter_gpui(name: &'static CStr) {
+    TRACE.with(|t| {
+        let mut t = t.borrow_mut();
+        let open = t.open(name, Counted::Yes);
+        t.gpui.push(open);
+    });
+}
+
+/// GPUI left one of its spans.
+#[cfg(feature = "trace")]
+fn exit_gpui(name: &'static CStr) {
+    TRACE.with(|t| {
+        let mut t = t.borrow_mut();
+        if let Some(i) = t.gpui.iter().rposition(|open| open.name == name) {
+            let open = t.gpui.remove(i);
+            t.close(open, "gpui", true);
         }
     });
 }
@@ -191,30 +329,23 @@ fn count_animated() {
 
 /// Times one render of `part`; the result is recorded when it drops.
 pub struct Span {
-    part: &'static str,
-    start: Option<Instant>,
+    open: Option<Open>,
 }
 
-pub fn span(part: &'static str) -> Span {
-    Span {
-        part,
-        start: tracing().then(Instant::now),
-    }
+pub fn span(part: &'static CStr) -> Span {
+    let open = TRACE.with(|t| {
+        let mut t = t.borrow_mut();
+        t.on.then(|| t.open(part, Counted::No))
+    });
+    Span { open }
 }
 
 impl Drop for Span {
     fn drop(&mut self) {
-        let Some(start) = self.start else { return };
-        let took = start.elapsed();
+        let Some(open) = self.open else { return };
         TRACE.with(|t| {
             let mut t = t.borrow_mut();
-            let index = if let Some(i) = t.parts.iter().position(|(p, _)| *p == self.part) {
-                i
-            } else {
-                t.parts.push((self.part, Tally::default()));
-                t.parts.len() - 1
-            };
-            t.parts[index].1.add(took);
+            t.close(open, "view", true);
             t.flush();
         });
     }
@@ -224,17 +355,81 @@ fn ms(d: Duration) -> f64 {
     (d.as_secs_f64() * 1e5).round() / 1e2
 }
 
+/// A part's name, for the lines on stderr and the Chrome trace.
+fn name(part: &CStr) -> &str {
+    part.to_str().unwrap_or("?")
+}
+
 impl Trace {
+    /// Starts timing an interval named `name`.
+    fn open(&mut self, name: &'static CStr, counted: Counted) -> Open {
+        let signpost = self.signposts.as_mut().map_or(0, |s| s.begin(name));
+        let cpu = (counted == Counted::Yes && self.chrome.is_some()).then(cpu::counted);
+        Open {
+            name,
+            start: Instant::now(),
+            signpost,
+            cpu,
+        }
+    }
+
+    /// Ends an interval [`Trace::open`] began, in the outputs and, if
+    /// `tally`, in its part's tally.
+    fn close(&mut self, open: Open, cat: &str, tally: bool) {
+        let took = open.start.elapsed();
+        if let Some(signposts) = &self.signposts {
+            signposts.end(open.name, open.signpost);
+        }
+        if let Some(chrome) = &mut self.chrome {
+            let args = open.cpu.map_or_else(String::new, |was| {
+                let spent = cpu::counted() - was;
+                format!(
+                    "\"instructions\":{},\"cycles\":{},\"e_cycles\":{}",
+                    spent.instructions, spent.cycles, spent.e_cycles
+                )
+            });
+            chrome.complete(name(open.name), cat, open.start, &args);
+        }
+        if !tally {
+            return;
+        }
+        let index = if let Some(i) = self.parts.iter().position(|(p, _)| *p == open.name) {
+            i
+        } else {
+            self.parts.push((open.name, Tally::default()));
+            self.parts.len() - 1
+        };
+        self.parts[index].1.add(took);
+    }
+
+    /// Ends the frame's phase, if one is open, and begins `next`.
+    fn phase(&mut self, next: Option<&'static CStr>) {
+        let Some(frame) = &mut self.frame else { return };
+        let ended = frame.phase.take();
+        if let Some(open) = ended {
+            self.close(open, "phase", true);
+        }
+        if let Some(next) = next {
+            let open = self.open(next, Counted::Yes);
+            if let Some(frame) = &mut self.frame {
+                frame.phase = Some(open);
+            }
+        }
+    }
+
     fn step(&mut self, step: &'static str) {
-        if self.mode == Mode::Off || self.steps.contains(&step) {
+        if !self.on || self.steps.contains(&step) {
             return;
         }
         self.steps.push(step);
+        if let Some(chrome) = &mut self.chrome {
+            chrome.instant(step);
+        }
         let since = STARTED.get().map_or(Duration::ZERO, Instant::elapsed);
-        match self.mode {
-            Mode::Off => {}
-            Mode::Text => eprintln!("ev-view startup: {step} at {:.1}ms", ms(since)),
-            Mode::Json => {
+        match self.print {
+            Print::Off => {}
+            Print::Text => eprintln!("ev-view startup: {step} at {:.1}ms", ms(since)),
+            Print::Json => {
                 let unix = SystemTime::now()
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .unwrap_or_default();
@@ -253,28 +448,41 @@ impl Trace {
         if self.since.elapsed() < Duration::from_secs(1) {
             return;
         }
+        let gpu_ns = self.gpu.as_mut().and_then(gpu::Gpu::busy_ns);
+        let gpu = match (self.gpu_ns, gpu_ns) {
+            (Some(was), Some(now)) => Duration::from_nanos(now.saturating_sub(was)),
+            _ => Duration::ZERO,
+        };
+        self.gpu_ns = gpu_ns.or(self.gpu_ns);
+        if let Some(chrome) = &mut self.chrome {
+            chrome.counter("gpu", &format!("\"busy_ms\":{:.2}", ms(gpu)));
+            chrome.flush();
+        }
         let parts = self.parts.iter().filter(|(_, n)| n.count > 0);
-        match self.mode {
-            Mode::Off => {}
-            Mode::Text => {
-                let mut line = vec![format!(
-                    "frames {}x worst {:.2}ms slow {} anim {}",
+        match self.print {
+            Print::Off => {}
+            Print::Text => {
+                let mut line = format!(
+                    "frames {}x worst {:.2}ms slow {} anim {} gpu {:.2}ms",
                     self.frames.count,
                     ms(self.frames.worst),
                     self.slow,
-                    self.animated
-                )];
-                line.extend(parts.map(|(p, n)| {
-                    format!(
-                        "{p} {}x {:.2}ms worst {:.2}ms",
+                    self.animated,
+                    ms(gpu),
+                );
+                for (p, n) in parts {
+                    let _ = write!(
+                        line,
+                        " | {} {}x {:.2}ms worst {:.2}ms",
+                        name(p),
                         n.count,
                         ms(n.total),
                         ms(n.worst)
-                    )
-                }));
-                eprintln!("ev-view trace: {}", line.join(" | "));
+                    );
+                }
+                eprintln!("ev-view trace: {line}");
             }
-            Mode::Json => {
+            Print::Json => {
                 let parts: serde_json::Map<String, serde_json::Value> = parts
                     .map(|(p, n)| {
                         let tally = serde_json::json!({
@@ -282,7 +490,7 @@ impl Trace {
                             "total_ms": ms(n.total),
                             "worst_ms": ms(n.worst),
                         });
-                        ((*p).to_string(), tally)
+                        (name(p).to_string(), tally)
                     })
                     .collect();
                 let line = serde_json::json!({
@@ -293,6 +501,7 @@ impl Trace {
                     "frames_slow": self.slow,
                     "frame_budget_ms": ms(FRAME_BUDGET),
                     "animated": self.animated,
+                    "gpu_ms": ms(gpu),
                     "parts": parts,
                 });
                 eprintln!("{line}");

@@ -383,7 +383,7 @@ impl SessionView {
 
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _trace = crate::perf::span("session");
+        let _trace = crate::perf::span(c"session");
         self.render_traced(window, cx)
     }
 }

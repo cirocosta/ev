@@ -41,7 +41,7 @@ impl SessionView {
     }
 
     fn render_row(&self, ix: usize, view: &Entity<Self>) -> AnyElement {
-        let _trace = crate::perf::span("row");
+        let _trace = crate::perf::span(c"row");
         let empty = || div().into_any_element();
         let Some((row, _)) = self.rows.get(ix).copied() else {
             return empty();
@@ -381,7 +381,7 @@ impl SessionView {
     /// final block, or the blocks that may still change. The first part
     /// carries the message's copy button.
     fn stream_card(&self, ix: usize, part: usize, view: &Entity<Self>) -> AnyElement {
-        let _trace = crate::perf::span("stream");
+        let _trace = crate::perf::span(c"stream");
         let [kept, tail] = self.stream_markdown.parts();
         let blocks = kept.get(part..=part).unwrap_or(tail);
         // the message's diagrams share one scale and a source switch, keyed

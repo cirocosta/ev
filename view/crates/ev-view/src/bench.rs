@@ -24,8 +24,9 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::perf::cpu;
+
 mod alloc;
-mod cpu;
 mod history;
 
 /// How much slower than the baseline a case's p95 may get.

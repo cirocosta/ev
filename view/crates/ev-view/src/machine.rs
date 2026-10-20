@@ -483,7 +483,7 @@ impl MachineView {
 
 impl Render for MachineView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _trace = crate::perf::span("machine");
+        let _trace = crate::perf::span(c"machine");
         let mut body = div()
             .w_full()
             .max_w(px(theme::MEASURE))

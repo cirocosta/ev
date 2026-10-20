@@ -1,8 +1,10 @@
 //! Instructions and cycles the calling thread retired, from the
-//! kernel's per-thread counters, for `ev-view perf`. Like allocation
-//! counts, instructions hardly move with the machine's load, so they
-//! compare builds on a busy machine where timings cannot; cycles on the
-//! efficiency cores show when a run was moved off the fast ones.
+//! kernel's per-thread counters. `ev-view perf` reads them around each
+//! sample: like allocation counts, instructions hardly move with the
+//! machine's load, so they compare builds on a busy machine where
+//! timings cannot, and cycles on the efficiency cores show when a run
+//! was moved off the fast ones. A Chrome trace reads them for each
+//! frame, phase and GPUI span.
 #![allow(unsafe_code)]
 
 use std::ffi::{c_int, c_void};
@@ -115,6 +117,7 @@ pub fn counted() -> Count {
 /// Asks the scheduler to treat this thread as drawing the UI, as a
 /// window's main thread is: it then keeps to the performance cores
 /// unless they are all busy, which steadies timings on a loaded machine.
+#[cfg(feature = "perf")]
 pub fn interactive() -> bool {
     unsafe extern "C" {
         fn pthread_set_qos_class_self_np(class: u32, priority: c_int) -> c_int;

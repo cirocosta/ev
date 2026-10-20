@@ -39,7 +39,7 @@ impl SessionView {
     }
 
     pub(super) fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
-        let _trace = crate::perf::span("apply");
+        let _trace = crate::perf::span(c"apply");
         let mut reset = false;
         let was_replayed = self.replayed;
         // events change only the last entry or add entries.
@@ -133,7 +133,7 @@ impl SessionView {
         self.relayout_from(reset, from);
         self.strip.drop_model();
         self.summary = {
-            let _trace = crate::perf::span("summarize");
+            let _trace = crate::perf::span(c"summarize");
             let now = chrono::Utc::now().fixed_offset();
             summary::summarize_with(&self.transcript, now, &mut self.summary_memo)
         };

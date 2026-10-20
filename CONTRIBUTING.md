@@ -156,9 +156,62 @@ hidden window and time its frames;
 Animate only through `perf::animate`, so that this check counts the
 frames an animation asks for; a test rejects `with_animation` elsewhere.
 
+### Tracing the real app
+
 `EV_VIEW_TRACE=1 ev-view` prints a line a second: frames, the worst
-frame, frames over 8.3 ms (120 Hz), animation frames, and the time of
-each render part. `EV_VIEW_TRACE=json` writes the same as JSON lines.
+frame, frames over 8.3 ms (120 Hz), animation frames, the GPU time the
+process used, and the time of each frame phase and render part.
+`EV_VIEW_TRACE=json` writes the same as JSON lines. The variable takes
+a comma-separated list, so outputs combine:
+
+- `chrome:PATH` writes a Chrome trace event file: one event per frame
+  (with the instructions and cycles the main thread retired), per phase
+  (`layout`, `prepaint`, `paint`), per render span (`root`, `row`,
+  `apply`, `relayout`, `summarize`, `flame build`, `diagram layout`, and
+  others), and a `gpu` counter a second. Open it in
+  <https://ui.perfetto.dev> or `chrome://tracing` to see frame pacing
+  and long frames over a real session.
+- `signpost` emits the same intervals as `os_signpost` intervals
+  (subsystem `dev.ev.view`, category `PointsOfInterest`), which
+  Instruments shows in its Points of Interest track.
+
+A frame's phases come from the root view: `layout` runs from its render
+until the first element prepaints (nested views render while they are
+laid out), `prepaint` until the last element prepaints (a `gpui::list`
+lays out and renders its rows here, so scrolling costs show here), and
+`paint` covers the paint of all elements. Build with `--features trace`
+to add GPUI's own spans: `gpui draw` (the whole frame), `gpui present`
+(encoding the scene for Metal and waiting for a drawable), and `gpui
+event` (dispatching an input). The feature is off in shipped builds,
+because the spans add 0.3% to 1.3% to the instructions of a frame even
+with no trace. Without `EV_VIEW_TRACE`, a frame pays one thread-local
+check per span.
+
+```sh
+cd view && cargo build --release -p ev-view --features trace
+EV_VIEW_TRACE=chrome:/tmp/ev-view.json,signpost ./target/release/ev-view
+# see the signposts without Instruments:
+log stream --signpost --predicate 'subsystem == "dev.ev.view"' --style compact
+```
+
+With Xcode installed (the command line tools do not include
+`xctrace`), record a CPU profile with the intervals:
+
+```sh
+xcrun xctrace record --template 'Time Profiler' --instrument os_signpost \
+  --env EV_VIEW_TRACE=signpost --time-limit 30s --output /tmp/ev-view.trace \
+  --launch -- ./target/release/ev-view
+xcrun xctrace export --input /tmp/ev-view.trace --toc
+```
+
+For the GPU, the `gpu` numbers come from the driver's per-process
+`accumulatedGPUTime` (what Activity Monitor shows). GPUI 0.2.2 keeps
+its Metal command buffers private, so a per-frame GPU time needs the
+Metal System Trace template (`--template 'Metal System Trace'`) or
+`sudo powermetrics --samplers gpu_power`. Scene primitive counts
+(quads, sprites, paths) and the glyph atlas are private to GPUI too;
+allocations and instructions per frame stand in for element and text
+bloat in `make view-perf`.
 
 ## Experiments
 
