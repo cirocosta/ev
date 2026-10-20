@@ -446,10 +446,14 @@ fn filled(
         .collect();
     let content = SharedString::from(cell.text.clone());
     let text = cell_text(cell, content.clone(), base, color);
+    let clicks = super::clicks(cell, None, selection);
     let selection = selection.cloned();
     super::code_text::CodeText::new(code, move |_| {
         let layout = text.layout().clone();
-        let child = text.into_any_element();
+        let child = match clicks {
+            Some(clicks) => clicks.attach(text),
+            None => text.into_any_element(),
+        };
         let child = match &selection {
             Some(selection) => selection.styled(content, child, layout.clone(), join),
             None => child,
@@ -649,7 +653,7 @@ mod tests {
         grown.push(vec![
             Inline {
                 text: "a much longer cell".into(),
-                spans: Vec::new(),
+                ..Inline::default()
             },
             Inline::default(),
         ]);
