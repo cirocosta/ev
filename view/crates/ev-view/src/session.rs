@@ -154,6 +154,9 @@ pub struct SessionView {
     label: Option<ev_client::Label>,
     /// An explicit AI label request is in flight.
     refreshing_label: bool,
+    /// The refresh control whose area the pointer is over; controls are
+    /// built only while hovered or refreshing.
+    refresh_hover: Option<&'static str>,
     /// The title or description being edited.
     naming: Option<naming::Naming>,
     /// A field to edit once the replay is in, so that the editor starts
@@ -319,6 +322,7 @@ impl SessionView {
             memory: None,
             label: None,
             refreshing_label: false,
+            refresh_hover: None,
             naming: None,
             pending_naming: None,
             named: ev_protocol::Meta::default(),
@@ -402,7 +406,9 @@ impl SessionView {
             description: self.description(),
             naming: self.naming.as_ref(),
             label: self.label.as_ref(),
-            refreshing_label: self.refreshing_label,
+            summary_refresh: self
+                .refresh_shown(labelling::SUMMARY)
+                .then_some(self.refreshing_label),
             machine: &self.machine,
             titles: &self.titles,
             open_tools: &self.open_tools,
@@ -520,7 +526,7 @@ mod files;
 mod fixture;
 mod following;
 mod judging;
-mod labelling;
+pub(crate) mod labelling;
 mod listing;
 mod naming;
 mod pane;
