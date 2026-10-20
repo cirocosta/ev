@@ -56,6 +56,13 @@ func TestRefreshLabelEndpoint(t *testing.T) {
 	); w.Code != http.StatusOK {
 		t.Fatal(w.Body)
 	}
+	if w := get(h, "/v1/info", ""); !strings.Contains(w.Body.String(), `"label-refresh"`) {
+		t.Fatalf("info without the capability: %s", w.Body)
+	}
+	// a listing made before the refresh must not be reused after it.
+	if w := get(h, "/v1/sessions", "test"); strings.Contains(w.Body.String(), "New summary") {
+		t.Fatalf("listing before: %s", w.Body)
+	}
 	path := "/v1/sessions/" + id + "/label"
 	w := post(t, h, path, nil)
 	var label event.Label
@@ -65,6 +72,10 @@ func TestRefreshLabelEndpoint(t *testing.T) {
 	); err != nil || w.Code != http.StatusOK || label.Title != "New title" ||
 		label.Summary != "New summary" {
 		t.Fatalf("refresh: %d %s: %v", w.Code, w.Body, err)
+	}
+	if w := get(h, "/v1/sessions", "test"); !strings.Contains(w.Body.String(), "New summary") ||
+		!strings.Contains(w.Body.String(), "My title") {
+		t.Fatalf("listing after: %s", w.Body)
 	}
 	s, err := manager.Get(id)
 	if err != nil {
@@ -101,7 +112,11 @@ func TestRefreshLabelEndpoint(t *testing.T) {
 		})
 	}
 	config.Labels = nil
-	if w := post(t, Handler(config, true, ""), path, nil); w.Code != http.StatusServiceUnavailable {
+	h = Handler(config, true, "")
+	if w := post(t, h, path, nil); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("disabled: %d %s", w.Code, w.Body)
+	}
+	if w := get(h, "/v1/info", ""); strings.Contains(w.Body.String(), `"label-refresh"`) {
+		t.Fatalf("info with the capability while labels are off: %s", w.Body)
 	}
 }

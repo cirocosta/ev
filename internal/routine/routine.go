@@ -163,11 +163,15 @@ type Scheduler struct {
 	// Done, when set, hears of each result once it is stored.
 	Done func(Result)
 
-	execution sync.Mutex
-	mu        sync.Mutex
-	runs      []time.Time
-	wake      chan struct{}
-	once      sync.Once
+	mu   sync.Mutex
+	runs []time.Time
+	wake chan struct{}
+	once sync.Once
+	// slot lets one run at a time call a model, scheduled or asked for.
+	slot     chan struct{}
+	slotOnce sync.Once
+	// refreshes are the label refreshes asked for, by session id.
+	refreshes map[string]*refresh
 }
 
 // Wake asks the scheduler to look for work now rather than at its next
@@ -202,10 +206,6 @@ func (s *Scheduler) Run(ctx context.Context) {
 // Tick runs every routine on the targets that are due, in order, until
 // the budget runs out or ctx ends.
 func (s *Scheduler) Tick(ctx context.Context) {
-	if !s.execution.TryLock() {
-		return
-	}
-	defer s.execution.Unlock()
 	for _, r := range s.Routines {
 		if !s.tick(ctx, r) {
 			return
@@ -222,24 +222,51 @@ func (s *Scheduler) tick(ctx context.Context, r Routine) bool {
 		return true
 	}
 	for _, target := range targets {
-		if ctx.Err() != nil {
+		if !s.runDue(ctx, r, target) {
 			return false
 		}
-		previous, err := s.Store.Get(r.Name(), target.ID)
-		if err != nil {
-			s.report(err)
-			continue
-		}
-		if !s.due(target, previous) {
-			continue
-		}
-		if !s.spend() {
-			return false
-		}
-		_, _ = s.run(ctx, r, target, previous)
 	}
 	return true
 }
+
+// runDue runs r on target when it is due, holding the slot so that a
+// refresh in between is seen; it reports whether the tick may go on.
+func (s *Scheduler) runDue(ctx context.Context, r Routine, target Target) bool {
+	if !s.acquire(ctx) {
+		return false
+	}
+	defer s.release()
+	previous, err := s.Store.Get(r.Name(), target.ID)
+	if err != nil {
+		s.report(err)
+		return true
+	}
+	if !s.due(target, previous) {
+		return true
+	}
+	if !s.spend() {
+		return false
+	}
+	_, _ = s.run(ctx, r, target, previous)
+	return true
+}
+
+func (s *Scheduler) slots() chan struct{} {
+	s.slotOnce.Do(func() { s.slot = make(chan struct{}, 1) })
+	return s.slot
+}
+
+// acquire waits for the slot, or for ctx to end.
+func (s *Scheduler) acquire(ctx context.Context) bool {
+	select {
+	case s.slots() <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (s *Scheduler) release() { <-s.slots() }
 
 func (s *Scheduler) now() time.Time {
 	if s.Now != nil {

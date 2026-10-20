@@ -369,6 +369,9 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	capabilities := []string{"session-delete", "workspace-files"}
+	if h.config.Labels != nil {
+		capabilities = append(capabilities, "label-refresh")
+	}
 	if h.config.ProjectSettings != "" {
 		capabilities = append(capabilities, "projects", "project-management")
 	}

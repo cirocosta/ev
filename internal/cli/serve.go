@@ -130,13 +130,7 @@ func (a *app) serverConfig(
 		Voice:         a.voiceOwner(manager, results),
 	}
 	background := a.schedulers(settings, results, codex, audits, store, manager)
-	if len(background) > 0 {
-		config.Labels = background[0]
-		config.Labels.Done = chain(
-			config.Labels.Done,
-			func(r routine.Result) { center.Changed(r.Target) },
-		)
-	}
+	config.Labels = refreshableLabels(center, background)
 	watchProposals(center, store, background)
 	return config, append(background, user), nil
 }
@@ -283,6 +277,22 @@ func watchProposals(center *notify.Center, store *memory.Store, background []*ro
 			}
 		})
 	}
+}
+
+// refreshableLabels returns the scheduler of labels, the first of the
+// background ones, nil when routines are off; a label it writes tells
+// the notifications, which show session titles.
+func refreshableLabels(center *notify.Center, background []*routine.Scheduler) *routine.Scheduler {
+	if len(background) == 0 {
+		return nil
+	}
+	labels := background[0]
+	labels.Done = chain(labels.Done, func(r routine.Result) {
+		if r.Routine == routine.LabelName {
+			center.Changed(r.Target)
+		}
+	})
+	return labels
 }
 
 // chain calls both hooks of a result, either of which may be nil.
