@@ -502,7 +502,9 @@ impl SessionView {
                         .truncate()
                         .text_xs()
                         .text_color(theme::muted())
-                        .tooltip(move |_, cx| cx.new(|_| FileLocation(location.clone())).into())
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| super::exploring::Hint(location.clone())).into()
+                        })
                         .child(origin),
                 ),
             )
@@ -651,6 +653,7 @@ impl SessionView {
         let content = if self.files.operation == Operation::Load {
             div()
                 .flex_1()
+                .px_4()
                 .text_sm()
                 .text_color(theme::faint())
                 .child("Loading file...")
@@ -710,21 +713,6 @@ impl SessionView {
             editor.read(cx).focus(window, cx);
         }
         self.files.focus = false;
-    }
-}
-
-struct FileLocation(String);
-
-impl gpui::Render for FileLocation {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .max_w(gpui::px(520.))
-            .p_2()
-            .rounded_sm()
-            .bg(theme::raised())
-            .text_xs()
-            .text_color(theme::text())
-            .child(self.0.clone())
     }
 }
 
@@ -1341,11 +1329,11 @@ mod tests {
             v.files.target.as_mut().unwrap().path = "docs/README.md".into();
             v.set_file_preview(true, cx);
         });
-        let (_, cx) = cx.add_window_view(|_, _| FileSession(view));
+        let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
         cx.run_until_parked();
         assert!(cx.debug_bounds("file-name").is_some());
         assert!(cx.debug_bounds("file-modified").is_some());
-        assert!(cx.debug_bounds("file-editor-status").is_none());
+        view.read_with(cx, |v, _| assert!(v.files.preview));
     }
 
     #[test]

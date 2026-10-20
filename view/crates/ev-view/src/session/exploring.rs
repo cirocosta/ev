@@ -122,7 +122,7 @@ impl Row {
     }
 }
 
-struct Hint(String);
+pub(super) struct Hint(pub(super) String);
 
 impl gpui::Render for Hint {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
