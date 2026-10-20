@@ -166,11 +166,11 @@ impl Toasts {
 
 /// Whether a notification waits for an answer, and so stays.
 fn waits(n: &Notification) -> bool {
-    n.important() && !n.actions.is_empty() && n.done.is_empty()
+    n.important() && (!n.actions.is_empty() || n.question.is_some()) && n.done.is_empty()
 }
 
 impl Render for Toasts {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _trace = crate::perf::span(c"toasts");
         if self.stack.is_empty() {
             return div().into_any_element();
@@ -191,7 +191,10 @@ impl Render for Toasts {
             .absolute()
             .right(px(8.))
             .bottom(px(12.))
-            .w(px(WIDTH))
+            .w(px(WIDTH).min(window.viewport_size().width - px(16.)))
+            .max_h((window.viewport_size().height - px(theme::BAR + 24.)).max(px(0.)))
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_2()
@@ -218,6 +221,7 @@ fn toast(
     let mut card = clickable(gpui::ElementId::Name(format!("toast/{}", t.id).into()))
         .occlude()
         .w_full()
+        .flex_none()
         .pl_3()
         .pr_2()
         .py_2p5()
@@ -251,6 +255,10 @@ fn toast(
         );
     if !n.done.is_empty() {
         card = card.child(done_line(&n.done));
+    } else if n.question.is_some() {
+        card = card.child(super::question::question_card(
+            &key, n, inbox, "toast", handle,
+        ));
     } else if !n.actions.is_empty() {
         card = card.child(actions(&key, n, inbox, "toast", handle));
     }
@@ -278,7 +286,7 @@ fn summary(n: &Notification) -> Div {
                 .truncate()
                 .child(n.title.clone()),
         )
-        .children((!n.detail.is_empty()).then(|| {
+        .children((!n.detail.is_empty() && n.question.is_none()).then(|| {
             div()
                 .text_size(px(12.5))
                 .text_color(theme::muted())
@@ -324,29 +332,51 @@ pub fn actions(
     place: &str,
     handle: &Entity<Inbox>,
 ) -> Div {
+    let question = n.kind == "question";
     let mut armed_note = None;
     let buttons: Vec<Stateful<Div>> = n
         .actions
         .iter()
         .map(|a| {
             let (busy, armed) = inbox.state(key, &a.id);
+            let suggested = recommended(n, a);
             if armed.is_some() {
                 armed_note = Some("Another client has control; click again to take it");
             }
-            let label = match (busy, armed) {
-                (true, _) => "Sending".to_string(),
-                (_, Some(_)) => "Click again".to_string(),
+            let label = match (question, busy, armed) {
+                (true, _, _) => a.label.clone(),
+                (_, true, _) => "Sending".to_string(),
+                (_, _, Some(_)) => "Click again".to_string(),
                 _ => a.label.clone(),
             };
             let id = format!("{place}/{}/{}/{}", key.0, key.1, a.id);
             let (key, action, handle) = (key.clone(), a.id.clone(), handle.clone());
             button(id.clone(), &label, a.primary, armed.is_some())
                 .debug_selector(move || id.clone())
-                .when(!busy, |b| {
-                    b.on_click(move |_, _, cx| {
-                        cx.stop_propagation();
+                .when(question, |b| {
+                    b.w_full()
+                        .py_1p5()
+                        .flex_col()
+                        .items_start()
+                        .gap_1()
+                        .when(suggested, |b| b.bg(theme::selected()))
+                        .children(suggested.then(super::question::suggested))
+                        .children((busy || armed.is_some()).then(|| {
+                            div()
+                                .text_xs()
+                                .text_color(theme::attention())
+                                .child(if busy {
+                                    "Sending"
+                                } else {
+                                    "Click again to take control"
+                                })
+                        }))
+                })
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    if !busy {
                         handle.update(cx, |inbox, cx| inbox.act(&key, &action, cx));
-                    })
+                    }
                 })
         })
         .collect();
@@ -359,8 +389,8 @@ pub fn actions(
             div()
                 .w_full()
                 .flex()
-                .flex_wrap()
-                .justify_end()
+                .when(question, Styled::flex_col)
+                .when(!question, |row| row.flex_wrap().justify_end())
                 .gap_1p5()
                 .children(buttons),
         )
@@ -400,4 +430,51 @@ pub fn button(id: String, label: &str, primary: bool, armed: bool) -> Stateful<D
         .text_color(color)
         .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
         .child(div().min_w_0().child(SharedString::from(label.to_string())))
+}
+
+/// Legacy primary actions were positional, not model suggestions.
+fn recommended(n: &Notification, action: &ev_client::Action) -> bool {
+    n.question
+        .as_ref()
+        .filter(|q| action.effect == "answer" && q.id == action.question && q.questions.len() == 1)
+        .and_then(|q| q.questions[0].options.get(action.option))
+        .is_some_and(|option| option.recommended)
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_primary_is_not_a_recommendation() {
+        let n = crate::notify::fixture(1).remove(0);
+        let action = ev_client::Action {
+            primary: true,
+            effect: "answer".into(),
+            ..Default::default()
+        };
+        assert!(!recommended(&n, &action));
+    }
+
+    #[test]
+    fn only_explicit_projected_options_are_recommended() {
+        let mut n = crate::notify::fixture(1).remove(0);
+        n.question = Some(
+            serde_json::from_value(serde_json::json!({
+                "id":"q", "call_id":"ask", "questions":[{"question":"Pick", "options":[
+                    {"title":"First"}, {"title":"Second", "recommended":true}]}]
+            }))
+            .unwrap(),
+        );
+        let mut action = ev_client::Action {
+            question: "q".into(),
+            option: 1,
+            effect: "answer".into(),
+            ..Default::default()
+        };
+        assert!(recommended(&n, &action));
+        action.option = 0;
+        action.primary = true;
+        assert!(!recommended(&n, &action));
+    }
 }

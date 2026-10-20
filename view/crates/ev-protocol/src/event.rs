@@ -926,6 +926,9 @@ pub struct QueryOption {
     pub title: String,
     #[serde(default)]
     pub description: String,
+    /// A suggestion, never an implicit selection.
+    #[serde(default)]
+    pub recommended: bool,
 }
 
 impl Query {

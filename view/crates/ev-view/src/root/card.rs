@@ -110,7 +110,11 @@ impl Root {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(after).await;
             let _ = this.update(cx, |root, cx| {
-                if root.hover.as_ref() == Some(&key) && root.menu.is_none() && !root.card_hovered {
+                if root.hover.as_ref() == Some(&key)
+                    && root.menu.is_none()
+                    && !root.card_hovered
+                    && !root.context_open(cx)
+                {
                     root.card = Some(key);
                     root.armed = None;
                     cx.notify();
@@ -125,11 +129,29 @@ impl Root {
         matches!(&self.card, Some(Hover::Session(k)) if k == key)
     }
 
+    pub(super) fn question_context(
+        &self,
+        cx: &App,
+    ) -> Option<gpui::Entity<crate::question::QuestionContext>> {
+        self.card_context
+            .as_ref()
+            .and_then(gpui::WeakEntity::upgrade)
+            .filter(|context| context.read(cx).is_open())
+    }
+
+    fn context_open(&self, cx: &App) -> bool {
+        self.question_context(cx).is_some()
+    }
+
     fn hide_card_later(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HIDE_AFTER).await;
             let _ = this.update(cx, |root, cx| {
-                if root.card.is_some() && !root.card_hovered && root.hover != root.card {
+                if root.card.is_some()
+                    && !root.card_hovered
+                    && !root.context_open(cx)
+                    && root.hover != root.card
+                {
                     root.hide_card(cx);
                 }
             });
@@ -140,6 +162,8 @@ impl Root {
     pub(super) fn hide_card(&mut self, cx: &mut Context<Self>) {
         self.card = None;
         self.card_hovered = false;
+        self.card_context = None;
+        self.card_context_subscription = None;
         self.armed = None;
         cx.notify();
     }
@@ -148,6 +172,8 @@ impl Root {
     pub(super) fn open_menu(&mut self, key: Key, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.card = None;
         self.card_hovered = false;
+        self.card_context = None;
+        self.card_context_subscription = None;
         self.armed = None;
         self.menu = Some((key, at));
         cx.notify();
@@ -387,24 +413,7 @@ impl Root {
                         .child(self.button(key, Act::Deny(a.id.clone()), "Deny", false, cx)),
                 );
         } else if let Some(q) = &s.question {
-            let query = q.questions.first()?;
-            let simple = q.questions.len() == 1 && !query.multiple;
-            if !query.hint.is_empty() {
-                body = body.child(faint(query.hint.clone()));
-            }
-            if simple {
-                body = body.child(div().flex().flex_wrap().gap_1p5().children(
-                    query.options.iter().enumerate().map(|(i, option)| {
-                        let act = Act::Answer(q.id.clone(), i);
-                        self.button(key, act, &option.title, i == 0, cx)
-                    }),
-                ));
-            } else {
-                body = body.child(faint(format!(
-                    "{} questions; open the session to answer",
-                    q.questions.len()
-                )));
-            }
+            body = self.question_decision(key, q, cx)?;
         } else {
             return None;
         }
@@ -427,6 +436,85 @@ impl Root {
                 })
                 .child(note)
         })))
+    }
+
+    /// A compact question; supporting copy has its own anchored view.
+    fn question_decision(
+        &self,
+        key: &Key,
+        q: &ev_protocol::Question,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let mut body = div().flex().flex_col().gap_2();
+        let query = q.questions.first()?;
+        let simple = q.questions.len() == 1 && !query.multiple;
+        body = body.child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .child(query.question.clone()),
+        );
+        if simple {
+            body = body.child(div().flex().flex_col().gap_1p5().children(
+                query.options.iter().enumerate().map(|(i, option)| {
+                    let act = Act::Answer(q.id.clone(), i);
+                    self.button(key, act, &option.title, false, cx)
+                        .when(option.recommended, |b| {
+                            b.bg(theme::selected()).child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme::muted())
+                                    .child("Suggested"),
+                            )
+                        })
+                }),
+            ));
+        } else {
+            body = body.child(faint(if query.multiple && q.questions.len() == 1 {
+                "Select one or more options in the session".to_string()
+            } else {
+                format!(
+                    "{} questions; answer each in the session",
+                    q.questions.len()
+                )
+            }));
+        }
+        if crate::notify::has_context(&q.questions) || q.questions.len() > 1 {
+            let root = cx.weak_entity();
+            body = body.child(
+                crate::question::context(
+                    format!("card-context/{}/{}/{}", key.0, key.1, q.id),
+                    &q.questions,
+                )
+                .detached()
+                .on_create(move |context, cx| {
+                    let _ = root.update(cx, |root, cx| {
+                        if root.card_context.as_ref() == Some(&context.downgrade()) {
+                            return;
+                        }
+                        root.card_context = Some(context.downgrade());
+                        root.card_context_subscription =
+                            Some(cx.observe(&context, |_, context, cx| {
+                                if !context.read(cx).is_open() {
+                                    Self::hide_card_later(cx);
+                                }
+                                cx.notify();
+                            }));
+                    });
+                }),
+            );
+        }
+        body = body.child(self.ghost(
+            key,
+            Act::Open,
+            Icon::ArrowUpRight,
+            if simple {
+                "Open question / write an answer"
+            } else {
+                "Open to answer"
+            },
+            cx,
+        ));
+        Some(body)
     }
 
     /// The session's notification beyond what waits, such as Jev's
@@ -581,15 +669,18 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (busy, armed) = self.state(key, &act);
+        let question = matches!(act, Act::Answer(..));
         let id = format!("card/{}/{}/{}", key.0, key.1, act.name());
         let key = key.clone();
-        let label = if busy {
+        let label = if busy && !question {
             "Sending".to_string()
         } else {
             label.to_string()
         };
         clickable(gpui::ElementId::Name(id.into()))
-            .h(px(26.))
+            .min_h(px(26.))
+            .max_w_full()
+            .flex_none()
             .px_3()
             .flex()
             .items_center()
@@ -611,7 +702,17 @@ impl Root {
                     root.act(key.clone(), act.clone(), cx);
                 }))
             })
-            .child(SharedString::from(label))
+            .when(question, |b| {
+                b.w_full().py_1p5().flex_col().items_start().gap_1()
+            })
+            .child(div().min_w_0().child(SharedString::from(label)))
+            .children((question && (busy || armed)).then(|| {
+                div().text_xs().child(if busy {
+                    "Sending"
+                } else {
+                    "Click again to take control"
+                })
+            }))
     }
 
     /// A quiet button with an icon, for the card's footer.
@@ -854,13 +955,26 @@ pub(super) fn beside_row(card: Stateful<Div>) -> AnyElement {
     let anchored = anchored()
         .anchor(Corner::TopLeft)
         .snap_to_window_with_margin(px(8.))
-        .child(card);
+        .child(BoundedCard(card));
     div()
         .absolute()
         .top(px(-6.))
         .right(px(-18.))
         .child(deferred(anchored).with_priority(1))
         .into_any_element()
+}
+
+/// The panel scrolls as a whole; disclosures never increase its height.
+#[derive(gpui::IntoElement)]
+struct BoundedCard(Stateful<Div>);
+
+impl gpui::RenderOnce for BoundedCard {
+    fn render(self, window: &mut gpui::Window, _: &mut App) -> impl IntoElement {
+        self.0
+            .max_h((window.viewport_size().height - px(theme::BAR + 24.)).max(px(0.)))
+            .min_h_0()
+            .overflow_y_scroll()
+    }
 }
 
 fn menu_row(id: String) -> Stateful<Div> {

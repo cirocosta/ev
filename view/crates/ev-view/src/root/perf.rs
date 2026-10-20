@@ -62,6 +62,8 @@ pub const CASES: &[Case] = &[
     // a toast that comes and goes over the open sidebar: it redraws the
     // root and the toasts, and reuses the sidebar and the session view.
     Case::new("notify.toast", 3_000, toast),
+    Case::new("notify.question.maximum", 3_000, maximum_question),
+    Case::new("sidebar.question.context", 4_000, question_context),
     // the notification center over 120 notifications, opening and
     // closing: a long list draws only the cards in view.
     Case::new("notify.center", 3_000, center),
@@ -602,4 +604,111 @@ fn switch(cx: &mut App) -> Vec<Sample> {
             start.stop()
         })
         .collect()
+}
+
+/// Protocol limits from internal/tool/ask.go; supporting copy stays in context.
+fn maximum_query() -> ev_protocol::Query {
+    ev_protocol::Query {
+        question: "Choose the best approach. ".repeat(20),
+        hint: "Supporting context. ".repeat(200),
+        options: (0..5)
+            .map(|i| ev_protocol::QueryOption {
+                title: format!("Option {i}: {}", "word ".repeat(18)),
+                description: "Detailed explanation. "
+                    .repeat(50)
+                    .chars()
+                    .take(1000)
+                    .collect(),
+                recommended: i == 0,
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// Maximum-size structured question rendered over the busy sidebar.
+fn maximum_question(cx: &mut App) -> Vec<Sample> {
+    let window = open(cx, true);
+    window
+        .update(cx, |root, _, cx| {
+            let query = maximum_query();
+            let mut n = crate::notify::fixture(1).remove(0);
+            n.id = "maximum-question".into();
+            n.kind = "question".into();
+            n.read = false;
+            n.actions = query
+                .options
+                .iter()
+                .enumerate()
+                .map(|(i, option)| ev_client::Action {
+                    id: i.to_string(),
+                    label: option.title.clone(),
+                    effect: "answer".into(),
+                    question: "maximum".into(),
+                    option: i,
+                    primary: option.recommended,
+                    ..Default::default()
+                })
+                .collect();
+            n.question = Some(ev_protocol::Question {
+                id: "maximum".into(),
+                questions: vec![query],
+                ..Default::default()
+            });
+            root.inbox.update(cx, |inbox, cx| {
+                inbox.insert("mac", bench::offline_client(), Vec::new());
+                inbox.set_focus(true, None, cx);
+                inbox.push("mac", n, cx);
+            });
+        })
+        .unwrap();
+    bench::draw(cx, window);
+    let samples = (0..FRAMES)
+        .map(|_| {
+            window
+                .update(cx, |root, _, cx| {
+                    root.toasts.update(cx, |_, cx| cx.notify());
+                })
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    samples
+}
+
+/// Opening and closing the maximum sidebar context includes popup layout.
+fn question_context(cx: &mut App) -> Vec<Sample> {
+    let window = open(cx, true);
+    window
+        .update(cx, |root, _, cx| {
+            let key = ("mac".into(), format!("{:032x}", 0));
+            let session = root.listed_mut(&key).unwrap();
+            session.approval = None;
+            session.status = "question".into();
+            session.question = Some(ev_protocol::Question {
+                id: "maximum".into(),
+                questions: vec![maximum_query()],
+                ..Default::default()
+            });
+            root.card = Some(Hover::Session(key));
+            cx.notify();
+        })
+        .unwrap();
+    bench::draw(cx, window);
+    let samples = (0..FRAMES)
+        .map(|_| {
+            let start = Timer::start();
+            window
+                .update(cx, |root, window, cx| {
+                    let context = root.card_context.as_ref().unwrap().upgrade().unwrap();
+                    context.update(cx, |state, cx| state.toggle(window, cx));
+                })
+                .unwrap();
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    samples
 }
