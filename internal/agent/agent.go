@@ -107,7 +107,9 @@ func (l *Loop) step(ctx context.Context, h Host, t *turn) (bool, error) {
 		return false, nil
 	}
 	t.empty = 0
-	if err := h.Record(event.Message{Message: message, Call: call}); err != nil {
+	if err := h.Record(
+		event.Message{Message: message, Call: call, MCPCalls: l.mcpCalls(message)},
+	); err != nil {
 		return false, err
 	}
 	if len(message.ToolCalls) == 0 {
@@ -116,6 +118,23 @@ func (l *Loop) step(ctx context.Context, h Host, t *turn) (bool, error) {
 		return !steered, err
 	}
 	return false, l.call(ctx, h, t, message.ToolCalls)
+}
+
+// mcpCalls captures only active identities, without advancing pending selections.
+func (l *Loop) mcpCalls(message llm.Message) map[string]event.MCPCall {
+	if message.Role != llm.Assistant {
+		return nil
+	}
+	var identities map[string]event.MCPCall
+	for _, call := range message.ToolCalls {
+		if identity, ok := l.Tools.MCPIdentity(call.Name); ok {
+			if identities == nil {
+				identities = make(map[string]event.MCPCall)
+			}
+			identities[call.ID] = identity
+		}
+	}
+	return identities
 }
 
 // respond requests one response, compacting the context first when it is
