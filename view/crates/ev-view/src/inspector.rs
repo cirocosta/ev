@@ -454,8 +454,9 @@ fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
 
 /// A path under the home directory, written from `~`.
 pub fn tilde(path: &str) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    match path.strip_prefix(&home) {
+    static HOME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| std::env::var("HOME").unwrap_or_default());
+    match path.strip_prefix(home.as_str()) {
         Some(rest) if !home.is_empty() => format!("~{rest}"),
         _ => path.to_string(),
     }
