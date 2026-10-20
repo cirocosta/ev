@@ -109,6 +109,8 @@ impl SessionView {
                 crumbs.child(Self::refresh_label_button(
                     labelling::TITLE,
                     self.refreshing_label,
+                    self.set_by_person(super::Field::Title),
+                    self.replacing_title,
                     view,
                 ))
             })

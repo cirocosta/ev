@@ -4,7 +4,7 @@ use gpui::{
     App, Context, Div, Entity, InteractiveElement, Stateful, Styled, Window, prelude::*, px,
 };
 
-use super::SessionView;
+use super::{Field, SessionView};
 use crate::{cards, icons::Icon, theme};
 
 /// The side of a refresh button, which the title bar keeps room for.
@@ -33,20 +33,47 @@ impl SessionView {
                 } else {
                     v.refresh_hover.filter(|h| *h != id)
                 };
-                if v.refresh_hover != next {
+                // leaving the title disarms replacing its custom text.
+                let armed = v.replacing_title && next == Some(TITLE);
+                if v.refresh_hover != next || v.replacing_title != armed {
                     v.refresh_hover = next;
+                    v.replacing_title = armed;
                     cx.notify();
                 }
             });
         }
     }
 
+    /// The refresh control `id`. The title's control replaces a `custom`
+    /// title, so its first click only arms it and `armed` asks for a
+    /// second.
     pub(crate) fn refresh_label_button(
         id: &'static str,
         pending: bool,
+        custom: bool,
+        armed: bool,
         view: &Entity<Self>,
     ) -> Stateful<Div> {
         let view = view.clone();
+        let replaces = id == TITLE && custom;
+        if replaces && armed && !pending {
+            return cards::clickable(gpui::ElementId::Name("replace-title".into()))
+                .debug_selector(|| "replace-title".into())
+                .flex_none()
+                .h(px(REFRESH))
+                .px_1p5()
+                .flex()
+                .items_center()
+                .rounded(px(5.))
+                .text_size(px(12.))
+                .text_color(theme::attention())
+                .hover(|b| b.bg(theme::hover()))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    view.update(cx, |view, cx| view.press_refresh(TITLE, cx));
+                })
+                .child("Click again to replace the custom title");
+        }
         cards::icon_button(
             id,
             if pending {
@@ -63,20 +90,30 @@ impl SessionView {
         .when(pending, |button| button.opacity(0.5).cursor_default())
         .tooltip(move |_, cx| {
             cx.new(|_| {
-                cards::Tip(if pending {
-                    "Refreshing AI title and summary..."
-                } else if id == TITLE {
-                    "Generate AI title and summary (replaces custom title)"
-                } else {
-                    "Refresh AI summary (keeps custom title)"
+                cards::Tip(match (pending, replaces, custom) {
+                    (true, _, _) => "Refreshing AI title and summary...",
+                    (_, true, _) => "Replace the custom title with an AI title",
+                    (_, _, true) => "Refresh AI summary (keeps the custom title)",
+                    _ => "Refresh AI title and summary",
                 })
             })
             .into()
         })
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            view.update(cx, |view, cx| view.refresh_label(id, cx));
+            view.update(cx, |view, cx| view.press_refresh(id, cx));
         })
+    }
+
+    /// A click on control `id`: the title's first click over a custom
+    /// title arms the replacement, the second makes it.
+    fn press_refresh(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if id == TITLE && self.set_by_person(Field::Title) && !self.replacing_title {
+            self.replacing_title = true;
+            cx.notify();
+        } else {
+            self.refresh_label(id, cx);
+        }
     }
 
     fn refresh_label(&mut self, id: &'static str, cx: &mut Context<Self>) {
@@ -84,6 +121,7 @@ impl SessionView {
             return;
         }
         self.refreshing_label = true;
+        self.replacing_title = false;
         self.notice = None;
         cx.notify();
         let title = self
@@ -311,6 +349,43 @@ mod tests {
             assert_eq!(v.title(), "Fresh");
             assert_eq!(v.description().unwrap().text, "My goal");
         });
+    }
+
+    #[test]
+    fn replacing_a_custom_title_takes_a_second_click() {
+        let mut cx = TestAppContext::single();
+        let (client, worker) = server(vec![
+            (200, r#"{"title":"Fresh"}"#.into()),
+            (200, "{}".into()),
+        ]);
+        let view = view(&mut cx, client);
+        view.update(&mut cx, |v, cx| {
+            v.transcript.state.meta.title = Some(ev_protocol::Edited {
+                text: "Mine".into(),
+                ..Default::default()
+            });
+            v.press_refresh(TITLE, cx);
+            assert!(v.replacing_title && !v.refreshing_label, "first click arms");
+            v.press_refresh(TITLE, cx);
+            assert!(v.refreshing_label && !v.replacing_title);
+        });
+        cx.run_until_parked();
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].starts_with("POST /v1/sessions/test/meta HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn an_automatic_title_refreshes_on_the_first_click() {
+        let mut cx = TestAppContext::single();
+        let (client, worker) = server(vec![(200, r#"{"title":"Fresh"}"#.into())]);
+        let view = view(&mut cx, client);
+        view.update(&mut cx, |v, cx| {
+            v.press_refresh(TITLE, cx);
+            assert!(v.refreshing_label && !v.replacing_title);
+        });
+        cx.run_until_parked();
+        assert_eq!(worker.join().unwrap().len(), 1);
     }
 
     #[test]
