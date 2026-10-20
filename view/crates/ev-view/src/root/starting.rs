@@ -50,7 +50,7 @@ pub(super) enum Plan {
     /// target and settings.
     Project {
         target: ConfiguredProject,
-        request: Option<ProjectCreate>,
+        request: Option<Box<ProjectCreate>>,
     },
 }
 
@@ -299,22 +299,23 @@ fn attempt(
             (Plan::Project { target, request }, Err(String::new()))
         }
         Plan::Project { target, request } => {
-            let request = match request.map_or_else(|| client.project_request(&target), Ok) {
-                Ok(request) => ProjectCreate {
-                    id: id.to_owned(),
-                    ..request
-                },
-                Err(e) => {
-                    let why = format!("Could not prepare the project: {e}");
-                    return (
-                        Plan::Project {
-                            target,
-                            request: None,
-                        },
-                        Err(why),
-                    );
-                }
-            };
+            let request =
+                match request.map_or_else(|| client.project_request(&target).map(Box::new), Ok) {
+                    Ok(request) => Box::new(ProjectCreate {
+                        id: id.to_owned(),
+                        ..*request
+                    }),
+                    Err(e) => {
+                        let why = format!("Could not prepare the project: {e}");
+                        return (
+                            Plan::Project {
+                                target,
+                                request: None,
+                            },
+                            Err(why),
+                        );
+                    }
+                };
             if stopped() {
                 let plan = Plan::Project {
                     target,

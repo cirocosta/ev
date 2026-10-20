@@ -22,6 +22,10 @@ pub struct ProjectCreate {
     pub alias: String,
     pub repository: String,
     pub endpoint_hash: String,
+    /// The catalog's base branch when the request was made, so an edit of
+    /// the catalog does not move a retry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     pub settings: ev_protocol::Settings,
 }
 
@@ -66,6 +70,7 @@ impl Client {
             alias: target.alias.clone(),
             repository: target.repository_key.clone(),
             endpoint_hash: target.endpoint_hash.clone(),
+            base: Some(target.base_branch.clone()),
             settings: info.defaults,
         })
     }
@@ -277,6 +282,7 @@ mod tests {
         assert_eq!(requests[1], requests[2]);
         assert_eq!(requests[1].1["id"], request.id);
         assert_eq!(requests[1].1["endpoint_hash"], "pin");
+        assert_eq!(requests[1].1["base"], "main");
         assert_eq!(requests[1].1["repository"], "host/repo");
         assert_eq!(requests[1].1["settings"]["model"], "first");
         assert!(
@@ -299,6 +305,7 @@ mod tests {
             alias: "a".into(),
             repository: "host/repo".into(),
             endpoint_hash: "pin".into(),
+            base: None,
             settings: ev_protocol::Settings::default(),
         };
         assert!(
@@ -330,6 +337,7 @@ mod tests {
             alias: "a".into(),
             repository: "host/repo".into(),
             endpoint_hash: "pin".into(),
+            base: None,
             settings: ev_protocol::Settings::default(),
         };
         let errors = [

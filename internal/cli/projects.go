@@ -164,10 +164,11 @@ func (a *app) projectRequest(
 			Settings:     settings,
 		},
 	}
+	base := p.BaseBranch
 	if o.present["base"] {
-		base := o.base
-		request.Base = &base
+		base = o.base
 	}
+	request.Base = &base
 	return request, saveProjectRequest(root, t.name, request, t.client.Endpoint())
 }
 
