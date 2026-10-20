@@ -30,6 +30,20 @@ pub struct Transcript {
     /// The last utterances the log recorded that no line heard from the
     /// voice claimed, which arrive first when the log is faster.
     recorded: Vec<(Time, Voice)>,
+    /// The subagent calls: the server delegates only those, so only
+    /// they show delegations.
+    spawns: Vec<Spawn>,
+}
+
+/// Where a subagent call is, by entry and item, the delegation it
+/// started once one names it, and how many delegations it was checked
+/// against.
+#[derive(Debug, Clone, Default)]
+struct Spawn {
+    entry: usize,
+    item: usize,
+    delegation: Option<usize>,
+    checked: usize,
 }
 
 /// How a session met one fact: the fact as its log last showed it, where
@@ -642,6 +656,7 @@ impl Transcript {
         }
         let parent = &self.state.session.id;
         let voice = &self.voice;
+        let entry = self.entries.len().saturating_sub(1);
         let Some(turn) = open_turn(&mut self.entries) else {
             return;
         };
@@ -676,6 +691,13 @@ impl Transcript {
                     });
                 }
                 for call in m.tool_calls {
+                    if call.name == SUBAGENT {
+                        self.spawns.push(Spawn {
+                            entry,
+                            item: turn.items.len(),
+                            ..Spawn::default()
+                        });
+                    }
                     turn.items.push(Item::Tool(ToolCallItem {
                         time,
                         child: child(parent, &call),
@@ -692,39 +714,20 @@ impl Transcript {
         if self.state.delegations.is_empty() {
             return;
         }
-        for entry in &mut self.entries {
-            let Entry::Turn(turn) = entry else { continue };
-            for item in &mut turn.items {
-                let Item::Tool(tool) = item else { continue };
-                let Some(d) = self
-                    .state
-                    .delegations
-                    .iter()
-                    .find(|d| d.call == tool.call.id)
-                else {
-                    if tool.child.as_ref().is_some_and(|child| {
-                        self.state
-                            .delegations
-                            .iter()
-                            .any(|d| d.child.starts_with(&child.session))
-                    }) {
-                        tool.child = None;
-                    }
-                    continue;
-                };
-                tool.child = Some(Child {
-                    session: d.child.clone(),
-                    machine: d.machine.clone(),
-                });
-                tool.result = Some(ToolResult {
-                    time,
-                    text: d.call_text(),
-                    failed: d.status == crate::TURN_FAILED,
-                    interrupted: d.status == crate::TURN_INTERRUPTED,
-                    facts: None,
-                    run: None,
-                });
-            }
+        #[cfg(test)]
+        if tests::WALK_ALL.get() {
+            tests::walk_all(&mut self.entries, &self.state.delegations, time);
+            return;
+        }
+        let delegations = &self.state.delegations;
+        for spawn in &mut self.spawns {
+            let Some(Entry::Turn(turn)) = self.entries.get_mut(spawn.entry) else {
+                continue;
+            };
+            let Some(Item::Tool(tool)) = turn.items.get_mut(spawn.item) else {
+                continue;
+            };
+            overlay_spawn(delegations, spawn, tool, time);
         }
     }
 
@@ -831,6 +834,71 @@ fn spoken<'a>(voice: &'a HashMap<String, VoiceInput>, m: &Message) -> Option<&'a
         .filter(|h| !h.is_empty())
 }
 
+/// Shows on a subagent call the delegation that it started, or drops
+/// its link to a child that a delegation of another call owns. It looks
+/// only at the delegations that came since the call was last checked: a
+/// delegation never changes its call or child, and the list only grows.
+/// The result is rebuilt only when the delegation shows something new.
+fn overlay_spawn(
+    delegations: &[crate::DelegationState],
+    spawn: &mut Spawn,
+    tool: &mut ToolCallItem,
+    time: Time,
+) {
+    let fresh = delegations.get(spawn.checked..).unwrap_or_default();
+    spawn.checked = delegations.len();
+    if spawn.delegation.is_none() {
+        let start = delegations.len() - fresh.len();
+        spawn.delegation = fresh
+            .iter()
+            .position(|d| d.call == tool.call.id)
+            .map(|i| start + i);
+    }
+    let Some(d) = spawn.delegation.map(|i| &delegations[i]) else {
+        if tool
+            .child
+            .as_ref()
+            .is_some_and(|child| fresh.iter().any(|d| d.child.starts_with(&child.session)))
+        {
+            tool.child = None;
+        }
+        return;
+    };
+    if tool
+        .child
+        .as_ref()
+        .is_none_or(|c| c.session != d.child || c.machine != d.machine)
+    {
+        tool.child = Some(Child {
+            session: d.child.clone(),
+            machine: d.machine.clone(),
+        });
+    }
+    match &mut tool.result {
+        Some(result) if shows(result, d) => result.time = time,
+        result => {
+            *result = Some(ToolResult {
+                time,
+                text: d.call_text(),
+                failed: d.status == crate::TURN_FAILED,
+                interrupted: d.status == crate::TURN_INTERRUPTED,
+                facts: None,
+                run: None,
+            });
+        }
+    }
+}
+
+/// Whether `result` is what [`overlay_spawn`] makes of `d`, its time
+/// aside.
+fn shows(result: &ToolResult, d: &crate::DelegationState) -> bool {
+    d.is_call_text(&result.text)
+        && result.failed == (d.status == crate::TURN_FAILED)
+        && result.interrupted == (d.status == crate::TURN_INTERRUPTED)
+        && result.facts.is_none()
+        && result.run.is_none()
+}
+
 fn open_turn(entries: &mut [Entry]) -> Option<&mut Turn> {
     match entries.last_mut() {
         Some(Entry::Turn(turn)) if turn.end.is_none() => Some(turn),
@@ -858,10 +926,13 @@ fn attach_result(turn: &mut Turn, time: Time, m: Message) {
     }
 }
 
+/// The name of the tool that starts subagents.
+const SUBAGENT: &str = "subagent";
+
 /// The session a subagent call runs in: the one it names when it
 /// continues an earlier child, else the id derived from the call.
 fn child(parent: &str, call: &ToolCall) -> Option<Child> {
-    if call.name != "subagent" {
+    if call.name != SUBAGENT {
         return None;
     }
     let argument = |key: &str| {
@@ -894,4 +965,158 @@ pub fn child_id(parent: &str, call: &str) -> String {
         let _ = write!(id, "{b:02x}");
     }
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    thread_local! {
+        /// Makes delegations walk every tool call, as they did before
+        /// the transcript kept where the subagent calls are.
+        pub(super) static WALK_ALL: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Overlays the delegations on every tool call, as before.
+    pub(super) fn walk_all(
+        entries: &mut [Entry],
+        delegations: &[crate::DelegationState],
+        time: Time,
+    ) {
+        for entry in entries {
+            let Entry::Turn(turn) = entry else { continue };
+            for item in &mut turn.items {
+                if let Item::Tool(tool) = item {
+                    overlay(delegations, tool, time);
+                }
+            }
+        }
+    }
+
+    /// What delegations did to one tool call before the transcript kept
+    /// where the subagent calls are.
+    fn overlay(delegations: &[crate::DelegationState], tool: &mut ToolCallItem, time: Time) {
+        let Some(d) = delegations.iter().find(|d| d.call == tool.call.id) else {
+            if tool.child.as_ref().is_some_and(|child| {
+                delegations
+                    .iter()
+                    .any(|d| d.child.starts_with(&child.session))
+            }) {
+                tool.child = None;
+            }
+            return;
+        };
+        tool.child = Some(Child {
+            session: d.child.clone(),
+            machine: d.machine.clone(),
+        });
+        tool.result = Some(ToolResult {
+            time,
+            text: d.call_text(),
+            failed: d.status == crate::TURN_FAILED,
+            interrupted: d.status == crate::TURN_INTERRUPTED,
+            facts: None,
+            run: None,
+        });
+    }
+
+    fn event(seq: usize, kind: &str, payload: Value) -> Event {
+        let mut e = json!({"seq": seq, "time": format!("2026-10-18T10:{:02}:{:02}Z", seq / 60, seq % 60), "type": kind});
+        e[kind.replace('.', "_")] = payload;
+        serde_json::from_value(e).unwrap()
+    }
+
+    /// Subagent calls among other tools over several turns: children
+    /// that start, update, and end, a call that continues a child by a
+    /// prefix of its id, and a result of each spawn.
+    fn delegations_log() -> Vec<Event> {
+        let mut log = vec![json!(["session", {"id": "parent", "cwd": "/tmp"}])];
+        for turn in 0..4 {
+            let call = format!("spawn{turn}");
+            let child = child_id("parent", &call);
+            log.extend([
+                json!(["turn.start", {"id": format!("t{turn}")}]),
+                json!(["message", {"role": "assistant", "tool_calls": [
+                    {"id": format!("sh{turn}"), "name": "shell", "arguments": {"command": "ls"}},
+                    {"id": call, "name": "subagent", "arguments": {"task": "work"}},
+                    {"id": format!("again{turn}"), "name": "subagent",
+                        "arguments": {"session": child_id("parent", "spawn0")[..8]}},
+                ]}]),
+                json!(["message", {"role": "tool", "tool_call_id": format!("sh{turn}"), "text": "ok"}]),
+                // overlays the spawn before its own delegation exists.
+                json!(["delegation", {"action": "pause"}]),
+                json!(["delegation", {"action": "start", "child": child, "call": call,
+                    "task": "work", "permissions": "ask", "status": "starting"}]),
+                json!(["message", {"role": "tool", "tool_call_id": call, "text": "handle"}]),
+                json!(["delegation", {"action": "update", "child": child, "status": "running"}]),
+                json!(["delegation", {"action": "update", "child": child, "status": "running",
+                    "machine": "xps"}]),
+                json!(["turn.end", {"id": format!("t{turn}"), "status": "done"}]),
+            ]);
+            if turn < 3 {
+                log.push(json!(["delegation", {"action": "update", "child": child,
+                    "status": "done", "text": format!("result {turn}")}]));
+            }
+        }
+        // a pause, input that resumes, and the last child ending after.
+        let last = child_id("parent", "spawn3");
+        log.extend([
+            json!(["delegation", {"action": "pause"}]),
+            json!(["delegation", {"action": "update", "child": last, "status": "unreachable"}]),
+            json!(["input", {"id": "in", "text": "go on", "mode": "queue"}]),
+            json!(["turn.start", {"id": "t4"}]),
+            json!(["delegation", {"action": "update", "child": last, "status": "done",
+                "text": "result 3"}]),
+        ]);
+        log.into_iter()
+            .enumerate()
+            .map(|(i, v)| event(i + 1, v[0].as_str().unwrap(), v[1].clone()))
+            .collect()
+    }
+
+    #[test]
+    fn delegations_overlay_as_a_walk_of_every_call_does() {
+        let log = delegations_log();
+        let walked = |all: bool| {
+            WALK_ALL.set(all);
+            let mut t = Transcript::default();
+            let steps: Vec<Vec<Entry>> = log
+                .iter()
+                .map(|e| {
+                    t.push(e);
+                    t.entries.clone()
+                })
+                .collect();
+            WALK_ALL.set(false);
+            steps
+        };
+        let (all, spawns) = (walked(true), walked(false));
+        assert_eq!(all, spawns);
+        let errors = |entries: &[Entry]| {
+            entries.iter().any(|e| match e {
+                Entry::Note(note) => matches!(note, Note::Error(_)),
+                Entry::Turn(turn) => turn
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, Item::Note(Note::Error(_)))),
+                Entry::Setup(_) => false,
+            })
+        };
+        assert!(!errors(all.last().unwrap()), "every event folds");
+        let Entry::Turn(turn) = &all.last().unwrap()[2] else {
+            panic!("the third entry is a turn");
+        };
+        let Item::Tool(spawn) = &turn.items[1] else {
+            panic!("the second item is the spawn");
+        };
+        assert!(spawn.result.as_ref().unwrap().text.contains("result 2"));
+        let Item::Tool(again) = &turn.items[2] else {
+            panic!("the third item continues a child");
+        };
+        assert_eq!(again.child, None, "the child is the first spawn's");
+    }
 }
