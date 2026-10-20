@@ -200,6 +200,7 @@ func newSession(
 	project string,
 ) *Session {
 	shells := shell.New(env)
+	shells.Changed = deps.touch
 	s := &Session{}
 	s.followCtx, s.followCancel = context.WithCancel(context.Background())
 	s.changed = make(chan struct{})
@@ -725,7 +726,10 @@ func (s *Session) appendWithin(e event.Event, limit int64) error {
 		return err
 	}
 	s.events = append(s.events, e)
-	if err := s.journal.write(data, durable(e.Type)); err != nil {
+	err = s.journal.write(data, durable(e.Type))
+	// a session that is not listed yet is read from its log.
+	s.deps.touch()
+	if err != nil {
 		s.broken = err
 		return err
 	}
@@ -804,6 +808,7 @@ func (s *Session) Subscribe(after uint64, claim string) (*Subscription, error) {
 		lines: s.logLinesLocked(int(after)),
 	}
 	s.subs[sub] = struct{}{}
+	s.deps.touch()
 	return sub, nil
 }
 
@@ -818,6 +823,7 @@ func (s *Session) dropLocked(sub *Subscription) {
 	if _, ok := s.subs[sub]; ok {
 		delete(s.subs, sub)
 		close(sub.ch)
+		s.deps.touch()
 	}
 }
 
@@ -825,6 +831,9 @@ func (s *Session) dropLocked(sub *Subscription) {
 // keep up misses live frames, and is dropped on a persisted event, which it
 // would otherwise lose.
 func (s *Session) broadcastLocked(e event.Event) {
+	// frames carry what a listing shows besides the log: the activity,
+	// the controller.
+	s.deps.touch()
 	for sub := range s.subs {
 		select {
 		case sub.ch <- e:

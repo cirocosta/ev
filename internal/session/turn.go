@@ -163,6 +163,7 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 		end.Status, end.Error = event.Failed, cause.Error()
 	}
 	s.activity = ""
+	s.deps.touch()
 	return errors.Join(err, s.endLocked(event.Event{Type: event.TypeTurnEnd, TurnEnd: &end}))
 }
 

@@ -207,13 +207,22 @@ func (h *handler) verdicts(w http.ResponseWriter, r *http.Request) {
 
 // audits fills each session's verdict on its last turn: Jev's, the
 // error that kept Jev from one, or "checking" while one is due.
-func (h *handler) audits(infos []session.Info, now time.Time) {
+// audits fills each session's Jev and returns when a verdict may change
+// with time alone: Jev stops checking a turn checkingFor after it ended.
+func (h *handler) audits(infos []session.Info, now time.Time) time.Time {
 	if h.config.Results == nil {
-		return
+		return time.Time{}
 	}
+	var due time.Time
 	for i := range infos {
 		infos[i].Jev = h.audit(infos[i], now)
+		if end := infos[i].Ended; end != nil && h.config.Audits {
+			if stop := end.Time.Add(checkingFor); !stop.Before(now) {
+				due = earliest(due, stop)
+			}
+		}
 	}
+	return due
 }
 
 // audited reports whether Jev audits a session's last turn: one that

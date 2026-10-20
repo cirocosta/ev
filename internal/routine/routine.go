@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cirocosta/ev/internal/fsutil"
@@ -62,6 +63,8 @@ type Store struct {
 
 	mu      sync.Mutex
 	results map[string]*Result
+	// version counts the results put.
+	version atomic.Uint64
 }
 
 // NewStore returns a store of results under dir.
@@ -128,7 +131,14 @@ func (s *Store) Put(ctx context.Context, result Result) error {
 	s.mu.Lock()
 	s.results[path] = &result
 	s.mu.Unlock()
+	s.version.Add(1)
 	return nil
+}
+
+// Version changes whenever a result is put, so that what was made of
+// the results is current while it holds.
+func (s *Store) Version() uint64 {
+	return s.version.Load()
 }
 
 // Scheduler runs routines on their targets, one run at a time.
