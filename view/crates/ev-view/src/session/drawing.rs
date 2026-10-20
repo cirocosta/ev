@@ -826,3 +826,71 @@ mod diff_preview_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod skill_row_tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use serde_json::json;
+
+    #[gpui::test]
+    fn skill_name_opens_editor_instead_of_inline_output(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut panes = crate::layout::Panes::default();
+            panes.inspector_open = false;
+            cx.set_global(panes);
+        });
+        for resource in [None, Some("references/a-long-resource-checklist.md")] {
+            let location = format!(
+                "/Users/demo/{}/skills/agi-gh-submit-pr/SKILL.md",
+                "a-long-directory-name/".repeat(12)
+            );
+            let events = [
+                json!({"type":"session", "session":{"id":"s", "cwd":"/tmp"}}),
+                json!({"type":"turn.start", "turn_start":{"id":"t"}}),
+                json!({"type":"message", "message":{"role":"assistant", "tool_calls":[{
+                    "id":"skill", "name":"skill", "arguments":{"location":location, "resource":resource}
+                }]}}),
+                json!({"type":"message", "message":{"role":"tool", "tool_call_id":"skill", "text":"Original skill instructions."}}),
+                json!({"type":"turn.end", "turn_end":{"id":"t", "status":"done"}}),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut event)| {
+                event["seq"] = (index as u64 + 1).into();
+                event["time"] = "2026-10-19T00:00:00Z".into();
+                crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(
+                    serde_json::from_value(event).unwrap(),
+                )))
+            })
+            .collect();
+            let (view, cx) = cx.add_window_view(move |_, cx| {
+                let (_tx, rx) = async_channel::unbounded();
+                let mut view = SessionView::with_feed(
+                    "test".into(),
+                    "test".into(),
+                    crate::bench_client(),
+                    crate::subagent::Clients::default(),
+                    rx,
+                    cx,
+                );
+                view.apply(events, cx);
+                let turns = view.turn_entries();
+                view.folds.open.extend(turns);
+                view.relayout(true);
+                view
+            });
+            cx.simulate_resize(gpui::size(px(900.), px(800.)));
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear());
+            let header = cx.debug_bounds("skill-call-skill").expect("skill name");
+            cx.simulate_click(header.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                assert!(view.files.visible, "the name opens the native editor");
+                assert!(view.folds.calls.is_empty(), "no inline output is expanded");
+            });
+        }
+    }
+}

@@ -314,6 +314,7 @@ fn full_hint(call: &ToolCall, home: bool) -> String {
             None => path(),
         },
         "write_file" | "edit_file" => path(),
+        "skill" => skill_hint(call, home),
         "memory" => [
             argument(call, "text"),
             argument(call, "query"),
@@ -344,6 +345,37 @@ fn full_hint(call: &ToolCall, home: bool) -> String {
             other => other.to_string(),
         },
     }
+}
+
+/// A skill's compact name for the row, or its exact location for quotes.
+fn skill_hint(call: &ToolCall, compact: bool) -> String {
+    let location = argument(call, "location");
+    let name = if compact {
+        location
+            .strip_suffix("/SKILL.md")
+            .and_then(|dir| dir.rsplit('/').next())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(location)
+    } else {
+        location
+    };
+    let name = if name.is_empty() {
+        "unknown skill"
+    } else {
+        name
+    };
+    let resource = argument(call, "resource");
+    if resource.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} / {resource}")
+    }
+}
+
+/// A skill source is scoped by its advertised location, not the session cwd.
+pub fn skill_target(call: &ToolCall) -> Option<(&str, &str)> {
+    let location = argument(call, "location");
+    (!location.is_empty()).then(|| (location, argument(call, "resource")))
 }
 
 fn in_path(what: &str, path: &str) -> String {
@@ -737,7 +769,21 @@ pub fn call_verb<'a>(call: &'a ToolCall, result: Option<&ToolResult>) -> &'a str
     if call.name == "memory" {
         return memory_verb(argument(call, "action"));
     }
+    if call.name == "skill" {
+        return skill_verb(call, result);
+    }
     verb(&call.name)
+}
+
+fn skill_verb(call: &ToolCall, result: Option<&ToolResult>) -> &'static str {
+    let resource = !argument(call, "resource").is_empty();
+    match (resource, result) {
+        (true, None) => "Reading skill resource",
+        (true, Some(_)) => "Read skill resource",
+        (false, None) => "Loading skill",
+        (false, Some(r)) if r.failed || r.interrupted => "Load skill",
+        (false, Some(_)) => "Loaded skill",
+    }
 }
 
 /// What a memory call did, by its action.
@@ -761,6 +807,7 @@ pub fn verb(name: &str) -> &str {
     match name {
         "shell" => "Ran",
         "read_file" => "Read",
+        "skill" => "Loaded skill",
         "write_file" => "Wrote",
         "edit_file" => "Edited",
         "glob_files" => "Listed",
@@ -796,6 +843,7 @@ pub fn tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
             let (verb, one, many) = match kind {
                 "shell" => ("ran", "command", "commands"),
                 "read_file" => ("read", "file", "files"),
+                "skill" => ("used skills", "time", "times"),
                 "edit_file" => ("changed", "file", "files"),
                 "grep_files" => ("searched", "time", "times"),
                 "subagent" => ("started", "subagent", "subagents"),
@@ -833,6 +881,86 @@ mod tests {
             facts: None,
             run: None,
         }
+    }
+
+    #[test]
+    fn skill_hints_show_names_and_resources_without_json() {
+        let location = "/Users/demo/.ev/skills/agi-gh-submit-pr/SKILL.md";
+        let skill = call("skill", json!({"location": location}));
+        assert_eq!(hint(&skill), "agi-gh-submit-pr");
+        assert_eq!(exact_hint(&skill), location);
+        assert_eq!(skill_target(&skill), Some((location, "")));
+        assert_eq!(
+            body(&skill, Some(&result("# Instructions", false))),
+            Body::Text("# Instructions".into())
+        );
+        let resource = call(
+            "skill",
+            json!({"location": location, "resource": "references/checklist.md"}),
+        );
+        assert_eq!(
+            hint(&resource),
+            "agi-gh-submit-pr / references/checklist.md"
+        );
+        assert_eq!(
+            exact_hint(&resource),
+            format!("{location} / references/checklist.md")
+        );
+        assert_eq!(
+            skill_target(&resource),
+            Some((location, "references/checklist.md"))
+        );
+        assert_eq!(
+            hint(&call(
+                "skill",
+                json!({"location": ".ev/skills/review/SKILL.md"})
+            )),
+            "review"
+        );
+        assert_eq!(
+            hint(&call("skill", json!({"location": "SKILL.md"}))),
+            "SKILL.md"
+        );
+        assert_eq!(hint(&call("skill", json!({}))), "unknown skill");
+        assert_eq!(
+            hint(&call("skill", json!({"location": 42}))),
+            "unknown skill"
+        );
+    }
+
+    #[test]
+    fn skill_labels_follow_status_and_group_with_other_calls() {
+        let skill = call("skill", json!({"location": "/skills/review/SKILL.md"}));
+        assert_eq!(call_verb(&skill, None), "Loading skill");
+        assert_eq!(
+            call_verb(&skill, Some(&result("loaded", false))),
+            "Loaded skill"
+        );
+        assert_eq!(
+            call_verb(&skill, Some(&result("not found", true))),
+            "Load skill"
+        );
+        let mut interrupted = result("interrupted", false);
+        interrupted.interrupted = true;
+        assert_eq!(call_verb(&skill, Some(&interrupted)), "Load skill");
+        let resource = call("skill", json!({"resource": "guide.md"}));
+        assert_eq!(call_verb(&resource, None), "Reading skill resource");
+        assert_eq!(
+            call_verb(&resource, Some(&result("guide", false))),
+            "Read skill resource"
+        );
+        assert_eq!(
+            tally(["skill", "read_file", "skill"]),
+            "used skills 2 times, read 1 file"
+        );
+        assert_eq!(
+            tally([
+                skill.name.as_str(),
+                resource.name.as_str(),
+                resource.name.as_str()
+            ]),
+            "used skills 3 times"
+        );
     }
 
     fn mcp_item(operation: &str, arguments: serde_json::Value) -> ToolCallItem {

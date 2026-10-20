@@ -37,3 +37,21 @@ func (s *Session) browseRoot() (string, error) {
 	defer s.mu.Unlock()
 	return s.state.Session.Cwd, nil
 }
+
+// ListSkillFiles lists files beneath an exact captured skill location.
+func (s *Session) ListSkillFiles(location, path string, deferGit bool) (DirectoryListing, error) {
+	root, err := s.skillRoot(location)
+	if err != nil {
+		return DirectoryListing{}, err
+	}
+	return nativefile.List(root, path, deferGit)
+}
+
+// SkillFileStatus reports directory status beneath a captured skill location.
+func (s *Session) SkillFileStatus(location, path string) (DirectoryStatus, error) {
+	root, err := s.skillRoot(location)
+	if err != nil {
+		return DirectoryStatus{}, err
+	}
+	return nativefile.Status(root, path)
+}

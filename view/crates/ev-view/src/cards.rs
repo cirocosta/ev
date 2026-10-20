@@ -472,7 +472,7 @@ fn tool_icon(name: &str) -> Icon {
         "grep_files" | "mcp_search" => Icon::Search,
         "subagent" => Icon::Users,
         "machines" => Icon::Server,
-        "memory" => Icon::Bookmark,
+        "memory" | "skill" => Icon::Bookmark,
         other if other == "mcp_select_tool" || other.starts_with("mcp__") => Icon::Plug,
         _ => Icon::CircleCheck,
     }
@@ -603,6 +603,12 @@ pub fn tool(
     machine: &str,
     view: &Entity<SessionView>,
 ) -> AnyElement {
+    if tool.call.name == "skill"
+        && !matches!(status, Status::Failed(_))
+        && let Some((location, resource)) = tools::skill_target(&tool.call)
+    {
+        return skill_tool(key, tool, status, location, resource, view);
+    }
     let expanded = shown.expanded;
     let toggle = view.clone();
     let color = match status {
@@ -623,6 +629,10 @@ pub fn tool(
             Some(o) => o.facts.iter().map(|f| (f.clone(), Tone::Faint)).collect(),
             None => tools::details(&tool.call, result),
         }));
+    if tool.call.name == "skill" {
+        let id = tool.call.id.clone();
+        line = line.debug_selector(move || format!("skill-call-{id}"));
+    }
     if let Some((verb, hint)) = &shown.live {
         line = line.child(
             div()
@@ -690,6 +700,53 @@ pub fn tool(
         }
     }
     card.into_any_element()
+}
+
+// successful skill calls navigate to the source rather than expanding a copy.
+fn skill_tool(
+    key: Key,
+    tool: &ToolCallItem,
+    status: &Status,
+    location: &str,
+    resource: &str,
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    let (location, resource) = (location.to_string(), resource.to_string());
+    let keyboard = (location.clone(), resource.clone());
+    let (click, focus) = (view.clone(), view.clone());
+    let id = tool.call.id.clone();
+    let name = link_button(hashed("skill-file", key))
+        .min_w_0()
+        .truncate()
+        .focusable()
+        .tab_index(0)
+        .debug_selector(move || format!("skill-call-{id}"))
+        .on_click(move |_, _, cx| {
+            click.update(cx, |v, cx| v.open_skill_file(key, &location, &resource, cx));
+        })
+        .on_key_down(move |event, _, cx| {
+            if setup_toggle_key(&event.keystroke.key) {
+                cx.stop_propagation();
+                focus.update(cx, |v, cx| {
+                    v.open_skill_file(key, &keyboard.0, &keyboard.1, cx);
+                });
+            }
+        })
+        .child(tools::display_hint(tool));
+    div()
+        .flex()
+        .items_center()
+        .h(px(24.))
+        .text_size(px(theme::SMALL))
+        .text_color(theme::muted())
+        .child(mark(status, Icon::Bookmark))
+        .child(
+            div()
+                .flex_none()
+                .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+        )
+        .child(name)
+        .into_any_element()
 }
 
 // resolve originals only on demand; previews must not retain full payload copies.
@@ -1052,7 +1109,7 @@ pub fn run(
     let line = if let Some(call) = last {
         line.child(div().ml_2().min_w_0().child(call_text(
             &call.call.name,
-            tools::verb(&call.call.name),
+            tools::call_verb(&call.call, call.result.as_ref()),
             tools::display_hint(call),
             theme::faint(),
         )))

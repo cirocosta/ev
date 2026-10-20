@@ -13,7 +13,12 @@ func (h *handler) readFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	file, err := s.ReadFile(r.URL.Query().Get("path"))
+	query := r.URL.Query()
+	read := s.ReadFile
+	if query.Has("skill") {
+		read = func(path string) (session.File, error) { return s.ReadSkillFile(query.Get("skill"), path) }
+	}
+	file, err := read(query.Get("path"))
 	replyOr(w, file, err)
 }
 
@@ -29,6 +34,29 @@ func (h *handler) saveFile(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, CodeInvalid, fmt.Errorf("invalid file save: %w", err))
 		return
 	}
-	saved, err := s.SaveFile(client, file)
+	save := s.SaveFile
+	query := r.URL.Query()
+	if query.Has("skill") {
+		save = func(client string, file session.File) (session.File, error) {
+			return s.SaveSkillFile(client, query.Get("skill"), file)
+		}
+	}
+	saved, err := save(client, file)
 	replyOr(w, saved, err)
+}
+
+// requireSkill prevents skill routes from falling through to workspace access.
+func requireSkill(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("skill") == "" {
+			fail(
+				w,
+				http.StatusBadRequest,
+				CodeInvalid,
+				fmt.Errorf("skill is required; provide the installed skill location"),
+			)
+			return
+		}
+		next(w, r)
+	}
 }
