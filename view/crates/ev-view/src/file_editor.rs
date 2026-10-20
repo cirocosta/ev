@@ -209,6 +209,11 @@ impl FileEditor {
         format!("Ln {}, Col {}", self.buffer.row(cursor) + 1, column + 1)
     }
 
+    #[cfg(test)]
+    pub fn footer_bounds(&self) -> Bounds<Pixels> {
+        self.footer
+    }
+
     fn mode(&self) -> &'static str {
         match self.buffer.visual_mode() {
             Some(VisualMode::Character) => "VISUAL",

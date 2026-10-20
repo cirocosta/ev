@@ -1261,6 +1261,12 @@ mod tests {
             cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(500.)));
             cx.run_until_parked();
             let pane = cx.debug_bounds("file-pane").unwrap();
+            // the editor's status bar spans the pane under the text.
+            let footer = view.read_with(cx, |v, cx| {
+                v.files.editor.as_ref().unwrap().read(cx).footer_bounds()
+            });
+            assert_eq!(footer.size.width, pane.size.width);
+            assert_eq!(footer.bottom(), pane.bottom());
             let mut controls: Vec<gpui::Bounds<gpui::Pixels>> = Vec::new();
             for control in [
                 "file-back",

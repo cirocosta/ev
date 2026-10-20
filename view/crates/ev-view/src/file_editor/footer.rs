@@ -6,7 +6,7 @@
 
 use gpui::{
     App, Bounds, CursorStyle, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior,
-    IntoElement, LayoutId, Pixels, Style, TextRun, Window, fill, point, px, relative, size,
+    IntoElement, LayoutId, Pixels, Style, TextRun, Window, fill, point, px, size,
 };
 
 use super::FileEditor;
@@ -61,7 +61,8 @@ impl Element for Footer {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
-        style.size.width = relative(1.).into();
+        // the column stretches it; a percentage width resolves to 0 in a
+        // pane whose width is not definite yet.
         style.size.height = HEIGHT.into();
         style.flex_shrink = 0.;
         (window.request_layout(style, None, cx), ())
