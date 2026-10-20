@@ -418,9 +418,39 @@ func (m *Manager) Close() error {
 	return nil
 }
 
+// toolName is what the model calls a remote tool: mcp__SERVER__TOOL when
+// the remote name fits model tool names (64 characters of [A-Za-z0-9_-]),
+// else a cleaned, cut name with a hash of the original, so names stay
+// readable in approvals and transcripts and never collide by cleaning.
 func toolName(server, remote string) string {
+	prefix := "mcp__" + server + "__"
+	room := 64 - len(prefix)
+	if len(remote) <= room && plainName(remote) {
+		return prefix + remote
+	}
 	sum := sha256.Sum256([]byte(remote))
-	return "mcp__" + server + "__" + hex.EncodeToString(sum[:12])
+	suffix := "_" + hex.EncodeToString(sum[:4])
+	clean := []byte(remote)
+	for i, c := range clean {
+		if !plainByte(c) {
+			clean[i] = '_'
+		}
+	}
+	return prefix + string(clean[:min(len(clean), room-len(suffix))]) + suffix
+}
+
+func plainName(s string) bool {
+	for i := range len(s) {
+		if !plainByte(s[i]) {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func plainByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' ||
+		c == '-'
 }
 
 func (m *Manager) selectionSize(spec llm.ToolSpec) int {

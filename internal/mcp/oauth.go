@@ -89,7 +89,7 @@ func (a *Auth) path(entry Entry) (string, error) {
 		h := sha256.Sum256([]byte(cwd))
 		prefix = hex.EncodeToString(h[:16])
 	}
-	if !safeName.MatchString(entry.Name) {
+	if len(entry.Name) > 32 || !safeName.MatchString(entry.Name) {
 		return "", errors.New("invalid MCP name")
 	}
 	return filepath.Join(a.Config.ProfileDir, "mcp-auth", prefix+"-"+entry.Name+".json"), nil
@@ -324,7 +324,7 @@ func (a *Auth) Credentials(
 
 // Logout removes both profile and canonical-project records, even after removal or disable.
 func (a *Auth) Logout(ctx context.Context, name string) error {
-	if !safeName.MatchString(name) {
+	if len(name) > 32 || !safeName.MatchString(name) {
 		return errors.New("invalid MCP name")
 	}
 	for _, source := range []string{"profile", "project"} {
