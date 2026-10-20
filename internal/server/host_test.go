@@ -69,7 +69,7 @@ func newManager(t *testing.T) (*session.Manager, string) {
 	return manager, dir
 }
 
-func post(t *testing.T, h http.Handler, path string, body any) *httptest.ResponseRecorder {
+func post(t testing.TB, h http.Handler, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	b, err := json.Marshal(body)
 	if err != nil {
