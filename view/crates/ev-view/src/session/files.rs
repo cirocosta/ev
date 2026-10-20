@@ -16,11 +16,26 @@ use gpui::{
 
 #[derive(Clone)]
 pub(super) struct Target {
-    machine: String,
-    session: String,
-    client: Client,
+    pub(super) machine: String,
+    pub(super) session: String,
+    pub(super) client: Client,
+    pub(super) skill: Option<String>,
     path: String,
     line: usize,
+}
+
+#[cfg(test)]
+impl Target {
+    pub(super) fn for_explorer_test(view: &SessionView) -> Self {
+        Self {
+            machine: "remote".into(),
+            session: "delegated".into(),
+            client: view.client.clone(),
+            skill: Some("/skills/test/SKILL.md".into()),
+            path: "SKILL.md".into(),
+            line: 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -45,10 +60,11 @@ enum Mode {
     Preview,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum OpenFrom {
     Workspace,
     Reference,
+    Skill(String),
 }
 
 #[derive(Default)]
@@ -78,11 +94,25 @@ pub(super) struct Files {
 }
 
 impl SessionView {
+    fn sync_skill_explorer(&mut self, cx: &mut Context<Self>) {
+        let target = self.files.target.clone().filter(|t| t.skill.is_some());
+        if target.is_some() {
+            self.exploring.files = true;
+            if !crate::layout::Panes::of(cx).inspector_open {
+                crate::layout::Panes::toggle(cx);
+            }
+        }
+        self.set_explorer_origin(target.clone(), cx);
+        if let Some(target) = target {
+            self.reveal_explorer_file(&target.path, cx);
+        }
+    }
+
     pub(super) fn active_file_path(&self) -> Option<&str> {
         self.files
             .target
             .as_ref()
-            .filter(|target| target.machine == self.machine && target.session == self.id)
+            .filter(|target| self.explorer_matches(target))
             .map(|target| target.path.as_str())
     }
 
@@ -105,7 +135,7 @@ impl SessionView {
     }
 
     pub(super) fn open_file(&mut self, key: Key, path: &str, line: usize, cx: &mut Context<Self>) {
-        self.open_file_from(key, path, line, OpenFrom::Workspace, cx);
+        self.open_file_from(key, path, line, &OpenFrom::Workspace, cx);
     }
 
     pub(super) fn open_file_link(
@@ -115,7 +145,22 @@ impl SessionView {
         line: usize,
         cx: &mut Context<Self>,
     ) {
-        self.open_file_from(key, path, line, OpenFrom::Reference, cx);
+        self.open_file_from(key, path, line, &OpenFrom::Reference, cx);
+    }
+
+    pub(crate) fn open_skill_file(
+        &mut self,
+        key: Key,
+        location: &str,
+        resource: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let path = if resource.is_empty() {
+            location.rsplit('/').next().unwrap_or("SKILL.md")
+        } else {
+            resource
+        };
+        self.open_file_from(key, path, 1, &OpenFrom::Skill(location.to_owned()), cx);
     }
 
     fn open_file_from(
@@ -123,9 +168,13 @@ impl SessionView {
         key: Key,
         path: &str,
         line: usize,
-        from: OpenFrom,
+        from: &OpenFrom,
         cx: &mut Context<Self>,
     ) {
+        let skill = match from {
+            OpenFrom::Skill(location) => Some(location.clone()),
+            _ => None,
+        };
         let preview = matches!(from, OpenFrom::Reference) && markdown_file(path);
         let (machine, session, cwd) = match key.call.and_then(|k| self.children.get(&k)) {
             Some(child) => (
@@ -146,14 +195,56 @@ impl SessionView {
             self.clients.borrow().get(&machine).cloned()
         };
         let Some(client) = client else { return };
-        let path = crate::changes::relative(path, &cwd);
+        let path = if skill.is_some() {
+            path.to_owned()
+        } else {
+            crate::changes::relative(path, &cwd)
+        };
+        self.open_target(
+            Target {
+                machine,
+                session,
+                client,
+                skill,
+                path,
+                line,
+            },
+            from,
+            preview,
+            cx,
+        );
+    }
+
+    pub(super) fn open_explorer_file(
+        &mut self,
+        mut target: Target,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        target.path = path;
+        target.line = 1;
+        self.open_target(target, &OpenFrom::Workspace, false, cx);
+    }
+
+    fn open_target(
+        &mut self,
+        target: Target,
+        from: &OpenFrom,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Target {
+            machine,
+            session,
+            client,
+            skill,
+            path,
+            line,
+        } = target;
         self.enter_file();
-        if self
-            .files
-            .target
-            .as_ref()
-            .is_some_and(|t| t.machine == machine && t.session == session && t.path == path)
-            && self.files.operation == Operation::Idle
+        if self.files.target.as_ref().is_some_and(|t| {
+            t.machine == machine && t.session == session && t.path == path && t.skill == skill
+        }) && self.files.operation == Operation::Idle
             && self.files.editor.is_some()
         {
             if matches!(from, OpenFrom::Reference) {
@@ -166,6 +257,7 @@ impl SessionView {
                         editor.navigate(line, cx);
                     });
             }
+            self.sync_skill_explorer(cx);
             self.files.notice.clear();
             self.set_file_preview(preview, cx);
             return;
@@ -180,6 +272,7 @@ impl SessionView {
             machine,
             session,
             client,
+            skill,
             path,
             line,
         });
@@ -211,7 +304,16 @@ impl SessionView {
             let path = target.path.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { target.client.file(&target.session, &target.path) })
+                .spawn(async move {
+                    match &target.skill {
+                        Some(skill) => {
+                            target
+                                .client
+                                .skill_file(&target.session, skill, &target.path)
+                        }
+                        None => target.client.file(&target.session, &target.path),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if view.files.generation != generation {
@@ -233,6 +335,7 @@ impl SessionView {
                             view.files.preview = matches!(view.files.pending_mode, Mode::Preview);
                         }
                         view.loaded_file(file, line, cx);
+                        view.sync_skill_explorer(cx);
                     }
                     Err(error) => {
                         if view.files.editor.is_none() {
@@ -384,7 +487,7 @@ impl SessionView {
         };
         let snapshot = editor.read(cx).text().to_owned();
         let file = FileContent {
-            path: target.path,
+            path: target.path.clone(),
             content: snapshot.clone(),
             version: self.files.version.clone(),
         };
@@ -395,7 +498,12 @@ impl SessionView {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { target.client.save_file(&target.session, &file) })
+                .spawn(async move {
+                    match &target.skill {
+                        Some(skill) => target.client.save_skill_file(&target.session, skill, &file),
+                        None => target.client.save_file(&target.session, &file),
+                    }
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 if view.files.generation != generation {
@@ -454,7 +562,11 @@ impl SessionView {
             origin.push_str(" / ");
             origin.push_str(super::short(&target.session));
         }
-        let path = crate::inspector::tilde(&target.path);
+        let path = match target.skill.as_deref().and_then(|s| s.rsplit_once('/')) {
+            Some((root, _)) => format!("{root}/{}", target.path),
+            None => target.path.clone(),
+        };
+        let path = crate::inspector::tilde(&path);
         let (directory, name) = path.rsplit_once('/').unwrap_or(("", &path));
         let location = format!("{path}\n{origin}");
         if !directory.is_empty() {
@@ -802,6 +914,7 @@ mod tests {
                 machine: "machine".into(),
                 session: "session".into(),
                 client,
+                skill: None,
                 path: "a.rs".into(),
                 line: 1,
             });
@@ -864,6 +977,126 @@ mod tests {
             request
         });
         (client, worker)
+    }
+
+    #[test]
+    fn skill_navigation_refuses_dirty_and_inflight_drafts_without_switching_scope() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        view.update(&mut cx, |v, cx| {
+            let original = v.files.target.clone().unwrap();
+            v.open_skill_file(Key::top(0, 0), "/skills/test/SKILL.md", "", cx);
+            assert!(v.explorer_matches(&original));
+            assert!(v.files.pending.is_none());
+            assert!(v.dirty_file(cx));
+            v.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |e, cx| e.saved("draft".into(), cx));
+            v.files.operation = Operation::Save;
+            v.open_skill_file(Key::top(0, 0), "/skills/test/SKILL.md", "", cx);
+            assert!(v.explorer_matches(&original));
+            assert!(v.files.pending.is_none());
+        });
+    }
+
+    #[test]
+    fn skill_resource_origin_survives_explorer_navigation_scope_reset_and_save() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        let location = "/installed/a skill/SKILL.md";
+        let file = FileContent {
+            path: "docs/help.md".into(),
+            content: "resource".into(),
+            version: "skill-v".into(),
+        };
+        let (client, worker) = server(&file);
+        view.update(&mut cx, |v, cx| {
+            v.clients.borrow_mut().insert("remote".into(), client);
+            v.children.insert(
+                (2, 3),
+                crate::subagent::Child::new("remote".into(), "delegated".into()),
+            );
+            v.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |e, cx| e.saved("draft".into(), cx));
+            let mut panes = crate::layout::Panes::of(cx);
+            panes.inspector_open = false;
+            cx.set_global(panes);
+            v.open_skill_file(Key::child((2, 3), 0, 0), location, "docs/help.md", cx);
+        });
+        cx.run_until_parked();
+        assert!(worker.join().unwrap().starts_with("GET /v1/sessions/delegated/skill/file?path=docs%2Fhelp.md&skill=%2Finstalled%2Fa%20skill%2FSKILL.md HTTP/1.1"));
+        let (client, worker) = server(&file);
+        view.update(&mut cx, |v, cx| {
+            let target = v.files.target.clone().unwrap();
+            assert_eq!(target.machine, "remote");
+            assert_eq!(target.session, "delegated");
+            assert_eq!(target.skill.as_deref(), Some(location));
+            assert!(v.explorer_matches(&target));
+            assert!(crate::layout::Panes::inspector_width(cx) > 0.);
+            assert!(!v.files.preview);
+            // a workspace action must not change the retained editor's save authority.
+            v.set_explorer_origin(None, cx);
+            assert!(!v.explorer_matches(&target));
+            v.files.target.as_mut().unwrap().client = client;
+            v.save_file(cx);
+        });
+        cx.run_until_parked();
+        assert!(worker.join().unwrap().starts_with(
+            "POST /v1/sessions/delegated/skill/file?skill=%2Finstalled%2Fa%20skill%2FSKILL.md HTTP/1.1"
+        ));
+    }
+
+    #[test]
+    fn explorer_file_uses_retained_skill_origin_after_delegation_disappears() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        let file = FileContent {
+            path: "resource.txt".into(),
+            content: "retained".into(),
+            version: "v2".into(),
+        };
+        let (client, worker) = server(&file);
+        view.update(&mut cx, |v, cx| {
+            let mut origin = Target::for_explorer_test(v);
+            origin.client = client;
+            v.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |e, cx| e.saved("draft".into(), cx));
+            v.children.clear();
+            v.clients.borrow_mut().clear();
+            v.open_explorer_file(origin, "resource.txt".into(), cx);
+        });
+        cx.run_until_parked();
+        assert!(worker.join().unwrap().starts_with("GET /v1/sessions/delegated/skill/file?path=resource.txt&skill=%2Fskills%2Ftest%2FSKILL.md HTTP/1.1"));
+        view.read_with(&cx, |v, _| {
+            assert_eq!(v.files.target.as_ref().unwrap().machine, "remote");
+            assert_eq!(v.files.version, "v2");
+        });
+    }
+
+    #[test]
+    fn empty_skill_resource_opens_catalog_basename_in_edit_mode() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        view.update(&mut cx, |v, cx| {
+            v.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |e, cx| e.saved("draft".into(), cx));
+            v.open_skill_file(Key::top(0, 0), "/installed/test/SKILL.md", "", cx);
+            let target = v.files.pending.as_ref().unwrap();
+            assert_eq!(target.path, "SKILL.md");
+            assert!(matches!(v.files.pending_mode, Mode::Edit));
+        });
+        cx.run_until_parked();
     }
 
     #[test]

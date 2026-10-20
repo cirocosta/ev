@@ -25,6 +25,7 @@ const ROW_LIMIT: usize = 16_384;
 
 pub(super) struct Explorer {
     pub files: bool,
+    origin: Option<super::files::Target>,
     generation: u64,
     in_flight: usize,
     expanded: HashSet<String>,
@@ -152,6 +153,7 @@ impl Explorer {
     pub fn new(cx: &mut Context<SessionView>) -> Self {
         Self {
             files: false,
+            origin: None,
             generation: 0,
             in_flight: 0,
             expanded: HashSet::new(),
@@ -380,6 +382,67 @@ fn carry_git_status(old: &DirectoryListing, list: &mut DirectoryListing) {
 }
 
 impl SessionView {
+    pub(super) fn explorer_matches(&self, target: &super::files::Target) -> bool {
+        match &self.exploring.origin {
+            Some(origin) => {
+                origin.machine == target.machine
+                    && origin.session == target.session
+                    && origin.skill == target.skill
+            }
+            None => {
+                target.machine == self.machine
+                    && target.session == self.id
+                    && target.skill.is_none()
+            }
+        }
+    }
+
+    pub(super) fn set_explorer_origin(
+        &mut self,
+        origin: Option<super::files::Target>,
+        cx: &mut Context<Self>,
+    ) {
+        let same = match (&self.exploring.origin, &origin) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.machine == b.machine && a.session == b.session && a.skill == b.skill
+            }
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.exploring.origin = origin;
+        self.exploring.refresh();
+        self.exploring.cache.clear();
+        self.exploring.stale.clear();
+        self.exploring.expanded.clear();
+        self.exploring.selected = None;
+        self.exploring.scroll = UniformListScrollHandle::new();
+        self.request_directory(String::new(), cx);
+    }
+
+    pub(super) fn reveal_explorer_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.exploring.selected = Some(path.to_owned());
+        let mut parent = path;
+        while let Some((directory, _)) = parent.rsplit_once('/') {
+            self.exploring.expanded.insert(directory.to_owned());
+            parent = directory;
+        }
+        self.load_expanded_directories(cx);
+    }
+
+    fn explorer_origin(&self) -> (ev_client::Client, String, Option<String>) {
+        match &self.exploring.origin {
+            Some(origin) => (
+                origin.client.clone(),
+                origin.session.clone(),
+                origin.skill.clone(),
+            ),
+            None => (self.client.clone(), self.id.clone(), None),
+        }
+    }
+
     fn refresh_explorer(&mut self, cx: &mut Context<Self>) {
         self.exploring.refresh();
         self.request_directory(String::new(), cx);
@@ -397,16 +460,17 @@ impl SessionView {
         let Some(generation) = self.exploring.begin(&path) else {
             return;
         };
-        let client = self.client.clone();
-        let session = self.id.clone();
+        let (client, session, skill) = self.explorer_origin();
         cx.spawn(async move |this, cx| {
             let request_path = path.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    client
-                        .files(&session, &request_path)
-                        .map_err(|error| error.to_string())
+                    match skill {
+                        Some(skill) => client.skill_files(&session, &skill, &request_path),
+                        None => client.files(&session, &request_path),
+                    }
+                    .map_err(|error| error.to_string())
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
@@ -421,16 +485,19 @@ impl SessionView {
 
     fn request_statuses(&mut self, cx: &mut Context<Self>) {
         while let Some((path, generation)) = self.exploring.begin_status() {
-            let client = self.client.clone();
-            let session = self.id.clone();
+            let (client, session, skill) = self.explorer_origin();
             cx.spawn(async move |this, cx| {
                 let request_path = path.clone();
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        client
-                            .file_status(&session, &request_path)
-                            .map_err(|error| error.to_string())
+                        match skill {
+                            Some(skill) => {
+                                client.skill_file_status(&session, &skill, &request_path)
+                            }
+                            None => client.file_status(&session, &request_path),
+                        }
+                        .map_err(|error| error.to_string())
                     })
                     .await;
                 let _ = this.update(cx, |view, cx| {
@@ -476,6 +543,8 @@ impl SessionView {
                 self.exploring.expanded.insert(row.path.clone());
                 self.request_directory(row.path, cx);
             }
+        } else if let Some(origin) = self.exploring.origin.clone() {
+            self.open_explorer_file(origin, row.path, cx);
         } else {
             self.open_file(Key::top(0, 0), &row.path, 1, cx);
         }
@@ -555,8 +624,12 @@ impl SessionView {
                         view.update(cx, |v, cx| {
                             v.exploring.files = files;
                             if files {
+                                let scoped = v.exploring.origin.is_some();
+                                v.set_explorer_origin(None, cx);
                                 v.exploring.focus.focus(window);
-                                v.refresh_explorer(cx);
+                                if !scoped {
+                                    v.refresh_explorer(cx);
+                                }
                             }
                             cx.notify();
                         });
@@ -609,8 +682,22 @@ impl SessionView {
     fn explorer_header(&self, view: &Entity<Self>) -> AnyElement {
         let refresh = view.clone();
         let root = view.clone();
-        let root_path = self.transcript.state.session.cwd.clone();
-        let root_hint = format!("{}: {}", self.machine, root_path);
+        let (machine, root_path) = match &self.exploring.origin {
+            Some(origin) => (
+                origin.machine.clone(),
+                origin
+                    .skill
+                    .as_deref()
+                    .and_then(|s| s.rsplit_once('/'))
+                    .map(|(root, _)| root.to_owned())
+                    .unwrap_or_default(),
+            ),
+            None => (
+                self.machine.clone(),
+                self.transcript.state.session.cwd.clone(),
+            ),
+        };
+        let root_hint = format!("{machine}: {root_path}");
         div()
             .flex()
             .items_center()
@@ -623,7 +710,7 @@ impl SessionView {
                     .min_w_0()
                     .text_xs()
                     .text_color(theme::faint())
-                    .child(self.machine.clone())
+                    .child(machine)
                     .child(
                         cards::clickable("explorer-root")
                             .debug_selector(|| "explorer-root".into())
@@ -832,6 +919,38 @@ mod tests {
                 cx,
             )
         })
+    }
+
+    #[gpui::test]
+    fn scope_switch_rejects_old_listing_and_status_without_reusing_rows(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, cx| {
+            let old = v.exploring.begin("").unwrap();
+            v.exploring.expanded.insert("old".into());
+            let target = super::super::files::Target::for_explorer_test(v);
+            v.set_explorer_origin(Some(target), cx);
+            assert!(v.exploring.cache.is_empty());
+            assert!(v.exploring.expanded.is_empty());
+            v.exploring
+                .finish(String::new(), old, Ok(listing(&[("old", false)])));
+            assert!(v.exploring.cache.is_empty());
+            let generation = v.exploring.generation;
+            v.exploring
+                .cache
+                .insert(String::new(), Ok(listing(&[("current", false)])));
+            v.exploring.finish_status(
+                "",
+                old,
+                Ok(DirectoryStatus {
+                    path: String::new(),
+                    entries: [("current".into(), "M".into())].into(),
+                }),
+            );
+            assert_eq!(v.exploring.rows()[0].git_status, None);
+            v.set_explorer_origin(None, cx);
+            assert!(v.exploring.generation > generation);
+            assert!(v.exploring.cache.is_empty());
+        });
     }
 
     #[gpui::test]

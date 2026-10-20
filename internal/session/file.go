@@ -36,7 +36,20 @@ func (s *Session) ReadFile(path string) (File, error) {
 	s.mu.Lock()
 	cwd := s.state.Session.Cwd
 	s.mu.Unlock()
-	h, err := nativefile.Open(cwd, path)
+	return readFile(cwd, path)
+}
+
+// ReadSkillFile reads a file beneath an exact captured skill location.
+func (s *Session) ReadSkillFile(location, path string) (File, error) {
+	root, err := s.skillRoot(location)
+	if err != nil {
+		return File{}, err
+	}
+	return readFile(root, path)
+}
+
+func readFile(root, path string) (File, error) {
+	h, err := nativefile.Open(root, path)
 	if err != nil {
 		return File{}, err
 	}
@@ -52,11 +65,27 @@ func (s *Session) SaveFile(client string, file File) (File, error) {
 	if err := s.verifyWorkspace(); err != nil {
 		return File{}, err
 	}
+	return s.saveFile(client, "", file)
+}
+
+// SaveSkillFile edits a file beneath an exact captured skill location.
+func (s *Session) SaveSkillFile(client, location string, file File) (File, error) {
+	root, err := s.skillRoot(location)
+	if err != nil {
+		return File{}, err
+	}
+	return s.saveFile(client, root, file)
+}
+
+func (s *Session) saveFile(client, root string, file File) (File, error) {
 	cwd, err := s.beginSave(client)
 	if err != nil {
 		return File{}, err
 	}
 	defer s.endSave()
+	if root != "" {
+		cwd = root
+	}
 	h, err := nativefile.Open(cwd, file.Path)
 	if err != nil {
 		return File{}, err
@@ -143,4 +172,35 @@ func humanEdit(path, before, after string) event.EditFacts {
 		f.Before = before
 	}
 	return f
+}
+
+// skillRoot selects only the immutable catalog captured for this session.
+func (s *Session) skillRoot(location string) (string, error) {
+	s.mu.Lock()
+	found := false
+	for _, entry := range s.state.Session.Skills {
+		if entry.Path == location && location != "" {
+			found = true
+			break
+		}
+	}
+	s.mu.Unlock()
+	if !found {
+		return "", errors.New(
+			"skill location is not in the catalog; copy an advertised path exactly",
+		)
+	}
+	// discovery captured canonical paths; reject roots now redirected by links.
+	// this validates the path, not a pinned directory identity across operations.
+	root := filepath.Dir(location)
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(root) || canonical != root {
+		return "", errors.New(
+			"skill directory is no longer canonical; rediscover the skill before editing",
+		)
+	}
+	return root, nil
 }
