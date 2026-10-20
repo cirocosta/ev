@@ -240,6 +240,10 @@ pub const MONO: &str = "IBM Plex Mono";
 /// the traffic lights.
 pub const BAR: f32 = 46.;
 
+/// What the traffic lights and the sidebar toggle take at the bar's left
+/// end while the sidebar is collapsed.
+pub const CHROME: f32 = 96.;
+
 /// The transcript's type scale, by depth: the model's words read
 /// largest, the reader's prompts and the steps under them a step down,
 /// and meta and code smallest.
