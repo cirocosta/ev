@@ -167,8 +167,9 @@ pub struct SessionView {
     pending_naming: Option<(naming::Field, naming::Surface)>,
     /// The title and description people set, as last told to the window.
     named: ev_protocol::Meta,
-    /// Titles of the sessions the servers list, by id, for links.
-    titles: HashMap<String, String>,
+    /// Titles of the sessions the servers list, by id, for links; the
+    /// window shares one map per listing with every view it opens.
+    titles: Rc<HashMap<String, String>>,
     /// Tools whose calls the inspector lists, by name.
     open_tools: HashSet<String>,
     /// The model and effort picked for the next message, empty for the
@@ -330,7 +331,7 @@ impl SessionView {
             naming: None,
             pending_naming: None,
             named: ev_protocol::Meta::default(),
-            titles: HashMap::new(),
+            titles: Rc::default(),
             open_tools: HashSet::new(),
             choice: ev_protocol::Change::default(),
             models: ev_client::Models::default(),
@@ -359,10 +360,11 @@ impl SessionView {
     pub fn set_label(
         &mut self,
         label: Option<ev_client::Label>,
-        titles: HashMap<String, String>,
+        titles: Rc<HashMap<String, String>>,
         cx: &mut Context<Self>,
     ) {
-        if self.label != label || self.titles != titles {
+        let same_titles = Rc::ptr_eq(&self.titles, &titles) || self.titles == titles;
+        if self.label != label || !same_titles {
             self.label = label;
             self.titles = titles;
             cx.notify();
