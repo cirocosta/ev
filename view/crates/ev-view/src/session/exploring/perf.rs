@@ -10,6 +10,7 @@ use crate::bench::{self, Case, Sample, Timer};
 pub const CASES: &[Case] = &[
     Case::new("explorer.scroll", 8_333, scroll),
     Case::new("explorer.flatten", 16_667, flatten),
+    Case::new("explorer.badges", 8_333, badges),
 ];
 
 const FRAMES: usize = 200;
@@ -34,7 +35,8 @@ fn session(cx: &mut App) -> Entity<SessionView> {
 }
 
 // all listings are already fetched; no socket or task scheduling is timed.
-fn seed(explorer: &mut Explorer, directories: usize, files: usize, root_files: usize) {
+// `git` marks every row, the worst case of a dirty working tree.
+fn seed(explorer: &mut Explorer, directories: usize, files: usize, root_files: usize, git: &str) {
     explorer.files = true;
     let mut entries = Vec::with_capacity(directories + root_files);
     for i in 0..directories {
@@ -42,19 +44,19 @@ fn seed(explorer: &mut Explorer, directories: usize, files: usize, root_files: u
         entries.push(FileEntry {
             name: path.clone(),
             directory: true,
-            git_status: "M".into(),
+            git_status: git.into(),
         });
         explorer.expanded.insert(path.clone());
         explorer.cache.insert(
             path.clone(),
             Ok(DirectoryListing {
                 path,
-                entries: file_entries(files),
+                entries: file_entries(files, git),
                 truncated: false,
             }),
         );
     }
-    entries.extend(file_entries(root_files));
+    entries.extend(file_entries(root_files, git));
     explorer.cache.insert(
         String::new(),
         Ok(DirectoryListing {
@@ -65,12 +67,12 @@ fn seed(explorer: &mut Explorer, directories: usize, files: usize, root_files: u
     );
 }
 
-fn file_entries(count: usize) -> Vec<FileEntry> {
+fn file_entries(count: usize, git: &str) -> Vec<FileEntry> {
     (0..count)
         .map(|i| FileEntry {
             name: format!("component-{i:04}.rs"),
             directory: false,
-            git_status: "M".into(),
+            git_status: git.into(),
         })
         .collect()
 }
@@ -79,11 +81,20 @@ fn file_entries(count: usize) -> Vec<FileEntry> {
 // 128 cache slots. rendering must rebuild these rows even though the
 // uniform list only lays out the few dozen rows visible in the inspector.
 fn scroll(cx: &mut App) -> Vec<Sample> {
+    scroll_tree(cx, "")
+}
+
+// the scroll above with a Git badge and colored name on every row.
+fn badges(cx: &mut App) -> Vec<Sample> {
+    scroll_tree(cx, "M")
+}
+
+fn scroll_tree(cx: &mut App, git: &str) -> Vec<Sample> {
     let previous = crate::layout::Panes::of(cx);
     cx.set_global(crate::layout::Panes::default());
     let view = session(cx);
     view.update(cx, |view, _| {
-        seed(&mut view.exploring, DIRECTORIES, FILES, 0);
+        seed(&mut view.exploring, DIRECTORIES, FILES, 0, git);
         assert_eq!(view.exploring.rows().len(), DIRECTORIES * (FILES + 1));
     });
     let window = bench::window(cx, |_, _| view);
@@ -123,6 +134,7 @@ fn flatten(cx: &mut App) -> Vec<Sample> {
             directories,
             ENTRY_LIMIT,
             ENTRY_LIMIT - directories,
+            "M",
         );
         assert_eq!(view.exploring.cache.len(), CACHE_LIMIT);
         let expected = ROW_LIMIT + 1;

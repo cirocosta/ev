@@ -28,6 +28,8 @@ pub(super) struct Explorer {
     in_flight: usize,
     expanded: HashSet<String>,
     cache: HashMap<String, Result<DirectoryListing, String>>,
+    // listings from before a refresh: shown until their reload lands.
+    stale: HashSet<String>,
     loading: HashSet<String>,
     selected: Option<String>,
     notice: Option<String>,
@@ -76,13 +78,18 @@ impl GitStatus {
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
-            Self::Modified => "modified or mixed changes",
-            Self::Added => "added files",
-            Self::Deleted => "deleted files",
-            Self::Conflict => "merge conflicts",
-            Self::Untracked => "untracked files",
+    fn label(self, directory: bool) -> &'static str {
+        match (self, directory) {
+            (Self::Modified, false) => "modified",
+            (Self::Added, false) => "added",
+            (Self::Deleted, false) => "deleted",
+            (Self::Conflict, false) => "conflicted",
+            (Self::Untracked, false) => "untracked",
+            (Self::Modified, true) => "changed files inside",
+            (Self::Added, true) => "added files inside",
+            (Self::Deleted, true) => "deleted files inside",
+            (Self::Conflict, true) => "conflicts inside",
+            (Self::Untracked, true) => "untracked files inside",
         }
     }
 
@@ -138,6 +145,7 @@ impl Explorer {
             in_flight: 0,
             expanded: HashSet::new(),
             cache: HashMap::new(),
+            stale: HashSet::new(),
             loading: HashSet::new(),
             selected: None,
             notice: None,
@@ -147,14 +155,15 @@ impl Explorer {
     }
 
     fn begin(&mut self, path: &str) -> Option<u64> {
-        if self.cache.contains_key(path) || self.loading.contains(path) {
+        let cached = self.cache.contains_key(path);
+        if (cached && !self.stale.contains(path)) || self.loading.contains(path) {
             return None;
         }
         if self.in_flight >= LOAD_LIMIT {
             self.notice = Some("Eight folders are loading. Retry when they finish.".into());
             return None;
         }
-        if self.cache.len() + self.loading.len() >= CACHE_LIMIT {
+        if !cached && self.cache.len() + self.loading.len() >= CACHE_LIMIT {
             self.notice = Some("128 folders cached. Refresh to explore more folders.".into());
             return None;
         }
@@ -170,12 +179,15 @@ impl Explorer {
             return;
         }
         self.loading.remove(&path);
+        self.stale.remove(&path);
         self.cache.insert(path, result);
     }
 
+    // keeps the old rows on screen until each folder's reload lands, so a
+    // refresh does not blank the tree; reloads follow `expanded`.
     fn refresh(&mut self) {
         self.generation += 1;
-        self.cache.clear();
+        self.stale = self.cache.keys().cloned().collect();
         self.loading.clear();
         self.notice = None;
     }
@@ -198,7 +210,7 @@ impl Explorer {
     }
 
     fn feedback(&self, path: &str) -> Option<String> {
-        if self.loading.contains(path) {
+        if self.loading.contains(path) && !self.cache.contains_key(path) {
             return Some("Loading...".into());
         }
         match self.cache.get(path) {
@@ -268,6 +280,14 @@ impl SessionView {
         self.request_directory(String::new(), cx);
     }
 
+    /// Reloads the tree in place when the working tree may have changed (a
+    /// turn ended, a file was saved), only while Files is on screen.
+    pub(super) fn refresh_visible_explorer(&mut self, cx: &mut Context<Self>) {
+        if self.exploring.files && crate::layout::Panes::inspector_width(cx) > 0. {
+            self.refresh_explorer(cx);
+        }
+    }
+
     fn request_directory(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(generation) = self.exploring.begin(&path) else {
             return;
@@ -319,6 +339,7 @@ impl SessionView {
                 return;
             }
             self.exploring.cache.remove(&row.path);
+            self.exploring.stale.remove(&row.path);
             self.request_directory(row.path, cx);
         } else if row.directory {
             if !self.exploring.expanded.remove(&row.path) {
@@ -571,21 +592,20 @@ fn explorer_row(
     let hint = if row.feedback {
         row.name.clone()
     } else {
-        match row.git_status {
-            Some(status) => format!(
-                "{}\nGit working tree: {}{}\nReopen Files or Refresh to update.",
-                row.path,
-                if row.directory { "contains " } else { "" },
-                status.label()
-            ),
-            None => row.path.clone(),
-        }
+        row.path
     };
-    let color = row.git_status.map_or_else(theme::muted, GitStatus::color);
+    let (status, directory) = (row.git_status, row.directory);
+    let color = status.map_or_else(theme::muted, GitStatus::color);
     let view = view.clone();
     cards::row_button(gpui::ElementId::Name(format!("tree-{index}").into()), 26.)
         .debug_selector(move || format!("explorer-row-{index}"))
-        .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
+        .tooltip(move |_, cx| {
+            let text = match status {
+                Some(status) => format!("{hint}\nGit: {}", status.label(directory)),
+                None => hint.clone(),
+            };
+            cx.new(|_| Hint(text)).into()
+        })
         .mx_0()
         .w_full()
         .pl(px(6.
@@ -719,16 +739,48 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             view.read_with(cx, |v, _| v.exploring.generation),
-            generation + 1
+            generation + 1,
+            "reopening Files reloads"
         );
-        assert!(
-            view.read_with(cx, |v, _| v
-                .exploring
-                .rows()
-                .iter()
-                .all(|row| row.git_status.is_none())),
-            "reopening Files discards stale badges"
-        );
+    }
+
+    #[gpui::test]
+    fn live_turn_ends_reload_a_visible_explorer(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, cx| {
+            let mut seq = 0;
+            let mut send = |v: &mut SessionView, value: serde_json::Value| {
+                let mut value = value;
+                seq += 1;
+                value["seq"] = seq.into();
+                value["time"] = "2026-10-20T12:00:00Z".into();
+                let event = Box::new(serde_json::from_value(value).unwrap());
+                v.apply(
+                    vec![crate::feed::Followed::Signal(ev_client::Signal::Event(
+                        event,
+                    ))],
+                    cx,
+                );
+            };
+            let start = serde_json::json!({"type":"turn.start","turn_start":{"id":"t"}});
+            let end = serde_json::json!({"type":"turn.end","turn_end":{"id":"t","status":"done"}});
+            v.exploring.files = true;
+            send(
+                v,
+                serde_json::json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),
+            );
+            send(v, start.clone());
+            send(v, end.clone());
+            assert_eq!(v.exploring.generation, 0, "replayed turn ends are history");
+            send(v, serde_json::json!({"type":"live","live":{}}));
+            send(v, start.clone());
+            send(v, end.clone());
+            assert_eq!(v.exploring.generation, 1, "a live turn end reloads Files");
+            v.exploring.files = false;
+            send(v, start);
+            send(v, end);
+            assert_eq!(v.exploring.generation, 1, "Details shows no tree to reload");
+        });
     }
 
     #[gpui::test]
@@ -749,11 +801,15 @@ mod tests {
                 "old status must not replace a newer listing"
             );
             e.expanded.insert("src".into());
-            e.cache.insert("src".into(), Ok(dirty));
+            e.cache.insert("src".into(), Ok(dirty.clone()));
             e.refresh();
             assert!(e.expanded.contains("src"));
-            assert!(e.cache.is_empty());
-            assert!(e.rows().iter().all(|row| row.git_status.is_none()));
+            assert_eq!(e.rows()[1].git_status, Some(GitStatus::Modified));
+            let reload = e.begin("src").expect("a stale folder reloads");
+            assert!(e.begin("src").is_none(), "one reload at a time");
+            e.finish("src".into(), reload, Ok(listing(&[("src", true)])));
+            assert_eq!(e.rows()[1].git_status, None, "the reload replaces it");
+            assert!(e.begin("src").is_none(), "a fresh listing stays cached");
         });
     }
 

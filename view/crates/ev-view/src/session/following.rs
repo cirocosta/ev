@@ -5,8 +5,8 @@
 use ev_client::Signal;
 use ev_protocol::{
     Entry, Item, TYPE_APPROVAL, TYPE_CONTROL, TYPE_DECISION, TYPE_DELEGATION, TYPE_INPUT,
-    TYPE_LIVE, TYPE_META, TYPE_STATUS, TYPE_TEXT, TYPE_TURN_START, TYPE_WORKSPACE_BASE,
-    TYPE_WORKSPACE_ERROR, TYPE_WORKSPACE_READY, Transcript,
+    TYPE_LIVE, TYPE_META, TYPE_STATUS, TYPE_TEXT, TYPE_TURN_END, TYPE_TURN_START,
+    TYPE_WORKSPACE_BASE, TYPE_WORKSPACE_ERROR, TYPE_WORKSPACE_READY, Transcript,
 };
 use gpui::{AppContext as _, Context, Task};
 
@@ -55,6 +55,7 @@ impl SessionView {
         let mut only_text = true;
         let mut streamed = false;
         let mut only_meta = !batch.is_empty();
+        let mut ended = false;
         // one pass over the batch: a long replay's events do not stay in
         // cache between passes.
         for message in batch {
@@ -67,6 +68,7 @@ impl SessionView {
                     TYPE_WORKSPACE_BASE | TYPE_WORKSPACE_READY | TYPE_WORKSPACE_ERROR
                 );
                 only_meta &= kind == TYPE_META;
+                ended |= kind == TYPE_TURN_END;
                 streamed |= self.streamed.apply(e);
                 if kind == TYPE_TEXT {
                     continue;
@@ -90,6 +92,10 @@ impl SessionView {
                 Followed::Signal(Signal::Event(e)) => self.event(e),
                 Followed::Ended(why) => self.ended(why),
             }
+        }
+        // a live turn end may leave files changed; replayed ones are history.
+        if ended && was_replayed {
+            self.refresh_visible_explorer(cx);
         }
         // completing replay opens earlier turns, not just the last entry.
         let from = if lifecycle || setup_changed || (!was_replayed && self.replayed) {
