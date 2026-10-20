@@ -483,11 +483,16 @@ impl Root {
         let card = self.shows_card(&key).then(|| self.card(&key, cx)).flatten();
         let unread = mark == Mark::Unread;
         let armed = self.is_armed(&key, &card::Act::Archive);
+        let action = if gone {
+            Self::delete_button(&key, cx)
+        } else {
+            Self::archive_button(&machine, &s.id, armed, cx)
+        };
         let (hover, menu_key) = (Hover::Session(key.clone()), key);
-        let archive = (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx));
         let stale = self.stale(&machine);
         let voice = self.voice_mark(&s.id, cx);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
+            .debug_selector(|| format!("{machine}/{}", s.id))
             .group("session-row")
             .when(stale, |row| row.opacity(0.55))
             .relative()
@@ -541,7 +546,7 @@ impl Root {
                             .text_xs()
                             .text_color(theme::faint())
                             .child(theme::ago(s.updated, now))
-                            .children(archive),
+                            .child(action),
                     ),
             )
             .children(card)
@@ -557,6 +562,31 @@ impl Root {
         ))
     }
 
+    /// The archived row's delete button opens the existing confirmation.
+    fn delete_button(key: &Key, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let key = key.clone();
+        clickable(gpui::ElementId::Name(
+            format!("delete/{}/{}", key.0, key.1).into(),
+        ))
+        .debug_selector(|| format!("delete/{}/{}", key.0, key.1))
+        .absolute()
+        .right_0()
+        .top_0()
+        .bottom_0()
+        .px_1()
+        .flex()
+        .items_center()
+        .rounded_sm()
+        .bg(theme::hover())
+        .invisible()
+        .group_hover("session-row", gpui::StyleRefinement::visible)
+        .on_click(cx.listener(move |root, _, _, cx| {
+            cx.stop_propagation();
+            root.prepare_delete(vec![key.clone()], cx);
+        }))
+        .child(icons::icon(Icon::Trash, 12., theme::danger()))
+    }
+
     /// The row's archive button, which shows while the pointer is on it.
     /// While `armed`, it asks before it stops what runs or takes control.
     fn archive_button(
@@ -569,6 +599,7 @@ impl Root {
         clickable(gpui::ElementId::Name(
             format!("archive/{machine}/{id}").into(),
         ))
+        .debug_selector(|| format!("archive/{machine}/{id}"))
         .absolute()
         .right_0()
         .top_0()

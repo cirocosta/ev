@@ -1120,6 +1120,81 @@ mod tests {
         );
     }
     #[gpui::test]
+    fn archived_row_hover_delete_confirms_only_that_session(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext, Entity, Modifiers, Render, Window};
+
+        struct Row(Entity<Root>);
+        impl Render for Row {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let row = self.0.update(cx, |root, cx| {
+                    let sessions = root.machines.as_ref().unwrap()[0]
+                        .sessions
+                        .as_ref()
+                        .unwrap();
+                    root.session_row(
+                        ("mac", &sessions[0]),
+                        (0, false),
+                        false,
+                        super::super::fixture::at(0),
+                        cx,
+                    )
+                });
+                div()
+                    .size_full()
+                    .font_family(theme::SANS)
+                    .line_height(px(20.))
+                    .child(div().w(px(240.)).child(row))
+            }
+        }
+
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::root::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            root.machines = Ok(super::super::fixture::listing(
+                [
+                    target("mac", "chosen", None, "closed").session,
+                    target("mac", "other", None, "closed").session,
+                ]
+                .into_iter(),
+            ));
+            root
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Row(root.clone()));
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("archive/mac/chosen").is_none());
+        let row = cx.debug_bounds("mac/chosen").expect("session row");
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        let button = cx
+            .debug_bounds("delete/mac/chosen")
+            .expect("hover delete button");
+        cx.simulate_click(button.center(), Modifiers::default());
+        root.read_with(cx, |root, _| {
+            let plan = root.deletion.as_ref().expect("delete confirmation");
+            assert_eq!(plan.targets.len(), 1);
+            assert_eq!(plan.targets[0].key, ("mac".into(), "chosen".into()));
+            assert!(!plan.running);
+            assert!(
+                root.selected.is_none(),
+                "delete click must not open the session"
+            );
+            assert_eq!(
+                root.machines.as_ref().unwrap()[0]
+                    .sessions
+                    .as_ref()
+                    .unwrap()
+                    .len(),
+                2
+            );
+        });
+    }
+
+    #[gpui::test]
     fn confirmation_captures_targets_without_sending(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
         let (_, rx) = async_channel::bounded(1);
