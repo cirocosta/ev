@@ -584,6 +584,7 @@ impl Root {
         .group_hover("session-row", gpui::StyleRefinement::visible)
         .on_click(cx.listener(move |root, _, _, cx| {
             cx.stop_propagation();
+            root.hide_card(cx);
             root.prepare_delete(vec![key.clone()], cx);
         }))
         .child(icons::icon(Icon::Trash, 12., theme::danger()))
