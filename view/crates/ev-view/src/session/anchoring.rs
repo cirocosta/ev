@@ -161,19 +161,23 @@ impl SessionView {
                 self.commented_blocks(ix, key, blocks, &diagrams, &selection, view, &mut out);
                 return out.into_any_element();
             }
-            let plain = Rc::new(PlainBlocks {
+            let plain = PlainBlocks {
                 blocks: Rc::clone(blocks),
                 diagrams,
                 view: view.clone(),
                 hovered: Rc::clone(&self.reviewing.hovered),
                 ix,
                 key,
-            });
-            // a column laid out whole builds every block anyway.
-            let known = heights.and_then(|_| self.answer_texts(key, stamp, blocks.len()));
+            };
+            // a column laid out whole builds every block anyway, and one of
+            // a few blocks lays most of them out.
+            let lazy = heights.is_some() && blocks.len() >= LAZY_BLOCKS;
+            let known = lazy
+                .then(|| self.answer_texts(key, stamp, blocks.len()))
+                .flatten();
             // with none known yet, every block builds now, and tells its own.
-            let mut learned =
-                (known.is_none() && heights.is_some()).then(|| Vec::with_capacity(blocks.len()));
+            let mut learned = (lazy && known.is_none()).then(|| Vec::with_capacity(blocks.len()));
+            let mut shared: Option<Rc<PlainBlocks>> = None;
             let mut n = 0;
             for (b, block) in blocks.iter().enumerate() {
                 let first = n;
@@ -188,7 +192,7 @@ impl SessionView {
                     Some(range) if !joined => {
                         let known = known.as_ref().expect("known texts");
                         selection.reserve_all(&known.texts[range]);
-                        let plain = Rc::clone(&plain);
+                        let plain = Rc::clone(shared.get_or_insert_with(|| Rc::new(plain.clone())));
                         out.later(
                             Box::new(move || plain.block(b, first)),
                             from..selection.len(),
@@ -483,8 +487,13 @@ pub(super) struct AnswerTexts {
     blocks: Vec<Option<std::ops::Range<usize>>>,
 }
 
+/// The fewest blocks of an answer that a frame builds only as it lays
+/// them out: below that, a column lays most of its blocks out anyway.
+const LAZY_BLOCKS: usize = 32;
+
 /// What building a block of an answer without comments takes, kept for
 /// blocks a frame builds only when it lays them out.
+#[derive(Clone)]
 struct PlainBlocks {
     blocks: Rc<Vec<Block>>,
     diagrams: markdown::Diagrams,
