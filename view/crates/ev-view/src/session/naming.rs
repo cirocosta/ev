@@ -318,6 +318,15 @@ mod tests {
         Followed::Signal(Signal::Event(Box::new(e)))
     }
 
+    /// Draws every view again: GPUI records debug bounds only for views
+    /// it paints, not for cached views it reuses.
+    fn redraw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+    }
+
     #[gpui::test]
     fn sidebar_title_opens_its_own_editor(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
@@ -349,10 +358,10 @@ mod tests {
             view
         });
         cx.simulate_resize(gpui::size(px(1200.), px(800.)));
-        cx.update(|window, cx| window.draw(cx).clear());
+        redraw(cx);
         let title = cx.debug_bounds("inspector-title").expect("sidebar title");
         cx.simulate_click(title.center(), gpui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
+        redraw(cx);
         view.update(cx, |v, cx| {
             let naming = v.naming_of(Field::Title).expect("title editor");
             assert_eq!(naming.editor.read(cx).text(), "Auto title");
@@ -364,10 +373,10 @@ mod tests {
             assert!(v.naming.is_none());
             assert_eq!(v.title(), "Auto title");
         });
-        cx.update(|window, cx| window.draw(cx).clear());
+        redraw(cx);
         let title = cx.debug_bounds("crumb-title").expect("top-bar title");
         cx.simulate_click(title.center(), gpui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
+        redraw(cx);
         assert!(cx.debug_bounds("crumb-naming").is_some());
         view.update(cx, |v, _| {
             assert_eq!(v.naming_of(Field::Title).unwrap().surface, Surface::Bar);
