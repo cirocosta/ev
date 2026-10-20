@@ -320,7 +320,8 @@ impl SessionView {
         view: &Entity<Self>,
         width: f32,
     ) -> AnyElement {
-        let mut tabs = div()
+        // the tabs sit in the title bar row: the rest of it moves the window.
+        let mut tabs = cards::drag_region("inspector-bar")
             .h(px(theme::BAR))
             .flex_none()
             .flex()
@@ -455,7 +456,8 @@ impl SessionView {
         })
         .track_scroll(self.exploring.scroll.clone())
         .flex_1()
-        .min_h_0();
+        .min_h_0()
+        .px_2();
         div()
             .id("explorer")
             .track_focus(&self.exploring.focus)
@@ -497,6 +499,7 @@ fn explorer_row(
         .debug_selector(move || format!("explorer-row-{index}"))
         .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
         .mx_0()
+        .w_full()
         .pl(px(6.
             + f32::from(u16::try_from(row.depth).unwrap_or(u16::MAX))
                 * 14.))

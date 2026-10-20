@@ -407,7 +407,7 @@ impl SessionView {
                     }
                     Err(error) => {
                         view.files.notice = format!(
-                            "{}: {error}. Copy Draft before reloading to recover your text.",
+                            "{}: {error}. Copy the draft before reloading to recover your text.",
                             error.code().unwrap_or("save failed")
                         );
                     }
@@ -426,7 +426,7 @@ impl SessionView {
         if self.dirty_file(cx) && !explicit {
             self.files.discard = Some(action);
             self.files.notice =
-                "Unsaved changes. Choose Discard Draft to continue, or keep editing.".into();
+                "Unsaved changes. Choose Discard draft to continue, or keep editing.".into();
         } else {
             self.files.discard = None;
             match action {
@@ -458,12 +458,17 @@ impl SessionView {
             .flex()
             .flex_col()
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .text_color(theme::text())
-                    .child(target.path.clone()),
+                // text truncated in a column measures at its min-content
+                // width and draws only the ellipsis: give it a row.
+                div().flex().min_w_0().child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(theme::text())
+                        .child(target.path.clone()),
+                ),
             )
             .child(div().text_xs().text_color(theme::faint()).child(origin))
     }

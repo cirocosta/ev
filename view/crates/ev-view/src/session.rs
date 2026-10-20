@@ -433,11 +433,7 @@ impl SessionView {
         } else {
             self.panes.transcript()
         };
-        let composer = (!file_open).then(|| {
-            div()
-                .debug_selector(|| "session-composer".into())
-                .child(self.panes.composer(window, cx))
-        });
+        let composer = (!file_open).then(|| self.panes.composer(window, cx));
         let goal = (!file_open).then(|| self.goal_line(&view)).flatten();
         let preview = self.preview_overlay(window, &view);
         div()
