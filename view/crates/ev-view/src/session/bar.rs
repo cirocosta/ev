@@ -26,6 +26,17 @@ impl SessionView {
         cards::window_bar("session-bar", cx)
             .child(crumbs.debug_selector(|| "bar-crumbs".into()))
             .children(running.then(|| self.stop_button(cx)))
+            .children(self.has_file().then(|| {
+                div().ml_1().flex_none().child(
+                    bar_button(
+                        "file-resume",
+                        self.files.visible,
+                        Icon::FileText,
+                        "Return to open file",
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.resume_file(cx))),
+                )
+            }))
             .child(
                 div().ml_4().flex_none().child(
                     bar_button(
@@ -70,7 +81,7 @@ impl SessionView {
                         "inspector-toggle",
                         open,
                         Icon::PanelRight,
-                        "Toggle session details",
+                        "Toggle files and session details",
                     )
                     .on_click(|_, _, cx| {
                         crate::layout::Panes::toggle(cx);
@@ -191,7 +202,7 @@ impl SessionView {
             (true, None) => BUTTON + 16.,
             (true, Some(_)) => TAKE_OVER + 16.,
         };
-        4. * BUTTON + 28. + stop
+        4. * BUTTON + 28. + stop + if self.has_file() { BUTTON + 4. } else { 0. }
     }
 
     /// Stops the running turn; it names the take-over when another client

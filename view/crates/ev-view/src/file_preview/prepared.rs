@@ -1,0 +1,76 @@
+//! Sendable blocks: table measurement caches belong only to the UI thread.
+use crate::{
+    diagram,
+    markdown::{Align, Block, Inline, Widths},
+};
+
+pub(super) enum Prepared {
+    Paragraph(Inline),
+    Heading(u8, Inline),
+    Code(String, String),
+    List(Option<u64>, Vec<Vec<Self>>),
+    Quote(Vec<Self>),
+    Rule,
+    Diagram(String, u64, Option<String>),
+    Table(Vec<Align>, Vec<Inline>, Vec<Vec<Inline>>),
+}
+
+impl Prepared {
+    pub(super) fn take(block: Block) -> Self {
+        match block {
+            Block::Paragraph(text) => Self::Paragraph(text),
+            Block::Heading(level, text) => Self::Heading(level, text),
+            Block::Code { language, text } => Self::Code(language, text),
+            Block::List { start, items } => Self::List(
+                start,
+                items
+                    .into_iter()
+                    .map(|item| item.into_iter().map(Self::take).collect())
+                    .collect(),
+            ),
+            Block::Quote(blocks) => Self::Quote(blocks.into_iter().map(Self::take).collect()),
+            Block::Rule => Self::Rule,
+            Block::Diagram {
+                source,
+                hash,
+                problem,
+            } => Self::Diagram(source, hash, problem),
+            Block::Table {
+                aligns, head, rows, ..
+            } => Self::Table(aligns, head, rows),
+        }
+    }
+
+    pub(super) fn restore(self) -> Block {
+        match self {
+            Self::Paragraph(text) => Block::Paragraph(text),
+            Self::Heading(level, text) => Block::Heading(level, text),
+            Self::Code(language, text) => Block::Code { language, text },
+            Self::List(start, items) => Block::List {
+                start,
+                items: items
+                    .into_iter()
+                    .map(|item| item.into_iter().map(Self::restore).collect())
+                    .collect(),
+            },
+            Self::Quote(blocks) => Block::Quote(blocks.into_iter().map(Self::restore).collect()),
+            Self::Rule => Block::Rule,
+            Self::Diagram(source, hash, problem) => {
+                // the renderer's diagram cache is thread-local; prime the bounded
+                // source on its owning thread before the canvas looks it up.
+                let problem = problem.or_else(|| diagram::check(&source, hash).err());
+                Block::Diagram {
+                    source,
+                    hash,
+                    problem,
+                }
+            }
+            Self::Table(aligns, head, rows) => Block::Table {
+                aligns,
+                head,
+                rows,
+                widths: Widths::default(),
+            },
+        }
+    }
+}

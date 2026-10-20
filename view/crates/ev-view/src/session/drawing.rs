@@ -583,7 +583,7 @@ impl SessionView {
                         *at,
                         markdown::RefTip {
                             command: path.clone().into(),
-                            status: "Open in native editor".into(),
+                            status: "Open file in workspace".into(),
                             excerpt: Vec::new(),
                         },
                     );
@@ -597,7 +597,7 @@ impl SessionView {
                     tips,
                     open: Rc::new(move |at, _, cx| {
                         if let Some((path, line)) = files.get(&at) {
-                            view.update(cx, |v, cx| v.open_file(key, path, *line, cx));
+                            view.update(cx, |v, cx| v.open_file_link(key, path, *line, cx));
                             return;
                         }
                         let Some(call) = calls.get(&at) else {

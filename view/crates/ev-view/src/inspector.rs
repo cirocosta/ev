@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::attention::{self, Status};
-use crate::cards::{self, clickable, drag_region, row_button};
+use crate::cards::{self, clickable, row_button};
 use crate::icons::{self, Icon};
 use crate::session::{Described, Field, Naming, OpenSession, SessionView, Surface, short};
 use crate::summary::{Activity, Bar, Summary};
@@ -164,9 +164,8 @@ pub struct Details<'a> {
     pub voice: Option<AnyElement>,
 }
 
-/// The inspector `width` wide, with a handle on its left edge that
-/// resizes it.
-pub fn render(mut d: Details, view: &Entity<SessionView>, width: f32) -> AnyElement {
+/// The scrollable Details body; the session owns the tab bar and resize edge.
+pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
     let voice = d.voice.take();
     let d = &d;
     let section = Section {
@@ -225,29 +224,13 @@ pub fn render(mut d: Details, view: &Entity<SessionView>, width: f32) -> AnyElem
             files(summary, &d.transcript.state.session.cwd)
         }));
     }
-    let pane = div()
-        .id("inspector")
-        .size_full()
-        .flex()
-        .flex_col()
-        .overflow_y_scroll()
-        .bg(theme::panel())
-        .border_l_1()
-        .border_color(theme::border())
-        .child(drag_region("inspector-bar").h(px(theme::BAR)).flex_none())
-        .child(body);
     div()
-        .relative()
-        .w(px(width))
-        .h_full()
-        .flex_none()
-        .child(pane)
-        .child(cards::resize_edge(
-            "inspector-handle",
-            -3.,
-            Resizing { from: width },
-            crate::layout::Panes::reset,
-        ))
+        .id("inspector-details")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .pt_3()
+        .child(body)
         .into_any_element()
 }
 
