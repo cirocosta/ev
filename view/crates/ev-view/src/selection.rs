@@ -287,6 +287,19 @@ impl Selection {
         .into_any_element()
     }
 
+    /// How many texts it holds so far.
+    pub fn len(&self) -> usize {
+        self.0.borrow().texts.len()
+    }
+
+    /// Takes the texts at `range` out of hit tests: they were built but
+    /// not laid out, as blocks out of view are not.
+    pub fn unplace(&self, range: Range<usize>) {
+        for text in &mut self.0.borrow_mut().texts[range] {
+            text.placed = false;
+        }
+    }
+
     /// Makes the next text built join the copy with `join`.
     pub fn join_next(&self, join: Join) {
         self.0.borrow_mut().next = Some(join);

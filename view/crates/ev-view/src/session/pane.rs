@@ -97,7 +97,10 @@ impl Panes {
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(view.transcript_list(entity))
+                .child(crate::markdown::column::Probe {
+                    child: view.transcript_list(entity).into_any_element(),
+                    width: view.list_width.clone(),
+                })
                 .into_any_element()
         });
         let inspector = pane(|view, entity, _, cx| {

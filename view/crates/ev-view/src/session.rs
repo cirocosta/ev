@@ -8,8 +8,8 @@ use ev_client::Client;
 use ev_protocol::{Input, Streamed, Transcript};
 use gpui::{
     AnyElement, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths, IntoElement,
-    ListAlignment, ListState, ParentElement, Render, Styled, Subscription, Task, Window, div,
-    prelude::*, px,
+    ListAlignment, ListState, ParentElement, Pixels, Render, Styled, Subscription, Task, Window,
+    div, prelude::*, px,
 };
 
 use crate::composer::Picker;
@@ -100,6 +100,9 @@ pub struct SessionView {
     /// The rows the list shows, each with its shape when last measured.
     rows: Vec<(Row, u64)>,
     list: ListState,
+    /// The list's width while it draws its rows, which lets an answer
+    /// reuse the places its blocks took.
+    list_width: Rc<Cell<Option<Pixels>>>,
     /// The bar, the transcript and the inspector, drawn as views of
     /// their own.
     panes: pane::Panes,
@@ -291,6 +294,7 @@ impl SessionView {
             folds: Folds::default(),
             closed_sections: inspector::FOLDED.into_iter().collect(),
             markdown: RefCell::new(HashMap::new()),
+            list_width: Rc::default(),
             refs: RefCell::new(HashMap::new()),
             streamed: Streamed::default(),
             stream_markdown: Growing::default(),
