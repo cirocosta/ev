@@ -123,6 +123,39 @@ fn ready_setup_keeps_skill_metadata_without_loading_bodies() {
 }
 
 #[test]
+fn catalog_comes_from_the_session_or_the_ready_workspace() {
+    let skill = json!({"name":"review", "description":"Review changes", "path":"/home/u/.ev/skills/review/SKILL.md"});
+    let plain = event(
+        1,
+        "session",
+        json!({"id":"session","cwd":"/repo/sub","skills":[skill]}),
+    );
+    let transcript = Transcript::from_events(&[plain]);
+    let (root, skills) = transcript.skills();
+    assert_eq!(root, "/repo/sub");
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0].name, "review");
+    let discovered = event(
+        1,
+        "session",
+        json!({"id":"session","cwd":"/repo/sub","discovery":{"owner":"o","root":"/repo","repository":"r"},"skills":[skill]}),
+    );
+    assert_eq!(Transcript::from_events(&[discovered]).skills().0, "/repo");
+
+    let mut managed = Transcript::from_events(&[session(true)]);
+    assert!(managed.skills().1.is_empty(), "no catalog before readiness");
+    managed.push(&event(2, "workspace_base", json!({"commit":"abc"})));
+    managed.push(&event(
+        3,
+        "workspace_ready",
+        json!({"id":"session","path":"/work","branch":"ev/task/session","commit":"abc","skills":[skill]}),
+    ));
+    let (root, skills) = managed.skills();
+    assert_eq!(root, "/work");
+    assert_eq!(skills.len(), 1);
+}
+
+#[test]
 fn ordinary_session_has_no_setup() {
     let transcript = Transcript::from_events(&[session(false)]);
     assert_eq!(transcript.entries.len(), 0);

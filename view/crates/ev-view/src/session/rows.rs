@@ -97,7 +97,6 @@ pub(super) enum DiffLine {
 #[derive(Debug, Default)]
 pub(super) struct Folds {
     pub(super) setup: HashSet<usize>,
-    pub(super) skills: HashSet<(usize, crate::cards::skills::Group)>,
     /// Tool calls whose output, or child, shows.
     pub(super) calls: HashSet<Key>,
     /// Runs of calls shown one per line, by their first item.
@@ -517,18 +516,6 @@ pub(super) fn shape(
             setup.error.as_ref().map(|e| (&e.phase, &e.message)),
         )
             .hash(&mut hash);
-        if matches!(row, Row::SetupDetails(_)) {
-            setup.skills.hash(&mut hash);
-            for group in [
-                crate::cards::skills::Group::Project,
-                crate::cards::skills::Group::Global,
-            ] {
-                folds
-                    .skills
-                    .contains(&(row_entry(row), group))
-                    .hash(&mut hash);
-            }
-        }
         folds.setup.contains(&row_entry(row)).hash(&mut hash);
         return hash.finish();
     }
@@ -1313,131 +1300,6 @@ mod setup_tests {
                 &self.view,
             )
         }
-    }
-
-    struct CatalogDisclosure {
-        view: gpui::Entity<super::super::SessionView>,
-        setup: ev_protocol::Setup,
-    }
-
-    impl gpui::Render for CatalogDisclosure {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            use crate::cards::skills::Group;
-            use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
-            let folds = &self.view.read(cx).folds;
-            gpui::div()
-                .id("catalog-test")
-                .w(gpui::px(400.))
-                .debug_selector(|| "catalog-test".into())
-                .child(crate::cards::setup_details(
-                    &self.setup,
-                    0,
-                    [
-                        folds.skills.contains(&(0, Group::Project)),
-                        folds.skills.contains(&(0, Group::Global)),
-                    ],
-                    &self.view,
-                ))
-        }
-    }
-
-    #[test]
-    fn skill_toggles_are_independent_keyboard_accessible_and_remeasure() {
-        use crate::cards::skills::Group;
-        use gpui::AppContext as _;
-        let mut cx = gpui::TestAppContext::single();
-        let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            super::super::SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
-        let setup = ev_protocol::Setup {
-            start: chrono::Utc::now().fixed_offset(),
-            end: Some(chrono::Utc::now().fixed_offset()),
-            repository: String::new(),
-            base_ref: String::new(),
-            path: "/work".into(),
-            branch: String::new(),
-            commit: String::new(),
-            failed: false,
-            error: None,
-            skills: (0..10)
-                .map(|i| ev_protocol::Skill {
-                    name: format!("skill-{i}"),
-                    description: "A plain description of this available skill".into(),
-                    path: format!(
-                        "{}/{}",
-                        if i < 5 { "/work" } else { "/global" },
-                        "a".repeat(300)
-                    ),
-                })
-                .collect(),
-        };
-        view.update(&mut cx, |v, _| {
-            v.transcript
-                .entries
-                .push(Entry::Setup(Box::new(setup.clone())));
-            v.folds.setup.insert(0);
-            v.relayout(false);
-        });
-        let (_, visual) = cx.add_window_view(|_, cx| {
-            cx.observe(&view, |_, _, cx| cx.notify()).detach();
-            CatalogDisclosure {
-                view: view.clone(),
-                setup,
-            }
-        });
-        visual.update(|window, cx| {
-            window.draw(cx).clear();
-            window.focus_next();
-        });
-        let folded_height = visual.debug_bounds("catalog-test").unwrap().size.height;
-        let path_bounds = visual.debug_bounds("setup-skill-path").unwrap();
-        assert!(path_bounds.size.width < gpui::px(400.));
-        assert!(
-            path_bounds.size.height > gpui::px(32.),
-            "long unbroken paths wrap"
-        );
-        let folded_shape = view.read_with(visual, |v, _| v.rows[1].1);
-        visual.simulate_keystrokes("enter");
-        visual.update(|window, cx| window.draw(cx).clear());
-        assert!(visual.debug_bounds("catalog-test").unwrap().size.height > folded_height);
-        view.update(visual, |v, _| {
-            assert!(v.folds.skills.contains(&(0, Group::Project)));
-            assert!(!v.folds.skills.contains(&(0, Group::Global)));
-            assert_ne!(v.rows[1].1, folded_shape);
-        });
-        // space acts on the same toggle after remeasurement.
-        visual.simulate_keystrokes("space");
-        visual.update(|window, cx| window.draw(cx).clear());
-        assert_eq!(
-            visual.debug_bounds("catalog-test").unwrap().size.height,
-            folded_height
-        );
-        view.update(visual, |v, _| assert!(v.folds.skills.is_empty()));
-        visual.update(|window, _| window.focus_next());
-        visual.simulate_keystrokes("enter");
-        view.update(visual, |v, cx| {
-            assert!(v.folds.skills.contains(&(0, Group::Global)));
-            assert!(!v.folds.skills.contains(&(0, Group::Project)));
-            v.toggle_setup(0, cx);
-            v.toggle_setup(0, cx);
-            assert!(v.folds.skills.contains(&(0, Group::Global)));
-        });
     }
 
     #[test]

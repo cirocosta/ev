@@ -10,9 +10,6 @@ use gpui::{
     ParentElement, SharedString, Stateful, Styled, div, prelude::*, px, relative,
 };
 
-#[path = "skills.rs"]
-pub(crate) mod skills;
-
 use crate::border;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
@@ -1599,9 +1596,9 @@ mod setup_tests {
             path: "/work".into(),
             branch: "ev/task/s".into(),
             commit: "abc".into(),
+            skills: Vec::new(),
             failed: false,
             error: None,
-            skills: Vec::new(),
         };
         assert_eq!(setup_status(&setup), "pending");
         let pending = setup_steps(&setup);
@@ -1751,12 +1748,7 @@ fn setup_step(setup: &ev_protocol::Setup, index: usize, step: String) -> Div {
         )
 }
 
-pub fn setup_details(
-    setup: &ev_protocol::Setup,
-    entry: usize,
-    expanded: [bool; 2],
-    view: &Entity<SessionView>,
-) -> AnyElement {
+pub fn setup_details(setup: &ev_protocol::Setup) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -1766,15 +1758,7 @@ pub fn setup_details(
             setup_steps(setup)
                 .into_iter()
                 .enumerate()
-                .map(|(index, step)| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(setup_step(setup, index, step))
-                        .when(index == 2 && setup_status(setup) == "ready", |s| {
-                            s.child(skill_catalog(setup, entry, expanded, view))
-                        })
-                }),
+                .map(|(index, step)| setup_step(setup, index, step)),
         )
         .children(setup.error.as_ref().map(|error| {
             div()
@@ -1865,191 +1849,5 @@ mod selection_identity_tests {
                 })
             );
         }
-    }
-}
-
-fn skill_catalog(
-    setup: &ev_protocol::Setup,
-    entry: usize,
-    expanded: [bool; 2],
-    view: &Entity<SessionView>,
-) -> Div {
-    div()
-        .ml(px(24.))
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(if setup.skills.is_empty() {
-            "No skills recorded".to_string()
-        } else {
-            format!(
-                "{} {} available",
-                setup.skills.len(),
-                if setup.skills.len() == 1 {
-                    "skill"
-                } else {
-                    "skills"
-                }
-            )
-        })
-        .when(!setup.skills.is_empty(), |s| {
-            s.child("Available to the agent; not necessarily used in this session.")
-        })
-        .children(
-            skills::groups(setup)
-                .into_iter()
-                .zip(expanded)
-                .filter(|((_, items), _)| !items.is_empty())
-                .map(|((group, items), open)| skill_group(entry, group, items, open, view)),
-        )
-}
-
-fn skill_group(
-    entry: usize,
-    group: skills::Group,
-    items: Vec<skills::CatalogEntry<'_>>,
-    open: bool,
-    view: &Entity<SessionView>,
-) -> Div {
-    let count = items.len();
-    div()
-        .ml_2()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_color(theme::text())
-                .child(format!("{} ({count})", group.label())),
-        )
-        .when(count > 3, |s| {
-            s.child(skill_toggle(entry, group, count, open, view))
-        })
-        .children(
-            items
-                .into_iter()
-                .take(if open { count } else { 3 })
-                .map(skill_metadata),
-        )
-}
-
-fn skill_metadata(item: skills::CatalogEntry<'_>) -> Div {
-    div()
-        .ml_3()
-        .min_w_0()
-        .whitespace_normal()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_color(theme::text())
-                .child(item.skill.name.clone()),
-        )
-        .child(
-            div()
-                .text_color(theme::muted())
-                .child(item.skill.description.clone()),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .whitespace_normal()
-                .text_color(theme::faint())
-                .debug_selector(|| "setup-skill-path".into())
-                .child(item.path),
-        )
-}
-
-#[derive(IntoElement)]
-struct SkillToggle {
-    entry: usize,
-    group: skills::Group,
-    count: usize,
-    open: bool,
-    view: Entity<SessionView>,
-}
-
-struct SkillToggleState {
-    focus: gpui::FocusHandle,
-    was_focused: bool,
-    open: bool,
-}
-
-fn skill_toggle(
-    entry: usize,
-    group: skills::Group,
-    count: usize,
-    open: bool,
-    view: &Entity<SessionView>,
-) -> SkillToggle {
-    SkillToggle {
-        entry,
-        group,
-        count,
-        open,
-        view: view.clone(),
-    }
-}
-
-impl gpui::RenderOnce for SkillToggle {
-    fn render(self, window: &mut gpui::Window, cx: &mut App) -> impl IntoElement {
-        let Self {
-            entry,
-            group,
-            count,
-            open,
-            view,
-        } = self;
-        let id = ElementId::NamedInteger(
-            format!("setup-skills-{}", group.label()).into(),
-            entry as u64,
-        );
-        let state = window.use_keyed_state(id.clone(), cx, |_, cx| SkillToggleState {
-            focus: cx.focus_handle().tab_stop(true).tab_index(0),
-            was_focused: false,
-            open,
-        });
-        let focus = state.read(cx).focus.clone();
-        let keyboard_view = view.clone();
-        div()
-            .on_children_prepainted(move |bounds, window, cx| {
-                let reveal = state.update(cx, |state, _| {
-                    let focused = state.focus.is_focused(window);
-                    let reveal = (focused && !state.was_focused) || state.open != open;
-                    state.was_focused = focused;
-                    state.open = open;
-                    reveal
-                });
-                // request only on focus or disclosure changes so wheel scrolling
-                // remains free while a control keeps keyboard focus.
-                if reveal && let Some(bounds) = bounds.first() {
-                    window.request_autoscroll(bounds.dilate(px(4.)));
-                }
-            })
-            .id(id)
-            .debug_selector(move || format!("skill-toggle-{}", group.label()))
-            .ml_3()
-            .py_1()
-            .track_focus(&focus)
-            .tab_index(0)
-            .cursor_pointer()
-            .text_color(theme::muted())
-            .hover(|s| s.text_color(theme::text()))
-            .focus(|s| s.bg(theme::hover()).text_color(theme::text()))
-            .on_key_down(move |event, _, cx| {
-                if setup_toggle_key(&event.keystroke.key) {
-                    cx.stop_propagation();
-                    keyboard_view.update(cx, |v, cx| v.toggle_skills(entry, group, cx));
-                }
-            })
-            .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_skills(entry, group, cx)))
-            .child(div().child(if open {
-                "Show less".to_string()
-            } else {
-                format!("View {} more", count - 3)
-            }))
     }
 }

@@ -1,10 +1,12 @@
-//! Lexical grouping of recorded skill metadata, shared by the card and dump.
+//! The recorded skill catalog, split into the project's skills and the
+//! rest, for the inspector and the text dump. The server discovered it
+//! when the session started; nothing here reads the disk.
 
 use std::path::{Component, Path, PathBuf};
 
 use ev_protocol::Skill;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Group {
     Project,
     Global,
@@ -19,8 +21,9 @@ impl Group {
     }
 }
 
-pub(crate) struct CatalogEntry<'a> {
+pub(crate) struct Entry<'a> {
     pub(crate) skill: &'a Skill,
+    /// Relative to the project for project skills, else as recorded.
     pub(crate) path: String,
 }
 
@@ -38,25 +41,28 @@ fn normalized(path: &str) -> PathBuf {
     result
 }
 
-pub(crate) fn groups(setup: &ev_protocol::Setup) -> [(Group, Vec<CatalogEntry<'_>>); 2] {
-    let root = normalized(&setup.path);
+/// Project skills sit under `root`, compared by whole components; the
+/// rest are global. Both keep the server's order.
+pub(crate) fn groups<'a>(root: &str, skills: &'a [Skill]) -> [(Group, Vec<Entry<'a>>); 2] {
+    let absolute = Path::new(root).is_absolute();
+    let root = normalized(root);
     let mut project = Vec::new();
     let mut global = Vec::new();
-    for skill in &setup.skills {
+    for skill in skills {
         let path = normalized(&skill.path);
-        let relative = path.strip_prefix(&root).ok().filter(|_| {
-            Path::new(&setup.path).is_absolute() && Path::new(&skill.path).is_absolute()
-        });
-        if let Some(relative) = relative {
-            project.push(CatalogEntry {
+        let relative = path
+            .strip_prefix(&root)
+            .ok()
+            .filter(|_| absolute && Path::new(&skill.path).is_absolute());
+        match relative {
+            Some(relative) => project.push(Entry {
                 skill,
                 path: relative.to_string_lossy().into_owned(),
-            });
-        } else {
-            global.push(CatalogEntry {
+            }),
+            None => global.push(Entry {
                 skill,
                 path: skill.path.clone(),
-            });
+            }),
         }
     }
     [(Group::Project, project), (Group::Global, global)]
@@ -68,19 +74,7 @@ mod tests {
 
     #[test]
     fn grouping_is_component_safe_and_preserves_duplicates_and_order() {
-        let mut setup = ev_protocol::Setup {
-            start: chrono::Utc::now().fixed_offset(),
-            end: None,
-            repository: String::new(),
-            base_ref: String::new(),
-            path: "/work".into(),
-            branch: String::new(),
-            commit: String::new(),
-            skills: Vec::new(),
-            failed: false,
-            error: None,
-        };
-        setup.skills = [
+        let skills: Vec<Skill> = [
             "/work/a",
             "/work-other/a",
             "/work/../outside/a",
@@ -95,7 +89,7 @@ mod tests {
             ..Default::default()
         })
         .collect();
-        let [(group, project), (_, global)] = groups(&setup);
+        let [(group, project), (_, global)] = groups("/work", &skills);
         assert_eq!(group, Group::Project);
         assert_eq!(
             project.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(),
@@ -105,7 +99,6 @@ mod tests {
             global.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(),
             ["/work-other/a", "/work/../outside/a", "relative"]
         );
-        setup.path.clear();
-        assert!(groups(&setup)[0].1.is_empty());
+        assert!(groups("", &skills)[0].1.is_empty());
     }
 }

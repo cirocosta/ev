@@ -17,7 +17,11 @@ use crate::theme;
 
 /// The sections that start folded. The rest read top down: what the
 /// session is for, where it stands and runs, then its plan and summary.
-pub const FOLDED: [&str; 3] = ["Linked sessions", "Tools", "Files"];
+pub const FOLDED: [&str; 4] = ["Linked sessions", "Tools", "Files", "Skills"];
+
+/// The skills one group lists before it counts the rest, so a huge
+/// catalog stays a short panel.
+const SKILLS_SHOWN: usize = 50;
 
 /// A section the reader can fold: a small header with its count and a
 /// disclosure at the right, then its rows.
@@ -223,6 +227,10 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
         body = body.child(section.make("Files", Some(summary.files.len()), || {
             files(summary, &d.transcript.state.session.cwd)
         }));
+    }
+    let (root, catalog) = d.transcript.skills();
+    if !catalog.is_empty() {
+        body = body.child(section.make("Skills", Some(catalog.len()), || skills(root, catalog)));
     }
     div()
         .id("inspector-details")
@@ -718,6 +726,71 @@ fn files(summary: &Summary, cwd: &str) -> Vec<AnyElement> {
         .collect()
 }
 
+/// The catalog the agent was offered, not what it used: the project's
+/// skills, then the global ones, each a name and its description that
+/// copies the skill's path.
+fn skills(root: &str, catalog: &[ev_protocol::Skill]) -> Vec<AnyElement> {
+    let mut rows = Vec::new();
+    for (group, entries) in crate::skills::groups(root, catalog) {
+        if entries.is_empty() {
+            continue;
+        }
+        rows.push(
+            div()
+                .pt_1()
+                .flex()
+                .text_xs()
+                .text_color(theme::faint())
+                .child(group.label())
+                .child(div().ml_1p5().child(entries.len().to_string()))
+                .into_any_element(),
+        );
+        let more = entries.len().saturating_sub(SKILLS_SHOWN);
+        rows.extend(
+            entries
+                .into_iter()
+                .take(SKILLS_SHOWN)
+                .enumerate()
+                .map(|(ix, entry)| skill(cards::hashed(group.label(), ix), entry.skill)),
+        );
+        if more > 0 {
+            rows.push(note(format!("{more} more")));
+        }
+    }
+    rows
+}
+
+fn skill(id: ElementId, skill: &ev_protocol::Skill) -> AnyElement {
+    let path = skill.path.clone();
+    clickable(id)
+        .flex()
+        .items_center()
+        .min_w_0()
+        .rounded_md()
+        .hover(|row| row.bg(theme::hover()))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+        })
+        .child(
+            div()
+                .flex_none()
+                .max_w(relative(0.6))
+                .truncate()
+                .text_color(theme::muted())
+                .child(skill.name.clone()),
+        )
+        .child(
+            div()
+                .ml_2()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme::faint())
+                .child(skill.description.clone()),
+        )
+        .into_any_element()
+}
+
 fn relative_path(path: &str, cwd: &str) -> String {
     match path.strip_prefix(cwd) {
         Some(rest) if !cwd.is_empty() => rest.trim_start_matches('/').to_string(),
@@ -728,6 +801,28 @@ fn relative_path(path: &str, cwd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skills_list_project_then_global_and_cap_each_group() {
+        let catalog: Vec<_> = (0..130)
+            .map(|i| ev_protocol::Skill {
+                name: format!("skill-{i}"),
+                description: String::new(),
+                path: if i < 10 {
+                    format!("/work/.claude/skills/skill-{i}/SKILL.md")
+                } else {
+                    format!("/home/x/.ev/skills/skill-{i}/SKILL.md")
+                },
+            })
+            .collect();
+        // a label and 10 rows, then a label, 50 rows and the rest counted.
+        assert_eq!(
+            skills("/work", &catalog).len(),
+            1 + 10 + 1 + SKILLS_SHOWN + 1
+        );
+        assert_eq!(skills("/elsewhere", &catalog[..3]).len(), 1 + 3);
+        assert!(FOLDED.contains(&"Skills"), "the catalog starts folded");
+    }
     use gpui::{ClipboardItem, TestAppContext};
 
     struct Workspace(String);
