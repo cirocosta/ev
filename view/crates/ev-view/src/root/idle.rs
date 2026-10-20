@@ -505,6 +505,65 @@ fn session_title_stays_in_the_window_bar_when_sidebar_collapses(cx: &mut TestApp
     }
 }
 
+/// Every page's header sits in the window's top row, past the traffic
+/// lights and the sidebar toggle while the sidebar is hidden; the empty
+/// pane keeps a row the window moves from.
+#[gpui::test]
+fn page_titles_stay_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppContext) {
+    type Show = fn(&mut Root, &mut Context<Root>);
+    let (root, cx) = window(cx, listing(std::iter::empty()), false);
+    let pages: [(&str, Show); 5] = [
+        ("empty-bar", |root, cx| {
+            root.page = None;
+            cx.notify();
+        }),
+        ("machine-bar", |root, cx| root.show_machine("mac", cx)),
+        ("memory-bar", |root, cx| {
+            root.show_memory("github.com/x/y", cx);
+        }),
+        ("projects-bar", |root, cx| root.show_projects(cx)),
+        ("setup-bar", |root, cx| {
+            let create = ev_client::Create {
+                id: "0".repeat(32),
+                cwd: "/tmp".into(),
+                ..Default::default()
+            };
+            let plan = super::starting::Plan::Plain(create);
+            root.start_setup("mac".into(), crate::bench_client(), plan, cx);
+        }),
+    ];
+    for (name, show) in pages {
+        root.update(cx, show);
+        cx.run_until_parked();
+        // where the title starts in the bar with the sidebar open.
+        let mut start = None;
+        for open in [true, false, true] {
+            let bar = cx.debug_bounds(name).expect(name);
+            let toggle = cx.debug_bounds("sidebar-toggle").expect("sidebar toggle");
+            assert_eq!(bar.top(), gpui::px(0.), "{name} must stay in the top row");
+            assert_eq!(bar.size.height, gpui::px(crate::theme::BAR), "{name}");
+            let left = if open { crate::layout::SIDEBAR } else { 0. };
+            assert_eq!(bar.left(), gpui::px(left), "{name}");
+            let page = cx.debug_bounds("main-page").expect("the page drew");
+            assert_eq!(page.top(), gpui::px(0.), "{name}: no bar above the page");
+            if name != "empty-bar" {
+                let title = cx.debug_bounds("page-title").expect("page title");
+                assert_eq!(title.center().y, toggle.center().y, "{name}");
+                assert!(title.left() >= toggle.right(), "{name}: controls clear");
+                let inset = gpui::px(if open { 0. } else { crate::theme::CHROME });
+                let at = title.left() - bar.left() - inset;
+                assert_eq!(at, *start.get_or_insert(at), "{name}: moved by the inset");
+            }
+            cx.simulate_click(toggle.center(), Modifiers::default());
+            cx.run_until_parked();
+        }
+        // the loop leaves the sidebar hidden; the next page starts open.
+        let toggle = cx.debug_bounds("sidebar-toggle").expect("sidebar toggle");
+        cx.simulate_click(toggle.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+}
+
 #[gpui::test]
 fn sidebar_toggle_stays_reachable_after_collapsing(cx: &mut TestAppContext) {
     let (_, cx) = window(cx, listing(std::iter::empty()), false);
@@ -520,11 +579,7 @@ fn sidebar_toggle_stays_reachable_after_collapsing(cx: &mut TestAppContext) {
         assert!(bounds.origin.x >= gpui::px(0.));
         if expected != 0. {
             let page = cx.debug_bounds("main-page").expect("the page drew");
-            assert_eq!(page.top(), gpui::px(crate::theme::BAR));
-            assert!(
-                bounds.bottom() <= page.top(),
-                "the toggle must not cover any page"
-            );
+            assert_eq!(page.top(), gpui::px(0.), "no separate bar above pages");
             assert!(
                 bounds.left() >= gpui::px(80.),
                 "leave the native controls clear"

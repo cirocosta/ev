@@ -5,11 +5,11 @@ mod tests;
 
 use ev_client::{Client, ConfiguredProject, ProjectDefinition};
 use gpui::{
-    Context, Div, Entity, EventEmitter, IntoElement, ParentElement, Render, Styled, Window, div,
-    prelude::*, px,
+    App, Context, Div, Entity, EventEmitter, IntoElement, ParentElement, Render, Styled, Window,
+    div, prelude::*, px,
 };
 
-use crate::cards::{button, drag_region, link_button};
+use crate::cards::{button, link_button, window_bar};
 use crate::editor::Editor;
 use crate::icons::{self, Icon};
 use crate::{projects, routines, theme};
@@ -475,7 +475,7 @@ impl Render for ProjectManager {
             .text_sm()
             .text_color(theme::text());
         if self.places.is_empty() {
-            return page(body.child(projects::note("No ev server is reachable")));
+            return page(body.child(projects::note("No ev server is reachable")), cx);
         }
         let mut catalog = div()
             .flex()
@@ -535,26 +535,25 @@ impl Render for ProjectManager {
                 }),
             ));
         }
-        page(body.child(list.child(actions)))
+        page(body.child(list.child(actions)), cx)
     }
 }
 
-fn page(body: Div) -> Div {
+fn page(body: Div, cx: &App) -> Div {
     div()
         .size_full()
         .flex()
         .flex_col()
         .bg(theme::ground())
         .child(
-            drag_region("projects-bar")
-                .h(px(theme::BAR))
-                .flex_none()
-                .flex()
-                .items_center()
-                .px_6()
+            window_bar("projects-bar", cx)
                 .text_sm()
                 .text_color(theme::muted())
-                .child("Manage projects"),
+                .child(
+                    div()
+                        .debug_selector(|| "page-title".into())
+                        .child("Manage projects"),
+                ),
         )
         .child(
             div()

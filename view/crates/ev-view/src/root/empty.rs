@@ -126,6 +126,16 @@ fn empty_card(title: &str, body: &str, actions: Div, caption: Option<String>) ->
         .flex()
         .items_center()
         .justify_center()
+        // no bar shows here, but the window still moves from its row.
+        .child(
+            crate::cards::drag_region("empty-bar")
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(theme::BAR))
+                .debug_selector(|| "empty-bar".into()),
+        )
         .child(
             div()
                 .max_w(px(360.))

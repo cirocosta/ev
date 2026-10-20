@@ -93,6 +93,17 @@ impl Panes {
         });
     }
 
+    /// What a page's top bar leaves at its left end for the traffic
+    /// lights and the sidebar toggle: room only while the sidebar is
+    /// hidden, since the sidebar holds them otherwise.
+    pub fn chrome_inset(cx: &App) -> f32 {
+        if Self::of(cx).sidebar_open {
+            0.
+        } else {
+            crate::theme::CHROME
+        }
+    }
+
     /// The sidebar's width now: none while hidden.
     pub fn sidebar_width(cx: &App) -> f32 {
         let panes = Self::of(cx);

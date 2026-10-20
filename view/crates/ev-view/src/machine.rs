@@ -14,7 +14,7 @@ use gpui::{
 };
 
 use crate::activity;
-use crate::cards::{clickable, drag_region};
+use crate::cards::{clickable, window_bar};
 use crate::crumbs::{self, Reveal};
 use crate::feed::{self, Health};
 use crate::memory::{MemoryPanel, OpenSource, Scope};
@@ -199,6 +199,7 @@ impl MachineView {
             .flex()
             .items_center()
             .text_sm()
+            .debug_selector(|| "page-title".into())
             .child(
                 crumbs::link("crumb-cluster", "Cluster".into())
                     .flex_none()
@@ -516,15 +517,7 @@ impl Render for MachineView {
             .flex()
             .flex_col()
             .bg(theme::ground())
-            .child(
-                drag_region("machine-bar")
-                    .h(px(theme::BAR))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px_6()
-                    .child(self.bar(cx)),
-            )
+            .child(window_bar("machine-bar", cx).child(self.bar(cx)))
             .child(
                 div()
                     .id("machine-page")

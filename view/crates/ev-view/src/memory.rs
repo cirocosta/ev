@@ -1385,18 +1385,14 @@ impl Render for ProjectMemory {
             .flex_col()
             .bg(theme::ground())
             .child(
-                cards::drag_region("memory-bar")
-                    .h(px(theme::BAR))
-                    .flex_none()
-                    .flex()
-                    .items_center()
+                cards::window_bar("memory-bar", cx)
                     .gap_2()
-                    .px_6()
                     .text_sm()
                     .child(icons::icon(Icon::Bookmark, 13., theme::faint()))
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
+                            .debug_selector(|| "page-title".into())
                             .child(crate::root::project_name(&self.key)),
                     )
                     .child(div().text_color(theme::faint()).child("Memory")),
