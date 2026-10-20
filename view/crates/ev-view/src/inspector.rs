@@ -11,6 +11,7 @@ use gpui::{
 use crate::attention::{self, Status};
 use crate::cards::{self, clickable, row_button};
 use crate::icons::{self, Icon};
+use crate::session::labelling::SUMMARY;
 use crate::session::{Described, Field, Naming, OpenSession, SessionView, Surface, short};
 use crate::summary::{Activity, Bar, Summary};
 use crate::theme;
@@ -28,7 +29,9 @@ const SKILLS_SHOWN: usize = 50;
 struct Section<'a> {
     closed: &'a HashSet<&'static str>,
     view: &'a Entity<SessionView>,
-    refreshing_label: bool,
+    /// Whether the Summary header shows its refresh control, and whether
+    /// a refresh runs.
+    summary_refresh: Option<bool>,
 }
 
 impl Section<'_> {
@@ -54,11 +57,11 @@ impl Section<'_> {
             }))
             .child(div().flex_1())
             .when(title == "Summary", |header| {
-                header.child(SessionView::refresh_label_button(
-                    "refresh-summary",
-                    self.refreshing_label,
-                    self.view,
-                ))
+                header
+                    .on_hover(SessionView::hover_refresh(SUMMARY, self.view))
+                    .children(self.summary_refresh.map(|pending| {
+                        SessionView::refresh_label_button(SUMMARY, pending, self.view)
+                    }))
             })
             .child(icons::icon(Icon::chevron(open), 12., theme::faint()));
         let section = div().flex().flex_col().child(header);
@@ -163,7 +166,7 @@ pub struct Details<'a> {
     pub description: Option<Described>,
     pub naming: Option<&'a Naming>,
     pub label: Option<&'a ev_client::Label>,
-    pub refreshing_label: bool,
+    pub summary_refresh: Option<bool>,
     pub machine: &'a str,
     /// Session titles by id, for linked sessions.
     pub titles: &'a HashMap<String, String>,
@@ -184,7 +187,7 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
     let section = Section {
         closed: d.closed,
         view,
-        refreshing_label: d.refreshing_label,
+        summary_refresh: d.summary_refresh,
     };
     let summary = d.summary;
     let mut body = div()
@@ -207,15 +210,11 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
                 .as_ref()
                 .map(|p| section.make("Plan", None, || plan(p))),
         )
-        .child(section.make("Summary", None, || {
-            match d
-                .label
+        .children(
+            d.label
                 .filter(|l| !l.summary.is_empty() || !l.next.is_empty())
-            {
-                Some(label) => about(label),
-                None => vec![note("No AI summary yet")],
-            }
-        }));
+                .map(|l| section.make("Summary", None, || about(l))),
+        );
     if let Some(memory) = d.memory {
         let count = Some(d.transcript.memory.len()).filter(|n| *n > 0);
         body = body.child(section.make("Memory", count, || {

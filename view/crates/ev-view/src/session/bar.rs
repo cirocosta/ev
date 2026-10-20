@@ -5,7 +5,7 @@ use gpui::{
     Context, Div, Entity, InteractiveElement, ParentElement, Stateful, Styled, div, prelude::*,
 };
 
-use super::{Connection, SessionView};
+use super::{Connection, SessionView, labelling};
 use crate::attention::{Status, Tone};
 use crate::cards;
 use crate::crumbs::{self, Trail};
@@ -93,7 +93,7 @@ impl SessionView {
 
     /// The crumbs from the project to `title`, with the middle ones
     /// folded when the path is long or the bar has no room for it.
-    fn crumbs(&self, title: String, width: f32, view: &Entity<Self>) -> Div {
+    fn crumbs(&self, title: String, width: f32, view: &Entity<Self>) -> Stateful<Div> {
         let trail = &self.trail;
         let mut labels: Vec<&str> = trail
             .project
@@ -105,12 +105,19 @@ impl SessionView {
         let open = self.crumbs_open.as_ref() == Some(&self.parent_ids());
         let narrow = !crumbs::fits(
             &labels,
-            width - CHROME - self.controls_width() - super::labelling::REFRESH,
+            width - CHROME - self.controls_width() - labelling::REFRESH,
         );
         let folded = crumbs::hidden(trail.parents.len(), open, narrow);
-        crumbs::render(trail, self.title_crumb(title, view), &folded, view).child(
-            Self::refresh_label_button("refresh-title", self.refreshing_label, view),
-        )
+        crumbs::render(trail, self.title_crumb(title, view), &folded, view)
+            .id("crumbs")
+            .on_hover(Self::hover_refresh(labelling::TITLE, view))
+            .when(self.refresh_shown(labelling::TITLE), |crumbs| {
+                crumbs.child(Self::refresh_label_button(
+                    labelling::TITLE,
+                    self.refreshing_label,
+                    view,
+                ))
+            })
     }
 
     /// Shows where the session sits, as the window's listing says.

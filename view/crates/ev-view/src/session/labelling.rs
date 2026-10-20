@@ -1,14 +1,46 @@
 //! On-demand AI titles and summaries, without changing personal metadata.
 
-use gpui::{Context, Div, Entity, InteractiveElement, Stateful, Styled, prelude::*, px};
+use gpui::{
+    App, Context, Div, Entity, InteractiveElement, Stateful, Styled, Window, prelude::*, px,
+};
 
 use super::SessionView;
 use crate::{cards, icons::Icon, theme};
 
 /// The side of a refresh button, which the title bar keeps room for.
 pub(super) const REFRESH: f32 = 24.;
+/// The refresh controls beside the title and on the Summary header.
+pub(crate) const TITLE: &str = "refresh-title";
+pub(crate) const SUMMARY: &str = "refresh-summary";
 
 impl SessionView {
+    /// Whether the control `id` is built: only while its area is hovered
+    /// or a refresh runs, so idle frames pay nothing for it.
+    pub(super) fn refresh_shown(&self, id: &'static str) -> bool {
+        self.refreshing_label || self.refresh_hover == Some(id)
+    }
+
+    /// Notes the pointer entering or leaving the area of control `id`.
+    pub(crate) fn hover_refresh(
+        id: &'static str,
+        view: &Entity<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let view = view.downgrade();
+        move |hovered, _, cx| {
+            let _ = view.update(cx, |v, cx| {
+                let next = if *hovered {
+                    Some(id)
+                } else {
+                    v.refresh_hover.filter(|h| *h != id)
+                };
+                if v.refresh_hover != next {
+                    v.refresh_hover = next;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
     pub(crate) fn refresh_label_button(
         id: &'static str,
         pending: bool,
@@ -76,6 +108,7 @@ impl SessionView {
 #[cfg(test)]
 mod tests {
     use super::super::SessionView;
+    use super::{SUMMARY, TITLE};
     use ev_client::{Client, Endpoint, Label};
     use gpui::{AppContext as _, Entity, TestAppContext, px};
     use std::io::{BufRead, BufReader, Read, Write};
@@ -210,9 +243,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn refresh_is_available_without_a_label_and_when_summary_is_folded(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn refresh_controls_show_on_hover_and_clicks_stay_theirs(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let (_tx, rx) = async_channel::unbounded();
             SessionView::with_feed(
@@ -225,32 +256,53 @@ mod tests {
             )
         });
         cx.simulate_resize(gpui::size(px(1200.), px(800.)));
-        for label in [None, Some(ev_client::Label::default())] {
-            view.update(cx, |v, _| v.label = label);
-            for folded in [false, true] {
-                view.update(cx, |v, cx| {
-                    if folded {
-                        v.closed_sections.insert("Summary");
-                    } else {
-                        v.closed_sections.remove("Summary");
-                    }
-                    cx.notify();
-                });
-                cx.update(|window, cx| {
-                    window.refresh();
-                    window.draw(cx).clear();
-                });
-                assert!(cx.debug_bounds("refresh-title").is_some());
-                assert!(cx.debug_bounds("refresh-summary").is_some());
-                for selector in ["refresh-title", "refresh-summary"] {
-                    let button = cx.debug_bounds(selector).unwrap();
-                    cx.simulate_click(button.center(), gpui::Modifiers::default());
-                    view.read_with(cx, |v, _| {
-                        assert!(v.naming.is_none(), "refresh must not open title editing");
-                        assert_eq!(v.closed_sections.contains("Summary"), folded);
-                    });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        };
+        view.update(cx, |v, cx| {
+            v.label = Some(ev_client::Label {
+                summary: "Old summary".into(),
+                ..ev_client::Label::default()
+            });
+            cx.notify();
+        });
+        draw(cx);
+        // idle frames build neither control.
+        assert!(cx.debug_bounds(TITLE).is_none());
+        assert!(cx.debug_bounds(SUMMARY).is_none());
+        let crumbs = cx.debug_bounds("bar-crumbs").unwrap();
+        cx.simulate_mouse_move(crumbs.center(), None, gpui::Modifiers::default());
+        draw(cx);
+        view.read_with(cx, |v, _| assert_eq!(v.refresh_hover, Some(TITLE)));
+        let button = cx.debug_bounds(TITLE).unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        view.update(cx, |v, _| {
+            // the bench client reaches no server: the refresh ran and failed.
+            let notice = v.notice.as_deref().unwrap_or_default();
+            assert!(notice.starts_with("Could not refresh"), "{notice}");
+            assert!(v.naming.is_none(), "refresh must not open title editing");
+            v.refreshing_label = true;
+        });
+        // a running refresh shows on both controls; a click on the Summary
+        // one leaves the section as it was.
+        for folded in [false, true] {
+            view.update(cx, |v, cx| {
+                if folded {
+                    v.closed_sections.insert("Summary");
+                } else {
+                    v.closed_sections.remove("Summary");
                 }
-            }
+                cx.notify();
+            });
+            draw(cx);
+            let button = cx.debug_bounds(SUMMARY).unwrap();
+            cx.simulate_click(button.center(), gpui::Modifiers::default());
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.closed_sections.contains("Summary"), folded);
+            });
         }
     }
 }
