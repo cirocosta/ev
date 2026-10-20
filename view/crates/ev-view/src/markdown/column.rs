@@ -1,17 +1,21 @@
 //! The column of an answer's blocks. A long answer is one row of the
-//! transcript, which GPUI lays out whole each frame it shows. Laid out
-//! whole once at a width, the column then lays out only the blocks near
-//! the view, and stands in for the others by the heights they took
-//! before rounding, so that every block sits where it would.
+//! transcript, which GPUI lays out whole each frame it shows. The column
+//! lays out only the blocks near the view, and stands in for the others
+//! by the heights they took before rounding, so that every block sits
+//! where it would. Heights it has not measured yet at a width are
+//! guessed, from a block's height at the width before or from an
+//! estimate; frames then measure a few blocks each, nearest the view
+//! first, and keep the part in view where it was.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Display, Element, ElementId, FlexDirection,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Length, ParentElement, Pixels,
-    Position, Style, Styled, TextStyleRefinement, Window, div, px, relative, size,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Length, ListOffset, ListState,
+    ParentElement, Pixels, Position, Style, Styled, TextStyleRefinement, Window, div, px, relative,
+    size,
 };
 
 use crate::selection::Selection;
@@ -25,13 +29,54 @@ pub struct Column {
     slots: Vec<Range<usize>>,
     selection: Option<Selection>,
     /// What the blocks' heights depend on besides their width, and the
-    /// width of the list it is drawn in: laid out whole whenever either
-    /// changes, and every frame while `None`.
+    /// width of the list it is drawn in: heights are measured again
+    /// whenever either changes, and the column is laid out whole every
+    /// frame while `None`.
     key: Option<(u64, Pixels)>,
     /// A block drawn even out of view, such as the hovered one, whose
     /// hover handler must see the pointer leave.
     keep: Option<usize>,
+    /// Guesses a block's height at a width; without it, a column whose
+    /// key changed is laid out whole once.
+    estimate: Option<Box<dyn Fn(usize, Pixels) -> Pixels>>,
+    /// Where the view likely is in a column not drawn before.
+    lean: Lean,
+    /// Where the list that holds the column keeps its place.
+    shift: Option<Shift>,
 }
+
+/// The end of a column the view is likely nearest, for a column not
+/// drawn before: a list that follows its tail shows the ends of rows.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Lean {
+    #[default]
+    Head,
+    Tail,
+}
+
+/// How a column in row `row` of a list keeps what the reader sees in
+/// place as it learns the heights of blocks above the view: the list
+/// moves by what they grew, before it lays out its rows again.
+#[derive(Clone)]
+pub struct Shift {
+    pub row: usize,
+    pub pending: Pending,
+}
+
+impl Shift {
+    /// Asks the list to move by `by` more, once it lays out its rows.
+    fn ask(&self, by: Pixels) {
+        let before = self
+            .pending
+            .get()
+            .filter(|p| p.0 == self.row)
+            .map_or(px(0.), |p| p.1);
+        self.pending.set(Some((self.row, before + by)));
+    }
+}
+
+/// A move a column asks of its list: by how much, for which row.
+pub type Pending = Rc<Cell<Option<(usize, Pixels)>>>;
 
 /// Space between blocks.
 const GAP: f32 = 10.;
@@ -41,6 +86,12 @@ const REACH: f32 = 0.25;
 /// How far past the view blocks still draw, for parts of a block that
 /// reach out of it.
 const SLACK: f32 = 32.;
+/// How much of a column not drawn before is laid out from the end it
+/// leans to, in views of guessed height.
+const LEAN: f32 = 1.5;
+/// How much a frame measures of the blocks not measured yet, in views
+/// of guessed height.
+const MEASURE: f32 = 3.;
 
 impl Column {
     pub fn new(
@@ -56,7 +107,25 @@ impl Column {
             selection,
             key,
             keep,
+            estimate: None,
+            lean: Lean::Head,
+            shift: None,
         }
+    }
+
+    /// Guesses heights with `estimate` (block, width) instead of laying
+    /// the column out whole, from the end `lean` says the view is
+    /// nearest, keeping the list's place through `shift`.
+    pub fn guessed(
+        mut self,
+        estimate: impl Fn(usize, Pixels) -> Pixels + 'static,
+        lean: Lean,
+        shift: Option<Shift>,
+    ) -> Self {
+        self.estimate = Some(Box::new(estimate));
+        self.lean = lean;
+        self.shift = shift;
+        self
     }
 
     /// Adds a block whose texts took the selection's `slots`.
@@ -73,8 +142,10 @@ struct Placed {
     scale: f32,
     /// Each block's height, as layout found it before rounding, so that
     /// a block stood in for by its height leaves the others where they
-    /// would be.
+    /// would be; or a guess, until measured.
     heights: Vec<Pixels>,
+    /// Which heights layout found at this key.
+    exact: Vec<bool>,
     /// The part of the column in view, from its top, and the height of
     /// the view.
     seen: Option<(Range<Pixels>, Pixels)>,
@@ -82,10 +153,29 @@ struct Placed {
 
 impl Placed {
     /// The blocks to lay out: those near the part seen last, as a frame
-    /// scrolls by less than the view.
-    fn near(&self, keep: Option<usize>) -> Vec<bool> {
+    /// scrolls by less than the view, or those at the end the view is
+    /// likely nearest. Blocks above the part seen are laid out only once
+    /// measured, as a height that changes there would move the view.
+    fn near(&self, keep: Option<usize>, lean: Lean, view: Pixels) -> Vec<bool> {
+        let count = self.heights.len();
         let Some((seen, view)) = &self.seen else {
-            return vec![true; self.heights.len()];
+            let mut near = vec![false; count];
+            let mut left = view * LEAN;
+            let order: Box<dyn Iterator<Item = usize>> = match lean {
+                Lean::Head => Box::new(0..count),
+                Lean::Tail => Box::new((0..count).rev()),
+            };
+            for ix in order {
+                if left <= px(0.) {
+                    break;
+                }
+                near[ix] = true;
+                left -= self.heights[ix] + px(GAP);
+            }
+            if let Some(keep) = keep.filter(|&k| k < count) {
+                near[keep] = true;
+            }
+            return near;
         };
         let reach = *view * REACH;
         let (from, to) = (seen.start - reach, seen.end + reach);
@@ -94,12 +184,143 @@ impl Placed {
             .iter()
             .enumerate()
             .map(|(ix, &height)| {
-                let near = top + height >= from && top <= to;
-                top += height + px(GAP);
-                near || keep == Some(ix)
+                let bottom = top + height;
+                let near = bottom >= from && top <= to;
+                let above = bottom < seen.start;
+                top = bottom + px(GAP);
+                (near && (self.exact[ix] || !above)) || keep == Some(ix)
             })
             .collect()
     }
+
+    /// Guesses heights for a new key: each block's height at the width
+    /// before, scaled as its estimate scales, else its estimate.
+    fn guess(
+        &mut self,
+        key: (u64, Pixels),
+        estimate: &dyn Fn(usize, Pixels) -> Pixels,
+        count: usize,
+    ) {
+        let width = key.1;
+        let before = self
+            .key
+            .map(|(_, w)| w)
+            .filter(|_| self.heights.len() == count);
+        self.heights = (0..count)
+            .map(|ix| {
+                let guess = estimate(ix, width);
+                match before {
+                    Some(before) => {
+                        let was = estimate(ix, before);
+                        if was > px(0.) {
+                            self.heights[ix] * (guess / was)
+                        } else {
+                            self.heights[ix]
+                        }
+                    }
+                    None => guess,
+                }
+            })
+            .collect();
+        if before.is_none() {
+            self.seen = None;
+        }
+        self.exact = vec![false; count];
+    }
+}
+
+impl Placed {
+    /// Keeps the heights layout noted this frame.
+    fn note(&mut self, measured: &[Option<Pixels>], parts: &[Part], whole: bool) {
+        let count = measured.len();
+        if whole {
+            self.heights = vec![px(0.); count];
+            self.exact = vec![false; count];
+        }
+        for (ix, now) in measured.iter().enumerate() {
+            if let Some(now) = now {
+                self.heights[ix] = *now;
+                self.exact[ix] = true;
+            } else if matches!(parts[ix], Part::Laid { .. }) {
+                // a block that did not note its height keeps its guess
+                // rather than being measured each frame.
+                self.exact[ix] = true;
+            }
+        }
+    }
+}
+
+/// Lays out and prepaints `child` alone at `b`, a block in view that
+/// layout stood in for.
+fn lay_alone(
+    child: AnyElement,
+    b: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let mut block = div()
+        .w(b.size.width)
+        .flex()
+        .flex_col()
+        .child(child)
+        .into_any_element();
+    block.prepaint_as_root(
+        b.origin,
+        size(
+            AvailableSpace::Definite(b.size.width),
+            AvailableSpace::MinContent,
+        ),
+        window,
+        cx,
+    );
+    block
+}
+
+/// Measures blocks out of view whose heights are guesses, nearest the
+/// view first, until `budget` of guessed height; returns how much the
+/// blocks above the view grew.
+#[allow(clippy::too_many_arguments)]
+fn measure_far(
+    far: &[(Pixels, usize, bool)],
+    mut budget: Pixels,
+    children: &mut [Option<AnyElement>],
+    placed: &mut Placed,
+    heights: &Rc<RefCell<Vec<Option<Pixels>>>>,
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> Pixels {
+    let mut moved = px(0.);
+    for &(_, ix, above) in far {
+        if budget <= px(0.) {
+            break;
+        }
+        if placed.exact[ix] {
+            continue;
+        }
+        let was = placed.heights[ix];
+        budget -= was;
+        let child = children[ix].take().expect("a block");
+        let mut block = Measure {
+            child,
+            ix,
+            width,
+            heights: heights.clone(),
+        }
+        .into_any_element();
+        block.layout_as_root(
+            size(AvailableSpace::Definite(width), AvailableSpace::MinContent),
+            window,
+            cx,
+        );
+        let now = heights.borrow()[ix].unwrap_or(was);
+        placed.heights[ix] = now;
+        placed.exact[ix] = true;
+        if above {
+            moved += now - was;
+        }
+    }
+    moved
 }
 
 /// How each block was laid out this frame.
@@ -114,7 +335,11 @@ pub struct Layout {
     parts: Vec<Part>,
     /// The heights the laid out blocks took, before rounding.
     heights: Rc<RefCell<Vec<Option<Pixels>>>>,
+    /// Laid out whole, with no heights known before.
     whole: bool,
+    /// Whether this frame may measure blocks out of view: not while the
+    /// width moves, as when the reader drags a window's edge.
+    measure: bool,
 }
 
 impl IntoElement for Column {
@@ -172,6 +397,77 @@ fn slot(
     window.request_layout(style, [child, probe], cx)
 }
 
+/// A block laid out alone, as wide as the column, only to note its
+/// height as its slot in the column would.
+struct Measure {
+    child: AnyElement,
+    ix: usize,
+    width: Pixels,
+    heights: Rc<RefCell<Vec<Option<Pixels>>>>,
+}
+
+impl IntoElement for Measure {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Measure {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let child = self.child.request_layout(window, cx);
+        let slot = slot(child, self.ix, &self.heights, window, cx);
+        let mut style = Style {
+            display: Display::Flex,
+            flex_direction: FlexDirection::Column,
+            ..Style::default()
+        };
+        style.size.width = Length::Definite(self.width.into());
+        (window.request_layout(style, [slot], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+}
+
 impl Element for Column {
     type RequestLayoutState = Layout;
     /// The blocks to paint: those in view, the kept one, and blocks in
@@ -196,17 +492,29 @@ impl Element for Column {
         let id = id.expect("a column has an id");
         let scale = window.scale_factor();
         let count = self.children.len();
-        let near = window.with_element_state(id, |placed: Option<Placed>, _| {
-            let placed = placed.unwrap_or_default();
-            let same = self.key.is_some()
-                && placed.key == self.key
+        let view = window.viewport_size().height;
+        let (keep, lean, key) = (self.keep, self.lean, self.key);
+        let estimate = self.estimate.as_deref();
+        let plan = window.with_element_state(id, |placed: Option<Placed>, _| {
+            let mut placed = placed.unwrap_or_default();
+            let same = key.is_some()
+                && placed.key == key
                 && placed.scale.to_bits() == scale.to_bits()
                 && placed.heights.len() == count;
-            let near = same.then(|| (placed.near(self.keep), placed.heights.clone()));
-            (near, placed)
+            let plan = match (same, key, estimate) {
+                (true, _, _) => Some((placed.near(keep, lean, view), placed.heights.clone(), true)),
+                (false, Some(key), Some(estimate)) => {
+                    placed.guess(key, estimate, count);
+                    placed.key = Some(key);
+                    placed.scale = scale;
+                    Some((placed.near(keep, lean, view), placed.heights.clone(), false))
+                }
+                _ => None,
+            };
+            (plan, placed)
         });
-        let whole = near.is_none();
-        let (near, known) = near.unwrap_or_else(|| (vec![true; count], Vec::new()));
+        let whole = plan.is_none();
+        let (near, known, measure) = plan.unwrap_or_else(|| (vec![true; count], Vec::new(), false));
         let heights = Rc::new(RefCell::new(vec![None; count]));
         let parts = window.with_text_style(Some(text_style()), |window| {
             self.children
@@ -243,6 +551,7 @@ impl Element for Column {
                 parts,
                 heights,
                 whole,
+                measure,
             },
         )
     }
@@ -262,6 +571,8 @@ impl Element for Column {
         let mut paint = Vec::new();
         let mut alone = Vec::new();
         let mut missed = false;
+        // blocks out of view not laid out, by their distance from it.
+        let mut far = Vec::new();
         window.with_text_style(Some(text_style()), |window| {
             for (ix, part) in layout.parts.iter().enumerate() {
                 match part {
@@ -282,60 +593,73 @@ impl Element for Column {
                             // lay it out alone here, and in place next frame.
                             missed = true;
                             let child = self.children[ix].take().expect("a block");
-                            let mut block = div()
-                                .w(b.size.width)
-                                .flex()
-                                .flex_col()
-                                .child(child)
-                                .into_any_element();
-                            block.prepaint_as_root(
-                                b.origin,
-                                size(
-                                    AvailableSpace::Definite(b.size.width),
-                                    AvailableSpace::MinContent,
-                                ),
-                                window,
-                                cx,
-                            );
-                            alone.push(block);
-                        } else if let Some(selection) = &self.selection {
-                            selection.unplace(self.slots[ix].clone());
+                            alone.push(lay_alone(child, b, window, cx));
+                        } else {
+                            if let Some(selection) = &self.selection {
+                                selection.unplace(self.slots[ix].clone());
+                            }
+                            let distance = (mask.top() - b.bottom()).max(b.top() - mask.bottom());
+                            far.push((distance, ix, b.bottom() < mask.top()));
                         }
                     }
                 }
             }
         });
-        let measured = layout.heights.borrow();
         let seen = (mask.top().max(bounds.top()) - bounds.top())
             ..(mask.bottom().min(bounds.bottom()) - bounds.top());
         let key = self.key;
         let scale = window.scale_factor();
-        let whole = layout.whole;
-        let kept = window.with_element_state(id, |placed: Option<Placed>, _| {
-            let mut placed = placed.unwrap_or_default();
-            if whole {
-                placed.heights = vec![px(0.); measured.len()];
-            }
-            for (height, now) in placed.heights.iter_mut().zip(measured.iter()) {
-                if let Some(now) = now {
-                    *height = *now;
+        let (whole, measure) = (layout.whole, layout.measure);
+        let estimated = self.estimate.is_some();
+        let heights = layout.heights.clone();
+        let width = bounds.size.width;
+        let children = &mut self.children;
+        let (kept, unsure, moved) =
+            window.with_element_state(id, |placed: Option<Placed>, window| {
+                let mut placed = placed.unwrap_or_default();
+                placed.note(&heights.borrow(), &layout.parts, whole);
+                // a block that did not note its height leaves the column to be
+                // laid out whole again.
+                let noted = !whole || heights.borrow().iter().all(Option::is_some);
+                let mut moved = px(0.);
+                if measure && !missed {
+                    far.sort_by(|a, b| f32::from(a.0).total_cmp(&f32::from(b.0)));
+                    let budget = mask.size.height * MEASURE;
+                    window.with_text_style(Some(text_style()), |window| {
+                        moved = measure_far(
+                            &far,
+                            budget,
+                            children,
+                            &mut placed,
+                            &heights,
+                            width,
+                            window,
+                            cx,
+                        );
+                    });
                 }
-            }
-            // a block that did not note its height leaves the column to be
-            // laid out whole again.
-            let noted = !whole || measured.iter().all(Option::is_some);
-            placed.key = key.filter(|_| noted);
-            placed.scale = scale;
-            placed.seen = Some((seen, mask.size.height));
-            (placed.key.is_some(), placed)
-        });
-        if missed || (whole && kept) {
+                placed.key = key.filter(|_| noted);
+                placed.scale = scale;
+                placed.seen = Some((seen.clone(), mask.size.height));
+                let unsure = estimated && placed.key.is_some() && placed.exact.contains(&false);
+                ((placed.key.is_some(), unsure, moved), placed)
+            });
+        if moved != px(0.)
+            && bounds.top() < mask.top()
+            && let Some(shift) = &self.shift
+        {
+            // the row starts above the view, so the list keeps its place
+            // by it: move by what the blocks above grew.
+            shift.ask(moved);
+        }
+        if missed || (whole && kept) || unsure || moved != px(0.) {
             // the next frame lays out only the blocks near the view, and
-            // frames that reuse it then carry no more than those.
+            // frames that reuse it then carry no more than those; or it
+            // measures more of the blocks out of view.
             // once: the view that holds the column draws again.
             let view = window.current_view();
             window.on_next_frame(move |_, cx| cx.notify(view));
-            #[cfg(feature = "perf")]
+            #[cfg(any(test, feature = "perf"))]
             ASKED.set(true);
         }
         (paint, alone)
@@ -364,14 +688,14 @@ impl Element for Column {
     }
 }
 
-#[cfg(feature = "perf")]
+#[cfg(any(test, feature = "perf"))]
 thread_local! {
     static ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether a column asked for another frame since the last call, for
 /// perf cases, whose hidden windows draw only when told.
-#[cfg(feature = "perf")]
+#[cfg(any(test, feature = "perf"))]
 pub fn asked() -> bool {
     ASKED.replace(false)
 }
@@ -380,7 +704,10 @@ pub fn asked() -> bool {
 /// lays them out.
 pub struct Probe {
     pub child: AnyElement,
-    pub width: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
+    pub width: Rc<Cell<Option<Pixels>>>,
+    /// The list, and the move its columns asked of it, made before it
+    /// lays out its rows.
+    pub shift: Option<(ListState, Pending)>,
 }
 
 impl IntoElement for Probe {
@@ -422,6 +749,17 @@ impl Element for Probe {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some((list, pending)) = &self.shift
+            && let Some((row, by)) = pending.take()
+        {
+            let top = list.logical_scroll_top();
+            if top.item_ix == row {
+                list.scroll_to(ListOffset {
+                    item_ix: row,
+                    offset_in_item: (top.offset_in_item + by).max(px(0.)),
+                });
+            }
+        }
         self.width.set(Some(bounds.size.width));
         self.child.prepaint(window, cx);
         self.width.set(None);
@@ -490,6 +828,7 @@ mod tests {
             gpui::div().size_full().child(Probe {
                 child: list.into_any_element(),
                 width: self.width.clone(),
+                shift: None,
             })
         }
     }
@@ -567,6 +906,7 @@ mod tests {
             gpui::div().size_full().child(Probe {
                 child: list.into_any_element(),
                 width: self.width.clone(),
+                shift: None,
             })
         }
     }
@@ -626,5 +966,220 @@ mod tests {
         draw(cx);
         let back = cx.debug_bounds("table").expect("table in view");
         assert_eq!(back.origin.x, scrolled.origin.x);
+    }
+
+    /// A list of one long answer that follows its tail, its column
+    /// guessing every height wrong at first, or laid out whole.
+    struct Guessed {
+        list: ListState,
+        width: Rc<Cell<Option<Pixels>>>,
+        guess: bool,
+        pending: super::Pending,
+        texts: Rc<RefCell<Vec<Option<gpui::Bounds<Pixels>>>>>,
+    }
+
+    impl Render for Guessed {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let (width, guessed, texts) = (self.width.clone(), self.guess, self.texts.clone());
+            let pending = self.pending.clone();
+            let list = gpui::list(self.list.clone(), move |ix, _, _| {
+                *texts.borrow_mut() = vec![None; 80];
+                let key = width.get().map(|w| (1, w));
+                let mut column = Column::new("blocks".into(), key, None, None);
+                if guessed {
+                    let shift = super::Shift {
+                        row: ix,
+                        pending: pending.clone(),
+                    };
+                    column = column.guessed(|_, _| px(40.), super::Lean::Tail, Some(shift));
+                }
+                for b in 0..80 {
+                    let text = StyledText::new("word ".repeat(1 + b * 7 % 40));
+                    let texts = texts.clone();
+                    column.block(
+                        gpui::div()
+                            .text_size(px(13.5))
+                            .child(text)
+                            .on_children_prepainted(move |bounds, _, _| {
+                                texts.borrow_mut()[b] = bounds.first().copied();
+                            })
+                            .into_any_element(),
+                        0..0,
+                    );
+                }
+                column.into_any_element()
+            })
+            .size_full();
+            let shift = guessed.then(|| (self.list.clone(), self.pending.clone()));
+            gpui::div().size_full().child(Probe {
+                child: list.into_any_element(),
+                width: self.width.clone(),
+                shift,
+            })
+        }
+    }
+
+    fn guessed_window(
+        cx: &mut gpui::TestAppContext,
+        guessed: bool,
+    ) -> (ListState, Texts, gpui::AnyWindowHandle) {
+        let texts = Rc::new(RefCell::new(Vec::new()));
+        // the answer arrives once the window has its size.
+        let list = ListState::new(0, ListAlignment::Top, px(200.));
+        let view = Guessed {
+            list: list.clone(),
+            width: Rc::default(),
+            guess: guessed,
+            pending: Rc::default(),
+            texts: texts.clone(),
+        };
+        let window = gpui::AnyWindowHandle::from(cx.add_window(|_, _| view));
+        cx.simulate_window_resize(window, gpui::size(px(500.), px(400.)));
+        draw(cx, window);
+        list.reset(1);
+        (list, texts, window)
+    }
+
+    fn draw(cx: &mut gpui::TestAppContext, window: gpui::AnyWindowHandle) {
+        window
+            .update(cx, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            })
+            .unwrap();
+    }
+
+    /// The blocks in view, top to bottom, by their bounds.
+    fn in_view(list: &ListState, texts: &Texts) -> Vec<(usize, gpui::Bounds<Pixels>)> {
+        let view = list.viewport_bounds();
+        texts
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter_map(|(b, at)| {
+                let at = (*at)?;
+                (at.bottom() > view.top() && at.top() < view.bottom()).then_some((b, at))
+            })
+            .collect()
+    }
+
+    /// The same blocks as `expected`, each within a device pixel of its
+    /// place: before every height above is measured, rounding may put a
+    /// block a device pixel off.
+    fn near(
+        shown: &[(usize, gpui::Bounds<Pixels>)],
+        expected: &[(usize, gpui::Bounds<Pixels>)],
+        at: &str,
+    ) {
+        let blocks =
+            |v: &[(usize, gpui::Bounds<Pixels>)]| v.iter().map(|b| b.0).collect::<Vec<_>>();
+        assert_eq!(blocks(shown), blocks(expected), "blocks in view at {at}");
+        for ((b, s), (_, e)) in shown.iter().zip(expected) {
+            let off = (s.top() - e.top())
+                .abs()
+                .max((s.bottom() - e.bottom()).abs());
+            assert!(off <= px(0.5), "block {b} at {at}: {s:?} against {e:?}");
+        }
+    }
+
+    /// Where each block's text was drawn this frame.
+    type Texts = Rc<RefCell<Vec<Option<gpui::Bounds<Pixels>>>>>;
+
+    /// A long answer that lands at the tail of a list shows its end at
+    /// once, laid out as the whole column lays it out, and keeps it in
+    /// place over the frames that measure the blocks above it.
+    #[gpui::test]
+    fn an_answer_that_lands_keeps_its_end_in_place(cx: &mut gpui::TestAppContext) {
+        let (whole_list, whole_texts, whole) = guessed_window(cx, false);
+        whole_list.scroll_to(gpui::ListOffset {
+            item_ix: 1,
+            offset_in_item: px(0.),
+        });
+        draw(cx, whole);
+        draw(cx, whole);
+        let expected = in_view(&whole_list, &whole_texts);
+        assert!(expected.len() > 3, "blocks in view: {expected:?}");
+
+        let (list, texts, guessed) = guessed_window(cx, true);
+        list.scroll_to(gpui::ListOffset {
+            item_ix: 1,
+            offset_in_item: px(0.),
+        });
+        super::asked();
+        draw(cx, guessed);
+        near(&in_view(&list, &texts), &expected, "the first frame");
+        let drawn = texts.borrow().iter().flatten().count();
+        assert!(
+            drawn < 20,
+            "the first frame draws only the end: {drawn} blocks"
+        );
+        let mut frames = 0;
+        while super::asked() {
+            draw(cx, guessed);
+            near(
+                &in_view(&list, &texts),
+                &expected,
+                &format!("frame {frames}"),
+            );
+            frames += 1;
+            assert!(frames < 50, "the column settles");
+        }
+        assert!(frames > 1, "measured over frames: {frames}");
+        // scrolled to the top, the blocks sit where the whole column puts
+        // them: every height was measured.
+        list.scroll_to(gpui::ListOffset::default());
+        whole_list.scroll_to(gpui::ListOffset::default());
+        for window in [guessed, whole] {
+            draw(cx, window);
+            draw(cx, window);
+        }
+        assert_eq!(in_view(&list, &texts), in_view(&whole_list, &whole_texts));
+    }
+
+    /// While the width moves, blocks in view are laid out at the new
+    /// width as the whole column lays them out, and nothing out of view
+    /// is measured; once it rests, the rest is.
+    #[gpui::test]
+    fn resizing_lays_out_the_blocks_in_view_exactly(cx: &mut gpui::TestAppContext) {
+        let (whole_list, whole_texts, whole) = guessed_window(cx, false);
+        let (list, texts, guessed) = guessed_window(cx, true);
+        draw(cx, whole);
+        draw(cx, guessed);
+        while super::asked() {
+            draw(cx, guessed);
+        }
+        for step in 1..8u8 {
+            let width = px(500. - 20. * f32::from(step));
+            for window in [whole, guessed] {
+                cx.simulate_window_resize(window, gpui::size(width, px(400.)));
+                draw(cx, window);
+            }
+            let sizes = |list: &ListState, texts: &Texts| {
+                in_view(list, texts)
+                    .into_iter()
+                    .map(|(b, at)| (b, at.size))
+                    .collect::<Vec<_>>()
+            };
+            let shown = sizes(&list, &texts);
+            assert!(!shown.is_empty(), "blocks in view at step {step}");
+            let exact = whole_texts.borrow();
+            for (b, size) in shown {
+                let whole = exact[b].expect("the whole column draws every block");
+                assert_eq!(size, whole.size, "block {b} at step {step}");
+            }
+            drop(exact);
+            let _ = sizes(&whole_list, &whole_texts);
+        }
+        let mut frames = 0;
+        while super::asked() {
+            draw(cx, guessed);
+            frames += 1;
+            assert!(frames < 50, "the column settles");
+        }
+        assert!(frames > 0, "measured once it rests");
     }
 }

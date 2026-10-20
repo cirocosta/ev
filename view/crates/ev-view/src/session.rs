@@ -108,6 +108,9 @@ pub struct SessionView {
     panes: pane::Panes,
     /// Whether the last row is in view, so that new rows keep it there.
     at_tail: Rc<Cell<bool>>,
+    /// The move answer columns ask of the list, to keep the reader's
+    /// place as they measure blocks above the view.
+    shift: crate::markdown::column::Pending,
     activity: String,
     connection: Connection,
     folds: Folds,
@@ -298,6 +301,7 @@ impl SessionView {
             list,
             panes,
             at_tail,
+            shift: Rc::default(),
             activity: String::new(),
             connection: Connection::Connecting,
             folds: Folds::default(),

@@ -636,13 +636,21 @@ impl SessionView {
     }
 }
 
+/// How wide `pad` makes the reading column in a list `list` wide.
+pub(super) fn column_width(list: Pixels) -> Pixels {
+    (list - px(2. * PAD)).clamp(px(0.), px(theme::MEASURE))
+}
+
+/// Space on each side of the reading column.
+const PAD: f32 = 24.;
+
 /// A row in the reading column, `top` pixels under the one before.
 fn pad(body: AnyElement, top: f32) -> AnyElement {
     div()
         .w_full()
         .flex()
         .justify_center()
-        .px_6()
+        .px(px(PAD))
         .child(
             div()
                 .debug_selector(|| "transcript-column".into())
