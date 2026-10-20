@@ -142,8 +142,9 @@ type Edited struct {
 
 // Session starts a log.
 type Session struct {
-	ID  string `json:"id"`
-	Cwd string `json:"cwd"`
+	Fork *Fork  `json:"fork,omitzero"`
+	ID   string `json:"id"`
+	Cwd  string `json:"cwd"`
 	// Workspace makes this an inert managed intent until workspace_ready.
 	Workspace *WorkspaceIntent `json:"workspace,omitzero"`
 	// Discovery carries the validated owned boundary for cwd children and /new.

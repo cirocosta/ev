@@ -215,6 +215,8 @@ impl Event {
 /// The first event of a log.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Session {
+    #[serde(default)]
+    pub fork: Option<Fork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceIntent>,
     pub id: String,
@@ -244,6 +246,13 @@ pub struct Session {
 pub struct Discovery {
     #[serde(default)]
     pub root: String,
+}
+
+/// The exact recorded message from which an independent session started.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Fork {
+    pub session: String,
+    pub seq: u64,
 }
 
 /// Links a child session to the session and tool call that started it.

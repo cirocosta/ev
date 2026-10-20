@@ -70,6 +70,10 @@ func (m *Manager) CreateProject(
 		m.mu.Unlock()
 		return existingProject(s, request)
 	}
+	if m.forking[request.ID] != nil {
+		m.mu.Unlock()
+		return nil, ErrProvisioning
+	}
 	if a := m.pending[request.ID]; a != nil {
 		m.mu.Unlock()
 		return awaitProject(ctx, a, request)
@@ -340,10 +344,18 @@ func (m *Manager) existingManaged(id string) (*Session, bool, error) {
 }
 
 func (m *Manager) resumeManaged(id string) (*Session, error) {
+	return m.resumeManagedFork(id, false)
+}
+
+func (m *Manager) resumeManagedFork(id string, fork bool) (*Session, error) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return nil, ErrClosed
+	}
+	if m.forking[id] != nil && !fork {
+		m.mu.Unlock()
+		return nil, ErrProvisioning
 	}
 	if m.pending[id] != nil {
 		m.mu.Unlock()
@@ -446,6 +458,11 @@ func (s *Session) recoverRuntimeState() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var err error
+	for _, m := range s.state.Messages {
+		if m.Facts != nil && m.Facts.Shell != nil {
+			s.shells.ReserveID(m.Facts.Shell.ID)
+		}
+	}
 	if s.state.Turn != "" {
 		err = s.endTurnLocked(s.state.Turn, llm.Usage{}, errRestarted)
 	}

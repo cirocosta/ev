@@ -668,6 +668,19 @@ impl Client {
         self.send(SESSIONS, request)
     }
 
+    /// Copies history through an exact persisted message without claiming control.
+    pub fn fork(&self, source: &str, id: &str, seq: u64) -> Result<SessionInfo, Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            id: &'a str,
+            seq: u64,
+        }
+        self.send(
+            &format!("/v1/sessions/{}/fork", escape(source)),
+            &Body { id, seq },
+        )
+    }
+
     /// Permanently removes an archived session, optionally its managed workspace.
     pub fn delete_session(&self, session: &str, workspace: bool, force: bool) -> Result<(), Error> {
         #[derive(Serialize)]
@@ -1114,6 +1127,57 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
             serde_json::json!({"input": "input-1"})
+        );
+    }
+
+    #[test]
+    fn fork_posts_exact_boundary_without_claiming_control() {
+        use std::io::{BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let response =
+                r#"{"id":"target","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{response}",
+                response.len()
+            )
+            .unwrap();
+            (head, body)
+        });
+        let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
+        let info = client
+            .fork("source/1", "target", 9_007_199_254_740_993)
+            .unwrap();
+        assert_eq!(info.id, "target");
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /v1/sessions/source%2F1/fork HTTP/1.1\r\n"));
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("x-ev-client: viewer\r\n")
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"id": "target", "seq": 9_007_199_254_740_993_u64})
         );
     }
 

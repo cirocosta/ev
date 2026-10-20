@@ -153,6 +153,8 @@ impl Turn {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     User {
+        /// The persisted message event, never a transcript row cursor.
+        seq: u64,
         time: Time,
         text: String,
         /// The input this message delivers, empty for one from the server.
@@ -161,6 +163,8 @@ pub enum Item {
         attachments: Vec<Attachment>,
     },
     Assistant {
+        /// The persisted message event, shared with any calls it carries.
+        seq: u64,
         time: Time,
         text: String,
         interrupted: bool,
@@ -302,7 +306,7 @@ impl Transcript {
             }
             Rest::Message => {
                 if let Some(m) = &e.message {
-                    self.message(e.time, m.clone());
+                    self.message(e.seq, e.time, m.clone());
                 }
             }
             Rest::TurnEnd => {
@@ -330,7 +334,7 @@ impl Transcript {
             }
             Rest::Message => {
                 if let Some(m) = e.message.take() {
-                    self.message(e.time, m);
+                    self.message(e.seq, e.time, m);
                 }
             }
             Rest::TurnEnd => {
@@ -682,7 +686,7 @@ impl Transcript {
     }
 
     /// Adds a message, then notes the memory it showed or wrote.
-    fn message(&mut self, time: Time, m: Message) {
+    fn message(&mut self, seq: u64, time: Time, m: Message) {
         // most messages carry no memory; the few that do are read again
         // once their items are in place.
         let remembers = m.memory.is_some() || m.facts.as_ref().is_some_and(|f| f.memory.is_some());
@@ -694,7 +698,7 @@ impl Transcript {
                 .delegations
                 .iter()
                 .any(|d| d.call == m.tool_call_id);
-        self.add_message(time, m);
+        self.add_message(seq, time, m);
         if let Some(m) = memory {
             self.index_memory(&m);
         }
@@ -703,7 +707,7 @@ impl Transcript {
         }
     }
 
-    fn add_message(&mut self, time: Time, mut m: Message) {
+    fn add_message(&mut self, seq: u64, time: Time, mut m: Message) {
         // generated context is not a message from the person.
         if !m.skill.is_empty()
             || !m.delegation.is_empty()
@@ -726,6 +730,7 @@ impl Transcript {
                 });
             }
             ROLE_USER => turn.items.push(Item::User {
+                seq,
                 time,
                 text: spoken(voice, &m).map_or(m.text, str::to_string),
                 input: m.input,
@@ -742,6 +747,7 @@ impl Transcript {
                 });
                 if !m.text.is_empty() {
                     turn.items.push(Item::Assistant {
+                        seq,
                         time,
                         text: m.text,
                         interrupted: m.interrupted,
