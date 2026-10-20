@@ -592,9 +592,12 @@ func (h *handler) configure(w http.ResponseWriter, r *http.Request) {
 // meta sets the title or the description a person gave the session; it
 // needs no control, since it changes no turn.
 func (h *handler) meta(w http.ResponseWriter, r *http.Request) {
-	var change event.MetaChange
-	if s, client, ok := h.target(w, r, &change); ok {
-		done(w, s.SetMeta(client, change))
+	var request struct {
+		event.MetaChange
+		IfTitle *event.Edited `json:"if_title"`
+	}
+	if s, client, ok := h.target(w, r, &request); ok {
+		done(w, s.SetMetaIfTitle(client, request.MetaChange, request.IfTitle))
 	}
 }
 
