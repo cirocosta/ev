@@ -1,7 +1,8 @@
 //! Just enough HTTP/1.1 for the ev API: a response body framed by
 //! `Content-Length`, chunked encoding, or the end of the connection. Over
 //! TCP a connection whose response was read to its end serves the next
-//! request to the same server; the local socket uses one per request.
+//! request to the same server, and asks for gzipped answers; the local
+//! socket uses one connection per request and plain answers.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -9,6 +10,8 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use flate2::bufread::MultiGzDecoder;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -312,7 +315,7 @@ impl<'a> Exchange<'a> {
         reader.get_mut().idle = idle;
         let _ = reader.get_ref().conn.set_read_timeout(Some(idle));
         let keep = self.addr.filter(|_| !headers.close).map(str::to_string);
-        let body: Box<dyn BufRead + Send> = match framing {
+        let raw: Box<dyn BufRead + Send> = match framing {
             Framing::Chunked => Box::new(BufReader::with_capacity(
                 CHUNK,
                 Framed::new(Frame::Chunked(Chunked::new(reader)), keep),
@@ -322,6 +325,13 @@ impl<'a> Exchange<'a> {
                 keep,
             ))),
             Framing::Close => Box::new(reader),
+        };
+        let body: Box<dyn BufRead + Send> = if headers.gzip {
+            // multi-member decoding reads on to the end of the body,
+            // which hands the connection back.
+            Box::new(BufReader::with_capacity(CHUNK, MultiGzDecoder::new(raw)))
+        } else {
+            raw
         };
         Ok(Response {
             status,
@@ -342,13 +352,15 @@ impl<'a> Exchange<'a> {
             client,
             unless,
         } = head;
-        let (host, close) = match self.addr {
-            Some(addr) => (addr, ""),
+        // over TCP, large answers are worth gzip's CPU; on the local
+        // socket they are not.
+        let (host, extra) = match self.addr {
+            Some(addr) => (addr, "Accept-Encoding: gzip\r\n"),
             None => ("ev", "Connection: close\r\n"),
         };
         write!(
             conn,
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Ev-Client: {client}\r\nAccept: application/json\r\n{close}"
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Ev-Client: {client}\r\nAccept: application/json\r\n{extra}"
         )?;
         if let Some(tag) = unless {
             write!(conn, "If-None-Match: {tag}\r\n")?;
@@ -570,6 +582,8 @@ struct Headers {
     etag: Option<String>,
     /// Whether the server closes the connection after this response.
     close: bool,
+    /// Whether the body is gzipped, which only a TCP request asks for.
+    gzip: bool,
 }
 
 /// Reads the headers up to the body.
@@ -578,6 +592,7 @@ fn read_headers(reader: &mut impl BufRead) -> io::Result<Headers> {
         framing: Framing::Close,
         etag: None,
         close: false,
+        gzip: false,
     };
     loop {
         let line = read_line(reader)?;
@@ -592,6 +607,8 @@ fn read_headers(reader: &mut impl BufRead) -> io::Result<Headers> {
             headers.etag = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("connection") {
             headers.close = value.eq_ignore_ascii_case("close");
+        } else if name.eq_ignore_ascii_case("content-encoding") {
+            headers.gzip = value.eq_ignore_ascii_case("gzip");
         } else if name.eq_ignore_ascii_case("transfer-encoding")
             && value.eq_ignore_ascii_case("chunked")
         {
@@ -927,5 +944,119 @@ mod pool_tests {
         assert_eq!(fetch(&endpoint), "two");
         assert!(start.elapsed() < REUSED_WAIT + Duration::from_secs(2));
         task.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod gzip_tests {
+    use super::*;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::net::TcpListener;
+    use std::os::unix::net::UnixListener;
+
+    /// Reads a request head and answers whether it asked for gzip.
+    fn asks_gzip(input: &mut impl BufRead) -> bool {
+        let mut gzip = false;
+        loop {
+            let mut line = String::new();
+            input.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                return gzip;
+            }
+            gzip |= line.eq_ignore_ascii_case("accept-encoding: gzip\r\n");
+        }
+    }
+
+    fn gzipped(text: &str) -> Vec<u8> {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(text.as_bytes()).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn get(endpoint: &Endpoint) -> Response {
+        let wait = (Duration::from_secs(10), Duration::from_secs(10));
+        request(endpoint, "GET", "/", "test", None, wait).unwrap()
+    }
+
+    #[test]
+    fn tcp_answers_arrive_gzipped_and_keep_their_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
+        let task = std::thread::spawn(move || {
+            let mut conn = BufReader::new(listener.accept().unwrap().0);
+            for text in ["one", "two"] {
+                assert!(asks_gzip(&mut conn));
+                let body = gzipped(text);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                conn.get_mut().write_all(head.as_bytes()).unwrap();
+                conn.get_mut().write_all(&body).unwrap();
+            }
+        });
+        for want in ["one", "two"] {
+            let mut text = String::new();
+            get(&endpoint).body.read_to_string(&mut text).unwrap();
+            assert_eq!(text, want);
+        }
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn gzipped_streams_deliver_each_flushed_frame() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
+        let (next, wait) = std::sync::mpsc::channel::<()>();
+        let task = std::thread::spawn(move || {
+            let mut conn = BufReader::new(listener.accept().unwrap().0);
+            asks_gzip(&mut conn);
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n";
+            conn.get_mut().write_all(head.as_bytes()).unwrap();
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            for frame in ["{\"seq\":1}\n", "{\"seq\":2}\n"] {
+                encoder.write_all(frame.as_bytes()).unwrap();
+                encoder.flush().unwrap();
+                let bytes = std::mem::take(encoder.get_mut());
+                write!(conn.get_mut(), "{:x}\r\n", bytes.len()).unwrap();
+                conn.get_mut().write_all(&bytes).unwrap();
+                conn.get_mut().write_all(b"\r\n").unwrap();
+                // the client must see this frame before the next comes.
+                wait.recv().unwrap();
+            }
+        });
+        let mut body = get(&endpoint).body;
+        for want in ["{\"seq\":1}\n", "{\"seq\":2}\n"] {
+            let mut line = String::new();
+            body.read_line(&mut line).unwrap();
+            assert_eq!(line, want);
+            next.send(()).unwrap();
+        }
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn the_local_socket_asks_for_plain_answers() {
+        let path = std::env::temp_dir().join(format!("ev-gzip-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let task = std::thread::spawn(move || {
+            let mut conn = BufReader::new(listener.accept().unwrap().0);
+            let gzip = asks_gzip(&mut conn);
+            conn.get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .unwrap();
+            gzip
+        });
+        let mut text = String::new();
+        get(&Endpoint::Socket(path.clone()))
+            .body
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "ok");
+        assert!(!task.join().unwrap());
+        let _ = std::fs::remove_file(path);
     }
 }
