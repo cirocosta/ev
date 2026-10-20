@@ -35,14 +35,14 @@ struct State {
 /// tab. A list item's marker leads its text when the copy starts at or
 /// before it. It also says how the text aligns, which hit testing needs
 /// and which reading the window's text style for every text would cost.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Join {
     sep: Sep,
     item: Option<Item>,
     align: TextAlign,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 enum Sep {
     #[default]
     Block,
@@ -51,7 +51,7 @@ enum Sep {
 }
 
 /// A list item's marker: its number in an ordered list, at a depth.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Item {
     number: Option<u64>,
     depth: usize,
@@ -199,6 +199,9 @@ struct Frame {
     texts: Vec<LeafLayout>,
     /// How the next text built joins the copy, when not as a block.
     next: Option<Join>,
+    /// While a block built after the others fills the texts reserved
+    /// for it: where the next text goes, and where its texts end.
+    refill: Option<Range<usize>>,
 }
 
 thread_local! {
@@ -207,6 +210,18 @@ thread_local! {
     /// draws its texts as they are and only records them for hit tests
     /// and copies.
     static LIT: RefCell<Vec<ElementId>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The texts each scope held when last drawn, and how they join.
+    static DRAWN: RefCell<std::collections::HashMap<ElementId, Texts>> = RefCell::default();
+}
+
+/// The texts the scope `id` held when last drawn, for tests.
+#[cfg(test)]
+pub fn drawn(id: &ElementId) -> Option<Texts> {
+    DRAWN.with(|drawn| drawn.borrow().get(id).cloned())
 }
 
 /// How many scopes stay lit: one per window that holds a selection.
@@ -225,6 +240,9 @@ fn light(id: &ElementId) {
         lit.truncate(LIT_SCOPES);
     });
 }
+
+/// Texts of a selection, each with how it joins the copy.
+pub type Texts = Rc<[(SharedString, Join)]>;
 
 /// A text's place among a selection's texts.
 pub struct Slot(usize);
@@ -259,14 +277,68 @@ impl Selection {
     /// built later.
     pub fn reserve(&self, text: SharedString, join: Join) -> Slot {
         let mut frame = self.0.borrow_mut();
-        frame.texts.push(LeafLayout {
+        let leaf = LeafLayout {
             text,
             join,
             layout: TextLayout::default(),
             placed: false,
             row_offsets: Vec::new(),
-        });
+        };
+        if let Some(refill) = &mut frame.refill
+            && refill.start < refill.end
+        {
+            let at = refill.start;
+            refill.start += 1;
+            frame.texts[at] = leaf;
+            return Slot(at);
+        }
+        frame.texts.push(leaf);
         Slot(frame.texts.len() - 1)
+    }
+
+    /// Holds the places of `texts`, in reading order, for a block that
+    /// is built later, if at all.
+    pub fn reserve_all(&self, texts: &[(SharedString, Join)]) {
+        let mut frame = self.0.borrow_mut();
+        frame
+            .texts
+            .extend(texts.iter().map(|(text, join)| LeafLayout {
+                text: text.clone(),
+                join: *join,
+                layout: TextLayout::default(),
+                placed: false,
+                row_offsets: Vec::new(),
+            }));
+    }
+
+    /// The texts at `range` and how each joins the copy: what building a
+    /// block reserved, for `reserve_all` to hold again.
+    pub fn texts(&self, range: Range<usize>) -> Texts {
+        self.0.borrow().texts[range]
+            .iter()
+            .map(|leaf| (leaf.text.clone(), leaf.join))
+            .collect()
+    }
+
+    /// Whether a join waits for the next text built.
+    pub fn joining(&self) -> bool {
+        self.0.borrow().next.is_some()
+    }
+
+    /// Runs `build`, which builds a block whose texts `range` holds
+    /// already, after the scope's other texts: its texts take those
+    /// places instead of following the others.
+    pub fn refill<R>(&self, range: Range<usize>, build: impl FnOnce() -> R) -> R {
+        let next = {
+            let mut frame = self.0.borrow_mut();
+            frame.refill = Some(range);
+            frame.next.take()
+        };
+        let out = build();
+        let mut frame = self.0.borrow_mut();
+        frame.refill = None;
+        frame.next = next;
+        out
     }
 
     /// The element of the text at `slot`, laid out as `layout`.
@@ -664,6 +736,7 @@ pub fn scope_as(id: ElementId, build: impl FnOnce(Selection) -> AnyElement) -> S
         state: None,
         texts: Vec::new(),
         next: None,
+        refill: None,
     })));
     let child = build(selection.clone());
     Scope {
@@ -749,6 +822,11 @@ impl Element for Scope {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.child.prepaint(window, cx);
         self.selection.validate();
+        #[cfg(test)]
+        DRAWN.with(|drawn| {
+            let texts = self.selection.texts(0..self.selection.len());
+            drawn.borrow_mut().insert(self.id.clone(), texts);
+        });
         hitbox
     }
 

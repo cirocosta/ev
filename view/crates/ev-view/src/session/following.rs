@@ -169,6 +169,7 @@ impl SessionView {
         self.folds = Folds::default();
         self.replayed = false;
         self.markdown.borrow_mut().clear();
+        self.answer_texts.borrow_mut().clear();
         self.refs.borrow_mut().clear();
         self.tool_views.clear();
         self.children.clear();

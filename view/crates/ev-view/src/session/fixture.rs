@@ -104,7 +104,6 @@ pub fn image_session(turns: usize) -> Vec<Event> {
 }
 
 /// A session of `turns` turns, each a short question and `answer`.
-#[cfg(feature = "perf")]
 pub fn answer_session(turns: usize, answer: &str) -> Vec<Event> {
     let time = "2026-10-18T21:41:58Z";
     let mut values = vec![

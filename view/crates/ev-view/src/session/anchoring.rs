@@ -107,7 +107,8 @@ impl SessionView {
 
     /// An answer drawn block by block, each an anchor: a paragraph, a
     /// code block, or an item of a list. Commented blocks are underlined
-    /// with a hatch.
+    /// with a hatch. Without comments, a block is built only when a frame
+    /// lays it out, once its texts are known.
     pub(super) fn answer_blocks(
         &self,
         ix: usize,
@@ -119,45 +120,14 @@ impl SessionView {
         let id = crate::cards::hashed("answer-selection", key);
         crate::selection::scope_as(id, |selection| {
             // the answer's diagrams share one scale, though drawn block by block.
-            let diagrams = &diagrams
+            let diagrams = diagrams
                 .grouped(&[blocks.as_slice()])
                 .selectable(selection.clone());
-            let spot = |part| Spot {
-                entry: key.entry,
-                item: key.item,
-                part,
-            };
-            let mut n = 0;
-            let mut below = false;
-            let mut anchor = |part: Part, body: AnyElement| {
-                n += 1;
-                let (anchor, cards) = self.block_anchor(ix * 64 + n, spot(part), body, view);
-                below |= cards;
-                anchor
-            };
-            let mut column = Vec::with_capacity(blocks.len());
-            for (b, block) in blocks.iter().enumerate() {
-                let from = selection.len();
-                let child = match block {
-                    Block::List { start, items } => div()
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .children(items.iter().enumerate().map(|(i, item)| {
-                            let body = markdown::render_item(*start, i, item, diagrams);
-                            anchor(Part::Block(b, Some(i)), body.into_any_element())
-                        }))
-                        .into_any_element(),
-                    _ => anchor(
-                        Part::Block(b, None),
-                        markdown::render_block(block, diagrams),
-                    ),
-                };
-                column.push((child, from..selection.len()));
-            }
             // comment cards change heights as the reader writes them.
-            let width = self.list_width.get().filter(|_| !below);
-            let heights = width.map(|width| (heights_key(blocks, diagrams), column_width(width)));
+            let commented = self.answer_commented(key);
+            let width = self.list_width.get().filter(|_| !commented);
+            let stamp = heights_key(blocks, &diagrams);
+            let heights = width.map(|width| (stamp, column_width(width)));
             let keep = match self.reviewing.hovered.get() {
                 Some(Spot {
                     entry,
@@ -176,19 +146,144 @@ impl SessionView {
                 pending: self.shift.clone(),
             };
             let estimates = Rc::clone(blocks);
-            let mut out =
-                markdown::column::Column::new("blocks".into(), heights, Some(selection), keep)
-                    .guessed(
-                        move |b, width| markdown::estimate(&estimates[b], width),
-                        lean,
-                        Some(shift),
-                    );
-            for (child, slots) in column {
-                out.block(child, slots);
+            let mut out = markdown::column::Column::new(
+                "blocks".into(),
+                heights,
+                Some(selection.clone()),
+                keep,
+            )
+            .guessed(
+                move |b, width| markdown::estimate(&estimates[b], width),
+                lean,
+                Some(shift),
+            );
+            if commented {
+                self.commented_blocks(ix, key, blocks, &diagrams, &selection, view, &mut out);
+                return out.into_any_element();
+            }
+            let plain = Rc::new(PlainBlocks {
+                blocks: Rc::clone(blocks),
+                diagrams,
+                view: view.clone(),
+                hovered: Rc::clone(&self.reviewing.hovered),
+                ix,
+                key,
+            });
+            // a column laid out whole builds every block anyway.
+            let known = heights.and_then(|_| self.answer_texts(key, stamp, blocks.len()));
+            // with none known yet, every block builds now, and tells its own.
+            let mut learned =
+                (known.is_none() && heights.is_some()).then(|| Vec::with_capacity(blocks.len()));
+            let mut n = 0;
+            for (b, block) in blocks.iter().enumerate() {
+                let first = n;
+                n += match block {
+                    Block::List { items, .. } => items.len(),
+                    _ => 1,
+                };
+                let from = selection.len();
+                // a join left waiting crosses blocks: those build now.
+                let joined = selection.joining();
+                match known.as_ref().and_then(|k| k.blocks[b].clone()) {
+                    Some(range) if !joined => {
+                        let known = known.as_ref().expect("known texts");
+                        selection.reserve_all(&known.texts[range]);
+                        let plain = Rc::clone(&plain);
+                        out.later(
+                            Box::new(move || plain.block(b, first)),
+                            from..selection.len(),
+                        );
+                    }
+                    _ => {
+                        let child = plain.block(b, first);
+                        let to = selection.len();
+                        if let Some(learned) = &mut learned {
+                            learned.push((!joined && !selection.joining()).then_some(from..to));
+                        }
+                        out.block(child, from..to);
+                    }
+                }
+            }
+            if let Some(learned) = learned {
+                let texts = AnswerTexts {
+                    texts: selection.texts(0..selection.len()),
+                    blocks: learned,
+                };
+                self.answer_texts
+                    .borrow_mut()
+                    .insert(key, (stamp, Rc::new(texts)));
             }
             out.into_any_element()
         })
         .into_any_element()
+    }
+
+    /// Whether comments, or the composer, sit at blocks of the answer at
+    /// `key`.
+    fn answer_commented(&self, key: Key) -> bool {
+        let here = |spot: &Spot| {
+            (spot.entry, spot.item) == (key.entry, key.item) && matches!(spot.part, Part::Block(..))
+        };
+        self.reviewing.placement.at.keys().any(here)
+            || self
+                .reviewing
+                .composing
+                .as_ref()
+                .is_some_and(|c| here(&c.spot))
+    }
+
+    /// The texts the blocks of the answer at `key` reserved when all
+    /// were last built, while `stamp` says they still hold.
+    fn answer_texts(&self, key: Key, stamp: u64, count: usize) -> Option<Rc<AnswerTexts>> {
+        self.answer_texts
+            .borrow()
+            .get(&key)
+            .filter(|(at, texts)| *at == stamp && texts.blocks.len() == count)
+            .map(|(_, texts)| Rc::clone(texts))
+    }
+
+    /// The blocks of an answer with comments, each an anchor with its
+    /// cards under it, all built at once.
+    #[allow(clippy::too_many_arguments)]
+    fn commented_blocks(
+        &self,
+        ix: usize,
+        key: Key,
+        blocks: &[Block],
+        diagrams: &markdown::Diagrams,
+        selection: &crate::selection::Selection,
+        view: &Entity<Self>,
+        out: &mut markdown::column::Column,
+    ) {
+        let spot = |part| Spot {
+            entry: key.entry,
+            item: key.item,
+            part,
+        };
+        let mut n = 0;
+        let mut anchor = |part: Part, body: AnyElement| {
+            n += 1;
+            self.block_anchor(ix * 64 + n, spot(part), body, view).0
+        };
+        for (b, block) in blocks.iter().enumerate() {
+            let from = selection.len();
+            let child = match block {
+                Block::List { start, items } => div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .children(items.iter().enumerate().map(|(i, item)| {
+                        let body = markdown::render_item(*start, i, item, diagrams);
+                        anchor(Part::Block(b, Some(i)), body.into_any_element())
+                    }))
+                    .into_any_element(),
+                _ => anchor(
+                    Part::Block(b, None),
+                    markdown::render_block(block, diagrams),
+                ),
+            };
+            out.block(child, from..selection.len());
+        }
     }
 
     fn block_anchor(
@@ -379,6 +474,64 @@ fn with_below(anchor: comments::Anchor, below: Vec<AnyElement>) -> AnyElement {
         .into_any_element()
 }
 
+/// The texts the blocks of an answer reserve in its selection, and how
+/// each joins the copy, learned when every block was built.
+pub(super) struct AnswerTexts {
+    texts: crate::selection::Texts,
+    /// Each block's range of `texts`; `None` for a block that leaves a
+    /// join waiting for the next, or takes one, so it is always built.
+    blocks: Vec<Option<std::ops::Range<usize>>>,
+}
+
+/// What building a block of an answer without comments takes, kept for
+/// blocks a frame builds only when it lays them out.
+struct PlainBlocks {
+    blocks: Rc<Vec<Block>>,
+    diagrams: markdown::Diagrams,
+    view: Entity<SessionView>,
+    hovered: Rc<Cell<Option<Spot>>>,
+    ix: usize,
+    key: Key,
+}
+
+impl PlainBlocks {
+    /// Block `b` as an anchor, or a list of anchors, one per item, the
+    /// first of them anchor `first + 1`.
+    fn block(&self, b: usize, first: usize) -> AnyElement {
+        #[cfg(test)]
+        BUILT.set(BUILT.get() + 1);
+        let anchor = |n: usize, part: Part, body: AnyElement| {
+            let id = ElementId::NamedInteger("comment-block".into(), (self.ix * 64 + n) as u64);
+            let spot = Spot {
+                entry: self.key.entry,
+                item: self.key.item,
+                part,
+            };
+            anchor_at(&self.view, &self.hovered, id, spot, body, 24.).into_any_element()
+        };
+        match &self.blocks[b] {
+            Block::List { start, items } => div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .children(items.iter().enumerate().map(|(i, item)| {
+                    let body = markdown::render_item(*start, i, item, &self.diagrams);
+                    anchor(
+                        first + i + 1,
+                        Part::Block(b, Some(i)),
+                        body.into_any_element(),
+                    )
+                }))
+                .into_any_element(),
+            block => anchor(
+                first + 1,
+                Part::Block(b, None),
+                markdown::render_block(block, &self.diagrams),
+            ),
+        }
+    }
+}
+
 /// What the heights of an answer's blocks depend on at a width: the
 /// blocks, and which diagrams show their source.
 fn heights_key(blocks: &Rc<Vec<Block>>, diagrams: &markdown::Diagrams) -> u64 {
@@ -391,4 +544,126 @@ fn heights_key(blocks: &Rc<Vec<Block>>, diagrams: &markdown::Diagrams) -> u64 {
     sources.hash(&mut hasher);
     diagrams.refs.as_ref().map(Rc::as_ptr).hash(&mut hasher);
     hasher.finish()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Blocks of answers without comments built so far.
+    static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext, px};
+
+    use super::{BUILT, Key, SessionView};
+
+    /// An answer of `blocks` paragraphs, short lists and tables, each
+    /// with words of its own.
+    fn answer(blocks: usize) -> String {
+        (0..blocks)
+            .map(|b| match b % 6 {
+                2 => format!("- item {b} `a`\n- item {b} **b**"),
+                4 => format!("| head {b} | more |\n|---|---|\n| cell {b} | `x` |"),
+                _ => format!(
+                    "Paragraph {b} {}",
+                    "words to wrap the line ".repeat(1 + b % 9)
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    fn session<'a>(
+        cx: &'a mut TestAppContext,
+        answer: &str,
+    ) -> (gpui::Entity<SessionView>, &'a mut VisualTestContext) {
+        let batch: Vec<_> = super::super::fixture::answer_session(1, answer)
+            .into_iter()
+            .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
+            .collect();
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.apply(batch, cx);
+            let turns = view.turn_entries();
+            view.folds.open.extend(turns);
+            view.relayout(true);
+            view
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(600.)));
+        (view, cx)
+    }
+
+    /// Draws the transcript again, as a frame a column asks for does.
+    fn redraw(view: &gpui::Entity<SessionView>, cx: &mut VisualTestContext) {
+        view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    /// The texts of the answer's selection when last drawn.
+    fn texts(key: Key) -> Vec<(String, crate::selection::Join)> {
+        let id = crate::cards::hashed("answer-selection", key);
+        crate::selection::drawn(&id)
+            .expect("the answer drew")
+            .iter()
+            .map(|(text, join)| (text.to_string(), *join))
+            .collect()
+    }
+
+    /// Blocks that a frame does not lay out are not built, yet the
+    /// answer's selection holds every text in reading order, joined as
+    /// when every block was built.
+    #[gpui::test]
+    fn blocks_built_later_keep_every_text(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx, &answer(300));
+        let key = Key {
+            call: None,
+            entry: 0,
+            item: 1,
+        };
+        cx.update(|window, cx| window.draw(cx).clear());
+        let all = texts(key);
+        assert!(all.len() > 300, "texts: {}", all.len());
+        assert!(all.iter().any(|(t, _)| t == "cell 4"), "table cells");
+        let mut frames = 0;
+        while crate::markdown::column::asked() {
+            BUILT.set(0);
+            redraw(&view, cx);
+            assert_eq!(texts(key), all, "frame {frames}");
+            assert!(
+                BUILT.get() < 60,
+                "frame {frames} built {} blocks",
+                BUILT.get()
+            );
+            frames += 1;
+            assert!(frames < 100, "the column settles");
+        }
+        for step in 0..6 {
+            BUILT.set(0);
+            view.update(cx, |view, cx| {
+                view.list.scroll_by(px(-1500.));
+                view.panes.redraw_transcript(cx);
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            assert_eq!(texts(key), all, "scroll {step}");
+            assert!(
+                BUILT.get() < 30,
+                "scroll {step} built {} blocks",
+                BUILT.get()
+            );
+        }
+    }
 }

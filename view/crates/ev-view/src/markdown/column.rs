@@ -23,11 +23,7 @@ use crate::selection::Selection;
 /// The blocks of an answer, one above the other.
 pub struct Column {
     id: ElementId,
-    children: Vec<Option<AnyElement>>,
-    /// The selection texts each block holds, so that blocks out of view
-    /// take no part in hit tests.
-    slots: Vec<Range<usize>>,
-    selection: Option<Selection>,
+    blocks: Blocks,
     /// What the blocks' heights depend on besides their width, and the
     /// width of the list it is drawn in: heights are measured again
     /// whenever either changes, and the column is laid out whole every
@@ -102,9 +98,12 @@ impl Column {
     ) -> Self {
         Self {
             id,
-            children: Vec::new(),
-            slots: Vec::new(),
-            selection,
+            blocks: Blocks {
+                built: Vec::new(),
+                later: Vec::new(),
+                slots: Vec::new(),
+                selection,
+            },
             key,
             keep,
             estimate: None,
@@ -130,8 +129,59 @@ impl Column {
 
     /// Adds a block whose texts took the selection's `slots`.
     pub fn block(&mut self, child: AnyElement, slots: Range<usize>) {
-        self.children.push(Some(child));
-        self.slots.push(slots);
+        self.blocks.built.push(Some(child));
+        self.blocks.later.push(None);
+        self.blocks.slots.push(slots);
+    }
+
+    /// Adds a block that `build` makes only if a frame lays it out; its
+    /// texts hold the selection's `slots` already, and take them then.
+    pub fn later(&mut self, build: Box<dyn FnOnce() -> AnyElement>, slots: Range<usize>) {
+        self.blocks.built.push(None);
+        self.blocks.later.push(Some(build));
+        self.blocks.slots.push(slots);
+    }
+}
+
+/// The blocks' elements, each built when a frame first needs it.
+struct Blocks {
+    built: Vec<Option<AnyElement>>,
+    later: Vec<Option<Box<dyn FnOnce() -> AnyElement>>>,
+    /// The selection texts each block holds, so that blocks out of view
+    /// take no part in hit tests.
+    slots: Vec<Range<usize>>,
+    selection: Option<Selection>,
+}
+
+impl Blocks {
+    fn len(&self) -> usize {
+        self.built.len()
+    }
+
+    /// Block `ix`, built now if it was left for later.
+    fn get(&mut self, ix: usize) -> &mut AnyElement {
+        if self.built[ix].is_none()
+            && let Some(build) = self.later[ix].take()
+        {
+            let child = match &self.selection {
+                Some(selection) => selection.refill(self.slots[ix].clone(), build),
+                None => build(),
+            };
+            self.built[ix] = Some(child);
+        }
+        self.built[ix].as_mut().expect("a block")
+    }
+
+    fn take(&mut self, ix: usize) -> AnyElement {
+        self.get(ix);
+        self.built[ix].take().expect("a block")
+    }
+
+    /// Takes the texts of block `ix` out of hit tests: it was not drawn.
+    fn unplace(&self, ix: usize) {
+        if let Some(selection) = &self.selection {
+            selection.unplace(self.slots[ix].clone());
+        }
     }
 }
 
@@ -283,8 +333,7 @@ fn lay_alone(
 fn measure_far(
     far: &[(Pixels, usize, bool)],
     mut budget: Pixels,
-    children: &mut [Option<AnyElement>],
-    (selection, slots): (Option<&Selection>, &[Range<usize>]),
+    blocks: &mut Blocks,
     placed: &mut Placed,
     heights: &Rc<RefCell<Vec<Option<Pixels>>>>,
     width: Pixels,
@@ -301,7 +350,7 @@ fn measure_far(
         }
         let was = placed.heights[ix];
         budget -= was;
-        let child = children[ix].take().expect("a block");
+        let child = blocks.take(ix);
         let mut block = Measure {
             child,
             ix,
@@ -316,9 +365,7 @@ fn measure_far(
         );
         // texts that place themselves as they are laid out, such as code
         // and table cells, were not drawn: keep them out of hit tests.
-        if let Some(selection) = selection {
-            selection.unplace(slots[ix].clone());
-        }
+        blocks.unplace(ix);
         let now = heights.borrow()[ix].unwrap_or(was);
         placed.heights[ix] = now;
         placed.exact[ix] = true;
@@ -497,7 +544,7 @@ impl Element for Column {
     ) -> (LayoutId, Layout) {
         let id = id.expect("a column has an id");
         let scale = window.scale_factor();
-        let count = self.children.len();
+        let count = self.blocks.len();
         let view = window.viewport_size().height;
         let (keep, lean, key) = (self.keep, self.lean, self.key);
         let estimate = self.estimate.as_deref();
@@ -523,12 +570,10 @@ impl Element for Column {
         let (near, known, measure) = plan.unwrap_or_else(|| (vec![true; count], Vec::new(), false));
         let heights = Rc::new(RefCell::new(vec![None; count]));
         let parts = window.with_text_style(Some(text_style()), |window| {
-            self.children
-                .iter_mut()
-                .enumerate()
-                .map(|(ix, child)| {
+            (0..count)
+                .map(|ix| {
                     if near[ix] {
-                        let child = child.as_mut().expect("a block").request_layout(window, cx);
+                        let child = self.blocks.get(ix).request_layout(window, cx);
                         Part::Laid {
                             slot: slot(child, ix, &heights, window, cx),
                         }
@@ -584,10 +629,7 @@ impl Element for Column {
                 match part {
                     Part::Laid { slot } => {
                         let b = window.layout_bounds(*slot);
-                        self.children[ix]
-                            .as_mut()
-                            .expect("a block")
-                            .prepaint(window, cx);
+                        self.blocks.get(ix).prepaint(window, cx);
                         if self.keep == Some(ix) || (b.bottom() >= top && b.top() <= bottom) {
                             paint.push(ix);
                         }
@@ -598,12 +640,10 @@ impl Element for Column {
                             // scrolled further than a view since the last frame:
                             // lay it out alone here, and in place next frame.
                             missed = true;
-                            let child = self.children[ix].take().expect("a block");
+                            let child = self.blocks.take(ix);
                             alone.push(lay_alone(child, b, window, cx));
                         } else {
-                            if let Some(selection) = &self.selection {
-                                selection.unplace(self.slots[ix].clone());
-                            }
+                            self.blocks.unplace(ix);
                             let distance = (mask.top() - b.bottom()).max(b.top() - mask.bottom());
                             far.push((distance, ix, b.bottom() < mask.top()));
                         }
@@ -619,8 +659,7 @@ impl Element for Column {
         let estimated = self.estimate.is_some();
         let heights = layout.heights.clone();
         let width = bounds.size.width;
-        let children = &mut self.children;
-        let texts = (self.selection.as_ref(), self.slots.as_slice());
+        let blocks = &mut self.blocks;
         let (kept, unsure, moved) =
             window.with_element_state(id, |placed: Option<Placed>, window| {
                 let mut placed = placed.unwrap_or_default();
@@ -636,8 +675,7 @@ impl Element for Column {
                         moved = measure_far(
                             &far,
                             budget,
-                            children,
-                            texts,
+                            blocks,
                             &mut placed,
                             &heights,
                             width,
@@ -685,7 +723,7 @@ impl Element for Column {
     ) {
         window.with_text_style(Some(text_style()), |window| {
             for &ix in paint.iter() {
-                if let Some(child) = self.children[ix].as_mut() {
+                if let Some(child) = self.blocks.built[ix].as_mut() {
                     child.paint(window, cx);
                 }
             }
