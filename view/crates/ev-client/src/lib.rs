@@ -596,19 +596,27 @@ impl Client {
     }
 
     /// Returns a custom title to auto only if no newer edit replaced it.
+    /// A server that predates the condition refuses its unknown field.
     pub fn reset_title(&self, session: &str, expected: &ev_protocol::Edited) -> Result<(), Error> {
         #[derive(Serialize)]
         struct Reset<'a> {
             title: &'a str,
             if_title: &'a ev_protocol::Edited,
         }
-        self.post(
-            &format!("/v1/sessions/{session}/meta"),
-            &Reset {
-                title: "",
-                if_title: expected,
-            },
-        )
+        let reset = Reset {
+            title: "",
+            if_title: expected,
+        };
+        match self.post(&format!("/v1/sessions/{}/meta", escape(session)), &reset) {
+            Err(Error::Refused {
+                status: 400,
+                ref text,
+                ..
+            }) if text.contains("if_title") => Err(Error::Invalid(
+                "Update ev on this machine to replace a custom title".into(),
+            )),
+            result => result,
+        }
     }
 
     /// Regenerates the AI title and summary without changing personal
@@ -1029,6 +1037,25 @@ mod tests {
         let unknown = client.refresh_label("s").unwrap_err();
         assert_eq!(unknown.code(), Some("not_found"), "{unknown}");
         assert_eq!(client.refresh_label("s").unwrap().summary, "New");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn title_reset_tells_an_old_server() {
+        let body =
+            r#"{"error":"invalid request: json: unknown field \"if_title\"","code":"invalid"}"#;
+        let (endpoint, server) = serve(vec![format!(
+            "HTTP/1.1 400 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )]);
+        let client = Client::new(endpoint, "viewer");
+        let err = client
+            .reset_title("s", &ev_protocol::Edited::default())
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Update ev on this machine to replace a custom title"
+        );
         server.join().unwrap();
     }
 

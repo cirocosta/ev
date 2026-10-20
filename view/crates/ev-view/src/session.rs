@@ -157,6 +157,9 @@ pub struct SessionView {
     /// The refresh control whose area the pointer is over; controls are
     /// built only while hovered or refreshing.
     refresh_hover: Option<&'static str>,
+    /// A first click on the title's refresh armed replacing its custom
+    /// text; leaving the title disarms it.
+    replacing_title: bool,
     /// The title or description being edited.
     naming: Option<naming::Naming>,
     /// A field to edit once the replay is in, so that the editor starts
@@ -323,6 +326,7 @@ impl SessionView {
             label: None,
             refreshing_label: false,
             refresh_hover: None,
+            replacing_title: false,
             naming: None,
             pending_naming: None,
             named: ev_protocol::Meta::default(),

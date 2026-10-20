@@ -32,6 +32,8 @@ struct Section<'a> {
     /// Whether the Summary header shows its refresh control, and whether
     /// a refresh runs.
     summary_refresh: Option<bool>,
+    /// Whether a person set the title, which a Summary refresh keeps.
+    custom_title: bool,
 }
 
 impl Section<'_> {
@@ -60,7 +62,13 @@ impl Section<'_> {
                 header
                     .on_hover(SessionView::hover_refresh(SUMMARY, self.view))
                     .children(self.summary_refresh.map(|pending| {
-                        SessionView::refresh_label_button(SUMMARY, pending, self.view)
+                        SessionView::refresh_label_button(
+                            SUMMARY,
+                            pending,
+                            self.custom_title,
+                            false,
+                            self.view,
+                        )
                     }))
             })
             .child(icons::icon(Icon::chevron(open), 12., theme::faint()));
@@ -188,6 +196,7 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
         closed: d.closed,
         view,
         summary_refresh: d.summary_refresh,
+        custom_title: d.title.edited,
     };
     let summary = d.summary;
     let mut body = div()
