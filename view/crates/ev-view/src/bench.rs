@@ -28,7 +28,28 @@ use crate::perf::cpu;
 
 mod alloc;
 mod history;
+#[cfg(feature = "alloc-sites")]
 mod sites;
+/// Without the `alloc-sites` feature, sampling is off and costs the
+/// counting allocator nothing.
+#[cfg(not(feature = "alloc-sites"))]
+mod sites {
+    pub fn start() -> bool {
+        if std::env::var_os("EV_ALLOC_SITES").is_some() {
+            eprintln!("ev-view perf: EV_ALLOC_SITES needs --features alloc-sites");
+            std::process::exit(2);
+        }
+        false
+    }
+    pub const fn on() -> bool {
+        false
+    }
+    pub fn timing(_: bool) {}
+    pub fn report(_: &str, _: bool) {}
+    pub fn alloc(_: usize) {}
+    pub fn realloc(_: usize, _: usize) {}
+    pub fn free() {}
+}
 
 /// How much slower than the baseline a case's p95 may get.
 const TOLERANCE: f64 = 0.30;

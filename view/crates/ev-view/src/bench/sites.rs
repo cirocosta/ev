@@ -1,15 +1,16 @@
-//! Where a case allocates: `EV_ALLOC_SITES=N ev-view perf CASE...`
-//! captures the stack of every Nth allocation made while a [`Timer`]
-//! runs, then prints each case's top call sites by count and by bytes,
-//! split by owner (ev-view's crates, gpui, taffy, others), and the
-//! frees and reallocations of its timed spans. It runs one round after the
-//! warmup and exits. Sampling slows the case, so its timings mean
-//! nothing; its allocation counts move by the few the sampler makes.
+//! Where a case allocates: `EV_ALLOC_SITES=N ev-view perf CASE...`,
+//! built with `--features alloc-sites`, captures the stack of every
+//! Nth allocation made while a [`Timer`] runs, then prints each case's
+//! top call sites by count and by bytes, split by owner (ev-view's
+//! crates, gpui, taffy, others), and the frees and reallocations of its
+//! timed spans. It runs one round after the warmup and exits. Sampling
+//! slows the case, so its timings mean nothing; its allocation counts
+//! move by the few the sampler makes.
 //!
 //! Release builds keep only symbol names, so a function inlined into
-//! its caller counts as the caller. For inlined frames, build with
-//! `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` (into another
-//! target directory: it rebuilds everything).
+//! its caller counts as the caller. For inlined frames and `file:line`,
+//! build with `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` (into
+//! another target directory: it rebuilds everything).
 //!
 //! [`Timer`]: super::Timer
 #![allow(unsafe_code)]
@@ -108,7 +109,7 @@ fn timed() -> Option<Stats> {
         .filter(|s| s.timing && !s.inside)
 }
 
-// kept out of the allocator's fast path, which runs with sampling off.
+// kept out of the allocator's fast path, which runs while sampling is off.
 #[cold]
 #[inline(never)]
 pub fn alloc(bytes: usize) {
@@ -129,7 +130,7 @@ pub fn alloc(bytes: usize) {
     }
 }
 
-// kept out of the allocator's fast path, which runs with sampling off.
+// kept out of the allocator's fast path, which runs while sampling is off.
 #[cold]
 #[inline(never)]
 pub fn realloc(old: usize, new: usize) {
@@ -142,7 +143,7 @@ pub fn realloc(old: usize, new: usize) {
     alloc(new);
 }
 
-// kept out of the allocator's fast path, which runs with sampling off.
+// kept out of the allocator's fast path, which runs while sampling is off.
 #[cold]
 #[inline(never)]
 pub fn free() {

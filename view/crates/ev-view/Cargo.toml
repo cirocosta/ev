@@ -29,7 +29,10 @@ gpui = { workspace = true, features = ["test-support"] }
 
 [features]
 # the `ev-view perf` command, which make view-perf runs.
-perf = ["dep:backtrace"]
+perf = []
+# `EV_ALLOC_SITES=N ev-view perf`: the call sites of sampled allocations
+# (bench/sites.rs). apart from perf, so its checks cost perf runs nothing.
+alloc-sites = ["perf", "dep:backtrace"]
 # gpui's own spans (draw, present, event dispatch) in EV_VIEW_TRACE
 # traces: routes them to `tracing`, which gpui already builds, and
 # perf/gpui_spans.rs passes them on. off by default: the spans cost
