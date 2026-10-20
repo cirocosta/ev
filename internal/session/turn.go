@@ -95,10 +95,7 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 	if err != nil {
 		return usage, err
 	}
-	tools, closeTools, err := s.turnTools(ctx, runtime, info)
-	if err != nil {
-		return usage, err
-	}
+	tools, closeTools := s.turnTools(info)
 	defer closeTools()
 	host := &turn{s: s}
 	call := tool.Call{

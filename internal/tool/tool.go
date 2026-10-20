@@ -44,7 +44,9 @@ type Result struct {
 // Set is the tools of one session.
 type Set struct {
 	tools []Tool
-	mcp   *mcp.Manager
+	// mcp and mcpTools serve one turn's MCP servers; see WithMCP.
+	mcp      *mcp.Manager
+	mcpTools []Tool
 }
 
 // New returns the tools for a session in dir whose commands run through
@@ -73,10 +75,7 @@ func (s *Set) Specs() []llm.ToolSpec {
 	for _, t := range s.tools {
 		specs = append(specs, t.Spec)
 	}
-	if s.mcp != nil {
-		specs = append(specs, s.mcp.Definitions()...)
-	}
-	return specs
+	return append(specs, s.mcpSpecs()...)
 }
 
 // Effect returns what call would change, or "" when it only reads.

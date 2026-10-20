@@ -294,3 +294,42 @@ func TestMCPExternalRuntimeIgnoresMalformedConfiguration(t *testing.T) {
 		t.Fatalf("external runtime touched MCP config: %+v", end)
 	}
 }
+
+func TestMCPForeignProjectFileLeavesNativeTurnsAlone(t *testing.T) {
+	h := newHarness(t, say("done"))
+	h.manager.deps.ConfigDir = t.TempDir()
+	foreign := `{"mcpServers":{"x":{"type":"stdio","command":"x"}}}`
+	if err := os.WriteFile(filepath.Join(h.dir, ".mcp.json"), []byte(foreign), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := h.create(event.Ask)
+	sub := subscribe(t, s)
+	submit(t, s, "a", event.Queue, "hi")
+	if end := await(t, sub, event.TypeTurnEnd).TurnEnd; end.Status != event.Done {
+		t.Fatalf("end = %+v", end)
+	}
+	for _, tool := range h.model.request(0).Tools {
+		if strings.HasPrefix(tool.Name, "mcp") {
+			t.Fatalf("advertised %s without usable servers", tool.Name)
+		}
+	}
+}
+
+func TestMCPBrokenProfileIsReportedBySearch(t *testing.T) {
+	h := newHarness(t, call("mcp_search", `{"query":""}`), say("done"))
+	h.manager.deps.ConfigDir = t.TempDir()
+	path := filepath.Join(h.manager.deps.ConfigDir, "mcp.json")
+	if err := os.WriteFile(path, []byte(`{"servers":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := h.create(event.Ask)
+	sub := subscribe(t, s)
+	submit(t, s, "a", event.Queue, "search")
+	if end := await(t, sub, event.TypeTurnEnd).TurnEnd; end.Status != event.Done {
+		t.Fatalf("end = %+v", end)
+	}
+	messages := h.model.request(1).Messages
+	if last := messages[len(messages)-1]; !strings.Contains(last.Text, path) {
+		t.Fatalf("search result = %+v", last)
+	}
+}

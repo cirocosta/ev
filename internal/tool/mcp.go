@@ -4,21 +4,35 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/mcp"
 )
 
 // WithMCP gives this turn its own discovery tools and selected schemas.
+// Nothing reads MCP configuration until a model request lists the tools,
+// so runtimes with tools of their own never touch it.
 func (s *Set) WithMCP(manager *mcp.Manager) *Set {
-	if manager == nil || !manager.Available() {
+	if manager == nil {
 		return s
 	}
 	out := *s
-	out.tools = append(slices.Clone(s.tools), mcpSearch(manager), mcpSelect(manager))
 	out.mcp = manager
+	out.mcpTools = []Tool{mcpSearch(manager), mcpSelect(manager)}
 	return &out
+}
+
+// mcpSpecs lists the discovery tools and the schemas selected so far.
+func (s *Set) mcpSpecs() []llm.ToolSpec {
+	if s.mcp == nil || !s.mcp.Available() {
+		return nil
+	}
+	specs := []llm.ToolSpec{}
+	for _, t := range s.mcpTools {
+		specs = append(specs, t.Spec)
+	}
+	return append(specs, s.mcp.Definitions()...)
 }
 
 func mcpSearch(manager *mcp.Manager) Tool {
@@ -81,6 +95,11 @@ func mcpSelect(manager *mcp.Manager) Tool {
 func (s *Set) mcpTool(name string) (Tool, bool) {
 	if s.mcp == nil {
 		return Tool{}, false
+	}
+	for _, t := range s.mcpTools {
+		if t.Spec.Name == name {
+			return t, true
+		}
 	}
 	server, remote, ok := s.mcp.Lookup(name)
 	if !ok {

@@ -19,6 +19,8 @@ import (
 type MCPList struct {
 	Servers []mcp.Entry  `json:"servers"`
 	Health  []mcp.Health `json:"health,omitempty"`
+	// Problem says why the project's .mcp.json adds no servers.
+	Problem string `json:"problem,omitempty"`
 }
 
 // MCPMutation changes profile configuration or exact-fingerprint project trust.
@@ -66,20 +68,40 @@ func (h *handler) listMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	config := h.mcpConfig(r)
-	entries, err := config.List(r.Context())
+	result, err := h.mcpListing(r.Context(), config)
 	if err != nil {
-		mcpFailure(w)
+		h.mcpFailure(w, err)
 		return
 	}
-	result := MCPList{Servers: entries}
 	if connect == "1" {
 		result.Health, err = h.probeMCP(r.Context(), config)
 		if err != nil {
-			mcpFailure(w)
+			h.mcpFailure(w, err)
 			return
 		}
 	}
 	reply(w, result)
+}
+
+// mcpListing lists the servers sessions can use and, for local callers,
+// why the project file adds none.
+func (h *handler) mcpListing(ctx context.Context, config mcp.Config) (MCPList, error) {
+	entries, err := config.Usable(ctx)
+	if err != nil {
+		return MCPList{}, err
+	}
+	result := MCPList{Servers: entries}
+	if !h.trusted {
+		// a fingerprint hashes literal header values; only trust needs it.
+		for i := range result.Servers {
+			result.Servers[i].Fingerprint = ""
+		}
+		return result, nil
+	}
+	if _, err := config.List(ctx); err != nil {
+		result.Problem = err.Error()
+	}
+	return result, nil
 }
 
 func (h *handler) probeMCP(ctx context.Context, config mcp.Config) ([]mcp.Health, error) {
@@ -101,9 +123,9 @@ func (h *handler) showMCP(w http.ResponseWriter, r *http.Request) {
 	if !h.mcpLocal(w) {
 		return
 	}
-	entries, err := h.mcpConfig(r).List(r.Context())
+	entries, err := h.mcpConfig(r).Usable(r.Context())
 	if err != nil {
-		mcpFailure(w)
+		h.mcpFailure(w, err)
 		return
 	}
 	for _, entry := range entries {
@@ -129,7 +151,7 @@ func (h *handler) mutateMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = applyMCP(r.Context(), h.mcpConfig(r), request); err != nil {
-		mcpFailure(w)
+		h.mcpFailure(w, err)
 		return
 	}
 	reply(w, json.RawMessage(`{}`))
@@ -160,13 +182,13 @@ func applyMCP(ctx context.Context, c mcp.Config, r MCPMutation) error {
 	}
 }
 
-func mcpFailure(w http.ResponseWriter) {
-	fail(
-		w,
-		400,
-		CodeInvalid,
-		errors.New("MCP operation failed; inspect the local configuration and current fingerprint"),
-	)
+// mcpFailure tells local callers what failed; errors carry paths and
+// definitions, never credentials. Remote callers get a generic error.
+func (h *handler) mcpFailure(w http.ResponseWriter, err error) {
+	if !h.trusted {
+		err = errors.New("MCP operation failed; inspect the configuration on its machine")
+	}
+	fail(w, 400, CodeInvalid, err)
 }
 
 func readMCPFile(workspace, path string) (mcp.Server, error) {

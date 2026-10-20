@@ -185,3 +185,28 @@ func TestConfigRejectCaseAliasedFields(t *testing.T) {
 		}
 	}
 }
+
+// Claude Code and other tools keep their own .mcp.json; ev turns ignore a
+// project file they cannot use, while management still reports it.
+func TestUsableIgnoresForeignProjectFile(t *testing.T) {
+	ctx := context.Background()
+	c := testConfig(t)
+	if e := c.Save(ctx, "mine", Server{Transport: "stdio", Command: "/bin/true"}); e != nil {
+		t.Fatal(e)
+	}
+	foreign := `{"mcpServers":{"x":{"type":"stdio","command":"x"}}}`
+	if e := os.WriteFile(
+		filepath.Join(c.Workspace, ".mcp.json"),
+		[]byte(foreign),
+		0o644,
+	); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := c.List(ctx); e == nil || !strings.Contains(e.Error(), ".mcp.json") {
+		t.Fatalf("strict list error = %v", e)
+	}
+	list, e := c.Usable(ctx)
+	if e != nil || len(list) != 1 || list[0].Name != "mine" {
+		t.Fatalf("usable = %v, %v", list, e)
+	}
+}
