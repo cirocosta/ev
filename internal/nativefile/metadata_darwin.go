@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"sync"
 	"syscall"
 
@@ -12,12 +11,14 @@ import (
 )
 
 var aclAPI struct {
-	once  sync.Once
-	err   error
-	get   func(int32, int32) uintptr
+	once sync.Once
+	err  error
+	// get is called through SyscallN, which reads errno right after the
+	// call returns; a later __error call could see errno that a signal
+	// handler overwrote in between.
+	get   uintptr
 	entry func(uintptr, int32, *uintptr) int32
 	free  func(uintptr) int32
-	errno func() *int32
 }
 
 func loadACL() {
@@ -26,10 +27,12 @@ func loadACL() {
 		aclAPI.err = err
 		return
 	}
-	purego.RegisterLibFunc(&aclAPI.get, lib, "acl_get_fd_np")
+	aclAPI.get, aclAPI.err = purego.Dlsym(lib, "acl_get_fd_np")
+	if aclAPI.err != nil {
+		return
+	}
 	purego.RegisterLibFunc(&aclAPI.entry, lib, "acl_get_entry")
 	purego.RegisterLibFunc(&aclAPI.free, lib, "acl_free")
-	purego.RegisterLibFunc(&aclAPI.errno, lib, "__error")
 }
 
 func extraMetadata(f *os.File, st *syscall.Stat_t) error {
@@ -40,11 +43,8 @@ func extraMetadata(f *os.File, st *syscall.Stat_t) error {
 	if aclAPI.err != nil {
 		return aclAPI.err
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	acl := aclAPI.get(int32(f.Fd()), 0x100)
+	acl, errno := getACL(int32(f.Fd()))
 	if acl == 0 {
-		errno := syscall.Errno(*aclAPI.errno())
 		if errno == syscall.ENOENT {
 			return nil
 		}
@@ -56,4 +56,20 @@ func extraMetadata(f *os.File, st *syscall.Stat_t) error {
 		return errors.New("files with ACLs cannot be edited")
 	}
 	return nil
+}
+
+// getACL reads the extended ACL of fd, again when a signal (such as the
+// runtime's preemption) interrupts the read.
+func getACL(fd int32) (uintptr, syscall.Errno) {
+	for {
+		acl, _, r := purego.SyscallN(aclAPI.get, uintptr(fd), 0x100)
+		if acl != 0 {
+			return acl, 0
+		}
+		// errno is a C int; the trampoline loads 64 bits on arm64.
+		errno := syscall.Errno(uint32(r))
+		if errno != syscall.EINTR {
+			return 0, errno
+		}
+	}
 }
