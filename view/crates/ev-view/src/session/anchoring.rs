@@ -133,7 +133,7 @@ impl SessionView {
                     .flex_col()
                     .gap_1p5()
                     .children(items.iter().enumerate().map(|(i, item)| {
-                        let body = markdown::list_item(*start, i, markdown::render(item, diagrams));
+                        let body = markdown::render_item(*start, i, item, diagrams);
                         anchor(Part::Block(b, Some(i)), body.into_any_element())
                     }))
                     .into_any_element(),

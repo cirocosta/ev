@@ -17,7 +17,7 @@ use gpui::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-use crate::selection::Selection;
+use crate::selection::{Join, Selection};
 use crate::{diagram, selection, theme};
 
 mod code_text;
@@ -591,6 +591,8 @@ pub struct Diagrams {
     /// message's blocks are drawn.
     group: Rc<[u64]>,
     selection: Option<Selection>,
+    /// How many lists deep the blocks drawn now are, for a copy's markers.
+    depth: usize,
 }
 
 impl Diagrams {
@@ -608,6 +610,7 @@ impl Diagrams {
             refs: None,
             group: Rc::new([]),
             selection: None,
+            depth: 0,
         }
     }
 
@@ -834,9 +837,10 @@ fn diagram_panel(source: &str, hash: u64, diagrams: &Diagrams) -> AnyElement {
 }
 
 fn selectable_text(text: &str, diagrams: &Diagrams) -> AnyElement {
-    let styled = StyledText::new(text.to_string());
+    let text = SharedString::from(text.to_string());
+    let styled = StyledText::new(text.clone());
     match &diagrams.selection {
-        Some(selection) => selection.text(styled, text.to_string()),
+        Some(selection) => selection.text(styled, text, selection.join()),
         None => styled.into_any_element(),
     }
 }
@@ -864,9 +868,29 @@ fn list(start: Option<u64>, items: &[Vec<Block>], diagrams: &Diagrams) -> AnyEle
             items
                 .iter()
                 .enumerate()
-                .map(|(index, item)| list_item(start, index, render(item, diagrams))),
+                .map(|(index, item)| render_item(start, index, item, diagrams)),
         )
         .into_any_element()
+}
+
+/// Item `index` of a list with its marker; a copy puts the item on a
+/// line of its own, marked as drawn.
+pub fn render_item(
+    start: Option<u64>,
+    index: usize,
+    item: &[Block],
+    diagrams: &Diagrams,
+) -> gpui::Div {
+    let Some(selection) = &diagrams.selection else {
+        return list_item(start, index, render(item, diagrams));
+    };
+    let number = start.map(|first| first + index as u64);
+    selection.join_next(Join::item(number, index == 0, diagrams.depth));
+    let nested = Diagrams {
+        depth: diagrams.depth + 1,
+        ..diagrams.clone()
+    };
+    list_item(start, index, render(item, &nested))
 }
 
 /// Item `index` of a list that starts at `start`, with its marker.
@@ -947,21 +971,28 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         .filter(|(_, span)| *span == Span::Code)
         .map(|(range, _)| range.clone())
         .collect();
+    // one shared copy of the text serves both the drawing and a copy.
+    let shared = SharedString::from(inline.text.clone());
+    // take the join now: code text builds its element at layout.
+    let selection = diagrams
+        .selection
+        .clone()
+        .map(|selection| (selection.join(), selection));
     if code.is_empty() {
-        let text = StyledText::new(inline.text.clone()).with_highlights(highlights);
+        let text = StyledText::new(shared.clone()).with_highlights(highlights);
         let layout = text.layout().clone();
         let element = match (&diagrams.refs, ref_ranges(inline)) {
             (Some(refs), ranges) if !ranges.is_empty() => {
                 let child =
                     interactive_refs(inline, text, refs, ranges, diagrams.selection.clone())
                         .into_any_element();
-                match &diagrams.selection {
-                    Some(selection) => selection.styled(inline.text.clone().into(), child, layout),
+                match &selection {
+                    Some((join, selection)) => selection.styled(shared, child, layout, *join),
                     None => child,
                 }
             }
-            _ => match &diagrams.selection {
-                Some(selection) => selection.text(text, inline.text.clone()),
+            _ => match &selection {
+                Some((join, selection)) => selection.text(text, shared, *join),
                 None => text.into_any_element(),
             },
         };
@@ -969,21 +1000,21 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
     }
     let inline = inline.clone();
     let refs = diagrams.refs.clone();
-    let selection = diagrams.selection.clone();
     let fills = code.clone();
     let text = code_text::CodeText::new(fills, move |style| {
         let runs = code_runs(&inline.text, style, &highlights, &code);
-        let text = StyledText::new(inline.text.clone()).with_runs(runs);
+        let text = StyledText::new(shared.clone()).with_runs(runs);
         let layout = text.layout().clone();
         let element = match (&refs, ref_ranges(&inline)) {
             (Some(refs), ranges) if !ranges.is_empty() => {
-                interactive_refs(&inline, text, refs, ranges, selection.clone()).into_any_element()
+                let selection = selection.as_ref().map(|(_, selection)| selection.clone());
+                interactive_refs(&inline, text, refs, ranges, selection).into_any_element()
             }
             _ => text.into_any_element(),
         };
         let element = match &selection {
-            Some(selection) => {
-                selection.styled(inline.text.clone().into(), element, layout.clone())
+            Some((join, selection)) => {
+                selection.styled(shared.clone(), element, layout.clone(), *join)
             }
             None => element,
         };
@@ -1159,7 +1190,27 @@ mod tests {
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),
             Some(
-                "Before.\n\necho hello\necho world\n\nName\n\nValue\n\nalpha\n\nbeta\n\nAfter."
+                "Before.\n\necho hello\necho world\n\nName\tValue\nalpha\tbeta\n\nAfter."
+                    .into()
+            )
+        );
+    }
+
+    #[gpui::test]
+    fn dragging_markdown_copies_lists_with_their_markers(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
+            blocks: parse(
+                "Steps:\n\n1. Build\n2. Test:\n   - unit\n   - live\n\n- one\n- two\n\nDone.",
+            ),
+            diagrams: Diagrams::default(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        drag_markdown(cx, (0., 5.), (700., 700.));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(
+                "Steps:\n\n1. Build\n2. Test:\n  - unit\n  - live\n\n- one\n- two\n\nDone."
                     .into()
             )
         );
