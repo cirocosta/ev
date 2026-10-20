@@ -468,10 +468,11 @@ fn tool_icon(name: &str) -> Icon {
         "read_file" => Icon::FileText,
         "write_file" | "edit_file" => Icon::FilePen,
         "glob_files" => Icon::Folder,
-        "grep_files" => Icon::Search,
+        "grep_files" | "mcp_search" => Icon::Search,
         "subagent" => Icon::Users,
         "machines" => Icon::Server,
         "memory" => Icon::Bookmark,
+        other if other == "mcp_select_tool" || other.starts_with("mcp__") => Icon::Plug,
         _ => Icon::CircleCheck,
     }
 }
@@ -482,7 +483,6 @@ fn mark(status: &Status, icon: Icon) -> Div {
     let (icon, color) = match status {
         Status::Done | Status::Background(_) => (icon, theme::faint()),
         Status::Running => (Icon::Loader, theme::accent()),
-        Status::Pending => (Icon::Circle, theme::faint()),
         Status::Failed(_) => (icon, theme::danger()),
     };
     div()
@@ -597,17 +597,10 @@ pub fn tool(
     let result = tool.result.as_ref();
     let mut line = call_line(ElementId::NamedInteger("tool".into(), row as u64))
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
-        .child(mark(
-            status,
-            if tools::is_mcp(&tool.call) {
-                Icon::Circle
-            } else {
-                tool_icon(&tool.call.name)
-            },
-        ))
+        .child(mark(status, tool_icon(&tool.call.name)))
         .child(call_text(
             &tool.call.name,
-            tools::display_verb(tool),
+            tools::call_verb(&tool.call, result),
             tools::display_hint(tool),
             color,
         ))
@@ -635,7 +628,6 @@ pub fn tool(
     let detail = match status {
         Status::Failed(why) => Some(div().text_color(theme::danger()).child(why.clone())),
         Status::Background(_) => Some(div().text_color(theme::faint()).child(status.label())),
-        Status::Pending => Some(div().text_color(theme::faint()).child("pending")),
         Status::Running | Status::Done => None,
     };
     if let Some(detail) = detail {
@@ -654,14 +646,14 @@ pub fn tool(
         };
         card = card.child(expanded_body(body, row, shown.full, show_all));
         if tools::is_mcp(&tool.call) {
-            card = card.child(mcp_copy_controls(key, view));
+            card = card.child(mcp_copy_controls(key, result.is_some(), view));
         }
     }
     card.into_any_element()
 }
 
 // resolve originals only on demand; previews must not retain full payload copies.
-fn mcp_copy_controls(key: Key, view: &Entity<SessionView>) -> Div {
+fn mcp_copy_controls(key: Key, has_result: bool, view: &Entity<SessionView>) -> Div {
     div()
         .ml(px(MARK_WIDTH))
         .flex()
@@ -673,6 +665,7 @@ fn mcp_copy_controls(key: Key, view: &Entity<SessionView>) -> Div {
                 (false, "Copy original result"),
             ]
             .into_iter()
+            .filter(|(arguments, _)| *arguments || has_result)
             .map(|(arguments, label)| {
                 let view = view.clone();
                 link_button(hashed("mcp-copy-original", (key, arguments)))
@@ -1006,9 +999,7 @@ pub fn run(
 ) -> AnyElement {
     let view = view.clone();
     let status = run_status(calls, running);
-    let last = calls
-        .last()
-        .filter(|_| running && !calls.iter().any(|c| tools::is_mcp(&c.call)));
+    let last = calls.last().filter(|_| running);
     let line = call_line(ElementId::NamedInteger("run".into(), row as u64))
         .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_run(key, cx)))
         .child(mark(&status, Icon::ListChecks))
@@ -1021,7 +1012,7 @@ pub fn run(
     let line = if let Some(call) = last {
         line.child(div().ml_2().min_w_0().child(call_text(
             &call.call.name,
-            tools::display_verb(call),
+            tools::verb(&call.call.name),
             tools::display_hint(call),
             theme::faint(),
         )))
@@ -1032,57 +1023,12 @@ pub fn run(
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
-                .child(run_label(calls)),
+                .child(tools::tally(calls.iter().map(|c| c.call.name.as_str()))),
         )
         .children(tests_tally(calls))
         .children(details(sums(calls)))
     };
     line.child(disclosure(open)).into_any_element()
-}
-
-fn pending_mcp(calls: &[&ToolCallItem]) -> usize {
-    calls
-        .iter()
-        .filter(|c| tools::is_mcp(&c.call) && c.result.is_none())
-        .count()
-}
-
-fn run_label(calls: &[&ToolCallItem]) -> String {
-    if !calls.iter().any(|c| tools::is_mcp(&c.call)) {
-        return tools::tally(calls.iter().map(|c| c.call.name.as_str()));
-    }
-    let pending = calls.iter().filter(|c| c.result.is_none()).count();
-    let failed = calls
-        .iter()
-        .filter(|c| {
-            c.result.is_some()
-                && matches!(tools::status(&c.call, c.result.as_ref()), Status::Failed(_))
-        })
-        .count();
-    let completed = calls.len() - pending - failed;
-    let ordinary = tools::tally(
-        calls
-            .iter()
-            .filter(|c| !tools::is_mcp(&c.call))
-            .map(|c| c.call.name.as_str()),
-    );
-    let mut names = Vec::new();
-    for call in calls.iter().filter(|c| tools::is_mcp(&c.call)) {
-        let name = tools::display_name(call);
-        if !names.contains(&name) {
-            names.push(name);
-        }
-        if names.len() == 3 {
-            break;
-        }
-    }
-    let names = names.join(", ");
-    let tally = if ordinary.is_empty() {
-        String::new()
-    } else {
-        format!("; {ordinary}")
-    };
-    format!("{completed} completed, {failed} failed, {pending} pending{tally}; MCP: {names}")
 }
 
 /// The tests a run ran, such as `, ran 40 tests, 2 failed`, with the
@@ -1118,12 +1064,6 @@ fn run_status(calls: &[&ToolCallItem], running: bool) -> Status {
         .rev()
         .find(|c| c.call.name == "shell")
         .is_some_and(|c| matches!(tools::status(&c.call, c.result.as_ref()), Status::Failed(_)));
-    if erred && calls.iter().any(|c| tools::is_mcp(&c.call)) {
-        return Status::Failed(String::new());
-    }
-    if pending_mcp(calls) > 0 {
-        return Status::Pending;
-    }
     let last = calls.last().filter(|_| running);
     match (last, erred || ended_failing) {
         (Some(_), _) => Status::Running,
@@ -1709,18 +1649,17 @@ mod tests {
     }
 
     #[test]
-    fn queued_remote_group_is_neutral_and_does_not_expose_arguments() {
+    fn remote_group_runs_like_others_and_hides_arguments() {
         let (first, queued) = (remote("first"), remote("queued"));
         let calls = [&first, &queued];
-        assert_eq!(run_status(&calls, true), Status::Pending);
-        // an approval after this group does not complete its unresolved calls.
-        assert_eq!(run_status(&calls, false), Status::Pending);
+        assert_eq!(run_status(&calls, true), Status::Running);
         assert_eq!(
-            run_label(&calls),
-            "0 completed, 0 failed, 2 pending; MCP: lookup on team"
+            tools::tally(calls.iter().map(|c| c.call.name.as_str())),
+            "called 2 MCP tools"
         );
-        assert!(!run_label(&calls).contains("private"));
-        assert!(!tools::display_verb(&queued).contains("Running"));
+        assert_eq!(tools::display_hint(&queued), "lookup on team");
+        assert_eq!(tool_icon(&queued.call.name), Icon::Plug);
+        assert_eq!(tool_icon("mcp_search"), Icon::Search);
     }
 
     #[test]
@@ -1782,63 +1721,6 @@ mod tests {
             approval.tool = name.into();
             approval.call_id = "wrong".into();
             assert_eq!(approval_hint(&turn, &approval), None);
-        }
-    }
-
-    #[test]
-    fn mixed_group_counts_outcomes_and_keeps_failure_visible_while_pending() {
-        let mut failed = remote("failed");
-        failed.result = Some(ToolResult {
-            time: failed.time,
-            text: "error".into(),
-            failed: true,
-            interrupted: false,
-            facts: None,
-            run: None,
-        });
-        let mut interrupted = failed.clone();
-        interrupted.result.as_mut().unwrap().failed = false;
-        interrupted.result.as_mut().unwrap().interrupted = true;
-        let mut completed = failed.clone();
-        completed.result.as_mut().unwrap().failed = false;
-        let mut ordinary = remote("file");
-        ordinary.call.name = "read_file".into();
-        ordinary.mcp = None;
-        let queued = remote("queued");
-        let calls = [&failed, &interrupted, &completed, &ordinary, &queued];
-        assert_eq!(
-            run_label(&calls),
-            "1 completed, 2 failed, 2 pending; read 1 file; MCP: lookup on team"
-        );
-        assert!(matches!(run_status(&calls, true), Status::Failed(_)));
-        assert!(matches!(
-            run_status(&[&interrupted, &queued], true),
-            Status::Failed(_)
-        ));
-    }
-
-    #[test]
-    fn ordinary_group_stays_running_after_an_earlier_error() {
-        let mut errored = remote("errored");
-        errored.call.name = "read_file".into();
-        errored.mcp = None;
-        errored.result = Some(ToolResult {
-            time: errored.time,
-            text: "unavailable".into(),
-            failed: true,
-            interrupted: false,
-            facts: None,
-            run: None,
-        });
-        let mut running = errored.clone();
-        running.call.name = "shell".into();
-        running.result = None;
-        for interrupted in [false, true] {
-            let result = errored.result.as_mut().unwrap();
-            result.failed = !interrupted;
-            result.interrupted = interrupted;
-            assert_eq!(run_status(&[&errored, &running], true), Status::Running);
-            assert!(matches!(run_status(&[&errored], false), Status::Failed(_)));
         }
     }
 

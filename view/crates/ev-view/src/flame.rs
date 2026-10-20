@@ -502,7 +502,7 @@ fn step_node(
             let target = step.item.map(|item| (entry, item));
             node.target = children.and(target);
             let name = if tools::is_mcp(&tool.call) {
-                tools::display_verb(tool)
+                tools::verb(&tool.call.name)
             } else {
                 &tool.call.name
             };

@@ -14,7 +14,6 @@ const SLOW_MS: i64 = 3000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Running,
-    Pending,
     Done,
     /// A shell that the model left running in the background, by its id.
     Background(String),
@@ -25,7 +24,6 @@ impl Status {
     pub fn label(&self) -> String {
         match self {
             Status::Running => "running".into(),
-            Status::Pending => "pending".into(),
             Status::Done => "done".into(),
             Status::Background(id) => format!("in background as {id}"),
             Status::Failed(why) => why.clone(),
@@ -75,7 +73,8 @@ fn observation(result: &ToolResult) -> Option<Observation> {
         .filter(|o| !o.id.is_empty())
 }
 
-/// Reserved MCP callables, including discovery and selection.
+/// Whether a call is MCP's: catalog search, tool selection, or a remote
+/// tool, which the model calls as `mcp__SERVER__TOOL`.
 pub fn is_mcp(call: &ToolCall) -> bool {
     matches!(call.name.as_str(), "mcp_search" | "mcp_select_tool") || call.name.starts_with("mcp__")
 }
@@ -84,71 +83,88 @@ const MCP_BYTES: usize = 32 * 1024;
 const TRUNCATED: &str =
     "\n[preview truncated; inspect or copy the original call/result for full text]";
 
+/// Remote names in one short line, without controls or bidi overrides.
 fn display_atom(text: &str) -> String {
-    text.chars().take(96).map(|c| {
-        if c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}') {
-            ' '
-        } else { c }
-    }).collect::<String>().trim().to_string()
+    let shown: String = text
+        .chars()
+        .take(96)
+        .map(|c| if invisible(c) { ' ' } else { c })
+        .collect();
+    shown.trim().to_string()
 }
 
-fn mcp_label(item: &ToolCallItem) -> String {
-    let Some(identity) = item
-        .mcp
-        .as_deref()
-        .filter(|m| !m.server.trim().is_empty() && !m.tool.trim().is_empty())
-    else {
-        return "MCP call".into();
-    };
-    let server = display_atom(&identity.server);
-    let tool = display_atom(&identity.tool);
-    if server.is_empty() || tool.is_empty() {
-        return "MCP call".into();
-    }
-    format!("{tool} on {server}")
+fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{2028}'
+                | '\u{2029}'
+        )
 }
 
-/// A UI label; never an agent-facing summary or a dispatch identity.
-pub fn display_name(item: &ToolCallItem) -> String {
-    match item.call.name.as_str() {
-        "mcp_search" => "MCP discovery".into(),
+fn on_server(tool: &str, server: &str) -> Option<String> {
+    let (tool, server) = (display_atom(tool), display_atom(server));
+    (!tool.is_empty() && !server.is_empty()).then(|| format!("{tool} on {server}"))
+}
+
+/// A tool's name as the viewer shows it: a remote MCP tool reads as
+/// `TOOL on SERVER` (server names never hold `__`).
+pub fn tool_label(name: &str) -> String {
+    match name {
+        "mcp_search" => "MCP search".into(),
         "mcp_select_tool" => "MCP selection".into(),
-        _ if is_mcp(&item.call) => mcp_label(item),
-        _ => item.call.name.clone(),
+        _ => name
+            .strip_prefix("mcp__")
+            .and_then(|rest| rest.split_once("__"))
+            .and_then(|(server, tool)| on_server(tool, server))
+            .unwrap_or_else(|| name.to_string()),
     }
 }
 
-/// Collapsed remote calls deliberately omit arbitrary query arguments.
-pub fn display_hint(item: &ToolCallItem) -> String {
-    if !is_mcp(&item.call) {
-        return hint(&item.call);
-    }
-    match item.call.name.as_str() {
-        "mcp_search" => return "MCP catalog".into(),
-        "mcp_select_tool" => {
-            let tool = display_atom(argument(&item.call, "tool"));
-            let server = display_atom(argument(&item.call, "server"));
-            return if tool.is_empty() || server.is_empty() {
-                "MCP tool".into()
-            } else {
-                format!("{tool} on {server}")
-            };
-        }
-        _ => {}
-    }
-    let mut label = display_name(item);
-    if item
-        .mcp
+/// A call's tool for people: a remote MCP tool by the identity the server
+/// recorded before it ran, else by its callable name.
+pub fn display_name(item: &ToolCallItem) -> String {
+    item.mcp
         .as_deref()
-        .is_some_and(|m| m.tool == "getJiraIssue")
-    {
-        let key = argument(&item.call, "issueIdOrKey");
-        if issue_key(key) {
-            label.push(' ');
-            label.push_str(key);
+        .filter(|_| item.call.name.starts_with("mcp__"))
+        .and_then(|m| on_server(&m.tool, &m.server))
+        .unwrap_or_else(|| tool_label(&item.call.name))
+}
+
+/// The hint of a call's line. Remote calls show their tool, never their
+/// arguments, which only the expanded card shows.
+pub fn display_hint(item: &ToolCallItem) -> String {
+    match item.call.name.as_str() {
+        "mcp_search" => match display_atom(argument(&item.call, "query")) {
+            query if query.is_empty() => "all tools".into(),
+            query => query,
+        },
+        "mcp_select_tool" => {
+            on_server(argument(&item.call, "tool"), argument(&item.call, "server"))
+                .unwrap_or_else(|| "a tool".into())
         }
+        name if name.starts_with("mcp__") => {
+            let mut label = display_name(item);
+            if item
+                .mcp
+                .as_deref()
+                .is_some_and(|m| m.tool == "getJiraIssue")
+            {
+                let key = argument(&item.call, "issueIdOrKey");
+                if issue_key(key) {
+                    label.push(' ');
+                    label.push_str(key);
+                }
+            }
+            label
+        }
+        _ => hint(&item.call),
     }
-    label
 }
 
 fn issue_key(key: &str) -> bool {
@@ -165,29 +181,6 @@ fn issue_key(key: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
         && !number.is_empty()
         && number.bytes().all(|c| c.is_ascii_digit())
-}
-
-/// Lifecycle wording does not assert that a recorded request has started.
-pub fn display_verb(item: &ToolCallItem) -> &str {
-    if is_mcp(&item.call) {
-        if item.result.as_ref().is_some_and(|r| r.interrupted) {
-            return "Interrupted";
-        }
-        let success = succeeded(item.result.as_ref()).is_some();
-        let failed = item.result.is_some() && !success;
-        return match (item.call.name.as_str(), success, failed) {
-            ("mcp_search", true, _) => "Searched tools",
-            ("mcp_search", _, true) => "Tool search failed",
-            ("mcp_search", _, _) => "Tool search pending",
-            ("mcp_select_tool", true, _) => "Selected tool",
-            ("mcp_select_tool", _, true) => "Selection failed",
-            ("mcp_select_tool", _, _) => "Selection pending",
-            (_, true, _) => "Called",
-            (_, _, true) => "Call failed",
-            _ => "Call pending",
-        };
-    }
-    call_verb(&item.call, item.result.as_ref())
 }
 
 fn preview(text: &str) -> String {
@@ -350,11 +343,7 @@ fn in_path(what: &str, path: &str) -> String {
 
 pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
     let Some(result) = result else {
-        return if is_mcp(call) {
-            Status::Pending
-        } else {
-            Status::Running
-        };
+        return Status::Running;
     };
     if result.interrupted {
         return Status::Failed("interrupted".into());
@@ -765,6 +754,9 @@ pub fn verb(name: &str) -> &str {
         "grep_files" => "Searched",
         "subagent" => "Delegated",
         "machines" => "Listed machines",
+        "mcp_search" => "Searched tools",
+        "mcp_select_tool" => "Selected",
+        other if other.starts_with("mcp__") => "Called",
         other => other,
     }
 }
@@ -777,6 +769,7 @@ pub fn tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
         let kind = match name {
             "write_file" => "edit_file",
             "glob_files" => "grep_files",
+            other if other.starts_with("mcp__") => "mcp__",
             other => other,
         };
         match counts.iter_mut().find(|(k, _)| *k == kind) {
@@ -794,6 +787,9 @@ pub fn tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
                 "grep_files" => ("searched", "time", "times"),
                 "subagent" => ("started", "subagent", "subagents"),
                 "memory" => ("used memory", "time", "times"),
+                "mcp_search" => ("searched MCP", "time", "times"),
+                "mcp_select_tool" => ("selected", "MCP tool", "MCP tools"),
+                "mcp__" => ("called", "MCP tool", "MCP tools"),
                 other => return format!("{other} {n}x"),
             };
             format!("{verb} {}", plural(n, one, many))
@@ -861,10 +857,6 @@ mod tests {
                 let original_exact = exact_hint(&item.call);
                 for outcome in [None, Some(result("ok", false)), Some(result("no", true))] {
                     item.result = outcome;
-                    assert_eq!(
-                        display_verb(&item),
-                        call_verb(&item.call, item.result.as_ref())
-                    );
                     assert_eq!(display_hint(&item), original_hint);
                     assert_eq!(hint(&item.call), original_hint);
                     assert_eq!(exact_hint(&item.call), original_exact);
@@ -874,23 +866,23 @@ mod tests {
     }
 
     #[test]
-    fn selection_names_explicit_target_and_discovery_omits_query() {
+    fn selection_names_its_target_and_search_its_words() {
         let mut item = mcp_item(
             "unused",
-            json!({
-                "tool": "run\n\u{202e}query", "server": "work\tserver", "query": "private@example.test"
-            }),
+            json!({"tool": "run\n\u{202e}query", "server": "work\tserver"}),
         );
         item.call.name = "mcp_select_tool".into();
         assert_eq!(display_hint(&item), "run  query on work server");
-        assert_eq!(display_verb(&item), "Selection pending");
-        item.result = Some(result("ok", false));
-        assert_eq!(display_verb(&item), "Selected tool");
+        assert_eq!(verb(&item.call.name), "Selected");
         item.call.arguments = json!({"tool": "x".repeat(10000), "server": "y".repeat(10000)});
         assert_eq!(display_hint(&item).chars().count(), 196);
+        item.call.arguments = json!({});
+        assert_eq!(display_hint(&item), "a tool");
         item.call.name = "mcp_search".into();
-        item.call.arguments = json!({"query": "private@example.test"});
-        assert_eq!(display_hint(&item), "MCP catalog");
+        assert_eq!(verb(&item.call.name), "Searched tools");
+        assert_eq!(display_hint(&item), "all tools");
+        item.call.arguments = json!({"query": "jira\n\u{202e}issue"});
+        assert_eq!(display_hint(&item), "jira  issue");
         assert_eq!(hint(&item.call), "MCP call");
         assert_eq!(exact_hint(&item.call), "MCP call");
     }
@@ -938,12 +930,16 @@ mod tests {
         assert!(label.len() < 800);
         assert!(!label.chars().any(|c| c.is_control() || c == '\u{202e}'));
         item.mcp = None;
-        assert_eq!(display_name(&item), "MCP call");
+        assert_eq!(display_name(&item), "mcp__opaque");
+        item.call.name = "mcp__tickets__getJiraIssue".into();
+        assert_eq!(display_name(&item), "getJiraIssue on tickets");
         item.mcp = Some(Box::new(ev_protocol::MCPCall {
             server: " ".into(),
             tool: "foo".into(),
         }));
-        assert_eq!(display_name(&item), "MCP call");
+        assert_eq!(display_name(&item), "getJiraIssue on tickets");
+        assert_eq!(tool_label("mcp__a__b__c"), "b__c on a");
+        assert_eq!(tool_label("mcp_search"), "MCP search");
         item.call.name = "legacy_custom".into();
         assert_eq!(display_name(&item), "legacy_custom");
         assert_eq!(display_hint(&item), hint(&item.call));
@@ -951,40 +947,40 @@ mod tests {
     }
 
     #[test]
-    fn mcp_lifecycle_requires_successful_result() {
-        for (name, pending, done, failed) in [
-            (
-                "mcp_search",
-                "Tool search pending",
-                "Searched tools",
-                "Tool search failed",
-            ),
-            (
-                "mcp_select_tool",
-                "Selection pending",
-                "Selected tool",
-                "Selection failed",
-            ),
-            ("mcp__opaque", "Call pending", "Called", "Call failed"),
+    fn mcp_calls_read_like_other_calls() {
+        for (name, verb_text) in [
+            ("mcp_search", "Searched tools"),
+            ("mcp_select_tool", "Selected"),
+            ("mcp__work__run", "Called"),
         ] {
             let mut item = mcp_item("run", json!({}));
             item.call.name = name.into();
             assert!(is_mcp(&item.call));
-            assert_eq!(status(&item.call, None), Status::Pending);
-            assert_eq!(Status::Pending.label(), "pending");
-            assert_eq!(display_verb(&item), pending);
+            assert_eq!(call_verb(&item.call, None), verb_text);
+            assert_eq!(status(&item.call, None), Status::Running);
             item.result = Some(result("ok", false));
-            assert_eq!(display_verb(&item), done);
             assert_eq!(status(&item.call, item.result.as_ref()), Status::Done);
             item.result = Some(result("no", true));
-            assert_eq!(display_verb(&item), failed);
+            assert_eq!(
+                status(&item.call, item.result.as_ref()),
+                Status::Failed("failed".into())
+            );
             item.result.as_mut().unwrap().interrupted = true;
-            assert_eq!(display_verb(&item), "Interrupted");
             assert_eq!(
                 status(&item.call, item.result.as_ref()),
                 Status::Failed("interrupted".into())
             );
         }
+        assert_eq!(
+            tally([
+                "mcp_search",
+                "mcp_select_tool",
+                "mcp__work__run",
+                "read_file",
+                "mcp__chat__search",
+            ]),
+            "searched MCP 1 time, selected 1 MCP tool, called 2 MCP tools, read 1 file"
+        );
     }
 
     #[test]
