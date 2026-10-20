@@ -214,18 +214,28 @@ fn send(
         Endpoint::Tcp(addr) => addr,
     };
     if let Some(stream) = pool::take(addr) {
-        // a GET goes again on a new connection; anything else may have
-        // reached the server, so its failure is the caller's to handle.
-        let again = body.is_none();
-        let first = if again { wait.min(REUSED_WAIT) } else { wait };
+        // a request goes again on a new connection when it never fully
+        // left, and a GET when nothing of its answer came; anything else
+        // may have reached the server, so its failure is the caller's.
+        let get = body.is_none();
+        let first = if get { wait.min(REUSED_WAIT) } else { wait };
         let exchange = Exchange::new(Conn::Tcp(stream), Some(addr), until, (first, idle));
         match exchange.run(head, body.as_mut()) {
             Ok(response) => return Ok(response),
-            Err(Failure::Unanswered(_)) if again => pool::forget(addr),
             Err(failure) => {
                 pool::forget(addr);
-                return Err(failure.into_inner());
+                match failure {
+                    Failure::Unsent(_) => {}
+                    Failure::Unanswered(_) if get => {}
+                    failure => return Err(failure.into_inner()),
+                }
             }
+        }
+        if until.is_some_and(|until| Instant::now() >= until) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the request took too long",
+            ));
         }
     }
     let stream = connect(addr)?;
@@ -238,6 +248,8 @@ fn send(
 
 /// Why a request failed.
 enum Failure {
+    /// The request did not fully reach the connection.
+    Unsent(io::Error),
     /// Nothing of the answer arrived.
     Unanswered(io::Error),
     /// The answer began and then failed.
@@ -247,7 +259,7 @@ enum Failure {
 impl Failure {
     fn into_inner(self) -> io::Error {
         match self {
-            Self::Unanswered(err) | Self::Answered(err) => err,
+            Self::Unsent(err) | Self::Unanswered(err) | Self::Answered(err) => err,
         }
     }
 }
@@ -280,7 +292,7 @@ impl<'a> Exchange<'a> {
 
     fn run(mut self, head: &Head, body: Option<&mut Body>) -> Result<Response, Failure> {
         let (wait, idle) = self.waits;
-        self.write(head, body).map_err(Failure::Unanswered)?;
+        self.write(head, body).map_err(Failure::Unsent)?;
         let mut reader = BufReader::new(DeadlineConn {
             conn: self.conn,
             until: self.until,
@@ -288,7 +300,8 @@ impl<'a> Exchange<'a> {
         });
         let status = read_status(&mut reader).map_err(Failure::Unanswered)?;
         let headers = read_headers(&mut reader).map_err(Failure::Answered)?;
-        let framing = if status == 304 {
+        // these statuses never carry a body.
+        let framing = if matches!(status, 100..=199 | 204 | 304) {
             Framing::Length(0)
         } else {
             headers.framing
@@ -417,7 +430,8 @@ impl Drop for Framed {
 /// Idle TCP connections, by server. Over a tailnet a new connection
 /// costs a round trip to the other machine, as much as the request.
 mod pool {
-    use super::{Duration, Instant, Mutex, PoisonError, TcpStream, io};
+    use super::{Duration, Mutex, PoisonError, TcpStream, io};
+    use std::time::SystemTime;
 
     /// How long a connection waits idle for its next request.
     const IDLE_FOR: Duration = Duration::from_secs(30);
@@ -427,7 +441,9 @@ mod pool {
     struct Idle {
         addr: String,
         stream: TcpStream,
-        since: Instant,
+        /// Wall-clock time, which unlike `Instant` on macOS goes on
+        /// while the machine sleeps.
+        since: SystemTime,
     }
 
     static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
@@ -435,7 +451,7 @@ mod pool {
     /// The connection to `addr` used last, if one still waits open.
     pub(super) fn take(addr: &str) -> Option<TcpStream> {
         let mut idle = IDLE.lock().unwrap_or_else(PoisonError::into_inner);
-        idle.retain(|c| c.since.elapsed() < IDLE_FOR);
+        idle.retain(fresh);
         while let Some(i) = idle.iter().rposition(|c| c.addr == addr) {
             let conn = idle.remove(i);
             if quiet(&conn.stream) {
@@ -447,13 +463,18 @@ mod pool {
 
     pub(super) fn keep(addr: String, stream: TcpStream) {
         let mut idle = IDLE.lock().unwrap_or_else(PoisonError::into_inner);
+        idle.retain(fresh);
         if idle.iter().filter(|c| c.addr == addr).count() < PER_SERVER {
             idle.push(Idle {
                 addr,
                 stream,
-                since: Instant::now(),
+                since: SystemTime::now(),
             });
         }
+    }
+
+    fn fresh(conn: &Idle) -> bool {
+        conn.since.elapsed().is_ok_and(|age| age < IDLE_FOR)
     }
 
     /// Drops the idle connections to `addr` after one failed: they
@@ -755,6 +776,15 @@ mod pool_tests {
     /// Reads one request head and answers it with `body`, keeping the
     /// connection open.
     fn answer(input: &mut BufReader<TcpStream>, body: &str) -> io::Result<()> {
+        let length = body.len();
+        reply(
+            input,
+            &format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}"),
+        )
+    }
+
+    /// Reads one request head and answers it with `raw`.
+    fn reply(input: &mut BufReader<TcpStream>, raw: &str) -> io::Result<()> {
         loop {
             let mut line = String::new();
             if input.read_line(&mut line)? == 0 {
@@ -764,11 +794,7 @@ mod pool_tests {
                 break;
             }
         }
-        write!(
-            input.get_mut(),
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
+        input.get_mut().write_all(raw.as_bytes())
     }
 
     fn accept(listener: &TcpListener) -> BufReader<TcpStream> {
@@ -796,6 +822,48 @@ mod pool_tests {
             let mut conn = accept(&listener);
             answer(&mut conn, "one").unwrap();
             answer(&mut conn, "two").unwrap();
+        });
+        assert_eq!(fetch(&endpoint), "one");
+        assert_eq!(fetch(&endpoint), "two");
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn bodies_framed_every_way_hand_back_their_connection() {
+        let (listener, endpoint) = server();
+        let task = std::thread::spawn(move || {
+            let mut conn = accept(&listener);
+            reply(
+                &mut conn,
+                "HTTP/1.1 304 Not Modified\r\nETag: \"a\"\r\n\r\n",
+            )
+            .unwrap();
+            let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+            reply(
+                &mut conn,
+                &format!("{chunked}3\r\none\r\n0\r\nX: y\r\n\r\n"),
+            )
+            .unwrap();
+            answer(&mut conn, "two").unwrap();
+        });
+        let wait = Duration::from_secs(10);
+        let response = get_unless(&endpoint, "/", "test", Some("\"a\""), wait).unwrap();
+        assert_eq!(response.status, 304);
+        drop(response);
+        assert_eq!(fetch(&endpoint), "one");
+        assert_eq!(fetch(&endpoint), "two");
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn a_connection_the_server_closes_is_not_reused() {
+        let (listener, endpoint) = server();
+        let task = std::thread::spawn(move || {
+            let mut first = accept(&listener);
+            let close = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\none";
+            reply(&mut first, close).unwrap();
+            answer(&mut accept(&listener), "two").unwrap();
+            assert_eq!(first.read(&mut [0]).unwrap(), 0);
         });
         assert_eq!(fetch(&endpoint), "one");
         assert_eq!(fetch(&endpoint), "two");
