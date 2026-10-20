@@ -2,6 +2,7 @@
 //! sessions newest first, their projects, their subagents, and where
 //! each sits.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use ev_client::{SESSION_CLOSED, SESSION_RUNNING, SessionInfo};
@@ -168,11 +169,14 @@ pub(super) fn live_count(members: &[Entry]) -> usize {
 /// Sessions grouped by project, in the order given.
 pub(super) fn by_project<'a>(sessions: &[Entry<'a>], keys: &Keys) -> Vec<(String, Vec<Entry<'a>>)> {
     let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
+    let mut index: HashMap<Cow<str>, usize> = HashMap::new();
     for &entry in sessions {
-        let key = keys.of(entry.1);
-        match groups.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, members)) => members.push(entry),
-            None => groups.push((key, vec![entry])),
+        let key = keys.key(entry.1);
+        if let Some(&i) = index.get(&key) {
+            groups[i].1.push(entry);
+        } else {
+            groups.push((key.to_string(), vec![entry]));
+            index.insert(key, groups.len() - 1);
         }
     }
     groups
@@ -213,24 +217,50 @@ pub(crate) struct Keys(HashMap<String, String>);
 
 impl Keys {
     pub(crate) fn new(entries: &[Entry]) -> Self {
+        // only the directories of sessions without a repository are
+        // looked up, and most sessions report one.
+        let wanted: HashSet<String> = entries
+            .iter()
+            .filter(|(_, s)| Self::own(s).is_none())
+            .map(|(_, s)| path_key(&s.cwd))
+            .collect();
+        if wanted.is_empty() {
+            return Self(HashMap::new());
+        }
         Self(
             entries
                 .iter()
                 .filter(|(_, s)| !s.repo.is_empty())
-                .map(|(_, s)| (path_key(&s.cwd), s.repo.clone()))
+                .map(|(_, s)| (path_key(&s.cwd), s))
+                .filter(|(path, _)| wanted.contains(path))
+                .map(|(path, s)| (path, s.repo.clone()))
                 .collect(),
         )
     }
 
+    /// The repository a session reports itself, if any.
+    fn own(s: &SessionInfo) -> Option<&String> {
+        s.workspace
+            .as_ref()
+            .map(|w| &w.repository)
+            .filter(|r| !r.is_empty())
+            .or(Some(&s.repo).filter(|r| !r.is_empty()))
+    }
+
     pub(crate) fn of(&self, s: &SessionInfo) -> String {
-        if let Some(w) = s.workspace.as_ref().filter(|w| !w.repository.is_empty()) {
-            return w.repository.clone();
-        }
-        if !s.repo.is_empty() {
-            return s.repo.clone();
+        self.key(s).into_owned()
+    }
+
+    /// The project of `s`, borrowed when the session names it.
+    fn key<'a>(&'a self, s: &'a SessionInfo) -> Cow<'a, str> {
+        if let Some(repo) = Self::own(s) {
+            return Cow::Borrowed(repo);
         }
         let path = path_key(&s.cwd);
-        self.0.get(&path).cloned().unwrap_or(path)
+        match self.0.get(&path) {
+            Some(repo) => Cow::Borrowed(repo),
+            None => Cow::Owned(path),
+        }
     }
 }
 
@@ -309,9 +339,10 @@ pub(super) fn path_key(cwd: &str) -> String {
     };
     let cwd = match cwd.strip_prefix("/private") {
         Some(rest)
-            if ["/tmp", "/var"]
-                .iter()
-                .any(|d| rest == *d || rest.starts_with(&format!("{d}/"))) =>
+            if ["/tmp", "/var"].iter().any(|d| {
+                rest.strip_prefix(d)
+                    .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+            }) =>
         {
             rest
         }
@@ -326,7 +357,14 @@ pub(super) fn path_key(cwd: &str) -> String {
         if let Some(rest) = cwd.strip_prefix(home) {
             let (user, rest) = rest.split_once('/').unwrap_or((rest, ""));
             if !user.is_empty() {
-                return format!("~/{rest}").trim_end_matches('/').to_string();
+                let rest = rest.trim_end_matches('/');
+                let mut key = String::with_capacity(rest.len() + 2);
+                key.push('~');
+                if !rest.is_empty() {
+                    key.push('/');
+                    key.push_str(rest);
+                }
+                return key;
             }
         }
     }
