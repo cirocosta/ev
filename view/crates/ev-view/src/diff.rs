@@ -3,7 +3,7 @@
 //! line. A diff is built once per tool result, and each of its lines is
 //! a row of the transcript list, so a frame draws only the lines in view.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -214,27 +214,43 @@ pub fn texts_len(old: &str, new: &str) -> usize {
         }
     }
     let a_len = a.clone().count();
-    let b: Vec<&str> = b.collect();
-    let (whole_a, whole_b) = (shared + a_len, shared + b.len());
-    if whole_a * whole_b > MAX_CELLS {
-        return whole_a + whole_b;
-    }
-    // the longest common subsequence, a row of the table at a time, from
-    // the last line of a up; both rows share one buffer.
-    let width = b.len() + 1;
-    let mut table = vec![0u32; 2 * width];
-    let (mut below, mut row) = table.split_at_mut(width);
-    for x in a.rev() {
-        for j in (0..b.len()).rev() {
-            row[j] = if x == b[j] {
-                below[j + 1] + 1
-            } else {
-                below[j].max(row[j + 1])
-            };
+    COUNTING.with_borrow_mut(|(lines, table)| {
+        // the middle of b as byte ranges of `new`, which a count can keep
+        // for the next one.
+        lines.clear();
+        lines.extend(b.map(|line| {
+            let at = line.as_ptr() as usize - new.as_ptr() as usize;
+            at..at + line.len()
+        }));
+        let (whole_a, whole_b) = (shared + a_len, shared + lines.len());
+        if whole_a * whole_b > MAX_CELLS {
+            return whole_a + whole_b;
         }
-        std::mem::swap(&mut below, &mut row);
-    }
-    whole_a + whole_b - shared - below[0] as usize
+        // the longest common subsequence, a row of the table at a time,
+        // from the last line of a up; both rows share one buffer.
+        let width = lines.len() + 1;
+        table.clear();
+        table.resize(2 * width, 0);
+        let (mut below, mut row) = table.split_at_mut(width);
+        for x in a.rev() {
+            for j in (0..lines.len()).rev() {
+                row[j] = if x == &new[lines[j].clone()] {
+                    below[j + 1] + 1
+                } else {
+                    below[j].max(row[j + 1])
+                };
+            }
+            std::mem::swap(&mut below, &mut row);
+        }
+        whole_a + whole_b - shared - below[0] as usize
+    })
+}
+
+thread_local! {
+    /// The line ranges and table rows of [`texts_len`], which counting
+    /// every diff of a session reuses.
+    static COUNTING: RefCell<(Vec<Range<usize>>, Vec<u32>)> =
+        const { RefCell::new((Vec::new(), Vec::new())) };
 }
 
 /// The lines of a and b in order, as kept, removed, or added: the longest

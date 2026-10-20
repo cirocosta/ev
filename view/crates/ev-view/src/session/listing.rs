@@ -5,7 +5,7 @@
 use ev_protocol::{Entry, Item};
 use gpui::{Context, ListOffset, Pixels, px};
 
-use super::rows::{Row, TestRow, row_entry, rows_with, runs, shape, stream_rows, voice_rows};
+use super::rows::{Row, TestRow, find_run, row_entry, rows_with, shape, stream_rows, voice_rows};
 use super::{Key, SessionView, flip};
 use crate::tools;
 
@@ -267,7 +267,7 @@ impl SessionView {
     pub fn reveal(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
         self.folds.open.insert(key.0);
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
-            && let Some((start, _)) = runs(turn).into_iter().find(|r| r.0 <= key.1 && key.1 < r.1)
+            && let Some((start, _)) = find_run(turn, |r| r.0 <= key.1 && key.1 < r.1)
         {
             self.folds.runs.insert(Key::top(key.0, start));
         }
