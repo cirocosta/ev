@@ -9,6 +9,9 @@ mod native_regressions;
 #[path = "file_editor/perf.rs"]
 pub mod perf;
 #[cfg(test)]
+#[path = "file_editor/polish_tests.rs"]
+mod polish_tests;
+#[cfg(test)]
 #[path = "file_editor/visual_tests.rs"]
 mod visual_tests;
 use buffer::{Buffer, VisualMode};
@@ -188,7 +191,7 @@ impl FileEditor {
         editor
     }
 
-    fn status(&self) -> String {
+    fn position_label(&self) -> String {
         let cursor = self.cursor();
         let before = &self.text()[self.buffer.line_start(cursor)..cursor];
         // a long line (minified JSON) counts characters, a fast scan, not
@@ -198,14 +201,63 @@ impl FileEditor {
         } else {
             before.graphemes(true).count()
         };
-        format!(
-            "{} {}  {}  {}:{}",
-            self.buffer.status(),
-            self.mode(),
-            if self.dirty() { "[+]" } else { "" },
-            self.buffer.row(cursor) + 1,
-            column + 1
-        )
+        format!("Ln {}, Col {}", self.buffer.row(cursor) + 1, column + 1)
+    }
+
+    fn status_bar(&self) -> impl IntoElement {
+        div()
+            .debug_selector(|| "file-editor-status".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .h(px(28.))
+            .px_3()
+            .border_t_1()
+            .border_color(theme::border())
+            .text_size(px(11.))
+            .line_height(px(16.))
+            .text_color(theme::muted())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .debug_selector(|| "file-editor-mode".into())
+                            .min_w_0()
+                            .truncate()
+                            .child(self.mode()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme::text())
+                            .child(self.buffer.status().to_owned()),
+                    ),
+            )
+            .when(self.dirty(), |bar| {
+                bar.child(
+                    div()
+                        .debug_selector(|| "file-editor-modified".into())
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme::accent())
+                        .child("Modified"),
+                )
+            })
+            .child(
+                div()
+                    .debug_selector(|| "file-editor-position".into())
+                    .min_w_0()
+                    .truncate()
+                    .child(self.position_label()),
+            )
     }
 
     fn mode(&self) -> &'static str {
@@ -1009,7 +1061,15 @@ struct FileEditorElement {
 struct Painted {
     shaped: Option<Shaped>,
     cursor: Option<PaintQuad>,
+    row: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
+}
+
+impl Painted {
+    fn underlays(&mut self) -> impl Iterator<Item = PaintQuad> + '_ {
+        // selection and IME underlines must stay above the current-row fill.
+        self.row.take().into_iter().chain(self.selection.drain(..))
+    }
 }
 
 impl IntoElement for FileEditorElement {
@@ -1034,15 +1094,27 @@ impl FileEditorElement {
             vec![editor.selected.clone()]
         };
         let cursor_row = editor.buffer.row(editor.cursor());
-        let cursor = ((editor.selected.is_empty() || editor.buffer.visual_mode().is_some())
-            && (editor.first_line..editor.first_line + shaped.lines.len()).contains(&cursor_row))
-        .then(|| {
-            let at = shaped.position(editor.cursor());
-            let caret = Bounds::new(origin + at, size(editor.caret(), shaped.line_height));
-            let opacity = if editor.buffer.insert { 1. } else { 0.4 };
-            let color = gpui::Hsla::from(theme::accent()).opacity(opacity);
-            fill(caret, color)
+        let visible =
+            (editor.first_line..editor.first_line + shaped.lines.len()).contains(&cursor_row);
+        let row = visible.then(|| {
+            let at = point(px(0.), shaped.position(editor.cursor()).y);
+            fill(
+                Bounds::new(
+                    origin + at,
+                    size(shaped.bounds.size.width, shaped.line_height),
+                ),
+                gpui::Hsla::from(theme::hover()).opacity(0.45),
+            )
         });
+        let cursor = ((editor.selected.is_empty() || editor.buffer.visual_mode().is_some())
+            && visible)
+            .then(|| {
+                let at = shaped.position(editor.cursor());
+                let caret = Bounds::new(origin + at, size(editor.caret(), shaped.line_height));
+                let opacity = if editor.buffer.insert { 1. } else { 0.4 };
+                let color = gpui::Hsla::from(theme::accent()).opacity(opacity);
+                fill(caret, color)
+            });
         let color = gpui::Hsla::from(theme::link()).opacity(0.25);
         let mut selection: Vec<_> = ranges
             .iter()
@@ -1059,6 +1131,7 @@ impl FileEditorElement {
         Painted {
             shaped: Some(shaped),
             cursor,
+            row,
             selection,
         }
     }
@@ -1203,36 +1276,34 @@ impl FileEditorElement {
         let editor = self.editor.read(cx);
         let focus = editor.focus.clone();
         let first = editor.first_line;
-        let current = editor.cursor();
+        let current_row = editor.buffer.row(editor.cursor());
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
-        for quad in painted.selection.drain(..) {
+        for quad in painted.underlays() {
             window.paint_quad(quad);
         }
         let Some(shaped) = painted.shaped.take() else {
             return;
         };
         let style = window.text_style();
+        let mut number_style = style.clone();
+        number_style.font_size = px(11.).into();
         let height = shaped.line_height;
         for (row, line) in shaped.lines.iter().enumerate() {
             let origin = shaped.bounds.origin + point(px(0.), line.top);
-            if line.start <= current
-                && shaped
-                    .lines
-                    .get(row + 1)
-                    .is_none_or(|next| next.start > current)
-            {
-                window.paint_quad(fill(
-                    Bounds::new(origin, size(shaped.bounds.size.width, height)),
-                    gpui::Hsla::from(theme::link()).opacity(0.08),
-                ));
-            }
-            let number = format!("{:>5}", first + row + 1);
-            if let Some(gutter) = shape(window, &style, number, theme::faint().into()) {
-                let at = bounds.origin + point(px(0.), line.top);
+            let active = first + row == current_row;
+            let number = (first + row + 1).to_string();
+            let color = if active {
+                theme::muted()
+            } else {
+                theme::faint()
+            };
+            if let Some(gutter) = shape(window, &number_style, number, color.into()) {
+                let width = gutter.unwrapped_layout.width;
+                let at = bounds.origin + point(GUTTER - px(8.) - width, line.top);
                 let _ = gutter.paint(at, height, TextAlign::Left, Some(bounds), window, cx);
             }
             let _ = line
@@ -1257,9 +1328,11 @@ impl Render for FileEditor {
             .size_full()
             .overflow_hidden()
             .font_family("Menlo")
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .text_color(theme::code())
             .key_context(CONTEXT)
             .track_focus(&self.focus)
-            .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(|e, _: &Delete, window, cx| {
                 if e.buffer.visual_mode().is_some() {
@@ -1331,20 +1404,22 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .w_full()
             .child(
                 div()
-                    .flex_shrink_0()
-                    .text_size(px(12.))
-                    .child(self.status()),
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .cursor(CursorStyle::IBeam)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                    .child(FileEditorElement {
+                        editor: cx.entity(),
+                    }),
             )
-            .child(FileEditorElement {
-                editor: cx.entity(),
-            })
+            .child(self.status_bar())
     }
 }
 
@@ -1560,15 +1635,20 @@ mod boundary_tests {
     }
 
     #[gpui::test]
-    fn viewport_fills_the_editor_below_status_after_resize(cx: &mut TestAppContext) {
+    fn viewport_and_footer_fill_the_editor_after_resize(cx: &mut TestAppContext) {
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("row\n".repeat(200), 1, cx));
         for height in [900., 400., 1200.] {
             cx.simulate_resize(size(px(800.), px(height)));
             cx.update(|window, cx| window.draw(cx).clear());
+            let footer = cx
+                .debug_bounds("file-editor-status")
+                .expect("footer painted");
             editor.read_with(cx, |editor, _| {
                 let shaped = editor.shaped.as_ref().expect("viewport painted");
-                assert!(shaped.bounds.origin.y > px(0.), "status stays above text");
-                assert_eq!(shaped.bounds.bottom(), px(height));
+                assert_eq!(shaped.bounds.origin.y, px(0.));
+                assert_eq!(shaped.bounds.bottom(), footer.top());
+                assert_eq!(footer.bottom(), px(height));
+                assert_eq!(editor.line_height, px(20.));
                 assert_eq!(shaped.lines.len(), editor.visible_rows);
             });
         }

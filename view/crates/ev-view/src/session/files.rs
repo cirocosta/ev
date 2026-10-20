@@ -450,28 +450,62 @@ impl SessionView {
             origin.push_str(" / ");
             origin.push_str(super::short(&target.session));
         }
-        if self.dirty_file(cx) {
-            origin.push_str(" / Unsaved changes");
+        let path = crate::inspector::tilde(&target.path);
+        let (directory, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        let location = format!("{path}\n{origin}");
+        if !directory.is_empty() {
+            origin.push_str(" / ");
+            origin.push_str(directory);
         }
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
+            .gap_0p5()
             .child(
-                // text truncated in a column measures at its min-content
-                // width and draws only the ellipsis: give it a row.
+                // a row gives truncated text a definite available width.
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        div()
+                            .debug_selector(|| "file-name".into())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme::text())
+                            .child(name.to_owned()),
+                    )
+                    .when(self.dirty_file(cx), |row| {
+                        row.child(
+                            div()
+                                .debug_selector(|| "file-modified".into())
+                                .flex_none()
+                                .text_xs()
+                                .text_color(theme::accent())
+                                .child("Modified"),
+                        )
+                    }),
+            )
+            .child(
                 div().flex().min_w_0().child(
                     div()
+                        .id("file-location")
+                        .debug_selector(|| "file-location".into())
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_sm()
-                        .text_color(theme::text())
-                        .child(crate::inspector::tilde(&target.path)),
+                        .text_xs()
+                        .text_color(theme::muted())
+                        .tooltip(move |_, cx| cx.new(|_| FileLocation(location.clone())).into())
+                        .child(origin),
                 ),
             )
-            .child(div().text_xs().text_color(theme::faint()).child(origin))
     }
 
     fn file_actions(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -486,6 +520,7 @@ impl SessionView {
             .flex_wrap()
             .items_center()
             .gap_1()
+            .px_3()
             .pb_2()
             .child(
                 file_button("file-back", "Conversation", false)
@@ -543,7 +578,7 @@ impl SessionView {
     }
 
     fn file_feedback(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut feedback = div().flex().flex_col().gap_1().flex_none();
+        let mut feedback = div().flex().flex_col().gap_1().flex_none().px_4();
         if !self.files.notice.is_empty() {
             feedback = feedback.child(
                 div()
@@ -599,8 +634,9 @@ impl SessionView {
             .flex_none()
             .items_center()
             .gap_2()
-            .py_3()
-            .child(icons::icon(Icon::FileText, 15., theme::faint()))
+            .px_4()
+            .py_2()
+            .child(icons::icon(Icon::FileText, 15., theme::muted()))
             .child(title)
             .child(
                 file_icon("file-close", Icon::X, "Close file").on_click(cx.listener(
@@ -623,6 +659,7 @@ impl SessionView {
             div()
                 .flex_1()
                 .min_h_0()
+                .px_4()
                 .children(self.files.rendered.clone())
                 .into_any_element()
         } else {
@@ -642,12 +679,21 @@ impl SessionView {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
-                .px_6()
                 .bg(theme::ground())
                 .child(header)
                 .child(actions)
                 .child(feedback)
-                .child(content)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .border_t_1()
+                        .border_color(theme::border())
+                        .pt_2()
+                        .child(content),
+                )
                 .into_any_element(),
         )
     }
@@ -664,6 +710,21 @@ impl SessionView {
             editor.read(cx).focus(window, cx);
         }
         self.files.focus = false;
+    }
+}
+
+struct FileLocation(String);
+
+impl gpui::Render for FileLocation {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(gpui::px(520.))
+            .p_2()
+            .rounded_sm()
+            .bg(theme::raised())
+            .text_xs()
+            .text_color(theme::text())
+            .child(self.0.clone())
     }
 }
 
@@ -1202,29 +1263,51 @@ mod tests {
         cx.update(|cx| cx.bind_keys(crate::file_editor::bindings()));
         let view = view(cx);
         view.update(cx, |v, _| {
-            v.files.target.as_mut().unwrap().path = "README.MD".into();
+            let target = v.files.target.as_mut().unwrap();
+            target.path = format!("{}/README.MD", "long-directory/".repeat(20));
+            target.machine = "a-long-remote-machine-name".into();
+            target.session = "1234567890abcdef1234567890abcdef".into();
         });
         let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
-        cx.simulate_resize(gpui::size(gpui::px(680.), gpui::px(500.)));
-        cx.run_until_parked();
-        let pane = cx.debug_bounds("file-pane").unwrap();
-        for control in [
-            "file-back",
-            "file-edit",
-            "file-preview",
-            "file-save",
-            "file-close",
-        ] {
-            let bounds = cx.debug_bounds(control).unwrap();
-            assert!(
-                bounds.left() >= pane.left() && bounds.right() <= pane.right(),
-                "{control}: {bounds:?} outside {pane:?}"
-            );
+        for width in [1000., 680., 480.] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(500.)));
+            cx.run_until_parked();
+            let pane = cx.debug_bounds("file-pane").unwrap();
+            let mut controls: Vec<gpui::Bounds<gpui::Pixels>> = Vec::new();
+            for control in [
+                "file-back",
+                "file-edit",
+                "file-preview",
+                "file-save",
+                "file-claim",
+                "file-reload",
+                "file-copy",
+                "file-close",
+                "file-name",
+                "file-location",
+                "file-modified",
+            ] {
+                let bounds = cx.debug_bounds(control).unwrap();
+                assert!(
+                    bounds.left() >= pane.left() && bounds.right() <= pane.right(),
+                    "{control}: {bounds:?} outside {pane:?}"
+                );
+                assert!(bounds.top() >= pane.top() && bounds.bottom() <= pane.bottom());
+                assert!(
+                    controls.iter().all(|other| !bounds.intersects(other)),
+                    "{control}: {bounds:?} overlaps {controls:?}"
+                );
+                controls.push(bounds);
+            }
         }
         let preview = cx.debug_bounds("file-preview").unwrap().center();
         cx.simulate_click(preview, gpui::Modifiers::default());
         cx.run_until_parked();
-        let first = view.read_with(cx, |v, _| v.files.rendered.as_ref().unwrap().entity_id());
+        let first = view.read_with(cx, |v, _| {
+            assert!(v.files.preview);
+            v.files.rendered.as_ref().unwrap().entity_id()
+        });
+        assert!(cx.debug_bounds("file-modified").is_some());
         let edit = cx.debug_bounds("file-edit").unwrap().center();
         cx.simulate_click(edit, gpui::Modifiers::default());
         cx.run_until_parked();
@@ -1249,6 +1332,20 @@ mod tests {
             );
             assert!(v.dirty_file(cx));
         });
+    }
+
+    #[gpui::test]
+    fn preview_keeps_unsaved_file_identity_without_the_editor(cx: &mut gpui::TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |v, cx| {
+            v.files.target.as_mut().unwrap().path = "docs/README.md".into();
+            v.set_file_preview(true, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| FileSession(view));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file-name").is_some());
+        assert!(cx.debug_bounds("file-modified").is_some());
+        assert!(cx.debug_bounds("file-editor-status").is_none());
     }
 
     #[test]
