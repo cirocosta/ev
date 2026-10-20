@@ -1,15 +1,13 @@
 //! Fixed-time running-command inventories rendered through the real GPUI platform.
 //! Populated cases keep four live commands among 2,000 historical shells.
 
-use std::time::Duration;
-
 use ev_client::{SessionShells, Shell};
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div,
     px,
 };
 
-use crate::bench::{self, Case};
+use crate::bench::{self, Case, Sample};
 use crate::machine::MachineView;
 use crate::theme;
 
@@ -91,7 +89,7 @@ impl Render for Fixture {
 
 fn frames<const NARROW: bool, const EXPANDED: bool, const EMPTY: bool>(
     cx: &mut App,
-) -> Vec<Duration> {
+) -> Vec<Sample> {
     let sessions = inventory(EMPTY);
     let machine = cx.new(|cx| {
         let mut machine = MachineView::commands_fixture(cx);

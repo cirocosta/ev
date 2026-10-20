@@ -1,6 +1,7 @@
-//! `ev-view perf`: times the viewer's cases in release, compares each to
-//! the baseline in view/perf-baseline.json, and fails when one got
-//! slower. `make view-perf` runs it; `make view-perf-baseline` rewrites
+//! `ev-view perf`: times the viewer's cases in release and counts what
+//! they allocate, compares each to the baseline in
+//! view/perf-baseline.json, and fails when one got slower or allocates
+//! more. `make view-perf` runs it; `make view-perf-baseline` rewrites
 //! the baseline.
 //!
 //! Render cases draw real views through GPUI's macOS platform in a
@@ -8,8 +9,9 @@
 //! CoreText shaping text, but without the GPU. GPUI's test platform
 //! shapes no text, so it would hide the cost of text.
 //!
-//! A case is a function that returns one duration per sample, listed in
-//! the `CASES` of the module whose views it builds.
+//! A case is a function that returns one [`Sample`] per frame or unit
+//! of work, timed with a [`Timer`], listed in the `CASES` of the module
+//! whose views it builds.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -21,6 +23,8 @@ use gpui::{
     WindowHandle, WindowOptions, px, size,
 };
 use serde::{Deserialize, Serialize};
+
+mod alloc;
 
 /// How much slower than the baseline a case's p95 may get.
 const TOLERANCE: f64 = 0.30;
@@ -35,6 +39,11 @@ const MAX_SAMPLES: usize = 20;
 /// the case times frames.
 const FRAME_120HZ: Duration = Duration::from_micros(8333);
 const FRAME_60HZ: Duration = Duration::from_micros(16_667);
+/// How many more allocations per sample than the baseline a case may
+/// make, as a fraction and at least in number. Counts repeat exactly
+/// from run to run and at any load, so this only absorbs small drift.
+const ALLOC_TOLERANCE: f64 = 0.01;
+const ALLOC_SLACK: u64 = 4;
 /// Rounds over the cases after a warmup; each case's best p95 counts.
 const RUNS: usize = 5;
 /// A 1-minute load above this makes the numbers meaningless.
@@ -50,21 +59,39 @@ pub struct Case {
     pub budget: Duration,
     /// Overrides [`TOLERANCE`] for a noisy case.
     pub tolerance: Option<f64>,
-    /// Returns one duration per sample, such as a frame.
-    pub run: fn(&mut App) -> Vec<Duration>,
+    /// Overrides [`ALLOC_TOLERANCE`]; `None` reports allocations
+    /// without a gate, for work that a time budget splits into frames.
+    pub alloc_tolerance: Option<f64>,
+    /// Returns one sample per frame or unit of work.
+    pub run: fn(&mut App) -> Vec<Sample>,
 }
 
 impl Case {
-    pub const fn new(
-        name: &'static str,
-        budget_us: u64,
-        run: fn(&mut App) -> Vec<Duration>,
-    ) -> Self {
+    pub const fn new(name: &'static str, budget_us: u64, run: fn(&mut App) -> Vec<Sample>) -> Self {
         Self {
             name,
             budget: Duration::from_micros(budget_us),
             tolerance: None,
+            alloc_tolerance: Some(ALLOC_TOLERANCE),
             run,
+        }
+    }
+
+    /// Allows `fraction` more allocations than the baseline, for work
+    /// that a time budget splits into frames.
+    pub const fn allocs_vary(self, fraction: f64) -> Self {
+        Self {
+            alloc_tolerance: Some(fraction),
+            ..self
+        }
+    }
+
+    /// Reports allocations without a gate, for samples whose work a
+    /// time budget cuts, such as each frame of a layout over frames.
+    pub const fn allocs_ungated(self) -> Self {
+        Self {
+            alloc_tolerance: None,
+            ..self
         }
     }
 }
@@ -89,8 +116,9 @@ fn cases() -> Vec<&'static Case> {
     .collect()
 }
 
-/// p50, p95, p99 and max of a run, in microseconds, and how many of
-/// its samples miss a frame at 120 and 60 Hz: jank that p95 hides.
+/// p50, p95, p99 and max of a run, in microseconds, how many of its
+/// samples miss a frame at 120 and 60 Hz (jank that p95 hides), and
+/// what a sample allocates.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 struct Timings {
     pub p50_us: u64,
@@ -103,6 +131,12 @@ struct Timings {
     pub over_120hz: usize,
     #[serde(skip)]
     pub over_60hz: usize,
+    /// The median allocations of a sample, on the thread that timed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allocs: Option<u64>,
+    /// The median bytes those allocations asked for.
+    #[serde(skip)]
+    pub alloc_bytes: u64,
     /// Recorded on a busy machine: the gate only warns against it until
     /// `make view-perf-baseline` records it on a quiet one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -110,8 +144,16 @@ struct Timings {
 }
 
 impl Timings {
-    pub fn of(mut samples: Vec<Duration>) -> Self {
+    pub fn of(samples: &[Sample]) -> Self {
         assert!(!samples.is_empty(), "a case returned no samples");
+        let median = |f: fn(&Sample) -> u64| {
+            let mut v: Vec<u64> = samples.iter().map(f).collect();
+            v.sort_unstable();
+            v[v.len() / 2]
+        };
+        let allocs = median(|s| s.allocs.allocs);
+        let alloc_bytes = median(|s| s.allocs.bytes);
+        let mut samples: Vec<Duration> = samples.iter().map(|s| s.took).collect();
         samples.sort();
         let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
         let n = samples.len();
@@ -124,6 +166,8 @@ impl Timings {
             samples: n,
             over_120hz: over(FRAME_120HZ),
             over_60hz: over(FRAME_60HZ),
+            allocs: Some(allocs),
+            alloc_bytes,
             provisional: false,
         }
     }
@@ -144,13 +188,31 @@ fn baseline_path() -> std::path::PathBuf {
         .join("perf-baseline.json")
 }
 
-/// Runs `ev-view perf [--write-baseline [--provisional]] [--force]
-/// [CASE_PREFIX...]` in `cx` and exits. `--provisional` records missing
-/// or provisional entries whatever the load, as warnings only.
+/// What a run writes into the baseline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Write {
+    Nothing,
+    /// Every number of the chosen cases.
+    Baseline,
+    /// Only the chosen cases' allocations, which hold at any load.
+    Allocs,
+}
+
+/// Runs `ev-view perf [--write-baseline [--provisional] | --write-allocs]
+/// [--force] [CASE_PREFIX...]` in `cx` and exits. `--provisional`
+/// records missing or provisional entries whatever the load, as
+/// warnings only.
 pub fn main(args: &[String], cx: &mut App) -> ! {
-    let write = args.iter().any(|a| a == "--write-baseline");
-    let force = args.iter().any(|a| a == "--force");
-    let provisional = args.iter().any(|a| a == "--provisional");
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    let write = if flag("--write-baseline") {
+        Write::Baseline
+    } else if flag("--write-allocs") {
+        Write::Allocs
+    } else {
+        Write::Nothing
+    };
+    let force = flag("--force");
+    let provisional = flag("--provisional");
     let only: Vec<&str> = args
         .iter()
         .filter(|a| !a.starts_with("--"))
@@ -224,12 +286,12 @@ impl Drop for Lock {
     }
 }
 
-fn run(cx: &mut App, write: bool, force: bool, provisional: bool, only: &[&str]) -> i32 {
+fn run(cx: &mut App, write: Write, force: bool, provisional: bool, only: &[&str]) -> i32 {
     let loaded = wait_for_quiet();
     if let Some(load) = loaded {
         let msg =
             format!("1-minute load is {load:.2} (over {MAX_LOAD}): other work skews the timings");
-        if write && !force {
+        if write == Write::Baseline && !force {
             eprintln!("ev-view perf: {msg}; not writing a baseline (pass --force to anyway)");
             return 2;
         }
@@ -240,31 +302,8 @@ fn run(cx: &mut App, write: bool, force: bool, provisional: bool, only: &[&str])
         .into_iter()
         .filter(|case| only.is_empty() || only.iter().any(|p| case.name.starts_with(p)))
         .collect();
-    // rounds over every case, so that a burst of other work spoils one
-    // run of a few cases rather than every run of one; the first round
-    // warms caches: fonts, glyphs, allocations.
-    let mut best: Vec<Option<Timings>> = vec![None; chosen.len()];
-    for round in 0..=RUNS {
-        for (case, best) in chosen.iter().zip(&mut best) {
-            let samples = (case.run)(cx);
-            if round == 0 {
-                continue;
-            }
-            let t = Timings::of(samples);
-            if best.is_none_or(|b| t.p95_us < b.p95_us) {
-                *best = Some(t);
-            }
-        }
-        eprintln!(
-            "ev-view perf: round {round} of {RUNS} done at {:.0}s",
-            start.elapsed().as_secs_f64()
-        );
-    }
-    let results: Vec<(&Case, Timings)> = chosen
-        .into_iter()
-        .zip(best)
-        .map(|(case, t)| (case, t.expect("a timed round")))
-        .collect();
+    let best = measure(cx, &chosen, start);
+    let results: Vec<(&Case, Timings)> = chosen.into_iter().zip(best).collect();
     // other work that started during the run skews it as much; the run
     // itself keeps a core busy.
     let after = load().filter(|&l| loaded.is_none() && l > MAX_LOAD + 1.0);
@@ -273,7 +312,7 @@ fn run(cx: &mut App, write: bool, force: bool, provisional: bool, only: &[&str])
             "\n*** WARNING: 1-minute load rose to {load:.2} during the run; regressions \
              only warn ***\n"
         );
-        if write && !force {
+        if write == Write::Baseline && !force {
             eprintln!("ev-view perf: not writing a baseline (pass --force to anyway)");
             return 2;
         }
@@ -295,7 +334,19 @@ fn run(cx: &mut App, write: bool, force: bool, provisional: bool, only: &[&str])
             println!("{footer}");
         }
     }
-    if write {
+    if write == Write::Allocs {
+        let Some(mut baseline) = old else {
+            eprintln!("ev-view perf: no baseline to add allocations to");
+            return 1;
+        };
+        for (case, t) in &results {
+            if let Some(entry) = baseline.cases.get_mut(case.name) {
+                entry.allocs = t.allocs;
+            }
+        }
+        return write_baseline(&baseline);
+    }
+    if write == Write::Baseline {
         let old_note = old.as_ref().map(|b| b.note.clone());
         let mut cases = old.map(|b| b.cases).unwrap_or_default();
         for (case, t) in &results {
@@ -314,13 +365,7 @@ fn run(cx: &mut App, write: bool, force: bool, provisional: bool, only: &[&str])
             },
             cases,
         };
-        let json = serde_json::to_string_pretty(&baseline).unwrap() + "\n";
-        if let Err(err) = std::fs::write(baseline_path(), json) {
-            eprintln!("ev-view perf: write the baseline: {err}");
-            return 1;
-        }
-        println!("wrote {}", baseline_path().display());
-        return 0;
+        return write_baseline(&baseline);
     }
     if failures.is_empty() {
         0
@@ -332,6 +377,47 @@ fn run(cx: &mut App, write: bool, force: bool, provisional: bool, only: &[&str])
     }
 }
 
+fn write_baseline(baseline: &Baseline) -> i32 {
+    let json = serde_json::to_string_pretty(baseline).unwrap() + "\n";
+    if let Err(err) = std::fs::write(baseline_path(), json) {
+        eprintln!("ev-view perf: write the baseline: {err}");
+        return 1;
+    }
+    println!("wrote {}", baseline_path().display());
+    0
+}
+
+/// Each case's best timings over the rounds, with its fewest
+/// allocations. Rounds go over every case, so that a burst of other
+/// work spoils one run of a few cases rather than every run of one; the
+/// first round warms caches: fonts, glyphs, allocations.
+fn measure(cx: &mut App, chosen: &[&Case], start: Instant) -> Vec<Timings> {
+    let mut best: Vec<Option<Timings>> = vec![None; chosen.len()];
+    for round in 0..=RUNS {
+        for (case, best) in chosen.iter().zip(&mut best) {
+            let samples = (case.run)(cx);
+            if round == 0 {
+                continue;
+            }
+            let t = Timings::of(&samples);
+            // allocations repeat from round to round; the fewest count,
+            // whichever round timed best.
+            let allocs = best.map_or(t.allocs, |b| b.allocs.min(t.allocs));
+            if best.is_none_or(|b| t.p95_us < b.p95_us) {
+                *best = Some(t);
+            }
+            *best = best.map(|b| Timings { allocs, ..b });
+        }
+        eprintln!(
+            "ev-view perf: round {round} of {RUNS} done at {:.0}s",
+            start.elapsed().as_secs_f64()
+        );
+    }
+    best.into_iter()
+        .map(|t| t.expect("a timed round"))
+        .collect()
+}
+
 /// Compares each result with the baseline and the case's budget, as a
 /// table and the reasons to fail.
 fn report(
@@ -341,25 +427,17 @@ fn report(
 ) -> (String, Vec<String>) {
     let mut failures = Vec::new();
     let mut table = String::new();
-    let _ = writeln!(
-        table,
-        "{:<24} {:>9} {:>9} {:>9} {:>9} {:>7} {:>9} {:>7} {:>9}  result",
-        "case", "p50", "p95", "p99", "max", ">8/16ms", "base p95", "change", "budget"
+    row(
+        &mut table,
+        [
+            "case", "p50", "p95", "p99", "max", ">8/16ms", "base p95", "change", "budget",
+            "allocs", "KB", "change",
+        ]
+        .map(String::from),
+        "result",
     );
     for (case, now) in results {
         let base = baseline.and_then(|b| b.cases.get(case.name));
-        let tolerance = case.tolerance.unwrap_or(TOLERANCE);
-        // a busy machine or a provisional entry makes a regression a
-        // warning.
-        let why = if loaded {
-            " (load)"
-        } else if base.is_some_and(|b| b.provisional) {
-            " (provisional)"
-        } else {
-            ""
-        };
-        let warn = !why.is_empty();
-        let mut result = String::from("ok");
         let change = base.map_or_else(
             || "new".to_string(),
             |b| {
@@ -367,73 +445,149 @@ fn report(
                 format!("{pct:+.0}%")
             },
         );
-        if let Some(b) = base {
-            let grew = now.p95_us.saturating_sub(b.p95_us);
-            if grew > SLACK_US && pct(now.p95_us, b.p95_us) > tolerance * 100.0 {
-                result = format!("SLOWER{why}");
-                if !warn {
-                    failures.push(format!(
-                        "{}: p95 {} is more than {:.0}% over the baseline {}",
-                        case.name,
-                        ms(now.p95_us),
-                        tolerance * 100.0,
-                        ms(b.p95_us)
-                    ));
-                }
-            }
-        }
-        let spiked = base.filter(|b| {
-            now.samples >= MAX_SAMPLES
-                && b.samples >= MAX_SAMPLES
-                && now.max_us > 2 * b.max_us
-                && now.max_us - b.max_us > MAX_SLACK_US
-        });
-        if let Some(b) = spiked {
-            if result == "ok" {
-                result = format!("MAX{why}");
-            }
-            if !warn {
-                failures.push(format!(
-                    "{}: max {} is more than twice the baseline {}",
-                    case.name,
-                    ms(now.max_us),
-                    ms(b.max_us)
-                ));
-            }
-        }
         let budget = u64::try_from(case.budget.as_micros()).unwrap_or(u64::MAX);
-        if now.p95_us > budget {
-            result = format!("OVER BUDGET{}", if loaded { " (load)" } else { "" });
+        let mut result = timing_result(case, now, base, loaded, &mut failures);
+        // counts hold at any load and in provisional entries, so more
+        // allocations always fail.
+        let base_allocs = base.and_then(|b| b.allocs);
+        if let Some(failure) = alloc_failure(case, now, base_allocs) {
+            result = if result.starts_with("ok") {
+                "ALLOCS".into()
+            } else {
+                format!("ALLOCS {result}")
+            };
+            failures.push(failure);
         }
-        if now.p95_us > budget && !loaded {
-            failures.push(format!(
-                "{}: p95 {} is over its budget {}",
-                case.name,
+        let alloc_change = match (now.allocs, base_allocs) {
+            (Some(a), Some(b)) => format!("{:+.1}%", pct(a, b)),
+            (Some(_), None) => "new".into(),
+            _ => "-".into(),
+        };
+        row(
+            &mut table,
+            [
+                case.name.to_string(),
+                ms(now.p50_us),
                 ms(now.p95_us),
-                ms(budget)
-            ));
-        }
-        if result == "ok" && base.is_some_and(|b| b.provisional) {
-            result = "ok (provisional)".into();
-        }
-        let _ = writeln!(
-            table,
-            "{:<24} {:>9} {:>9} {:>9} {:>9} {:>7} {:>9} {:>7} {:>9}  {result}",
-            case.name,
-            ms(now.p50_us),
-            ms(now.p95_us),
-            ms(now.p99_us),
-            ms(now.max_us),
-            format!("{}/{}", now.over_120hz, now.over_60hz),
-            base.map_or_else(|| "-".to_string(), |b| ms(b.p95_us)),
-            change,
-            ms(budget),
+                ms(now.p99_us),
+                ms(now.max_us),
+                format!("{}/{}", now.over_120hz, now.over_60hz),
+                base.map_or_else(|| "-".to_string(), |b| ms(b.p95_us)),
+                change,
+                ms(budget),
+                now.allocs.map_or_else(|| "-".into(), |a| a.to_string()),
+                now.alloc_bytes.div_ceil(1024).to_string(),
+                alloc_change,
+            ],
+            &result,
         );
     }
     if let Some(b) = baseline {
         let _ = write!(table, "baseline: {}", b.note);
     }
     (table, failures)
+}
+
+/// The result of a case's timings against the baseline and its budget,
+/// adding the reasons to fail to `failures`.
+fn timing_result(
+    case: &Case,
+    now: &Timings,
+    base: Option<&Timings>,
+    loaded: bool,
+    failures: &mut Vec<String>,
+) -> String {
+    let tolerance = case.tolerance.unwrap_or(TOLERANCE);
+    // a busy machine or a provisional entry makes a regression a
+    // warning.
+    let why = if loaded {
+        " (load)"
+    } else if base.is_some_and(|b| b.provisional) {
+        " (provisional)"
+    } else {
+        ""
+    };
+    let warn = !why.is_empty();
+    let mut result = String::from("ok");
+    if let Some(b) = base {
+        let grew = now.p95_us.saturating_sub(b.p95_us);
+        if grew > SLACK_US && pct(now.p95_us, b.p95_us) > tolerance * 100.0 {
+            result = format!("SLOWER{why}");
+            if !warn {
+                failures.push(format!(
+                    "{}: p95 {} is more than {:.0}% over the baseline {}",
+                    case.name,
+                    ms(now.p95_us),
+                    tolerance * 100.0,
+                    ms(b.p95_us)
+                ));
+            }
+        }
+    }
+    let spiked = base.filter(|b| {
+        now.samples >= MAX_SAMPLES
+            && b.samples >= MAX_SAMPLES
+            && now.max_us > 2 * b.max_us
+            && now.max_us - b.max_us > MAX_SLACK_US
+    });
+    if let Some(b) = spiked {
+        if result == "ok" {
+            result = format!("MAX{why}");
+        }
+        if !warn {
+            failures.push(format!(
+                "{}: max {} is more than twice the baseline {}",
+                case.name,
+                ms(now.max_us),
+                ms(b.max_us)
+            ));
+        }
+    }
+    let budget = u64::try_from(case.budget.as_micros()).unwrap_or(u64::MAX);
+    if now.p95_us > budget {
+        result = format!("OVER BUDGET{}", if loaded { " (load)" } else { "" });
+    }
+    if now.p95_us > budget && !loaded {
+        failures.push(format!(
+            "{}: p95 {} is over its budget {}",
+            case.name,
+            ms(now.p95_us),
+            ms(budget)
+        ));
+    }
+    if result == "ok" && base.is_some_and(|b| b.provisional) {
+        result = "ok (provisional)".into();
+    }
+    result
+}
+
+/// One line of the report's table.
+fn row(table: &mut String, cells: [String; 12], result: &str) {
+    const WIDTHS: [usize; 11] = [9, 9, 9, 9, 7, 9, 7, 9, 7, 7, 7];
+    let [case, rest @ ..] = cells;
+    let _ = write!(table, "{case:<24}");
+    for (cell, width) in rest.iter().zip(WIDTHS) {
+        let _ = write!(table, " {cell:>width$}");
+    }
+    let _ = writeln!(table, "  {result}");
+}
+
+/// Why a case's allocations per sample fail against the baseline's.
+fn alloc_failure(case: &Case, now: &Timings, base: Option<u64>) -> Option<String> {
+    let (now, base, tolerance) = (now.allocs?, base?, case.alloc_tolerance?);
+    more_allocs(now, base, tolerance).then(|| {
+        format!(
+            "{}: {now} allocations per sample, more than {:.0}% over the baseline {base}",
+            case.name,
+            tolerance * 100.0
+        )
+    })
+}
+
+/// Whether `now` allocations per sample are more than `tolerance` and
+/// [`ALLOC_SLACK`] over the baseline's `base`.
+fn more_allocs(now: u64, base: u64, tolerance: f64) -> bool {
+    now > base + ALLOC_SLACK && pct(now, base) > tolerance * 100.0
 }
 
 /// What a run at high load leaves unchecked, loud enough not to miss:
@@ -536,15 +690,81 @@ pub fn window<V: Render + 'static>(
 
 /// Draws a frame of `window` as GPUI does for the display: render,
 /// layout, prepaint and paint, then drops the frame's elements.
-pub fn draw(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Duration {
+pub fn draw(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Sample {
     window
         .into()
         .update(cx, |_, window, cx| {
-            let start = Instant::now();
+            let start = Timer::start();
             window.draw(cx).clear();
-            start.elapsed()
+            start.stop()
         })
         .expect("draw the window")
+}
+
+/// One sample of a case: how long it took and what it allocated.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Sample {
+    pub took: Duration,
+    /// On the thread that timed it: the work of a frame runs there.
+    pub allocs: alloc::Count,
+}
+
+impl std::ops::Add for Sample {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            took: self.took + other.took,
+            allocs: self.allocs + other.allocs,
+        }
+    }
+}
+
+/// The average of a sample that ran its work `n` times.
+impl std::ops::Div<u32> for Sample {
+    type Output = Self;
+
+    fn div(self, n: u32) -> Self {
+        Self {
+            took: self.took / n,
+            allocs: self.allocs / n,
+        }
+    }
+}
+
+impl std::iter::Sum for Sample {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::default(), |a, b| a + b)
+    }
+}
+
+impl<'a> std::iter::Sum<&'a Sample> for Sample {
+    fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
+        iter.copied().sum()
+    }
+}
+
+/// Times one sample of a case and counts what it allocates.
+pub struct Timer {
+    allocs: alloc::Count,
+    start: Instant,
+}
+
+impl Timer {
+    pub fn start() -> Self {
+        Self {
+            allocs: alloc::counted(),
+            start: Instant::now(),
+        }
+    }
+
+    pub fn stop(self) -> Sample {
+        let took = self.start.elapsed();
+        Sample {
+            took,
+            allocs: alloc::counted() - self.allocs,
+        }
+    }
 }
 
 /// Closes a window a case opened.
@@ -562,14 +782,14 @@ pub fn first_frames<V: Render + 'static>(
     cx: &mut App,
     n: usize,
     mut build: impl FnMut(&mut App) -> Entity<V>,
-) -> Vec<Duration> {
+) -> Vec<Sample> {
     (0..n)
         .map(|_| {
             let view = build(cx);
-            let start = Instant::now();
+            let start = Timer::start();
             let window = window(cx, |_, _| view);
             draw(cx, window);
-            let took = start.elapsed();
+            let took = start.stop();
             close(cx, window);
             took
         })
@@ -577,7 +797,7 @@ pub fn first_frames<V: Render + 'static>(
 }
 
 /// What opening a hidden window costs, with an empty view.
-fn window_open(cx: &mut App) -> Vec<Duration> {
+fn window_open(cx: &mut App) -> Vec<Sample> {
     first_frames(cx, 10, |cx| cx.new(|_| Empty))
 }
 
@@ -601,7 +821,7 @@ pub fn offline_client() -> ev_client::Client {
 mod tests {
     use super::*;
 
-    fn none(_: &mut App) -> Vec<Duration> {
+    fn none(_: &mut App) -> Vec<Sample> {
         Vec::new()
     }
 
@@ -619,6 +839,8 @@ mod tests {
             samples: 5,
             over_120hz: 0,
             over_60hz: 0,
+            allocs: Some(100),
+            alloc_bytes: 0,
             provisional: false,
         };
         let baseline = Baseline {
@@ -640,5 +862,47 @@ mod tests {
         assert!(footer.contains("perf a.slow"), "{footer}");
         let (quiet, _) = report(&results, Some(&baseline), false);
         assert_eq!(unverified(&quiet, 1.0), "", "a quiet run fails instead");
+    }
+
+    /// Allocation counts hold at any load, so more of them fail even
+    /// on a busy machine, unless the case's work splits at a time
+    /// budget.
+    #[test]
+    fn more_allocations_fail_at_any_load() {
+        let at = |allocs| Timings {
+            p50_us: 1000,
+            p95_us: 1000,
+            p99_us: 1000,
+            max_us: 1000,
+            samples: 5,
+            over_120hz: 0,
+            over_60hz: 0,
+            allocs: Some(allocs),
+            alloc_bytes: 0,
+            provisional: true,
+        };
+        let gated = Case::new("a.gated", 10_000, none);
+        let ungated = Case::new("b.ungated", 10_000, none).allocs_ungated();
+        let baseline = Baseline {
+            note: String::new(),
+            cases: [
+                ("a.gated".to_string(), at(1000)),
+                ("b.ungated".to_string(), at(1000)),
+            ]
+            .into(),
+        };
+        let results = [(&gated, at(1100)), (&ungated, at(2000))];
+        let (table, failures) = report(&results, Some(&baseline), true);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(
+            failures[0].starts_with("a.gated: 1100 allocations"),
+            "{failures:?}"
+        );
+        assert!(table.contains("ALLOCS"), "{table}");
+        let drift = [(&gated, at(1005)), (&ungated, at(1000))];
+        let (_, failures) = report(&drift, Some(&baseline), false);
+        assert!(failures.is_empty(), "half a percent is drift: {failures:?}");
+        assert!(more_allocs(10, 5, 0.01), "a few more on a small count");
+        assert!(!more_allocs(9, 5, 0.01), "within the slack");
     }
 }

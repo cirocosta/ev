@@ -2,8 +2,6 @@
 //! the level meter, which redraw only the meter over a cached session
 //! view as the window does, and lines streaming in as they are spoken.
 
-use std::time::{Duration, Instant};
-
 use ev_client::{VOICE_LIVE, VoiceFrame, VoiceLine, VoiceSignal, VoiceState};
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render,
@@ -11,7 +9,7 @@ use gpui::{
 };
 
 use super::{Voice, VoiceHub};
-use crate::bench::{self, Case};
+use crate::bench::{self, Case, Sample, Timer};
 use crate::session::SessionView;
 
 pub const CASES: &[Case] = &[
@@ -64,7 +62,7 @@ fn signal(cx: &mut App, hub: &Entity<Voice>, frame: VoiceFrame) {
 }
 
 /// Frames of the meter while the voice speaks, each after a level frame.
-fn voice_level(cx: &mut App) -> Vec<Duration> {
+fn voice_level(cx: &mut App) -> Vec<Sample> {
     let hub = live_hub(cx);
     let session = crate::session::perf::session_view(cx, &crate::session::perf::long());
     let meter = hub.read(cx).meter.clone();
@@ -100,7 +98,7 @@ fn voice_level(cx: &mut App) -> Vec<Duration> {
 
 /// Lines spoken word by word over the long session: each partial frame
 /// and the frame after it, and a final line every dozen words.
-fn voice_transcript(cx: &mut App) -> Vec<Duration> {
+fn voice_transcript(cx: &mut App) -> Vec<Sample> {
     let hub = live_hub(cx);
     let session = crate::session::perf::session_view(cx, &crate::session::perf::long());
     let window = bench::window(cx, |_, _| session);
@@ -124,10 +122,10 @@ fn voice_transcript(cx: &mut App) -> Vec<Duration> {
             text: words[..count].join(" "),
             done,
         });
-        let start = Instant::now();
+        let start = Timer::start();
         signal(cx, &hub, frame);
         bench::draw(cx, window);
-        frames.push(start.elapsed());
+        frames.push(start.stop());
     }
     bench::close(cx, window);
     cx.remove_global::<VoiceHub>();

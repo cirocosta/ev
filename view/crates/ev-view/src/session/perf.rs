@@ -8,7 +8,6 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use ev_client::Signal;
 use ev_protocol::{Entry, Event, Item, TYPE_TURN_START, Transcript};
@@ -17,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::rows::{Folds, Row, ToolCache, rows_with, shape, wanted_children};
 use super::{Child, Key, SessionView};
-use crate::bench::{self, Case};
+use crate::bench::{self, Case, Sample, Timer};
 use crate::feed::Followed;
 use crate::{flame, summary, tools};
 
@@ -63,9 +62,9 @@ pub const CASES: &[Case] = &[
     Case::new("session.stream", 12_000, session_stream),
     // each frame that opens the timeline lays out what it has time for:
     // about 7 ms the frame, over some ten frames on this session.
-    Case::new("timeline.first_frame", 8_333, timeline_first_frame),
+    Case::new("timeline.first_frame", 8_333, timeline_first_frame).allocs_ungated(),
     // all of those frames: the timeline of the long session complete.
-    Case::new("timeline.open", 50_000, timeline_open),
+    Case::new("timeline.open", 50_000, timeline_open).allocs_vary(0.05),
     // an event places only the running turn and paints a bounded number
     // of quads: about 2 ms on this session.
     Case::new("timeline.live", 8_333, timeline_live),
@@ -146,46 +145,46 @@ pub(crate) fn long() -> Rc<Vec<Event>> {
 }
 
 /// Decodes the long session's log as a follow reads it from the server.
-fn session_decode(_: &mut App) -> Vec<Duration> {
+fn session_decode(_: &mut App) -> Vec<Sample> {
     let log = LONG_LOG.with(Rc::clone);
     (0..5)
         .map(|_| {
-            let start = Instant::now();
+            let start = Timer::start();
             let mut events = Vec::new();
             ev_client::read_events(log.as_bytes(), &mut 0, |e| {
                 events.push(e);
                 std::ops::ControlFlow::Continue(())
             })
             .unwrap();
-            let took = start.elapsed();
+            let took = start.stop();
             black_box(events);
             took
         })
         .collect()
 }
 
-fn load(_: &mut App) -> Vec<Duration> {
+fn load(_: &mut App) -> Vec<Sample> {
     let events = long();
     (0..5)
         .map(|_| {
-            let start = Instant::now();
+            let start = Timer::start();
             black_box(Transcript::from_events(events.iter()));
-            start.elapsed()
+            start.stop()
         })
         .collect()
 }
 
-fn session_open(cx: &mut App) -> Vec<Duration> {
+fn session_open(cx: &mut App) -> Vec<Sample> {
     let events = long();
     (0..5)
         .map(|_| {
             let batch = replay(&events);
-            let mut took = Duration::ZERO;
+            let mut took = Sample::default();
             let view = cx.new(|cx| {
                 let mut view = fed(cx);
-                let start = Instant::now();
+                let start = Timer::start();
                 view.apply(batch, cx);
-                took = start.elapsed();
+                took = start.stop();
                 view
             });
             drop(view);
@@ -194,17 +193,17 @@ fn session_open(cx: &mut App) -> Vec<Duration> {
         .collect()
 }
 
-fn session_replayed(cx: &mut App) -> Vec<Duration> {
+fn session_replayed(cx: &mut App) -> Vec<Sample> {
     let events = long();
     (0..5)
         .map(|_| {
             let batch = replay_live(&events);
-            let mut took = Duration::ZERO;
+            let mut took = Sample::default();
             let view = cx.new(|cx| {
                 let mut view = fed(cx);
-                let start = Instant::now();
+                let start = Timer::start();
                 view.apply(batch, cx);
-                took = start.elapsed();
+                took = start.stop();
                 view
             });
             drop(view);
@@ -213,7 +212,7 @@ fn session_replayed(cx: &mut App) -> Vec<Duration> {
         .collect()
 }
 
-fn session_first_frame(cx: &mut App) -> Vec<Duration> {
+fn session_first_frame(cx: &mut App) -> Vec<Sample> {
     let events = long();
     bench::first_frames(cx, FIRST_FRAMES, |cx| {
         let batch = replay_live(&events);
@@ -291,13 +290,13 @@ fn open(cx: &mut App, events: &[Event]) -> WindowHandle<SessionView> {
     bench::window(cx, |_, _| view)
 }
 
-fn transcript_first_frame(cx: &mut App) -> Vec<Duration> {
+fn transcript_first_frame(cx: &mut App) -> Vec<Sample> {
     let events = long();
     bench::first_frames(cx, FIRST_FRAMES, |cx| session_view(cx, &events))
 }
 
 /// Frames as the reader scrolls up from the end of the long session.
-fn transcript_scroll(cx: &mut App) -> Vec<Duration> {
+fn transcript_scroll(cx: &mut App) -> Vec<Sample> {
     let window = open(cx, &long());
     bench::draw(cx, window);
     let frames = (0..SCROLL_FRAMES)
@@ -315,7 +314,7 @@ fn transcript_scroll(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames as the reader scrolls the long session with a busy inspector.
-fn inspector_scroll(cx: &mut App) -> Vec<Duration> {
+fn inspector_scroll(cx: &mut App) -> Vec<Sample> {
     let view = session_view(cx, &long());
     view.update(cx, |view, _| {
         view.closed_sections.clear();
@@ -356,7 +355,7 @@ fn inspector_scroll(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames as the reader opens and folds the Skills section.
-fn inspector_skills(cx: &mut App) -> Vec<Duration> {
+fn inspector_skills(cx: &mut App) -> Vec<Sample> {
     let view = session_view(cx, &long());
     view.update(cx, |view, _| {
         let cwd = view.transcript.state.session.cwd.clone();
@@ -402,7 +401,7 @@ fn diff_view(cx: &mut App) -> Entity<SessionView> {
 }
 
 /// Frames as the reader scrolls up through the diffs.
-fn diff_scroll(cx: &mut App) -> Vec<Duration> {
+fn diff_scroll(cx: &mut App) -> Vec<Sample> {
     let view = diff_view(cx);
     let window = bench::window(cx, |_, _| view);
     bench::draw(cx, window);
@@ -438,16 +437,16 @@ fn diff_calls(view: &SessionView) -> Vec<Key> {
 
 /// The rows of the diff session laid out again after a diff folds or
 /// opens, as each event does.
-fn diff_relayout(cx: &mut App) -> Vec<Duration> {
+fn diff_relayout(cx: &mut App) -> Vec<Sample> {
     let view = diff_view(cx);
     view.update(cx, |view, _| {
         let calls = diff_calls(view);
         (0..120)
             .map(|i| {
                 super::flip(&mut view.folds.calls, calls[i % calls.len()]);
-                let start = Instant::now();
+                let start = Timer::start();
                 view.relayout(false);
-                start.elapsed()
+                start.stop()
             })
             .collect()
     })
@@ -455,18 +454,18 @@ fn diff_relayout(cx: &mut App) -> Vec<Duration> {
 
 /// Status changes of a child of the diff session, each applied as the
 /// stream delivers it.
-fn delegation_update(cx: &mut App) -> Vec<Duration> {
+fn delegation_update(cx: &mut App) -> Vec<Sample> {
     let view = diff_view(cx);
     delegation_changes(cx, &view)
 }
 
-fn delegation_long(cx: &mut App) -> Vec<Duration> {
+fn delegation_long(cx: &mut App) -> Vec<Sample> {
     let view = replayed_view(cx, &long());
     delegation_changes(cx, &view)
 }
 
 /// Times each of 120 status changes of a child that `view` starts.
-fn delegation_changes(cx: &mut App, view: &Entity<SessionView>) -> Vec<Duration> {
+fn delegation_changes(cx: &mut App, view: &Entity<SessionView>) -> Vec<Sample> {
     view.update(cx, |view, cx| {
         let parent = view.transcript.state.session.id.clone();
         let mut seq = view.transcript.state.last_seq;
@@ -490,9 +489,9 @@ fn delegation_changes(cx: &mut App, view: &Entity<SessionView>) -> Vec<Duration>
         (0..120)
             .map(|i| {
                 let batch = change("update", if i % 2 == 0 { "running" } else { "unreachable" });
-                let start = Instant::now();
+                let start = Timer::start();
                 view.apply(batch, cx);
-                start.elapsed()
+                start.stop()
             })
             .collect()
     })
@@ -500,13 +499,13 @@ fn delegation_changes(cx: &mut App, view: &Entity<SessionView>) -> Vec<Duration>
 
 /// Frames that add a comment card to a line of the first diff, then
 /// remove it.
-fn comment_toggle(cx: &mut App) -> Vec<Duration> {
+fn comment_toggle(cx: &mut App) -> Vec<Sample> {
     let view = diff_view(cx);
     let window = bench::window(cx, |_, _| view);
     bench::draw(cx, window);
     let frames = (0..120)
         .map(|_| {
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
                     view.toggle_draft("diff:c0:5-5");
@@ -514,14 +513,14 @@ fn comment_toggle(cx: &mut App) -> Vec<Duration> {
                     cx.notify();
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
     frames
 }
 
-fn session_rename(cx: &mut App) -> Vec<Duration> {
+fn session_rename(cx: &mut App) -> Vec<Sample> {
     let events = long();
     let last = events.last().map_or(0, |e| e.seq);
     let window = open(cx, &events);
@@ -534,13 +533,13 @@ fn session_rename(cx: &mut App) -> Vec<Duration> {
                 "meta": {field: format!("Renamed {i}"), "client": "perf"},
             }))
             .expect("a meta event");
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
                     view.apply(vec![Followed::Signal(Signal::Event(Box::new(e)))], cx);
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
@@ -569,18 +568,18 @@ fn changes_window(cx: &mut App) -> WindowHandle<SessionView> {
 }
 
 /// Frames that open the Changes view, each building the changeset.
-fn changes_open(cx: &mut App) -> Vec<Duration> {
+fn changes_open(cx: &mut App) -> Vec<Sample> {
     let window = changes_window(cx);
     let frames = (0..FIRST_FRAMES)
         .map(|_| {
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |view, _, _| {
                     view.changing.forget();
                     view.relayout_pane();
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
@@ -588,18 +587,18 @@ fn changes_open(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames as the reader moves down the files and back up.
-fn changes_step(cx: &mut App) -> Vec<Duration> {
+fn changes_step(cx: &mut App) -> Vec<Sample> {
     let window = changes_window(cx);
     bench::draw(cx, window);
     let frames = (0..120)
         .map(|i| {
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
                     view.pick_file(None, if i < 60 { 1 } else { -1 }, cx);
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
@@ -612,7 +611,7 @@ const STREAM_BYTES: usize = 48;
 
 /// Frames of an answer that streams into a running turn at the end of a
 /// session: each applies a text frame, then draws.
-fn session_stream(cx: &mut App) -> Vec<Duration> {
+fn session_stream(cx: &mut App) -> Vec<Sample> {
     let mut events = long_session(20);
     let turn = "perf-stream";
     let last = events.last().map(|e| e.time).unwrap();
@@ -650,14 +649,14 @@ fn session_stream(cx: &mut App) -> Vec<Duration> {
         }))
         .unwrap();
         offset = end;
-        let start = Instant::now();
+        let start = Timer::start();
         window
             .update(cx, |view, _, cx| {
                 view.apply(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
             })
             .unwrap();
         bench::draw(cx, window);
-        frames.push(start.elapsed());
+        frames.push(start.stop());
     }
     bench::close(cx, window);
     frames
@@ -674,13 +673,13 @@ fn open_timeline(cx: &mut App, events: &[Event]) -> WindowHandle<SessionView> {
 /// The frames that open the timeline on the long session, from the one
 /// that shows it to the one that has laid out every turn: the window
 /// shows the transcript first.
-fn timeline_first_frame(cx: &mut App) -> Vec<Duration> {
+fn timeline_first_frame(cx: &mut App) -> Vec<Sample> {
     timeline_opens(cx).concat()
 }
 
 /// The time from the toggle until the timeline of the long session has
 /// laid out every turn, over its frames.
-fn timeline_open(cx: &mut App) -> Vec<Duration> {
+fn timeline_open(cx: &mut App) -> Vec<Sample> {
     timeline_opens(cx)
         .iter()
         .map(|frames| frames.iter().sum())
@@ -688,18 +687,18 @@ fn timeline_open(cx: &mut App) -> Vec<Duration> {
 }
 
 /// The frames of each of a few opens of the long session's timeline.
-fn timeline_opens(cx: &mut App) -> Vec<Vec<Duration>> {
+fn timeline_opens(cx: &mut App) -> Vec<Vec<Sample>> {
     let events = long();
     (0..FIRST_FRAMES)
         .map(|_| {
             let window = open(cx, &events);
             bench::draw(cx, window);
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |view, _, cx| view.toggle_timeline(cx))
                 .unwrap();
             bench::draw(cx, window);
-            let mut frames = vec![start.elapsed()];
+            let mut frames = vec![start.stop()];
             while laying_out(cx, window) {
                 // what the frame that asked for the next one notifies.
                 window
@@ -726,7 +725,7 @@ fn laying_out(cx: &mut App, window: WindowHandle<SessionView>) -> bool {
 
 /// Frames of the long session's last events arriving one by one with
 /// the timeline open, which lays out the chart again after each.
-fn timeline_live(cx: &mut App) -> Vec<Duration> {
+fn timeline_live(cx: &mut App) -> Vec<Sample> {
     let events = long();
     let split = events.len() - TIMED / 4;
     let window = open_timeline(cx, &events[..split]);
@@ -737,7 +736,7 @@ fn timeline_live(cx: &mut App) -> Vec<Duration> {
     let frames = events[split..]
         .iter()
         .map(|e| {
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
                     view.apply(
@@ -747,7 +746,7 @@ fn timeline_live(cx: &mut App) -> Vec<Duration> {
                 })
                 .unwrap();
             bench::draw(cx, window);
-            start.elapsed()
+            start.stop()
         })
         .collect();
     bench::close(cx, window);
@@ -760,7 +759,7 @@ const FRAME_BYTES: usize = 16;
 
 /// Times the growing parse of each prefix of a long answer that a text
 /// frame ends.
-fn stream_markdown(sections: usize) -> Vec<Duration> {
+fn stream_markdown(sections: usize) -> Vec<Sample> {
     let answer = long_answer(sections);
     let mut growing = crate::markdown::Growing::default();
     let mut times = Vec::new();
@@ -770,33 +769,33 @@ fn stream_markdown(sections: usize) -> Vec<Duration> {
         while !answer.is_char_boundary(end) {
             end += 1;
         }
-        let start = Instant::now();
+        let start = Timer::start();
         growing.update(&answer[..end]);
         black_box(growing.parts());
-        times.push(start.elapsed());
+        times.push(start.stop());
     }
     times
 }
 
 /// Parsing and laying out a long table, which a message does once: one
 /// sample per 20 parses of a 6x40 table.
-fn table_layout(_: &mut App) -> Vec<Duration> {
+fn table_layout(_: &mut App) -> Vec<Sample> {
     let answer = table_answer(40);
     (0..5)
         .map(|_| {
-            let start = Instant::now();
+            let start = Timer::start();
             for _ in 0..20 {
                 let blocks = crate::markdown::parse(&answer);
                 black_box(table_columns(&blocks));
             }
-            start.elapsed() / 20
+            start.stop() / 20
         })
         .collect()
 }
 
 /// A table streamed frame by frame: finished rows are not measured
 /// again.
-fn table_stream(_: &mut App) -> Vec<Duration> {
+fn table_stream(_: &mut App) -> Vec<Sample> {
     let answer = table_answer(40);
     let mut growing = crate::markdown::Growing::default();
     let mut times = Vec::new();
@@ -806,12 +805,12 @@ fn table_stream(_: &mut App) -> Vec<Duration> {
         while !answer.is_char_boundary(end) {
             end += 1;
         }
-        let start = Instant::now();
+        let start = Timer::start();
         growing.update(&answer[..end]);
         for part in growing.parts() {
             black_box(table_columns(part));
         }
-        times.push(start.elapsed());
+        times.push(start.stop());
     }
     times
 }
@@ -901,7 +900,7 @@ fn large_answer() -> String {
 }
 
 /// Frames as the reader scrolls up through 4 large answers, then back.
-fn markdown_scroll(cx: &mut App) -> Vec<Duration> {
+fn markdown_scroll(cx: &mut App) -> Vec<Sample> {
     let events = super::fixture::answer_session(4, &large_answer());
     let window = open(cx, &events);
     bench::draw(cx, window);
@@ -940,17 +939,17 @@ impl SessionView {
 
 /// Frames that each follow a key typed into the box, below 4 large
 /// answers, as the reader replies to what they read.
-fn composer_type(cx: &mut App) -> Vec<Duration> {
+fn composer_type(cx: &mut App) -> Vec<Sample> {
     let window = open(cx, &answers());
     bench::draw(cx, window);
     let frames = (0..120)
         .map(|i| {
             let key = if i % 12 == 11 { " " } else { "x" };
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |view, window, cx| view.type_key(key, window, cx))
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
@@ -974,7 +973,7 @@ enum Mode {
 /// each of its last events: the fold, the children it follows, rows and
 /// their shapes, the splice of the rows that changed, and the summary.
 /// With the timeline open, it adds the flame layout.
-fn updates(mode: Mode) -> Vec<Duration> {
+fn updates(mode: Mode) -> Vec<Sample> {
     let events = long();
     let split = events.len() - TIMED;
     let mut t = Transcript::from_events(&events[..split]);
@@ -1003,13 +1002,13 @@ fn updates(mode: Mode) -> Vec<Duration> {
     }
     let mut times = Vec::with_capacity(TIMED);
     for e in &events[split..] {
-        let start = Instant::now();
+        let start = Timer::start();
         t.push(e);
-        let pushed = start.elapsed();
+        let pushed = start.stop();
         if e.kind == TYPE_TURN_START {
             folds.open.insert(t.entries.len() - 1);
         }
-        let start = Instant::now();
+        let start = Timer::start();
         let timeline = mode == Mode::Timeline;
         black_box(wanted_children(&t, &folds, true, timeline, false));
         let rows = layout(&t, &folds, &children, &views);
@@ -1022,7 +1021,7 @@ fn updates(mode: Mode) -> Vec<Duration> {
             let model = flame::build_with(&t, &flame::Children::new(), now, &mut memo, false);
             memo.recycle(Rc::new(black_box(model)));
         }
-        times.push(pushed + start.elapsed());
+        times.push(pushed + start.stop());
     }
     times
 }
@@ -1030,7 +1029,7 @@ fn updates(mode: Mode) -> Vec<Duration> {
 /// Laying out a diagram happens once per source, on the frame that first
 /// draws it, so it must fit in that frame: one sample per example, the
 /// best of 20 layouts. Text is measured at a fixed advance here.
-fn diagram_layouts(_: &mut App) -> Vec<Duration> {
+fn diagram_layouts(_: &mut App) -> Vec<Sample> {
     let measure = ev_mermaid::FixedWidth(0.56);
     example_diagrams()
         .iter()
@@ -1044,7 +1043,7 @@ fn diagram_layouts(_: &mut App) -> Vec<Duration> {
 }
 
 /// Laying out a diagram near the input limits, three times.
-fn large_layouts(source: &str) -> Vec<Duration> {
+fn large_layouts(source: &str) -> Vec<Sample> {
     let measure = ev_mermaid::FixedWidth(0.56);
     let diagram = ev_mermaid::parse(source).unwrap();
     (0..3)
@@ -1060,7 +1059,7 @@ fn large_layouts(source: &str) -> Vec<Duration> {
 /// draws the two or three on screen. The first frame that shows one lays
 /// it out; after that no frame lays anything out, and a frame costs only
 /// the tessellation of the paths it paints.
-fn diagram_scroll(_: &mut App) -> Vec<Duration> {
+fn diagram_scroll(_: &mut App) -> Vec<Sample> {
     let measure = ev_mermaid::FixedWidth(0.56);
     let answer = example_diagrams()
         .iter()
@@ -1095,13 +1094,13 @@ fn diagram_scroll(_: &mut App) -> Vec<Duration> {
     for pass in 0..6 {
         for step in 0..sources.len() * 4 {
             let first = (step / 4).min(sources.len() - 1);
-            let start = Instant::now();
+            let start = Timer::start();
             for source in sources.iter().skip(first).take(3) {
                 let scene = crate::diagram::scene_of(source, &measure).unwrap();
                 black_box(crate::diagram::tessellate(&scene, 1.));
             }
             if pass > 0 {
-                times.push(start.elapsed());
+                times.push(start.stop());
             }
         }
     }
@@ -1111,14 +1110,14 @@ fn diagram_scroll(_: &mut App) -> Vec<Duration> {
     times
 }
 
-fn best_of(runs: usize, mut f: impl FnMut()) -> Duration {
+fn best_of(runs: usize, mut f: impl FnMut()) -> Sample {
     (0..runs)
         .map(|_| {
-            let start = Instant::now();
+            let start = Timer::start();
             f();
-            start.elapsed()
+            start.stop()
         })
-        .min()
+        .min_by_key(|s| s.took)
         .unwrap()
 }
 
@@ -1487,7 +1486,7 @@ fn answer_with_refs() -> (String, Vec<ev_protocol::Mark>) {
 }
 
 /// An answer with 20 refs streamed frame by frame.
-fn refs_stream(_: &mut App) -> Vec<Duration> {
+fn refs_stream(_: &mut App) -> Vec<Sample> {
     let (answer, marks) = answer_with_refs();
     assert!(marks.len() >= REFS, "only {} refs", marks.len());
     let mut growing = crate::markdown::Growing::default();
@@ -1498,24 +1497,24 @@ fn refs_stream(_: &mut App) -> Vec<Duration> {
         while !answer.is_char_boundary(end) {
             end += 1;
         }
-        let start = Instant::now();
+        let start = Timer::start();
         growing.update(&answer[..end]);
         black_box(growing.parts());
-        times.push(start.elapsed());
+        times.push(start.stop());
     }
     times
 }
 
 /// Finding what the 20 refs of an answer name in the longest session.
-fn refs_tips(_: &mut App) -> Vec<Duration> {
+fn refs_tips(_: &mut App) -> Vec<Sample> {
     let (answer, marks) = answer_with_refs();
     let events = long();
     let t = Transcript::from_events(events.iter());
     (0..5)
         .map(|_| {
-            let start = Instant::now();
+            let start = Timer::start();
             black_box(crate::refs::tips(&t, &answer, &marks));
-            start.elapsed()
+            start.stop()
         })
         .collect()
 }
@@ -1559,7 +1558,7 @@ fn png(width: u32, height: u32, seed: usize) -> Vec<u8> {
 }
 
 /// Frames as the reader scrolls up through 30 turns of screenshots.
-fn images_scroll(cx: &mut App) -> Vec<Duration> {
+fn images_scroll(cx: &mut App) -> Vec<Sample> {
     let window = image_window(cx);
     bench::draw(cx, window);
     let frames = (0..SCROLL_FRAMES)
@@ -1581,7 +1580,7 @@ fn images_scroll(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames that add a chip above the box, then remove it.
-fn images_chip(cx: &mut App) -> Vec<Duration> {
+fn images_chip(cx: &mut App) -> Vec<Sample> {
     let window = image_window(cx);
     bench::draw(cx, window);
     let attachment = ev_protocol::Attachment {
@@ -1594,7 +1593,7 @@ fn images_chip(cx: &mut App) -> Vec<Duration> {
     };
     let frames = (0..120)
         .map(|i| {
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |view, _, _| {
                     if i % 2 == 0 {
@@ -1604,7 +1603,7 @@ fn images_chip(cx: &mut App) -> Vec<Duration> {
                     }
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
@@ -1612,7 +1611,7 @@ fn images_chip(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames that each follow one audit of a goal set on the long session.
-fn goal_audit(cx: &mut App) -> Vec<Duration> {
+fn goal_audit(cx: &mut App) -> Vec<Sample> {
     let mut events = (*long()).clone();
     let last = events.last().map_or(0, |e| e.seq);
     let set = serde_json::from_value(json!({
@@ -1633,13 +1632,13 @@ fn goal_audit(cx: &mut App) -> Vec<Duration> {
                 }},
             }))
             .expect("an audit event");
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
                     view.apply(vec![Followed::Signal(Signal::Event(Box::new(e)))], cx);
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
@@ -1647,7 +1646,7 @@ fn goal_audit(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames that fold and unfold a turn near the end of the long session.
-fn transcript_toggle(cx: &mut App) -> Vec<Duration> {
+fn transcript_toggle(cx: &mut App) -> Vec<Sample> {
     let view = session_view(cx, &long());
     let window = bench::window(cx, |_, _| view.clone());
     bench::draw(cx, window);
@@ -1657,10 +1656,10 @@ fn transcript_toggle(cx: &mut App) -> Vec<Duration> {
     });
     let frames = (0..SCROLL_FRAMES / 2)
         .map(|_| {
-            let start = Instant::now();
+            let start = Timer::start();
             view.update(cx, |v, cx| v.toggle_turn(entry, cx));
             bench::draw(cx, window);
-            start.elapsed()
+            start.stop()
         })
         .collect();
     bench::close(cx, window);

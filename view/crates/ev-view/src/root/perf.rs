@@ -3,7 +3,6 @@
 //! hover card, and the frames of the breathing dots.
 
 use std::collections::HashSet;
-use std::time::Duration;
 
 use gpui::{App, AppContext as _, WindowHandle, px};
 
@@ -12,7 +11,7 @@ use super::fixture::{PROJECTS, at, machines, machines_with};
 use super::listing::{Keys, by_project, entries, nest};
 use super::sidebar::{Archive, Group};
 use super::{Root, Seen};
-use crate::bench::{self, Case};
+use crate::bench::{self, Case, Sample, Timer};
 use crate::feed::MachineSessions;
 use crate::placement;
 
@@ -164,7 +163,7 @@ fn frames(
     cx: &mut App,
     window: WindowHandle<Root>,
     mut change: impl FnMut(&mut Root, usize),
-) -> Vec<Duration> {
+) -> Vec<Sample> {
     bench::draw(cx, window);
     let frames = (0..FRAMES)
         .map(|i| {
@@ -181,19 +180,19 @@ fn frames(
     frames
 }
 
-fn changes(cx: &mut App, unfolded: bool) -> Vec<Duration> {
+fn changes(cx: &mut App, unfolded: bool) -> Vec<Sample> {
     let window = open(cx, unfolded);
     frames(cx, window, |_, _| {})
 }
 
-fn thousand(cx: &mut App) -> Vec<Duration> {
+fn thousand(cx: &mut App) -> Vec<Sample> {
     let root = root_with(cx, machines_with(1000), true);
     let window = bench::window(cx, |_, _| root);
     frames(cx, window, |_, _| {})
 }
 
 /// Frames with a hover card that opens and closes.
-fn card(cx: &mut App) -> Vec<Duration> {
+fn card(cx: &mut App) -> Vec<Sample> {
     let window = open(cx, true);
     let key = Hover::Session(("mac".into(), format!("{:032x}", 0)));
     frames(cx, window, |root, i| {
@@ -201,12 +200,12 @@ fn card(cx: &mut App) -> Vec<Duration> {
     })
 }
 
-fn first_frame(cx: &mut App) -> Vec<Duration> {
+fn first_frame(cx: &mut App) -> Vec<Sample> {
     bench::first_frames(cx, 5, |cx| root(cx, true))
 }
 
 /// Frames as the reader scrolls the open sidebar from the top.
-fn scroll(cx: &mut App) -> Vec<Duration> {
+fn scroll(cx: &mut App) -> Vec<Sample> {
     let window = open(cx, true);
     bench::draw(cx, window);
     let frames = (0..SCROLL_FRAMES)
@@ -226,7 +225,7 @@ fn scroll(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames with a project's placement menu that opens and closes.
-fn placing(cx: &mut App) -> Vec<Duration> {
+fn placing(cx: &mut App) -> Vec<Sample> {
     let window = open(cx, true);
     frames(cx, window, |root, i| {
         root.placing = (i % 2 == 0).then(|| {
@@ -239,7 +238,7 @@ fn placing(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Placing every project of the fixture's listing.
-fn place_all(_: &mut App) -> Vec<Duration> {
+fn place_all(_: &mut App) -> Vec<Sample> {
     let machines = hosted(machines());
     let preferred = std::collections::HashMap::from([(
         "github.com/x/project-1".to_string(),
@@ -247,9 +246,9 @@ fn place_all(_: &mut App) -> Vec<Duration> {
     )]);
     (0..FRAMES)
         .map(|_| {
-            let start = std::time::Instant::now();
+            let start = Timer::start();
             let placed = placement::all(&machines, &preferred);
-            let took = start.elapsed();
+            let took = start.stop();
             assert_eq!(placed.projects.len(), PROJECTS);
             took
         })
@@ -257,7 +256,7 @@ fn place_all(_: &mut App) -> Vec<Duration> {
 }
 
 /// Frames of the breathing dots alone, over sessions that wait.
-fn halo(cx: &mut App) -> Vec<Duration> {
+fn halo(cx: &mut App) -> Vec<Sample> {
     let window = open(cx, true);
     bench::draw(cx, window);
     let frames = (0..FRAMES)
@@ -286,7 +285,7 @@ fn noticed(cx: &mut App) -> WindowHandle<Root> {
 }
 
 /// Frames as a toast comes and goes.
-fn toast(cx: &mut App) -> Vec<Duration> {
+fn toast(cx: &mut App) -> Vec<Sample> {
     let window = noticed(cx);
     bench::draw(cx, window);
     let frames = (0..FRAMES)
@@ -311,7 +310,7 @@ fn toast(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames as the notification center opens and closes.
-fn center(cx: &mut App) -> Vec<Duration> {
+fn center(cx: &mut App) -> Vec<Sample> {
     let window = noticed(cx);
     bench::draw(cx, window);
     let frames = (0..FRAMES)
@@ -329,7 +328,7 @@ fn center(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames that each follow a notification's arrival.
-fn arrive(cx: &mut App) -> Vec<Duration> {
+fn arrive(cx: &mut App) -> Vec<Sample> {
     let window = noticed(cx);
     bench::draw(cx, window);
     let mut fresh = crate::notify::fixture(FRAMES);
@@ -386,13 +385,13 @@ fn routined(cx: &mut App) -> WindowHandle<Root> {
     window
 }
 
-fn routines(cx: &mut App) -> Vec<Duration> {
+fn routines(cx: &mut App) -> Vec<Sample> {
     let window = routined(cx);
     frames(cx, window, |_, _| {})
 }
 
 /// Frames as the routine editor opens and closes.
-fn editor(cx: &mut App) -> Vec<Duration> {
+fn editor(cx: &mut App) -> Vec<Sample> {
     let window = routined(cx);
     bench::draw(cx, window);
     let frames = (0..FRAMES)
@@ -416,7 +415,7 @@ fn editor(cx: &mut App) -> Vec<Duration> {
 
 /// Frames as the reader drags the inspector wider and back, 4 pixels a
 /// frame, beside the long session.
-fn window_resize(cx: &mut App) -> Vec<Duration> {
+fn window_resize(cx: &mut App) -> Vec<Sample> {
     let session = crate::session::perf::session_view(cx, &crate::session::perf::long());
     let root = root(cx, true);
     root.update(cx, |root, _| root.session = Some(session.clone()));
@@ -428,10 +427,10 @@ fn window_resize(cx: &mut App) -> Vec<Duration> {
             #[allow(clippy::cast_precision_loss)] // a few hundred frames
             let step = (i % 100) as f32;
             let width = from + 4. * if step < 50. { step } else { 100. - step };
-            let start = std::time::Instant::now();
+            let start = Timer::start();
             crate::layout::Panes::drag_to(width, 1168., from, cx);
             bench::draw(cx, window);
-            start.elapsed()
+            start.stop()
         })
         .collect();
     crate::layout::Panes::reset(cx);
@@ -456,19 +455,19 @@ fn answers_window(
 }
 
 /// Frames that each follow a key typed into the box.
-fn window_type(cx: &mut App) -> Vec<Duration> {
+fn window_type(cx: &mut App) -> Vec<Sample> {
     let (window, session) = answers_window(cx);
     let frames = (0..120)
         .map(|i| {
             let key = if i % 12 == 11 { " " } else { "x" };
-            let start = std::time::Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |_, window, cx| {
                     session.update(cx, |view, cx| view.type_key(key, window, cx));
                 })
                 .unwrap();
             bench::draw(cx, window);
-            start.elapsed()
+            start.stop()
         })
         .collect();
     bench::close(cx, window);
@@ -476,7 +475,7 @@ fn window_type(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames of the breathing dots alone, beside the session.
-fn window_halo(cx: &mut App) -> Vec<Duration> {
+fn window_halo(cx: &mut App) -> Vec<Sample> {
     let (window, _) = answers_window(cx);
     let frames = (0..FRAMES)
         .map(|_| {
@@ -492,7 +491,7 @@ fn window_halo(cx: &mut App) -> Vec<Duration> {
 
 /// Frames as the reader drags the sidebar wider and back, 4 pixels a
 /// frame, with every project open, beside the long session.
-fn sidebar_resize(cx: &mut App) -> Vec<Duration> {
+fn sidebar_resize(cx: &mut App) -> Vec<Sample> {
     let session = crate::session::perf::session_view(cx, &crate::session::perf::long());
     let root = root(cx, true);
     root.update(cx, |root, _| root.session = Some(session.clone()));
@@ -504,10 +503,10 @@ fn sidebar_resize(cx: &mut App) -> Vec<Duration> {
             #[allow(clippy::cast_precision_loss)] // a few hundred frames
             let step = (i % 50) as f32;
             let width = from + 4. * if step < 25. { step } else { 50. - step };
-            let start = std::time::Instant::now();
+            let start = Timer::start();
             crate::layout::Panes::drag_sidebar_to(width, from, cx);
             bench::draw(cx, window);
-            start.elapsed()
+            start.stop()
         })
         .collect();
     crate::layout::Panes::reset_sidebar(cx);
@@ -517,7 +516,7 @@ fn sidebar_resize(cx: &mut App) -> Vec<Duration> {
 
 /// Frames as the reader scrolls the long session's transcript in the
 /// whole window, with every project open in the sidebar.
-fn window_scroll(cx: &mut App) -> Vec<Duration> {
+fn window_scroll(cx: &mut App) -> Vec<Sample> {
     let session = crate::session::perf::session_view(cx, &crate::session::perf::long());
     let root = root(cx, true);
     root.update(cx, |root, _| root.session = Some(session.clone()));
@@ -525,10 +524,10 @@ fn window_scroll(cx: &mut App) -> Vec<Duration> {
     bench::draw(cx, window);
     let frames = (0..SCROLL_FRAMES)
         .map(|_| {
-            let start = std::time::Instant::now();
+            let start = Timer::start();
             session.update(cx, |view, cx| view.scroll_transcript(px(-SCROLL_STEP), cx));
             bench::draw(cx, window);
-            start.elapsed()
+            start.stop()
         })
         .collect();
     bench::close(cx, window);
@@ -537,7 +536,7 @@ fn window_scroll(cx: &mut App) -> Vec<Duration> {
 
 /// Frames that switch between two sessions of the open sidebar, each a
 /// view fed the long session, as it shows once its replay arrived.
-fn switch(cx: &mut App) -> Vec<Duration> {
+fn switch(cx: &mut App) -> Vec<Sample> {
     let root = root(cx, true);
     let picks: Vec<(String, String, ev_client::Client)> = root.read_with(cx, |root, _| {
         let machines = root.machines.as_ref().unwrap();
@@ -564,10 +563,10 @@ fn switch(cx: &mut App) -> Vec<Duration> {
             root.update(cx, |root, _| {
                 root.retained.insert((machine.clone(), id.clone()), view);
             });
-            let start = std::time::Instant::now();
+            let start = Timer::start();
             root.update(cx, |root, cx| root.select(machine, id, client, cx));
             bench::draw(cx, window);
-            start.elapsed()
+            start.stop()
         })
         .collect()
 }

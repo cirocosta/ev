@@ -1,13 +1,12 @@
 //! Native editor frames, whole-file block edits, and long-line mapping.
 
 use std::fmt::Write as _;
-use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext as _, EntityInputHandler, ScrollDelta, WindowHandle, point, px};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{FileEditor, display_segment};
-use crate::bench::{self, Case};
+use crate::bench::{self, Case, Sample, Timer};
 
 pub const CASES: &[Case] = &[
     // a keystroke edits the text and draws one viewport of it.
@@ -47,7 +46,7 @@ fn window(cx: &mut App, line: usize) -> WindowHandle<FileEditor> {
 
 /// Frames after each keystroke in insert mode, halfway through the file,
 /// with a newline every 40 characters.
-fn editor_type(cx: &mut App) -> Vec<Duration> {
+fn editor_type(cx: &mut App) -> Vec<Sample> {
     let window = window(cx, 10_000);
     window
         .update(cx, |editor, _, cx| editor.sync_command("o", cx))
@@ -55,14 +54,14 @@ fn editor_type(cx: &mut App) -> Vec<Duration> {
     bench::draw(cx, window);
     let frames = (0..FRAMES)
         .map(|i| {
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |editor, window, cx| {
                     let key = if i % 40 == 39 { "\n" } else { "x" };
                     editor.replace_text_in_range(None, key, window, cx);
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
@@ -70,7 +69,7 @@ fn editor_type(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames while scrolling a block selection that spans the whole file.
-fn editor_visual_block(cx: &mut App) -> Vec<Duration> {
+fn editor_visual_block(cx: &mut App) -> Vec<Sample> {
     let window = window(cx, 1);
     window
         .update(cx, |editor, _, cx| {
@@ -80,13 +79,13 @@ fn editor_visual_block(cx: &mut App) -> Vec<Duration> {
         .unwrap();
     let frames = (0..FRAMES)
         .map(|_| {
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |editor, _, cx| {
                     editor.scroll(ScrollDelta::Pixels(point(px(0.), px(22.))), cx);
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
@@ -94,18 +93,18 @@ fn editor_visual_block(cx: &mut App) -> Vec<Duration> {
 }
 
 /// Frames after each wheel step down the file, then back up.
-fn editor_scroll(cx: &mut App) -> Vec<Duration> {
+fn editor_scroll(cx: &mut App) -> Vec<Sample> {
     let window = window(cx, 10_000);
     let frames = (0..FRAMES)
         .map(|i| {
             let dy = if i < FRAMES / 2 { -22. } else { 22. };
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |editor, _, cx| {
                     editor.scroll(ScrollDelta::Pixels(point(px(0.), px(dy))), cx);
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
@@ -114,7 +113,7 @@ fn editor_scroll(cx: &mut App) -> Vec<Duration> {
 
 /// Each sample starts with a fresh whole-file selection; setup is untimed.
 /// Change includes first-row typing and Escape-time replication/commit.
-fn block_edit(cx: &mut App, key: &str) -> Vec<Duration> {
+fn block_edit(cx: &mut App, key: &str) -> Vec<Sample> {
     let source = source();
     let window = window(cx, 1);
     let samples = (0..20)
@@ -133,7 +132,7 @@ fn block_edit(cx: &mut App, key: &str) -> Vec<Duration> {
                 })
                 .unwrap();
             bench::draw(cx, window);
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |editor, window, cx| {
                     editor.sync_command(key, cx);
@@ -143,7 +142,7 @@ fn block_edit(cx: &mut App, key: &str) -> Vec<Duration> {
                     }
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
@@ -151,14 +150,14 @@ fn block_edit(cx: &mut App, key: &str) -> Vec<Duration> {
 }
 
 /// A 768 KiB Unicode/tab line, with the viewport near its far end.
-fn long_line_map(_: &mut App) -> Vec<Duration> {
+fn long_line_map(_: &mut App) -> Vec<Sample> {
     let text = "abcd\t😀e\u{301}".repeat(1 << 16);
     let skip = text.graphemes(true).count() - 128;
     (0..20)
         .map(|_| {
-            let start = Instant::now();
+            let start = Timer::start();
             std::hint::black_box(display_segment(std::hint::black_box(&text), skip));
-            start.elapsed()
+            start.stop()
         })
         .collect()
 }
