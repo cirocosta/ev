@@ -21,6 +21,8 @@ use crate::selection::{Join, Selection};
 use crate::{diagram, selection, theme};
 
 mod code_text;
+#[cfg(test)]
+mod link_tests;
 mod table;
 
 use table::TableBuild;
@@ -63,6 +65,8 @@ pub enum Block {
 pub struct Inline {
     pub text: String,
     pub spans: Vec<(Range<usize>, Span)>,
+    /// Browser destinations, by the byte ranges of their words.
+    pub links: Vec<(Range<usize>, String)>,
 }
 
 impl Inline {
@@ -73,6 +77,7 @@ impl Inline {
             return self.clone();
         };
         let at = self.text[..limit].rfind(' ').unwrap_or(limit);
+        let at = self.text[..at].trim_end().len();
         let spans = self
             .spans
             .iter()
@@ -80,8 +85,14 @@ impl Inline {
             .map(|(r, span)| (r.start..r.end.min(at), *span))
             .collect();
         Inline {
-            text: format!("{}\u{2026}", self.text[..at].trim_end()),
+            text: format!("{}\u{2026}", &self.text[..at]),
             spans,
+            links: self
+                .links
+                .iter()
+                .filter(|(r, _)| r.start < at)
+                .map(|(r, url)| (r.start..r.end.min(at), url.clone()))
+                .collect(),
         }
     }
 }
@@ -120,6 +131,7 @@ pub fn inline(source: &str) -> Inline {
         _ => Inline {
             text: source.to_string(),
             spans: Vec::new(),
+            links: Vec::new(),
         },
     }
 }
@@ -294,9 +306,10 @@ struct Builder {
     /// Whether the code block that ends next closed its fence.
     fence_closed: bool,
     table: Option<TableBuild>,
-    /// The span each open link closes, `None` for an `ev:` link drawn
-    /// as plain words.
-    links: Vec<Option<Span>>,
+    /// The span each open link closes (`None` for an `ev:` link drawn
+    /// as plain words), where its words start, and a browser link's
+    /// destination.
+    links: Vec<(Option<Span>, usize, Option<String>)>,
     /// Where the event being fed starts in the source.
     at: usize,
 }
@@ -466,11 +479,7 @@ impl Builder {
             TagEnd::Strong => self.close_span(Span::Strong),
             TagEnd::Emphasis => self.close_span(Span::Emphasis),
             TagEnd::Strikethrough => self.close_span(Span::Strike),
-            TagEnd::Link => {
-                if let Some(Some(span)) = self.links.pop() {
-                    self.close_span(span);
-                }
-            }
+            TagEnd::Link => self.close_link(),
             _ => {}
         }
     }
@@ -493,6 +502,8 @@ impl Builder {
     fn open_link(&mut self, dest: &str) {
         let span = if dest.starts_with(EV) {
             dest.starts_with(REF).then_some(Span::Ref(self.at))
+        } else if browser_url(dest) {
+            Some(Span::Link)
         } else if !dest.contains("://") && !dest.starts_with("mailto:") {
             Some(Span::Ref(self.at))
         } else {
@@ -501,7 +512,23 @@ impl Builder {
         if let Some(span) = span {
             self.open_span(span);
         }
-        self.links.push(span);
+        let start = self.inline().text.len();
+        let url = browser_url(dest).then(|| dest.to_owned());
+        self.links.push((span, start, url));
+    }
+
+    /// Closes a link; a browser link keeps its destination for clicks.
+    fn close_link(&mut self) {
+        let Some((span, start, url)) = self.links.pop() else {
+            return;
+        };
+        if let Some(span) = span {
+            self.close_span(span);
+        }
+        let end = self.inline().text.len();
+        if let Some(url) = url.filter(|_| start < end) {
+            self.inline().links.push((start..end, url));
+        }
     }
 
     fn close_span(&mut self, span: Span) {
@@ -981,36 +1008,31 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
     if code.is_empty() {
         let text = StyledText::new(shared.clone()).with_highlights(highlights);
         let layout = text.layout().clone();
-        let element = match (&diagrams.refs, ref_ranges(inline)) {
-            (Some(refs), ranges) if !ranges.is_empty() => {
-                let child =
-                    interactive_refs(inline, text, refs, ranges, diagrams.selection.clone())
-                        .into_any_element();
+        let element = match clicks(inline, diagrams.refs.as_ref(), diagrams.selection.as_ref()) {
+            Some(clicks) => {
+                let child = clicks.attach(text);
                 match &selection {
                     Some((join, selection)) => selection.styled(shared, child, layout, *join),
                     None => child,
                 }
             }
-            _ => match &selection {
+            None => match &selection {
                 Some((join, selection)) => selection.text(text, shared, *join),
                 None => text.into_any_element(),
             },
         };
         return div().child(element).into_any_element();
     }
-    let inline = inline.clone();
-    let refs = diagrams.refs.clone();
+    let clicks = clicks(inline, diagrams.refs.as_ref(), diagrams.selection.as_ref());
+    let source = inline.text.clone();
     let fills = code.clone();
     let text = code_text::CodeText::new(fills, move |style| {
-        let runs = code_runs(&inline.text, style, &highlights, &code);
+        let runs = code_runs(&source, style, &highlights, &code);
         let text = StyledText::new(shared.clone()).with_runs(runs);
         let layout = text.layout().clone();
-        let element = match (&refs, ref_ranges(&inline)) {
-            (Some(refs), ranges) if !ranges.is_empty() => {
-                let selection = selection.as_ref().map(|(_, selection)| selection.clone());
-                interactive_refs(&inline, text, refs, ranges, selection).into_any_element()
-            }
-            _ => text.into_any_element(),
+        let element = match clicks {
+            Some(clicks) => clicks.attach(text),
+            None => text.into_any_element(),
         };
         let element = match &selection {
             Some((join, selection)) => {
@@ -1092,35 +1114,117 @@ fn ref_ranges(inline: &Inline) -> Vec<(Range<usize>, usize)> {
         .collect()
 }
 
-/// Text whose refs show their run on hover and open it on click.
-fn interactive_refs(
-    inline: &Inline,
-    text: StyledText,
-    refs: &Rc<Refs>,
-    ranges: Vec<(Range<usize>, usize)>,
+/// Only hand web and email links to the OS, never model-supplied commands
+/// or local files. File links and ev: refs keep their own handling.
+fn browser_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    !rest.is_empty()
+        && !url.chars().any(char::is_control)
+        && ["http", "https", "mailto"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+}
+
+enum LinkTarget {
+    Browser(String),
+    Ref(usize),
+}
+
+/// What clicks on an inline's text open: browser links and refs, which
+/// share one text element so both work side by side, also inside code.
+pub(super) struct Clicks {
+    id: ElementId,
+    ranges: Vec<Range<usize>>,
+    targets: Vec<LinkTarget>,
+    /// The refs whose runs show on hover.
+    tips: Vec<(Range<usize>, usize)>,
+    refs: Option<Rc<Refs>>,
+    /// A drag that selects text ends in no click.
     selection: Option<Selection>,
-) -> InteractiveText {
-    let named: Vec<_> = ranges
-        .into_iter()
-        .filter(|(_, at)| refs.tips.contains_key(at))
+}
+
+/// The clicks of `inline`; `None` when nothing in it opens anything.
+pub(super) fn clicks(
+    inline: &Inline,
+    refs: Option<&Rc<Refs>>,
+    selection: Option<&Selection>,
+) -> Option<Clicks> {
+    let named: Vec<_> = match refs {
+        Some(refs) => ref_ranges(inline)
+            .into_iter()
+            .filter(|(_, at)| refs.tips.contains_key(at))
+            .collect(),
+        None => Vec::new(),
+    };
+    if inline.links.is_empty() && named.is_empty() {
+        return None;
+    }
+    let mut targets: Vec<_> = inline
+        .links
+        .iter()
+        .map(|(range, url)| (range.clone(), LinkTarget::Browser(url.clone())))
+        .chain(
+            named
+                .iter()
+                .map(|(range, at)| (range.clone(), LinkTarget::Ref(*at))),
+        )
         .collect();
-    // the first link's place tells apart paragraphs with the same text.
+    targets.sort_by_key(|(range, _)| range.start);
+    // the first ref's place and the destinations tell apart paragraphs
+    // with the same text.
     let first = named.first().map_or(0, |(_, at)| *at as u64);
-    let id = ElementId::NamedInteger("refs".into(), diagram::hash(&inline.text) ^ first);
-    let (clicks, starts): (Vec<_>, Vec<_>) = named.iter().cloned().unzip();
-    let open = refs.open.clone();
-    let tips = refs.clone();
-    InteractiveText::new(id, text)
-        .on_click(clicks, move |ix, window, cx| {
-            if !selection.as_ref().is_some_and(Selection::dragged) {
-                open(starts[ix], window, cx);
-            }
-        })
-        .tooltip(move |index, _, cx| {
-            let (_, at) = named.iter().find(|(range, _)| range.contains(&index))?;
-            let tip = tips.tips.get(at)?.clone();
-            Some(AnyView::from(cx.new(|_| RefCard(tip))))
-        })
+    let seed = inline
+        .links
+        .iter()
+        .fold(diagram::hash(&inline.text) ^ first, |seed, (_, url)| {
+            seed.rotate_left(5) ^ diagram::hash(url)
+        });
+    let (ranges, targets) = targets.into_iter().unzip();
+    Some(Clicks {
+        id: ElementId::NamedInteger("links".into(), seed),
+        ranges,
+        targets,
+        tips: named,
+        refs: refs.cloned(),
+        selection: selection.cloned(),
+    })
+}
+
+impl Clicks {
+    /// `text`, opening its links on click and showing its refs on hover.
+    pub(super) fn attach(self, text: StyledText) -> AnyElement {
+        let Clicks {
+            id,
+            ranges,
+            targets,
+            tips,
+            refs,
+            selection,
+        } = self;
+        let open = refs.clone();
+        InteractiveText::new(id, text)
+            .on_click(ranges, move |ix, window, cx| {
+                if selection.as_ref().is_some_and(Selection::dragged) {
+                    return;
+                }
+                match &targets[ix] {
+                    LinkTarget::Browser(url) => cx.open_url(url),
+                    LinkTarget::Ref(at) => {
+                        if let Some(refs) = &open {
+                            (refs.open)(*at, window, cx);
+                        }
+                    }
+                }
+            })
+            .tooltip(move |index, _, cx| {
+                let (_, at) = tips.iter().find(|(range, _)| range.contains(&index))?;
+                let tip = refs.as_ref()?.tips.get(at)?.clone();
+                Some(AnyView::from(cx.new(|_| RefCard(tip))))
+            })
+            .into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -1175,6 +1279,24 @@ mod tests {
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),
             Some("Bold and italic with inline code.\n\nNext removed and label.".into())
+        );
+    }
+
+    #[gpui::test]
+    fn dragging_across_a_link_selects_it_without_opening(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
+            blocks: parse("[documentation](https://example.com/docs)"),
+            diagrams: Diagrams::default(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        drag_markdown(cx, (2., 8.), (60., 8.));
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_keystrokes("cmd-c");
+        assert!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .is_some_and(|text| !text.is_empty())
         );
     }
 
@@ -1336,6 +1458,93 @@ mod tests {
         assert_eq!(short.text, "Run TZ=UTC make test\u{2026}");
         assert_eq!(short.spans.len(), 1);
         assert_eq!(fact.cut(500), fact);
+    }
+
+    #[test]
+    fn external_link_destinations_survive_parsing() {
+        let text = inline("Pushed to [PR #159](https://github.com/cirocosta/ev/pull/159).");
+        assert_eq!(
+            text.links,
+            [(10..17, "https://github.com/cirocosta/ev/pull/159".into())]
+        );
+    }
+
+    #[test]
+    fn links_keep_byte_ranges_and_full_destinations_when_cut() {
+        let text = inline(
+            "é [**some** `code`](https://example.com/a?x=1&y=2) [last](http://localhost:8080)",
+        );
+        assert_eq!(text.text, "é some code last");
+        assert_eq!(
+            text.links,
+            [
+                (3..12, "https://example.com/a?x=1&y=2".into()),
+                (13..17, "http://localhost:8080".into())
+            ]
+        );
+        let short = text.cut(10);
+        assert_eq!(short.text, "é some\u{2026}");
+        assert_eq!(
+            short.links,
+            [(3..7, "https://example.com/a?x=1&y=2".into())]
+        );
+    }
+
+    #[test]
+    fn cut_links_do_not_include_trimmed_spaces_or_ellipsis() {
+        let text = inline("[foo   bar](https://example.com)").cut(6);
+        assert_eq!(text.text, "foo\u{2026}");
+        assert_eq!(text.links, [(0..3, "https://example.com".into())]);
+    }
+
+    #[test]
+    fn mixed_case_email_schemes_are_external_links() {
+        let text = inline("[email](MAILTO:a@example.com)");
+        assert_eq!(text.links, [(0..5, "MAILTO:a@example.com".into())]);
+    }
+
+    #[test]
+    fn reference_links_and_autolinks_keep_their_destinations() {
+        let text =
+            inline("[docs][d] <https://example.com/auto>\n\n[d]: https://example.com/reference");
+        assert_eq!(
+            text.links,
+            [
+                (0..4, "https://example.com/reference".into()),
+                (5..29, "https://example.com/auto".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn only_web_and_email_links_can_launch_external_handlers() {
+        for url in [
+            "https://example.com",
+            "HTTP://localhost:80",
+            "mailto:a@example.com",
+        ] {
+            assert!(browser_url(url), "{url}");
+        }
+        for url in [
+            "javascript:alert(1)",
+            "file:///tmp/a",
+            "data:text/html,hi",
+            "ev:ref/sh1",
+            "vscode://file/tmp/a",
+            "https:",
+            "https://example.com\n",
+        ] {
+            assert!(!browser_url(url), "{url}");
+        }
+        for source in [
+            "[x](file:///tmp/a)",
+            "[x](javascript:alert)",
+            "[x](vscode://file/tmp/a)",
+            "[x](ev:ref/sh1)",
+            "[x](src/main.rs)",
+        ] {
+            assert!(inline(source).links.is_empty(), "{source}");
+        }
     }
 
     fn paragraph(blocks: &[Block]) -> &Inline {
