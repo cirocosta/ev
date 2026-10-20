@@ -764,6 +764,9 @@ type Subscription struct {
 
 	ch chan event.Event
 	s  *Session
+	// lines is where the replay is in the log, nil when the log cannot
+	// serve it.
+	lines *logLines
 }
 
 // Subscribe returns the events after seq and keeps delivering new ones.
@@ -787,9 +790,10 @@ func (s *Session) Subscribe(after uint64, claim string) (*Subscription, error) {
 			Controller: s.controller,
 			Text:       s.partial.String(),
 		},
-		C:  ch,
-		ch: ch,
-		s:  s,
+		C:     ch,
+		ch:    ch,
+		s:     s,
+		lines: s.logLinesLocked(int(after)),
 	}
 	s.subs[sub] = struct{}{}
 	return sub, nil
