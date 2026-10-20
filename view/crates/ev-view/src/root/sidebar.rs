@@ -396,18 +396,20 @@ impl Root {
         at: &Located,
         out: &mut Vec<SideRow>,
     ) {
-        let (live, gone): (Vec<Entry>, Vec<Entry>) =
-            members.iter().copied().partition(|e| !archived(e.1));
-        for &entry in &live {
+        let live = || members.iter().copied().filter(|e| !archived(e.1));
+        let mut live_count = 0;
+        for entry in live() {
+            live_count += 1;
             self.session_tree(entry, children, indent, at, out);
         }
-        if gone.is_empty() {
+        let gone = members.len() - live_count;
+        if gone == 0 {
             return;
         }
         let shown = self.archives.contains(&archive);
         // a project whose sessions all closed shows them without asking.
-        if !live.is_empty() {
-            let label = format!("{} archived", gone.len());
+        if live_count > 0 {
+            let label = format!("{gone} archived");
             out.push(SideRow::new(
                 indent,
                 Side::Archived {
@@ -417,8 +419,8 @@ impl Root {
                 },
             ));
         }
-        if live.is_empty() || shown {
-            for &entry in &gone {
+        if live_count == 0 || shown {
+            for entry in members.iter().copied().filter(|e| archived(e.1)) {
                 self.session_tree(entry, children, indent, at, out);
             }
         }
