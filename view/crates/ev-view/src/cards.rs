@@ -415,13 +415,19 @@ pub fn assistant(row: usize, text: &str, markdown: AnyElement, interrupted: bool
         .into_any_element()
 }
 
-/// Gives selection state an item identity independent of virtual list rows.
-pub(crate) fn selection_item(session: gpui::EntityId, key: Key, body: AnyElement) -> Stateful<Div> {
-    div()
-        .id(ElementId::Name(
-            format!("selection-item-{session:?}-{key:?}").into(),
-        ))
-        .child(body)
+/// An id named `name` for `value`, hashed so that drawing a row
+/// allocates no string.
+pub fn hashed(name: &'static str, value: impl std::hash::Hash) -> ElementId {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    ElementId::NamedInteger(name.into(), hasher.finish())
+}
+
+/// Gives selection state an item identity independent of virtual list
+/// rows; the session view's own id keeps sessions apart.
+pub(crate) fn selection_item(key: Key, body: AnyElement) -> Stateful<Div> {
+    div().id(hashed("selection-item", key)).child(body)
 }
 
 /// The width of the column that holds a call's mark, and where its rule
@@ -609,7 +615,7 @@ pub fn tool(
         };
         card = card.child(expanded_body(body, row, shown.full, show_all));
     }
-    selection_item(view.entity_id(), key, card.into_any_element()).into_any_element()
+    selection_item(key, card.into_any_element()).into_any_element()
 }
 
 /// A shell call that ran tests: a flask, red when any failed, and how
@@ -1735,8 +1741,7 @@ mod selection_identity_tests {
 
     struct Items;
     impl Render for Items {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let session = cx.entity_id();
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().flex().flex_col().children((0..4).map(|item| {
                 let body = if item < 2 {
                     crate::selection::plain(format!("answer {item}")).into_any_element()
@@ -1753,7 +1758,6 @@ mod selection_identity_tests {
                     .into_any_element()
                 };
                 selection_item(
-                    session,
                     Key {
                         call: (item == 3).then_some((0, 2)),
                         entry: 0,
