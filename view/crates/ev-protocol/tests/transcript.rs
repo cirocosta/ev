@@ -173,6 +173,51 @@ fn interrupted_turn_keeps_its_status() {
 }
 
 #[test]
+fn owned_events_fold_as_borrowed_ones_do() {
+    for name in [
+        "approval",
+        "child",
+        "edge",
+        "facts",
+        "idle",
+        "interrupted",
+        "multiturn",
+        "plan",
+        "question",
+        "recall",
+        "remember",
+        "shell",
+        "subagent",
+        "tests",
+        "timed",
+        "timed-child",
+    ] {
+        let mut events = load(name);
+        // a duplicate input is refused either way.
+        if let Some(input) = events.iter().find(|e| e.input.is_some()).cloned() {
+            let seq = events.last().map_or(1, |e| e.seq + 1);
+            events.push(Event { seq, ..input });
+        }
+        let borrowed = Transcript::from_events(&events);
+        let mut owned = Transcript::default();
+        for e in &events {
+            owned.push_owned(Box::new(e.clone()));
+        }
+        assert_eq!(borrowed.entries, owned.entries, "{name}");
+        assert_eq!(borrowed.state.queue(), owned.state.queue(), "{name}");
+        assert_eq!(borrowed.state.title, owned.state.title, "{name}");
+        assert_eq!(borrowed.state.last_seq, owned.state.last_seq, "{name}");
+        assert_eq!(borrowed.reviews, owned.reviews, "{name}");
+        assert_eq!(borrowed.voice, owned.voice, "{name}");
+        assert_eq!(
+            format!("{:?}", borrowed.memory),
+            format!("{:?}", owned.memory),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn edge_cases_are_shown_and_do_not_stop_the_view() {
     let t = Transcript::from_events(&load("edge"));
     let parent = t.state.session.parent.as_ref().expect("parent");

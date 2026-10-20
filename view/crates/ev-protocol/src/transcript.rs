@@ -4,11 +4,12 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 
 use crate::event::{
-    Answer, Approval, Attachment, Decision, Event, Fact, Facts, MEMORY_HEADER, MEMORY_SEARCH, Mark,
-    Message, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER, Recall, Review, Run,
-    TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION, TYPE_DISCARD, TYPE_INPUT,
-    TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END, TYPE_TURN_START, TYPE_VOICE, Time,
-    ToolCall, TurnEnd, VOICE_END, VOICE_START, VOICE_UTTERANCE, Voice, VoiceInput, WorkspaceError,
+    Answer, Approval, Attachment, Decision, Event, Fact, Facts, Input, MEMORY_HEADER,
+    MEMORY_SEARCH, Mark, Message, ModelCall, Plan, Question, ROLE_ASSISTANT, ROLE_TOOL, ROLE_USER,
+    Recall, Review, Run, TYPE_ANSWER, TYPE_APPROVAL, TYPE_CLOSE, TYPE_COMPACT, TYPE_DECISION,
+    TYPE_DISCARD, TYPE_INPUT, TYPE_MEMORY, TYPE_MESSAGE, TYPE_QUESTION, TYPE_TURN_END,
+    TYPE_TURN_START, TYPE_VOICE, Time, ToolCall, TurnEnd, VOICE_END, VOICE_START, VOICE_UTTERANCE,
+    Voice, VoiceInput, WorkspaceError,
 };
 use crate::state::{FoldError, State};
 
@@ -271,6 +272,15 @@ pub enum Note {
     Error(FoldError),
 }
 
+/// The payload of an event that the fold leaves to its caller, which
+/// copies it from a borrowed event or moves it out of an owned one.
+enum Rest {
+    Nothing,
+    TurnStart,
+    Message,
+    TurnEnd,
+}
+
 impl Transcript {
     /// Builds the transcript of a whole log.
     pub fn from_events<'a>(events: impl IntoIterator<Item = &'a Event>) -> Self {
@@ -284,28 +294,59 @@ impl Transcript {
     /// Adds the next event. Live frames are ignored; an event the fold
     /// refuses becomes an error note.
     pub fn push(&mut self, e: &Event) {
-        if self.fold(e)
-            && let Some(m) = &e.message
-        {
-            self.message(e.time, m.clone());
+        match self.fold(e, None) {
+            Rest::Nothing => {}
+            Rest::TurnStart => {
+                let id = e.turn_start.as_ref().map(|t| t.id.clone());
+                self.start_turn(e.time, id.unwrap_or_default());
+            }
+            Rest::Message => {
+                if let Some(m) = &e.message {
+                    self.message(e.time, m.clone());
+                }
+            }
+            Rest::TurnEnd => {
+                if let Some(end) = &e.turn_end {
+                    self.end_turn(e.time, end.clone());
+                }
+            }
         }
     }
 
     /// Adds the next event as [`Transcript::push`] does, moving its
-    /// message into the transcript rather than copying it.
+    /// input, message, and turn into the transcript rather than copying
+    /// them.
     pub fn push_owned(&mut self, mut e: Box<Event>) {
-        if self.fold(&e)
-            && let Some(m) = e.message.take()
-        {
-            self.message(e.time, m);
+        let input = if e.kind == TYPE_INPUT {
+            e.input.take()
+        } else {
+            None
+        };
+        match self.fold(&e, input) {
+            Rest::Nothing => {}
+            Rest::TurnStart => {
+                let id = e.turn_start.take().map(|t| t.id);
+                self.start_turn(e.time, id.unwrap_or_default());
+            }
+            Rest::Message => {
+                if let Some(m) = e.message.take() {
+                    self.message(e.time, m);
+                }
+            }
+            Rest::TurnEnd => {
+                if let Some(end) = e.turn_end.take() {
+                    self.end_turn(e.time, end);
+                }
+            }
         }
     }
 
-    /// Adds all of the event but its message, and reports whether the
-    /// fold took a message that is still to be added.
-    fn fold(&mut self, e: &Event) -> bool {
+    /// Adds all of the event but the payload [`Rest`] names, which the
+    /// caller copies or moves in. `input` is the input taken out of an
+    /// input event.
+    fn fold(&mut self, e: &Event, input: Option<Input>) -> Rest {
         if !e.persisted() {
-            return false;
+            return Rest::Nothing;
         }
         // the discarded input leaves the queue when it is applied, so read
         // its text first.
@@ -313,12 +354,12 @@ impl Transcript {
             let input = self.state.queue().iter().find(|i| i.id == d.input)?;
             Some(input.text.clone())
         });
-        if let Err(err) = self.state.apply(e) {
+        if let Err(err) = self.state.apply_with(e, input) {
             // step over an event that the fold refused, so the rest still
             // shows.
             self.state.skip(e.seq);
             self.note(Note::Error(err));
-            return false;
+            return Rest::Nothing;
         }
         match e.kind.as_str() {
             crate::TYPE_FILE_EDIT => {
@@ -334,7 +375,9 @@ impl Transcript {
             | crate::TYPE_WORKSPACE_READY
             | crate::TYPE_WORKSPACE_ERROR => self.update_setup(e),
             TYPE_INPUT => {
-                if let Some(input) = &e.input {
+                // the input the fold just queued, which an owned event no
+                // longer holds.
+                if let Some(input) = self.state.queue().last() {
                     if let Some(review) = &input.review {
                         self.reviews.push((input.id.clone(), review.clone()));
                     }
@@ -348,8 +391,8 @@ impl Transcript {
                     self.voice_event(e.time, voice);
                 }
             }
-            TYPE_TURN_START => self.start_turn(e),
-            TYPE_MESSAGE => return true,
+            TYPE_TURN_START => return Rest::TurnStart,
+            TYPE_MESSAGE => return Rest::Message,
             TYPE_MEMORY => {
                 if let Some(v) = &e.memory {
                     self.met(MemoryUse::new(&v.fact));
@@ -360,7 +403,7 @@ impl Transcript {
             TYPE_DECISION => self.decision(e),
             TYPE_QUESTION => self.question(e),
             TYPE_ANSWER => self.answer(e),
-            TYPE_TURN_END => self.end_turn(e),
+            TYPE_TURN_END => return Rest::TurnEnd,
             TYPE_DISCARD => {
                 // the fold refuses a discard without its payload.
                 if let Some(d) = &e.discard {
@@ -384,7 +427,7 @@ impl Transcript {
             TYPE_CLOSE => self.note(Note::Close { time: e.time }),
             _ => {}
         }
-        false
+        Rest::Nothing
     }
 
     /// Notes the facts that a memory message or a memory call's result
@@ -628,15 +671,10 @@ impl Transcript {
         }
     }
 
-    fn start_turn(&mut self, e: &Event) {
-        let id = e
-            .turn_start
-            .as_ref()
-            .map(|t| t.id.clone())
-            .unwrap_or_default();
+    fn start_turn(&mut self, start: Time, id: String) {
         self.entries.push(Entry::Turn(Turn {
             id,
-            start: e.time,
+            start,
             end: None,
             items: Vec::new(),
             calls: Vec::new(),
@@ -836,12 +874,9 @@ impl Transcript {
         }
     }
 
-    fn end_turn(&mut self, e: &Event) {
-        let Some(end) = e.turn_end.clone() else {
-            return;
-        };
+    fn end_turn(&mut self, time: Time, end: TurnEnd) {
         if let Some(turn) = self.open_turn() {
-            turn.end = Some((e.time, end));
+            turn.end = Some((time, end));
         }
     }
 }
