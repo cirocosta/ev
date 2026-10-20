@@ -196,17 +196,17 @@ impl Element for Column {
         let id = id.expect("a column has an id");
         let scale = window.scale_factor();
         let count = self.children.len();
-        let (near, known) = window
-            .with_element_state(id, |placed: Option<Placed>, _| {
-                let placed = placed.unwrap_or_default();
-                let same = self.key.is_some()
-                    && placed.key == self.key
-                    && placed.scale.to_bits() == scale.to_bits()
-                    && placed.heights.len() == count;
-                let near = same.then(|| (placed.near(self.keep), placed.heights.clone()));
-                (near, placed)
-            })
-            .unwrap_or_else(|| (vec![true; count], Vec::new()));
+        let near = window.with_element_state(id, |placed: Option<Placed>, _| {
+            let placed = placed.unwrap_or_default();
+            let same = self.key.is_some()
+                && placed.key == self.key
+                && placed.scale.to_bits() == scale.to_bits()
+                && placed.heights.len() == count;
+            let near = same.then(|| (placed.near(self.keep), placed.heights.clone()));
+            (near, placed)
+        });
+        let whole = near.is_none();
+        let (near, known) = near.unwrap_or_else(|| (vec![true; count], Vec::new()));
         let heights = Rc::new(RefCell::new(vec![None; count]));
         let parts = window.with_text_style(Some(text_style()), |window| {
             self.children
@@ -237,7 +237,6 @@ impl Element for Column {
             Part::Laid { slot } | Part::Spacer(slot) => *slot,
         });
         let layout = window.request_layout(style, ids.collect::<Vec<_>>(), cx);
-        let whole = known.is_empty();
         (
             layout,
             Layout {

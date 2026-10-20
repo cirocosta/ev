@@ -369,11 +369,9 @@ fn heights_key(blocks: &Rc<Vec<Block>>, diagrams: &markdown::Diagrams) -> u64 {
     let mut hasher = DefaultHasher::new();
     Rc::as_ptr(blocks).hash(&mut hasher);
     blocks.len().hash(&mut hasher);
-    diagrams
-        .sources
-        .iter()
-        .fold(0u64, |all, hash| all ^ hash)
-        .hash(&mut hasher);
+    let mut sources: Vec<u64> = diagrams.sources.iter().copied().collect();
+    sources.sort_unstable();
+    sources.hash(&mut hasher);
     diagrams.refs.as_ref().map(Rc::as_ptr).hash(&mut hasher);
     hasher.finish()
 }
