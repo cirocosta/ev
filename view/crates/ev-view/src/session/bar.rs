@@ -17,9 +17,11 @@ impl SessionView {
     /// Navigation and controls in a window `width` wide.
     pub(super) fn bar(&self, title: String, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let running = self.transcript.state.can_stop();
-        let room = width
-            - crate::layout::Panes::sidebar_width(cx)
-            - crate::layout::Panes::inspector_width(cx);
+        let sidebar = crate::layout::Panes::sidebar_width(cx);
+        // keep the native controls and sidebar toggle beside the title,
+        // not in a separate row above it.
+        let inset = if sidebar == 0. { 96. } else { 0. };
+        let room = width - sidebar - crate::layout::Panes::inspector_width(cx) - inset;
         let crumbs = self.crumbs(title, room, &cx.entity());
         let all_folded = self.folds.open.is_empty() && self.transcript.turns().next().is_some();
         cards::drag_region("session-bar")
@@ -28,6 +30,7 @@ impl SessionView {
             .flex()
             .items_center()
             .px_6()
+            .pl(px(24. + inset))
             .debug_selector(|| "session-bar".into())
             .child(crumbs.debug_selector(|| "bar-crumbs".into()))
             .children(running.then(|| self.stop_button(cx)))
