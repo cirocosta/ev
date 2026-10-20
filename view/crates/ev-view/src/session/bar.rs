@@ -189,14 +189,14 @@ impl SessionView {
         crate::attention::status(&facts, chrono::Utc::now().fixed_offset())
     }
 
-    /// Fixed icon hit areas and their gaps, including Stop while running.
+    /// The buttons and their gaps, with Stop while a turn runs.
     fn controls_width(&self) -> f32 {
-        let stop = if self.transcript.state.can_stop() {
-            44.
-        } else {
-            0.
+        let stop = match (self.transcript.state.can_stop(), self.takes()) {
+            (false, _) => 0.,
+            (true, None) => BUTTON + 16.,
+            (true, Some(_)) => TAKE_OVER + 16.,
         };
-        140. + stop
+        4. * BUTTON + 28. + stop
     }
 
     /// Stops the running turn; it names the take-over when another client
@@ -207,11 +207,22 @@ impl SessionView {
             (None, Some(_)) => "Take control and stop",
             (None, None) => "Stop",
         };
-        let button = bar_button("stop", false, Icon::Square, label)
-            .text_color(theme::danger())
-            .when(self.steering.stopping.is_some(), |b| {
-                b.opacity(0.4).cursor_default()
-            });
+        // taking control stays spelled out: an icon alone would hide it.
+        let button = cards::icon_button("stop", Icon::Square, theme::danger());
+        let button = if self.steering.stopping.is_none() && self.takes().is_some() {
+            button.child(
+                div()
+                    .ml_1p5()
+                    .text_xs()
+                    .text_color(theme::danger())
+                    .child(label),
+            )
+        } else {
+            button
+        };
+        let button = named(button, "stop", label).when(self.steering.stopping.is_some(), |b| {
+            b.opacity(0.4).cursor_default()
+        });
         let button = if self.steering.stopping.is_some() {
             button
         } else {
@@ -225,45 +236,24 @@ impl SessionView {
 /// some room.
 const CHROME: f32 = 20. + 48.;
 
-/// A quiet button in the session's bar.
+/// A quiet icon button in the session's bar, as the panel toggles draw
+/// it, named on hover.
 fn bar_button(id: &'static str, active: bool, icon: Icon, label: &'static str) -> Stateful<Div> {
-    let color = if id == "stop" {
-        theme::danger()
-    } else if active {
-        theme::text()
-    } else {
-        theme::muted()
-    };
-    cards::clickable(id)
-        .debug_selector(move || id.into())
-        .size(px(28.))
+    named(cards::panel_toggle(id, icon, active), id, label)
+}
+
+fn named(button: Stateful<Div>, id: &'static str, label: &'static str) -> Stateful<Div> {
+    button
         .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .tooltip(move |_, cx| cx.new(|_| BarTip(label)).into())
-        .rounded_md()
-        .text_xs()
-        .text_color(color)
-        .when(active, |b| b.bg(theme::selected()))
-        .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
-        .child(icons::icon(icon, 14., color))
+        .debug_selector(move || id.into())
+        .tooltip(move |_, cx| cx.new(|_| cards::Tip(label)).into())
 }
 
-struct BarTip(&'static str);
+/// About how wide a bar button is: its 13 px icon and padding.
+const BUTTON: f32 = 29.;
 
-impl gpui::Render for BarTip {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .bg(theme::raised())
-            .text_xs()
-            .text_color(theme::text())
-            .child(self.0)
-    }
-}
+/// About how wide the stop button is when it names the take-over.
+const TAKE_OVER: f32 = 160.;
 
 #[cfg(test)]
 mod tests {
@@ -318,6 +308,8 @@ mod tests {
                 "navigation should get the remaining width"
             );
             let mut right = crumbs.right();
+            // every icon button matches the panel toggles.
+            let toggle = cx.debug_bounds("inspector-toggle").unwrap();
             for selector in [
                 "stop",
                 "fold-all",
@@ -331,7 +323,7 @@ mod tests {
                     continue;
                 }
                 let bounds = bounds.unwrap();
-                assert_eq!(bounds.size, gpui::size(px(28.), px(28.)), "{selector}");
+                assert_eq!(bounds.size, toggle.size, "{selector}");
                 assert!(bounds.left() >= right, "{selector} overlaps its neighbor");
                 assert!(
                     bounds.right() <= bar.right() - px(24.),
