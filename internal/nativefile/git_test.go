@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func gitTestRun(t *testing.T, dir string, args ...string) {
@@ -259,5 +260,28 @@ func TestGitDiscardsStderr(t *testing.T) {
 	data, err := runGit(context.Background(), dir, dir.Name(), "status")
 	if err != nil || string(data) != "ok" {
 		t.Fatalf("stderr affected result: %q %v", data, err)
+	}
+}
+
+func TestGitSkipsSlowFolders(t *testing.T) {
+	previous := gitTimeout
+	gitTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { gitTimeout = previous })
+	bin := t.TempDir()
+	calls := filepath.Join(t.TempDir(), "calls")
+	script := "#!/bin/sh\nprintf x >> '" + calls + "'\nif [ \"$5\" = rev-parse ]; then printf '\\n'; exit 0; fi\nexec /bin/sleep 10\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertGitListing(t, root, "", map[string]string{})
+	assertGitListing(t, root, "", map[string]string{})
+	data, err := os.ReadFile(calls)
+	if err != nil || string(data) != "xx" {
+		t.Fatalf("git ran %q times after a timeout: %v", data, err)
 	}
 }

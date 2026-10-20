@@ -9,23 +9,38 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
-const gitOutputLimit = 1 << 20
+const (
+	gitOutputLimit = 1 << 20
+	gitBackoff     = 10 * time.Minute
+	slowGitLimit   = 1024
+)
+
+var (
+	gitTimeout     = 2 * time.Second
+	errGitOutput   = errors.New("git status exceeds output limit")
+	slowGitMu      sync.Mutex
+	slowGitFolders = map[string]time.Time{}
+)
 
 // gitOutput refuses the entire result rather than decorating from a prefix.
 type gitOutput struct{ data bytes.Buffer }
 
 func (b *gitOutput) Write(p []byte) (int, error) {
 	if len(p) > gitOutputLimit-b.data.Len() {
-		return 0, errors.New("git status exceeds output limit")
+		return 0, errGitOutput
 	}
 	return b.data.Write(p)
 }
 
 func decorateGit(dir *os.File, probePath string, entries []FileEntry) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if slowGit(probePath) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
 	prefix, err := runGit(ctx, dir, probePath, "rev-parse", "--show-prefix")
 	if err != nil {
@@ -44,6 +59,9 @@ func decorateGit(dir *os.File, probePath string, entries []FileEntry) {
 		"--",
 		".",
 	)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, errGitOutput) {
+		rememberSlowGit(probePath)
+	}
 	if err != nil {
 		return
 	}
@@ -54,6 +72,28 @@ func decorateGit(dir *os.File, probePath string, entries []FileEntry) {
 	for i := range entries {
 		entries[i].GitStatus = statuses[entries[i].Name]
 	}
+}
+
+// slowGit skips folders whose last probe timed out or overflowed: a huge
+// repository costs one slow listing per backoff, not one per click.
+func slowGit(probePath string) bool {
+	slowGitMu.Lock()
+	defer slowGitMu.Unlock()
+	until, ok := slowGitFolders[probePath]
+	if ok && time.Now().After(until) {
+		delete(slowGitFolders, probePath)
+		return false
+	}
+	return ok
+}
+
+func rememberSlowGit(probePath string) {
+	slowGitMu.Lock()
+	defer slowGitMu.Unlock()
+	if len(slowGitFolders) >= slowGitLimit {
+		clear(slowGitFolders)
+	}
+	slowGitFolders[probePath] = time.Now().Add(gitBackoff)
 }
 
 func runGit(ctx context.Context, dir *os.File, probePath string, args ...string) ([]byte, error) {
