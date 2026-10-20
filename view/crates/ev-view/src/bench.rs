@@ -1,7 +1,7 @@
 //! `ev-view perf`: times the viewer's cases in release and counts what
-//! they allocate, compares each to the baseline in
-//! view/perf-baseline.json, and fails when one got slower or allocates
-//! more. `make view-perf` runs it; `make view-perf-baseline` rewrites
+//! they allocate and the instructions they retire, compares each to the
+//! baseline in view/perf-baseline.json, and fails when one got slower,
+//! allocates more or retires many more instructions. `make view-perf` runs it; `make view-perf-baseline` rewrites
 //! the baseline.
 //!
 //! Render cases draw real views through GPUI's macOS platform in a
@@ -25,6 +25,8 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 
 mod alloc;
+mod cpu;
+mod history;
 
 /// How much slower than the baseline a case's p95 may get.
 const TOLERANCE: f64 = 0.30;
@@ -44,6 +46,13 @@ const FRAME_60HZ: Duration = Duration::from_micros(16_667);
 /// from run to run and at any load, so this only absorbs small drift.
 const ALLOC_TOLERANCE: f64 = 0.01;
 const ALLOC_SLACK: u64 = 4;
+/// How many more instructions per sample than the baseline a case may
+/// retire. Counts hardly move with the load, so they gate where
+/// timings only warn, but malloc's locks add a few percent to cases
+/// that allocate while other threads free.
+const INSTRUCTION_TOLERANCE: f64 = 0.10;
+/// Changes smaller than this many instructions per sample are noise.
+const INSTRUCTION_SLACK: u64 = 50_000;
 /// Rounds over the cases after a warmup; each case's best p95 counts.
 const RUNS: usize = 5;
 /// A 1-minute load above this makes the numbers meaningless.
@@ -137,6 +146,14 @@ struct Timings {
     /// The median bytes those allocations asked for.
     #[serde(skip)]
     pub alloc_bytes: u64,
+    /// The median instructions a sample retired on the thread that
+    /// timed it, the fewest of the rounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<u64>,
+    /// The share of the cycles spent on efficiency cores, in percent:
+    /// timings with a high share are not comparable.
+    #[serde(skip)]
+    pub e_share: u8,
     /// Recorded on a busy machine: the gate only warns against it until
     /// `make view-perf-baseline` records it on a quiet one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -153,6 +170,12 @@ impl Timings {
         };
         let allocs = median(|s| s.allocs.allocs);
         let alloc_bytes = median(|s| s.allocs.bytes);
+        let instructions = median(|s| s.cpu.instructions);
+        let cpu: cpu::Count = samples
+            .iter()
+            .map(|s| s.cpu)
+            .fold(cpu::Count::default(), |a, b| a + b);
+        let e_share = u8::try_from(cpu.e_cycles * 100 / cpu.cycles.max(1)).unwrap_or(100);
         let mut samples: Vec<Duration> = samples.iter().map(|s| s.took).collect();
         samples.sort();
         let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
@@ -168,6 +191,8 @@ impl Timings {
             over_60hz: over(FRAME_60HZ),
             allocs: Some(allocs),
             alloc_bytes,
+            instructions: (instructions > 0).then_some(instructions),
+            e_share,
             provisional: false,
         }
     }
@@ -194,33 +219,47 @@ enum Write {
     Nothing,
     /// Every number of the chosen cases.
     Baseline,
-    /// Only the chosen cases' allocations, which hold at any load.
-    Allocs,
+    /// Only the chosen cases' allocations and instructions, which hold
+    /// at any load.
+    Counts,
 }
 
-/// Runs `ev-view perf [--write-baseline [--provisional] | --write-allocs]
+/// Runs `ev-view perf [--write-baseline [--provisional] | --write-counts]
 /// [--force] [CASE_PREFIX...]` in `cx` and exits. `--provisional`
 /// records missing or provisional entries whatever the load, as
-/// warnings only.
+/// warnings only. `ev-view perf --history [CASE_PREFIX...]` prints the
+/// runs recorded on this machine instead.
 pub fn main(args: &[String], cx: &mut App) -> ! {
     let flag = |name: &str| args.iter().any(|a| a == name);
-    let write = if flag("--write-baseline") {
-        Write::Baseline
-    } else if flag("--write-allocs") {
-        Write::Allocs
-    } else {
-        Write::Nothing
-    };
-    let force = flag("--force");
-    let provisional = flag("--provisional");
     let only: Vec<&str> = args
         .iter()
         .filter(|a| !a.starts_with("--"))
         .map(String::as_str)
         .collect();
+    if flag("--history") {
+        std::process::exit(history::print(&only));
+    }
+    // the drawing thread of a window runs at this class; without it, a
+    // busy machine moves the run to the efficiency cores.
+    let interactive = std::env::var_os("EV_PERF_QOS").is_none() && cpu::interactive();
+    let write = if flag("--write-baseline") {
+        Write::Baseline
+    } else if flag("--write-counts") || flag("--write-allocs") {
+        Write::Counts
+    } else {
+        Write::Nothing
+    };
+    let force = flag("--force");
+    let provisional = flag("--provisional");
     let code = match Lock::take() {
         Ok(lock) => {
-            let code = run(cx, write, force || provisional, provisional, &only);
+            let options = Options {
+                write,
+                force: force || provisional,
+                provisional,
+                interactive,
+            };
+            let code = run(cx, options, &only);
             drop(lock);
             code
         }
@@ -286,7 +325,24 @@ impl Drop for Lock {
     }
 }
 
-fn run(cx: &mut App, write: Write, force: bool, provisional: bool, only: &[&str]) -> i32 {
+/// How a run measures and what it writes.
+#[derive(Debug, Clone, Copy)]
+struct Options {
+    write: Write,
+    force: bool,
+    provisional: bool,
+    /// Whether the drawing thread runs at the user-interactive class.
+    interactive: bool,
+}
+
+fn run(cx: &mut App, options: Options, only: &[&str]) -> i32 {
+    let Options {
+        write,
+        force,
+        provisional,
+        ..
+    } = options;
+    let load_at_start = load();
     let loaded = wait_for_quiet();
     if let Some(load) = loaded {
         let msg =
@@ -323,6 +379,13 @@ fn run(cx: &mut App, write: Write, force: bool, provisional: bool, only: &[&str]
         .and_then(|s| serde_json::from_str::<Baseline>(&s).ok());
     let (table, failures) = report(&results, old.as_ref(), loaded.is_some());
     println!("{table}");
+    history::append(&history::Run::new(
+        &results,
+        load_at_start,
+        load(),
+        options.interactive,
+        failures.len(),
+    ));
     println!(
         "{} cases in {:.0}s",
         results.len(),
@@ -334,14 +397,15 @@ fn run(cx: &mut App, write: Write, force: bool, provisional: bool, only: &[&str]
             println!("{footer}");
         }
     }
-    if write == Write::Allocs {
+    if write == Write::Counts {
         let Some(mut baseline) = old else {
-            eprintln!("ev-view perf: no baseline to add allocations to");
+            eprintln!("ev-view perf: no baseline to add counts to");
             return 1;
         };
         for (case, t) in &results {
             if let Some(entry) = baseline.cases.get_mut(case.name) {
                 entry.allocs = t.allocs;
+                entry.instructions = t.instructions;
             }
         }
         return write_baseline(&baseline);
@@ -400,13 +464,22 @@ fn measure(cx: &mut App, chosen: &[&Case], start: Instant) -> Vec<Timings> {
                 continue;
             }
             let t = Timings::of(&samples);
-            // allocations repeat from round to round; the fewest count,
-            // whichever round timed best.
+            // counts repeat from round to round; the fewest count,
+            // whichever round timed best, and the most time on the
+            // efficiency cores.
             let allocs = best.map_or(t.allocs, |b| b.allocs.min(t.allocs));
+            let instructions =
+                best.map_or(t.instructions, |b| fewest(b.instructions, t.instructions));
+            let e_share = best.map_or(t.e_share, |b| b.e_share.max(t.e_share));
             if best.is_none_or(|b| t.p95_us < b.p95_us) {
                 *best = Some(t);
             }
-            *best = best.map(|b| Timings { allocs, ..b });
+            *best = best.map(|b| Timings {
+                allocs,
+                instructions,
+                e_share,
+                ..b
+            });
         }
         eprintln!(
             "ev-view perf: round {round} of {RUNS} done at {:.0}s",
@@ -416,6 +489,14 @@ fn measure(cx: &mut App, chosen: &[&Case], start: Instant) -> Vec<Timings> {
     best.into_iter()
         .map(|t| t.expect("a timed round"))
         .collect()
+}
+
+/// The smaller of two counts that may be missing.
+fn fewest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Compares each result with the baseline and the case's budget, as a
@@ -431,7 +512,7 @@ fn report(
         &mut table,
         [
             "case", "p50", "p95", "p99", "max", ">8/16ms", "base p95", "change", "budget",
-            "allocs", "KB", "change",
+            "allocs", "KB", "change", "kinstr", "change", "E%",
         ]
         .map(String::from),
         "result",
@@ -458,7 +539,16 @@ fn report(
             };
             failures.push(failure);
         }
-        let alloc_change = match (now.allocs, base_allocs) {
+        let base_instructions = base.and_then(|b| b.instructions);
+        if let Some(failure) = instruction_failure(case, now, base_instructions) {
+            result = if result.starts_with("ok") {
+                "INSTR".into()
+            } else {
+                format!("INSTR {result}")
+            };
+            failures.push(failure);
+        }
+        let count_change = |now: Option<u64>, base: Option<u64>| match (now, base) {
             (Some(a), Some(b)) => format!("{:+.1}%", pct(a, b)),
             (Some(_), None) => "new".into(),
             _ => "-".into(),
@@ -477,7 +567,11 @@ fn report(
                 ms(budget),
                 now.allocs.map_or_else(|| "-".into(), |a| a.to_string()),
                 now.alloc_bytes.div_ceil(1024).to_string(),
-                alloc_change,
+                count_change(now.allocs, base_allocs),
+                now.instructions
+                    .map_or_else(|| "-".into(), |i| i.div_ceil(1000).to_string()),
+                count_change(now.instructions, base_instructions),
+                now.e_share.to_string(),
             ],
             &result,
         );
@@ -562,8 +656,8 @@ fn timing_result(
 }
 
 /// One line of the report's table.
-fn row(table: &mut String, cells: [String; 12], result: &str) {
-    const WIDTHS: [usize; 11] = [9, 9, 9, 9, 7, 9, 7, 9, 7, 7, 7];
+fn row(table: &mut String, cells: [String; 15], result: &str) {
+    const WIDTHS: [usize; 14] = [9, 9, 9, 9, 7, 9, 7, 9, 7, 7, 7, 8, 7, 3];
     let [case, rest @ ..] = cells;
     let _ = write!(table, "{case:<24}");
     for (cell, width) in rest.iter().zip(WIDTHS) {
@@ -580,6 +674,22 @@ fn alloc_failure(case: &Case, now: &Timings, base: Option<u64>) -> Option<String
             "{}: {now} allocations per sample, more than {:.0}% over the baseline {base}",
             case.name,
             tolerance * 100.0
+        )
+    })
+}
+
+/// Why a case's instructions per sample fail against the baseline's.
+/// Cases whose allocations vary with a time budget vary as much here.
+fn instruction_failure(case: &Case, now: &Timings, base: Option<u64>) -> Option<String> {
+    let (now, base) = (now.instructions?, base?);
+    let tolerance = case.alloc_tolerance?.max(INSTRUCTION_TOLERANCE);
+    (now > base + INSTRUCTION_SLACK && pct(now, base) > tolerance * 100.0).then(|| {
+        format!(
+            "{}: {}k instructions per sample, more than {:.0}% over the baseline {}k",
+            case.name,
+            now.div_ceil(1000),
+            tolerance * 100.0,
+            base.div_ceil(1000)
         )
     })
 }
@@ -707,6 +817,8 @@ pub struct Sample {
     pub took: Duration,
     /// On the thread that timed it: the work of a frame runs there.
     pub allocs: alloc::Count,
+    /// What that thread retired meanwhile.
+    pub cpu: cpu::Count,
 }
 
 impl std::ops::Add for Sample {
@@ -716,6 +828,7 @@ impl std::ops::Add for Sample {
         Self {
             took: self.took + other.took,
             allocs: self.allocs + other.allocs,
+            cpu: self.cpu + other.cpu,
         }
     }
 }
@@ -728,6 +841,7 @@ impl std::ops::Div<u32> for Sample {
         Self {
             took: self.took / n,
             allocs: self.allocs / n,
+            cpu: self.cpu / n,
         }
     }
 }
@@ -747,22 +861,27 @@ impl<'a> std::iter::Sum<&'a Sample> for Sample {
 /// Times one sample of a case and counts what it allocates.
 pub struct Timer {
     allocs: alloc::Count,
+    cpu: cpu::Count,
     start: Instant,
 }
 
 impl Timer {
     pub fn start() -> Self {
+        let cpu = cpu::counted();
         Self {
             allocs: alloc::counted(),
+            cpu,
             start: Instant::now(),
         }
     }
 
     pub fn stop(self) -> Sample {
         let took = self.start.elapsed();
+        let allocs = alloc::counted() - self.allocs;
         Sample {
             took,
-            allocs: alloc::counted() - self.allocs,
+            allocs,
+            cpu: cpu::counted() - self.cpu,
         }
     }
 }
@@ -841,6 +960,8 @@ mod tests {
             over_60hz: 0,
             allocs: Some(100),
             alloc_bytes: 0,
+            instructions: None,
+            e_share: 0,
             provisional: false,
         };
         let baseline = Baseline {
@@ -879,6 +1000,8 @@ mod tests {
             over_60hz: 0,
             allocs: Some(allocs),
             alloc_bytes: 0,
+            instructions: None,
+            e_share: 0,
             provisional: true,
         };
         let gated = Case::new("a.gated", 10_000, none);

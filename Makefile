@@ -55,10 +55,12 @@ view-test:
 # of real views drawn in a hidden window) and counts allocations per
 # sample, compares each case with view/perf-baseline.json, prints a
 # table, and fails when a case's p95 is 30% slower than the baseline or
-# over its budget, or when it allocates more than 1% more. the perf
-# feature installs the counting allocator; other builds keep the
-# system's. run it after every change under view/ and paste the table
-# into the pr.
+# over its budget, or when it allocates more than 1% more or retires
+# more than 10% more instructions. each run is kept in
+# ~/.local/state/ev-view/perf-history.jsonl (ev-view perf --history).
+# the perf feature installs the counting allocator; other builds keep
+# the system's. run it after every change under view/ and paste the
+# table into the pr.
 view-perf:
 	cd view && cargo build --release -p ev-view --features perf && ./target/release/ev-view perf
 
