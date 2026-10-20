@@ -471,21 +471,24 @@ fn session_identity(session: &ev_protocol::Session) -> AnyElement {
     let copy = clickable("session-id")
         .debug_selector(|| "session-id".into())
         .rounded_md()
+        .text_xs()
+        .text_color(theme::faint())
         .hover(|row| row.bg(theme::hover()))
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
         })
         .child(short(&session.id).to_string());
+    let Some(created) = session.created else {
+        return copy.into_any_element();
+    };
     div()
         .flex()
         .text_xs()
         .text_color(theme::faint())
-        .when_some(session.created, |row, created| {
-            row.child(div().mr_1().child(format!(
-                "Started {} \u{b7}",
-                theme::local(created, "%b %-d, %H:%M")
-            )))
-        })
+        .child(div().mr_1().child(format!(
+            "Started {} \u{b7}",
+            theme::local(created, "%b %-d, %H:%M")
+        )))
         .child(copy)
         .into_any_element()
 }
