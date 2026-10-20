@@ -226,8 +226,7 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
     }
     div()
         .id("inspector-details")
-        .flex_1()
-        .min_h_0()
+        .size_full()
         .overflow_y_scroll()
         .pt_3()
         .child(body)
