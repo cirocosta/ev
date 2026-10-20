@@ -1189,10 +1189,7 @@ mod tests {
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),
-            Some(
-                "Before.\n\necho hello\necho world\n\nName\tValue\nalpha\tbeta\n\nAfter."
-                    .into()
-            )
+            Some("Before.\n\necho hello\necho world\n\nName\tValue\nalpha\tbeta\n\nAfter.".into())
         );
     }
 
@@ -1210,8 +1207,7 @@ mod tests {
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),
             Some(
-                "Steps:\n\n1. Build\n2. Test:\n  - unit\n  - live\n\n- one\n- two\n\nDone."
-                    .into()
+                "Steps:\n\n1. Build\n2. Test:\n  - unit\n  - live\n\n- one\n- two\n\nDone.".into()
             )
         );
     }

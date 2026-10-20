@@ -13,7 +13,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ElementId, FontId, FontStyle, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement, Rgba, SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled,
-    StyledText, TextRun, TextSystem, div, px,
+    StyledText, TextAlign, TextRun, TextSystem, div, px,
 };
 use pulldown_cmark::Alignment;
 
@@ -512,18 +512,13 @@ pub(super) fn render(
                                 .py(px(ROW_PAD))
                                 .when(c > 0, |d| d.pl(px(GAP / 2.)))
                                 .when(c + 1 < count, |d| d.pr(px(GAP / 2.)));
-                            match aligns.get(c) {
-                                Some(Align::Center) => cell_div.text_center(),
-                                Some(Align::Right) => cell_div.text_right(),
-                                _ => cell_div,
-                            }
-                            .child(filled(
-                                cell,
-                                base,
-                                color,
-                                selection,
-                                join(header, c),
-                            ))
+                            let (cell_div, align) = match aligns.get(c) {
+                                Some(Align::Center) => (cell_div.text_center(), TextAlign::Center),
+                                Some(Align::Right) => (cell_div.text_right(), TextAlign::Right),
+                                _ => (cell_div, TextAlign::Left),
+                            };
+                            let join = join(header, c).aligned(align);
+                            cell_div.child(filled(cell, base, color, selection, join))
                         }),
                 ),
         )
