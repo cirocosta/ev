@@ -37,14 +37,23 @@ func (b *gitOutput) Write(p []byte) (int, error) {
 }
 
 func decorateGit(dir *os.File, probePath string, entries []FileEntry) {
+	statuses := gitStatuses(dir, probePath)
+	for i := range entries {
+		entries[i].GitStatus = statuses[entries[i].Name]
+	}
+}
+
+// gitStatuses maps the names in a directory to their working-tree status;
+// any failure yields no statuses at all.
+func gitStatuses(dir *os.File, probePath string) map[string]string {
 	if slowGit(probePath) {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
 	prefix, err := runGit(ctx, dir, probePath, "rev-parse", "--show-prefix")
 	if err != nil {
-		return
+		return nil
 	}
 	data, err := runGit(
 		ctx,
@@ -63,15 +72,13 @@ func decorateGit(dir *os.File, probePath string, entries []FileEntry) {
 		rememberSlowGit(probePath)
 	}
 	if err != nil {
-		return
+		return nil
 	}
 	statuses, ok := parseGitStatus(data, strings.TrimSuffix(string(prefix), "\n"))
 	if !ok {
-		return
+		return nil
 	}
-	for i := range entries {
-		entries[i].GitStatus = statuses[entries[i].Name]
-	}
+	return statuses
 }
 
 // slowGit skips folders whose last probe timed out or overflowed: a huge

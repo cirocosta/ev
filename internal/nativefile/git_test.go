@@ -30,11 +30,39 @@ func gitTestRun(t *testing.T, dir string, args ...string) {
 	}
 }
 
+// assertGitListing checks that inline and deferred status agree.
 func assertGitListing(t *testing.T, root, path string, want map[string]string) {
 	t.Helper()
-	listing, err := List(root, path)
+	assertGitProbe(t, inlineGit, root, path, want)
+	assertGitProbe(t, deferredGit, root, path, want)
+}
+
+func assertGitProbe(
+	t *testing.T,
+	probe func(*testing.T, string, string) map[string]string,
+	root, path string,
+	want map[string]string,
+) {
+	t.Helper()
+	got := probe(t, root, path)
+	if len(got) != len(want) {
+		t.Fatalf("statuses %q, want %q", got, want)
+	}
+	for name, status := range want {
+		if got[name] != status {
+			t.Errorf("%q: got %q want %q", name, got[name], status)
+		}
+	}
+}
+
+func inlineGit(t *testing.T, root, path string) map[string]string {
+	t.Helper()
+	listing, err := List(root, path, false)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if listing.GitDeferred {
+		t.Fatal("inline listing marked deferred")
 	}
 	data, _ := json.Marshal(listing.Entries)
 	var entries []struct {
@@ -50,14 +78,37 @@ func assertGitListing(t *testing.T, root, path string, want map[string]string) {
 			got[e.Name] = e.GitStatus
 		}
 	}
-	if len(got) != len(want) {
-		t.Fatalf("statuses %q, want %q", got, want)
+	return got
+}
+
+// deferredGit applies a separate status to a deferred listing by name,
+// as clients do.
+func deferredGit(t *testing.T, root, path string) map[string]string {
+	t.Helper()
+	listing, err := List(root, path, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, status := range want {
-		if got[name] != status {
-			t.Errorf("%q: got %q want %q", name, got[name], status)
+	if !listing.GitDeferred {
+		t.Fatal("deferred listing not marked")
+	}
+	status, err := Status(root, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Path != path || status.Entries == nil {
+		t.Fatalf("status: %+v", status)
+	}
+	got := map[string]string{}
+	for _, entry := range listing.Entries {
+		if entry.GitStatus != "" {
+			t.Fatalf("deferred listing carries %q", entry.GitStatus)
+		}
+		if code := status.Entries[entry.Name]; code != "" {
+			got[entry.Name] = code
 		}
 	}
+	return got
 }
 
 func TestGitScriptChanges(t *testing.T) {
@@ -190,24 +241,30 @@ func TestGitDisablesFSMonitor(t *testing.T) {
 }
 
 func TestGitDirectorySubstitutionOmitsDecorations(t *testing.T) {
+	probes := map[string]func(*testing.T, string, string) map[string]string{
+		"inline":   inlineGit,
+		"deferred": deferredGit,
+	}
 	for _, command := range []string{"rev-parse", "status"} {
-		t.Run(command, func(t *testing.T) {
-			root := filepath.Join(t.TempDir(), "repo")
-			if err := os.Mkdir(root, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			other := t.TempDir()
-			if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			bin := t.TempDir()
-			script := "#!/bin/sh\nif [ \"$5\" = '" + command + "' ]; then /bin/mv '" + root + "' '" + root + "-original'; /bin/ln -s '" + other + "' '" + root + "'; fi\nif [ \"$5\" = rev-parse ]; then printf '\\n'; else printf '?? file\\000'; fi\n"
-			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin)
-			assertGitListing(t, root, "", map[string]string{})
-		})
+		for mode, probe := range probes {
+			t.Run(command+"/"+mode, func(t *testing.T) {
+				root := filepath.Join(t.TempDir(), "repo")
+				if err := os.Mkdir(root, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				other := t.TempDir()
+				if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				bin := t.TempDir()
+				script := "#!/bin/sh\nif [ \"$5\" = '" + command + "' ]; then /bin/mv '" + root + "' '" + root + "-original'; /bin/ln -s '" + other + "' '" + root + "'; fi\nif [ \"$5\" = rev-parse ]; then printf '\\n'; else printf '?? file\\000'; fi\n"
+				if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", bin)
+				assertGitProbe(t, probe, root, "", map[string]string{})
+			})
+		}
 	}
 }
 

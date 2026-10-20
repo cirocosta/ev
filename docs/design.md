@@ -430,6 +430,7 @@ The draft is client memory, not session state or a durable snapshot.
 |---|---|
 | `GET /v1/sessions/ID/file?path=src%2Fmain.rs` | reads an existing session-relative file; returns `{"path", "content", "version"}` without requiring control |
 | `GET /v1/sessions/ID/files?path=src` | lists one session-relative directory (empty path: the session directory); returns `{"path", "entries": [{"name", "directory"}], "truncated"}` without requiring control |
+| `GET /v1/sessions/ID/files/status?path=src` | returns `{"path", "entries": {"name": "M"}}`, the Git working-tree status of the names in one directory; clean names are absent |
 | `POST /v1/sessions/ID/file` | takes `{"path", "content", "version"}` with the opaque version returned by the read; requires `X-Ev-Client` control of an open session and returns the saved file with its new version |
 
 These endpoints use the server's usual authentication. The save decoder
@@ -446,6 +447,16 @@ not UTF-8, and sort folders first, then names without case. A listing
 reads at most 8192 names and returns at most 4096 entries, setting
 `truncated` when it stops early. Servers advertise the endpoint with the
 `workspace-files` capability.
+
+Each entry also carries `git_status` (`M`, `A`, `D`, `U` or `?`; a
+folder summarizes the files inside). Git status can take a second in a
+large repository, so a client may add `git=defer`: the listing then
+carries no statuses and sets `git_deferred`, and the client asks the
+status endpoint next. A server that predates it ignores the flag and
+answers with statuses inline. Status runs `git status` in the listed
+folder with fsmonitor and optional locks off and `GIT_*` variables
+dropped, for at most 2 s and 1 MiB of output; any failure yields no
+statuses, and a folder that timed out is skipped for 10 minutes.
 
 Reads and saves accept only regular files owned by the server's effective
 user, with one hard link and no setuid, setgid, sticky bits, extended

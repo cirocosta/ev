@@ -8,13 +8,32 @@ type DirectoryListing = nativefile.DirectoryListing
 // FileEntry names an ordinary workspace file or directory.
 type FileEntry = nativefile.FileEntry
 
+// DirectoryStatus is the live git status of one directory's names.
+type DirectoryStatus = nativefile.DirectoryStatus
+
 // ListFiles permits watchers to browse without changing session state.
-func (s *Session) ListFiles(path string) (DirectoryListing, error) {
-	if err := s.verifyWorkspace(); err != nil {
+func (s *Session) ListFiles(path string, deferGit bool) (DirectoryListing, error) {
+	cwd, err := s.browseRoot()
+	if err != nil {
 		return DirectoryListing{}, err
 	}
+	return nativefile.List(cwd, path, deferGit)
+}
+
+// FileStatus reports the git status of a directory listed with deferGit.
+func (s *Session) FileStatus(path string) (DirectoryStatus, error) {
+	cwd, err := s.browseRoot()
+	if err != nil {
+		return DirectoryStatus{}, err
+	}
+	return nativefile.Status(cwd, path)
+}
+
+func (s *Session) browseRoot() (string, error) {
+	if err := s.verifyWorkspace(); err != nil {
+		return "", err
+	}
 	s.mu.Lock()
-	cwd := s.state.Session.Cwd
-	s.mu.Unlock()
-	return nativefile.List(cwd, path)
+	defer s.mu.Unlock()
+	return s.state.Session.Cwd, nil
 }
