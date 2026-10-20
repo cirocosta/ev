@@ -42,6 +42,7 @@ fn seed(explorer: &mut Explorer, directories: usize, files: usize, root_files: u
         entries.push(FileEntry {
             name: path.clone(),
             directory: true,
+            git_status: "M".into(),
         });
         explorer.expanded.insert(path.clone());
         explorer.cache.insert(
@@ -69,6 +70,7 @@ fn file_entries(count: usize) -> Vec<FileEntry> {
         .map(|i| FileEntry {
             name: format!("component-{i:04}.rs"),
             directory: false,
+            git_status: "M".into(),
         })
         .collect()
 }
