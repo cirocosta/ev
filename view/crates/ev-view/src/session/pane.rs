@@ -357,6 +357,41 @@ mod tests {
         })
     }
 
+    #[gpui::test]
+    fn inspector_toggle_stays_at_the_window_edge(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        for width in [220., 280., 640.] {
+            cx.update(|_, cx| {
+                let mut panes = crate::layout::Panes::of(cx);
+                panes.inspector = width;
+                cx.set_global(panes);
+            });
+            for files in [false, true] {
+                view.update(cx, |view, cx| {
+                    view.exploring.files = files;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let open = cx.debug_bounds("inspector-toggle").unwrap();
+                let right = cx.update(|window, _| window.viewport_size().width);
+                assert_eq!(open.right(), right - px(24.), "open at width {width}");
+                let tab = cx.debug_bounds("inspector-tab-Details").unwrap();
+                assert!(open.left() >= tab.right(), "toggle overlaps the tabs");
+                cx.simulate_click(open.center(), gpui::Modifiers::default());
+                cx.run_until_parked();
+                assert!(!cx.update(|_, cx| crate::layout::Panes::of(cx).inspector_open));
+                assert_eq!(cx.debug_bounds("session-bar").unwrap().right(), right);
+                let closed = cx.debug_bounds("inspector-toggle").unwrap();
+                assert_eq!(open, closed, "the toggle must not jump when closed");
+                cx.simulate_click(closed.center(), gpui::Modifiers::default());
+                cx.run_until_parked();
+                assert!(cx.update(|_, cx| crate::layout::Panes::of(cx).inspector_open));
+                assert_eq!(cx.debug_bounds("inspector-toggle"), Some(open));
+                assert_eq!(view.read_with(cx, |view, _| view.exploring.files), files);
+            }
+        }
+    }
+
     fn renders(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> [usize; 3] {
         view.read_with(cx, |view, cx| {
             let p = &view.panes;

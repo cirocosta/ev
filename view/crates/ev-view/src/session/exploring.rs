@@ -321,15 +321,7 @@ impl SessionView {
         width: f32,
     ) -> AnyElement {
         // the tabs sit in the title bar row: the rest of it moves the window.
-        let mut tabs = cards::drag_region("inspector-bar")
-            .h(px(theme::BAR))
-            .flex_none()
-            .flex()
-            .items_center()
-            .px_3()
-            .gap_3()
-            .border_b_1()
-            .border_color(theme::border());
+        let mut tabs = div().flex().flex_1().min_w_0().items_center().gap_3();
         for (label, files) in [("Files", true), ("Details", false)] {
             let view = view.clone();
             tabs = tabs.child(
@@ -366,7 +358,18 @@ impl SessionView {
             .bg(theme::panel())
             .border_l_1()
             .border_color(theme::border())
-            .child(tabs)
+            .child(
+                cards::drag_region("inspector-bar")
+                    .h(px(theme::BAR))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pl_3()
+                    .pr_6()
+                    .gap_3()
+                    .child(tabs)
+                    .child(super::bar::inspector_toggle(true)),
+            )
             // a box of definite size under the tabs: as a flex item, the
             // body's whole subtree would be measured again each frame.
             .child(
@@ -376,6 +379,8 @@ impl SessionView {
                     .bottom_0()
                     .left_0()
                     .right_0()
+                    .border_t_1()
+                    .border_color(theme::border())
                     .child(body),
             )
             .child(cards::resize_edge(
