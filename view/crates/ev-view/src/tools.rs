@@ -191,6 +191,15 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
     }
 }
 
+/// How many lines the diff `body` shows for a call with `has_diff`,
+/// without building it.
+pub fn diff_len(call: &ToolCall, result: Option<&ToolResult>) -> usize {
+    match result.and_then(facts).and_then(|f| f.diff.as_ref()) {
+        Some(facts) => diff::facts_len(facts),
+        None => diff::texts_len(argument(call, "old_string"), argument(call, "new_string")),
+    }
+}
+
 /// The result of a call that finished and took effect: neither failed
 /// nor interrupted.
 pub fn succeeded(result: Option<&ToolResult>) -> Option<&ToolResult> {
