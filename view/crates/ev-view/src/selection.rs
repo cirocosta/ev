@@ -556,14 +556,26 @@ fn append_rectangle(
 }
 
 pub struct Scope {
+    id: ElementId,
     selection: Selection,
     child: AnyElement,
 }
 
-pub fn scope(build: impl FnOnce(Selection) -> AnyElement) -> Scope {
+/// A selection over the texts `build` draws, its state kept under `id`;
+/// an id unique among the scope's siblings, such as an item's key,
+/// keeps the state of rows in a list apart without a wrapping element.
+pub fn scope_as(id: ElementId, build: impl FnOnce(Selection) -> AnyElement) -> Scope {
     let selection = Selection::default();
     let child = build(selection.clone());
-    Scope { selection, child }
+    Scope {
+        id,
+        selection,
+        child,
+    }
+}
+
+pub fn scope(build: impl FnOnce(Selection) -> AnyElement) -> Scope {
+    scope_as("text-selection".into(), build)
 }
 
 pub fn plain(text: impl Into<SharedString>) -> AnyElement {
@@ -584,7 +596,7 @@ impl Element for Scope {
     type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
-        Some("text-selection".into())
+        Some(self.id.clone())
     }
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
         None

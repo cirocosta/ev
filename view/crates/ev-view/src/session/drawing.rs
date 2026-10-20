@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use ev_protocol::{Entry, Item, Turn};
 use gpui::{
-    AnyElement, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
-    Window, div, list, px,
+    AnyElement, ElementId, Entity, IntoElement, ParentElement, Pixels, Styled, Window, div, list,
+    px,
 };
 
 use super::rows::{
@@ -244,8 +244,11 @@ impl SessionView {
                 let markdown = if top {
                     self.answer_blocks(ix, key, &blocks, &diagrams, view)
                 } else {
-                    cards::selection_item(key, markdown::render(&blocks, &diagrams))
-                        .into_any_element()
+                    let id = cards::hashed("answer-selection", key);
+                    crate::selection::scope_as(id, |selection| {
+                        markdown::render(&blocks, &diagrams.selectable(selection))
+                    })
+                    .into_any_element()
                 };
                 let card = cards::assistant(ix, text, markdown, *interrupted);
                 if key.call.is_none() {
@@ -373,13 +376,11 @@ impl SessionView {
             .map(|key| self.diagrams(key, view))
             .unwrap_or_default()
             .grouped(&[kept, tail]);
-        let markdown = markdown::render_parts(&[blocks], &diagrams);
-        let body = if part == 0 {
-            cards::assistant(ix, &self.streamed.text, markdown, false)
-        } else {
-            markdown
-        };
-        stream_part(stream_key(&self.transcript), part, body).into_any_element()
+        let markdown = stream_part(stream_key(&self.transcript), part, blocks, &diagrams);
+        if part > 0 {
+            return markdown;
+        }
+        cards::assistant(ix, &self.streamed.text, markdown, false)
     }
 
     fn tool_card(
@@ -667,32 +668,39 @@ fn nest(body: AnyElement) -> AnyElement {
     .into_any_element()
 }
 
-/// Keeps each live block's selection separate, even when list rows move.
-fn stream_part(key: Option<Key>, part: usize, body: AnyElement) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(cards::hashed("stream-selection", (key, part)))
-        .child(body)
+/// A part of the streaming text with a selection of its own, kept apart
+/// from the other parts' even when list rows move.
+fn stream_part(
+    key: Option<Key>,
+    part: usize,
+    blocks: &[markdown::Block],
+    diagrams: &markdown::Diagrams,
+) -> AnyElement {
+    let id = cards::hashed("stream-selection", (key, part));
+    crate::selection::scope_as(id, |selection| {
+        markdown::render_parts(&[blocks], &diagrams.selectable(selection))
+    })
+    .into_any_element()
 }
 
 #[cfg(test)]
 mod selection_identity_tests {
     use super::*;
-    use gpui::{Context, MouseButton, Render, TestAppContext};
+    use gpui::{Context, InteractiveElement, MouseButton, Render, TestAppContext};
 
     struct StreamParts;
 
     impl Render for StreamParts {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().flex().flex_col().children((0..3).map(|part| {
-                stream_part(
-                    Some(Key::top(0, 1)),
-                    part,
-                    markdown::render_parts(
-                        &[&markdown::parse(&format!("stream part {part}"))],
+                div()
+                    .debug_selector(move || format!("stream-part-{part}"))
+                    .child(stream_part(
+                        Some(Key::top(0, 1)),
+                        part,
+                        &markdown::parse(&format!("stream part {part}")),
                         &markdown::Diagrams::default(),
-                    ),
-                )
-                .debug_selector(move || format!("stream-part-{part}"))
+                    ))
             }))
         }
     }
