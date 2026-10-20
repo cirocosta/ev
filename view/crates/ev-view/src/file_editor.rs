@@ -1,6 +1,8 @@
 //! native file text viewport with a deliberately small vim command set.
 #[path = "file_editor/buffer.rs"]
 mod buffer;
+#[path = "file_editor/footer.rs"]
+mod footer;
 mod graphemes;
 #[cfg(test)]
 #[path = "file_editor/native_regressions.rs"]
@@ -142,6 +144,8 @@ pub struct FileEditor {
     /// text an input method is composing.
     marked: Option<Range<usize>>,
     shaped: Option<Shaped>,
+    /// where the status bar was painted last; presses there select nothing.
+    footer: Bounds<Pixels>,
     selecting: bool,
     /// where a run of up and down moves aims, so it keeps its column.
     goal: Option<Pixels>,
@@ -181,6 +185,7 @@ impl FileEditor {
             reversed: false,
             marked: None,
             shaped: None,
+            footer: Bounds::default(),
             selecting: false,
             goal: None,
             goal_column: None,
@@ -202,62 +207,6 @@ impl FileEditor {
             before.graphemes(true).count()
         };
         format!("Ln {}, Col {}", self.buffer.row(cursor) + 1, column + 1)
-    }
-
-    fn status_bar(&self) -> impl IntoElement {
-        div()
-            .debug_selector(|| "file-editor-status".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_3()
-            .h(px(28.))
-            .px_3()
-            .border_t_1()
-            .border_color(theme::border())
-            .text_size(px(11.))
-            .line_height(px(16.))
-            .text_color(theme::muted())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .debug_selector(|| "file-editor-mode".into())
-                            .min_w_0()
-                            .truncate()
-                            .child(self.mode()),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme::text())
-                            .child(self.buffer.status().to_owned()),
-                    ),
-            )
-            .when(self.dirty(), |bar| {
-                bar.child(
-                    div()
-                        .debug_selector(|| "file-editor-modified".into())
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme::accent())
-                        .child("Modified"),
-                )
-            })
-            .child(
-                div()
-                    .debug_selector(|| "file-editor-position".into())
-                    .min_w_0()
-                    .truncate()
-                    .child(self.position_label()),
-            )
     }
 
     fn mode(&self) -> &'static str {
@@ -675,6 +624,9 @@ impl FileEditor {
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
+        if self.footer.contains(&e.position) {
+            return;
+        }
         let Some(offset) = self.offset_at(e.position) else {
             return;
         };
@@ -1333,6 +1285,7 @@ impl Render for FileEditor {
             .text_color(theme::code())
             .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(|e, _: &Delete, window, cx| {
                 if e.buffer.visual_mode().is_some() {
@@ -1404,22 +1357,16 @@ impl Render for FileEditor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .cursor(CursorStyle::IBeam)
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-                    .child(FileEditorElement {
-                        editor: cx.entity(),
-                    }),
-            )
-            .child(self.status_bar())
+            .child(FileEditorElement {
+                editor: cx.entity(),
+            })
+            .child(footer::Footer {
+                editor: cx.entity(),
+            })
     }
 }
 
@@ -1640,10 +1587,8 @@ mod boundary_tests {
         for height in [900., 400., 1200.] {
             cx.simulate_resize(size(px(800.), px(height)));
             cx.update(|window, cx| window.draw(cx).clear());
-            let footer = cx
-                .debug_bounds("file-editor-status")
-                .expect("footer painted");
             editor.read_with(cx, |editor, _| {
+                let footer = editor.footer;
                 let shaped = editor.shaped.as_ref().expect("viewport painted");
                 assert_eq!(shaped.bounds.origin.y, px(0.));
                 assert_eq!(shaped.bounds.bottom(), footer.top());
