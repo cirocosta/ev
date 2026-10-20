@@ -1,5 +1,6 @@
-//! The window's frame: the sidebar and the main pane as cached views,
-//! the sidebar's resizable edge, and the layers drawn over them.
+//! The window's frame: the sidebar and the main pane as cached views (a
+//! session view caches its own parts), the sidebar's resizable edge,
+//! and the layers drawn over them.
 
 use gpui::{
     AnyElement, AnyView, Context, DragMoveEvent, Entity, IntoElement, ParentElement, Render,
@@ -16,13 +17,16 @@ impl Render for Root {
         theme::set_appearance(window.appearance());
         self.focus_pending_composer(window, cx);
         let view = match (&self.page, &self.session) {
-            (Some(page), _) => Some(page.view()),
-            (None, Some(session)) => Some(session.clone().into()),
+            (Some(page), _) => Some(cached(page.view())),
+            // GPUI draws every view under a cached view that draws again,
+            // so a session view cached here would draw its cached parts
+            // on each key typed in its box.
+            (None, Some(session)) => Some(AnyView::from(session.clone()).into_any_element()),
             (None, None) => None,
         };
         #[cfg(test)]
-        let view = view.or_else(|| self.probe.clone());
-        let view = view.unwrap_or_else(|| self.empty_view.clone().into());
+        let view = view.or_else(|| self.probe.clone().map(cached));
+        let view = view.unwrap_or_else(|| cached(self.empty_view.clone().into()));
         let width = crate::layout::Panes::sidebar_width(cx);
         let main = main_pane(view, width);
         let mut style = StyleRefinement::default();
@@ -142,12 +146,16 @@ impl Root {
     }
 }
 
-fn main_pane(view: AnyView, width: f32) -> impl IntoElement {
-    // the main view redraws only when it changes, not on each frame of
-    // the sidebar's dots.
+/// `view` cached at the size the main pane gives it: it redraws only
+/// when it changes, not on each frame of the sidebar's dots.
+fn cached(view: AnyView) -> AnyElement {
     let mut style = StyleRefinement::default();
     style.size.width = Some(gpui::relative(1.).into());
     style.size.height = Some(gpui::relative(1.).into());
+    view.cached(style).into_any_element()
+}
+
+fn main_pane(view: AnyElement, width: f32) -> impl IntoElement {
     // pages own different headers (and the empty pane has none), so
     // reserve window chrome outside the cached page when collapsed.
     div()
@@ -169,7 +177,7 @@ fn main_pane(view: AnyView, width: f32) -> impl IntoElement {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
-                .child(view.cached(style)),
+                .child(view),
         )
 }
 
