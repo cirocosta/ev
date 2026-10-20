@@ -15,6 +15,7 @@ import (
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/mcp"
 	"github.com/cirocosta/ev/internal/shell"
 )
 
@@ -43,6 +44,7 @@ type Result struct {
 // Set is the tools of one session.
 type Set struct {
 	tools []Tool
+	mcp   *mcp.Manager
 }
 
 // New returns the tools for a session in dir whose commands run through
@@ -70,6 +72,9 @@ func (s *Set) Specs() []llm.ToolSpec {
 	specs := make([]llm.ToolSpec, 0, len(s.tools))
 	for _, t := range s.tools {
 		specs = append(specs, t.Spec)
+	}
+	if s.mcp != nil {
+		specs = append(specs, s.mcp.Definitions()...)
 	}
 	return specs
 }
@@ -106,7 +111,7 @@ func (s *Set) find(name string) (Tool, bool) {
 			return t, true
 		}
 	}
-	return Tool{}, false
+	return s.mcpTool(name)
 }
 
 // Cap keeps the head and tail of text longer than the output limit.

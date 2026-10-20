@@ -95,6 +95,11 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 	if err != nil {
 		return usage, err
 	}
+	tools, closeTools, err := s.turnTools(ctx, runtime, info)
+	if err != nil {
+		return usage, err
+	}
+	defer closeTools()
 	host := &turn{s: s}
 	call := tool.Call{
 		Session:       info.ID,
@@ -116,7 +121,7 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		Env:          s.env,
 		Blob:         s.blobs.get,
 		Prepare:      host.loadSkills,
-		Tools:        s.tools.WithSkills(info.Skills),
+		Tools:        tools,
 		Instructions: s.deps.instructions(info),
 	})
 }

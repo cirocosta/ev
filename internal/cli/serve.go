@@ -119,6 +119,7 @@ func (a *app) serverConfig(
 	}
 	runs, user := a.userRoutines(jobs, results, manager, defaults)
 	config := server.Config{
+		MCPDir: a.paths.ConfigDir, MCPGetenv: a.io.Getenv,
 		ProjectSettings: filepath.Join(a.paths.ConfigDir, "settings.json"),
 		Sessions:        manager, Defaults: defaults, Dir: dir, Build: a.build,
 		Results:       results,
@@ -213,6 +214,7 @@ func (a *app) manager(
 		Runtime:   runtimes,
 		UserHome:  a.paths.UserHome,
 		ConfigDir: a.paths.ConfigDir,
+		MCPGetenv: a.io.Getenv,
 		Subagents: subagent.New(a.paths.socket()),
 		Tailnet:   daemon.Available,
 
