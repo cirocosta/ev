@@ -95,7 +95,7 @@ impl SessionView {
         if let Some(model) = self.changing.model.borrow().as_ref() {
             return Rc::clone(model);
         }
-        let _trace = crate::perf::span("changes");
+        let _trace = crate::perf::span(c"changes");
         let mut sources = vec![changes::Source {
             machine: self.machine.clone(),
             session: self.id.clone(),

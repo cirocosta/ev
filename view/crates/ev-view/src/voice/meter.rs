@@ -106,7 +106,7 @@ impl Meter {
 
 impl Render for Meter {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let _trace = crate::perf::span("meter");
+        let _trace = crate::perf::span(c"meter");
         self.frames += 1;
         let shown = self.visible.get() && self.slot.get().is_some();
         self.animating = shown && self.levels.get().loud(Instant::now());

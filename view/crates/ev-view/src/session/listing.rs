@@ -31,7 +31,7 @@ impl SessionView {
     /// Lays out the rows of the entries from `from` on, when nothing else
     /// changed the rows of those before it.
     pub(super) fn relayout_from(&mut self, reset: bool, from: usize) {
-        let _trace = crate::perf::span("relayout");
+        let _trace = crate::perf::span(c"relayout");
         // new comments may land on the rows of any entry.
         let placed = self.reviewing.placed_for;
         self.place();

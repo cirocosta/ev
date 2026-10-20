@@ -13,7 +13,7 @@ use crate::theme;
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::frame_start();
-        let _trace = crate::perf::span("root");
+        let _trace = crate::perf::span(c"root");
         theme::set_appearance(window.appearance());
         self.focus_pending_composer(window, cx);
         let view = match (&self.page, &self.session) {
@@ -74,6 +74,7 @@ impl Render for Root {
             .text_color(theme::text())
             .font_family(theme::SANS)
             .text_base()
+            .when(crate::perf::tracing(), |root| root.child(phase_mark(true)))
             .when(width > 0., |frame| frame.child(sidebar))
             .child(main)
             .child(crate::cards::resize_edge(
@@ -102,14 +103,7 @@ impl Render for Root {
             .children(menu)
             .children(placing)
             .children(deletion)
-            .when(crate::perf::tracing(), |root| {
-                // painted after everything else, so it ends the frame.
-                root.child(
-                    gpui::canvas(|_, _, _| {}, |_, (), _, _| crate::perf::frame_end())
-                        .absolute()
-                        .size_0(),
-                )
-            })
+            .when(crate::perf::tracing(), |root| root.child(phase_mark(false)))
     }
 }
 
@@ -144,6 +138,20 @@ impl Root {
                 .is_some_and(|(_, id)| *id == voice.state.session);
         voice.meter.read(cx).visible.set(shown);
     }
+}
+
+/// An empty element that marks a traced frame's phases: drawn first,
+/// it starts the prepaint and the paint; drawn last, it ends them and
+/// the frame.
+fn phase_mark(first: bool) -> impl IntoElement {
+    let (prepaint, paint): (fn(), fn()) = if first {
+        (crate::perf::prepaint_start, crate::perf::paint_start)
+    } else {
+        (crate::perf::prepaint_end, crate::perf::frame_end)
+    };
+    gpui::canvas(move |_, _, _| prepaint(), move |_, (), _, _| paint())
+        .absolute()
+        .size_0()
 }
 
 /// `view` cached at the size the main pane gives it: it redraws only

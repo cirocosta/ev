@@ -271,7 +271,7 @@ pub fn render(
                 canvas(
                     move |b, _, _| bounds.set(b),
                     move |b, (), window, cx| {
-                        let _trace = crate::perf::span("flame paint");
+                        let _trace = crate::perf::span(c"flame paint");
                         let (graph, shown, path) = state;
                         if graph {
                             paint_graph(b, &model.graph, &path, hover, window, cx);

@@ -171,7 +171,7 @@ fn waits(n: &Notification) -> bool {
 
 impl Render for Toasts {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _trace = crate::perf::span("toasts");
+        let _trace = crate::perf::span(c"toasts");
         if self.stack.is_empty() {
             return div().into_any_element();
         }

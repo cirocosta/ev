@@ -472,7 +472,7 @@ impl Root {
     /// Draws the sidebar for its own view: the moving dots it draws
     /// decide how often the halos redraw.
     pub(super) fn draw_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let _trace = crate::perf::span("sidebar");
+        let _trace = crate::perf::span(c"sidebar");
         let scroll_to = self.scroll_to.take();
         self.spots.borrow_mut().clear();
         self.frames.set(None);

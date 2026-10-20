@@ -229,7 +229,7 @@ impl Center {
 
 impl Render for Center {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _trace = crate::perf::span("center");
+        let _trace = crate::perf::span(c"center");
         if !self.inbox.read(cx).open {
             return div().into_any_element();
         }
