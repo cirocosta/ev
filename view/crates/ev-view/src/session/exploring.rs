@@ -42,6 +42,58 @@ struct Row {
     depth: usize,
     directory: bool,
     feedback: bool,
+    git_status: Option<GitStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GitStatus {
+    Modified,
+    Added,
+    Deleted,
+    Conflict,
+    Untracked,
+}
+
+impl GitStatus {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "M" => Some(Self::Modified),
+            "A" => Some(Self::Added),
+            "D" => Some(Self::Deleted),
+            "U" => Some(Self::Conflict),
+            "?" => Some(Self::Untracked),
+            _ => None,
+        }
+    }
+
+    fn badge(self) -> &'static str {
+        match self {
+            Self::Modified => "M",
+            Self::Added => "A",
+            Self::Deleted => "D",
+            Self::Conflict => "U",
+            Self::Untracked => "?",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Modified => "modified or mixed changes",
+            Self::Added => "added files",
+            Self::Deleted => "deleted files",
+            Self::Conflict => "merge conflicts",
+            Self::Untracked => "untracked files",
+        }
+    }
+
+    fn color(self) -> gpui::Rgba {
+        match self {
+            Self::Modified => theme::accent(),
+            Self::Added | Self::Untracked => theme::added(),
+            Self::Deleted => theme::removed(),
+            Self::Conflict => theme::danger(),
+        }
+    }
 }
 
 impl Row {
@@ -139,6 +191,7 @@ impl Explorer {
                 depth: 0,
                 directory: false,
                 feedback: true,
+                git_status: None,
             });
         }
         rows
@@ -168,6 +221,7 @@ impl Explorer {
                 depth,
                 directory: true,
                 feedback: true,
+                git_status: None,
             });
             return;
         }
@@ -189,6 +243,7 @@ impl Explorer {
                 depth,
                 directory: entry.directory,
                 feedback: false,
+                git_status: GitStatus::parse(&entry.git_status),
             });
             if entry.directory && self.expanded.contains(&child) {
                 self.append(&child, depth + 1, rows);
@@ -201,12 +256,18 @@ impl Explorer {
                 depth,
                 directory: true,
                 feedback: true,
+                git_status: None,
             });
         }
     }
 }
 
 impl SessionView {
+    fn refresh_explorer(&mut self, cx: &mut Context<Self>) {
+        self.exploring.refresh();
+        self.request_directory(String::new(), cx);
+    }
+
     fn request_directory(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(generation) = self.exploring.begin(&path) else {
             return;
@@ -342,7 +403,7 @@ impl SessionView {
                             v.exploring.files = files;
                             if files {
                                 v.exploring.focus.focus(window);
-                                v.request_directory(String::new(), cx);
+                                v.refresh_explorer(cx);
                             }
                             cx.notify();
                         });
@@ -437,11 +498,14 @@ impl SessionView {
                 cards::clickable("explorer-refresh")
                     .text_xs()
                     .text_color(theme::muted())
+                    .tooltip(|_, cx| {
+                        cx.new(|_| Hint("Reload files and Git working-tree status".into()))
+                            .into()
+                    })
                     .child("Refresh")
                     .on_click(move |_, _, cx| {
                         refresh.update(cx, |v, cx| {
-                            v.exploring.refresh();
-                            v.request_directory(String::new(), cx);
+                            v.refresh_explorer(cx);
                             cx.notify();
                         });
                     }),
@@ -507,8 +571,17 @@ fn explorer_row(
     let hint = if row.feedback {
         row.name.clone()
     } else {
-        row.path.clone()
+        match row.git_status {
+            Some(status) => format!(
+                "{}\nGit working tree: {}{}\nReopen Files or Refresh to update.",
+                row.path,
+                if row.directory { "contains " } else { "" },
+                status.label()
+            ),
+            None => row.path.clone(),
+        }
     };
+    let color = row.git_status.map_or_else(theme::muted, GitStatus::color);
     let view = view.clone();
     cards::row_button(gpui::ElementId::Name(format!("tree-{index}").into()), 26.)
         .debug_selector(move || format!("explorer-row-{index}"))
@@ -553,11 +626,21 @@ fn explorer_row(
         .child(
             div()
                 .ml_1p5()
+                .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(theme::muted())
+                .text_color(color)
                 .child(row.name),
         )
+        .children(row.git_status.map(|status| {
+            div()
+                .debug_selector(move || format!("explorer-git-{index}"))
+                .flex_none()
+                .ml_2()
+                .text_xs()
+                .text_color(color)
+                .child(status.badge())
+        }))
 }
 
 #[cfg(test)]
@@ -574,6 +657,7 @@ mod tests {
                 .map(|(name, directory)| FileEntry {
                     name: (*name).into(),
                     directory: *directory,
+                    git_status: String::new(),
                 })
                 .collect(),
             truncated: false,
@@ -596,6 +680,81 @@ mod tests {
                 cx,
             )
         })
+    }
+
+    #[gpui::test]
+    fn working_tree_badges_include_collapsed_directories(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, cx| {
+            v.exploring.files = true;
+            v.exploring.cache.insert(
+                String::new(),
+                Ok(serde_json::from_str(r#"{"path":"","entries":[{"name":"src","directory":true,"git_status":"M"},{"name":"new.rs","directory":false,"git_status":"?"},{"name":"clean.rs","directory":false}],"truncated":false}"#).unwrap()),
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("explorer-git-0").is_some(),
+            "collapsed ancestor has a Git badge"
+        );
+        assert!(
+            cx.debug_bounds("explorer-git-1").is_some(),
+            "untracked file has a Git badge"
+        );
+        assert!(
+            cx.debug_bounds("explorer-git-2").is_none(),
+            "clean file has no Git badge"
+        );
+        assert!(
+            view.read_with(cx, |v, _| v.transcript.entries.is_empty()),
+            "decorations do not create session edits"
+        );
+        let generation = view.read_with(cx, |v, _| v.exploring.generation);
+        let bounds = cx.debug_bounds("inspector-tab-Details").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("inspector-tab-Files").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |v, _| v.exploring.generation),
+            generation + 1
+        );
+        assert!(
+            view.read_with(cx, |v, _| v
+                .exploring
+                .rows()
+                .iter()
+                .all(|row| row.git_status.is_none())),
+            "reopening Files discards stale badges"
+        );
+    }
+
+    #[gpui::test]
+    fn refreshed_git_badges_reject_old_responses(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, _| {
+            let e = &mut v.exploring;
+            let mut dirty = listing(&[("src", true)]);
+            dirty.entries[0].git_status = "M".into();
+            let old = e.begin("").unwrap();
+            e.refresh();
+            let current = e.begin("").unwrap();
+            e.finish(String::new(), current, Ok(listing(&[("src", true)])));
+            e.finish(String::new(), old, Ok(dirty.clone()));
+            assert_eq!(
+                e.rows()[0].git_status,
+                None,
+                "old status must not replace a newer listing"
+            );
+            e.expanded.insert("src".into());
+            e.cache.insert("src".into(), Ok(dirty));
+            e.refresh();
+            assert!(e.expanded.contains("src"));
+            assert!(e.cache.is_empty());
+            assert!(e.rows().iter().all(|row| row.git_status.is_none()));
+        });
     }
 
     #[gpui::test]
@@ -641,6 +800,7 @@ mod tests {
                     .map(|i| FileEntry {
                         name: format!("file-{i}"),
                         directory: false,
+                        git_status: String::new(),
                     })
                     .collect(),
                 truncated: false,
@@ -706,6 +866,13 @@ mod tests {
     #[gpui::test]
     fn tabs_tree_click_and_keyboard(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("inspector-tab-Files")
+            .expect("Files tab visible");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.exploring.files));
         view.update(cx, |v, cx| {
             v.exploring.cache.insert(
                 String::new(),
@@ -717,12 +884,6 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        let bounds = cx
-            .debug_bounds("inspector-tab-Files")
-            .expect("Files tab visible");
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
-        assert!(view.read_with(cx, |v, _| v.exploring.files));
         let bounds = cx
             .debug_bounds("explorer-row-0")
             .expect("root child visible");

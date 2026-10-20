@@ -5,6 +5,7 @@ package nativefile
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -46,6 +47,7 @@ func List(cwd, path string) (DirectoryListing, error) {
 		result.Truncated = true
 		result.Entries = result.Entries[:entryLimit]
 	}
+	decorateGit(dir, filepath.Join(cwd, path), result.Entries)
 	return result, nil
 }
 

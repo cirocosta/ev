@@ -751,8 +751,19 @@ remote file.
 The **Files** tab lists the session's directory one folder at a time:
 click a folder, or use Up, Down, Left, Right and Enter, to open it.
 Listings leave out symlinks, special files, and `.git`; dotfiles show.
-A folder lists at most 4096 entries, and **Refresh** reads the folders
-again. Machines that run an older ev ask for an update instead.
+A folder lists at most 4096 entries. Opening **Files** or clicking
+**Refresh** reads the folders again. Machines that run an older ev ask
+for an update instead.
+
+In a Git working tree, file names and badges show modified (`M`), added
+(`A`), untracked (`?`), and conflicted (`U`) paths. Folders also show
+changes beneath them, even when collapsed; deleted descendants can give
+a folder a `D` badge. Mixed changes use `M`, and conflicts take precedence.
+These are current staged and unstaged Git changes, including script edits
+and changes made before the session, not edits attributed to the session
+in **Changes**. Reopen **Files** or click **Refresh** to update them;
+there is no background polling. Browsing still works without Git status,
+but names have no decorations. Deleted files do not get separate rows.
 
 The editor starts in Normal mode and supports a small Vim-style command
 set, not full Vim. These bindings apply only while the file editor has

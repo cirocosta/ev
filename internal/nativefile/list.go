@@ -11,4 +11,5 @@ type DirectoryListing struct {
 type FileEntry struct {
 	Name      string `json:"name"`
 	Directory bool   `json:"directory"`
+	GitStatus string `json:"git_status,omitempty"`
 }

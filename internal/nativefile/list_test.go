@@ -40,7 +40,13 @@ func TestListSafetyAndOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []FileEntry{{"dir", true}, {".env", false}, {"A", false}, {"b", false}, {"z", false}}
+	want := []FileEntry{
+		{"dir", true, ""},
+		{".env", false, ""},
+		{"A", false, ""},
+		{"b", false, ""},
+		{"z", false, ""},
+	}
 	if got.Path != "" || got.Truncated || !reflect.DeepEqual(got.Entries, want) {
 		t.Fatalf("listing: %+v", got)
 	}
