@@ -90,7 +90,8 @@ func TestMCPApprovalDenialAndTurnReset(t *testing.T) {
 	sub := subscribe(t, s)
 	submit(t, s, "a", event.Queue, "fetch issue")
 	approval := await(t, sub, event.TypeApproval).Approval
-	if !strings.Contains(approval.Effect, `server "fixture" tool "fetch"`) || calls.Load() != 0 {
+	if !strings.Contains(approval.Effect, `server "fixture" tool "fetch" with {}`) ||
+		calls.Load() != 0 {
 		t.Fatalf("approval = %+v, calls = %d", approval, calls.Load())
 	}
 	if err := s.Decide("a", event.Decision{Approval: approval.ID}); err != nil {
