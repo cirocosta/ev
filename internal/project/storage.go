@@ -25,18 +25,41 @@ func syncPath(path string) error {
 	return syscall.Fsync(int(f.Fd()))
 }
 
+// syncWorkers bounds concurrent fsyncs: each waits on the device, and
+// the device completes several at once.
+const syncWorkers = 8
+
 // syncTree makes a staged tree durable before it is published. Symlinks
-// are synced as entries of their directory, never followed.
+// are synced as entries of their directory, never followed. Every path
+// is synced, in any order, before it returns.
 func syncTree(root string) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	paths := make(chan string, syncWorkers)
+	errs := make(chan error, syncWorkers)
+	for range syncWorkers {
+		go func() { errs <- syncPaths(paths) }()
+	}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && (d.IsDir() || d.Type().IsRegular()) {
+			paths <- path
 		}
-		if !d.IsDir() && !d.Type().IsRegular() {
-			return nil
-		}
-		return syncPath(path)
+		return err
 	})
+	close(paths)
+	for range syncWorkers {
+		err = errors.Join(err, <-errs)
+	}
+	return err
+}
+
+// syncPaths syncs paths until the first failure, then drains the rest.
+func syncPaths(paths <-chan string) error {
+	var err error
+	for path := range paths {
+		if err == nil {
+			err = syncPath(path)
+		}
+	}
+	return err
 }
 
 func (p *Provisioner) barrier(phase string) error {
