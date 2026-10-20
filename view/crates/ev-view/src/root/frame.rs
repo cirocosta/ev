@@ -28,7 +28,8 @@ impl Render for Root {
         let view = view.or_else(|| self.probe.clone().map(cached));
         let view = view.unwrap_or_else(|| cached(self.empty_view.clone().into()));
         let width = crate::layout::Panes::sidebar_width(cx);
-        let main = main_pane(view, width);
+        let session_visible = self.page.is_none() && self.session.is_some();
+        let main = main_pane(view, width, session_visible);
         let mut style = StyleRefinement::default();
         style.size.width = Some(px(width).into());
         style.size.height = Some(gpui::relative(1.).into());
@@ -155,16 +156,16 @@ fn cached(view: AnyView) -> AnyElement {
     view.cached(style).into_any_element()
 }
 
-fn main_pane(view: AnyElement, width: f32) -> impl IntoElement {
-    // pages own different headers (and the empty pane has none), so
-    // reserve window chrome outside the cached page when collapsed.
+fn main_pane(view: AnyElement, width: f32, session_visible: bool) -> impl IntoElement {
+    // the session bar leaves room for native controls itself. other
+    // pages (including the empty pane) still need separate chrome.
     div()
         .flex_1()
         .min_w_0()
         .h_full()
         .flex()
         .flex_col()
-        .when(width == 0., |main| {
+        .when(width == 0. && !session_visible, |main| {
             main.child(
                 crate::cards::drag_region("collapsed-window-bar")
                     .h(px(theme::BAR))

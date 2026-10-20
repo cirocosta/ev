@@ -468,6 +468,44 @@ fn a_breath_leaves_the_empty_pane() {
 }
 
 #[gpui::test]
+fn session_title_stays_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppContext) {
+    let (root, cx) = window(cx, listing(std::iter::empty()), false);
+    let (_tx, rx) = async_channel::unbounded();
+    root.update(cx, |root, cx| {
+        root.session = Some(cx.new(|cx| {
+            SessionView::with_feed(
+                "mac".into(),
+                "test".into(),
+                crate::bench_client(),
+                root.clients.clone(),
+                rx,
+                cx,
+            )
+        }));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for open in [true, false, true] {
+        let bar = cx.debug_bounds("session-bar").expect("session header");
+        let crumbs = cx.debug_bounds("bar-crumbs").expect("session title");
+        let toggle = cx.debug_bounds("sidebar-toggle").expect("sidebar toggle");
+        assert_eq!(bar.top(), gpui::px(0.), "the title must not move down");
+        assert_eq!(bar.size.height, gpui::px(crate::theme::BAR));
+        assert_eq!(crumbs.center().y, toggle.center().y);
+        assert!(
+            crumbs.left() >= toggle.right(),
+            "leave window controls clear"
+        );
+        assert_eq!(
+            bar.left(),
+            gpui::px(if open { crate::layout::SIDEBAR } else { 0. })
+        );
+        cx.simulate_click(toggle.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn sidebar_toggle_stays_reachable_after_collapsing(cx: &mut TestAppContext) {
     let (_, cx) = window(cx, listing(std::iter::empty()), false);
     for expected in [0., crate::layout::SIDEBAR] {
