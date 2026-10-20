@@ -13,7 +13,7 @@ import (
 
 // ErrWorkspaceDirty means local data may be lost. Explicit force acknowledges it.
 var ErrWorkspaceDirty = errors.New(
-	"workspace has local changes or history not covered by locally known remote refs; confirm discard to remove it",
+	"the workspace has uncommitted files or unpushed commits; confirm discard to remove it",
 )
 
 var errWorkspaceAbsent = errors.New("workspace is absent")
@@ -252,7 +252,7 @@ func workspaceClean(ctx context.Context, path string) error {
 		return err
 	}
 	if strings.TrimSpace(out) != "" {
-		return errors.New("local refs contain history not covered by locally known remote refs")
+		return errors.New("commits not on any remote branch this clone knows")
 	}
 	return nil
 }

@@ -517,16 +517,18 @@ part in them. It follows the system's light or dark appearance; set
   Rename, and Archive (and Stop while a turn runs). When an approval or
   a question waits, answer it in the card. Right-click a session for
   the same actions and Mark as Read or Unread.
-- **Delete archived sessions**: use **Delete...** on an archived session or
-  **Delete archived...** on its archived group. Archive keeps the history and
-  files; Delete permanently removes the history and attachments, including
-  the selected session's archived subagents. The confirmation lets you also
-  remove ev-managed workspaces. ev refuses to remove an unowned directory or
-  a workspace still used by a retained session. Local changes, ignored files,
-  or history not covered by locally known remote refs require explicit
-  discard confirmation. These checks do not contact the remote repository.
-  Deletion runs children first and stops on failure; sessions already deleted
-  cannot be restored. Upgrade older servers before using deletion.
+- **Delete archived sessions**: right-click an archived session and choose
+  **Delete...**, or open an archived group and choose **Delete all...** on
+  its row. Archive keeps the history and files; Delete removes the history
+  and attachments for good, with the session's archived subagents (first,
+  on any machine). The confirmation can also remove the managed workspaces
+  ev created for those sessions; repository caches stay. ev never removes
+  your own checkouts, a directory it does not own, or a workspace another
+  session still uses. A workspace with uncommitted files or unpushed
+  commits (judged by the remote branches the clone knows, without a
+  fetch) stops the deletion and asks again before discarding that work.
+  A subagent of a live session cannot be deleted; archive the parent first.
+  Every machine involved needs an ev that can delete sessions.
 - **New session**: under each project. For a configured project, Auto
   selects an eligible online server from its catalog; no existing checkout
   is required. Placement considers preference, recency, free memory, and
