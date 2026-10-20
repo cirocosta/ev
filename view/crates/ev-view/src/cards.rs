@@ -107,6 +107,20 @@ pub fn drag_region(id: impl Into<ElementId>) -> Stateful<Div> {
         })
 }
 
+/// A page's top bar, in the window's title bar row: it moves the window
+/// when dragged and starts past the traffic lights and the sidebar
+/// toggle while the sidebar is hidden.
+pub fn window_bar(id: &'static str, cx: &App) -> Stateful<Div> {
+    drag_region(id)
+        .h(px(theme::BAR))
+        .flex_none()
+        .flex()
+        .items_center()
+        .px_6()
+        .pl(px(24. + crate::layout::Panes::chrome_inset(cx)))
+        .debug_selector(move || id.into())
+}
+
 /// A button of a page: dark and filled when `primary`, else outlined.
 pub fn button(id: impl Into<ElementId>, primary: bool) -> Stateful<Div> {
     clickable(id)

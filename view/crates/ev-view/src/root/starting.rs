@@ -14,7 +14,7 @@ use gpui::{
 };
 
 use super::{Page, Root};
-use crate::cards::{drag_region, link_button};
+use crate::cards::{link_button, window_bar};
 use crate::composer;
 use crate::editor::{Editor, EditorEvent};
 use crate::theme;
@@ -237,15 +237,14 @@ impl Render for Starting {
             .bg(theme::ground())
             .text_color(theme::text())
             .child(
-                drag_region("setup-bar")
-                    .h(px(theme::BAR))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px_6()
+                window_bar("setup-bar", cx)
                     .text_sm()
                     .text_color(theme::muted())
-                    .child(self.title.clone()),
+                    .child(
+                        div()
+                            .debug_selector(|| "page-title".into())
+                            .child(self.title.clone()),
+                    ),
             )
             .child(
                 div()
