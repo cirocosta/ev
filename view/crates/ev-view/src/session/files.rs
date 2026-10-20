@@ -264,7 +264,11 @@ impl SessionView {
             FileEditorEvent::Changed => {
                 view.files.discard = None;
                 view.files.rendered = None;
-                cx.notify();
+                // the file's header is the session view's own: draw it
+                // again through the bar, and reuse the other panes.
+                let bar = view.panes.bar_id();
+                let app: &mut gpui::App = cx;
+                app.notify(bar);
             }
         }));
         self.files.editor = Some(editor);
@@ -743,6 +747,35 @@ fn file_icon(id: &'static str, icon: Icon, label: &'static str) -> Stateful<Div>
     cards::icon_button(id, icon, theme::muted())
         .debug_selector(move || id.into())
         .tooltip(move |_, cx| cx.new(|_| cards::Tip(label)).into())
+}
+
+#[cfg(feature = "perf")]
+impl SessionView {
+    /// Shows `content` as the file at `path`, as if the server sent it.
+    pub(super) fn show_file(&mut self, path: &str, content: String, cx: &mut Context<Self>) {
+        self.files.target = Some(Target {
+            machine: self.machine.clone(),
+            session: self.id.clone(),
+            client: self.client.clone(),
+            path: path.into(),
+            line: 1,
+        });
+        self.files.visible = true;
+        self.loaded_file(
+            FileContent {
+                path: path.into(),
+                content,
+                version: "v1".into(),
+            },
+            1,
+            cx,
+        );
+    }
+
+    /// The open file's editor.
+    pub(super) fn file_editor(&self) -> Option<Entity<FileEditor>> {
+        self.files.editor.clone()
+    }
 }
 
 #[cfg(test)]
@@ -1340,6 +1373,24 @@ mod tests {
         assert!(cx.debug_bounds("file-name").is_some());
         assert!(cx.debug_bounds("file-modified").is_some());
         view.read_with(cx, |v, _| assert!(v.files.preview));
+    }
+
+    #[gpui::test]
+    fn first_edit_shows_modified_without_a_session_notify(cx: &mut gpui::TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |v, cx| {
+            let editor = v.files.editor.clone().unwrap();
+            editor.update(cx, |editor, cx| editor.saved("draft".into(), cx));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file-modified").is_none());
+        let focus = view.read_with(cx, |v, _| v.files.editor.clone().unwrap());
+        cx.update(|window, cx| focus.read(cx).focus(window, cx));
+        cx.simulate_keystrokes("i");
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file-modified").is_some());
     }
 
     #[test]

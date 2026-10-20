@@ -1,4 +1,5 @@
 //! Owner-thread work of the workspace explorer, including real inspector frames.
+use std::fmt::Write as _;
 use std::hint::black_box;
 
 use ev_protocol::{DirectoryListing, FileEntry};
@@ -11,6 +12,9 @@ pub const CASES: &[Case] = &[
     Case::new("explorer.scroll", 8_333, scroll),
     Case::new("explorer.flatten", 16_667, flatten),
     Case::new("explorer.badges", 8_333, badges),
+    // keys typed into a file beside the open Files tab: the file's header
+    // and editor draw again, and the 10,100-row tree is reused.
+    Case::new("explorer.file_type", 8_333, file_type),
 ];
 
 const FRAMES: usize = 200;
@@ -112,6 +116,51 @@ fn scroll_tree(cx: &mut App, git: &str) -> Vec<Sample> {
                         .scroll_to_item(step * 90, ScrollStrategy::Top);
                     // force the real SessionView render, not just a cached list scroll.
                     cx.notify();
+                })
+                .unwrap();
+            start.stop() + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    cx.set_global(previous);
+    frames
+}
+
+// frames after each key typed into an open file, in insert mode, with
+// the 10,100-row tree of `scroll` in the inspector.
+fn file_type(cx: &mut App) -> Vec<Sample> {
+    use gpui::EntityInputHandler as _;
+    let previous = crate::layout::Panes::of(cx);
+    cx.set_global(crate::layout::Panes::default());
+    let view = session(cx);
+    let mut source = String::new();
+    for i in 0..2000 {
+        let _ = writeln!(source, "    let value_{i} = compute(value, {i}); // step");
+    }
+    view.update(cx, |view, cx| {
+        seed(&mut view.exploring, DIRECTORIES, FILES, 0, "");
+        view.show_file("module-000/component-0000.rs", source, cx);
+    });
+    let editor = view.read(cx).file_editor().expect("an open file");
+    let window = bench::window(cx, |_, _| view);
+    bench::draw(cx, window);
+    window
+        .update(cx, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(None, "o", window, cx);
+            });
+        })
+        .unwrap();
+    bench::draw(cx, window);
+    let frames = (0..FRAMES)
+        .map(|i| {
+            let start = Timer::start();
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        let key = if i % 40 == 39 { "\n" } else { "x" };
+                        editor.replace_text_in_range(None, key, window, cx);
+                    });
                 })
                 .unwrap();
             start.stop() + bench::draw(cx, window)
