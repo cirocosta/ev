@@ -60,6 +60,12 @@ pub fn clickable(id: impl Into<ElementId>) -> Stateful<Div> {
 
 /// matching controls for the window's left and right panels.
 pub fn panel_toggle(id: &'static str, icon: Icon, open: bool) -> Stateful<Div> {
+    let color = if open { theme::text() } else { theme::muted() };
+    icon_button(id, icon, color).when(open, |button| button.bg(theme::selected()))
+}
+
+/// A quiet icon button, as the panel toggles draw it.
+pub fn icon_button(id: &'static str, icon: Icon, color: gpui::Rgba) -> Stateful<Div> {
     clickable(id)
         .flex()
         .items_center()
@@ -67,13 +73,24 @@ pub fn panel_toggle(id: &'static str, icon: Icon, open: bool) -> Stateful<Div> {
         .px_2()
         .py_1()
         .rounded_md()
-        .when(open, |button| button.bg(theme::selected()))
         .hover(|button| button.bg(theme::hover()))
-        .child(icons::icon(
-            icon,
-            13.,
-            if open { theme::text() } else { theme::muted() },
-        ))
+        .child(icons::icon(icon, 13., color))
+}
+
+/// A small label that names a control on hover.
+pub struct Tip(pub &'static str);
+
+impl gpui::Render for Tip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(theme::raised())
+            .text_xs()
+            .text_color(theme::text())
+            .child(self.0)
+    }
 }
 
 /// A strip that moves the window when dragged and zooms it on a double

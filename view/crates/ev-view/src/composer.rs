@@ -305,7 +305,7 @@ fn waiting_row(w: &Waiting, control: &Control, view: &Entity<SessionView>) -> gp
                 .items_center()
                 .justify_center()
                 .rounded_sm()
-                .tooltip(move |_, cx| cx.new(|_| RemoveTip(tip)).into())
+                .tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(tip)).into())
                 .when(disabled.is_some(), |b| b.opacity(0.4).cursor_default())
                 .when(disabled.is_none(), |b| {
                     b.hover(|b| b.bg(theme::hover())).on_click(move |_, _, cx| {
@@ -327,21 +327,6 @@ impl Waiting {
         } else {
             None
         }
-    }
-}
-
-struct RemoveTip(&'static str);
-
-impl gpui::Render for RemoveTip {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .bg(theme::raised())
-            .text_xs()
-            .text_color(theme::text())
-            .child(self.0)
     }
 }
 
