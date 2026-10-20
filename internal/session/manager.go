@@ -68,11 +68,11 @@ type Manager struct {
 	cache   activityCache
 	peeks   peekCache
 
-	lifecycle sync.RWMutex
-	mu        sync.Mutex
-	sessions  map[string]*Session
-	pending   map[string]*projectAttempt
-	closed    bool
+	mu       sync.Mutex
+	sessions map[string]*Session
+	pending  map[string]*projectAttempt
+	deleting map[string]*deletion
+	closed   bool
 }
 
 // NewManager returns a manager for the logs in deps.Dir.
@@ -86,6 +86,7 @@ func NewManager(deps Deps) (*Manager, error) {
 		started:  time.Now(),
 		sessions: make(map[string]*Session),
 		pending:  make(map[string]*projectAttempt),
+		deleting: make(map[string]*deletion),
 	}, nil
 }
 
@@ -132,11 +133,13 @@ func (m *Manager) create(
 	settings event.Settings,
 	links *event.Session,
 ) (*Session, error) {
-	m.lifecycle.RLock()
-	defer m.lifecycle.RUnlock()
 	parent := links.Parent
 	if err := validCreate(id, cwd, parent); err != nil {
 		return nil, invalid{err}
+	}
+	m.awaitDeletion(id)
+	if parent != nil {
+		m.awaitDeletion(parent.Session)
 	}
 	// creating an existing session returns it: a managed one, such as a
 	// subagent observed again after a restart, loads through its gate.
@@ -152,6 +155,9 @@ func (m *Manager) create(
 	defer m.mu.Unlock()
 	if s, found, err := m.existingLocked(id); found {
 		return s, err
+	}
+	if err := m.checkDeletingLocked(id, cwd, parent); err != nil {
+		return nil, err
 	}
 	if err := m.checkParentLocked(parent); err != nil {
 		return nil, err
@@ -230,11 +236,10 @@ func (m *Manager) checkParentLocked(parent *event.Parent) error {
 
 // Get returns a session, loading it from disk when needed.
 func (m *Manager) Get(id string) (*Session, error) {
-	m.lifecycle.RLock()
-	defer m.lifecycle.RUnlock()
 	if !event.ValidID(id) {
 		return nil, ErrNotFound
 	}
+	m.awaitDeletion(id)
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -269,6 +274,9 @@ func (m *Manager) getLocked(id string) (*Session, error) {
 	}
 	if m.pending[id] != nil {
 		return nil, ErrProvisioning
+	}
+	if m.deleting[id] != nil {
+		return nil, ErrClosed
 	}
 	if s, ok := m.sessions[id]; ok {
 		return s, nil
@@ -472,12 +480,14 @@ func (m *Manager) Shutdown() error {
 	for _, a := range attempts {
 		a.cancel()
 	}
+	deletions := slices.Collect(maps.Values(m.deleting))
 	m.mu.Unlock()
 	for _, a := range attempts {
 		<-a.done
 	}
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
+	for _, d := range deletions {
+		<-d.done
+	}
 	m.mu.Lock()
 	sessions := slices.Collect(maps.Values(m.sessions))
 	m.mu.Unlock()
