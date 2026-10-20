@@ -32,11 +32,28 @@ func (m *Manager) Delete(ctx context.Context, id string, workspace, force bool) 
 	}
 	defer m.endDelete(id, d)
 	if s != nil {
-		if err := s.retireDeleted(); err != nil {
+		if err := m.retire(id, s); err != nil {
 			return err
 		}
 	}
 	return m.deleteStored(ctx, d, id, workspace, force)
+}
+
+// retire stops a loaded session for deletion. A deletion its links refuse
+// leaves it loaded, so its open streams go on.
+func (m *Manager) retire(id string, s *Session) error {
+	links := s.links()
+	err := m.checkDeleteParent(links.Parent)
+	if err == nil {
+		err = m.checkDeleteDependents(id, links)
+	}
+	if err != nil {
+		m.mu.Lock()
+		m.sessions[id] = s
+		m.mu.Unlock()
+		return err
+	}
+	return s.retireDeleted()
 }
 
 // beginDelete waits out provisioning and other deletions of id, then marks
@@ -62,7 +79,7 @@ func (m *Manager) tryBeginDelete(ctx context.Context, id string) (*deletion, *Se
 	if wait != nil {
 		return nil, nil, waitFor(ctx, wait)
 	}
-	// Info takes the session's lock, which is never held under the manager's.
+	// Info takes the session's lock; read it outside the manager's.
 	if s != nil && s.Info().Status != StatusClosed {
 		return nil, nil, invalid{errors.New("archive the session before deleting it")}
 	}
@@ -125,20 +142,33 @@ func (m *Manager) awaitDeletion(id string) {
 
 // checkDeletingLocked refuses a session that would depend on one being
 // deleted: its own id, its parent, or a cwd in the workspace being removed.
-func (m *Manager) checkDeletingLocked(id, cwd string, parent *event.Parent) error {
+func (m *Manager) checkDeletingLocked(
+	id, cwd string,
+	parent *event.Parent,
+	discovery *event.DiscoveryContext,
+) error {
 	refused := invalid{errors.New("a session it depends on is being deleted; retry")}
 	if m.deleting[id] != nil || parent != nil && m.deleting[parent.Session] != nil {
 		return refused
 	}
+	// discovery resolves symlinks, which the path check below does not.
+	if discovery != nil && m.deleting[discovery.Owner] != nil {
+		return refused
+	}
 	for _, d := range m.deleting {
-		if d.workspace == "" {
-			continue
-		}
-		if rel, err := filepath.Rel(d.workspace, cwd); err == nil && filepath.IsLocal(rel) {
+		if inside(d.workspace, cwd) {
 			return refused
 		}
 	}
 	return nil
+}
+
+func inside(dir, path string) bool {
+	if dir == "" {
+		return false
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 func (m *Manager) deleteStored(
@@ -287,8 +317,13 @@ func dependsOn(other event.Session, id string, workspace *event.WorkspaceIntent)
 	if workspace == nil {
 		return false
 	}
-	rel, err := filepath.Rel(workspace.Path, other.Cwd)
-	return err == nil && filepath.IsLocal(rel)
+	return inside(workspace.Path, other.Cwd)
+}
+
+func (s *Session) links() event.Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Session
 }
 
 // retireDeleted drains writers before releasing the journal, outside the session lock.
