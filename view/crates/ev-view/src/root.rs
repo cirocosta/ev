@@ -334,8 +334,6 @@ impl Root {
         ]
     }
 
-    /// Follows the window's activation, so that what the reader sees is
-    /// read and what they miss may reach macOS.
     /// Whether an unsaved file draft, or a message written while a
     /// session is set up, must keep the app open; it says so in the
     /// sidebar.
@@ -343,7 +341,7 @@ impl Root {
         let why = if self.has_dirty_files(cx) {
             "Save or explicitly discard all file drafts before quitting"
         } else if self.setups.iter().any(|s| s.view.read(cx).holds_text(cx)) {
-            "A new session holds your message: wait for its setup, or discard it, before quitting"
+            "A new session holds a message you wrote: open it, or cancel and discard it, before quitting"
         } else {
             return false;
         };
@@ -358,6 +356,8 @@ impl Root {
             .any(|view| view.read(cx).file_blocks_close(cx))
     }
 
+    /// Follows the window's activation, so that what the reader sees is
+    /// read and what they miss may reach macOS.
     pub fn watch_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let root = cx.entity().downgrade();
         cx.set_global(MainWindow(root.clone()));

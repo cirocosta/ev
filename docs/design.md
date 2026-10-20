@@ -73,8 +73,10 @@ In the viewer, each new session is a setup with its own ID and page, where
 the reader writes the first message while the server works. Cancel requests
 that an active attempt stop; it keeps its identity, and Retry continues
 under it with the original target and settings. Discard forgets a stopped
-setup; it does not remove server artifacts. A setup that finishes while its
-page shows opens the session; elsewhere the reader stays where they are.
+setup; it does not remove server artifacts. Setups are independent, so
+several may run at once, each under its own ID. A setup that finishes while
+its page shows opens the session; elsewhere its first message is sent, the
+reader stays where they are, and a draft waits on the setup's row.
 Closing the window loses these in-memory retry inputs, so Quit and closing
 the window wait while a setup holds a message.
 

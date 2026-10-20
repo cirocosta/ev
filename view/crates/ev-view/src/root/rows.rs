@@ -268,6 +268,8 @@ impl Root {
         let selected = self.shows_setup(id);
         let (mark, label) = match state {
             State::Running => (Mark::Running, "Setting up"),
+            State::Sending => (Mark::Running, "Sending"),
+            State::Ready => (Mark::Unread, "Ready"),
             State::Failed => (Mark::Failed, "Failed"),
             State::Stopped => (Mark::Quiet, "Stopped"),
         };
