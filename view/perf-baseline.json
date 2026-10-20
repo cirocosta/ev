@@ -888,8 +888,8 @@
       "p99_us": 0,
       "max_us": 7708,
       "samples": 10,
-      "allocs": 8984,
-      "instructions": 32149093
+      "allocs": 8376,
+      "instructions": 31651455
     },
     "window.type": {
       "p50_us": 653,
