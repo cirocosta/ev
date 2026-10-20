@@ -42,6 +42,8 @@ const (
 
 // Config configures a handler.
 type Config struct {
+	MCPDir          string
+	MCPGetenv       func(string) string
 	Sessions        *session.Manager
 	ProjectSettings string
 	// Defaults are the settings of a session that requests none.
@@ -300,6 +302,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("GET /v1/machines", h.machines)
 	mux.HandleFunc("GET /v1/activity", h.activity)
 	h.memoryRoutes(mux)
+	h.mcpRoutes(mux)
 	mux.HandleFunc("GET /v1/sessions/{id}/verdicts", h.verdicts)
 	mux.HandleFunc("GET /v1/notifications", h.notifications)
 	mux.HandleFunc("GET /v1/notifications/events", h.notificationEvents)
@@ -368,7 +371,7 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 			name = *learned
 		}
 	}
-	capabilities := []string{"session-delete", "workspace-files"}
+	capabilities := []string{"session-delete", "workspace-files", "mcp"}
 	if h.config.Labels != nil {
 		capabilities = append(capabilities, "label-refresh")
 	}

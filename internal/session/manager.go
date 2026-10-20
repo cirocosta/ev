@@ -40,8 +40,11 @@ type Deps struct {
 	// UserHome is the user's home directory, where the AGENTS.md lookup
 	// stops.
 	UserHome string
-	// ConfigDir holds the user's own AGENTS.md.
+	// ConfigDir holds user instructions and MCP configuration.
 	ConfigDir string
+	// MCPGetenv resolves HTTP credentials on the execution host, never
+	// from a client's session environment. Nil uses the host environment.
+	MCPGetenv func(string) string
 	// Subagents runs the subagent and machines tools. When nil, sessions
 	// offer neither tool.
 	Subagents tool.AsyncSubagents

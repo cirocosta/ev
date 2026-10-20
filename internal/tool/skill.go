@@ -34,5 +34,7 @@ func (s *Set) WithSkills(catalog []skill.Skill) *Set {
 			return text, nil, err
 		},
 	})
-	return &Set{tools: tools}
+	out := *s
+	out.tools = tools
+	return &out
 }

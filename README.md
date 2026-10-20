@@ -432,6 +432,142 @@ including steering input. Skills follow the user's instructions and
 permission settings. On another machine, skills load from that server's
 filesystem.
 
+## MCP servers
+
+Native ev sessions can discover and call tools from
+[Model Context Protocol](https://modelcontextprotocol.io/) (MCP) servers over
+stdio or Streamable HTTP. MCP runs on the session's execution server, not
+on the connecting client. Claude Code and other external runtimes do not
+use this configuration.
+
+### Connect Atlassian
+
+Run these commands on the machine that will execute the session. Save a
+single server definition, then add it to your ev profile:
+
+```sh
+cat > /tmp/ev-atlassian.json <<'JSON'
+{
+  "transport": "http",
+  "url": "https://mcp.atlassian.com/v1/mcp",
+  "oauth": {}
+}
+JSON
+ev mcp add atlassian /tmp/ev-atlassian.json
+ev mcp auth atlassian
+```
+
+`auth` prints a sign-in URL and waits up to five minutes. Open that URL in
+your browser and approve access. The browser must reach the loopback
+callback on the execution machine. ev uses PKCE and stores its own tokens
+privately; it does not import credentials from another agent. It refreshes
+tokens before sending requests, but never starts sign-in during a tool call.
+
+Check the connection without calling a remote tool:
+
+```sh
+ev mcp list --connect
+ev ask 'Use the Atlassian MCP to fetch Jira issue EXAMPLE-123. Discover the tools and resolve the accessible Jira site first.'
+```
+
+Replace `EXAMPLE-123` with an issue you can access. The model searches with
+`mcp_search`, selects each needed tool with `mcp_select_tool`, and receives
+its callable schema on the next model request. Selection lasts only for
+that turn. Subagents must discover and select their own tools.
+
+### Configuration and trust
+
+Personal definitions live in `~/.ev/mcp.json` (`EV_HOME/mcp.json` when set):
+
+```json
+{
+  "servers": {
+    "local": {
+      "transport": "stdio",
+      "command": "/absolute/path/to/mcp-server",
+      "args": [],
+      "env": {}
+    },
+    "service": {
+      "transport": "http",
+      "url": "https://mcp.example.com/mcp",
+      "bearer_env": "SERVICE_MCP_TOKEN"
+    }
+  }
+}
+```
+
+Use `ev mcp add NAME FILE` to save one definition, not the `servers`
+envelope. `FILE` is read on the execution server, relative to `--cwd` when
+not absolute. The command writes a private profile file. If you edit that
+file yourself, keep its permissions at `0600`. Profile definitions are
+trusted and take precedence over project definitions with the same name.
+
+A project's `.mcp.json` uses the same `servers` envelope and applies only
+to that exact workspace directory. Project definitions require explicit
+trust before discovery can start a process or connect to a server:
+
+```sh
+ev mcp list --cwd /path/to/project
+ev mcp show local --cwd /path/to/project
+# replace REVIEWED_FINGERPRINT with the fingerprint from the inspected entry
+ev mcp trust approve local REVIEWED_FINGERPRINT --cwd /path/to/project
+```
+
+Trust binds the canonical workspace and complete definition. Editing the
+definition requires another review and approval. Use `trust reject` with
+the current fingerprint to revoke trust. Calls recheck trust,
+configuration, schema, and OAuth login identity after effect approval.
+Every MCP call uses ev's ordinary effect approval policy, even if the
+server labels its tool read-only. Full-access sessions still bypass
+individual effect approval. Trusting a stdio server permits it to run
+code on the execution machine and inherit the session's command environment.
+Bare commands use that environment's `PATH`, with the server's `env` overrides.
+Empty and `.` PATH entries are ignored; use an explicit path to run a workspace
+executable. Relative PATH entries resolve from the workspace.
+
+HTTP credentials come from the execution server's environment, never from
+client-supplied session variables. Use `bearer_env` or `header_env` for
+secrets; literal authorization headers are rejected. HTTP definitions can
+also use `headers` for noncredential headers. OAuth accepts `client_id`,
+`client_secret_env`, `issuer`, `scopes`, and `callback_port`. A client
+secret requires a pinned issuer and client ID. Without a client ID, ev
+uses dynamic client registration when the issuer supports it. OAuth
+backchannel endpoints must share the validated issuer's origin.
+
+Both transports accept `startup_timeout_ms` (default 10000) and
+`operation_timeout_ms` (default 60000), each from 100 to 300000. Configuration
+is strict JSON; unknown fields, duplicate keys, and oversized input are
+rejected. ev does not interpolate shell expressions or environment
+references inside strings.
+
+### Management and limits
+
+`ev mcp list` reads redacted metadata without connecting. `list --connect`
+explicitly probes authorized servers. Use `show NAME`, `remove NAME`,
+`enable NAME`, or `disable NAME` to inspect or change the local profile.
+`ev mcp logout NAME` removes ev's stored credentials; it does not revoke
+permissions at the provider.
+
+`--remote NAME` supports only the redacted list. Inspection, mutations,
+and probes require the execution machine's local Unix socket. Run `auth`
+and `logout` in a terminal on that machine, without `--remote`; for a
+remote browser, arrange an SSH forward for a fixed `callback_port`. The
+remote host needs its own configuration and credentials.
+
+Remote descriptions and results are untrusted data, not instructions.
+Text and structured JSON results enter the ordinary session log; do not
+call a tool that returns secrets you cannot retain there. Nontext content
+is reported as unsupported, not fetched or rendered. Results are bounded
+and long text is marked as truncated. Transport errors are sanitized and
+calls are not automatically retried or replayed after interruption. A
+failed or interrupted effect can have an unknown outcome; check the
+remote system before asking ev to try again.
+
+This phase supports tools only: no MCP resources, prompts, sampling,
+elicitation, legacy SSE transport, or automatic process restart. Streamable
+HTTP may use SSE framing. No viewer configuration or login UI is included.
+
 ## Other machines
 
 With [Tailscale](https://tailscale.com), there is nothing to set up. Use ev

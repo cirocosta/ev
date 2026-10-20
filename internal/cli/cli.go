@@ -25,6 +25,10 @@ Usage:
   ev projects [--remote NAME]  list the selected server's configured projects
   ev projects show ALIAS [--remote NAME]
                                show one configured project
+  ev mcp list [--connect] [--remote NAME] [--cwd DIR]
+  ev mcp show NAME | add NAME FILE | remove NAME | enable NAME | disable NAME
+  ev mcp trust approve|reject NAME FINGERPRINT
+  ev mcp auth NAME | logout NAME (local only)
   ev machines                   list the machines of your tailnet
   ev view [open ID]             open ev-view, the native session viewer
   ev close [--remote NAME] ID   end a session
@@ -153,6 +157,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		"resume":   a.resume,
 		"sessions": a.sessions,
 		"projects": a.projects,
+		"mcp":      a.mcp,
 		"machines": a.machines,
 		"close":    a.close,
 		"serve":    a.serve,
