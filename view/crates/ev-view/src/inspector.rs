@@ -17,7 +17,7 @@ use crate::summary::{Activity, Bar, Summary};
 use crate::theme;
 
 /// The sections that start folded. The rest read top down: what the
-/// session is for, where it stands and runs, then its plan and summary.
+/// session is for, where it stands and runs, then its plan.
 pub const FOLDED: [&str; 4] = ["Linked sessions", "Tools", "Files", "Skills"];
 
 /// The skills one group lists before it counts the rest, so a huge
@@ -29,7 +29,7 @@ const SKILLS_SHOWN: usize = 50;
 struct Section<'a> {
     closed: &'a HashSet<&'static str>,
     view: &'a Entity<SessionView>,
-    /// Whether the Summary header shows its refresh control, and whether
+    /// Whether the Plan header shows its refresh control, and whether
     /// a refresh runs.
     summary_refresh: Option<bool>,
     /// Whether a person set the title, which a Summary refresh keeps.
@@ -58,7 +58,7 @@ impl Section<'_> {
                     .child(n.to_string())
             }))
             .child(div().flex_1())
-            .when(title == "Summary", |header| {
+            .when(title == "Plan", |header| {
                 header
                     .on_hover(SessionView::hover_refresh(SUMMARY, self.view))
                     .children(self.summary_refresh.map(|pending| {
@@ -212,18 +212,14 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
             metadata(Field::Description, d.description.as_ref(), d.naming, view)
         }))
         .child(section.make("Session", None, || session(d, voice)))
-        .children(
-            d.transcript
-                .state
-                .plan
-                .as_ref()
-                .map(|p| section.make("Plan", None, || plan(p))),
-        )
-        .children(
-            d.label
-                .filter(|l| !l.summary.is_empty() || !l.next.is_empty())
-                .map(|l| section.make("Summary", None, || about(l))),
-        );
+        .children({
+            let plan = d.transcript.state.plan.as_ref();
+            let label = d
+                .label
+                .filter(|l| !l.summary.is_empty() || !l.next.is_empty());
+            (plan.is_some() || label.is_some())
+                .then(|| section.make("Plan", None, || progress(plan, label)))
+        });
     if let Some(memory) = d.memory {
         let count = Some(d.transcript.memory.len()).filter(|n| *n > 0);
         body = body.child(section.make("Memory", count, || {
@@ -276,11 +272,20 @@ impl Render for Resizing {
     }
 }
 
-/// The session's latest plan: its title and progress, its goal, and its
-/// steps.
-fn plan(plan: &ev_protocol::Plan) -> Vec<AnyElement> {
+/// The current summary leads into the concrete plan and its steps.
+fn progress(plan: Option<&ev_protocol::Plan>, label: Option<&ev_client::Label>) -> Vec<AnyElement> {
+    let mut rows = label.map(about).unwrap_or_default();
+    if let Some(plan) = plan {
+        rows.extend(plan_rows(plan));
+    }
+    rows
+}
+
+/// The session's latest plan: its title, progress, goal, and steps.
+fn plan_rows(plan: &ev_protocol::Plan) -> Vec<AnyElement> {
     let mut rows = vec![
         div()
+            .debug_selector(|| "plan-title".into())
             .flex()
             .items_baseline()
             .child(
@@ -307,7 +312,14 @@ fn plan(plan: &ev_protocol::Plan) -> Vec<AnyElement> {
         .steps
         .iter()
         .map(|s| cards::plan_step(s).text_size(px(13.)));
-    rows.push(div().flex().flex_col().children(steps).into_any_element());
+    rows.push(
+        div()
+            .debug_selector(|| "plan-steps".into())
+            .flex()
+            .flex_col()
+            .children(steps)
+            .into_any_element(),
+    );
     rows
 }
 
@@ -427,6 +439,7 @@ fn naming_editor(naming: &Naming) -> Vec<AnyElement> {
 fn about(label: &ev_client::Label) -> Vec<AnyElement> {
     let mut rows = vec![
         div()
+            .debug_selector(|| "plan-summary".into())
             .text_color(theme::text())
             .child(label.summary.clone())
             .into_any_element(),
@@ -848,6 +861,59 @@ fn relative_path(path: &str, cwd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Progress {
+        plan: Option<ev_protocol::Plan>,
+        label: Option<ev_client::Label>,
+    }
+
+    impl Render for Progress {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+                .flex()
+                .flex_col()
+                .w(px(320.))
+                .children(progress(self.plan.as_ref(), self.label.as_ref()))
+        }
+    }
+
+    #[gpui::test]
+    fn summary_precedes_steps_and_either_can_stand_alone(cx: &mut gpui::TestAppContext) {
+        for (has_plan, has_label) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (_, cx) = cx.add_window_view(|_, _| Progress {
+                plan: has_plan.then(|| ev_protocol::Plan {
+                    title: "Plan title".into(),
+                    goal: "Goal".into(),
+                    steps: vec![ev_protocol::Step {
+                        text: "First step".into(),
+                        status: "pending".into(),
+                    }],
+                }),
+                label: has_label.then(|| ev_client::Label {
+                    summary: "Current summary".into(),
+                    next: "Next action".into(),
+                    ..Default::default()
+                }),
+            });
+            cx.update(|window, cx| {
+                window.draw(cx).clear();
+            });
+            let summary = cx.debug_bounds("plan-summary");
+            let title = cx.debug_bounds("plan-title");
+            let steps = cx.debug_bounds("plan-steps");
+            assert_eq!(summary.is_some(), has_label);
+            assert_eq!(title.is_some(), has_plan);
+            assert_eq!(steps.is_some(), has_plan);
+            if has_plan && has_label {
+                assert!(summary.unwrap().bottom() <= title.unwrap().top());
+                assert!(title.unwrap().bottom() <= steps.unwrap().top());
+            }
+        }
+    }
 
     #[test]
     fn skills_list_project_then_global_and_cap_each_group() {
