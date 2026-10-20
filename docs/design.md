@@ -60,9 +60,11 @@ and otherwise copies bytes. Directory-relative descriptors prevent the
 copy from following replaced parent paths or object-store symlinks. The
 cache lock excludes concurrent ev fetches through the complete copy, but
 not arbitrary changes by the same OS user. Other platforms retain a local
-Git clone without hardlinks. Both paths check the selected history once,
-then create private refs and configuration and check out a working tree.
-Ready workspaces need neither the cache nor the original repository.
+Git clone without hardlinks. Both paths create private refs and
+configuration, then check the selected history once while parallel
+checkout workers write the working tree; a stage is never published
+before the check passes. Ready workspaces need neither the cache nor
+the original repository.
 
 Copy-on-write shares initial object data, not working files, dependencies,
 or build outputs. It does not remove per-file traversal and durability

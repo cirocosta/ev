@@ -698,3 +698,35 @@ func TestCheckoutRefusesCaseCollisions(t *testing.T) {
 		t.Fatalf("checkout = %v, want a collision", err)
 	}
 }
+
+// the integrity check runs during the checkout: its error wins over the
+// checkout's, and a stage that fails it is never published.
+func TestCheckoutRefusesIncompleteHistory(t *testing.T) {
+	for _, missing := range []string{"ancestor", "checked-out blob"} {
+		t.Run(missing, func(t *testing.T) {
+			p, w, _ := fixture(t)
+			ctx := context.Background()
+			fixtureGit(t, w.Endpoint, "commit", "--allow-empty", "-m", "second")
+			commit, err := p.Select(ctx, w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			object := fixtureGit(t, p.cache(w), "rev-parse", commit+"^")
+			if missing == "checked-out blob" {
+				object = fixtureGit(t, p.cache(w), "rev-parse", commit+":file")
+			}
+			if err := os.Remove(
+				filepath.Join(p.cache(w), "objects", object[:2], object[2:]),
+			); err != nil {
+				t.Fatal(err)
+			}
+			err = p.Checkout(ctx, w, commit, RecipeKey(w, commit))
+			if err == nil || err.Error() != "selected Git history is invalid or incomplete" {
+				t.Fatalf("incomplete history: %v", err)
+			}
+			if _, err := os.Lstat(w.Path); !os.IsNotExist(err) {
+				t.Fatal("incomplete workspace was published")
+			}
+		})
+	}
+}

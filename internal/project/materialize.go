@@ -135,7 +135,39 @@ func (p *Provisioner) build(
 	if err := p.copyHistory(ctx, w, stage); err != nil {
 		return err
 	}
-	// the one integrity check: the copied history of commit is complete.
+	if err := configureWorkspace(ctx, stage, w, commit); err != nil {
+		return err
+	}
+	if err := refuseCollisions(ctx, stage, commit); err != nil {
+		return err
+	}
+	// the one integrity check reads objects, refs and configuration, which
+	// the checkout leaves alone, so it runs during the checkout. the stage
+	// gets no owner record, and is never published, until it passes; its
+	// error explains a checkout's missing objects.
+	checked := make(chan error, 1)
+	go func() { checked <- checkHistory(ctx, stage, commit) }()
+	_, checkout := fixedGit(
+		ctx, stage, "-c", "checkout.workers=0", "read-tree", "--reset", "-u", "HEAD",
+	)
+	if err := <-checked; err != nil {
+		return err
+	}
+	if checkout != nil {
+		return checkout
+	}
+	return writeOwner(ownerPath(stage), owner{
+		Kind:     "workspace",
+		ID:       w.ID,
+		Request:  w.RequestHash,
+		Endpoint: w.Endpoint,
+		Commit:   commit,
+		Recipe:   RecipeKey(w, commit),
+	})
+}
+
+// checkHistory verifies that the copied history of commit is complete.
+func checkHistory(ctx context.Context, stage, commit string) error {
 	if _, err := fixedGit(
 		ctx,
 		stage,
@@ -146,26 +178,7 @@ func (p *Provisioner) build(
 	); err != nil {
 		return errors.New("selected Git history is invalid or incomplete")
 	}
-	if err := configureWorkspace(ctx, stage, w, commit); err != nil {
-		return err
-	}
-	if err := refuseCollisions(ctx, stage, commit); err != nil {
-		return err
-	}
-	// parallel checkout workers, one per core, write the tree's files.
-	if _, err := fixedGit(
-		ctx, stage, "-c", "checkout.workers=0", "read-tree", "--reset", "-u", "HEAD",
-	); err != nil {
-		return err
-	}
-	return writeOwner(ownerPath(stage), owner{
-		Kind:     "workspace",
-		ID:       w.ID,
-		Request:  w.RequestHash,
-		Endpoint: w.Endpoint,
-		Commit:   commit,
-		Recipe:   RecipeKey(w, commit),
-	})
+	return nil
 }
 
 // copyHistory copies the cache's objects without repacking them. The
