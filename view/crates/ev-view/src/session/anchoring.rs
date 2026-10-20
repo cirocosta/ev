@@ -114,7 +114,8 @@ impl SessionView {
         diagrams: &markdown::Diagrams,
         view: &Entity<Self>,
     ) -> AnyElement {
-        let answer = crate::selection::scope(|selection| {
+        let id = crate::cards::hashed("answer-selection", key);
+        crate::selection::scope_as(id, |selection| {
             // the answer's diagrams share one scale, though drawn block by block.
             let diagrams = &diagrams.grouped(&[blocks]).selectable(selection);
             let spot = |part| Spot {
@@ -149,8 +150,8 @@ impl SessionView {
                 .line_height(gpui::relative(1.5))
                 .children(column.collect::<Vec<_>>())
                 .into_any_element()
-        });
-        crate::cards::selection_item(key, answer.into_any_element()).into_any_element()
+        })
+        .into_any_element()
     }
 
     fn block_anchor(
