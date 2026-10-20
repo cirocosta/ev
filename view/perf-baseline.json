@@ -4,6 +4,7 @@
     "changes.open": {
       "p50_us": 2731,
       "p95_us": 4779,
+      "p99_us": 0,
       "max_us": 4779,
       "samples": 5,
       "provisional": true
@@ -11,6 +12,7 @@
     "changes.step": {
       "p50_us": 2810,
       "p95_us": 3268,
+      "p99_us": 0,
       "max_us": 4683,
       "samples": 120,
       "provisional": true
@@ -18,6 +20,7 @@
     "comment.toggle": {
       "p50_us": 2400,
       "p95_us": 2523,
+      "p99_us": 0,
       "max_us": 2826,
       "samples": 120
     },
@@ -32,18 +35,21 @@
     "delegation.long": {
       "p50_us": 110,
       "p95_us": 113,
+      "p99_us": 0,
       "max_us": 130,
       "samples": 120
     },
     "delegation.update": {
       "p50_us": 129,
       "p95_us": 136,
+      "p99_us": 0,
       "max_us": 148,
       "samples": 120
     },
     "diagram.large_class": {
       "p50_us": 5449,
       "p95_us": 5480,
+      "p99_us": 0,
       "max_us": 5480,
       "samples": 3,
       "provisional": true
@@ -51,6 +57,7 @@
     "diagram.large_er": {
       "p50_us": 7936,
       "p95_us": 7969,
+      "p99_us": 0,
       "max_us": 7969,
       "samples": 3,
       "provisional": true
@@ -58,6 +65,7 @@
     "diagram.large_flowchart": {
       "p50_us": 12709,
       "p95_us": 12956,
+      "p99_us": 0,
       "max_us": 12956,
       "samples": 3,
       "provisional": true
@@ -65,6 +73,7 @@
     "diagram.large_sequence": {
       "p50_us": 878,
       "p95_us": 886,
+      "p99_us": 0,
       "max_us": 886,
       "samples": 3,
       "provisional": true
@@ -72,6 +81,7 @@
     "diagram.large_state": {
       "p50_us": 11453,
       "p95_us": 11589,
+      "p99_us": 0,
       "max_us": 11589,
       "samples": 3,
       "provisional": true
@@ -79,6 +89,7 @@
     "diagram.layout": {
       "p50_us": 8,
       "p95_us": 35,
+      "p99_us": 0,
       "max_us": 35,
       "samples": 17,
       "provisional": true
@@ -86,6 +97,7 @@
     "diagram.scroll": {
       "p50_us": 62,
       "p95_us": 113,
+      "p99_us": 0,
       "max_us": 124,
       "samples": 340,
       "provisional": true
@@ -93,66 +105,93 @@
     "diff.relayout": {
       "p50_us": 77,
       "p95_us": 118,
+      "p99_us": 0,
       "max_us": 139,
       "samples": 120
     },
     "diff.scroll": {
       "p50_us": 2160,
       "p95_us": 2202,
+      "p99_us": 0,
       "max_us": 2255,
       "samples": 200
     },
     "editor.block_change": {
       "p50_us": 4447,
       "p95_us": 4552,
+      "p99_us": 0,
       "max_us": 4552,
       "samples": 20
     },
     "editor.block_delete": {
       "p50_us": 2198,
       "p95_us": 2388,
+      "p99_us": 0,
       "max_us": 2388,
       "samples": 20
     },
     "editor.block_redo": {
       "p50_us": 1179,
       "p95_us": 1303,
+      "p99_us": 0,
       "max_us": 1303,
       "samples": 20
     },
     "editor.block_undo": {
       "p50_us": 1260,
       "p95_us": 1321,
+      "p99_us": 0,
       "max_us": 1321,
       "samples": 20
     },
     "editor.long_line_map": {
       "p50_us": 3923,
       "p95_us": 3977,
+      "p99_us": 0,
       "max_us": 3977,
       "samples": 20
     },
     "editor.scroll": {
       "p50_us": 276,
       "p95_us": 285,
+      "p99_us": 0,
       "max_us": 308,
       "samples": 200
     },
     "editor.type": {
       "p50_us": 261,
       "p95_us": 273,
+      "p99_us": 0,
       "max_us": 298,
       "samples": 200
     },
     "editor.visual_block": {
       "p50_us": 298,
       "p95_us": 312,
+      "p99_us": 0,
       "max_us": 625,
       "samples": 200
+    },
+    "explorer.flatten": {
+      "p50_us": 1925,
+      "p95_us": 1949,
+      "p99_us": 2076,
+      "max_us": 2076,
+      "samples": 30,
+      "provisional": true
+    },
+    "explorer.scroll": {
+      "p50_us": 2307,
+      "p95_us": 2382,
+      "p99_us": 2472,
+      "max_us": 2570,
+      "samples": 200,
+      "provisional": true
     },
     "goal.audit": {
       "p50_us": 1615,
       "p95_us": 1876,
+      "p99_us": 0,
       "max_us": 4165,
       "samples": 40,
       "provisional": true
@@ -160,6 +199,7 @@
     "images.chip": {
       "p50_us": 658,
       "p95_us": 671,
+      "p99_us": 0,
       "max_us": 837,
       "samples": 120,
       "provisional": true
@@ -167,6 +207,7 @@
     "images.scroll": {
       "p50_us": 602,
       "p95_us": 726,
+      "p99_us": 0,
       "max_us": 771,
       "samples": 200,
       "provisional": true
@@ -174,6 +215,7 @@
     "inspector.scroll": {
       "p50_us": 6946,
       "p95_us": 7226,
+      "p99_us": 0,
       "max_us": 7639,
       "samples": 200,
       "provisional": true
@@ -181,6 +223,7 @@
     "markdown.scroll": {
       "p50_us": 3823,
       "p95_us": 3994,
+      "p99_us": 0,
       "max_us": 4204,
       "samples": 200,
       "provisional": true
@@ -188,12 +231,14 @@
     "markdown.stream": {
       "p50_us": 0,
       "p95_us": 1,
+      "p99_us": 0,
       "max_us": 10,
       "samples": 2497
     },
     "memory.first_frame": {
       "p50_us": 11949,
       "p95_us": 12474,
+      "p99_us": 0,
       "max_us": 12474,
       "samples": 5,
       "provisional": true
@@ -201,18 +246,21 @@
     "memory.page_first_frame": {
       "p50_us": 7831,
       "p95_us": 7950,
+      "p99_us": 0,
       "max_us": 7950,
       "samples": 5
     },
     "memory.page_hover": {
       "p50_us": 628,
       "p95_us": 648,
+      "p99_us": 0,
       "max_us": 703,
       "samples": 60
     },
     "memory.update": {
       "p50_us": 2156,
       "p95_us": 2232,
+      "p99_us": 0,
       "max_us": 2768,
       "samples": 60,
       "provisional": true
@@ -220,30 +268,35 @@
     "model.load": {
       "p50_us": 14768,
       "p95_us": 14983,
+      "p99_us": 0,
       "max_us": 14983,
       "samples": 5
     },
     "model.update.live": {
       "p50_us": 113,
       "p95_us": 165,
+      "p99_us": 0,
       "max_us": 1326,
       "samples": 400
     },
     "model.update.open": {
       "p50_us": 1232,
       "p95_us": 1292,
+      "p99_us": 0,
       "max_us": 2478,
       "samples": 400
     },
     "model.update.timeline": {
       "p50_us": 395,
       "p95_us": 446,
+      "p99_us": 0,
       "max_us": 1510,
       "samples": 400
     },
     "notify.arrive": {
       "p50_us": 415,
       "p95_us": 718,
+      "p99_us": 0,
       "max_us": 824,
       "samples": 60,
       "provisional": true
@@ -251,6 +304,7 @@
     "notify.center": {
       "p50_us": 1236,
       "p95_us": 1310,
+      "p99_us": 0,
       "max_us": 3113,
       "samples": 60,
       "provisional": true
@@ -258,6 +312,7 @@
     "notify.toast": {
       "p50_us": 270,
       "p95_us": 451,
+      "p99_us": 0,
       "max_us": 752,
       "samples": 60,
       "provisional": true
@@ -265,13 +320,31 @@
     "placement.all": {
       "p50_us": 90,
       "p95_us": 93,
+      "p99_us": 0,
       "max_us": 99,
       "samples": 60,
+      "provisional": true
+    },
+    "preview.markdown_scroll": {
+      "p50_us": 248,
+      "p95_us": 258,
+      "p99_us": 277,
+      "max_us": 285,
+      "samples": 200,
+      "provisional": true
+    },
+    "preview.mermaid_scroll": {
+      "p50_us": 193,
+      "p95_us": 203,
+      "p99_us": 212,
+      "max_us": 216,
+      "samples": 200,
       "provisional": true
     },
     "routines.editor": {
       "p50_us": 1817,
       "p95_us": 1916,
+      "p99_us": 0,
       "max_us": 2686,
       "samples": 60,
       "provisional": true
@@ -279,24 +352,28 @@
     "session.decode": {
       "p50_us": 36059,
       "p95_us": 36131,
+      "p99_us": 0,
       "max_us": 36131,
       "samples": 5
     },
     "session.first_frame": {
       "p50_us": 16347,
       "p95_us": 16561,
+      "p99_us": 0,
       "max_us": 16561,
       "samples": 5
     },
     "session.open": {
       "p50_us": 9859,
       "p95_us": 10119,
+      "p99_us": 0,
       "max_us": 10119,
       "samples": 5
     },
     "session.rename": {
       "p50_us": 1244,
       "p95_us": 1317,
+      "p99_us": 0,
       "max_us": 1546,
       "samples": 120,
       "provisional": true
@@ -304,48 +381,56 @@
     "session.replayed": {
       "p50_us": 13970,
       "p95_us": 14123,
+      "p99_us": 0,
       "max_us": 14123,
       "samples": 5
     },
     "session.stream": {
       "p50_us": 965,
       "p95_us": 1022,
+      "p99_us": 0,
       "max_us": 2824,
       "samples": 416
     },
     "sidebar.card": {
       "p50_us": 1235,
       "p95_us": 1276,
+      "p99_us": 0,
       "max_us": 1868,
       "samples": 60
     },
     "sidebar.first_frame": {
       "p50_us": 8236,
       "p95_us": 8961,
+      "p99_us": 0,
       "max_us": 8961,
       "samples": 5
     },
     "sidebar.folded": {
       "p50_us": 811,
       "p95_us": 847,
+      "p99_us": 0,
       "max_us": 899,
       "samples": 60
     },
     "sidebar.halo": {
       "p50_us": 149,
       "p95_us": 160,
+      "p99_us": 0,
       "max_us": 164,
       "samples": 60
     },
     "sidebar.open": {
       "p50_us": 956,
       "p95_us": 999,
+      "p99_us": 0,
       "max_us": 1041,
       "samples": 60
     },
     "sidebar.placing": {
       "p50_us": 1177,
       "p95_us": 1238,
+      "p99_us": 0,
       "max_us": 1577,
       "samples": 60,
       "provisional": true
@@ -353,6 +438,7 @@
     "sidebar.resize": {
       "p50_us": 3964,
       "p95_us": 4466,
+      "p99_us": 0,
       "max_us": 4783,
       "samples": 100,
       "provisional": true
@@ -360,6 +446,7 @@
     "sidebar.routines": {
       "p50_us": 1099,
       "p95_us": 1152,
+      "p99_us": 0,
       "max_us": 1185,
       "samples": 60,
       "provisional": true
@@ -367,12 +454,14 @@
     "sidebar.scroll": {
       "p50_us": 1072,
       "p95_us": 1162,
+      "p99_us": 0,
       "max_us": 1221,
       "samples": 100
     },
     "sidebar.thousand": {
       "p50_us": 1564,
       "p95_us": 1738,
+      "p99_us": 0,
       "max_us": 2004,
       "samples": 60,
       "provisional": true
@@ -380,6 +469,7 @@
     "table.layout": {
       "p50_us": 66,
       "p95_us": 66,
+      "p99_us": 0,
       "max_us": 66,
       "samples": 5,
       "provisional": true
@@ -387,6 +477,7 @@
     "table.stream": {
       "p50_us": 24,
       "p95_us": 42,
+      "p99_us": 0,
       "max_us": 48,
       "samples": 278,
       "provisional": true
@@ -394,24 +485,28 @@
     "timeline.first_frame": {
       "p50_us": 6232,
       "p95_us": 6476,
+      "p99_us": 0,
       "max_us": 6496,
       "samples": 25
     },
     "timeline.live": {
       "p50_us": 1986,
       "p95_us": 2211,
+      "p99_us": 0,
       "max_us": 4320,
       "samples": 100
     },
     "timeline.open": {
       "p50_us": 21528,
       "p95_us": 21860,
+      "p99_us": 0,
       "max_us": 21860,
       "samples": 5
     },
     "transcript.first_frame": {
       "p50_us": 14175,
       "p95_us": 14653,
+      "p99_us": 0,
       "max_us": 14653,
       "samples": 5,
       "provisional": true
@@ -419,18 +514,21 @@
     "transcript.scroll": {
       "p50_us": 1033,
       "p95_us": 1063,
+      "p99_us": 0,
       "max_us": 1095,
       "samples": 200
     },
     "transcript.toggle": {
       "p50_us": 1166,
       "p95_us": 1217,
+      "p99_us": 0,
       "max_us": 1524,
       "samples": 100
     },
     "voice.level": {
       "p50_us": 166,
       "p95_us": 175,
+      "p99_us": 0,
       "max_us": 1471,
       "samples": 200,
       "provisional": true
@@ -438,6 +536,7 @@
     "voice.transcript": {
       "p50_us": 1478,
       "p95_us": 1641,
+      "p99_us": 0,
       "max_us": 4064,
       "samples": 200,
       "provisional": true
@@ -453,6 +552,7 @@
     "window.open": {
       "p50_us": 5209,
       "p95_us": 6526,
+      "p99_us": 0,
       "max_us": 6526,
       "samples": 10,
       "provisional": true
@@ -460,6 +560,7 @@
     "window.resize": {
       "p50_us": 2582,
       "p95_us": 2829,
+      "p99_us": 0,
       "max_us": 3115,
       "samples": 100,
       "provisional": true
@@ -467,12 +568,14 @@
     "window.scroll": {
       "p50_us": 1315,
       "p95_us": 1335,
+      "p99_us": 0,
       "max_us": 1485,
       "samples": 100
     },
     "window.switch": {
       "p50_us": 4276,
       "p95_us": 7708,
+      "p99_us": 0,
       "max_us": 7708,
       "samples": 10
     },
