@@ -830,7 +830,20 @@ part in them. It follows the system's light or dark appearance; set
   goes to its session.
 - Hover a message or an answer to copy it.
 - Approvals have Approve and Deny. Questions from the model show as a
-  form, one question at a time.
+  form, one question at a time. **Choose one** allows one option;
+  **Choose any** allows several. Click a selected option to clear it.
+  You can also answer in your own words. **Suggested** marks an explicit
+  recommendation, not a preselected answer; the first option is not
+  automatically recommended.
+
+The model's `ask` tool accepts one to four questions with two to five
+options each. Set `multiple: true` to allow several choices, and set an
+option's optional `recommended` boolean to `true` only for an explicit
+recommendation. Each field has its own Unicode code point limit (not
+bytes): `question` 500, `hint` 4,000, option `title` 100, option
+`description` 1,000, and free-text reply 4,000. Put long proposals in the
+transcript or a file, reference the file path when applicable, and keep
+`question` to a compact decision prompt with supporting context in `hint`.
 
 ### Timeline
 
@@ -1022,6 +1035,12 @@ the sidebar, and whether the inspector shows, in
 - Toasts show at the bottom right while the window is open, and stay
   while the pointer rests on them. Important ones with actions stay
   until you act or close them.
+- Questions in toasts, the notification center, and sidebar hover cards
+  keep the decision prompt compact, with wrapping, vertically stacked
+  choice controls. Hover over **Context** briefly to preview the hint
+  and option descriptions, or click it to pin the preview. Long context
+  scrolls within a bounded panel. Questions with several parts or with
+  multiple choices use **Open to answer** to open the full session form.
 
 ### Install and run
 

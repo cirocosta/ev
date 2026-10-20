@@ -446,6 +446,68 @@ fn question_toast_shows_every_option() {
     }
 }
 
+/// Long actionable toasts stay inside a short window, with every option
+/// reachable by scrolling rather than pushing the stack above the title bar.
+#[test]
+fn long_question_toasts_fit_a_short_window() {
+    let mut cx = TestAppContext::single();
+    let (root, cx) = window(&mut cx, Vec::new(), true);
+    cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(420.)));
+    let (inbox, toasts) = root.read_with(cx, |root, _| (root.inbox.clone(), root.toasts.clone()));
+    inbox.update(cx, |inbox, cx| {
+        inbox.insert("mac", crate::bench_client(), Vec::new());
+        inbox.set_focus(true, None, cx);
+        for i in 0..3 {
+            let mut n = crate::notify::fixture(1).remove(0);
+            n.id = format!("long-question-{i}");
+            n.kind = "question".into();
+            n.read = false;
+            n.actions = (0..5).map(|j| ev_client::Action {
+                id: j.to_string(),
+                label: "A long answer whose full title must wrap within the notification instead of overflowing".into(),
+                effect: "answer".into(),
+                ..Default::default()
+            }).collect();
+            inbox.push("mac", n, cx);
+        }
+    });
+    cx.run_until_parked();
+    toasts.update(cx, |_, cx| cx.notify());
+    let stack = cx.debug_bounds("toasts").expect("the stack drew");
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert!(
+        stack.top() >= gpui::px(crate::theme::BAR),
+        "stack escaped viewport: {stack:?}"
+    );
+    assert!(stack.bottom() <= viewport.height);
+    assert_eq!(toasts.read_with(cx, |t, _| t.len()), 3);
+    let before = cx
+        .debug_bounds("toast/mac/long-question-0/0")
+        .expect("first answer");
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: stack.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    let after = cx
+        .debug_bounds("toast/mac/long-question-0/0")
+        .expect("scrolled answer");
+    assert!(
+        after.top() < before.top(),
+        "scrolling must expose the lower answers"
+    );
+    assert_eq!(
+        cx.debug_bounds("toasts").unwrap(),
+        stack,
+        "scrolling moved the viewport"
+    );
+}
+
 /// With no session open, a breath leaves the empty main pane as it was:
 /// building it walks every listed session.
 #[test]
@@ -594,5 +656,313 @@ fn sidebar_toggle_stays_reachable_after_collapsing(cx: &mut TestAppContext) {
         cx.update(|_, cx| {
             assert_eq!(crate::layout::Panes::sidebar_width(cx), expected);
         });
+    }
+}
+
+fn maximum_question_notification() -> ev_client::Notification {
+    let mut n = crate::notify::fixture(1).remove(0);
+    n.id = "maximum-question".into();
+    n.kind = "question".into();
+    n.read = false;
+    let options: Vec<_> = (0..5)
+        .map(|i| ev_protocol::QueryOption {
+            title: format!("Option {i}: {}", "word ".repeat(18)),
+            description: "More context about this answer. "
+                .repeat(40)
+                .chars()
+                .take(1000)
+                .collect(),
+            recommended: i == 0,
+        })
+        .collect();
+    n.actions = options
+        .iter()
+        .enumerate()
+        .map(|(i, option)| ev_client::Action {
+            id: i.to_string(),
+            label: option.title.clone(),
+            effect: "answer".into(),
+            question: "maximum".into(),
+            option: i,
+            primary: option.recommended,
+            ..Default::default()
+        })
+        .collect();
+    n.question = Some(ev_protocol::Question {
+        id: "maximum".into(),
+        questions: vec![ev_protocol::Query {
+            question: "Which approach should we take? "
+                .repeat(20)
+                .chars()
+                .take(500)
+                .collect(),
+            hint: "Supporting context, not an answer. "
+                .repeat(140)
+                .chars()
+                .take(4000)
+                .collect(),
+            options,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    n
+}
+
+/// The protocol's maximum supporting copy must not enter the answer layout.
+#[test]
+fn maximum_question_context_keeps_all_answers_stationary() {
+    let mut cx = TestAppContext::single();
+    let (root, cx) = window(&mut cx, Vec::new(), true);
+    cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(1400.)));
+    let (inbox, toasts) = root.read_with(cx, |root, _| (root.inbox.clone(), root.toasts.clone()));
+    let n = maximum_question_notification();
+    inbox.update(cx, |inbox, cx| {
+        inbox.insert("mac", crate::bench_client(), Vec::new());
+        inbox.set_focus(true, None, cx);
+        inbox.push("mac", n, cx);
+    });
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(300));
+    toasts.update(cx, |_, cx| cx.notify());
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    let selectors = [
+        "toast/mac/maximum-question/0",
+        "toast/mac/maximum-question/1",
+        "toast/mac/maximum-question/2",
+        "toast/mac/maximum-question/3",
+        "toast/mac/maximum-question/4",
+    ];
+    let before = selectors
+        .iter()
+        .map(|id| cx.debug_bounds(id).expect("every answer drew"))
+        .collect::<Vec<_>>();
+    let trigger = cx.debug_bounds("context-trigger").expect("context trigger");
+    let selected = root.read_with(cx, |root, _| root.selected.clone());
+    cx.simulate_mouse_move(trigger.center(), None, Modifiers::default());
+    cx.simulate_click(trigger.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    let panel = cx
+        .debug_bounds("context-panel")
+        .unwrap_or_else(|| panic!("context did not open at {trigger:?}"));
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert!(panel.left() >= gpui::px(0.) && panel.right() <= viewport.width);
+    assert!(panel.top() >= gpui::px(0.) && panel.bottom() <= viewport.height);
+    assert!(panel.size.height <= gpui::px(360.));
+    for (id, before) in selectors.iter().zip(before) {
+        assert_eq!(
+            cx.debug_bounds(id).unwrap(),
+            before,
+            "context moved answer {id}"
+        );
+    }
+    assert_eq!(cx.debug_bounds("context-trigger").unwrap(), trigger);
+    assert_eq!(
+        root.read_with(cx, |root, _| root.selected.clone()),
+        selected,
+        "context navigated to the session"
+    );
+    assert_eq!(toasts.read_with(cx, |t, _| t.len()), 1);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        root.read_with(cx, |root, _| root.selected.clone()),
+        selected
+    );
+}
+
+/// Compact surfaces must not turn a partial answer into a complete reply.
+#[test]
+fn complex_question_toasts_never_offer_direct_answers() {
+    for multiple in [true, false] {
+        let mut app = TestAppContext::single();
+        let (root, cx) = window(&mut app, Vec::new(), true);
+        let inbox = root.read_with(cx, |root, _| root.inbox.clone());
+        let mut n = crate::notify::fixture(1).remove(0);
+        n.id = "complex-question".into();
+        n.kind = "question".into();
+        n.read = false;
+        // even a stale projection of actions must not bypass the full form.
+        n.actions = vec![ev_client::Action {
+            id: "0".into(),
+            label: "First answer".into(),
+            effect: "answer".into(),
+            ..Default::default()
+        }];
+        let query = ev_protocol::Query {
+            question: "Choose an approach".into(),
+            multiple,
+            hint: "Read this before answering".into(),
+            options: vec![ev_protocol::QueryOption {
+                title: "First answer".into(),
+                ..Default::default()
+            }],
+        };
+        n.question = Some(ev_protocol::Question {
+            id: "complex".into(),
+            questions: if multiple {
+                vec![query]
+            } else {
+                vec![query.clone(), query]
+            },
+            ..Default::default()
+        });
+        let target = ("mac".to_string(), n.target.session.clone());
+        root.read_with(cx, |root, _| {
+            root.clients
+                .borrow_mut()
+                .insert("mac".into(), crate::bench_client());
+        });
+        inbox.update(cx, |inbox, cx| {
+            inbox.insert("mac", crate::bench_client(), Vec::new());
+            inbox.set_focus(true, None, cx);
+            inbox.push("mac", n, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("toasts").is_some());
+        assert!(cx.debug_bounds("context-trigger").is_some());
+        assert!(
+            cx.debug_bounds("toast/mac/complex-question/0").is_none(),
+            "multi-select and multi-query questions must open the full answer form"
+        );
+        let open = cx
+            .debug_bounds("toast-open/mac/complex-question")
+            .expect("open to answer action");
+        cx.simulate_click(open.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            root.read_with(cx, |root, _| root.selected.clone()),
+            Some(target)
+        );
+    }
+}
+
+fn advance_context(cx: &mut VisualTestContext, millis: u64) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(millis));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+}
+
+/// Deferred context panels own the pointer independently of their sidebar card.
+#[test]
+fn sidebar_context_pointer_transfer_and_lifetime() {
+    for pinned in [false, true] {
+        let mut app = TestAppContext::single();
+        let mut s = session(1);
+        s.question.as_mut().unwrap().questions[0].hint = "Supporting context".into();
+        let key = ("mac".into(), s.id.clone());
+        let (root, cx) = window(&mut app, listing(std::iter::once(s)), true);
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+        root.update(cx, |root, cx| {
+            root.replace();
+            root.hovered(super::card::Hover::Session(key.clone()), true, cx);
+        });
+        advance_context(cx, 401);
+        assert!(root.read_with(cx, |root, _| root.shows_card(&key)));
+        let trigger = cx
+            .debug_bounds("context-trigger")
+            .expect("sidebar context trigger");
+        root.update(cx, |root, cx| {
+            root.hovered(super::card::Hover::Session(key.clone()), false, cx);
+        });
+        cx.simulate_mouse_move(trigger.center(), None, Modifiers::default());
+        advance_context(cx, 351);
+        let context = root.read_with(cx, |root, _| {
+            root.card_context.as_ref().unwrap().upgrade().unwrap()
+        });
+        assert!(context.read_with(cx, |context, _| context.is_open()));
+        if pinned {
+            cx.simulate_click(trigger.center(), Modifiers::default());
+        }
+        let panel = cx
+            .debug_bounds("context-panel")
+            .expect("deferred context popup");
+        let card = cx.debug_bounds("session-card").expect("sidebar card");
+        // use the popup's far edge, outside the card, rather than overlapping content.
+        let inside = gpui::point(panel.right() - gpui::px(8.), panel.center().y);
+        assert!(
+            !card.contains(&inside),
+            "pointer must leave the card: {card:?}, {panel:?}"
+        );
+        cx.simulate_mouse_move(inside, None, Modifiers::default());
+        advance_context(cx, 600);
+        assert!(context.read_with(cx, |context, _| context.is_open()));
+        assert!(root.read_with(cx, |root, _| root.shows_card(&key)));
+        cx.simulate_mouse_move(
+            gpui::point(gpui::px(980.), gpui::px(780.)),
+            None,
+            Modifiers::default(),
+        );
+        advance_context(cx, 100);
+        assert!(
+            context.read_with(cx, |context, _| context.is_open()),
+            "leave must be delayed"
+        );
+        advance_context(cx, 150);
+        assert_eq!(
+            context.read_with(cx, |context, _| context.is_open()),
+            pinned
+        );
+        advance_context(cx, 300);
+        assert_eq!(root.read_with(cx, |root, _| root.shows_card(&key)), pinned);
+    }
+}
+
+/// A pinned popup belongs only to the current question on a visible sidebar.
+#[test]
+fn sidebar_context_drops_stale_questions() {
+    for change in ["removed", "replaced", "hidden"] {
+        let mut app = TestAppContext::single();
+        let mut s = session(1);
+        s.question.as_mut().unwrap().questions[0].hint = "Original context".into();
+        let key = ("mac".into(), s.id.clone());
+        let (root, cx) = window(&mut app, listing(std::iter::once(s)), true);
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+        root.update(cx, |root, cx| {
+            root.replace();
+            root.hovered(super::card::Hover::Session(key.clone()), true, cx);
+        });
+        advance_context(cx, 401);
+        let trigger = cx.debug_bounds("context-trigger").expect("context trigger");
+        cx.simulate_mouse_move(trigger.center(), None, Modifiers::default());
+        cx.simulate_click(trigger.center(), Modifiers::default());
+        advance_context(cx, 351);
+        assert!(root.read_with(cx, |root, cx| root.question_context(cx).is_some()));
+        root.update(cx, |root, cx| {
+            if change == "hidden" {
+                crate::layout::Panes::toggle_sidebar(cx);
+            } else {
+                let machines = root.machines.as_mut().unwrap();
+                let session = machines
+                    .iter_mut()
+                    .flat_map(|machine| machine.sessions.as_mut().unwrap())
+                    .find(|session| session.id == key.1)
+                    .unwrap();
+                if change == "removed" {
+                    session.question = None;
+                } else {
+                    let question = session.question.as_mut().unwrap();
+                    question.id = "replacement-question".into();
+                    question.questions[0].hint = "Replacement context".into();
+                }
+                root.replace();
+            }
+            cx.notify();
+        });
+        advance_context(cx, 1);
+        assert!(
+            root.read_with(cx, |root, cx| root.question_context(cx).is_none()),
+            "{change} question must not keep the old popup mounted"
+        );
     }
 }

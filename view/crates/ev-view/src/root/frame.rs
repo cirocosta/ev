@@ -37,6 +37,7 @@ impl Render for Root {
         let menu = self.menu(cx);
         let placing = self.placing_menu(cx);
         let deletion = self.delete_dialog(cx);
+        let context = self.question_context(cx).map(crate::question::ContextPanel);
         let bell = crate::notify::center::bell_bounds(width);
         self.show_meter(cx);
         div()
@@ -100,6 +101,7 @@ impl Render for Root {
             .child(overlay(self.toasts.clone().into(), true))
             .child(overlay(self.center.clone().into(), true))
             .children(self.editing.as_ref().map(|e| e.editor.clone()))
+            .children(context)
             .children(menu)
             .children(placing)
             .children(deletion)

@@ -1,6 +1,9 @@
 //! The questions the model asks the reader: a form, one question at a
 //! time, while they wait, and one line once they are answered.
 
+mod context;
+pub use context::{ContextPanel, QuestionContext, context};
+
 use ev_protocol::{Answer, Query, Question, Reply};
 use gpui::{
     AnyElement, Div, ElementId, Entity, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
@@ -164,14 +167,27 @@ pub fn waiting(question: &Question, form: Option<Form>, view: &Entity<SessionVie
                 .text_color(theme::text())
                 .child(query.question.trim().to_string()),
         );
-    if !query.hint.trim().is_empty() {
-        card = card.child(
-            div()
-                .mt_0p5()
-                .text_sm()
-                .text_color(theme::faint())
-                .child(query.hint.trim().to_string()),
-        );
+    card = card.child(
+        div()
+            .mt_1()
+            .text_xs()
+            .text_color(theme::muted())
+            .child(if query.multiple {
+                "Choose any"
+            } else {
+                "Choose one"
+            }),
+    );
+    if !query.hint.trim().is_empty()
+        || query
+            .options
+            .iter()
+            .any(|o| !o.description.trim().is_empty())
+    {
+        card = card.child(context(
+            format!("form-context-{}-{step}", question.id),
+            std::slice::from_ref(query),
+        ));
     }
     let picks = &draft.picks[step];
     let mut options = div().mt_3().flex().flex_col().gap_1();
@@ -212,12 +228,12 @@ fn option_row(
             .text_color(theme::text())
             .child(option.title.trim().to_string()),
     );
-    if !option.description.trim().is_empty() {
+    if option.recommended {
         text = text.child(
             div()
                 .text_xs()
-                .text_color(theme::faint())
-                .child(option.description.trim().to_string()),
+                .text_color(theme::accent())
+                .child("Suggested"),
         );
     }
     let key = div()
@@ -418,6 +434,7 @@ mod tests {
             .map(|t| QueryOption {
                 title: t.into(),
                 description: String::new(),
+                recommended: false,
             })
             .to_vec();
         Question {
@@ -457,6 +474,22 @@ mod tests {
         let replies = draft.replies();
         assert_eq!(replies.len(), 2);
         assert_eq!(replies[1].text, "also this");
+    }
+
+    #[test]
+    fn recommendations_never_preselect_answers() {
+        let mut q = question(true);
+        for option in &mut q.questions[1].options {
+            option.recommended = true;
+        }
+        let mut draft = Draft::new(&q);
+        assert!(draft.picks.iter().all(Vec::is_empty));
+        draft.step = 1;
+        draft.pick(&q.questions[1], 0);
+        draft.pick(&q.questions[1], 2);
+        assert_eq!(draft.replies()[1].options, [0, 2]);
+        draft.pick(&q.questions[1], 0);
+        assert_eq!(draft.replies()[1].options, [2]);
     }
 
     #[test]

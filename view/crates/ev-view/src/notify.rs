@@ -14,9 +14,11 @@ use crate::icons::Icon;
 use crate::theme;
 
 pub mod center;
+mod question;
 mod toasts;
 
 pub use center::{Bell, Center};
+pub use question::has_context;
 pub use toasts::{Toasts, actions, button, done_line};
 
 /// A notification by the machine that holds it and its id there.

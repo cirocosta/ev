@@ -22,6 +22,9 @@ pub struct Notification {
     pub target: Target,
     #[serde(default)]
     pub actions: Vec<Action>,
+    /// Full pending question context, absent on older servers.
+    #[serde(default)]
+    pub question: Option<ev_protocol::Question>,
     /// The state it shows; a new one raises it again.
     #[serde(default)]
     pub state: String,
@@ -175,6 +178,27 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn question_context_is_optional_and_preserves_recommendations() {
+        let mut value = serde_json::json!({
+            "id": "q", "kind": "question", "level": "important", "title": "Choose",
+            "created": "2026-10-19T09:00:00Z", "updated": "2026-10-19T09:01:00Z"
+        });
+        let old: Notification = serde_json::from_value(value.clone()).unwrap();
+        assert!(old.question.is_none());
+        value["question"] = serde_json::json!({
+            "id": "q", "call_id": "c", "questions": [{"question": "Choose",
+            "hint": "Full context", "multiple": true,
+            "options": [{"title": "One", "recommended": true}, {"title": "Two"}]}]
+        });
+        let new: Notification = serde_json::from_value(value).unwrap();
+        let query = &new.question.as_ref().unwrap().questions[0];
+        assert!(query.multiple);
+        assert!(query.options[0].recommended);
+        assert!(!query.options[1].recommended);
+        assert_eq!(query.hint, "Full context");
+    }
 
     #[test]
     fn reads_a_notification_and_its_verdict() {

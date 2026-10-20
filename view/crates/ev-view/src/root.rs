@@ -119,6 +119,8 @@ pub struct Root {
     hover: Option<Hover>,
     card: Option<Hover>,
     card_hovered: bool,
+    card_context: Option<gpui::WeakEntity<crate::question::QuestionContext>>,
+    card_context_subscription: Option<gpui::Subscription>,
     /// The context menu's session, and where the pointer opened it.
     menu: Option<(Key, Point<Pixels>)>,
     /// Where each project's new sessions may run, from the last listing.
@@ -300,6 +302,8 @@ impl Root {
             facts: std::cell::RefCell::default(),
             card: None,
             card_hovered: false,
+            card_context: None,
+            card_context_subscription: None,
             menu: None,
             placements: Placements::default(),
             prefs: Preferences::default(),
