@@ -71,6 +71,7 @@ fn seed(explorer: &mut Explorer, directories: usize, files: usize, root_files: u
             git_deferred: false,
         }),
     );
+    explorer.changed();
 }
 
 fn file_entries(count: usize, git: &str) -> Vec<FileEntry> {

@@ -1,4 +1,5 @@
 //! Lazy, bounded workspace listings owned by this session, never by child refs.
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -38,14 +39,21 @@ pub(super) struct Explorer {
     notice: Option<String>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    /// Bumped by every change to what the rows show.
+    version: u64,
+    /// The rows last built, and the version they show: a scroll frame
+    /// of a large tree reuses them.
+    shown: RefCell<Option<(u64, Rc<Vec<Row>>)>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Row {
     path: String,
     name: String,
     depth: usize,
     directory: bool,
+    /// An expanded folder.
+    open: bool,
     feedback: bool,
     git_status: Option<GitStatus>,
 }
@@ -156,7 +164,28 @@ impl Explorer {
             notice: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            version: 0,
+            shown: RefCell::new(None),
         }
+    }
+
+    /// Notes a change to what the rows show.
+    fn changed(&mut self) {
+        self.version += 1;
+    }
+
+    /// The rows, built again only after [`Explorer::changed`].
+    fn shown_rows(&self) -> Rc<Vec<Row>> {
+        let mut shown = self.shown.borrow_mut();
+        if let Some((version, rows)) = shown.as_ref()
+            && *version == self.version
+        {
+            debug_assert!(**rows == self.rows(), "explorer rows changed unnoted");
+            return rows.clone();
+        }
+        let rows = Rc::new(self.rows());
+        *shown = Some((self.version, rows.clone()));
+        rows
     }
 
     fn begin(&mut self, path: &str) -> Option<u64> {
@@ -175,6 +204,7 @@ impl Explorer {
         self.notice = None;
         self.in_flight += 1;
         self.loading.insert(path.into());
+        self.changed();
         Some(self.generation)
     }
 
@@ -188,6 +218,7 @@ impl Explorer {
         if generation != self.generation {
             return;
         }
+        self.changed();
         self.loading.remove(&path);
         self.stale.remove(&path);
         if let Ok(list) = &mut result
@@ -227,6 +258,7 @@ impl Explorer {
         let (Ok(mut status), Some(Ok(list))) = (result, self.cache.get_mut(path)) else {
             return;
         };
+        self.version += 1;
         for entry in &mut list.entries {
             entry.git_status = status.entries.remove(&entry.name).unwrap_or_default();
         }
@@ -236,6 +268,7 @@ impl Explorer {
     // refresh does not blank the tree; reloads follow `expanded`.
     fn refresh(&mut self) {
         self.generation += 1;
+        self.changed();
         self.stale = self.cache.keys().cloned().collect();
         self.loading.clear();
         self.status_queue.clear();
@@ -252,6 +285,7 @@ impl Explorer {
                 name: "Explorer row limit (16384). Collapse folders to see more.".into(),
                 depth: 0,
                 directory: false,
+                open: false,
                 feedback: true,
                 git_status: None,
             });
@@ -282,6 +316,7 @@ impl Explorer {
                 name,
                 depth,
                 directory: true,
+                open: false,
                 feedback: true,
                 git_status: None,
             });
@@ -299,15 +334,17 @@ impl Explorer {
             } else {
                 format!("{path}/{}", entry.name)
             };
+            let open = entry.directory && self.expanded.contains(&child);
             rows.push(Row {
                 path: child.clone(),
                 name: entry.name.clone(),
                 depth,
                 directory: entry.directory,
+                open,
                 feedback: false,
                 git_status: GitStatus::parse(&entry.git_status),
             });
-            if entry.directory && self.expanded.contains(&child) {
+            if open {
                 self.append(&child, depth + 1, rows);
             }
         }
@@ -317,6 +354,7 @@ impl Explorer {
                 name: "Listing incomplete (server limit). Refresh to rescan.".into(),
                 depth,
                 directory: true,
+                open: false,
                 feedback: true,
                 git_status: None,
             });
@@ -412,12 +450,10 @@ impl SessionView {
         self.request_directory(String::new(), cx);
         let paths: Vec<_> = self
             .exploring
-            .rows()
-            .into_iter()
-            .filter(|row| {
-                row.directory && !row.feedback && self.exploring.expanded.contains(&row.path)
-            })
-            .map(|row| row.path)
+            .shown_rows()
+            .iter()
+            .filter(|row| row.open)
+            .map(|row| row.path.clone())
             .collect();
         for path in paths {
             self.request_directory(path, cx);
@@ -432,8 +468,10 @@ impl SessionView {
             }
             self.exploring.cache.remove(&row.path);
             self.exploring.stale.remove(&row.path);
+            self.exploring.changed();
             self.request_directory(row.path, cx);
         } else if row.directory {
+            self.exploring.changed();
             if !self.exploring.expanded.remove(&row.path) {
                 self.exploring.expanded.insert(row.path.clone());
                 self.request_directory(row.path, cx);
@@ -445,7 +483,7 @@ impl SessionView {
     }
 
     fn explorer_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let rows = self.exploring.rows();
+        let rows = self.exploring.shown_rows();
         if rows.is_empty() {
             return;
         }
@@ -460,6 +498,7 @@ impl SessionView {
             }
             "enter" => self.explorer_activate(rows[index].clone(), cx),
             "right" if rows[index].directory => {
+                self.exploring.changed();
                 self.exploring.expanded.insert(rows[index].path.clone());
                 self.request_directory(rows[index].path.clone(), cx);
             }
@@ -467,6 +506,7 @@ impl SessionView {
                 self.exploring.selected = Some(rows[index].path.clone());
             }
             "left" => {
+                self.exploring.changed();
                 if !self.exploring.expanded.remove(&rows[index].path) {
                     self.exploring.selected = rows[index]
                         .path
@@ -627,8 +667,7 @@ impl SessionView {
     }
 
     pub(super) fn explorer_body(&self, view: &Entity<Self>) -> AnyElement {
-        let rows = Rc::new(self.exploring.rows());
-        let expanded = Rc::new(self.exploring.expanded.clone());
+        let rows = self.exploring.shown_rows();
         let selected = self
             .active_file_path()
             .map(str::to_owned)
@@ -640,7 +679,7 @@ impl SessionView {
             range
                 .map(|index| {
                     let row = rows[index].clone();
-                    let open = expanded.contains(&row.path);
+                    let open = row.open;
                     let selected = row.is_selected(selected.as_deref());
                     let keyboard = row.is_selected(keyboard.as_deref());
                     explorer_row(row, index, open, selected, keyboard, &list_view)
@@ -1119,6 +1158,7 @@ mod tests {
             v.exploring
                 .cache
                 .insert("src".into(), Ok(listing(&[("main.rs", false)])));
+            v.exploring.changed();
             cx.notify();
         });
         cx.run_until_parked();
@@ -1155,6 +1195,7 @@ mod tests {
             v.exploring
                 .cache
                 .insert("src".into(), Err("offline".into()));
+            v.exploring.changed();
             cx.notify();
         });
         cx.run_until_parked();
