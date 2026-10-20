@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -22,6 +23,8 @@ type Provisioner struct {
 	mu         sync.Mutex
 	locks      map[string]chan struct{}
 	checkpoint func(string) error
+	// building counts builds in progress, which share the cores.
+	building atomic.Int32
 }
 
 // NewProvisioner establishes a canonical private managed root.
