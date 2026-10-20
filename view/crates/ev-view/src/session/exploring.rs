@@ -1,5 +1,5 @@
 //! Lazy, bounded workspace listings owned by this session, never by child refs.
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use super::{Key, SessionView};
@@ -8,7 +8,7 @@ use crate::{
     icons::{self, Icon},
     inspector, theme,
 };
-use ev_protocol::DirectoryListing;
+use ev_protocol::{DirectoryListing, DirectoryStatus};
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Styled,
     UniformListScrollHandle, div, prelude::*, px, uniform_list,
@@ -31,6 +31,9 @@ pub(super) struct Explorer {
     // listings from before a refresh: shown until their reload lands.
     stale: HashSet<String>,
     loading: HashSet<String>,
+    // folders listed without git status, waiting for it in order.
+    status_queue: VecDeque<String>,
+    statuses_in_flight: usize,
     selected: Option<String>,
     notice: Option<String>,
     focus: FocusHandle,
@@ -147,6 +150,8 @@ impl Explorer {
             cache: HashMap::new(),
             stale: HashSet::new(),
             loading: HashSet::new(),
+            status_queue: VecDeque::new(),
+            statuses_in_flight: 0,
             selected: None,
             notice: None,
             focus: cx.focus_handle(),
@@ -173,14 +178,58 @@ impl Explorer {
         Some(self.generation)
     }
 
-    fn finish(&mut self, path: String, generation: u64, result: Result<DirectoryListing, String>) {
+    fn finish(
+        &mut self,
+        path: String,
+        generation: u64,
+        mut result: Result<DirectoryListing, String>,
+    ) {
         self.in_flight = self.in_flight.saturating_sub(1);
         if generation != self.generation {
             return;
         }
         self.loading.remove(&path);
         self.stale.remove(&path);
+        if let Ok(list) = &mut result
+            && list.git_deferred
+        {
+            // the previous badges stay until the folder's status lands.
+            if let Some(Ok(old)) = self.cache.get(&path) {
+                carry_git_status(old, list);
+            }
+            if !self.status_queue.contains(&path) {
+                self.status_queue.push_back(path.clone());
+            }
+        }
         self.cache.insert(path, result);
+    }
+
+    fn begin_status(&mut self) -> Option<(String, u64)> {
+        if self.statuses_in_flight >= LOAD_LIMIT {
+            return None;
+        }
+        let path = self.status_queue.pop_front()?;
+        self.statuses_in_flight += 1;
+        Some((path, self.generation))
+    }
+
+    // a failed status keeps the badges the folder shows.
+    fn finish_status(
+        &mut self,
+        path: &str,
+        generation: u64,
+        result: Result<DirectoryStatus, String>,
+    ) {
+        self.statuses_in_flight = self.statuses_in_flight.saturating_sub(1);
+        if generation != self.generation {
+            return;
+        }
+        let (Ok(mut status), Some(Ok(list))) = (result, self.cache.get_mut(path)) else {
+            return;
+        };
+        for entry in &mut list.entries {
+            entry.git_status = status.entries.remove(&entry.name).unwrap_or_default();
+        }
     }
 
     // keeps the old rows on screen until each folder's reload lands, so a
@@ -189,6 +238,7 @@ impl Explorer {
         self.generation += 1;
         self.stale = self.cache.keys().cloned().collect();
         self.loading.clear();
+        self.status_queue.clear();
         self.notice = None;
     }
 
@@ -274,6 +324,23 @@ impl Explorer {
     }
 }
 
+fn carry_git_status(old: &DirectoryListing, list: &mut DirectoryListing) {
+    let old: HashMap<&str, &str> = old
+        .entries
+        .iter()
+        .filter(|entry| !entry.git_status.is_empty())
+        .map(|entry| (entry.name.as_str(), entry.git_status.as_str()))
+        .collect();
+    if old.is_empty() {
+        return;
+    }
+    for entry in &mut list.entries {
+        if let Some(status) = old.get(entry.name.as_str()) {
+            entry.git_status = (*status).into();
+        }
+    }
+}
+
 impl SessionView {
     fn refresh_explorer(&mut self, cx: &mut Context<Self>) {
         self.exploring.refresh();
@@ -307,10 +374,35 @@ impl SessionView {
             let _ = this.update(cx, |view, cx| {
                 view.exploring.finish(path, generation, result);
                 view.load_expanded_directories(cx);
+                view.request_statuses(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn request_statuses(&mut self, cx: &mut Context<Self>) {
+        while let Some((path, generation)) = self.exploring.begin_status() {
+            let client = self.client.clone();
+            let session = self.id.clone();
+            cx.spawn(async move |this, cx| {
+                let request_path = path.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        client
+                            .file_status(&session, &request_path)
+                            .map_err(|error| error.to_string())
+                    })
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.exploring.finish_status(&path, generation, result);
+                    view.request_statuses(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     fn load_expanded_directories(&mut self, cx: &mut Context<Self>) {
@@ -681,6 +773,7 @@ mod tests {
                 })
                 .collect(),
             truncated: false,
+            git_deferred: false,
         }
     }
 
@@ -814,6 +907,94 @@ mod tests {
     }
 
     #[gpui::test]
+    fn deferred_git_badges_arrive_after_the_listing(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, _| {
+            let e = &mut v.exploring;
+            let deferred = |names: &[(&str, bool)]| {
+                let mut list = listing(names);
+                list.git_deferred = true;
+                Ok(list)
+            };
+            let status = |pairs: &[(&str, &str)]| {
+                Ok(DirectoryStatus {
+                    path: String::new(),
+                    entries: pairs
+                        .iter()
+                        .map(|(name, code)| ((*name).into(), (*code).into()))
+                        .collect(),
+                })
+            };
+            let load = e.begin("old-server").unwrap();
+            e.finish("old-server".into(), load, Ok(listing(&[])));
+            assert!(e.begin_status().is_none(), "inline status needs no request");
+            e.cache.clear();
+            let load = e.begin("").unwrap();
+            e.finish(
+                String::new(),
+                load,
+                deferred(&[("src", true), ("a", false)]),
+            );
+            assert_eq!(e.rows().len(), 2, "rows show before any status");
+            assert_eq!(e.rows()[0].git_status, None);
+            let (path, generation) = e.begin_status().expect("status follows a listing");
+            assert!(e.begin_status().is_none(), "one status per listing");
+            e.finish_status(&path, generation, status(&[("src", "M"), ("gone", "D")]));
+            assert_eq!(e.rows()[0].git_status, Some(GitStatus::Modified));
+            assert_eq!(e.rows()[1].git_status, None);
+
+            e.refresh();
+            let load = e.begin("").unwrap();
+            e.finish(
+                String::new(),
+                load,
+                deferred(&[("a", false), ("src", true)]),
+            );
+            assert_eq!(
+                e.rows()[1].git_status,
+                Some(GitStatus::Modified),
+                "a reload keeps the badges until its status lands"
+            );
+            let (path, generation) = e.begin_status().unwrap();
+            e.finish_status(&path, generation, Err("offline".into()));
+            assert_eq!(e.rows()[1].git_status, Some(GitStatus::Modified));
+            e.status_queue.push_back(String::new());
+            let (path, old) = e.begin_status().unwrap();
+            e.refresh();
+            e.finish_status(&path, old, status(&[]));
+            assert_eq!(
+                e.rows()[1].git_status,
+                Some(GitStatus::Modified),
+                "an old status is ignored"
+            );
+            let load = e.begin("").unwrap();
+            e.finish(
+                String::new(),
+                load,
+                deferred(&[("a", false), ("src", true)]),
+            );
+            let (path, generation) = e.begin_status().unwrap();
+            e.finish_status(&path, generation, status(&[("a", "?")]));
+            assert_eq!(e.rows()[0].git_status, Some(GitStatus::Untracked));
+            assert_eq!(
+                e.rows()[1].git_status,
+                None,
+                "a clean folder loses its badge"
+            );
+
+            for i in 0..=LOAD_LIMIT {
+                let path = i.to_string();
+                let load = e.begin(&path).unwrap();
+                e.finish(path, load, deferred(&[]));
+            }
+            let started: Vec<_> = std::iter::from_fn(|| e.begin_status()).collect();
+            assert_eq!(started.len(), LOAD_LIMIT, "statuses are bounded");
+            e.finish_status(&started[0].0, started[0].1, status(&[]));
+            assert!(e.begin_status().is_some(), "a finished status frees a slot");
+        });
+    }
+
+    #[gpui::test]
     fn lazy_cache_stale_response_and_retry(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, _| {
@@ -860,6 +1041,7 @@ mod tests {
                     })
                     .collect(),
                 truncated: false,
+                git_deferred: false,
             };
             let e = &mut v.exploring;
             e.cache.insert(

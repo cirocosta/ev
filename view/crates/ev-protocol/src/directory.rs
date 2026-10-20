@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 /// A bounded live view of a session-relative directory.
@@ -6,6 +8,9 @@ pub struct DirectoryListing {
     pub path: String,
     pub entries: Vec<FileEntry>,
     pub truncated: bool,
+    /// The entries carry no git status: ask for a [`DirectoryStatus`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub git_deferred: bool,
 }
 
 /// An ordinary file or directory, never a symbolic link.
@@ -16,4 +21,12 @@ pub struct FileEntry {
     /// Live working-tree status, not an edit attributed to this session.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub git_status: String,
+}
+
+/// Live working-tree status of the names in one directory; clean names
+/// are absent.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct DirectoryStatus {
+    pub path: String,
+    pub entries: HashMap<String, String>,
 }

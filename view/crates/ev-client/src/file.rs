@@ -1,10 +1,12 @@
 //! Session-rooted file reads and optimistic saves. Saves are never retried.
 use crate::{Client, Error, escape};
-use ev_protocol::{DirectoryListing, FileContent};
+use ev_protocol::{DirectoryListing, DirectoryStatus, FileContent};
 
 impl Client {
-    /// One directory of the session's workspace. A server that predates
-    /// listings answers 404 without a code (an unknown session has one).
+    /// One directory of the session's workspace, without git status when
+    /// the server can send it separately (`git_deferred`: see
+    /// [`Client::file_status`]). A server that predates listings answers
+    /// 404 without a code (an unknown session has one).
     pub fn files(&self, session: &str, path: &str) -> Result<DirectoryListing, Error> {
         self.get_json(&files_path(session, path))
             .map_err(|err| match err {
@@ -15,6 +17,15 @@ impl Client {
                 } if code.is_empty() => Error::Invalid(UNSUPPORTED.into()),
                 err => err,
             })
+    }
+
+    /// Git status of the names in a directory listed with `git_deferred`.
+    pub fn file_status(&self, session: &str, path: &str) -> Result<DirectoryStatus, Error> {
+        self.get_json(&format!(
+            "/v1/sessions/{}/files/status?path={}",
+            escape(session),
+            escape(path)
+        ))
     }
 
     pub fn file(&self, session: &str, path: &str) -> Result<FileContent, Error> {
@@ -30,7 +41,7 @@ const UNSUPPORTED: &str = "Update ev to browse files";
 
 fn files_path(session: &str, path: &str) -> String {
     format!(
-        "/v1/sessions/{}/files?path={}",
+        "/v1/sessions/{}/files?git=defer&path={}",
         escape(session),
         escape(path)
     )
@@ -110,8 +121,8 @@ mod directory_tests {
     fn directory_paths_encode_session_and_query() {
         assert_eq!(
             files_path("s/a?", "src/a b?#&é"),
-            "/v1/sessions/s%2Fa%3F/files?path=src%2Fa%20b%3F%23%26%C3%A9"
+            "/v1/sessions/s%2Fa%3F/files?git=defer&path=src%2Fa%20b%3F%23%26%C3%A9"
         );
-        assert_eq!(files_path("s", ""), "/v1/sessions/s/files?path=");
+        assert_eq!(files_path("s", ""), "/v1/sessions/s/files?git=defer&path=");
     }
 }

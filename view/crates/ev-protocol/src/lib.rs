@@ -11,7 +11,7 @@ mod state;
 mod steps;
 mod transcript;
 
-pub use directory::{DirectoryListing, FileEntry};
+pub use directory::{DirectoryListing, DirectoryStatus, FileEntry};
 pub use event::*;
 pub use goal::*;
 pub use state::{FoldError, State, title};

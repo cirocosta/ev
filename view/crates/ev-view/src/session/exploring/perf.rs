@@ -53,6 +53,7 @@ fn seed(explorer: &mut Explorer, directories: usize, files: usize, root_files: u
                 path,
                 entries: file_entries(files, git),
                 truncated: false,
+                git_deferred: false,
             }),
         );
     }
@@ -63,6 +64,7 @@ fn seed(explorer: &mut Explorer, directories: usize, files: usize, root_files: u
             path: String::new(),
             entries,
             truncated: false,
+            git_deferred: false,
         }),
     );
 }
