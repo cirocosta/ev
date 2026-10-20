@@ -11,8 +11,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext, Context, ElementId, FontStyle, FontWeight,
-    HighlightStyle, InteractiveElement, InteractiveText, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText,
+    HighlightStyle, InteractiveElement, InteractiveText, IntoElement, ParentElement, Pixels,
+    Render, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText,
     UnderlineStyle, Window, div, px,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -852,6 +852,69 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
         } => table::render(aligns, head, rows, widths, diagrams.selection.as_ref()),
     }
 }
+
+/// About how tall `block` draws in a column `width` wide, for a column
+/// that has not laid it out at that width: from its text's length and
+/// lines, as a guess, not a measure.
+pub fn estimate(block: &Block, width: Pixels) -> Pixels {
+    /// Lines of `len` bytes of text of `size` px in `width`, at an
+    /// average glyph of `advance` ems.
+    fn lines(len: usize, size: f32, advance: f32, width: f32) -> f32 {
+        #[allow(clippy::cast_precision_loss)] // a guess
+        let wide = len as f32 * size * advance;
+        (wide / width.max(size)).ceil().max(1.)
+    }
+    let width = f32::from(width);
+    let text = crate::theme::TEXT;
+    let height = match block {
+        Block::Paragraph(inline) => lines(inline.text.len(), text, 0.5, width) * text * 1.5,
+        Block::Heading(level, inline) => {
+            let size = match level {
+                1 => 15.,
+                2 => 14.,
+                _ => text,
+            };
+            lines(inline.text.len(), size, 0.55, width) * size * 1.5 + 8.
+        }
+        Block::Code { text: code, .. } => {
+            let rows: f32 = code
+                .trim_end()
+                .lines()
+                .map(|line| lines(line.len(), 12., 0.6, width - 24.))
+                .sum();
+            rows.max(1.) * 18. + 16.
+        }
+        Block::List { items, .. } => {
+            #[allow(clippy::cast_precision_loss)] // a guess
+            let gaps = items.len().saturating_sub(1) as f32 * 6.;
+            items
+                .iter()
+                .flatten()
+                .map(|b| f32::from(estimate(b, px(width - 22.))) + GAP_GUESS)
+                .sum::<f32>()
+                + gaps
+        }
+        Block::Quote(blocks) => blocks
+            .iter()
+            .map(|b| f32::from(estimate(b, px(width - 14.))) + GAP_GUESS)
+            .sum(),
+        Block::Rule => 1.,
+        Block::Diagram { source, .. } => {
+            #[allow(clippy::cast_precision_loss)] // a guess
+            let rows = source.lines().count() as f32;
+            (rows * 40.).clamp(120., 600.)
+        }
+        Block::Table { rows, .. } => {
+            #[allow(clippy::cast_precision_loss)] // a guess
+            let rows = rows.len() as f32 + 1.;
+            rows * 30. + 12.
+        }
+    };
+    px(height)
+}
+
+/// The gap a guess adds after each nested block.
+const GAP_GUESS: f32 = 6.;
 
 /// A diagram on a soft panel across the column, with a faint label and a
 /// switch to its source.

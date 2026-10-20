@@ -100,6 +100,7 @@ impl Panes {
                 .child(crate::markdown::column::Probe {
                     child: view.transcript_list(entity).into_any_element(),
                     width: view.list_width.clone(),
+                    shift: Some((view.list.clone(), view.shift.clone())),
                 })
                 .into_any_element()
         });

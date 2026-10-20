@@ -8,12 +8,14 @@ use std::rc::Rc;
 use ev_protocol::{Entry, Item};
 use gpui::{AnyElement, ElementId, Entity, IntoElement, ParentElement, Styled, div};
 
+use super::drawing::column_width;
 use super::reviewing::same_item;
 use super::rows::DiffRow;
 use super::{Key, SessionView};
 use crate::comments::{self, Actions};
 use crate::diff;
 use crate::mark::{self, Mark};
+use crate::markdown::column::{Lean, Shift};
 use crate::markdown::{self, Block};
 use crate::review::{Part, Placed, Spot, State};
 use crate::theme;
@@ -155,7 +157,7 @@ impl SessionView {
             }
             // comment cards change heights as the reader writes them.
             let width = self.list_width.get().filter(|_| !below);
-            let heights = width.map(|width| (heights_key(blocks, diagrams), width));
+            let heights = width.map(|width| (heights_key(blocks, diagrams), column_width(width)));
             let keep = match self.reviewing.hovered.get() {
                 Some(Spot {
                     entry,
@@ -164,8 +166,23 @@ impl SessionView {
                 }) if (entry, item) == (key.entry, key.item) => Some(b),
                 _ => None,
             };
+            let lean = if self.at_tail.get() {
+                Lean::Tail
+            } else {
+                Lean::Head
+            };
+            let shift = Shift {
+                row: ix,
+                pending: self.shift.clone(),
+            };
+            let estimates = Rc::clone(blocks);
             let mut out =
-                markdown::column::Column::new("blocks".into(), heights, Some(selection), keep);
+                markdown::column::Column::new("blocks".into(), heights, Some(selection), keep)
+                    .guessed(
+                        move |b, width| markdown::estimate(&estimates[b], width),
+                        lean,
+                        Some(shift),
+                    );
             for (child, slots) in column {
                 out.block(child, slots);
             }
