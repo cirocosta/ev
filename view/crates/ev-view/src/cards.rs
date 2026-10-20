@@ -1237,8 +1237,11 @@ fn expanded_body(
             ))
             .child(output_label("Arguments"))
             .child(output("mcp-arguments", arguments, theme::code()))
-            .child(output_label("Result"))
-            .child(output("mcp-result", result, theme::code())),
+            // a call still running has no result to label yet.
+            .when(!empty(result), |panel| {
+                let result = output("mcp-result", result, theme::code());
+                panel.child(output_label("Result")).child(result)
+            }),
         Body::Diff(diff) => {
             let (_, hidden) = crate::diff::shown(diff, full);
             let block = crate::diff::block(diff, &format!("diff-{row}"), full);

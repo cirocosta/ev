@@ -140,10 +140,7 @@ pub fn display_name(item: &ToolCallItem) -> String {
 /// arguments, which only the expanded card shows.
 pub fn display_hint(item: &ToolCallItem) -> String {
     match item.call.name.as_str() {
-        "mcp_search" => match display_atom(argument(&item.call, "query")) {
-            query if query.is_empty() => "all tools".into(),
-            query => query,
-        },
+        "mcp_search" => display_atom(argument(&item.call, "query")),
         "mcp_select_tool" => {
             on_server(argument(&item.call, "tool"), argument(&item.call, "server"))
                 .unwrap_or_else(|| "a tool".into())
@@ -878,7 +875,7 @@ mod tests {
         assert_eq!(display_hint(&item), "a tool");
         item.call.name = "mcp_search".into();
         assert_eq!(verb(&item.call.name), "Searched tools");
-        assert_eq!(display_hint(&item), "all tools");
+        assert_eq!(display_hint(&item), "");
         item.call.arguments = json!({"query": "jira\n\u{202e}issue"});
         assert_eq!(display_hint(&item), "jira  issue");
         assert_eq!(hint(&item.call), "MCP call");
