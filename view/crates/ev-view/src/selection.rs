@@ -119,13 +119,21 @@ impl Join {
 struct LeafLayout {
     text: SharedString,
     join: Join,
+    /// The text's layout; a text that builds its element at layout, as
+    /// code text does, holds its place in reading order until then.
     layout: TextLayout,
+    placed: bool,
     row_offsets: Vec<Pixels>,
 }
 
 impl LeafLayout {
-    fn align(&mut self, align: TextAlign) {
-        self.row_offsets.clear();
+    /// Finds where each row of aligned text starts, once its layout is
+    /// done; left-aligned text needs none.
+    fn align(&mut self) {
+        let align = self.join.align;
+        if align == TextAlign::Left || !self.row_offsets.is_empty() {
+            return;
+        }
         let mut offset = 0;
         for logical in self.text.split_inclusive('\n') {
             let Some(line) = self.layout.line_layout_for_index(offset) else {
@@ -164,7 +172,8 @@ impl LeafLayout {
         self.row_offsets[row.min(self.row_offsets.len() - 1)]
     }
 
-    fn rectangles(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+    fn rectangles(&mut self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        self.align();
         let mut rects = rectangles(&self.layout, &self.text, range);
         if !self.row_offsets.is_empty() {
             for rect in &mut rects {
@@ -180,16 +189,48 @@ impl LeafLayout {
     }
 }
 
-#[derive(Default)]
 struct Frame {
+    /// The scope's id.
+    id: ElementId,
+    /// Whether this scope paints highlights: only its texts then get an
+    /// element of their own, under which they paint.
+    lit: bool,
     state: Option<Rc<RefCell<State>>>,
     texts: Vec<LeafLayout>,
     /// How the next text built joins the copy, when not as a block.
     next: Option<Join>,
 }
 
+thread_local! {
+    /// The scopes whose selections presses began last, latest first. A
+    /// window focuses one selection at a time, so every other scope
+    /// draws its texts as they are and only records them for hit tests
+    /// and copies.
+    static LIT: RefCell<Vec<ElementId>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How many scopes stay lit: one per window that holds a selection.
+const LIT_SCOPES: usize = 8;
+
+fn lit(id: &ElementId) -> bool {
+    LIT.with(|lit| lit.borrow().contains(id))
+}
+
+/// Lights the scope `id` from the next frame on.
+fn light(id: &ElementId) {
+    LIT.with(|lit| {
+        let mut lit = lit.borrow_mut();
+        lit.retain(|other| other != id);
+        lit.insert(0, id.clone());
+        lit.truncate(LIT_SCOPES);
+    });
+}
+
+/// A text's place among a selection's texts.
+pub struct Slot(usize);
+
 /// The ordered text layouts belonging to a single selection boundary.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Selection(Rc<RefCell<Frame>>);
 
 impl Selection {
@@ -210,13 +251,38 @@ impl Selection {
         layout: TextLayout,
         join: Join,
     ) -> AnyElement {
+        let slot = self.reserve(text, join);
+        self.place(slot, child, layout)
+    }
+
+    /// Holds the place of a text, in reading order, whose element is
+    /// built later.
+    pub fn reserve(&self, text: SharedString, join: Join) -> Slot {
+        let mut frame = self.0.borrow_mut();
+        frame.texts.push(LeafLayout {
+            text,
+            join,
+            layout: TextLayout::default(),
+            placed: false,
+            row_offsets: Vec::new(),
+        });
+        Slot(frame.texts.len() - 1)
+    }
+
+    /// The element of the text at `slot`, laid out as `layout`.
+    pub fn place(&self, Slot(index): Slot, child: AnyElement, layout: TextLayout) -> AnyElement {
+        let mut frame = self.0.borrow_mut();
+        let text = &mut frame.texts[index];
+        text.layout = layout;
+        text.placed = true;
+        if !frame.lit {
+            return child;
+        }
+        drop(frame);
         Leaf {
             selection: self.clone(),
             child,
-            text,
-            join,
-            layout,
-            index: 0,
+            index,
         }
         .into_any_element()
     }
@@ -291,10 +357,16 @@ impl Selection {
     }
 
     fn position(&self, at: Point<Pixels>) -> Option<Position> {
-        let frame = self.0.borrow();
-        let (leaf, text) = frame.texts.iter().enumerate().min_by(|(_, a), (_, b)| {
-            distance(a.layout.bounds(), at).total_cmp(&distance(b.layout.bounds(), at))
-        })?;
+        let mut frame = self.0.borrow_mut();
+        let (leaf, text) = frame
+            .texts
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, text)| text.placed)
+            .min_by(|(_, a), (_, b)| {
+                distance(a.layout.bounds(), at).total_cmp(&distance(b.layout.bounds(), at))
+            })?;
+        text.align();
         let byte = text
             .layout
             .index_for_position(at - point(text.row_offset(at.y), px(0.)))
@@ -401,7 +473,7 @@ impl Selection {
             .borrow()
             .texts
             .iter()
-            .any(|text| text.layout.bounds().contains(&at))
+            .any(|text| text.placed && text.layout.bounds().contains(&at))
     }
 
     fn begin(&self, at: Point<Pixels>, window: &mut Window) {
@@ -409,6 +481,11 @@ impl Selection {
             return;
         };
         let frame = self.0.borrow();
+        if !frame.lit {
+            // the next frame, which this press draws, gives this scope's
+            // texts the elements that paint highlights.
+            light(&frame.id);
+        }
         let mut state = frame.state.as_ref().unwrap().borrow_mut();
         window.focus(&state.focus);
         state.anchor = position;
@@ -568,7 +645,13 @@ pub struct Scope {
 /// an id unique among the scope's siblings, such as an item's key,
 /// keeps the state of rows in a list apart without a wrapping element.
 pub fn scope_as(id: ElementId, build: impl FnOnce(Selection) -> AnyElement) -> Scope {
-    let selection = Selection::default();
+    let selection = Selection(Rc::new(RefCell::new(Frame {
+        lit: lit(&id),
+        id: id.clone(),
+        state: None,
+        texts: Vec::new(),
+        next: None,
+    })));
     let child = build(selection.clone());
     Scope {
         id,
@@ -641,7 +724,14 @@ impl Element for Scope {
                 (state.clone(), state)
             },
         );
-        window.set_focus_handle(&state.borrow().focus, cx);
+        let focus = state.borrow().focus.clone();
+        window.set_focus_handle(&focus, cx);
+        if !self.selection.0.borrow().lit && focus.is_focused(window) {
+            // focus came back without a press, as when a window that
+            // held this selection is active again: draw its highlights.
+            light(&self.id);
+            window.refresh();
+        }
         self.selection.0.borrow_mut().state = Some(state);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.child.prepaint(window, cx);
@@ -665,12 +755,10 @@ impl Element for Scope {
     }
 }
 
+/// A text of a lit scope, which paints its highlights under it.
 struct Leaf {
     selection: Selection,
     child: AnyElement,
-    text: SharedString,
-    join: Join,
-    layout: TextLayout,
     index: usize,
 }
 
@@ -697,16 +785,7 @@ impl Element for Leaf {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let id = self.child.request_layout(window, cx);
-        let mut frame = self.selection.0.borrow_mut();
-        self.index = frame.texts.len();
-        frame.texts.push(LeafLayout {
-            text: self.text.clone(),
-            join: self.join,
-            layout: self.layout.clone(),
-            row_offsets: Vec::new(),
-        });
-        (id, ())
+        (self.child.request_layout(window, cx), ())
     }
     fn prepaint(
         &mut self,
@@ -718,9 +797,6 @@ impl Element for Leaf {
         cx: &mut App,
     ) {
         self.child.prepaint(window, cx);
-        if self.join.align != TextAlign::Left {
-            self.selection.0.borrow_mut().texts[self.index].align(self.join.align);
-        }
     }
     fn paint(
         &mut self,
@@ -732,18 +808,20 @@ impl Element for Leaf {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let frame = self.selection.0.borrow();
-        if frame
+        let focused = self
+            .selection
+            .0
+            .borrow()
             .state
             .as_ref()
-            .is_some_and(|state| state.borrow().focus.is_focused(window))
-        {
+            .is_some_and(|state| state.borrow().focus.is_focused(window));
+        if focused {
             let range = self.selection.range(self.index);
-            for bounds in frame.texts[self.index].rectangles(range) {
+            let rects = self.selection.0.borrow_mut().texts[self.index].rectangles(range);
+            for bounds in rects {
                 window.paint_quad(fill(bounds, theme::selected()));
             }
         }
-        drop(frame);
         self.child.paint(window, cx);
     }
 }
@@ -1000,8 +1078,8 @@ mod tests {
         drag(cx, from, to);
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(clipboard(cx), Some("xy".into()));
-        let frame = selected.0.borrow();
-        let text = &frame.texts[0];
+        let mut frame = selected.0.borrow_mut();
+        let text = &mut frame.texts[0];
         let rects = text.rectangles(10..12);
         assert_eq!(rects[0].left(), expected_left);
         assert_eq!(rects.last().unwrap().right(), to.x);
@@ -1018,9 +1096,10 @@ mod tests {
             });
             cx.update(|window, cx| window.draw(cx).clear());
             let selected = selection(&view, cx);
-            let frame = selected.0.borrow();
-            let text = &frame.texts[0];
-            let rects = text.rectangles(0..text.text.len());
+            let mut frame = selected.0.borrow_mut();
+            let text = &mut frame.texts[0];
+            let len = text.text.len();
+            let rects = text.rectangles(0..len);
             assert_eq!(rects.len(), 4);
             assert_eq!(rects[1].right(), text.layout.bounds().right());
             assert_eq!(rects[2].right(), text.layout.bounds().right());
@@ -1064,6 +1143,60 @@ mod tests {
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(clipboard(cx), Some("sentinel".into()));
     }
+
+    struct Two {
+        selections: Vec<Selection>,
+        focus: FocusHandle,
+    }
+
+    impl Render for Two {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.selections.clear();
+            div()
+                .size_full()
+                .track_focus(&self.focus)
+                .children(["first", "second"].map(|name| {
+                    scope_as(ElementId::Name(name.into()), |selection| {
+                        self.selections.push(selection.clone());
+                        selection.text(StyledText::new(name), name, Join::BLOCK)
+                    })
+                }))
+        }
+    }
+
+    fn lit_scopes(view: &Entity<Two>, cx: &mut VisualTestContext) -> Vec<bool> {
+        view.read_with(cx, |view, _| {
+            view.selections.iter().map(|s| s.0.borrow().lit).collect()
+        })
+    }
+
+    /// Only the scope a press begins in gives its texts elements that
+    /// paint highlights; a scope that gets focus back lights again.
+    #[gpui::test]
+    fn a_press_lights_only_its_scope(cx: &mut TestAppContext) {
+        LIT.with(|lit| lit.borrow_mut().clear());
+        let (view, cx) = cx.add_window_view(|_, cx| Two {
+            selections: Vec::new(),
+            focus: cx.focus_handle(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(lit_scopes(&view, cx), [false, false]);
+        let first = view.read_with(cx, |view, _| view.selections[0].clone());
+        drag(cx, at(&first, 0, 0), at(&first, 0, 3));
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(lit_scopes(&view, cx), [true, false]);
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx), Some("fir".into()));
+        LIT.with(|lit| lit.borrow_mut().clear());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert_eq!(lit_scopes(&view, cx), [false, false]);
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(lit_scopes(&view, cx), [true, false]);
+    }
+
     struct References {
         opened: Rc<std::cell::Cell<usize>>,
         selection: Option<Selection>,
