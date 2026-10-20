@@ -409,8 +409,8 @@
       "p99_us": 0,
       "max_us": 1326,
       "samples": 400,
-      "allocs": 133,
-      "instructions": 1652843
+      "allocs": 41,
+      "instructions": 1655290
     },
     "model.update.open": {
       "p50_us": 1201,
@@ -418,8 +418,8 @@
       "p99_us": 1351,
       "max_us": 2070,
       "samples": 400,
-      "allocs": 8986,
-      "instructions": 16593153
+      "allocs": 2024,
+      "instructions": 13906843
     },
     "model.update.timeline": {
       "p50_us": 395,
@@ -427,8 +427,8 @@
       "p99_us": 0,
       "max_us": 1510,
       "samples": 400,
-      "allocs": 2219,
-      "instructions": 5951722
+      "allocs": 2128,
+      "instructions": 5938848
     },
     "notify.arrive": {
       "p50_us": 415,
@@ -604,8 +604,8 @@
       "p99_us": 0,
       "max_us": 10119,
       "samples": 5,
-      "allocs": 41365,
-      "instructions": 98599483
+      "allocs": 37367,
+      "instructions": 98987703
     },
     "session.rename": {
       "p50_us": 1244,
@@ -623,8 +623,8 @@
       "p99_us": 0,
       "max_us": 14123,
       "samples": 5,
-      "allocs": 64589,
-      "instructions": 138770599
+      "allocs": 49605,
+      "instructions": 135377936
     },
     "session.settle": {
       "p50_us": 9203,
