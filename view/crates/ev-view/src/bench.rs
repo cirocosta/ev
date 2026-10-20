@@ -28,6 +28,7 @@ use crate::perf::cpu;
 
 mod alloc;
 mod history;
+mod sites;
 
 /// How much slower than the baseline a case's p95 may get.
 const TOLERANCE: f64 = 0.30;
@@ -262,6 +263,11 @@ pub fn main(args: &[String], cx: &mut App) -> ! {
         eprintln!("ev-view perf: --rounds takes a number over 0");
         std::process::exit(2);
     };
+    if sites::start() {
+        // timings mean nothing while sampling: no lock, no waiting.
+        measure(cx, &chosen(&only), 1, Instant::now());
+        std::process::exit(0);
+    }
     let code = match Lock::take() {
         Ok(lock) => {
             let options = Options {
@@ -368,10 +374,7 @@ fn run(cx: &mut App, options: Options, only: &[&str]) -> i32 {
         eprintln!("\n*** WARNING: {msg}; regressions only warn ***\n");
     }
     let start = Instant::now();
-    let chosen: Vec<&Case> = cases()
-        .into_iter()
-        .filter(|case| only.is_empty() || only.iter().any(|p| case.name.starts_with(p)))
-        .collect();
+    let chosen = chosen(only);
     let best = measure(cx, &chosen, options.rounds, start);
     let results: Vec<(&Case, Timings)> = chosen.into_iter().zip(best).collect();
     // other work that started during the run skews it as much; the run
@@ -474,6 +477,7 @@ fn measure(cx: &mut App, chosen: &[&Case], rounds: usize, start: Instant) -> Vec
     for round in 0..=rounds {
         for (case, best) in chosen.iter().zip(&mut best) {
             let samples = (case.run)(cx);
+            sites::report(case.name, round > 0);
             if round == 0 {
                 continue;
             }
@@ -502,6 +506,14 @@ fn measure(cx: &mut App, chosen: &[&Case], rounds: usize, start: Instant) -> Vec
     }
     best.into_iter()
         .map(|t| t.expect("a timed round"))
+        .collect()
+}
+
+/// The cases whose names start with one of `only`, or all.
+fn chosen(only: &[&str]) -> Vec<&'static Case> {
+    cases()
+        .into_iter()
+        .filter(|case| only.is_empty() || only.iter().any(|p| case.name.starts_with(p)))
         .collect()
 }
 
@@ -881,6 +893,7 @@ pub struct Timer {
 
 impl Timer {
     pub fn start() -> Self {
+        sites::timing(true);
         let cpu = cpu::counted();
         Self {
             allocs: alloc::counted(),
@@ -891,6 +904,7 @@ impl Timer {
 
     pub fn stop(self) -> Sample {
         let took = self.start.elapsed();
+        sites::timing(false);
         let allocs = alloc::counted() - self.allocs;
         Sample {
             took,

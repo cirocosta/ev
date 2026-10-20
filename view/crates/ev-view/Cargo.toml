@@ -6,6 +6,9 @@ publish.workspace = true
 
 [dependencies]
 async-channel.workspace = true
+# call sites of sampled allocations in `ev-view perf`; gpui already
+# depends on it.
+backtrace = { version = "0.3", optional = true }
 chrono.workspace = true
 ev-client.workspace = true
 ev-mermaid.workspace = true
@@ -26,7 +29,7 @@ gpui = { workspace = true, features = ["test-support"] }
 
 [features]
 # the `ev-view perf` command, which make view-perf runs.
-perf = []
+perf = ["dep:backtrace"]
 # gpui's own spans (draw, present, event dispatch) in EV_VIEW_TRACE
 # traces: routes them to `tracing`, which gpui already builds, and
 # perf/gpui_spans.rs passes them on. off by default: the spans cost
