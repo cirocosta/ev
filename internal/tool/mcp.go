@@ -93,6 +93,24 @@ func mcpSelect(manager *mcp.Manager) Tool {
 	}
 }
 
+// MCPIdentity reads the advertised identity without promoting pending selections.
+// Built-ins take precedence, just as they do when executing a call.
+func (s *Set) MCPIdentity(name string) (event.MCPCall, bool) {
+	if s.mcp == nil {
+		return event.MCPCall{}, false
+	}
+	for _, t := range s.tools {
+		if t.Spec.Name == name {
+			return event.MCPCall{}, false
+		}
+	}
+	server, remote, ok := s.mcp.Lookup(name)
+	if !ok {
+		return event.MCPCall{}, false
+	}
+	return event.MCPCall{Server: server, Tool: remote}, true
+}
+
 func (s *Set) mcpTool(name string) (Tool, bool) {
 	if s.mcp == nil {
 		return Tool{}, false

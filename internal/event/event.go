@@ -223,6 +223,12 @@ type TurnStart struct {
 	ID string `json:"id"`
 }
 
+// MCPCall identifies an advertised remote operation for event consumers only.
+type MCPCall struct {
+	Server string `json:"server"`
+	Tool   string `json:"tool"`
+}
+
 // Message is one conversation message. A user message names the input it
 // delivered. A tool message reports whether the tool failed, and may carry
 // facts about what the call did. Call and Run time the model call of an
@@ -230,12 +236,13 @@ type TurnStart struct {
 type Message struct {
 	Delegation string `json:"delegation,omitzero"`
 	llm.Message
-	Input       string     `json:"input,omitzero"`
-	Failed      bool       `json:"failed,omitzero"`
-	Interrupted bool       `json:"interrupted,omitzero"`
-	Facts       *Facts     `json:"facts,omitzero"`
-	Call        *ModelCall `json:"call,omitzero"`
-	Run         *Run       `json:"run,omitzero"`
+	MCPCalls    map[string]MCPCall `json:"mcp_calls,omitzero"`
+	Input       string             `json:"input,omitzero"`
+	Failed      bool               `json:"failed,omitzero"`
+	Interrupted bool               `json:"interrupted,omitzero"`
+	Facts       *Facts             `json:"facts,omitzero"`
+	Call        *ModelCall         `json:"call,omitzero"`
+	Run         *Run               `json:"run,omitzero"`
 	// Marks are the refs and file links of an answer, for clients to
 	// draw; set only when the server's annotations are on.
 	Marks []Mark `json:"marks,omitzero"`
