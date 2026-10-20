@@ -314,8 +314,8 @@
       "p99_us": 3425,
       "max_us": 4829,
       "samples": 200,
-      "allocs": 6611,
-      "instructions": 16608617
+      "allocs": 6017,
+      "instructions": 16377698
     },
     "markdown.stream": {
       "p50_us": 0,
@@ -323,8 +323,8 @@
       "p99_us": 0,
       "max_us": 10,
       "samples": 2497,
-      "allocs": 15,
-      "instructions": 21326
+      "allocs": 17,
+      "instructions": 22335
     },
     "mcp.collapsed": {
       "p50_us": 733,
@@ -362,8 +362,8 @@
       "p99_us": 0,
       "max_us": 12474,
       "samples": 5,
-      "allocs": 20893,
-      "instructions": 120786246,
+      "allocs": 20641,
+      "instructions": 119689415,
       "provisional": true
     },
     "memory.page_first_frame": {
@@ -372,8 +372,8 @@
       "p99_us": 0,
       "max_us": 7950,
       "samples": 5,
-      "allocs": 6623,
-      "instructions": 69981814
+      "allocs": 6542,
+      "instructions": 68686405
     },
     "memory.page_hover": {
       "p50_us": 628,
@@ -381,8 +381,8 @@
       "p99_us": 0,
       "max_us": 703,
       "samples": 60,
-      "allocs": 2198,
-      "instructions": 7865492
+      "allocs": 2168,
+      "instructions": 7845111
     },
     "memory.update": {
       "p50_us": 2156,
@@ -390,8 +390,8 @@
       "p99_us": 0,
       "max_us": 2768,
       "samples": 60,
-      "allocs": 9540,
-      "instructions": 28995769,
+      "allocs": 9414,
+      "instructions": 28934424,
       "provisional": true
     },
     "model.load": {
@@ -476,8 +476,8 @@
       "p99_us": 277,
       "max_us": 285,
       "samples": 200,
-      "allocs": 915,
-      "instructions": 3277124,
+      "allocs": 855,
+      "instructions": 3247650,
       "provisional": true
     },
     "preview.mermaid_scroll": {
@@ -486,8 +486,8 @@
       "p99_us": 212,
       "max_us": 216,
       "samples": 200,
-      "allocs": 925,
-      "instructions": 2556180,
+      "allocs": 907,
+      "instructions": 2554716,
       "provisional": true
     },
     "processes.collapsed": {
@@ -642,8 +642,8 @@
       "p99_us": 0,
       "max_us": 2824,
       "samples": 416,
-      "allocs": 1814,
-      "instructions": 8574841
+      "allocs": 1775,
+      "instructions": 8595309
     },
     "sidebar.card": {
       "p50_us": 1235,
@@ -745,8 +745,8 @@
       "p99_us": 0,
       "max_us": 66,
       "samples": 5,
-      "allocs": 647,
-      "instructions": 1402902,
+      "allocs": 609,
+      "instructions": 1422121,
       "provisional": true
     },
     "table.stream": {
@@ -755,8 +755,8 @@
       "p99_us": 0,
       "max_us": 48,
       "samples": 278,
-      "allocs": 323,
-      "instructions": 494413,
+      "allocs": 305,
+      "instructions": 498519,
       "provisional": true
     },
     "timeline.first_frame": {
@@ -792,8 +792,8 @@
       "p99_us": 0,
       "max_us": 14653,
       "samples": 5,
-      "allocs": 11012,
-      "instructions": 141848983,
+      "allocs": 10979,
+      "instructions": 141527537,
       "provisional": true
     },
     "transcript.scroll": {
@@ -802,8 +802,8 @@
       "p99_us": 0,
       "max_us": 1095,
       "samples": 200,
-      "allocs": 3433,
-      "instructions": 12867791
+      "allocs": 3399,
+      "instructions": 12930241
     },
     "transcript.toggle": {
       "p50_us": 1166,
@@ -811,8 +811,8 @@
       "p99_us": 0,
       "max_us": 1524,
       "samples": 100,
-      "allocs": 3475,
-      "instructions": 12985708
+      "allocs": 3430,
+      "instructions": 13003333
     },
     "voice.level": {
       "p50_us": 166,
@@ -860,8 +860,8 @@
       "p99_us": 0,
       "max_us": 3115,
       "samples": 100,
-      "allocs": 7650,
-      "instructions": 30489420,
+      "allocs": 7612,
+      "instructions": 31018864,
       "provisional": true
     },
     "window.resize_answers": {
@@ -870,8 +870,8 @@
       "p99_us": 4936,
       "max_us": 4936,
       "samples": 100,
-      "allocs": 18323,
-      "instructions": 63662000,
+      "allocs": 17719,
+      "instructions": 63364966,
       "provisional": true
     },
     "window.scroll": {
@@ -880,8 +880,8 @@
       "p99_us": 0,
       "max_us": 1485,
       "samples": 100,
-      "allocs": 3613,
-      "instructions": 15079023
+      "allocs": 3579,
+      "instructions": 15103820
     },
     "window.switch": {
       "p50_us": 4276,
