@@ -5,7 +5,6 @@ package nativefile
 import (
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -51,32 +50,13 @@ func List(cwd, path string) (DirectoryListing, error) {
 }
 
 func openDirectory(cwd, path string) (*os.File, error) {
-	if path != "" {
-		if err := validPath(path); err != nil {
-			return nil, err
-		}
-	}
-	canonical, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		return nil, err
-	}
-	flags := unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW
-	fd, err := unix.Open(canonical, flags, 0)
-	if err != nil {
-		return nil, err
-	}
 	if path == "" {
-		return os.NewFile(uintptr(fd), canonical), nil
+		return openDir(cwd, nil)
 	}
-	for _, part := range strings.Split(path, "/") {
-		next, openErr := unix.Openat(fd, part, flags, 0)
-		_ = unix.Close(fd)
-		if openErr != nil {
-			return nil, openErr
-		}
-		fd = next
+	if err := validPath(path); err != nil {
+		return nil, err
 	}
-	return os.NewFile(uintptr(fd), canonical), nil
+	return openDir(cwd, strings.Split(path, "/"))
 }
 
 func listEntry(fd int, name string) (FileEntry, bool) {

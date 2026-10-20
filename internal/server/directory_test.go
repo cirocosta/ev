@@ -41,7 +41,18 @@ func TestListFilesHTTPWatcher(t *testing.T) {
 	if len(listing.Entries) != 1 || listing.Entries[0].Name != "note" {
 		t.Fatalf("listing: %+v", listing)
 	}
-	if response := get(h, route+"?path=..", "watcher"); response.Code == http.StatusOK {
-		t.Fatal("unsafe listing accepted")
+	for path, code := range map[string]int{
+		"..":      http.StatusBadRequest,
+		".git":    http.StatusBadRequest,
+		"note":    http.StatusBadRequest,
+		"missing": http.StatusBadRequest,
+	} {
+		if response := get(h, route+"?path="+path, "watcher"); response.Code != code {
+			t.Fatalf("%s: %d %s", path, response.Code, response.Body)
+		}
+	}
+	missing := "/v1/sessions/" + event.NewID() + "/files?path="
+	if response := get(h, missing, "watcher"); response.Code != http.StatusNotFound {
+		t.Fatalf("unknown session: %d", response.Code)
 	}
 }
