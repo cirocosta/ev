@@ -20,7 +20,7 @@ impl SessionView {
         let sidebar = crate::layout::Panes::sidebar_width(cx);
         // keep the native controls and sidebar toggle beside the title,
         // not in a separate row above it.
-        let inset = if sidebar == 0. { 96. } else { 0. };
+        let inset = if sidebar == 0. { theme::CHROME } else { 0. };
         let room = width - sidebar - crate::layout::Panes::inspector_width(cx) - inset;
         let crumbs = self.crumbs(title, room, &cx.entity());
         let all_folded = self.folds.open.is_empty() && self.transcript.turns().next().is_some();
