@@ -1020,7 +1020,7 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
                 None => text.into_any_element(),
             },
         };
-        return div().child(element).into_any_element();
+        return element;
     }
     let clicks = clicks(inline, diagrams.refs.as_ref(), diagrams.selection.as_ref());
     let source = inline.text.clone();
@@ -1042,7 +1042,7 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         };
         (element, layout)
     });
-    div().child(text).into_any_element()
+    text.into_any_element()
 }
 
 /// The runs of `text` in `style` with its highlights, code in the mono
