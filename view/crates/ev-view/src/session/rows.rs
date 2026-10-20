@@ -206,8 +206,15 @@ fn first_plan(turn: &Turn) -> Option<usize> {
 /// Runs of two or more tool calls in a row, as item ranges. The first
 /// plan call stands apart, and later ones neither join nor end a run.
 pub(super) fn runs(turn: &Turn) -> Vec<(usize, usize)> {
-    let plan = first_plan(turn);
     let mut runs = Vec::new();
+    runs_into(turn, &mut runs);
+    runs
+}
+
+/// [`runs`] into `runs`, which it clears first.
+fn runs_into(turn: &Turn, runs: &mut Vec<(usize, usize)>) {
+    runs.clear();
+    let plan = first_plan(turn);
     // the first item of the open run and how many calls it has.
     let mut open: Option<(usize, usize)> = None;
     for (index, item) in turn.items.iter().enumerate() {
@@ -233,7 +240,6 @@ pub(super) fn runs(turn: &Turn) -> Vec<(usize, usize)> {
     {
         runs.push((first, turn.items.len()));
     }
-    runs
 }
 
 /// Where the run that starts at `start` ends.
@@ -244,12 +250,21 @@ pub(super) fn run_end(turn: &Turn, start: usize) -> usize {
         .map_or(start, |r| r.1)
 }
 
-/// The steps of one turn: its items, with runs of calls as one step and,
-/// when `open` says a run is open, its calls under it.
-fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool) -> Vec<Step> {
-    let runs = runs(turn);
+/// Buffers that the steps of one turn after another reuse.
+#[derive(Default)]
+struct Scratch {
+    steps: Vec<Step>,
+    runs: Vec<(usize, usize)>,
+}
+
+/// The steps of one turn into `scratch.steps`: its items, with runs of
+/// calls as one step and, when `open` says a run is open, its calls
+/// under it.
+fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool, scratch: &mut Scratch) {
+    let Scratch { steps, runs } = scratch;
+    runs_into(turn, runs);
+    steps.clear();
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
-    let mut steps = Vec::new();
     let mut item = 0;
     while item < turn.items.len() {
         if let Some(&(start, end)) = runs.iter().find(|r| r.0 == item) {
@@ -268,17 +283,18 @@ fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool) -> Vec<Step> {
         }
         item += 1;
     }
-    steps
 }
 
 /// The steps a child shows under its call: what it did and said, without
 /// the task it was given, which the call already shows.
 fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize)) -> Vec<Step> {
     let mut all = Vec::new();
+    let mut scratch = Scratch::default();
     for (entry, e) in t.entries.iter().enumerate() {
         let Entry::Turn(turn) = e else { continue };
         let open = |start| folds.runs.contains(&Key::child(call, entry, start));
-        all.extend(steps(turn, entry, open).into_iter().filter(
+        steps(turn, entry, open, &mut scratch);
+        all.extend(scratch.steps.iter().copied().filter(
             |s| !matches!(s, Step::Item(_, i) if matches!(turn.items[*i], Item::User { .. })),
         ));
     }
@@ -335,6 +351,7 @@ pub(super) fn rows_with(
     from: usize,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
+    let mut scratch = Scratch::default();
     for (entry, e) in t.entries.iter().enumerate().skip(from) {
         let turn = match e {
             Entry::Turn(turn) => turn,
@@ -355,7 +372,8 @@ pub(super) fn rows_with(
             continue;
         }
         let open = |start| folds.runs.contains(&Key::top(entry, start));
-        for step in steps(turn, entry, open) {
+        steps(turn, entry, open, &mut scratch);
+        for &step in &scratch.steps {
             match step {
                 Step::Run(e, i) => rows.push(Row::Run(e, i)),
                 Step::Nested(e, i) => {
