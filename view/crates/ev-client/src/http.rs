@@ -231,7 +231,7 @@ fn send(
     reader.get_mut().idle = idle;
     let _ = reader.get_ref().conn.set_read_timeout(Some(idle));
     let body: Box<dyn BufRead + Send> = match framing {
-        Framing::Chunked => Box::new(BufReader::new(Chunked::new(reader))),
+        Framing::Chunked => Box::new(BufReader::with_capacity(CHUNK, Chunked::new(reader))),
         Framing::Length(n) => Box::new(BufReader::new(reader.take(n))),
         Framing::Close => Box::new(reader),
     };
