@@ -239,7 +239,17 @@ func (m *Manager) Get(id string) (*Session, error) {
 	if !event.ValidID(id) {
 		return nil, ErrNotFound
 	}
-	m.awaitDeletion(id)
+	for {
+		// a deletion that starts after the wait ends as not found too.
+		m.awaitDeletion(id)
+		s, err := m.get(id)
+		if !errors.Is(err, errDeleting) {
+			return s, err
+		}
+	}
+}
+
+func (m *Manager) get(id string) (*Session, error) {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -276,7 +286,7 @@ func (m *Manager) getLocked(id string) (*Session, error) {
 		return nil, ErrProvisioning
 	}
 	if m.deleting[id] != nil {
-		return nil, ErrClosed
+		return nil, errDeleting
 	}
 	if s, ok := m.sessions[id]; ok {
 		return s, nil

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -126,6 +127,9 @@ func (m *Manager) busyLocked(id string) <-chan struct{} {
 	}
 	return nil
 }
+
+// errDeleting refuses a session while it is being deleted.
+var errDeleting = fmt.Errorf("%w: it is being deleted", ErrClosed)
 
 // awaitDeletion waits until no deletion of id is in progress.
 func (m *Manager) awaitDeletion(id string) {
