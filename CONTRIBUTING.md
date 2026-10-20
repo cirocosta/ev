@@ -130,6 +130,13 @@ the allocations and instructions, at any load, with
 `./view/target/release/ev-view perf --write-counts CASE_PREFIX`; say
 why in the commit message.
 
+To profile a case, keep it running with more rounds and sample it:
+
+```sh
+./view/target/release/ev-view perf --force --rounds=1000 transcript.scroll &
+sleep 5 && sample $! 10 -file /tmp/transcript.scroll.txt; kill %1
+```
+
 Every run appends its numbers, with the commit and the checkout, to
 `~/.local/state/ev-view/perf-history.jsonl` (`EV_VIEW_PERF_HISTORY`
 moves it); `./view/target/release/ev-view perf --history CASE_PREFIX`

@@ -55,6 +55,7 @@ const INSTRUCTION_TOLERANCE: f64 = 0.10;
 /// Changes smaller than this many instructions per sample are noise.
 const INSTRUCTION_SLACK: u64 = 50_000;
 /// Rounds over the cases after a warmup; each case's best p95 counts.
+/// `--rounds=N` runs more, to profile a case with `sample`.
 const RUNS: usize = 5;
 /// A 1-minute load above this makes the numbers meaningless.
 const MAX_LOAD: f64 = 3.0;
@@ -228,8 +229,9 @@ enum Write {
 /// Runs `ev-view perf [--write-baseline [--provisional] | --write-counts]
 /// [--force] [CASE_PREFIX...]` in `cx` and exits. `--provisional`
 /// records missing or provisional entries whatever the load, as
-/// warnings only. `ev-view perf --history [CASE_PREFIX...]` prints the
-/// runs recorded on this machine instead.
+/// warnings only. `--rounds=N` times N rounds instead of [`RUNS`], to
+/// keep a case running under a profiler. `ev-view perf --history
+/// [CASE_PREFIX...]` prints the runs recorded on this machine instead.
 pub fn main(args: &[String], cx: &mut App) -> ! {
     let flag = |name: &str| args.iter().any(|a| a == name);
     let only: Vec<&str> = args
@@ -252,6 +254,14 @@ pub fn main(args: &[String], cx: &mut App) -> ! {
     };
     let force = flag("--force");
     let provisional = flag("--provisional");
+    let rounds = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--rounds="))
+        .map_or(Ok(RUNS), str::parse::<usize>);
+    let Ok(rounds @ 1..) = rounds else {
+        eprintln!("ev-view perf: --rounds takes a number over 0");
+        std::process::exit(2);
+    };
     let code = match Lock::take() {
         Ok(lock) => {
             let options = Options {
@@ -259,6 +269,7 @@ pub fn main(args: &[String], cx: &mut App) -> ! {
                 force: force || provisional,
                 provisional,
                 interactive,
+                rounds,
             };
             let code = run(cx, options, &only);
             drop(lock);
@@ -334,6 +345,8 @@ struct Options {
     provisional: bool,
     /// Whether the drawing thread runs at the user-interactive class.
     interactive: bool,
+    /// Timed rounds after the warmup.
+    rounds: usize,
 }
 
 fn run(cx: &mut App, options: Options, only: &[&str]) -> i32 {
@@ -359,7 +372,7 @@ fn run(cx: &mut App, options: Options, only: &[&str]) -> i32 {
         .into_iter()
         .filter(|case| only.is_empty() || only.iter().any(|p| case.name.starts_with(p)))
         .collect();
-    let best = measure(cx, &chosen, start);
+    let best = measure(cx, &chosen, options.rounds, start);
     let results: Vec<(&Case, Timings)> = chosen.into_iter().zip(best).collect();
     // other work that started during the run skews it as much; the run
     // itself keeps a core busy.
@@ -456,9 +469,9 @@ fn write_baseline(baseline: &Baseline) -> i32 {
 /// allocations. Rounds go over every case, so that a burst of other
 /// work spoils one run of a few cases rather than every run of one; the
 /// first round warms caches: fonts, glyphs, allocations.
-fn measure(cx: &mut App, chosen: &[&Case], start: Instant) -> Vec<Timings> {
+fn measure(cx: &mut App, chosen: &[&Case], rounds: usize, start: Instant) -> Vec<Timings> {
     let mut best: Vec<Option<Timings>> = vec![None; chosen.len()];
-    for round in 0..=RUNS {
+    for round in 0..=rounds {
         for (case, best) in chosen.iter().zip(&mut best) {
             let samples = (case.run)(cx);
             if round == 0 {
@@ -483,7 +496,7 @@ fn measure(cx: &mut App, chosen: &[&Case], start: Instant) -> Vec<Timings> {
             });
         }
         eprintln!(
-            "ev-view perf: round {round} of {RUNS} done at {:.0}s",
+            "ev-view perf: round {round} of {rounds} done at {:.0}s",
             start.elapsed().as_secs_f64()
         );
     }
