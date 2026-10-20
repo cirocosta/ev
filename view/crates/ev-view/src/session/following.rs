@@ -157,9 +157,7 @@ impl SessionView {
             key.call.is_none()
                 && matches!(item, Some(Item::Tool(tool)) if tool.call.name == "subagent")
         };
-        self.tool_views
-            .borrow_mut()
-            .retain(|(key, _), _| !spawn(key));
+        self.tool_views.retain(|key| !spawn(key));
     }
 
     /// Forgets the log, which the stream replays from its start; true
@@ -172,7 +170,7 @@ impl SessionView {
         self.replayed = false;
         self.markdown.borrow_mut().clear();
         self.refs.borrow_mut().clear();
-        self.tool_views.borrow_mut().clear();
+        self.tool_views.clear();
         self.children.clear();
         self.panel = timeline::Panel::default();
         self.reviewing.placed_for = None;
@@ -247,9 +245,7 @@ impl SessionView {
         let mut changed = self.children.len() != followed;
         let shown = |key: &Key| key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c));
         self.markdown.borrow_mut().retain(|key, _| shown(key));
-        self.tool_views
-            .borrow_mut()
-            .retain(|(key, _), _| shown(key));
+        self.tool_views.retain(shown);
         for (call, link) in wanted {
             let machine = if link.machine.is_empty() {
                 self.machine.clone()
@@ -301,9 +297,7 @@ impl SessionView {
         if reset {
             let theirs = |key: &Key| key.call == Some(call);
             self.markdown.borrow_mut().retain(|key, _| !theirs(key));
-            self.tool_views
-                .borrow_mut()
-                .retain(|(key, _), _| !theirs(key));
+            self.tool_views.retain(|key| !theirs(key));
         }
         self.relayout(false);
         self.keep_tail();

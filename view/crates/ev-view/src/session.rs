@@ -305,7 +305,7 @@ impl SessionView {
             stream_markdown: Growing::default(),
             summary: summary::Summary::default(),
             summary_memo: summary::Memo::default(),
-            tool_views: RefCell::new(HashMap::new()),
+            tool_views: ToolCache::default(),
             strip: Strip::default(),
             panel: timeline::Panel::default(),
             client,
