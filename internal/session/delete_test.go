@@ -301,17 +301,29 @@ func TestDeleteChildOfLiveParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := child.Info().ID
-	if err := h.manager.Delete(
-		context.Background(),
-		id,
-		false,
-		false,
-	); !errors.Is(
-		err,
-		ErrInvalid,
-	) {
+	sub, err := child.Subscribe(0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = h.manager.Delete(context.Background(), id, false, false)
+	if !errors.Is(err, ErrInvalid) {
 		t.Fatalf("child of a live parent: %v", err)
 	}
+	// a refused deletion leaves the session loaded and its streams open.
+	for open := true; open; {
+		select {
+		case _, ok := <-sub.C:
+			if !ok {
+				t.Fatal("refused deletion closed the stream")
+			}
+		default:
+			open = false
+		}
+	}
+	if got, err := h.manager.Get(id); err != nil || got != child {
+		t.Fatalf("refused deletion unloaded the session: %v", err)
+	}
+	sub.Close()
 	if err := parent.Close(""); err != nil {
 		t.Fatal(err)
 	}

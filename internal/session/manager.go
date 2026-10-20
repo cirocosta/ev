@@ -156,7 +156,7 @@ func (m *Manager) create(
 	if s, found, err := m.existingLocked(id); found {
 		return s, err
 	}
-	if err := m.checkDeletingLocked(id, cwd, parent); err != nil {
+	if err := m.checkDeletingLocked(id, cwd, parent, discovery); err != nil {
 		return nil, err
 	}
 	if err := m.checkParentLocked(parent); err != nil {
