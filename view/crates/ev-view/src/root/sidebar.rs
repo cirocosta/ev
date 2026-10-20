@@ -2,7 +2,7 @@
 //! the cluster of machines, laid out as plain values that its list draws
 //! only while in view, and kept in place while the pointer is over it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::hash::Hash;
 
@@ -614,26 +614,34 @@ impl fmt::Display for Archive {
 /// A listed session by the index of its machine and its index there.
 pub(super) type At = (usize, usize);
 
-/// Where each listed session is, by address.
-pub(super) struct Located(HashMap<*const SessionInfo, At>);
+/// Where each listed session is: the address range of each machine's
+/// listing, so a session's place follows from its address.
+pub(super) struct Located(Vec<std::ops::Range<*const SessionInfo>>);
 
 impl Located {
     pub(super) fn of(&self, (_, s): Entry) -> At {
+        let at = std::ptr::from_ref(s);
         self.0
-            .get(&std::ptr::from_ref(s))
-            .copied()
-            .unwrap_or((usize::MAX, 0))
+            .iter()
+            .enumerate()
+            .find(|(_, range)| range.contains(&at))
+            .map_or((usize::MAX, 0), |(mi, range)| {
+                let offset = at as usize - range.start as usize;
+                (mi, offset / std::mem::size_of::<SessionInfo>())
+            })
     }
 }
 
 fn locate(machines: &[MachineSessions]) -> Located {
-    let mut at = HashMap::new();
-    for (mi, m) in machines.iter().enumerate() {
-        for (si, s) in m.sessions.iter().flatten().enumerate() {
-            at.insert(std::ptr::from_ref(s), (mi, si));
-        }
-    }
-    Located(at)
+    Located(
+        machines
+            .iter()
+            .map(|m| match &m.sessions {
+                Ok(sessions) => sessions.as_ptr_range(),
+                Err(_) => std::ptr::null()..std::ptr::null(),
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn toggle<T: Eq + Hash>(set: &mut HashSet<T>, key: T) {

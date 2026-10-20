@@ -81,11 +81,17 @@ pub fn listing(sessions: impl Iterator<Item = SessionInfo>) -> Vec<MachineSessio
 /// [`SESSIONS`] sessions spread over three machines.
 #[cfg(feature = "perf")]
 pub fn machines() -> Vec<MachineSessions> {
+    machines_with(SESSIONS)
+}
+
+/// `sessions` sessions spread over three machines.
+#[cfg(feature = "perf")]
+pub fn machines_with(sessions: usize) -> Vec<MachineSessions> {
     MACHINES
         .iter()
         .enumerate()
         .map(|(m, name)| {
-            let mut listed = listing((m..SESSIONS).step_by(MACHINES.len()).map(session));
+            let mut listed = listing((m..sessions).step_by(MACHINES.len()).map(session));
             let mut one = listed.remove(0);
             one.server.machine = (*name).to_string();
             one.server.local = m == 0;

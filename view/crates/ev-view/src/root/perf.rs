@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui::{App, AppContext as _, WindowHandle, px};
 
 use super::card::Hover;
-use super::fixture::{PROJECTS, at, machines};
+use super::fixture::{PROJECTS, at, machines, machines_with};
 use super::listing::{Keys, by_project, entries, nest};
 use super::sidebar::{Archive, Group};
 use super::{Root, Seen};
@@ -23,6 +23,9 @@ pub const CASES: &[Case] = &[
     // view: about 1 ms.
     Case::new("sidebar.open", 4_000, |cx| changes(cx, true)),
     Case::new("sidebar.card", 4_000, card),
+    // the open sidebar over 1000 sessions: each frame lays its rows out
+    // again from the listing.
+    Case::new("sidebar.thousand", 4_000, thousand),
     Case::new("sidebar.first_frame", 80_000, first_frame),
     Case::new("sidebar.scroll", 4_000, scroll),
     // a frame of the halos reuses the sidebar and the session view.
@@ -110,7 +113,10 @@ fn open(cx: &mut App, unfolded: bool) -> WindowHandle<Root> {
 }
 
 fn root(cx: &mut App, unfolded: bool) -> gpui::Entity<Root> {
-    let machines = machines();
+    root_with(cx, machines(), unfolded)
+}
+
+fn root_with(cx: &mut App, machines: Vec<MachineSessions>, unfolded: bool) -> gpui::Entity<Root> {
     let (tx, rx) = async_channel::bounded(1);
     // the feed stays open while the window lives.
     std::mem::forget(tx);
@@ -172,6 +178,12 @@ fn frames(
 
 fn changes(cx: &mut App, unfolded: bool) -> Vec<Duration> {
     let window = open(cx, unfolded);
+    frames(cx, window, |_, _| {})
+}
+
+fn thousand(cx: &mut App) -> Vec<Duration> {
+    let root = root_with(cx, machines_with(1000), true);
+    let window = bench::window(cx, |_, _| root);
     frames(cx, window, |_, _| {})
 }
 

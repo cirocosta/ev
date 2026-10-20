@@ -454,10 +454,14 @@ impl Seen {
             return false;
         };
         let last = self
-            .sessions
-            .get(&Self::key(machine, &s.id))
-            .map_or(self.since, |t| (*t).max(self.since));
+            .last(machine, &s.id)
+            .map_or(self.since, |t| t.max(self.since));
         ended.time > last
+    }
+
+    /// When this viewer last showed the session.
+    fn last(&self, machine: &str, id: &str) -> Option<Time> {
+        last_seen(&self.sessions, machine, id)
     }
 
     /// Records that the reader saw `s` as listed; true when that changed
@@ -467,11 +471,10 @@ impl Seen {
             .ended
             .as_ref()
             .map_or(s.updated, |e| e.time.max(s.updated));
-        let key = Self::key(machine, &s.id);
-        if self.sessions.get(&key).is_some_and(|t| *t >= at) {
+        if self.last(machine, &s.id).is_some_and(|t| t >= at) {
             return false;
         }
-        self.sessions.insert(key, at);
+        self.sessions.insert(Self::key(machine, &s.id), at);
         true
     }
 
@@ -521,6 +524,21 @@ pub fn next<'a>(
         None => waiting.first(),
     }?;
     Some((pick.1, pick.2))
+}
+
+/// The time `sessions` holds for a session, looked up without a new key:
+/// the sidebar asks for every session on each frame it draws.
+fn last_seen(sessions: &HashMap<String, Time>, machine: &str, id: &str) -> Option<Time> {
+    thread_local! {
+        static KEY: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+    KEY.with_borrow_mut(|key| {
+        key.clear();
+        key.push_str(machine);
+        key.push('/');
+        key.push_str(id);
+        sessions.get(key.as_str()).copied()
+    })
 }
 
 #[cfg(test)]
