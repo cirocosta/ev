@@ -95,7 +95,7 @@ func requestHash(request ProjectRequest) string {
 }
 
 func (m *Manager) projectJournal(request ProjectRequest) (*pendingJournal, error) {
-	p, err := recoverPending(m.path(request.ID))
+	p, err := m.recoverPending(request.ID)
 	if err == nil && len(p.events) == 0 {
 		return m.initializeProject(p, request)
 	}
@@ -115,7 +115,7 @@ func (m *Manager) projectJournal(request ProjectRequest) (*pendingJournal, error
 }
 
 func (m *Manager) newProjectJournal(request ProjectRequest) (*pendingJournal, error) {
-	p, err := createPending(m.path(request.ID))
+	p, err := m.createPending(request.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +370,7 @@ func (m *Manager) resumeManaged(id string) (*Session, error) {
 }
 
 func (m *Manager) recoverRuntime(id string) (*Session, error) {
-	p, err := recoverPending(m.path(id))
+	p, err := m.recoverPending(id)
 	if err != nil {
 		return nil, err
 	}
@@ -409,6 +409,8 @@ func (info *Info) managed(state event.State) {
 }
 
 func (m *Manager) publishManaged(p *pendingJournal, env []string) (*Session, error) {
+	// recovering writes to the log, even when publishing fails.
+	defer m.deps.touch()
 	w, _, err := recordedBinding(m.deps, p.state.Session, p.state.Workspace)
 	if err != nil {
 		return nil, err

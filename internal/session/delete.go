@@ -52,6 +52,7 @@ func (m *Manager) retire(id string, s *Session) error {
 		m.mu.Lock()
 		m.sessions[id] = s
 		m.mu.Unlock()
+		m.deps.touch()
 		return err
 	}
 	return s.retireDeleted()
@@ -97,6 +98,7 @@ func (m *Manager) markDeleting(id string, s *Session) *deletion {
 	d := &deletion{done: make(chan struct{})}
 	m.deleting[id] = d
 	delete(m.sessions, id)
+	m.deps.touch()
 	return d
 }
 
@@ -113,6 +115,8 @@ func (m *Manager) endDelete(id string, d *deletion) {
 	m.mu.Lock()
 	delete(m.deleting, id)
 	m.mu.Unlock()
+	// the log, its records and the session are gone, or stay as they were.
+	m.deps.touch()
 	close(d.done)
 }
 
@@ -181,7 +185,7 @@ func (m *Manager) deleteStored(
 	id string,
 	workspace, force bool,
 ) error {
-	p, err := recoverPending(m.path(id))
+	p, err := m.recoverPending(id)
 	if os.IsNotExist(err) {
 		return nil
 	}

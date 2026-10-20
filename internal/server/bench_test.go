@@ -92,9 +92,9 @@ func benchServer(b *testing.B) (*session.Manager, *routine.Store, string) {
 	return manager, routine.NewStore(b.TempDir()), dir
 }
 
-// BenchmarkList lists 300 sessions that are not loaded, a third of them
+// benchList serves 300 sessions that are not loaded, a third of them
 // labelled, with audits on.
-func BenchmarkList(b *testing.B) {
+func benchList(b *testing.B) *handler {
 	manager, results, dir := benchServer(b)
 	cwd := b.TempDir()
 	for i := range 300 {
@@ -110,14 +110,41 @@ func BenchmarkList(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	h := Handler(
-		Config{Sessions: manager, Dir: b.TempDir(), Results: results, Audits: true},
-		true,
-		"",
-	)
+	return &handler{
+		config:  Config{Sessions: manager, Dir: b.TempDir(), Results: results, Audits: true},
+		repos:   newRepos(),
+		listing: &listing{},
+	}
+}
+
+// BenchmarkList answers a client that polls an unchanged listing.
+func BenchmarkList(b *testing.B) {
+	h := benchList(b)
+	first := httptest.NewRecorder()
+	h.list(first, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+	tag := first.Header().Get("ETag")
 	b.ReportAllocs()
 	for b.Loop() {
-		if w := get(h, "/v1/sessions", ""); w.Code != http.StatusOK {
+		r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+		r.Header.Set("If-None-Match", tag)
+		w := httptest.NewRecorder()
+		h.list(w, r)
+		if w.Code != http.StatusNotModified {
+			b.Fatal(w.Code, w.Body.String())
+		}
+	}
+}
+
+// BenchmarkListChanged makes the listing anew each time, as after any
+// change.
+func BenchmarkListChanged(b *testing.B) {
+	h := benchList(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		h.listing = &listing{}
+		w := httptest.NewRecorder()
+		h.list(w, httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
+		if w.Code != http.StatusOK {
 			b.Fatal(w.Code, w.Body.String())
 		}
 	}

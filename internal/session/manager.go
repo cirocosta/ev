@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cirocosta/ev/internal/agent"
@@ -29,6 +30,8 @@ type Deps struct {
 	// ProjectSettings is read once for each new managed creation.
 	ProjectSettings string
 	work            *workGate
+	// listing counts the changes that may alter what List returns.
+	listing *atomic.Uint64
 	// Dir holds one log file per session.
 	Dir string
 	// Runtime returns what runs the turns of a session with settings:
@@ -81,6 +84,7 @@ func NewManager(deps Deps) (*Manager, error) {
 		return nil, err
 	}
 	deps.work = &workGate{}
+	deps.listing = &atomic.Uint64{}
 	return &Manager{
 		deps:     &deps,
 		started:  time.Now(),
@@ -88,6 +92,24 @@ func NewManager(deps Deps) (*Manager, error) {
 		pending:  make(map[string]*projectAttempt),
 		deleting: make(map[string]*deletion),
 	}, nil
+}
+
+// touch notes a change that may alter what List returns. Callers make
+// the change visible first, so that a listing made before the change
+// carries an older version.
+func (d *Deps) touch() {
+	if d != nil && d.listing != nil {
+		d.listing.Add(1)
+	}
+}
+
+// ListVersion changes whenever what List returns may change: a session
+// that loads, starts, changes, gains or loses a watcher, or goes away,
+// or a log that is not loaded changes through the manager. A listing
+// made after reading a version is current while the version holds. Logs
+// that other programs write in Dir are not seen.
+func (m *Manager) ListVersion() uint64 {
+	return m.deps.listing.Load()
 }
 
 // ErrInvalid matches a create request that cannot succeed as given.
@@ -190,6 +212,7 @@ func (m *Manager) create(
 		return nil, err
 	}
 	m.sessions[id] = s
+	m.deps.touch()
 	return s, nil
 }
 
@@ -302,6 +325,7 @@ func (m *Manager) getLocked(id string) (*Session, error) {
 		return nil, err
 	}
 	m.sessions[id] = s
+	m.deps.touch()
 	return s, nil
 }
 
@@ -309,6 +333,8 @@ func (m *Manager) getLocked(id string) (*Session, error) {
 // the open turn ends as interrupted and queued input is discarded, since
 // nobody may be watching. Commands run with the server's environment.
 func (m *Manager) load(id string) (*Session, error) {
+	// opening and recovering write to the log, even when loading fails.
+	defer m.deps.touch()
 	j, events, err := openJournal(m.path(id))
 	if err != nil {
 		return nil, err

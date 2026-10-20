@@ -56,6 +56,10 @@ type Info struct {
 // Manager owns started processes. Its methods are safe for concurrent use.
 type Manager struct {
 	env []string
+	// Changed, when set, is called after a process starts or exits, so
+	// that a listing of the processes can tell it is stale. It must only
+	// take note and return. Set it before the first Run.
+	Changed func()
 
 	mu     sync.Mutex
 	procs  map[string]*process
@@ -80,6 +84,8 @@ type process struct {
 	// exitCode and ended are set before done is closed.
 	exitCode int
 	ended    time.Time
+	// exited is called after done is closed.
+	exited func()
 
 	mu        sync.Mutex
 	output    []byte
@@ -171,12 +177,13 @@ func (m *Manager) start(command, dir string) (*process, error) {
 	}
 	m.next++
 	id := "sh" + strconv.Itoa(m.next)
-	p, err := spawn(id, command, dir, m.env)
+	p, err := spawn(id, command, dir, m.env, m.changed)
 	if err != nil {
 		return nil, err
 	}
 	m.procs[id] = p
 	m.order = append(m.order, id)
+	m.changed()
 	return p, nil
 }
 
@@ -205,7 +212,14 @@ func (m *Manager) makeRoom() error {
 	return nil
 }
 
-func spawn(id, command, dir string, env []string) (*process, error) {
+// changed tells Changed, when set, that the processes changed.
+func (m *Manager) changed() {
+	if m.Changed != nil {
+		m.Changed()
+	}
+}
+
+func spawn(id, command, dir string, env []string, exited func()) (*process, error) {
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -231,6 +245,7 @@ func spawn(id, command, dir string, env []string) (*process, error) {
 		pgid:    cmd.Process.Pid,
 		done:    make(chan struct{}),
 		drained: make(chan struct{}),
+		exited:  exited,
 	}
 	go p.read(reader)
 	go p.wait(cmd)
@@ -267,6 +282,7 @@ func (p *process) wait(cmd *exec.Cmd) {
 	p.exitCode = cmd.ProcessState.ExitCode()
 	p.ended = time.Now()
 	close(p.done)
+	p.exited()
 }
 
 func (p *process) running() bool {

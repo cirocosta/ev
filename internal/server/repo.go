@@ -36,8 +36,9 @@ func newRepos() *repos {
 }
 
 // fill sets the Repo of each info, asking git about each unknown
-// directory once and all of them at the same time.
-func (r *repos) fill(infos []session.Info) {
+// directory once and all of them at the same time. It returns when the
+// first remote it used is due to be asked again.
+func (r *repos) fill(infos []session.Info) time.Time {
 	missing := r.missing(infos)
 	var wg sync.WaitGroup
 	found := make([]string, len(missing))
@@ -51,11 +52,23 @@ func (r *repos) fill(infos []session.Info) {
 	for i, dir := range missing {
 		r.byDir[dir] = repoEntry{repo: found[i], at: now}
 	}
+	var due time.Time
 	for i := range infos {
 		if infos[i].Repo == "" {
-			infos[i].Repo = r.byDir[infos[i].Cwd].repo
+			entry := r.byDir[infos[i].Cwd]
+			infos[i].Repo = entry.repo
+			due = earliest(due, entry.at.Add(repoTTL))
 		}
 	}
+	return due
+}
+
+// earliest is the earlier of two times, a zero time being none.
+func earliest(a, b time.Time) time.Time {
+	if a.IsZero() || !b.IsZero() && b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // missing lists the directories of infos that are not remembered, or

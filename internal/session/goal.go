@@ -132,6 +132,7 @@ func (s *Session) pauseGoalLocked(reason string) {
 func (s *Session) startAuditLocked(goal *event.GoalState, turn string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.auditing, s.cancelAudit = true, cancel
+	s.deps.touch()
 	events := slices.Clip(s.events)
 	snapshot := *goal
 	s.turns.Go(func() {
@@ -148,6 +149,7 @@ func (s *Session) startAuditLocked(goal *event.GoalState, turn string) {
 // goal still works.
 func (s *Session) finishAuditLocked(id, turn string, verdict *event.Verdict, err error) {
 	s.auditing, s.cancelAudit = false, nil
+	s.deps.touch()
 	goal := s.state.Goal
 	ended := s.state.Ended
 	if goal == nil || goal.ID != id || goal.Status != event.GoalWorking ||

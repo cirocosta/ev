@@ -253,6 +253,7 @@ func routes(config Config, trusted bool) http.Handler {
 		repos:     newRepos(),
 		reports:   &machineCache{},
 		checkouts: &checkoutCache{},
+		listing:   &listing{},
 	}
 	// only trusted clients list machines.
 	if config.Tailnet != nil && trusted {
@@ -351,6 +352,8 @@ type handler struct {
 	reports *machineCache
 	// checkouts reuses the last scan of the server's directory.
 	checkouts *checkoutCache
+	// listing reuses the last answer of GET /v1/sessions.
+	listing *listing
 }
 
 func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
@@ -445,15 +448,24 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) list(w http.ResponseWriter, r *http.Request) {
-	infos, err := h.config.Sessions.List()
+	answer, err := h.listing.get(h.listingKey(), time.Now(), h.listAll)
 	if err != nil {
 		failWith(w, err)
 		return
 	}
-	h.repos.fill(infos)
+	replyTagged(w, r, answer)
+}
+
+// listAll describes every session as of now, and says when the
+// description may change with time alone.
+func (h *handler) listAll(now time.Time) ([]session.Info, time.Time, error) {
+	infos, err := h.config.Sessions.List()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	due := h.repos.fill(infos)
 	h.labels(infos)
-	h.audits(infos, time.Now())
-	replyTagged(w, r, infos)
+	return infos, earliest(due, h.audits(infos, now)), nil
 }
 
 // labels fills each session's label from the label routine's results.
@@ -782,25 +794,33 @@ func reply(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// replyTagged replies like reply with a strong ETag over the body, and
-// with 304 and no body when the request already holds that body: a
-// client that polls skips the bytes of an unchanged answer.
-func replyTagged(w http.ResponseWriter, r *http.Request, v any) {
+// tagged is a JSON body with a strong ETag over it.
+type tagged struct {
+	body []byte
+	tag  string
+}
+
+func newTagged(v any) (tagged, error) {
 	body, err := json.Marshal(v)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, "internal", err)
-		return
+		return tagged{}, err
 	}
 	body = append(body, '\n')
 	sum := sha256.Sum256(body)
-	tag := `"` + hex.EncodeToString(sum[:16]) + `"`
-	w.Header().Set("ETag", tag)
-	if holds(r.Header.Get("If-None-Match"), tag) {
+	return tagged{body: body, tag: `"` + hex.EncodeToString(sum[:16]) + `"`}, nil
+}
+
+// replyTagged replies with the body and its ETag, or with 304 and no
+// body when the request already holds that body: a client that polls
+// skips the bytes of an unchanged answer.
+func replyTagged(w http.ResponseWriter, r *http.Request, t tagged) {
+	w.Header().Set("ETag", t.tag)
+	if holds(r.Header.Get("If-None-Match"), t.tag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(body)
+	_, _ = w.Write(t.body)
 }
 
 // holds reports whether an If-None-Match value names tag.

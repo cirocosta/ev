@@ -25,6 +25,8 @@ type pendingJournal struct {
 	events  []event.Event
 	broken  error
 	syncDir func() error
+	// touch, when set, hears of each write, which may change a listing.
+	touch func()
 }
 
 func syncDirectory(path string) error {
@@ -34,6 +36,28 @@ func syncDirectory(path string) error {
 	}
 	defer func() { _ = dir.Close() }()
 	return dir.Sync()
+}
+
+// recoverPending recovers the pending journal of id, whose writes
+// change what List returns.
+func (m *Manager) recoverPending(id string) (*pendingJournal, error) {
+	p, err := recoverPending(m.path(id))
+	// recovery cuts a torn last line.
+	m.deps.touch()
+	if p != nil {
+		p.touch = m.deps.touch
+	}
+	return p, err
+}
+
+// createPending starts the pending journal of id, whose writes change
+// what List returns.
+func (m *Manager) createPending(id string) (*pendingJournal, error) {
+	p, err := createPending(m.path(id))
+	if p != nil {
+		p.touch = m.deps.touch
+	}
+	return p, err
 }
 
 // recoverPending repairs only while the caller holds the exclusive reservation.
@@ -115,11 +139,19 @@ func (p *pendingJournal) append(e event.Event) error {
 			err,
 		)
 		_ = p.journal.close()
+		p.touched()
 		return p.broken
 	}
 	p.state = next
 	p.events = append(p.events, e)
+	p.touched()
 	return nil
+}
+
+func (p *pendingJournal) touched() {
+	if p.touch != nil {
+		p.touch()
+	}
 }
 
 func (p *pendingJournal) close() error {
