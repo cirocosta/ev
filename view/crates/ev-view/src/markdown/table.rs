@@ -12,12 +12,13 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ElementId, FontId, FontStyle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement, Rgba, StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText,
-    TextRun, TextSystem, div, px,
+    ParentElement, Rgba, SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled,
+    StyledText, TextRun, TextSystem, div, px,
 };
 use pulldown_cmark::Alignment;
 
 use super::{Block, Inline, Span};
+use crate::selection::Join;
 use crate::theme;
 
 /// How a table column sets its cells.
@@ -383,7 +384,7 @@ fn face_at(cell: &Inline, at: usize, base: Face) -> Face {
 
 /// A cell's text in runs of its faces: code in mono, links in the link
 /// color without an underline, and the rest in `color`.
-fn cell_text(cell: &Inline, base: Face, color: Rgba) -> StyledText {
+fn cell_text(cell: &Inline, text: SharedString, base: Face, color: Rgba) -> StyledText {
     let mut cuts: Vec<usize> = cell
         .spans
         .iter()
@@ -421,7 +422,7 @@ fn cell_text(cell: &Inline, base: Face, color: Rgba) -> StyledText {
             }
         })
         .collect();
-    StyledText::new(cell.text.clone()).with_runs(runs)
+    StyledText::new(text).with_runs(runs)
 }
 
 /// How far a table's scroller reaches past its columns on each side:
@@ -435,6 +436,7 @@ fn filled(
     base: Face,
     color: Rgba,
     selection: Option<&crate::selection::Selection>,
+    join: crate::selection::Join,
 ) -> super::code_text::CodeText {
     let code = cell
         .spans
@@ -442,14 +444,14 @@ fn filled(
         .filter(|(_, span)| *span == Span::Code)
         .map(|(range, _)| range.clone())
         .collect();
-    let text = cell_text(cell, base, color);
+    let content = SharedString::from(cell.text.clone());
+    let text = cell_text(cell, content.clone(), base, color);
     let selection = selection.cloned();
-    let content = cell.text.clone();
     super::code_text::CodeText::new(code, move |_| {
         let layout = text.layout().clone();
         let child = text.into_any_element();
         let child = match &selection {
-            Some(selection) => selection.styled(content.into(), child, layout.clone()),
+            Some(selection) => selection.styled(content, child, layout.clone(), join),
             None => child,
         };
         (child, layout)
@@ -477,6 +479,16 @@ pub(super) fn render(
 ) -> AnyElement {
     let columns = widths.columns(head, rows);
     let count = columns.len();
+    // a copy keeps the table's shape: cells split by tabs, rows by lines.
+    // the head's first cell takes a join a list item left for it.
+    let first = selection
+        .map(crate::selection::Selection::join)
+        .unwrap_or_default();
+    let join = |header: bool, c: usize| match (header, c) {
+        (true, 0) => first,
+        (false, 0) => Join::LINE,
+        _ => Join::CELL,
+    };
     let row = |cells: &[Inline], header: bool, rule_below: bool| {
         let (base, color, size) = if header {
             (Face::Medium, theme::muted(), HEAD_TEXT)
@@ -505,7 +517,13 @@ pub(super) fn render(
                                 Some(Align::Right) => cell_div.text_right(),
                                 _ => cell_div,
                             }
-                            .child(filled(cell, base, color, selection))
+                            .child(filled(
+                                cell,
+                                base,
+                                color,
+                                selection,
+                                join(header, c),
+                            ))
                         }),
                 ),
         )

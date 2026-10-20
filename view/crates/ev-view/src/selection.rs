@@ -30,8 +30,84 @@ struct State {
     source: Vec<SharedString>,
 }
 
+/// How a text joins the one before it in a copy: blocks with a blank
+/// line, list items and table rows with a line break, table cells with a
+/// tab. A list item's marker leads its text when the copy starts at or
+/// before it.
+#[derive(Clone, Copy, Default)]
+pub struct Join {
+    sep: Sep,
+    item: Option<Item>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Sep {
+    #[default]
+    Block,
+    Line,
+    Cell,
+}
+
+/// A list item's marker: its number in an ordered list, at a depth.
+#[derive(Clone, Copy)]
+struct Item {
+    number: Option<u64>,
+    depth: usize,
+}
+
+impl Join {
+    pub const BLOCK: Join = Join {
+        sep: Sep::Block,
+        item: None,
+    };
+    pub const LINE: Join = Join {
+        sep: Sep::Line,
+        item: None,
+    };
+    pub const CELL: Join = Join {
+        sep: Sep::Cell,
+        item: None,
+    };
+
+    /// The first text of a list item, numbered or bulleted, nested
+    /// `depth` lists deep; the first item of a top list starts a block.
+    pub fn item(number: Option<u64>, first: bool, depth: usize) -> Self {
+        Join {
+            sep: if first && depth == 0 {
+                Sep::Block
+            } else {
+                Sep::Line
+            },
+            item: Some(Item { number, depth }),
+        }
+    }
+
+    fn push_sep(self, copy: &mut String) {
+        copy.push_str(match self.sep {
+            Sep::Block => "\n\n",
+            Sep::Line => "\n",
+            Sep::Cell => "\t",
+        });
+    }
+
+    fn push_marker(self, copy: &mut String) {
+        use std::fmt::Write as _;
+        let Some(item) = self.item else {
+            return;
+        };
+        for _ in 0..item.depth {
+            copy.push_str("  ");
+        }
+        match item.number {
+            Some(n) => _ = write!(copy, "{n}. "),
+            None => copy.push_str("- "),
+        }
+    }
+}
+
 struct LeafLayout {
     text: SharedString,
+    join: Join,
     layout: TextLayout,
     row_offsets: Vec<Pixels>,
 }
@@ -100,6 +176,8 @@ impl LeafLayout {
 struct Frame {
     state: Option<Rc<RefCell<State>>>,
     texts: Vec<LeafLayout>,
+    /// How the next text built joins the copy, when not as a block.
+    next: Option<Join>,
 }
 
 /// The ordered text layouts belonging to a single selection boundary.
@@ -107,20 +185,43 @@ struct Frame {
 pub struct Selection(Rc<RefCell<Frame>>);
 
 impl Selection {
-    pub fn text(&self, text: StyledText, content: impl Into<SharedString>) -> AnyElement {
+    pub fn text(
+        &self,
+        text: StyledText,
+        content: impl Into<SharedString>,
+        join: Join,
+    ) -> AnyElement {
         let layout = text.layout().clone();
-        self.styled(content.into(), text.into_any_element(), layout)
+        self.styled(content.into(), text.into_any_element(), layout, join)
     }
 
-    pub fn styled(&self, text: SharedString, child: AnyElement, layout: TextLayout) -> AnyElement {
+    pub fn styled(
+        &self,
+        text: SharedString,
+        child: AnyElement,
+        layout: TextLayout,
+        join: Join,
+    ) -> AnyElement {
         Leaf {
             selection: self.clone(),
             child,
             text,
+            join,
             layout,
             index: 0,
         }
         .into_any_element()
+    }
+
+    /// Makes the next text built join the copy with `join`.
+    pub fn join_next(&self, join: Join) {
+        self.0.borrow_mut().next = Some(join);
+    }
+
+    /// How the text being built joins the copy; take it while building,
+    /// in reading order, not at layout.
+    pub fn join(&self) -> Join {
+        self.0.borrow_mut().next.take().unwrap_or_default()
     }
 
     pub fn dragged(&self) -> bool {
@@ -157,17 +258,28 @@ impl Selection {
 
     fn copied(&self) -> String {
         let count = self.0.borrow().texts.len();
-        let mut parts = Vec::new();
+        let mut copy = String::new();
+        let mut first = true;
         for leaf in 0..count {
             let range = self.range(leaf);
-            if !range.is_empty() {
-                let frame = self.0.borrow();
-                if let Some(text) = frame.texts[leaf].text.get(range) {
-                    parts.push(text.to_string());
-                }
+            if range.is_empty() {
+                continue;
             }
+            let frame = self.0.borrow();
+            let text = &frame.texts[leaf];
+            let Some(part) = text.text.get(range.clone()) else {
+                continue;
+            };
+            if !first {
+                text.join.push_sep(&mut copy);
+            }
+            if range.start == 0 {
+                text.join.push_marker(&mut copy);
+            }
+            copy.push_str(part);
+            first = false;
         }
-        parts.join("\n\n")
+        copy
     }
 
     fn position(&self, at: Point<Pixels>) -> Option<Position> {
@@ -448,7 +560,8 @@ pub fn scope(build: impl FnOnce(Selection) -> AnyElement) -> Scope {
 
 pub fn plain(text: impl Into<SharedString>) -> AnyElement {
     let text = text.into();
-    scope(|selection| selection.text(StyledText::new(text.clone()), text)).into_any_element()
+    scope(|selection| selection.text(StyledText::new(text.clone()), text, Join::BLOCK))
+        .into_any_element()
 }
 
 impl IntoElement for Scope {
@@ -533,6 +646,7 @@ struct Leaf {
     selection: Selection,
     child: AnyElement,
     text: SharedString,
+    join: Join,
     layout: TextLayout,
     index: usize,
 }
@@ -565,6 +679,7 @@ impl Element for Leaf {
         self.index = frame.texts.len();
         frame.texts.push(LeafLayout {
             text: self.text.clone(),
+            join: self.join,
             layout: self.layout.clone(),
             row_offsets: Vec::new(),
         });
@@ -630,8 +745,16 @@ mod tests {
                     .flex_col()
                     .w(px(100.))
                     .text_align(self.align)
-                    .child(selection.text(StyledText::new(self.text.clone()), self.text.clone()))
-                    .child(selection.text(StyledText::new("last paragraph"), "last paragraph"))
+                    .child(selection.text(
+                        StyledText::new(self.text.clone()),
+                        self.text.clone(),
+                        Join::BLOCK,
+                    ))
+                    .child(selection.text(
+                        StyledText::new("last paragraph"),
+                        "last paragraph",
+                        Join::BLOCK,
+                    ))
                     .into_any_element()
             }))
         }
@@ -930,7 +1053,12 @@ mod tests {
                         }
                     },
                 );
-                selection.styled("first second".into(), child.into_any_element(), layout)
+                selection.styled(
+                    "first second".into(),
+                    child.into_any_element(),
+                    layout,
+                    Join::BLOCK,
+                )
             }))
         }
     }
