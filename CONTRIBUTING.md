@@ -10,7 +10,7 @@ with a Go version that supports this module. Both `make fmt` and
 ```sh
 make fmt check test
 make view-check view-test   # after changes under view/
-make view-perf              # after changes under view/: timings against the baseline
+make view-perf              # after changes under view/: timings and allocations against the baseline
 ```
 
 Commit subjects are lowercase `area: summary`, at most 50 characters; wrap
@@ -65,7 +65,8 @@ Speed is the viewer's first feature. Every change under `view/` runs
 `make view-perf` on a quiet machine and pastes its table into the PR
 body. The command:
 
-- times each case in release: model work per event, Markdown tables,
+- times each case in release and counts what each sample allocates on
+  the thread that runs it: model work per event, Markdown tables,
   Mermaid layouts, and frames of real views (the transcript, the
   sidebar with its hover card and breathing dots, a streaming answer,
   the timeline) drawn through GPUI's macOS platform in a hidden
@@ -75,6 +76,14 @@ body. The command:
 - runs every case once to warm up, then five rounds over all cases, and
   keeps each case's best p95, so a burst of other work spoils a round of
   a few cases rather than every run of one;
+- fails when a case's median allocations per sample rise more than 1%
+  and 4 allocations over `view/perf-baseline.json`, at any load and for
+  provisional entries too: the counts repeat exactly from run to run
+  (10 runs at loads of 14 to 44 differed by at most 7 allocations in a
+  round, and by none in each run's fewest). Each case keeps its fewest
+  allocations over the rounds. A case whose work a time budget splits
+  into frames sets its own tolerance (`allocs_vary`, the timeline open)
+  or reports without a gate (`allocs_ungated`, each frame of that open);
 - fails when a case's p95 is more than 30% (or the case's own
   tolerance) and 50 us over `view/perf-baseline.json`, when its max
   more than doubles and grows by more than 1 ms, with at least 20 samples
@@ -100,9 +109,19 @@ case that cannot wait for a quiet machine gets a provisional entry with
 `./view/target/release/ev-view perf --write-baseline --provisional
 CASE_PREFIX`, which records only missing or provisional entries. `ev-view perf CASE_PREFIX` runs only some cases, for example
 `./view/target/release/ev-view perf sidebar` after `make view-perf`.
+A change that allocates more on purpose re-records only the
+allocations, at any load, with `./view/target/release/ev-view perf
+--write-allocs CASE_PREFIX`; say why in the commit message.
 
-To add a case, write a function `fn(&mut App) -> Vec<Duration>` that
-returns one duration per sample, and list it with a budget in the
+The counting allocator (`bench/alloc.rs`, the only module that may use
+unsafe code) is installed only with the `perf` feature, which
+`make view-perf` builds; `make view` and `make view-test` keep the
+system allocator.
+
+To add a case, write a function `fn(&mut App) -> Vec<bench::Sample>`
+that returns one sample per frame or unit of work, timed with
+`bench::Timer` (samples add up and divide, for work timed in parts or
+in batches), and list it with a budget in the
 `CASES` of the module whose views it builds (`session/perf.rs`,
 `root/perf.rs`, or a new `perf.rs` added to `bench::cases`).
 `bench::window`, `bench::draw` and `bench::first_frames` open a

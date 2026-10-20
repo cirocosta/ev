@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes and inspector.skills cases added provisionally",
   "cases": {
     "changes.open": {
       "p50_us": 2731,
@@ -7,6 +7,7 @@
       "p99_us": 0,
       "max_us": 4779,
       "samples": 5,
+      "allocs": 4542,
       "provisional": true
     },
     "changes.step": {
@@ -15,6 +16,7 @@
       "p99_us": 0,
       "max_us": 4683,
       "samples": 120,
+      "allocs": 5207,
       "provisional": true
     },
     "comment.toggle": {
@@ -22,7 +24,8 @@
       "p95_us": 2523,
       "p99_us": 0,
       "max_us": 2826,
-      "samples": 120
+      "samples": 120,
+      "allocs": 3455
     },
     "composer.type": {
       "p50_us": 395,
@@ -30,6 +33,7 @@
       "p99_us": 428,
       "max_us": 450,
       "samples": 120,
+      "allocs": 555,
       "provisional": true
     },
     "delegation.long": {
@@ -37,14 +41,16 @@
       "p95_us": 113,
       "p99_us": 0,
       "max_us": 130,
-      "samples": 120
+      "samples": 120,
+      "allocs": 20
     },
     "delegation.update": {
       "p50_us": 129,
       "p95_us": 136,
       "p99_us": 0,
       "max_us": 148,
-      "samples": 120
+      "samples": 120,
+      "allocs": 67
     },
     "diagram.large_class": {
       "p50_us": 5449,
@@ -52,6 +58,7 @@
       "p99_us": 0,
       "max_us": 5480,
       "samples": 3,
+      "allocs": 29518,
       "provisional": true
     },
     "diagram.large_er": {
@@ -60,6 +67,7 @@
       "p99_us": 0,
       "max_us": 7969,
       "samples": 3,
+      "allocs": 57683,
       "provisional": true
     },
     "diagram.large_flowchart": {
@@ -68,6 +76,7 @@
       "p99_us": 0,
       "max_us": 12956,
       "samples": 3,
+      "allocs": 57767,
       "provisional": true
     },
     "diagram.large_sequence": {
@@ -76,6 +85,7 @@
       "p99_us": 0,
       "max_us": 886,
       "samples": 3,
+      "allocs": 21740,
       "provisional": true
     },
     "diagram.large_state": {
@@ -84,6 +94,7 @@
       "p99_us": 0,
       "max_us": 11589,
       "samples": 3,
+      "allocs": 65730,
       "provisional": true
     },
     "diagram.layout": {
@@ -92,6 +103,7 @@
       "p99_us": 0,
       "max_us": 35,
       "samples": 17,
+      "allocs": 287,
       "provisional": true
     },
     "diagram.scroll": {
@@ -100,6 +112,7 @@
       "p99_us": 0,
       "max_us": 124,
       "samples": 340,
+      "allocs": 352,
       "provisional": true
     },
     "diff.relayout": {
@@ -107,70 +120,80 @@
       "p95_us": 118,
       "p99_us": 0,
       "max_us": 139,
-      "samples": 120
+      "samples": 120,
+      "allocs": 36
     },
     "diff.scroll": {
       "p50_us": 2160,
       "p95_us": 2202,
       "p99_us": 0,
       "max_us": 2255,
-      "samples": 200
+      "samples": 200,
+      "allocs": 3334
     },
     "editor.block_change": {
       "p50_us": 4447,
       "p95_us": 4552,
       "p99_us": 0,
       "max_us": 4552,
-      "samples": 20
+      "samples": 20,
+      "allocs": 41604
     },
     "editor.block_delete": {
       "p50_us": 2198,
       "p95_us": 2388,
       "p99_us": 0,
       "max_us": 2388,
-      "samples": 20
+      "samples": 20,
+      "allocs": 21314
     },
     "editor.block_redo": {
       "p50_us": 1179,
       "p95_us": 1303,
       "p99_us": 0,
       "max_us": 1303,
-      "samples": 20
+      "samples": 20,
+      "allocs": 838
     },
     "editor.block_undo": {
       "p50_us": 1260,
       "p95_us": 1321,
       "p99_us": 0,
       "max_us": 1321,
-      "samples": 20
+      "samples": 20,
+      "allocs": 839
     },
     "editor.long_line_map": {
       "p50_us": 3923,
       "p95_us": 3977,
       "p99_us": 0,
       "max_us": 3977,
-      "samples": 20
+      "samples": 20,
+      "allocs": 13
     },
     "editor.scroll": {
       "p50_us": 276,
       "p95_us": 285,
       "p99_us": 0,
       "max_us": 308,
-      "samples": 200
+      "samples": 200,
+      "allocs": 578
     },
     "editor.type": {
       "p50_us": 261,
       "p95_us": 273,
       "p99_us": 0,
       "max_us": 298,
-      "samples": 200
+      "samples": 200,
+      "allocs": 575
     },
     "editor.visual_block": {
       "p50_us": 298,
       "p95_us": 312,
       "p99_us": 0,
       "max_us": 625,
-      "samples": 200
+      "samples": 200,
+      "allocs": 620
     },
     "explorer.flatten": {
       "p50_us": 1925,
@@ -178,6 +201,7 @@
       "p99_us": 2076,
       "max_us": 2076,
       "samples": 30,
+      "allocs": 81932,
       "provisional": true
     },
     "explorer.scroll": {
@@ -186,6 +210,7 @@
       "p99_us": 2472,
       "max_us": 2570,
       "samples": 200,
+      "allocs": 53015,
       "provisional": true
     },
     "goal.audit": {
@@ -194,6 +219,7 @@
       "p99_us": 0,
       "max_us": 4165,
       "samples": 40,
+      "allocs": 3690,
       "provisional": true
     },
     "images.chip": {
@@ -202,6 +228,7 @@
       "p99_us": 0,
       "max_us": 837,
       "samples": 120,
+      "allocs": 91,
       "provisional": true
     },
     "images.scroll": {
@@ -210,6 +237,7 @@
       "p99_us": 0,
       "max_us": 771,
       "samples": 200,
+      "allocs": 2388,
       "provisional": true
     },
     "inspector.scroll": {
@@ -218,6 +246,16 @@
       "p99_us": 0,
       "max_us": 7639,
       "samples": 200,
+      "allocs": 94,
+      "provisional": true
+    },
+    "inspector.skills": {
+      "p50_us": 5161,
+      "p95_us": 5312,
+      "p99_us": 5749,
+      "max_us": 5749,
+      "samples": 60,
+      "allocs": 9686,
       "provisional": true
     },
     "markdown.scroll": {
@@ -225,14 +263,16 @@
       "p95_us": 2182,
       "p99_us": 3425,
       "max_us": 4829,
-      "samples": 200
+      "samples": 200,
+      "allocs": 6611
     },
     "markdown.stream": {
       "p50_us": 0,
       "p95_us": 1,
       "p99_us": 0,
       "max_us": 10,
-      "samples": 2497
+      "samples": 2497,
+      "allocs": 15
     },
     "memory.first_frame": {
       "p50_us": 11949,
@@ -240,6 +280,7 @@
       "p99_us": 0,
       "max_us": 12474,
       "samples": 5,
+      "allocs": 20893,
       "provisional": true
     },
     "memory.page_first_frame": {
@@ -247,14 +288,16 @@
       "p95_us": 7950,
       "p99_us": 0,
       "max_us": 7950,
-      "samples": 5
+      "samples": 5,
+      "allocs": 6623
     },
     "memory.page_hover": {
       "p50_us": 628,
       "p95_us": 648,
       "p99_us": 0,
       "max_us": 703,
-      "samples": 60
+      "samples": 60,
+      "allocs": 2198
     },
     "memory.update": {
       "p50_us": 2156,
@@ -262,6 +305,7 @@
       "p99_us": 0,
       "max_us": 2768,
       "samples": 60,
+      "allocs": 9540,
       "provisional": true
     },
     "model.load": {
@@ -269,28 +313,32 @@
       "p95_us": 14983,
       "p99_us": 0,
       "max_us": 14983,
-      "samples": 5
+      "samples": 5,
+      "allocs": 211035
     },
     "model.update.live": {
       "p50_us": 113,
       "p95_us": 165,
       "p99_us": 0,
       "max_us": 1326,
-      "samples": 400
+      "samples": 400,
+      "allocs": 133
     },
     "model.update.open": {
       "p50_us": 1232,
       "p95_us": 1292,
       "p99_us": 0,
       "max_us": 2478,
-      "samples": 400
+      "samples": 400,
+      "allocs": 19926
     },
     "model.update.timeline": {
       "p50_us": 395,
       "p95_us": 446,
       "p99_us": 0,
       "max_us": 1510,
-      "samples": 400
+      "samples": 400,
+      "allocs": 2219
     },
     "notify.arrive": {
       "p50_us": 415,
@@ -298,6 +346,7 @@
       "p99_us": 0,
       "max_us": 824,
       "samples": 60,
+      "allocs": 902,
       "provisional": true
     },
     "notify.center": {
@@ -306,6 +355,7 @@
       "p99_us": 0,
       "max_us": 3113,
       "samples": 60,
+      "allocs": 3183,
       "provisional": true
     },
     "notify.toast": {
@@ -314,6 +364,7 @@
       "p99_us": 0,
       "max_us": 752,
       "samples": 60,
+      "allocs": 308,
       "provisional": true
     },
     "placement.all": {
@@ -322,6 +373,7 @@
       "p99_us": 0,
       "max_us": 99,
       "samples": 60,
+      "allocs": 1137,
       "provisional": true
     },
     "preview.markdown_scroll": {
@@ -330,6 +382,7 @@
       "p99_us": 277,
       "max_us": 285,
       "samples": 200,
+      "allocs": 915,
       "provisional": true
     },
     "preview.mermaid_scroll": {
@@ -338,6 +391,79 @@
       "p99_us": 212,
       "max_us": 216,
       "samples": 200,
+      "allocs": 925,
+      "provisional": true
+    },
+    "processes.collapsed": {
+      "p50_us": 171,
+      "p95_us": 178,
+      "p99_us": 189,
+      "max_us": 189,
+      "samples": 60,
+      "allocs": 521,
+      "provisional": true
+    },
+    "processes.empty": {
+      "p50_us": 19,
+      "p95_us": 20,
+      "p99_us": 21,
+      "max_us": 21,
+      "samples": 60,
+      "allocs": 52,
+      "provisional": true
+    },
+    "processes.expanded": {
+      "p50_us": 373,
+      "p95_us": 392,
+      "p99_us": 414,
+      "max_us": 414,
+      "samples": 60,
+      "allocs": 987,
+      "provisional": true
+    },
+    "processes.narrow": {
+      "p50_us": 135,
+      "p95_us": 142,
+      "p99_us": 154,
+      "max_us": 154,
+      "samples": 60,
+      "allocs": 521,
+      "provisional": true
+    },
+    "processes.narrow_empty": {
+      "p50_us": 19,
+      "p95_us": 19,
+      "p99_us": 21,
+      "max_us": 21,
+      "samples": 60,
+      "allocs": 52,
+      "provisional": true
+    },
+    "processes.narrow_expanded": {
+      "p50_us": 293,
+      "p95_us": 310,
+      "p99_us": 319,
+      "max_us": 319,
+      "samples": 60,
+      "allocs": 987,
+      "provisional": true
+    },
+    "refs.stream": {
+      "p50_us": 1,
+      "p95_us": 2,
+      "p99_us": 4,
+      "max_us": 9,
+      "samples": 1045,
+      "allocs": 16,
+      "provisional": true
+    },
+    "refs.tips": {
+      "p50_us": 409,
+      "p95_us": 531,
+      "p99_us": 531,
+      "max_us": 531,
+      "samples": 5,
+      "allocs": 20,
       "provisional": true
     },
     "routines.editor": {
@@ -346,6 +472,7 @@
       "p99_us": 0,
       "max_us": 2686,
       "samples": 60,
+      "allocs": 5895,
       "provisional": true
     },
     "session.decode": {
@@ -353,21 +480,24 @@
       "p95_us": 36131,
       "p99_us": 0,
       "max_us": 36131,
-      "samples": 5
+      "samples": 5,
+      "allocs": 272030
     },
     "session.first_frame": {
       "p50_us": 16347,
       "p95_us": 16561,
       "p99_us": 0,
       "max_us": 16561,
-      "samples": 5
+      "samples": 5,
+      "allocs": 11266
     },
     "session.open": {
       "p50_us": 9859,
       "p95_us": 10119,
       "p99_us": 0,
       "max_us": 10119,
-      "samples": 5
+      "samples": 5,
+      "allocs": 41365
     },
     "session.rename": {
       "p50_us": 1244,
@@ -375,6 +505,7 @@
       "p99_us": 0,
       "max_us": 1546,
       "samples": 120,
+      "allocs": 1139,
       "provisional": true
     },
     "session.replayed": {
@@ -382,49 +513,56 @@
       "p95_us": 14123,
       "p99_us": 0,
       "max_us": 14123,
-      "samples": 5
+      "samples": 5,
+      "allocs": 64589
     },
     "session.stream": {
       "p50_us": 965,
       "p95_us": 1022,
       "p99_us": 0,
       "max_us": 2824,
-      "samples": 416
+      "samples": 416,
+      "allocs": 1814
     },
     "sidebar.card": {
       "p50_us": 1235,
       "p95_us": 1276,
       "p99_us": 0,
       "max_us": 1868,
-      "samples": 60
+      "samples": 60,
+      "allocs": 4764
     },
     "sidebar.first_frame": {
       "p50_us": 8236,
       "p95_us": 8961,
       "p99_us": 0,
       "max_us": 8961,
-      "samples": 5
+      "samples": 5,
+      "allocs": 6449
     },
     "sidebar.folded": {
       "p50_us": 811,
       "p95_us": 847,
       "p99_us": 0,
       "max_us": 899,
-      "samples": 60
+      "samples": 60,
+      "allocs": 2760
     },
     "sidebar.halo": {
       "p50_us": 149,
       "p95_us": 160,
       "p99_us": 0,
       "max_us": 164,
-      "samples": 60
+      "samples": 60,
+      "allocs": 134
     },
     "sidebar.open": {
       "p50_us": 956,
       "p95_us": 999,
       "p99_us": 0,
       "max_us": 1041,
-      "samples": 60
+      "samples": 60,
+      "allocs": 4151
     },
     "sidebar.placing": {
       "p50_us": 1177,
@@ -432,6 +570,7 @@
       "p99_us": 0,
       "max_us": 1577,
       "samples": 60,
+      "allocs": 4569,
       "provisional": true
     },
     "sidebar.resize": {
@@ -440,6 +579,7 @@
       "p99_us": 0,
       "max_us": 4783,
       "samples": 100,
+      "allocs": 12118,
       "provisional": true
     },
     "sidebar.routines": {
@@ -448,6 +588,7 @@
       "p99_us": 0,
       "max_us": 1185,
       "samples": 60,
+      "allocs": 4199,
       "provisional": true
     },
     "sidebar.scroll": {
@@ -455,7 +596,8 @@
       "p95_us": 1162,
       "p99_us": 0,
       "max_us": 1221,
-      "samples": 100
+      "samples": 100,
+      "allocs": 4213
     },
     "sidebar.thousand": {
       "p50_us": 1564,
@@ -463,6 +605,7 @@
       "p99_us": 0,
       "max_us": 2004,
       "samples": 60,
+      "allocs": 6095,
       "provisional": true
     },
     "table.layout": {
@@ -471,6 +614,7 @@
       "p99_us": 0,
       "max_us": 66,
       "samples": 5,
+      "allocs": 647,
       "provisional": true
     },
     "table.stream": {
@@ -479,6 +623,7 @@
       "p99_us": 0,
       "max_us": 48,
       "samples": 278,
+      "allocs": 323,
       "provisional": true
     },
     "timeline.first_frame": {
@@ -486,21 +631,24 @@
       "p95_us": 6476,
       "p99_us": 0,
       "max_us": 6496,
-      "samples": 25
+      "samples": 25,
+      "allocs": 58028
     },
     "timeline.live": {
       "p50_us": 1986,
       "p95_us": 2211,
       "p99_us": 0,
       "max_us": 4320,
-      "samples": 100
+      "samples": 100,
+      "allocs": 5826
     },
     "timeline.open": {
       "p50_us": 21528,
       "p95_us": 21860,
       "p99_us": 0,
       "max_us": 21860,
-      "samples": 5
+      "samples": 5,
+      "allocs": 194507
     },
     "transcript.first_frame": {
       "p50_us": 14175,
@@ -508,6 +656,7 @@
       "p99_us": 0,
       "max_us": 14653,
       "samples": 5,
+      "allocs": 11012,
       "provisional": true
     },
     "transcript.scroll": {
@@ -515,14 +664,16 @@
       "p95_us": 1063,
       "p99_us": 0,
       "max_us": 1095,
-      "samples": 200
+      "samples": 200,
+      "allocs": 3433
     },
     "transcript.toggle": {
       "p50_us": 1166,
       "p95_us": 1217,
       "p99_us": 0,
       "max_us": 1524,
-      "samples": 100
+      "samples": 100,
+      "allocs": 3475
     },
     "voice.level": {
       "p50_us": 166,
@@ -530,6 +681,7 @@
       "p99_us": 0,
       "max_us": 1471,
       "samples": 200,
+      "allocs": 35,
       "provisional": true
     },
     "voice.transcript": {
@@ -538,6 +690,7 @@
       "p99_us": 0,
       "max_us": 4064,
       "samples": 200,
+      "allocs": 3360,
       "provisional": true
     },
     "window.halo": {
@@ -546,6 +699,7 @@
       "p99_us": 701,
       "max_us": 701,
       "samples": 60,
+      "allocs": 223,
       "provisional": true
     },
     "window.open": {
@@ -554,6 +708,7 @@
       "p99_us": 0,
       "max_us": 6526,
       "samples": 10,
+      "allocs": 69,
       "provisional": true
     },
     "window.resize": {
@@ -562,6 +717,7 @@
       "p99_us": 0,
       "max_us": 3115,
       "samples": 100,
+      "allocs": 7650,
       "provisional": true
     },
     "window.scroll": {
@@ -569,14 +725,16 @@
       "p95_us": 1335,
       "p99_us": 0,
       "max_us": 1485,
-      "samples": 100
+      "samples": 100,
+      "allocs": 3613
     },
     "window.switch": {
       "p50_us": 4276,
       "p95_us": 7708,
       "p99_us": 0,
       "max_us": 7708,
-      "samples": 10
+      "samples": 10,
+      "allocs": 9726
     },
     "window.type": {
       "p50_us": 653,
@@ -584,6 +742,7 @@
       "p99_us": 719,
       "max_us": 815,
       "samples": 120,
+      "allocs": 738,
       "provisional": true
     }
   }
