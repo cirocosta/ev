@@ -182,7 +182,17 @@ fn add(summary: &mut Summary, turn: &ev_protocol::Turn, now: Time) {
         let Item::Tool(tool) = item else { continue };
         let finished = tool.result.as_ref().map_or(end, |r| r.time);
         busy.push((tool.time, finished.min(end)));
-        count(&mut summary.tools, &tool.call.name);
+        if crate::tools::is_mcp(&tool.call) {
+            let name = crate::tools::display_name(tool);
+            let name = if tool.result.is_none() {
+                format!("{name} (pending)")
+            } else {
+                name
+            };
+            count(&mut summary.tools, &name);
+        } else {
+            count(&mut summary.tools, &tool.call.name);
+        }
         touch(&mut summary.files, &tool.call);
         if let Some(child) = &tool.child {
             let status = crate::tools::status(&tool.call, tool.result.as_ref()).label();

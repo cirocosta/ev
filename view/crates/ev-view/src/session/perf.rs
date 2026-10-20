@@ -21,6 +21,10 @@ use crate::feed::Followed;
 use crate::{flame, summary, tools};
 
 pub const CASES: &[Case] = &[
+    // real cards, including a result larger than the inspection budget.
+    Case::new("mcp.collapsed", 8_333, |cx| mcp_frames(cx, false, false)),
+    Case::new("mcp.expanded", 16_667, |cx| mcp_frames(cx, true, false)),
+    Case::new("mcp.pending", 8_333, |cx| mcp_frames(cx, false, true)),
     // opening a long session should feel instant.
     Case::new("model.load", 150_000, load),
     // the replay that opening it feeds the view: fold, rows and summary.
@@ -1662,6 +1666,39 @@ fn transcript_toggle(cx: &mut App) -> Vec<Sample> {
             start.stop()
         })
         .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Scrolls real MCP cards; expansion includes the first inspection build.
+fn mcp_frames(cx: &mut App, expanded: bool, pending: bool) -> Vec<Sample> {
+    let events = super::fixture::mcp_session(256 * 1024, pending);
+    let view = session_view(cx, &events);
+    view.update(cx, |view, _| {
+        for (entry, value) in view.transcript.entries.iter().enumerate() {
+            let Entry::Turn(turn) = value else { continue };
+            for (item, value) in turn.items.iter().enumerate() {
+                if matches!(value, Item::Tool(_)) {
+                    let key = Key::top(entry, item);
+                    view.folds.runs.insert(key);
+                    if expanded {
+                        view.folds.calls.insert(key);
+                    }
+                }
+            }
+        }
+        view.relayout(true);
+    });
+    let window = bench::window(cx, |_, _| view);
+    let mut frames = vec![bench::draw(cx, window)];
+    for index in 0..60 {
+        window
+            .update(cx, |view, _, cx| {
+                view.scroll_transcript(px(if index < 30 { -90. } else { 90. }), cx);
+            })
+            .unwrap();
+        frames.push(bench::draw(cx, window));
+    }
     bench::close(cx, window);
     frames
 }

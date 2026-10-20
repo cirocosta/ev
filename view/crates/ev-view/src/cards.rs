@@ -482,6 +482,7 @@ fn mark(status: &Status, icon: Icon) -> Div {
     let (icon, color) = match status {
         Status::Done | Status::Background(_) => (icon, theme::faint()),
         Status::Running => (Icon::Loader, theme::accent()),
+        Status::Pending => (Icon::Circle, theme::faint()),
         Status::Failed(_) => (icon, theme::danger()),
     };
     div()
@@ -596,11 +597,18 @@ pub fn tool(
     let result = tool.result.as_ref();
     let mut line = call_line(ElementId::NamedInteger("tool".into(), row as u64))
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
-        .child(mark(status, tool_icon(&tool.call.name)))
+        .child(mark(
+            status,
+            if tools::is_mcp(&tool.call) {
+                Icon::Circle
+            } else {
+                tool_icon(&tool.call.name)
+            },
+        ))
         .child(call_text(
             &tool.call.name,
-            tools::call_verb(&tool.call, result),
-            tools::hint(&tool.call),
+            tools::display_verb(tool),
+            tools::display_hint(tool),
             color,
         ))
         .children(details(tools::details(&tool.call, result)));
@@ -627,6 +635,7 @@ pub fn tool(
     let detail = match status {
         Status::Failed(why) => Some(div().text_color(theme::danger()).child(why.clone())),
         Status::Background(_) => Some(div().text_color(theme::faint()).child(status.label())),
+        Status::Pending => Some(div().text_color(theme::faint()).child("pending")),
         Status::Running | Status::Done => None,
     };
     if let Some(detail) = detail {
@@ -644,8 +653,48 @@ pub fn tool(
             more.update(cx, |v, cx| v.toggle_full(key, cx));
         };
         card = card.child(expanded_body(body, row, shown.full, show_all));
+        if tools::is_mcp(&tool.call) {
+            card = card.child(mcp_copy_controls(key, view));
+        }
     }
     card.into_any_element()
+}
+
+// resolve originals only on demand; previews must not retain full payload copies.
+fn mcp_copy_controls(key: Key, view: &Entity<SessionView>) -> Div {
+    div()
+        .ml(px(MARK_WIDTH))
+        .flex()
+        .flex_col()
+        .items_start()
+        .children(
+            [
+                (true, "Copy original arguments"),
+                (false, "Copy original result"),
+            ]
+            .into_iter()
+            .map(|(arguments, label)| {
+                let view = view.clone();
+                link_button(hashed("mcp-copy-original", (key, arguments)))
+                    .text_xs()
+                    .focusable()
+                    .tab_index(0)
+                    .on_key_down({
+                        let view = view.clone();
+                        move |event, _, cx| {
+                            if setup_toggle_key(&event.keystroke.key) {
+                                cx.stop_propagation();
+                                view.update(cx, |v, cx| v.copy_mcp_original(key, arguments, cx));
+                            }
+                        }
+                    })
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        view.update(cx, |v, cx| v.copy_mcp_original(key, arguments, cx));
+                    })
+                    .child(label)
+            }),
+        )
 }
 
 /// A shell call that ran tests: a flask, red when any failed, and how
@@ -957,7 +1006,9 @@ pub fn run(
 ) -> AnyElement {
     let view = view.clone();
     let status = run_status(calls, running);
-    let last = calls.last().filter(|_| running);
+    let last = calls
+        .last()
+        .filter(|_| running && !calls.iter().any(|c| tools::is_mcp(&c.call)));
     let line = call_line(ElementId::NamedInteger("run".into(), row as u64))
         .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_run(key, cx)))
         .child(mark(&status, Icon::ListChecks))
@@ -970,8 +1021,8 @@ pub fn run(
     let line = if let Some(call) = last {
         line.child(div().ml_2().min_w_0().child(call_text(
             &call.call.name,
-            tools::verb(&call.call.name),
-            tools::hint(&call.call),
+            tools::display_verb(call),
+            tools::display_hint(call),
             theme::faint(),
         )))
     } else {
@@ -981,12 +1032,57 @@ pub fn run(
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
-                .child(tools::tally(calls.iter().map(|c| c.call.name.as_str()))),
+                .child(run_label(calls)),
         )
         .children(tests_tally(calls))
         .children(details(sums(calls)))
     };
     line.child(disclosure(open)).into_any_element()
+}
+
+fn pending_mcp(calls: &[&ToolCallItem]) -> usize {
+    calls
+        .iter()
+        .filter(|c| tools::is_mcp(&c.call) && c.result.is_none())
+        .count()
+}
+
+fn run_label(calls: &[&ToolCallItem]) -> String {
+    if !calls.iter().any(|c| tools::is_mcp(&c.call)) {
+        return tools::tally(calls.iter().map(|c| c.call.name.as_str()));
+    }
+    let pending = calls.iter().filter(|c| c.result.is_none()).count();
+    let failed = calls
+        .iter()
+        .filter(|c| {
+            c.result.is_some()
+                && matches!(tools::status(&c.call, c.result.as_ref()), Status::Failed(_))
+        })
+        .count();
+    let completed = calls.len() - pending - failed;
+    let ordinary = tools::tally(
+        calls
+            .iter()
+            .filter(|c| !tools::is_mcp(&c.call))
+            .map(|c| c.call.name.as_str()),
+    );
+    let mut names = Vec::new();
+    for call in calls.iter().filter(|c| tools::is_mcp(&c.call)) {
+        let name = tools::display_name(call);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+        if names.len() == 3 {
+            break;
+        }
+    }
+    let names = names.join(", ");
+    let tally = if ordinary.is_empty() {
+        String::new()
+    } else {
+        format!("; {ordinary}")
+    };
+    format!("{completed} completed, {failed} failed, {pending} pending{tally}; MCP: {names}")
 }
 
 /// The tests a run ran, such as `, ran 40 tests, 2 failed`, with the
@@ -1022,6 +1118,12 @@ fn run_status(calls: &[&ToolCallItem], running: bool) -> Status {
         .rev()
         .find(|c| c.call.name == "shell")
         .is_some_and(|c| matches!(tools::status(&c.call, c.result.as_ref()), Status::Failed(_)));
+    if erred && calls.iter().any(|c| tools::is_mcp(&c.call)) {
+        return Status::Failed(String::new());
+    }
+    if pending_mcp(calls) > 0 {
+        return Status::Pending;
+    }
     let last = calls.last().filter(|_| running);
     match (last, erred || ended_failing) {
         (Some(_), _) => Status::Running,
@@ -1092,16 +1194,28 @@ fn output_block(id: &'static str, text: String, color: gpui::Rgba) -> Stateful<D
 /// Text cut to its first lines, unless the reader asked for all, and how
 /// many lines it left out.
 fn clip(text: &str, full: bool) -> (String, usize) {
-    let text = cap(text.trim_end());
+    clip_lines(&cap(text.trim_end()), full)
+}
+
+fn clip_lines(text: &str, full: bool) -> (String, usize) {
     if full {
-        return (text, 0);
+        return (text.to_string(), 0);
     }
     let total = text.lines().count();
     if total <= EXPANDED_LINES + 5 {
-        return (text, 0);
+        return (text.to_string(), 0);
     }
     let shown: Vec<&str> = text.lines().take(EXPANDED_LINES).collect();
     (shown.join("\n"), total - EXPANDED_LINES)
+}
+
+fn output_label(label: &'static str) -> Div {
+    div()
+        .px_3()
+        .pt_2()
+        .text_xs()
+        .text_color(theme::faint())
+        .child(label)
 }
 
 fn expanded_body(
@@ -1128,15 +1242,19 @@ fn expanded_body(
     let empty = |text: &str| text.trim().is_empty();
     let show_all = std::rc::Rc::new(show_all);
     let show_diff = show_all.clone();
-    let output = |text: &str, color| {
-        let (text, hidden) = clip(text, full);
-        let block = output_block("output", text, color);
+    let output = |id: &'static str, text: &str, color| {
+        let (text, hidden) = if id.starts_with("mcp-") {
+            clip_lines(text, full)
+        } else {
+            clip(text, full)
+        };
+        let block = output_block(id, text, color);
         if hidden == 0 {
             return block;
         }
         block.child(
             div().pt_2().flex().child(
-                link_button(ElementId::NamedInteger("all".into(), row as u64))
+                link_button(hashed("all-output", (row, id)))
                     .mx(px(-4.))
                     .font_family(theme::SANS)
                     .on_click({
@@ -1151,7 +1269,7 @@ fn expanded_body(
         Body::Text(text) if empty(text) => {
             panel_box.child(output_block("output", "no output".into(), theme::faint()))
         }
-        Body::Text(text) => panel_box.child(output(text, theme::code())),
+        Body::Text(text) => panel_box.child(output("output", text, theme::code())),
         Body::Command {
             command,
             output: out,
@@ -1164,9 +1282,23 @@ fn expanded_body(
             if empty(out) {
                 content.child(output_block("output", "no output".into(), theme::faint()))
             } else {
-                content.child(output(out, theme::muted()))
+                content.child(output("output", out, theme::muted()))
             }
         }
+        Body::Mcp {
+            callable,
+            arguments,
+            output: result,
+        } => panel_box
+            .child(output_block(
+                "mcp-callable",
+                callable.clone(),
+                theme::muted(),
+            ))
+            .child(output_label("Arguments"))
+            .child(output("mcp-arguments", arguments, theme::code()))
+            .child(output_label("Result"))
+            .child(output("mcp-result", result, theme::code())),
         Body::Diff(diff) => {
             let (_, hidden) = crate::diff::shown(diff, full);
             let block = crate::diff::block(diff, &format!("diff-{row}"), full);
@@ -1231,12 +1363,37 @@ fn effect_shown(effect: &str, full: bool) -> (String, usize) {
     (shown.join("\n"), lines - EFFECT_LINES)
 }
 
+/// The approval bar retains ordinary tool hints as well as MCP identity.
+pub fn approval_hint(turn: &Turn, approval: &Approval) -> Option<String> {
+    turn.items.iter().find_map(|item| match item {
+        ev_protocol::Item::Tool(tool)
+            if tool.call.id == approval.call_id && tool.call.name == approval.tool =>
+        {
+            Some(tools::display_hint(tool))
+        }
+        _ => None,
+    })
+}
+
+/// Resolve display identity only in the approval's originating turn.
+pub fn approval_label(turn: &Turn, approval: &Approval) -> Option<String> {
+    turn.items.iter().find_map(|item| match item {
+        ev_protocol::Item::Tool(tool)
+            if tool.call.id == approval.call_id && tool.call.name == approval.tool =>
+        {
+            tools::is_mcp(&tool.call).then(|| tools::display_hint(tool))
+        }
+        _ => None,
+    })
+}
+
 /// An approval: its state and tool on one line; while it waits, what it
 /// would do, wrapped and folded to a few lines, and the buttons. A decided
 /// approval keeps one line, with the first line of its effect.
 pub fn approval(
     (row, key, full): (usize, Key, bool),
     approval: &Approval,
+    display_label: Option<&str>,
     decision: Option<&Decision>,
     answer: Answer,
     view: &Entity<SessionView>,
@@ -1248,8 +1405,9 @@ pub fn approval(
         None => ("Waiting for approval".to_string(), theme::accent()),
     };
     let waiting = decision.is_none() && answer.open;
+    let label = display_label.unwrap_or(&approval.tool);
     let summary = if waiting {
-        approval.tool.clone()
+        label.to_string()
     } else {
         let effect = approval.effect.trim();
         let first = effect.lines().next().unwrap_or_default();
@@ -1258,7 +1416,7 @@ pub fn approval(
         } else {
             ""
         };
-        format!("{} \u{b7} {first}{more}", approval.tool)
+        format!("{label} \u{b7} {first}{more}")
     };
     let line = div()
         .flex()
@@ -1533,6 +1691,172 @@ mod tests {
     use ev_protocol::{ToolCall, ToolResult};
     use serde_json::json;
 
+    fn remote(id: &str) -> ToolCallItem {
+        ToolCallItem {
+            time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
+            call: ToolCall {
+                id: id.into(),
+                name: "mcp__opaque".into(),
+                arguments: json!({"query": "private"}),
+            },
+            result: None,
+            child: None,
+            mcp: Some(Box::new(ev_protocol::MCPCall {
+                server: "team".into(),
+                tool: "lookup".into(),
+            })),
+        }
+    }
+
+    #[test]
+    fn queued_remote_group_is_neutral_and_does_not_expose_arguments() {
+        let (first, queued) = (remote("first"), remote("queued"));
+        let calls = [&first, &queued];
+        assert_eq!(run_status(&calls, true), Status::Pending);
+        // an approval after this group does not complete its unresolved calls.
+        assert_eq!(run_status(&calls, false), Status::Pending);
+        assert_eq!(
+            run_label(&calls),
+            "0 completed, 0 failed, 2 pending; MCP: lookup on team"
+        );
+        assert!(!run_label(&calls).contains("private"));
+        assert!(!tools::display_verb(&queued).contains("Running"));
+    }
+
+    #[test]
+    fn approval_identity_requires_both_call_id_and_callable_in_this_turn() {
+        let tool = remote("first");
+        let mut approval = Approval {
+            call_id: "first".into(),
+            tool: tool.call.name.clone(),
+            ..Approval::default()
+        };
+        let mut turn = Turn {
+            id: "turn".into(),
+            start: tool.time,
+            end: None,
+            items: vec![ev_protocol::Item::Tool(tool)],
+            calls: vec![],
+        };
+        assert_eq!(
+            approval_label(&turn, &approval).as_deref(),
+            Some("lookup on team")
+        );
+        approval.tool = "other".into();
+        assert_eq!(approval_label(&turn, &approval), None);
+        approval.tool = "mcp__opaque".into();
+        approval.call_id = "other".into();
+        assert_eq!(approval_label(&turn, &approval), None);
+        turn.items.clear();
+        assert_eq!(approval_label(&turn, &approval), None);
+    }
+
+    #[test]
+    fn ordinary_approval_bar_keeps_exact_hint_without_changing_timeline_label() {
+        for (name, arguments) in [
+            ("shell", json!({"command": "printf hello"})),
+            ("read_file", json!({"path": "/tmp/readme"})),
+        ] {
+            let mut tool = remote("ordinary");
+            tool.call.name = name.into();
+            tool.call.arguments = arguments;
+            tool.mcp = None;
+            let expected = tools::hint(&tool.call);
+            assert_ne!(expected, "");
+            let mut approval = Approval {
+                call_id: tool.call.id.clone(),
+                tool: name.into(),
+                ..Approval::default()
+            };
+            let turn = Turn {
+                id: "turn".into(),
+                start: tool.time,
+                end: None,
+                items: vec![ev_protocol::Item::Tool(tool)],
+                calls: vec![],
+            };
+            assert_eq!(approval_hint(&turn, &approval), Some(expected));
+            assert_eq!(approval_label(&turn, &approval), None);
+            approval.tool = "wrong".into();
+            assert_eq!(approval_hint(&turn, &approval), None);
+            approval.tool = name.into();
+            approval.call_id = "wrong".into();
+            assert_eq!(approval_hint(&turn, &approval), None);
+        }
+    }
+
+    #[test]
+    fn mixed_group_counts_outcomes_and_keeps_failure_visible_while_pending() {
+        let mut failed = remote("failed");
+        failed.result = Some(ToolResult {
+            time: failed.time,
+            text: "error".into(),
+            failed: true,
+            interrupted: false,
+            facts: None,
+            run: None,
+        });
+        let mut interrupted = failed.clone();
+        interrupted.result.as_mut().unwrap().failed = false;
+        interrupted.result.as_mut().unwrap().interrupted = true;
+        let mut completed = failed.clone();
+        completed.result.as_mut().unwrap().failed = false;
+        let mut ordinary = remote("file");
+        ordinary.call.name = "read_file".into();
+        ordinary.mcp = None;
+        let queued = remote("queued");
+        let calls = [&failed, &interrupted, &completed, &ordinary, &queued];
+        assert_eq!(
+            run_label(&calls),
+            "1 completed, 2 failed, 2 pending; read 1 file; MCP: lookup on team"
+        );
+        assert!(matches!(run_status(&calls, true), Status::Failed(_)));
+        assert!(matches!(
+            run_status(&[&interrupted, &queued], true),
+            Status::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn ordinary_group_stays_running_after_an_earlier_error() {
+        let mut errored = remote("errored");
+        errored.call.name = "read_file".into();
+        errored.mcp = None;
+        errored.result = Some(ToolResult {
+            time: errored.time,
+            text: "unavailable".into(),
+            failed: true,
+            interrupted: false,
+            facts: None,
+            run: None,
+        });
+        let mut running = errored.clone();
+        running.call.name = "shell".into();
+        running.result = None;
+        for interrupted in [false, true] {
+            let result = errored.result.as_mut().unwrap();
+            result.failed = !interrupted;
+            result.interrupted = interrupted;
+            assert_eq!(run_status(&[&errored, &running], true), Status::Running);
+            assert!(matches!(run_status(&[&errored], false), Status::Failed(_)));
+        }
+    }
+
+    #[test]
+    fn mcp_disclosure_keeps_bounded_preview_notice_when_showing_all() {
+        let text = format!(
+            "{}\n[preview truncated; inspect original]",
+            "x".repeat(30_000)
+        );
+        assert_eq!(clip_lines(&text, true), (text.clone(), 0));
+        let lines = (0..80)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(clip_lines(&lines, false).1, 40);
+        assert_eq!(clip_lines(&lines, true), (lines, 0));
+    }
+
     #[test]
     fn a_run_fails_when_its_last_shell_call_fails() {
         let shell = |code: i32| {
@@ -1553,6 +1877,7 @@ mod tests {
                     run: None,
                 }),
                 child: None,
+                mcp: None,
             }
         };
         let (fail, pass) = (shell(1), shell(0));
@@ -1814,6 +2139,34 @@ mod selection_identity_tests {
                     .debug_selector(move || format!("selection-item-{item}"))
             }))
         }
+    }
+
+    struct RemoteDetails;
+    impl Render for RemoteDetails {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(180.))
+                .child(expanded_body(
+                    &Body::Mcp {
+                        callable: "mcp__opaque".into(),
+                        arguments: "{\"issue\": \"ABC-1\"}".into(),
+                        output: "result".into(),
+                    },
+                    0,
+                    false,
+                    |_, _, _| {},
+                ))
+                .debug_selector(|| "narrow-mcp".into())
+        }
+    }
+
+    #[gpui::test]
+    fn mcp_details_render_at_narrow_width(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| RemoteDetails);
+        cx.update(|window, cx| window.draw(cx).clear());
+        let bounds = cx.debug_bounds("narrow-mcp").unwrap();
+        assert_eq!(bounds.size.width, px(180.));
+        assert!(bounds.size.height > px(24.));
     }
 
     #[gpui::test]

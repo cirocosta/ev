@@ -131,8 +131,8 @@ impl Child {
         self.transcript.state.turn.as_ref()?;
         if let Some(call) = running_call(&self.transcript) {
             return Some((
-                tools::verb(&call.call.name).to_string(),
-                tools::hint(&call.call),
+                tools::display_verb(call).to_string(),
+                tools::display_hint(call),
             ));
         }
         (!self.activity.is_empty()).then(|| (self.activity.clone(), String::new()))

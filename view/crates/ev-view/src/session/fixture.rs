@@ -155,3 +155,52 @@ pub fn image_size(t: usize) -> (u32, u32) {
         (600, 1600),
     ][t % 5]
 }
+
+/// Synthetic MCP investigation, optionally left waiting for approval.
+/// `result_bytes` exercises bounded inspection without real service data.
+pub fn mcp_session(result_bytes: usize, pending: bool) -> Vec<Event> {
+    let mut values = vec![
+        json!({"type":"session","session":{"id":"5c09","cwd":"/synthetic",
+            "settings":{"model":"fixture","permissions":"ask"}}}),
+        json!({"type":"turn.start","turn_start":{"id":"mcp-turn"}}),
+        json!({"type":"message","message":{"role":"user",
+            "text":"Investigate DEMO-42 using synthetic service records."}}),
+    ];
+    let calls = [
+        ("discovery", "mcp_search", "catalog", "search", json!({"query":"tickets chat traces"}), "Synthetic services discovered".to_string()),
+        ("selection", "mcp_select_tool", "catalog", "select", json!({"server":"tickets","tool":"getJiraIssue"}), "Synthetic tool selected".to_string()),
+        ("jira", "mcp__tickets__opaque", "tickets", "getJiraIssue", json!({"issueIdOrKey":"DEMO-42"}), json!({"key":"DEMO-42","description":"synthetic result ".repeat(result_bytes / 17 + 1)}).to_string()),
+        ("slack", "mcp__chat__opaque", "chat", "search", json!({"query":"synthetic-private-query from:demo@example.invalid"}), "{\"matches\":[\"Synthetic discussion\"]}".to_string()),
+        ("trace", "mcp__honeycomb__opaque", "honeycomb", "get_trace", json!({"trace_id":"0123456789abcdef0123456789abcdef","dataset":"synthetic"}), "{\"service\":\"demo\",\"duration_ms\":123}".to_string()),
+        ("failed", "mcp__tickets__failed", "tickets", "getJiraIssue", json!({"issueIdOrKey":"DEMO-43"}), "Synthetic service unavailable".to_string()),
+        ("interrupted", "mcp__honeycomb__interrupted", "honeycomb", "get_trace", json!({"trace_id":"abcdef0123456789abcdef0123456789"}), "Interrupted; remote outcome unknown".to_string()),
+    ];
+    for (id, name, server, tool, arguments, output) in calls {
+        values.push(json!({"type":"message","message":{"role":"assistant",
+            "tool_calls":[{"id":id,"name":name,"arguments":arguments}],
+            "mcp_calls":{(id):{"server":server,"tool":tool}}}}));
+        values.push(json!({"type":"message","message":{"role":"tool",
+            "tool_call_id":id,"text":output,"failed":id == "failed" || id == "interrupted",
+            "interrupted":id == "interrupted"}}));
+    }
+    if pending {
+        values.push(json!({"type":"message","message":{"role":"assistant",
+            "tool_calls":[{"id":"pending","name":"mcp__chat__pending",
+                "arguments":{"query":"synthetic-sensitive-query"}}],
+            "mcp_calls":{"pending":{"server":"chat","tool":"search"}}}}));
+        values.push(json!({"type":"approval","approval":{"id":"mcp-approval",
+            "call_id":"pending","tool":"mcp__chat__pending",
+            "effect":"Search synthetic chat records"}}));
+    } else {
+        values.push(json!({"type":"turn.end","turn_end":{"id":"mcp-turn","status":"done"}}));
+    }
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut value)| {
+            value["seq"] = json!(index + 1);
+            value["time"] = json!("2026-10-20T12:00:00Z");
+            serde_json::from_value(value).expect("synthetic MCP event")
+        })
+        .collect()
+}

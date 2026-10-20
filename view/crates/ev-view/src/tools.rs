@@ -14,6 +14,7 @@ const SLOW_MS: i64 = 3000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Running,
+    Pending,
     Done,
     /// A shell that the model left running in the background, by its id.
     Background(String),
@@ -24,6 +25,7 @@ impl Status {
     pub fn label(&self) -> String {
         match self {
             Status::Running => "running".into(),
+            Status::Pending => "pending".into(),
             Status::Done => "done".into(),
             Status::Background(id) => format!("in background as {id}"),
             Status::Failed(why) => why.clone(),
@@ -36,6 +38,11 @@ impl Status {
 pub enum Body {
     /// Plain output, such as a file's lines or a search result.
     Text(String),
+    Mcp {
+        callable: String,
+        arguments: String,
+        output: String,
+    },
     /// A shell command and what it printed.
     Command { command: String, output: String },
     /// A file change, as hunks of lines.
@@ -68,6 +75,194 @@ fn observation(result: &ToolResult) -> Option<Observation> {
         .filter(|o| !o.id.is_empty())
 }
 
+/// Reserved MCP callables, including discovery and selection.
+pub fn is_mcp(call: &ToolCall) -> bool {
+    matches!(call.name.as_str(), "mcp_search" | "mcp_select_tool") || call.name.starts_with("mcp__")
+}
+
+const MCP_BYTES: usize = 32 * 1024;
+const TRUNCATED: &str =
+    "\n[preview truncated; inspect or copy the original call/result for full text]";
+
+fn display_atom(text: &str) -> String {
+    text.chars().take(96).map(|c| {
+        if c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}') {
+            ' '
+        } else { c }
+    }).collect::<String>().trim().to_string()
+}
+
+fn mcp_label(item: &ToolCallItem) -> String {
+    let Some(identity) = item
+        .mcp
+        .as_deref()
+        .filter(|m| !m.server.trim().is_empty() && !m.tool.trim().is_empty())
+    else {
+        return "MCP call".into();
+    };
+    let server = display_atom(&identity.server);
+    let tool = display_atom(&identity.tool);
+    if server.is_empty() || tool.is_empty() {
+        return "MCP call".into();
+    }
+    format!("{tool} on {server}")
+}
+
+/// A UI label; never an agent-facing summary or a dispatch identity.
+pub fn display_name(item: &ToolCallItem) -> String {
+    match item.call.name.as_str() {
+        "mcp_search" => "MCP discovery".into(),
+        "mcp_select_tool" => "MCP selection".into(),
+        _ if is_mcp(&item.call) => mcp_label(item),
+        _ => item.call.name.clone(),
+    }
+}
+
+/// Collapsed remote calls deliberately omit arbitrary query arguments.
+pub fn display_hint(item: &ToolCallItem) -> String {
+    if !is_mcp(&item.call) {
+        return hint(&item.call);
+    }
+    match item.call.name.as_str() {
+        "mcp_search" => return "MCP catalog".into(),
+        "mcp_select_tool" => {
+            let tool = display_atom(argument(&item.call, "tool"));
+            let server = display_atom(argument(&item.call, "server"));
+            return if tool.is_empty() || server.is_empty() {
+                "MCP tool".into()
+            } else {
+                format!("{tool} on {server}")
+            };
+        }
+        _ => {}
+    }
+    let mut label = display_name(item);
+    if item
+        .mcp
+        .as_deref()
+        .is_some_and(|m| m.tool == "getJiraIssue")
+    {
+        let key = argument(&item.call, "issueIdOrKey");
+        if issue_key(key) {
+            label.push(' ');
+            label.push_str(key);
+        }
+    }
+    label
+}
+
+fn issue_key(key: &str) -> bool {
+    if key.len() > 64 {
+        return false;
+    }
+    let Some((project, number)) = key.split_once('-') else {
+        return false;
+    };
+    !project.is_empty()
+        && project.as_bytes()[0].is_ascii_uppercase()
+        && project
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+        && !number.is_empty()
+        && number.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// Lifecycle wording does not assert that a recorded request has started.
+pub fn display_verb(item: &ToolCallItem) -> &str {
+    if is_mcp(&item.call) {
+        if item.result.as_ref().is_some_and(|r| r.interrupted) {
+            return "Interrupted";
+        }
+        let success = succeeded(item.result.as_ref()).is_some();
+        let failed = item.result.is_some() && !success;
+        return match (item.call.name.as_str(), success, failed) {
+            ("mcp_search", true, _) => "Searched tools",
+            ("mcp_search", _, true) => "Tool search failed",
+            ("mcp_search", _, _) => "Tool search pending",
+            ("mcp_select_tool", true, _) => "Selected tool",
+            ("mcp_select_tool", _, true) => "Selection failed",
+            ("mcp_select_tool", _, _) => "Selection pending",
+            (_, true, _) => "Called",
+            (_, _, true) => "Call failed",
+            _ => "Call pending",
+        };
+    }
+    call_verb(&item.call, item.result.as_ref())
+}
+
+fn preview(text: &str) -> String {
+    if text.len() <= MCP_BYTES {
+        return text.into();
+    }
+    let mut end = MCP_BYTES - TRUNCATED.len();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{TRUNCATED}", &text[..end])
+}
+
+// stop serialization at the byte budget rather than allocating an entire value.
+struct LimitedJson(Vec<u8>);
+impl std::io::Write for LimitedJson {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let remaining = MCP_BYTES.saturating_sub(self.0.len());
+        self.0
+            .extend_from_slice(&bytes[..bytes.len().min(remaining)]);
+        if bytes.len() > remaining {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn json_preview(value: &serde_json::Value) -> String {
+    // iterative depth checking bounds recursive serializer stack use.
+    let mut stack = vec![(value, 0)];
+    let mut visited = 0;
+    while let Some((value, depth)) = stack.pop() {
+        visited += 1;
+        if depth > 64 || visited > MCP_BYTES {
+            return "[JSON preview omitted: depth or size limit; inspect the original call]".into();
+        }
+        match value {
+            serde_json::Value::Array(a) => {
+                if a.len().saturating_add(stack.len()).saturating_add(visited) > MCP_BYTES {
+                    return "[JSON preview omitted: size limit; inspect the original call]".into();
+                }
+                stack.extend(a.iter().map(|v| (v, depth + 1)));
+            }
+            serde_json::Value::Object(o) => {
+                if o.len().saturating_add(stack.len()).saturating_add(visited) > MCP_BYTES {
+                    return "[JSON preview omitted: size limit; inspect the original call]".into();
+                }
+                stack.extend(o.values().map(|v| (v, depth + 1)));
+            }
+            _ => {}
+        }
+    }
+    let mut writer = LimitedJson(Vec::new());
+    let truncated = serde_json::to_writer_pretty(&mut writer, value).is_err();
+    let text = String::from_utf8_lossy(&writer.0);
+    if truncated {
+        preview(&format!("{text}{TRUNCATED}"))
+    } else {
+        preview(&text)
+    }
+}
+
+fn result_preview(text: &str) -> String {
+    if text.len() > MCP_BYTES {
+        return preview(text);
+    }
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(value) => json_preview(&value),
+        Err(_) => preview(text),
+    }
+}
+
 /// The arguments of a call in one line: a command of many lines shows
 /// its first, and paths under the viewer's home read as `~`.
 pub fn hint(call: &ToolCall) -> String {
@@ -97,6 +292,7 @@ fn full_hint(call: &ToolCall, home: bool) -> String {
         }
     };
     match call.name.as_str() {
+        _ if is_mcp(call) => "MCP call".into(),
         "shell" => match argument(call, "action") {
             "run" | "" => argument(call, "command").to_string(),
             action => format!("{action} {}", argument(call, "id"))
@@ -154,7 +350,11 @@ fn in_path(what: &str, path: &str) -> String {
 
 pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
     let Some(result) = result else {
-        return Status::Running;
+        return if is_mcp(call) {
+            Status::Pending
+        } else {
+            Status::Running
+        };
     };
     if result.interrupted {
         return Status::Failed("interrupted".into());
@@ -186,6 +386,13 @@ pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
 }
 
 pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
+    if is_mcp(call) {
+        return Body::Mcp {
+            callable: preview(&call.name),
+            arguments: json_preview(&call.arguments),
+            output: result.map(|r| result_preview(&r.text)).unwrap_or_default(),
+        };
+    }
     let text = result.map(|r| r.text.clone()).unwrap_or_default();
     match call.name.as_str() {
         "shell" => {
@@ -619,6 +826,197 @@ mod tests {
         }
     }
 
+    fn mcp_item(operation: &str, arguments: serde_json::Value) -> ToolCallItem {
+        ToolCallItem {
+            time: result("", false).time,
+            call: call("mcp__opaque", arguments),
+            result: None,
+            child: None,
+            mcp: Some(Box::new(ev_protocol::MCPCall {
+                server: "work".into(),
+                tool: operation.into(),
+            })),
+        }
+    }
+
+    #[test]
+    fn ordinary_display_preserves_call_helpers() {
+        for name in [
+            "shell",
+            "read_file",
+            "write_file",
+            "edit_file",
+            "glob_files",
+            "grep_files",
+            "subagent",
+            "machines",
+            "memory",
+            "custom_tool",
+        ] {
+            for action in ["add", "update", "forget", "search"] {
+                let mut item = mcp_item("unused", json!({"action": action, "path": "a/b"}));
+                item.call.name = name.into();
+                item.mcp = None;
+                let original_hint = hint(&item.call);
+                let original_exact = exact_hint(&item.call);
+                for outcome in [None, Some(result("ok", false)), Some(result("no", true))] {
+                    item.result = outcome;
+                    assert_eq!(
+                        display_verb(&item),
+                        call_verb(&item.call, item.result.as_ref())
+                    );
+                    assert_eq!(display_hint(&item), original_hint);
+                    assert_eq!(hint(&item.call), original_hint);
+                    assert_eq!(exact_hint(&item.call), original_exact);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selection_names_explicit_target_and_discovery_omits_query() {
+        let mut item = mcp_item(
+            "unused",
+            json!({
+                "tool": "run\n\u{202e}query", "server": "work\tserver", "query": "private@example.test"
+            }),
+        );
+        item.call.name = "mcp_select_tool".into();
+        assert_eq!(display_hint(&item), "run  query on work server");
+        assert_eq!(display_verb(&item), "Selection pending");
+        item.result = Some(result("ok", false));
+        assert_eq!(display_verb(&item), "Selected tool");
+        item.call.arguments = json!({"tool": "x".repeat(10000), "server": "y".repeat(10000)});
+        assert_eq!(display_hint(&item).chars().count(), 196);
+        item.call.name = "mcp_search".into();
+        item.call.arguments = json!({"query": "private@example.test"});
+        assert_eq!(display_hint(&item), "MCP catalog");
+        assert_eq!(hint(&item.call), "MCP call");
+        assert_eq!(exact_hint(&item.call), "MCP call");
+    }
+
+    #[test]
+    fn json_preview_bounds_total_traversal_across_branches() {
+        let value = json!([vec![0; MCP_BYTES / 2], vec![0; MCP_BYTES / 2]]);
+        assert!(json_preview(&value).contains("size limit"));
+    }
+
+    #[test]
+    fn remote_display_never_promotes_private_queries() {
+        for operation in ["searchAll", "slackSearch", "runHoneycombQuery"] {
+            let item = mcp_item(
+                operation,
+                json!({"query":"secret@example.test", "token":"private"}),
+            );
+            assert_eq!(display_hint(&item), format!("{operation} on work"));
+            assert_eq!(display_name(&item), format!("{operation} on work"));
+            assert_eq!(hint(&item.call), "MCP call");
+            assert_eq!(exact_hint(&item.call), "MCP call");
+        }
+        let mut item = mcp_item("getJiraIssue", json!({"issueIdOrKey":"OPS_2-123"}));
+        assert_eq!(display_hint(&item), "getJiraIssue on work OPS_2-123");
+        for key in [
+            "123",
+            "ops-1",
+            "OPS-1 secret",
+            "OPS-1\n",
+            "A--1",
+            "-1",
+            "A-",
+            "A-１",
+        ] {
+            item.call.arguments = json!({"issueIdOrKey": key});
+            assert_eq!(display_hint(&item), "getJiraIssue on work", "{key:?}");
+        }
+    }
+
+    #[test]
+    fn remote_identity_is_bounded_and_legacy_falls_back() {
+        let mut item = mcp_item("run\n\u{202e}query", json!({"query":"hidden"}));
+        item.mcp.as_mut().unwrap().server = format!("\u{001b}{}", "x".repeat(10000));
+        let label = display_hint(&item);
+        assert!(label.len() < 800);
+        assert!(!label.chars().any(|c| c.is_control() || c == '\u{202e}'));
+        item.mcp = None;
+        assert_eq!(display_name(&item), "MCP call");
+        item.mcp = Some(Box::new(ev_protocol::MCPCall {
+            server: " ".into(),
+            tool: "foo".into(),
+        }));
+        assert_eq!(display_name(&item), "MCP call");
+        item.call.name = "legacy_custom".into();
+        assert_eq!(display_name(&item), "legacy_custom");
+        assert_eq!(display_hint(&item), hint(&item.call));
+        assert!(!is_mcp(&call("mcp_custom", json!({}))));
+    }
+
+    #[test]
+    fn mcp_lifecycle_requires_successful_result() {
+        for (name, pending, done, failed) in [
+            (
+                "mcp_search",
+                "Tool search pending",
+                "Searched tools",
+                "Tool search failed",
+            ),
+            (
+                "mcp_select_tool",
+                "Selection pending",
+                "Selected tool",
+                "Selection failed",
+            ),
+            ("mcp__opaque", "Call pending", "Called", "Call failed"),
+        ] {
+            let mut item = mcp_item("run", json!({}));
+            item.call.name = name.into();
+            assert!(is_mcp(&item.call));
+            assert_eq!(status(&item.call, None), Status::Pending);
+            assert_eq!(Status::Pending.label(), "pending");
+            assert_eq!(display_verb(&item), pending);
+            item.result = Some(result("ok", false));
+            assert_eq!(display_verb(&item), done);
+            assert_eq!(status(&item.call, item.result.as_ref()), Status::Done);
+            item.result = Some(result("no", true));
+            assert_eq!(display_verb(&item), failed);
+            item.result.as_mut().unwrap().interrupted = true;
+            assert_eq!(display_verb(&item), "Interrupted");
+            assert_eq!(
+                status(&item.call, item.result.as_ref()),
+                Status::Failed("interrupted".into())
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_inspection_bounds_each_section_without_mutating_originals() {
+        let item = mcp_item("run", json!({"huge": "東京".repeat(MCP_BYTES)}));
+        let raw = format!("{{broken{}", "東京".repeat(MCP_BYTES));
+        let r = result(&raw, false);
+        let Body::Mcp {
+            callable,
+            arguments,
+            output,
+        } = body(&item.call, Some(&r))
+        else {
+            panic!("MCP body");
+        };
+        assert_eq!(callable, "mcp__opaque");
+        for text in [arguments, output] {
+            assert!(text.len() <= MCP_BYTES);
+            assert!(text.contains("preview truncated"));
+        }
+        assert_eq!(r.text, raw);
+        assert_eq!(result_preview("not JSON"), "not JSON");
+        assert!(result_preview(r#"{"ok":true}"#).contains('\n'));
+        let deep = format!("{}0{}", "[".repeat(200), "]".repeat(200));
+        assert_eq!(result_preview(&deep), deep);
+        let mut value = json!(0);
+        for _ in 0..100 {
+            value = json!([value]);
+        }
+        assert!(json_preview(&value).contains("depth or size limit"));
+    }
+
     #[test]
     fn hints_name_what_a_call_touches() {
         assert_eq!(
@@ -877,6 +1275,7 @@ mod tests {
             call: shell.clone(),
             result,
             child: None,
+            mcp: None,
         };
         let (a, b, c) = (item(Some(ran.clone())), item(Some(ran)), item(None));
         assert_eq!(run_tests(&[&a, &b, &c]), Some((6, 2)));
