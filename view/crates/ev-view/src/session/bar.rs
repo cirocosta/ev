@@ -17,11 +17,12 @@ impl SessionView {
     /// Navigation and controls in a window `width` wide.
     pub(super) fn bar(&self, title: String, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let running = self.transcript.state.can_stop();
+        let inspector_open = crate::layout::Panes::of(cx).inspector_open;
         let room = width
             - crate::layout::Panes::sidebar_width(cx)
             - crate::layout::Panes::inspector_width(cx)
             - crate::layout::Panes::chrome_inset(cx);
-        let crumbs = self.crumbs(title, room, &cx.entity());
+        let crumbs = self.crumbs(title, room, &cx.entity(), inspector_open);
         let all_folded = self.folds.open.is_empty() && self.transcript.turns().next().is_some();
         cards::window_bar("session-bar", cx)
             .child(crumbs.debug_selector(|| "bar-crumbs".into()))
@@ -74,26 +75,20 @@ impl SessionView {
                     .on_click(cx.listener(|view, _, _, cx| view.toggle_timeline(cx))),
                 ),
             )
-            .child({
-                let open = crate::layout::Panes::of(cx).inspector_open;
-                div().ml_1().flex_none().child(
-                    bar_button(
-                        "inspector-toggle",
-                        open,
-                        Icon::PanelRight,
-                        "Toggle files and session details",
-                    )
-                    .on_click(|_, _, cx| {
-                        crate::layout::Panes::toggle(cx);
-                        crate::layout::Panes::save(cx);
-                    }),
-                )
-            })
+            .children(
+                (!inspector_open).then(|| div().ml_1().flex_none().child(inspector_toggle(false))),
+            )
     }
 
     /// The crumbs from the project to `title`, with the middle ones
     /// folded when the path is long or the bar has no room for it.
-    fn crumbs(&self, title: String, width: f32, view: &Entity<Self>) -> Stateful<Div> {
+    fn crumbs(
+        &self,
+        title: String,
+        width: f32,
+        view: &Entity<Self>,
+        inspector_open: bool,
+    ) -> Stateful<Div> {
         let trail = &self.trail;
         let mut labels: Vec<&str> = trail
             .project
@@ -105,7 +100,7 @@ impl SessionView {
         let open = self.crumbs_open.as_ref() == Some(&self.parent_ids());
         let narrow = !crumbs::fits(
             &labels,
-            width - CHROME - self.controls_width() - labelling::REFRESH,
+            width - CHROME - self.controls_width(inspector_open) - labelling::REFRESH,
         );
         let folded = crumbs::hidden(trail.parents.len(), open, narrow);
         crumbs::render(trail, self.title_crumb(title, view), &folded, view)
@@ -207,14 +202,16 @@ impl SessionView {
         crate::attention::status(&facts, chrono::Utc::now().fixed_offset())
     }
 
-    /// The buttons and their gaps, with Stop while a turn runs.
-    fn controls_width(&self) -> f32 {
+    /// The buttons and their gaps, with Stop while a turn runs and the
+    /// inspector toggle only while the inspector is hidden.
+    fn controls_width(&self, inspector_open: bool) -> f32 {
         let stop = match (self.transcript.state.can_stop(), self.takes()) {
             (false, _) => 0.,
             (true, None) => BUTTON + 16.,
             (true, Some(_)) => TAKE_OVER + 16.,
         };
-        4. * BUTTON + 28. + stop + if self.has_file() { BUTTON + 4. } else { 0. }
+        let inspector = if inspector_open { 0. } else { BUTTON + 4. };
+        3. * BUTTON + 24. + stop + inspector + if self.has_file() { BUTTON + 4. } else { 0. }
     }
 
     /// Stops the running turn; it names the take-over when another client
@@ -253,6 +250,20 @@ impl SessionView {
 /// What the bar takes beside its crumbs and controls: its padding and
 /// some room.
 const CHROME: f32 = 20. + 48.;
+
+/// The right panel's control, at the window's right edge in either header.
+pub(super) fn inspector_toggle(open: bool) -> Stateful<Div> {
+    bar_button(
+        "inspector-toggle",
+        open,
+        Icon::PanelRight,
+        "Toggle files and session details",
+    )
+    .on_click(|_, _, cx| {
+        crate::layout::Panes::toggle(cx);
+        crate::layout::Panes::save(cx);
+    })
+}
 
 /// A quiet icon button in the session's bar, as the panel toggles draw
 /// it, named on hover.
@@ -294,6 +305,11 @@ mod tests {
 
     #[gpui::test]
     fn icon_controls_leave_room_for_navigation_while_running(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut panes = crate::layout::Panes::default();
+            panes.inspector_open = false;
+            cx.set_global(panes);
+        });
         for running in [true, false] {
             let view = cx.new(|cx| {
                 let (_tx, rx) = async_channel::unbounded();
