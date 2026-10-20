@@ -39,6 +39,11 @@ pub const CASES: &[Case] = &[
     // dragging the inspector's edge over the long session: each frame
     // lays the transcript out at a new width.
     Case::new("window.resize", 8_333, window_resize),
+    // keys typed in the box below 4 large answers, in the whole window:
+    // the transcript above the box stays as it was drawn.
+    Case::new("window.type", 8_333, window_type),
+    // frames of the breathing dots beside an open session.
+    Case::new("window.halo", 3_000, window_halo),
     // dragging the sidebar's edge, every project open, beside the long
     // session: both lay out again at their new widths.
     Case::new("sidebar.resize", 8_333, sidebar_resize),
@@ -430,6 +435,57 @@ fn window_resize(cx: &mut App) -> Vec<Duration> {
         })
         .collect();
     crate::layout::Panes::reset(cx);
+    bench::close(cx, window);
+    frames
+}
+
+/// The whole window, sidebar open, beside a session of 4 large answers.
+fn answers_window(
+    cx: &mut App,
+) -> (
+    WindowHandle<Root>,
+    gpui::Entity<crate::session::SessionView>,
+) {
+    let events = crate::session::perf::answers();
+    let session = crate::session::perf::session_view(cx, &events);
+    let root = root(cx, true);
+    root.update(cx, |root, _| root.session = Some(session.clone()));
+    let window = bench::window(cx, |_, _| root);
+    bench::draw(cx, window);
+    (window, session)
+}
+
+/// Frames that each follow a key typed into the box.
+fn window_type(cx: &mut App) -> Vec<Duration> {
+    let (window, session) = answers_window(cx);
+    let frames = (0..120)
+        .map(|i| {
+            let key = if i % 12 == 11 { " " } else { "x" };
+            let start = std::time::Instant::now();
+            window
+                .update(cx, |_, window, cx| {
+                    session.update(cx, |view, cx| view.type_key(key, window, cx));
+                })
+                .unwrap();
+            bench::draw(cx, window);
+            start.elapsed()
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames of the breathing dots alone, beside the session.
+fn window_halo(cx: &mut App) -> Vec<Duration> {
+    let (window, _) = answers_window(cx);
+    let frames = (0..FRAMES)
+        .map(|_| {
+            window
+                .update(cx, |root, _, cx| root.halos.update(cx, |_, cx| cx.notify()))
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
     bench::close(cx, window);
     frames
 }

@@ -31,6 +31,10 @@ const SLACK_US: u64 = 50;
 const MAX_SLACK_US: u64 = 1000;
 /// Cases with fewer samples have a max no better than their p95.
 const MAX_SAMPLES: usize = 20;
+/// Frames at 120 and 60 Hz: a sample over one is a dropped frame, if
+/// the case times frames.
+const FRAME_120HZ: Duration = Duration::from_micros(8333);
+const FRAME_60HZ: Duration = Duration::from_micros(16_667);
 /// Rounds over the cases after a warmup; each case's best p95 counts.
 const RUNS: usize = 5;
 /// A 1-minute load above this makes the numbers meaningless.
@@ -83,13 +87,20 @@ fn cases() -> Vec<&'static Case> {
     .collect()
 }
 
-/// p50, p95 and max of a run, in microseconds.
+/// p50, p95, p99 and max of a run, in microseconds, and how many of
+/// its samples miss a frame at 120 and 60 Hz: jank that p95 hides.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 struct Timings {
     pub p50_us: u64,
     pub p95_us: u64,
+    #[serde(default)]
+    pub p99_us: u64,
     pub max_us: u64,
     pub samples: usize,
+    #[serde(skip)]
+    pub over_120hz: usize,
+    #[serde(skip)]
+    pub over_60hz: usize,
     /// Recorded on a busy machine: the gate only warns against it until
     /// `make view-perf-baseline` records it on a quiet one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -102,11 +113,15 @@ impl Timings {
         samples.sort();
         let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
         let n = samples.len();
+        let over = |limit: Duration| samples.iter().filter(|&&d| d > limit).count();
         Self {
             p50_us: us(samples[n / 2]),
             p95_us: us(samples[(n * 95 / 100).min(n - 1)]),
+            p99_us: us(samples[(n * 99 / 100).min(n - 1)]),
             max_us: us(samples[n - 1]),
             samples: n,
+            over_120hz: over(FRAME_120HZ),
+            over_60hz: over(FRAME_60HZ),
             provisional: false,
         }
     }
@@ -326,8 +341,8 @@ fn report(
     let mut table = String::new();
     let _ = writeln!(
         table,
-        "{:<24} {:>9} {:>9} {:>9} {:>9} {:>7} {:>9}  result",
-        "case", "p50", "p95", "max", "base p95", "change", "budget"
+        "{:<24} {:>9} {:>9} {:>9} {:>9} {:>7} {:>9} {:>7} {:>9}  result",
+        "case", "p50", "p95", "p99", "max", ">8/16ms", "base p95", "change", "budget"
     );
     for (case, now) in results {
         let base = baseline.and_then(|b| b.cases.get(case.name));
@@ -401,11 +416,13 @@ fn report(
         }
         let _ = writeln!(
             table,
-            "{:<24} {:>9} {:>9} {:>9} {:>9} {:>7} {:>9}  {result}",
+            "{:<24} {:>9} {:>9} {:>9} {:>9} {:>7} {:>9} {:>7} {:>9}  {result}",
             case.name,
             ms(now.p50_us),
             ms(now.p95_us),
+            ms(now.p99_us),
             ms(now.max_us),
+            format!("{}/{}", now.over_120hz, now.over_60hz),
             base.map_or_else(|| "-".to_string(), |b| ms(b.p95_us)),
             change,
             ms(budget),
@@ -595,8 +612,11 @@ mod tests {
         let at = |p95_us| Timings {
             p50_us: p95_us,
             p95_us,
+            p99_us: p95_us,
             max_us: p95_us,
             samples: 5,
+            over_120hz: 0,
+            over_60hz: 0,
             provisional: false,
         };
         let baseline = Baseline {

@@ -38,6 +38,9 @@ pub const CASES: &[Case] = &[
     Case::new("table.stream", 1_000, table_stream),
     // large answers: prose, lists, quotes, tables, and long code blocks.
     Case::new("markdown.scroll", 8_333, markdown_scroll),
+    // a key typed in the box below 4 large answers: the box changes,
+    // the transcript above it does not.
+    Case::new("composer.type", 8_333, composer_type),
     // frames: a frame at 120 Hz is 8.3 ms, all of it for the slowest.
     Case::new("transcript.first_frame", 50_000, transcript_first_frame),
     Case::new("transcript.scroll", 8_333, transcript_scroll),
@@ -820,6 +823,41 @@ fn markdown_scroll(cx: &mut App) -> Vec<Duration> {
                 .update(cx, |view, _, _| view.list.scroll_by(px(step)))
                 .unwrap();
             bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// A session of 4 large answers: prose, lists, quotes, tables, and long
+/// code blocks.
+pub(crate) fn answers() -> Vec<Event> {
+    super::fixture::answer_session(4, &large_answer())
+}
+
+impl SessionView {
+    /// Types `key` into the box, as a key press does.
+    pub(crate) fn type_key(&mut self, key: &str, window: &mut gpui::Window, cx: &mut App) {
+        use gpui::EntityInputHandler as _;
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, key, window, cx);
+        });
+    }
+}
+
+/// Frames that each follow a key typed into the box, below 4 large
+/// answers, as the reader replies to what they read.
+fn composer_type(cx: &mut App) -> Vec<Duration> {
+    let window = open(cx, &answers());
+    bench::draw(cx, window);
+    let frames = (0..120)
+        .map(|i| {
+            let key = if i % 12 == 11 { " " } else { "x" };
+            let start = Instant::now();
+            window
+                .update(cx, |view, window, cx| view.type_key(key, window, cx))
+                .unwrap();
+            start.elapsed() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
