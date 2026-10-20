@@ -641,7 +641,11 @@ fn tools(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
                     let tool = tool.clone();
                     toggle.update(cx, |v, cx| v.toggle_tool(tool, cx));
                 })
-                .child(div().text_color(theme::muted()).child(name.clone()))
+                .child(
+                    div()
+                        .text_color(theme::muted())
+                        .child(crate::tools::tool_label(name)),
+                )
                 .child(div().flex_1())
                 .child(
                     div()
@@ -698,7 +702,7 @@ fn calls(d: &Details, view: &Entity<SessionView>, name: &str) -> AnyElement {
                             } else {
                                 theme::muted()
                             })
-                            .child(crate::tools::hint(&tool.call)),
+                            .child(crate::tools::display_hint(tool)),
                     )
                     .child(
                         div()

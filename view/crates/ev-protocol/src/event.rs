@@ -572,7 +572,7 @@ pub(crate) fn is_zero<T: Default + PartialEq>(n: &T) -> bool {
 
 // optional display evidence must not make an otherwise usable event unreadable.
 // box the rare map to keep ordinary messages and the event enum small.
-#[allow(clippy::box_collection)]
+#[expect(clippy::box_collection)]
 fn mcp_calls<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Box<std::collections::HashMap<String, MCPCall>>>, D::Error> {

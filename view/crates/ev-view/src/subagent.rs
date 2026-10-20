@@ -131,7 +131,7 @@ impl Child {
         self.transcript.state.turn.as_ref()?;
         if let Some(call) = running_call(&self.transcript) {
             return Some((
-                tools::display_verb(call).to_string(),
+                tools::verb(&call.call.name).to_string(),
                 tools::display_hint(call),
             ));
         }
