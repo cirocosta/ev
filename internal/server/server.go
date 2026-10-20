@@ -275,6 +275,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("GET /v1/sessions/{id}/events", h.events)
 	mux.HandleFunc("GET /v1/sessions/{id}/changes", h.changes)
 	mux.HandleFunc("GET /v1/sessions/{id}/file", h.readFile)
+	mux.HandleFunc("GET /v1/sessions/{id}/files", h.listFiles)
 	mux.HandleFunc("POST /v1/sessions/{id}/file", h.saveFile)
 	mux.HandleFunc("POST /v1/sessions/{id}/input", h.input)
 	mux.HandleFunc("POST /v1/sessions/{id}/blobs", h.upload)

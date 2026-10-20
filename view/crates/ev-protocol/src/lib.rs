@@ -4,12 +4,14 @@
 //! The types mirror `internal/event` in the ev Go module. A session is its
 //! log: the server, the terminal, and this viewer fold the same events.
 
+mod directory;
 mod event;
 mod goal;
 mod state;
 mod steps;
 mod transcript;
 
+pub use directory::{DirectoryListing, FileEntry};
 pub use event::*;
 pub use goal::*;
 pub use state::{FoldError, State, title};

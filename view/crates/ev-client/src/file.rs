@@ -1,8 +1,12 @@
 //! Session-rooted file reads and optimistic saves. Saves are never retried.
 use crate::{Client, Error, escape};
-use ev_protocol::FileContent;
+use ev_protocol::{DirectoryListing, FileContent};
 
 impl Client {
+    pub fn files(&self, session: &str, path: &str) -> Result<DirectoryListing, Error> {
+        self.get_json(&files_path(session, path))
+    }
+
     pub fn file(&self, session: &str, path: &str) -> Result<FileContent, Error> {
         self.get_json(&file_path(session, path))
     }
@@ -10,6 +14,14 @@ impl Client {
     pub fn save_file(&self, session: &str, file: &FileContent) -> Result<FileContent, Error> {
         self.send(&format!("/v1/sessions/{}/file", escape(session)), file)
     }
+}
+
+fn files_path(session: &str, path: &str) -> String {
+    format!(
+        "/v1/sessions/{}/files?path={}",
+        escape(session),
+        escape(path)
+    )
 }
 
 fn file_path(session: &str, path: &str) -> String {
@@ -40,5 +52,19 @@ mod tests {
             assert_eq!(error.code(), Some(code));
             assert!(error.to_string().contains("409"));
         }
+    }
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+
+    #[test]
+    fn directory_paths_encode_session_and_query() {
+        assert_eq!(
+            files_path("s/a?", "src/a b?#&é"),
+            "/v1/sessions/s%2Fa%3F/files?path=src%2Fa%20b%3F%23%26%C3%A9"
+        );
+        assert_eq!(files_path("s", ""), "/v1/sessions/s/files?path=");
     }
 }
