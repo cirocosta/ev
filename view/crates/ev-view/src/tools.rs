@@ -212,48 +212,46 @@ impl std::io::Write for LimitedJson {
 }
 
 fn json_preview(value: &serde_json::Value) -> String {
-    // iterative depth checking bounds recursive serializer stack use.
+    pretty(value).unwrap_or_else(|| {
+        "[JSON preview omitted: nested too deep; inspect the original call]".into()
+    })
+}
+
+/// Indented JSON within the preview budget; the writer stops at the
+/// budget, and a depth check bounds the serializer's recursion.
+fn pretty(value: &serde_json::Value) -> Option<String> {
     let mut stack = vec![(value, 0)];
-    let mut visited = 0;
     while let Some((value, depth)) = stack.pop() {
-        visited += 1;
-        if depth > 64 || visited > MCP_BYTES {
-            return "[JSON preview omitted: depth or size limit; inspect the original call]".into();
+        if depth > 64 {
+            return None;
         }
         match value {
-            serde_json::Value::Array(a) => {
-                if a.len().saturating_add(stack.len()).saturating_add(visited) > MCP_BYTES {
-                    return "[JSON preview omitted: size limit; inspect the original call]".into();
-                }
-                stack.extend(a.iter().map(|v| (v, depth + 1)));
-            }
-            serde_json::Value::Object(o) => {
-                if o.len().saturating_add(stack.len()).saturating_add(visited) > MCP_BYTES {
-                    return "[JSON preview omitted: size limit; inspect the original call]".into();
-                }
-                stack.extend(o.values().map(|v| (v, depth + 1)));
-            }
+            serde_json::Value::Array(a) => stack.extend(a.iter().map(|v| (v, depth + 1))),
+            serde_json::Value::Object(o) => stack.extend(o.values().map(|v| (v, depth + 1))),
             _ => {}
         }
     }
     let mut writer = LimitedJson(Vec::new());
     let truncated = serde_json::to_writer_pretty(&mut writer, value).is_err();
     let text = String::from_utf8_lossy(&writer.0);
-    if truncated {
+    Some(if truncated {
         preview(&format!("{text}{TRUNCATED}"))
     } else {
         preview(&text)
-    }
+    })
 }
 
+/// Results up to this size are parsed to show JSON indented.
+const PARSE_BYTES: usize = 1 << 20;
+
 fn result_preview(text: &str) -> String {
-    if text.len() > MCP_BYTES {
+    if text.len() > PARSE_BYTES {
         return preview(text);
     }
-    match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(value) => json_preview(&value),
-        Err(_) => preview(text),
-    }
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|value| pretty(&value))
+        .unwrap_or_else(|| preview(text))
 }
 
 /// The arguments of a call in one line: a command of many lines shows
@@ -888,9 +886,18 @@ mod tests {
     }
 
     #[test]
-    fn json_preview_bounds_total_traversal_across_branches() {
-        let value = json!([vec![0; MCP_BYTES / 2], vec![0; MCP_BYTES / 2]]);
-        assert!(json_preview(&value).contains("size limit"));
+    fn large_json_results_read_indented_and_cut() {
+        let rows: Vec<_> = (0..3000)
+            .map(|i| json!({"id": i, "tags": ["a", "b"]}))
+            .collect();
+        let text = json!({ "rows": rows }).to_string();
+        assert!(text.len() > MCP_BYTES);
+        let shown = result_preview(&text);
+        assert!(shown.len() <= MCP_BYTES);
+        assert!(shown.lines().count() > 100);
+        assert!(shown.ends_with(TRUNCATED));
+        let wide = json!([vec![0; MCP_BYTES], vec![0; MCP_BYTES]]);
+        assert!(json_preview(&wide).len() <= MCP_BYTES);
     }
 
     #[test]
@@ -1010,7 +1017,7 @@ mod tests {
         for _ in 0..100 {
             value = json!([value]);
         }
-        assert!(json_preview(&value).contains("depth or size limit"));
+        assert!(json_preview(&value).contains("nested too deep"));
     }
 
     #[test]
