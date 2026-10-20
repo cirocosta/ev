@@ -172,6 +172,8 @@ type Scheduler struct {
 	slotOnce sync.Once
 	// refreshes are the label refreshes asked for, by session id.
 	refreshes map[string]*refresh
+	// life is the context of Run, which refreshes end with.
+	life context.Context
 }
 
 // Wake asks the scheduler to look for work now rather than at its next
@@ -190,6 +192,9 @@ func (s *Scheduler) wakes() chan struct{} {
 
 // Run looks for work every s.Every until ctx ends.
 func (s *Scheduler) Run(ctx context.Context) {
+	s.mu.Lock()
+	s.life = ctx
+	s.mu.Unlock()
 	ticker := time.NewTicker(s.Every)
 	defer ticker.Stop()
 	for {
@@ -258,6 +263,9 @@ func (s *Scheduler) slots() chan struct{} {
 
 // acquire waits for the slot, or for ctx to end.
 func (s *Scheduler) acquire(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	select {
 	case s.slots() <- struct{}{}:
 		return true

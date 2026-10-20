@@ -17,8 +17,8 @@ var ErrNoLabels = errors.New("label routine is disabled; enable routines to refr
 
 const (
 	// refreshTimeout bounds a refresh, the wait for a scheduled run
-	// included; it outlives the request, so a viewer that leaves still
-	// gets the label it paid for in its next listing.
+	// included; it outlives the request (not the server), so a viewer
+	// that leaves still gets the label it paid for in its next listing.
 	refreshTimeout = 3 * time.Minute
 	// refreshCooldown answers a refresh of an unchanged log with the
 	// label made this recently, so repeated clicks cost no model call.
@@ -76,8 +76,12 @@ func (s *Scheduler) startRefresh(label *Label, id string) *refresh {
 		s.refreshes = make(map[string]*refresh)
 	}
 	s.refreshes[id] = call
+	life := s.life
+	if life == nil {
+		life = context.Background()
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
+		ctx, cancel := context.WithTimeout(life, refreshTimeout)
 		defer cancel()
 		call.label, call.err = s.refreshLabel(ctx, label, id)
 		s.mu.Lock()
