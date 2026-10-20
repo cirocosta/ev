@@ -25,6 +25,8 @@ func TestVolumeIndependentHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// exercise complete packed ancestry, not just the fixture's loose objects.
+	fixtureGit(t, p.cache(w), "repack", "-ad")
 	start := time.Now()
 	if err := p.Checkout(ctx, w, base, RecipeKey(w, base)); err != nil {
 		t.Fatal(err)
@@ -46,7 +48,9 @@ func TestVolumeIndependentHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("warm workspace: %s", time.Since(start))
-	assertIndependentFiles(t, p.cache(w), w.Path, sibling.Path)
+	assertIndependentFiles(t, w.Path, sibling.Path)
+	assertIndependentFiles(t, filepath.Join(p.cache(w), "objects"),
+		filepath.Join(w.Path, ".git", "objects"), filepath.Join(sibling.Path, ".git", "objects"))
 	if err := os.WriteFile(
 		filepath.Join(w.Path, "file"),
 		[]byte("private edits"),

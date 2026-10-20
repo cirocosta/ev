@@ -47,13 +47,27 @@ selection, readiness, and failure. There is no separate state snapshot.
 A retry with the same ID must match the original request; recorded intent
 and selection do not change with the current catalog or branch tip.
 
-The `git-copy-v1` recipe creates a standalone Git seed with the selected
-commit's full ancestry, then an independent workspace with private Git
-administration. It does not use linked worktrees, alternates, or shared
-hardlinks. Recipe identity includes the endpoint, commit, object format,
-and raw-blob content policy. macOS per-file COW cloning is optional;
-ordinary copies have the same ownership and content semantics. Neither
-method isolates commands from the server user's filesystem.
+The `git-copy-v1` recipe copies the acquisition cache's objects directly
+into an independent workspace with private Git administration and the
+selected commit's full ancestry. It does not use a prepared seed, linked
+worktrees, alternates, or shared hardlinks. Recipe identity includes the
+endpoint, commit, object format, and materialization policy, not the
+physical copy method. Checkout applies the tree's attributes without
+external filters or hooks.
+
+On macOS, ev clones object files with native copy-on-write when supported,
+and otherwise copies bytes. Directory-relative descriptors prevent the
+copy from following replaced parent paths or object-store symlinks. The
+cache lock excludes concurrent ev fetches through the complete copy, but
+not arbitrary changes by the same OS user. Other platforms retain a local
+Git clone without hardlinks. Both paths check the selected history once,
+then create private refs and configuration and check out a working tree.
+Ready workspaces need neither the cache nor the original repository.
+
+Copy-on-write shares initial object data, not working files, dependencies,
+or build outputs. It does not remove per-file traversal and durability
+costs, and later writes or repacking can allocate new data blocks. Neither
+copy method isolates commands from the server user's filesystem.
 
 Owned staging and no-replace publication prevent an attempt from replacing
 an unknown destination. Ownership records and the selected recipe must
