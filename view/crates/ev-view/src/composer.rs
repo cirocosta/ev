@@ -534,10 +534,11 @@ pub fn field(editor: &Entity<Editor>) -> gpui::Div {
         )
 }
 
-/// Places the composer's column at the foot of the main pane.
+/// centers the composer's column at the foot of the main pane.
 pub fn center(column: gpui::Div) -> AnyElement {
     div()
         .flex()
+        .justify_center()
         .px_6()
         .pt_2()
         .pb_4()

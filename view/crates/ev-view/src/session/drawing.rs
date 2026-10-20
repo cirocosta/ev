@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use ev_protocol::{Entry, Item, Turn};
 use gpui::{
-    AnyElement, ElementId, Entity, IntoElement, ParentElement, Pixels, Styled, Window, div, list,
-    px,
+    AnyElement, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
+    Window, div, list, px,
 };
 
 use super::rows::{
@@ -641,9 +641,11 @@ fn pad(body: AnyElement, top: f32) -> AnyElement {
     div()
         .w_full()
         .flex()
+        .justify_center()
         .px_6()
         .child(
             div()
+                .debug_selector(|| "transcript-column".into())
                 .w_full()
                 .max_w(px(theme::MEASURE))
                 .pt(px(top))

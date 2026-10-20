@@ -303,6 +303,7 @@ pub fn render(
         .truncate()
         .child(detail.unwrap_or_else(|| hint.into()));
     let frame = div()
+        .debug_selector(|| "session-timeline-column".into())
         .w_full()
         .max_w(px(theme::MEASURE))
         .flex()
@@ -321,6 +322,7 @@ pub fn render(
         .px_6()
         .pt_2()
         .pb_1()
+        .justify_center()
         .child(frame)
         .into_any_element()
 }

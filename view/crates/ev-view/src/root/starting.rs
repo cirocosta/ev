@@ -255,10 +255,18 @@ impl Render for Starting {
                     .px_6()
                     .pt_8()
                     .flex()
-                    .child(column().gap_1().child(status).child(self.actions(cx))),
+                    .justify_center()
+                    .child(
+                        column()
+                            .debug_selector(|| "setup-status-column".into())
+                            .gap_1()
+                            .child(status)
+                            .child(self.actions(cx)),
+                    ),
             )
             .child(composer::center(
                 column()
+                    .debug_selector(|| "setup-composer-column".into())
                     .children(self.queued_row(cx))
                     .child(composer::field(&self.editor))
                     .child(
@@ -712,6 +720,20 @@ mod tests {
             v.queue(cx);
             v.editor.update(cx, |e, cx| e.set_text(next, cx));
         });
+    }
+
+    #[gpui::test]
+    fn setup_status_and_composer_stay_centered(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, cx| Starting::new("New session".into(), cx));
+        for width in [1800., 700.] {
+            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.run_until_parked();
+            for selector in ["setup-status-column", "setup-composer-column"] {
+                let bounds = cx.debug_bounds(selector).unwrap();
+                assert_eq!(bounds.size.width, px(theme::MEASURE.min(width - 48.)));
+                assert_eq!(bounds.center().x, px(width / 2.));
+            }
+        }
     }
 
     #[test]

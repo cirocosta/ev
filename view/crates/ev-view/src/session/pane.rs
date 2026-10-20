@@ -358,6 +358,75 @@ mod tests {
     }
 
     #[gpui::test]
+    fn reading_column_and_composer_stay_centered_in_the_session_pane(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        for (width, inspector) in [
+            (1800., 0.),
+            (1800., 280.),
+            (1800., 640.),
+            (700., 0.),
+            (700., 280.),
+        ] {
+            cx.update(|_, cx| {
+                let mut panes = crate::layout::Panes::of(cx);
+                panes.inspector_open = inspector > 0.;
+                panes.inspector = inspector;
+                cx.set_global(panes);
+            });
+            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            assert_reading_column(cx, width - inspector);
+            // the cached composer must keep the same alignment.
+            redraw_transcript(&view, cx);
+            assert_reading_column(cx, width - inspector);
+        }
+        cx.simulate_resize(gpui::size(px(1800.), px(800.)));
+        view.update(cx, |view, cx| {
+            view.transcript.state.closed = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_reading_column(cx, 1520.);
+    }
+
+    #[gpui::test]
+    fn pinned_goal_and_timeline_stay_centered_with_the_reading_column(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |view, cx| {
+            view.transcript.state.goal = Some(ev_protocol::Goal::set(
+                &ev_protocol::GoalChange {
+                    objective: "Center the session".into(),
+                    ..ev_protocol::GoalChange::default()
+                },
+                7,
+            ));
+            view.strip.open = true;
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(1800.), px(800.)));
+        cx.run_until_parked();
+        assert_reading_column(cx, 1520.);
+        let composer = cx.debug_bounds("session-composer").unwrap();
+        for selector in ["session-goal-column", "session-timeline-column"] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert_eq!(bounds.left(), composer.left());
+            assert_eq!(bounds.size.width, composer.size.width);
+        }
+    }
+
+    fn assert_reading_column(cx: &mut VisualTestContext, room: f32) {
+        let expected = px(crate::theme::MEASURE.min(room - 48.));
+        let transcript = cx.debug_bounds("transcript-column").unwrap();
+        let composer = cx.debug_bounds("session-composer").unwrap();
+        for bounds in [transcript, composer] {
+            assert_eq!(bounds.size.width, expected, "{bounds:?}, room {room}");
+            assert_eq!(bounds.center().x, px(room / 2.), "{bounds:?}, room {room}");
+        }
+        assert_eq!(transcript.left(), composer.left());
+    }
+
+    #[gpui::test]
     fn inspector_toggle_stays_at_the_window_edge(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         for width in [220., 280., 640.] {
