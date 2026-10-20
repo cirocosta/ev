@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -132,6 +133,8 @@ func (p *Provisioner) build(
 	w *event.WorkspaceIntent,
 	commit, stage string,
 ) error {
+	p.building.Add(1)
+	defer p.building.Add(-1)
 	if err := p.copyHistory(ctx, w, stage); err != nil {
 		return err
 	}
@@ -147,9 +150,7 @@ func (p *Provisioner) build(
 	// error explains a checkout's missing objects.
 	checked := make(chan error, 1)
 	go func() { checked <- checkHistory(ctx, stage, commit) }()
-	_, checkout := fixedGit(
-		ctx, stage, "-c", "checkout.workers=0", "read-tree", "--reset", "-u", "HEAD",
-	)
+	checkout := p.checkoutTree(ctx, stage)
 	if err := <-checked; err != nil {
 		return err
 	}
@@ -164,6 +165,16 @@ func (p *Provisioner) build(
 		Commit:   commit,
 		Recipe:   RecipeKey(w, commit),
 	})
+}
+
+// checkoutTree writes the index and tree of HEAD with parallel checkout
+// workers. Concurrent builds split the cores between them: at full load,
+// more workers only add processes.
+func (p *Provisioner) checkoutTree(ctx context.Context, stage string) error {
+	workers := max(1, runtime.NumCPU()/int(p.building.Load()))
+	_, err := fixedGit(ctx, stage,
+		"-c", "checkout.workers="+strconv.Itoa(workers), "read-tree", "--reset", "-u", "HEAD")
+	return err
 }
 
 // checkHistory verifies that the copied history of commit is complete.
