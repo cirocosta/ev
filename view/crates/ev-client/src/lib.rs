@@ -40,8 +40,9 @@ pub use voice::*;
 const APIS: [u32; 4] = [3, 4, 5, 6];
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
-// a refresh waits for a complete model generation, not an ordinary mutation.
-const LABEL_TIMEOUT: Duration = Duration::from_secs(180);
+// a refresh waits for a model call, maybe behind a scheduled one; the
+// server gives up after 3 minutes and says so.
+const LABEL_TIMEOUT: Duration = Duration::from_secs(200);
 const MAX_RESPONSE: u64 = 16 << 20;
 /// How long a stream may stay quiet, keep-alives included, before the
 /// connection counts as lost. The server pings every 15 s.
@@ -594,9 +595,11 @@ impl Client {
         self.post(&format!("/v1/sessions/{session}/meta"), change)
     }
 
-    /// Regenerates the AI title and summary without changing personal metadata.
+    /// Regenerates the AI title and summary without changing personal
+    /// metadata. A server that predates refreshes answers 404 without a
+    /// code (an unknown session has one).
     pub fn refresh_label(&self, session: &str) -> Result<Label, Error> {
-        let path = format!("/v1/sessions/{session}/label");
+        let path = format!("/v1/sessions/{}/label", escape(session));
         let response = http::request_with_deadline(
             &self.endpoint,
             "POST",
@@ -606,7 +609,17 @@ impl Client {
             (LABEL_TIMEOUT, HEAD_TIMEOUT),
             Some(LABEL_TIMEOUT),
         )?;
-        decode(&path, &answer(response, &path)?)
+        match answer(response, &path) {
+            Ok(body) => decode(&path, &body),
+            Err(Error::Refused {
+                status: 404,
+                ref code,
+                ..
+            }) if code.is_empty() => Err(Error::Invalid(
+                "Update ev on this machine to refresh AI labels".into(),
+            )),
+            Err(err) => Err(err),
+        }
     }
 
     /// The models and efforts a session may switch to; empty lists from a
@@ -979,38 +992,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn label_refresh_waits_for_generation_beyond_the_ordinary_timeout() {
-        use std::io::{BufReader, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut reader = BufReader::new(conn.try_clone().unwrap());
-            let mut request = String::new();
-            reader.read_line(&mut request).unwrap();
-            assert!(request.starts_with("POST /v1/sessions/session-1/label HTTP/1.1"));
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                assert_ne!(line, "");
-            }
-            std::thread::sleep(HEAD_TIMEOUT + Duration::from_secs(1));
-            let body = r#"{"title":"Fresh","summary":"Updated"}"#;
-            write!(
-                conn,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+    fn label_refresh_tells_an_old_server_from_an_unknown_session() {
+        let answer = |body: &str| {
+            format!(
+                "HTTP/1.1 404 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             )
-            .unwrap();
-        });
-        let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
-        let result = client.refresh_label("session-1");
+        };
+        let (endpoint, server) = serve(vec![
+            answer("404 page not found\n"),
+            answer(r#"{"error":"no such session","code":"not_found"}"#),
+            "HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{\"summary\":\"New\"}".into(),
+        ]);
+        let client = Client::new(endpoint, "viewer");
+        let old = client.refresh_label("s").unwrap_err();
+        assert_eq!(
+            old.to_string(),
+            "Update ev on this machine to refresh AI labels"
+        );
+        let unknown = client.refresh_label("s").unwrap_err();
+        assert_eq!(unknown.code(), Some("not_found"), "{unknown}");
+        assert_eq!(client.refresh_label("s").unwrap().summary, "New");
         server.join().unwrap();
-        assert_eq!(result.unwrap().summary, "Updated");
     }
 
     #[test]
