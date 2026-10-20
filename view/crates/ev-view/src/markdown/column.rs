@@ -525,4 +525,92 @@ mod tests {
             }
         }
     }
+
+    /// A long answer that opens with a table too wide for its column.
+    struct WideTable {
+        list: ListState,
+        width: Rc<Cell<Option<Pixels>>>,
+        blocks: Vec<crate::markdown::Block>,
+    }
+
+    impl Render for WideTable {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let (width, blocks) = (self.width.clone(), self.blocks.clone());
+            let list = gpui::list(self.list.clone(), move |_, _, _| {
+                let key = width.get().map(|w| (1, w));
+                let mut column = Column::new("blocks".into(), key, None, None);
+                let diagrams = crate::markdown::Diagrams::default();
+                for block in &blocks {
+                    column.block(crate::markdown::render_block(block, &diagrams), 0..0);
+                }
+                column.into_any_element()
+            })
+            .size_full();
+            gpui::div().size_full().child(Probe {
+                child: list.into_any_element(),
+                width: self.width.clone(),
+            })
+        }
+    }
+
+    /// A table scrolled sideways keeps its place when the column stands
+    /// in for it while the answer stays in view.
+    #[gpui::test]
+    fn a_table_keeps_its_sideways_scroll_out_of_view(cx: &mut gpui::TestAppContext) {
+        let head = (0..10).map(|c| format!("column {c}")).collect::<Vec<_>>();
+        let cells = ["a fairly long cell of words"; 10];
+        let mut source = format!(
+            "| {} |\n|{}\n| {} |\n\n",
+            head.join(" | "),
+            "---|".repeat(10),
+            cells.join(" | "),
+        );
+        for p in 0..60 {
+            source.push_str(&"word ".repeat(20 + p % 30));
+            source.push_str("\n\n");
+        }
+        let list = ListState::new(1, ListAlignment::Top, px(200.));
+        let (_, cx) = cx.add_window_view(|_, _| WideTable {
+            list: list.clone(),
+            width: Rc::default(),
+            blocks: crate::markdown::parse(&source),
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        };
+        draw(cx);
+        draw(cx);
+        let before = cx.debug_bounds("table").expect("table in view");
+        let at = before.origin + gpui::point(px(40.), px(10.));
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(-120.), px(0.))),
+            ..Default::default()
+        });
+        draw(cx);
+        let scrolled = cx.debug_bounds("table").expect("table in view");
+        assert_eq!(scrolled.origin.x, before.origin.x - px(120.));
+        list.scroll_by(px(1500.));
+        draw(cx);
+        draw(cx);
+        assert_eq!(
+            list.logical_scroll_top().item_ix,
+            0,
+            "the answer is in view"
+        );
+        list.scroll_by(px(-1500.));
+        draw(cx);
+        draw(cx);
+        let back = cx.debug_bounds("table").expect("table in view");
+        assert_eq!(back.origin.x, scrolled.origin.x);
+    }
 }

@@ -12,8 +12,8 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ElementId, FontId, FontStyle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement, Rgba, SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled,
-    StyledText, TextAlign, TextRun, TextSystem, div, px,
+    ParentElement, Rgba, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    StrikethroughStyle, Styled, StyledText, TextAlign, TextRun, TextSystem, div, px,
 };
 use pulldown_cmark::Alignment;
 
@@ -136,6 +136,8 @@ struct Measured {
     /// The column widths, for the number of rows and the length of the
     /// last row they fit.
     columns: Option<(usize, usize, Vec<f32>)>,
+    /// The hash of the table's text when first drawn.
+    key: Option<u64>,
 }
 
 impl PartialEq for Widths {
@@ -151,6 +153,18 @@ impl std::fmt::Debug for Widths {
 }
 
 impl Widths {
+    /// What names the table across frames and parses: the hash of its
+    /// text when first drawn, so that a table that streams keeps it.
+    fn key(&self, head: &[Inline], rows: &[Vec<Inline>]) -> u64 {
+        *self.0.borrow_mut().key.get_or_insert_with(|| {
+            let mut hasher = DefaultHasher::new();
+            for cell in head.iter().chain(rows.iter().flatten()) {
+                cell.text.hash(&mut hasher);
+            }
+            hasher.finish()
+        })
+    }
+
     /// The width of each column, with the gaps between them: each as wide
     /// as its widest cell, up to `MAX_COLUMN`, and narrower when the
     /// columns do not fit in the column of text. Only rows that are new
@@ -529,24 +543,23 @@ pub(super) fn render(
                 ),
         )
     };
-    let mut hasher = DefaultHasher::new();
-    for cell in head {
-        cell.text.hash(&mut hasher);
-    }
+    let key = widths.key(head, rows);
     let mut scroller = div()
-        .id(ElementId::NamedInteger("table".into(), hasher.finish()))
+        .id(ElementId::NamedInteger("table".into(), key))
         .max_w_full()
         // the scroller clips: it reaches into the margin by as much as a
         // code fill reaches past its text, so the first column's shows.
         .ml(px(-BLEED))
         .px(px(BLEED))
         .overflow_x_scroll()
+        .track_scroll(&scrolled(key))
         .line_height(gpui::relative(1.5));
     // a vertical scroll over the table moves the transcript, not the table.
     scroller.style().restrict_scroll_to_axis = Some(true);
     scroller
         .child(
             div()
+                .debug_selector(|| "table".into())
                 .flex_none()
                 .w(px(columns.iter().sum()))
                 .flex()
@@ -559,6 +572,46 @@ pub(super) fn render(
                 ),
         )
         .into_any_element()
+}
+
+/// Tables that keep how far they are scrolled sideways; past this many,
+/// the table drawn longest ago forgets.
+const SCROLLS_KEPT: usize = 256;
+
+#[derive(Default)]
+struct Scrolls {
+    /// Tables drawn so far, which orders them by when last drawn.
+    draws: u64,
+    /// Each table's scroll, by its key, with when it was last drawn.
+    handles: HashMap<u64, (ScrollHandle, u64)>,
+}
+
+thread_local! {
+    /// How far tables are scrolled sideways, kept apart from their
+    /// blocks: a table drawn anew, after its answer stood in for it out
+    /// of view or as a comment parsed again, keeps its place.
+    static SCROLLS: RefCell<Scrolls> = RefCell::new(Scrolls::default());
+}
+
+/// The sideways scroll of the table `key`.
+fn scrolled(key: u64) -> ScrollHandle {
+    SCROLLS.with(|s| {
+        let s = &mut *s.borrow_mut();
+        s.draws += 1;
+        if s.handles.len() >= SCROLLS_KEPT
+            && !s.handles.contains_key(&key)
+            && let Some(oldest) = s
+                .handles
+                .iter()
+                .min_by_key(|(_, (_, drawn))| *drawn)
+                .map(|(&k, _)| k)
+        {
+            s.handles.remove(&oldest);
+        }
+        let (handle, drawn) = s.handles.entry(key).or_default();
+        *drawn = s.draws;
+        handle.clone()
+    })
 }
 
 #[cfg(test)]
@@ -686,5 +739,66 @@ mod tests {
             }
         }
         assert_eq!(seen.unwrap().0.borrow().rows.len(), 2);
+    }
+
+    /// A table parsed again each frame, as a comment's is.
+    struct Reparsed(String);
+
+    impl gpui::Render for Reparsed {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div().w(px(600.)).child(crate::markdown::render(
+                &parse(&self.0),
+                &crate::markdown::Diagrams::default(),
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn a_table_parsed_again_keeps_its_sideways_scroll(cx: &mut gpui::TestAppContext) {
+        let source = format!(
+            "| {} |\n|{}\n| {} |\n",
+            ["head"; 8].join(" | "),
+            "---|".repeat(8),
+            ["a fairly long cell of words"; 8].join(" | "),
+        );
+        let (_, cx) = cx.add_window_view(|_, _| Reparsed(source));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        };
+        draw(cx);
+        let before = cx.debug_bounds("table").expect("a table");
+        let at = before.origin + gpui::point(px(40.), px(10.));
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(-120.), px(0.))),
+            ..Default::default()
+        });
+        draw(cx);
+        draw(cx);
+        let after = cx.debug_bounds("table").expect("a table");
+        assert_eq!(after.origin.x, before.origin.x - px(120.));
+    }
+
+    #[test]
+    fn scrolls_keep_the_tables_drawn_last() {
+        scrolled(u64::MAX);
+        for key in 0..SCROLLS_KEPT as u64 * 2 {
+            scrolled(key);
+            assert!(SCROLLS.with(|s| s.borrow().handles.len()) <= SCROLLS_KEPT);
+        }
+        let last = SCROLLS_KEPT as u64 * 2 - 1;
+        SCROLLS.with(|s| {
+            let s = s.borrow();
+            assert!(!s.handles.contains_key(&u64::MAX), "the oldest forgets");
+            assert!(s.handles.contains_key(&last), "the newest stays");
+        });
     }
 }
