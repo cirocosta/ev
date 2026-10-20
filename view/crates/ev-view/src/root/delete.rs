@@ -311,32 +311,7 @@ impl Root {
             )
             .child(muted(describe(plan)))
             .children((managed > 0).then(|| Self::workspace_choice(plan, managed, cx)))
-            .children(plan.dirty.first().map(|(_, reason)| {
-                let mut reason = reason.clone();
-                if plan.dirty.len() > 1 {
-                    let _ = write!(
-                        reason,
-                        " {} also refused removal.",
-                        count(plan.dirty.len() - 1, "other workspace", "other workspaces")
-                    );
-                }
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .text_size(px(12.5))
-                    .child(div().text_color(theme::danger()).child(reason))
-                    .child(muted(format!(
-                        "Delete again to discard work in {} refused {}, or turn off \
-                         workspace removal to keep the files.",
-                        plan.dirty.len(),
-                        if plan.dirty.len() == 1 {
-                            "workspace"
-                        } else {
-                            "workspaces"
-                        }
-                    )))
-            }));
+            .children((!plan.dirty.is_empty()).then(|| workspace_refusals(plan)));
         let dialog = div()
             .id("delete-dialog")
             .occlude()
@@ -522,6 +497,41 @@ fn delete_target(plan: &Confirmation, target: &Target) -> Result<(), Failure> {
                 dirty,
             }
         })
+}
+
+fn workspace_refusals(plan: &Confirmation) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .text_size(px(12.5))
+        .child(
+            div()
+                .id("delete-refusals")
+                .max_h(px(200.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(plan.dirty.iter().map(|((machine, session), reason)| {
+                    let warning = format!("{machine} / {session}: {reason}");
+                    div()
+                        .flex_shrink_0()
+                        .text_color(theme::danger())
+                        .debug_selector(|| warning.clone())
+                        .child(warning)
+                })),
+        )
+        .child(muted(format!(
+            "Delete again to discard work in {} refused {}, or turn off \
+             workspace removal to keep the files.",
+            plan.dirty.len(),
+            if plan.dirty.len() == 1 {
+                "workspace"
+            } else {
+                "workspaces"
+            }
+        )))
 }
 
 /// What the deletion removes, in a sentence or two.
@@ -808,6 +818,52 @@ mod tests {
                 .iter()
                 .all(|(_, body)| body == &serde_json::json!({"workspace": false, "force": false}))
         );
+    }
+
+    #[gpui::test]
+    fn discard_dialog_identifies_every_refused_workspace(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext, Entity, Render, Window};
+
+        struct Dialog(Entity<Root>);
+        impl Render for Dialog {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let dialog = self.0.update(cx, |root, cx| root.delete_dialog(cx));
+                div()
+                    .size_full()
+                    .font_family(theme::SANS)
+                    .line_height(px(20.))
+                    .children(dialog)
+            }
+        }
+
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::root::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            let mut plan = plan(vec![
+                target("mac", "blocked-one", None, "closed"),
+                target("linux", "blocked-two", None, "closed"),
+            ]);
+            plan.dirty = vec![
+                (plan.targets[0].key.clone(), "modified files".into()),
+                (plan.targets[1].key.clone(), "unpushed commits".into()),
+            ];
+            root.deletion = Some(plan);
+            root
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Dialog(root));
+        cx.update(|window, cx| window.draw(cx).clear());
+        for warning in [
+            "mac / blocked-one: modified files",
+            "linux / blocked-two: unpushed commits",
+        ] {
+            let bounds = cx.debug_bounds(warning).expect(warning);
+            assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+        }
     }
 
     #[gpui::test]
