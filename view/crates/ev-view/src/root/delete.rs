@@ -7,7 +7,7 @@ use crate::cards::clickable;
 use crate::theme;
 use ev_client::{Client, SessionInfo};
 use gpui::{AnyElement, Context, FontWeight, ParentElement, Styled, div, prelude::*, px};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 #[derive(Clone)]
@@ -21,22 +21,30 @@ struct Target {
 pub(super) struct Confirmation {
     targets: Vec<Target>,
     workspace: bool,
-    /// The session whose workspace a server refused to remove, and why;
-    /// the next attempt discards that workspace's work, and only its.
-    dirty: Option<(Key, String)>,
+    /// The workspaces servers refused to remove, and why; only these
+    /// workspaces may have their work discarded on the next attempt.
+    dirty: Vec<(Key, String)>,
     running: bool,
 }
 
 impl Confirmation {
     fn toggle_workspace(&mut self) {
         self.workspace = !self.workspace;
-        self.dirty = None;
+        self.dirty.clear();
     }
 }
 
-/// What a deletion did: the sessions it removed, and the error that
-/// stopped it, with the session when its workspace was dirty.
-type Outcome = (Vec<Key>, Option<(Option<Key>, String)>);
+#[derive(Default)]
+struct Outcome {
+    removed: Vec<Key>,
+    failures: Vec<Failure>,
+}
+
+struct Failure {
+    key: Key,
+    reason: String,
+    dirty: bool,
+}
 
 fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
@@ -137,7 +145,7 @@ impl Root {
                 self.deletion = Some(Confirmation {
                     targets,
                     workspace,
-                    dirty: None,
+                    dirty: Vec::new(),
                     running: false,
                 });
             }
@@ -232,11 +240,11 @@ impl Root {
     }
 
     /// Drops what the deletion removed from the window, and reopens the
-    /// confirmation when a dirty workspace stopped it.
+    /// confirmation for the sessions kept after dirty workspace refusals.
     fn deleted(
         &mut self,
         mut plan: Confirmation,
-        (removed, error): Outcome,
+        Outcome { removed, failures }: Outcome,
         cx: &mut Context<Self>,
     ) {
         self.deletion = None;
@@ -255,21 +263,24 @@ impl Root {
                 }
             }
         }
-        if !removed.is_empty() {
-            self.notice = Some(format!(
-                "Deleted {}",
-                count(removed.len(), "session", "sessions")
-            ));
+        let kept = plan.targets.len() - removed.len();
+        let mut notice = format!("Deleted {}", count(removed.len(), "session", "sessions"));
+        if kept > 0 {
+            let _ = write!(notice, "; kept {}", count(kept, "session", "sessions"));
         }
-        match error {
-            Some((Some(key), text)) => {
-                plan.targets.retain(|t| !removed.contains(&t.key));
-                plan.dirty = Some((key, text));
-                plan.running = false;
-                self.deletion = Some(plan);
-            }
-            Some((None, text)) => self.notice = Some(text),
-            None => (),
+        if let Some(failure) = failures.iter().find(|f| !f.dirty) {
+            let _ = write!(notice, ". {}", failure.reason);
+        }
+        self.notice = Some(notice);
+        plan.targets.retain(|t| !removed.contains(&t.key));
+        plan.dirty = failures
+            .into_iter()
+            .filter(|f| f.dirty)
+            .map(|f| (f.key, f.reason))
+            .collect();
+        if !plan.dirty.is_empty() {
+            plan.running = false;
+            self.deletion = Some(plan);
         }
         cx.notify();
     }
@@ -300,18 +311,31 @@ impl Root {
             )
             .child(muted(describe(plan)))
             .children((managed > 0).then(|| Self::workspace_choice(plan, managed, cx)))
-            .children(plan.dirty.clone().map(|(_, reason)| {
+            .children(plan.dirty.first().map(|(_, reason)| {
+                let mut reason = reason.clone();
+                if plan.dirty.len() > 1 {
+                    let _ = write!(
+                        reason,
+                        " {} also refused removal.",
+                        count(plan.dirty.len() - 1, "other workspace", "other workspaces")
+                    );
+                }
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .text_size(px(12.5))
                     .child(div().text_color(theme::danger()).child(reason))
-                    .child(muted(
-                        "Delete again to discard that work, or turn off workspace \
-                         removal to keep the files."
-                            .into(),
-                    ))
+                    .child(muted(format!(
+                        "Delete again to discard work in {} refused {}, or turn off \
+                         workspace removal to keep the files.",
+                        plan.dirty.len(),
+                        if plan.dirty.len() == 1 {
+                            "workspace"
+                        } else {
+                            "workspaces"
+                        }
+                    )))
             }));
         let dialog = div()
             .id("delete-dialog")
@@ -345,7 +369,7 @@ impl Root {
     }
 
     fn dialog_footer(plan: &Confirmation, cx: &mut Context<Self>) -> gpui::Div {
-        let label = match (plan.running, plan.dirty.is_some()) {
+        let label = match (plan.running, !plan.dirty.is_empty()) {
             (true, _) => "Deleting...",
             (false, true) => "Discard and delete",
             (false, false) => "Delete",
@@ -430,40 +454,74 @@ impl Root {
     }
 }
 
-/// Checks every server first, then deletes in order, stopping at the
-/// first failure.
+/// Checks every server first, then deletes children before parents.
+/// A refusal keeps that session and its ancestors, not unrelated targets.
 fn send_deletes(plan: &Confirmation) -> Outcome {
-    let mut checked = HashSet::new();
+    let mut servers = HashMap::new();
     for t in &plan.targets {
-        if !checked.insert(&t.key.0) {
+        servers.entry(&t.key.0).or_insert_with(|| {
+            let info = t.client.info().map_err(|e| format!("{}: {e}", t.key.0))?;
+            if info.capabilities.iter().any(|c| c == "session-delete") {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Upgrade ev on {} to delete sessions there",
+                    t.key.0
+                ))
+            }
+        });
+    }
+    let mut outcome = Outcome::default();
+    let mut kept: Vec<&Target> = Vec::new();
+    for t in &plan.targets {
+        if kept
+            .iter()
+            .any(|child| is_child((&child.key.0, &child.session), (&t.key.0, &t.session)))
+        {
+            kept.push(t);
             continue;
         }
-        match t.client.info() {
-            Ok(info) if info.capabilities.iter().any(|c| c == "session-delete") => {}
-            Ok(_) => {
-                let text = format!("Upgrade ev on {} to delete sessions there", t.key.0);
-                return (Vec::new(), Some((None, text)));
+        let result = match &servers[&t.key.0] {
+            Ok(()) => delete_target(plan, t),
+            Err(reason) => Err(Failure {
+                key: t.key.clone(),
+                reason: reason.clone(),
+                dirty: false,
+            }),
+        };
+        match result {
+            Ok(()) => outcome.removed.push(t.key.clone()),
+            Err(failure) => {
+                kept.push(t);
+                outcome.failures.push(failure);
             }
-            Err(e) => return (Vec::new(), Some((None, format!("{}: {e}", t.key.0)))),
         }
     }
-    let mut removed = Vec::new();
-    for t in &plan.targets {
-        let workspace = plan.workspace && t.session.workspace.is_some();
-        let force = plan.dirty.as_ref().is_some_and(|(key, _)| key == &t.key);
-        if let Err(e) = t.client.delete_session(&t.key.1, workspace, force) {
-            let name = match t.session.display_title() {
-                "" => t.key.1.as_str(),
+    outcome
+}
+
+fn delete_target(plan: &Confirmation, target: &Target) -> Result<(), Failure> {
+    let workspace = plan.workspace && target.session.workspace.is_some();
+    let force = plan.dirty.iter().any(|(key, _)| key == &target.key);
+    target
+        .client
+        .delete_session(&target.key.1, workspace, force)
+        .map_err(|e| {
+            let name = match target.session.display_title() {
+                "" => target.key.1.as_str(),
                 title => title,
             };
-            if e.code() == Some("workspace_dirty") {
-                return (removed, Some((Some(t.key.clone()), dirty_reason(name, &e))));
+            let dirty = e.code() == Some("workspace_dirty");
+            Failure {
+                key: target.key.clone(),
+                reason: if dirty {
+                    dirty_reason(name, &e)
+                } else {
+                    format!("{name}: {e}")
+                },
+                dirty,
             }
-            return (removed, Some((None, format!("{name}: {e}"))));
-        }
-        removed.push(t.key.clone());
-    }
-    (removed, None)
+        })
 }
 
 /// What the deletion removes, in a sentence or two.
@@ -496,7 +554,8 @@ fn describe(plan: &Confirmation) -> String {
     if machines > 1 {
         let _ = write!(about, ", on {machines} machines");
     }
-    about.push_str("; if one fails, the rest are kept.");
+    about
+        .push_str("; if one fails, it and its parents are kept. Other sessions are still deleted.");
     about
 }
 
@@ -552,18 +611,271 @@ mod tests {
         )?;
         Ok(out)
     }
+    fn plan(targets: Vec<Target>) -> Confirmation {
+        Confirmation {
+            targets,
+            workspace: true,
+            dirty: Vec::new(),
+            running: false,
+        }
+    }
+
+    fn read_request(socket: &std::net::TcpStream) -> (String, serde_json::Value) {
+        use std::io::{BufRead, Read};
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+        let mut path = String::new();
+        reader.read_line(&mut path).unwrap();
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        (path, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    fn delete_batch(
+        mut plan: Confirmation,
+        code: &str,
+    ) -> (Outcome, Vec<(String, serde_json::Value)>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let code = code.to_string();
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            while matches!(
+                stopped.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty)
+            ) {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    continue;
+                };
+                let (path, body) = read_request(&socket);
+                let (status, reply) = if path.starts_with("GET ") {
+                    (
+                        "200 OK",
+                        serde_json::json!({"api": 4, "capabilities": ["session-delete"]}),
+                    )
+                } else {
+                    let refused = path.contains("/blocked")
+                        && body["workspace"] == true
+                        && body["force"] != true;
+                    requests.push((path, body));
+                    if refused {
+                        (
+                            "409 Conflict",
+                            serde_json::json!({"code": code, "error": "workspace refused: modified files"}),
+                        )
+                    } else {
+                        ("200 OK", serde_json::Value::Null)
+                    }
+                };
+                let reply = reply.to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+            requests
+        });
+        for t in &mut plan.targets {
+            if t.key.0 != "offline" {
+                t.client = client.clone();
+            }
+            t.session.workspace = Some(ev_protocol::WorkspaceIntent::default());
+        }
+        let outcome = send_deletes(&plan);
+        stop.send(()).unwrap();
+        (outcome, server.join().unwrap())
+    }
+
+    #[test]
+    fn refusals_keep_ancestors_but_not_siblings_or_other_trees() {
+        for code in ["workspace_dirty", "workspace_in_use"] {
+            let (outcome, requests) = delete_batch(
+                plan(vec![
+                    target("a", "blocked", Some("parent"), "closed"),
+                    target("b", "sibling", Some("parent"), "closed"),
+                    target("b", "parent", Some("grandparent"), "closed"),
+                    target("c", "grandparent", None, "closed"),
+                    target("a", "independent", None, "closed"),
+                ]),
+                code,
+            );
+            assert_eq!(
+                outcome.removed,
+                [
+                    ("b".into(), "sibling".into()),
+                    ("a".into(), "independent".into())
+                ]
+            );
+            assert_eq!(
+                requests
+                    .iter()
+                    .map(|(path, _)| path.as_str())
+                    .collect::<Vec<_>>(),
+                [
+                    "POST /v1/sessions/blocked/delete HTTP/1.1\r\n",
+                    "POST /v1/sessions/sibling/delete HTTP/1.1\r\n",
+                    "POST /v1/sessions/independent/delete HTTP/1.1\r\n",
+                ]
+            );
+            assert_eq!(outcome.failures.len(), 1);
+            assert_eq!(outcome.failures[0].dirty, code == "workspace_dirty");
+            assert!(
+                requests.iter().all(
+                    |(_, body)| body == &serde_json::json!({"workspace": true, "force": false})
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn unavailable_server_keeps_ancestors_but_not_other_trees() {
+        let mut child = target("offline", "child", Some("parent"), "closed");
+        child.client = Client::new(
+            ev_client::Endpoint::Socket("/nonexistent/ev-delete-test.sock".into()),
+            "test",
+        );
+        let (outcome, requests) = delete_batch(
+            plan(vec![
+                child,
+                target("a", "parent", None, "closed"),
+                target("a", "independent", None, "closed"),
+            ]),
+            "workspace_dirty",
+        );
+        assert_eq!(outcome.removed, [("a".into(), "independent".into())]);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(!outcome.failures[0].dirty);
+    }
+
+    #[test]
+    fn retry_only_forces_previously_refused_workspaces() {
+        let mut plan = plan(vec![
+            target("a", "blocked-child", Some("blocked-parent"), "closed"),
+            target("b", "blocked-parent", None, "closed"),
+            target("a", "blocked-other", None, "closed"),
+            target("a", "safe", None, "closed"),
+        ]);
+        let (outcome, _) = delete_batch(plan.clone(), "workspace_dirty");
+        assert_eq!(outcome.removed, [("a".into(), "safe".into())]);
+        assert_eq!(outcome.failures.len(), 2);
+        plan.targets.retain(|t| !outcome.removed.contains(&t.key));
+        plan.dirty = outcome
+            .failures
+            .into_iter()
+            .map(|f| (f.key, f.reason))
+            .collect();
+        let (outcome, requests) = delete_batch(plan.clone(), "workspace_dirty");
+        assert_eq!(outcome.removed.len(), 2);
+        assert_eq!(outcome.failures.len(), 1);
+        assert_eq!(outcome.failures[0].key.1, "blocked-parent");
+        assert_eq!(
+            requests
+                .iter()
+                .map(|(_, body)| body["force"].as_bool().unwrap())
+                .collect::<Vec<_>>(),
+            [true, false, true]
+        );
+        plan.toggle_workspace();
+        let (outcome, requests) = delete_batch(plan, "workspace_dirty");
+        assert_eq!(outcome.removed.len(), 3);
+        assert_eq!(outcome.failures.len(), 0);
+        assert!(
+            requests
+                .iter()
+                .all(|(_, body)| body == &serde_json::json!({"workspace": false, "force": false}))
+        );
+    }
+
+    #[gpui::test]
+    fn partial_completion_only_retries_kept_sessions(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let plan = plan(vec![
+            target("mac", "blocked-one", Some("parent"), "closed"),
+            target("mac", "parent", None, "closed"),
+            target("mac", "blocked-two", None, "closed"),
+            target("mac", "safe", None, "closed"),
+        ]);
+        let (outcome, _) = delete_batch(plan.clone(), "workspace_dirty");
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::root::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            root.machines = Ok(super::super::fixture::listing(
+                plan.targets.iter().map(|t| t.session.clone()),
+            ));
+            root.selected = Some(("mac".into(), "safe".into()));
+            root
+        });
+        root.update(cx, |root, cx| {
+            root.deleted(plan, outcome, cx);
+            let retry = root.deletion.as_ref().unwrap();
+            assert_eq!(
+                retry
+                    .targets
+                    .iter()
+                    .map(|t| t.key.1.as_str())
+                    .collect::<Vec<_>>(),
+                ["blocked-one", "parent", "blocked-two"]
+            );
+            assert_eq!(retry.dirty.len(), 2);
+            assert!(!retry.running);
+            assert!(root.selected.is_none());
+            assert_eq!(
+                root.machines.as_ref().unwrap()[0]
+                    .sessions
+                    .as_ref()
+                    .unwrap()
+                    .len(),
+                3
+            );
+            assert_eq!(
+                root.notice.as_deref(),
+                Some("Deleted 1 session; kept 3 sessions")
+            );
+            assert!(describe(retry).contains("Other sessions are still deleted"));
+        });
+    }
+
     #[test]
     fn dirty_refusal_allows_workspace_choice_without_force() {
         for workspace in [false, true] {
             let mut plan = Confirmation {
                 targets: Vec::new(),
                 workspace,
-                dirty: Some((("mac".into(), "a".into()), "dirty".into())),
+                dirty: vec![(("mac".into(), "a".into()), "dirty".into())],
                 running: false,
             };
             plan.toggle_workspace();
             assert_eq!(plan.workspace, !workspace);
-            assert!(plan.dirty.is_none());
+            assert_eq!(plan.dirty, Vec::new());
         }
     }
 
@@ -772,7 +1084,7 @@ mod tests {
             let plan = root.deletion.as_ref().unwrap();
             assert_eq!(plan.targets.len(), 1);
             assert!(!plan.workspace);
-            assert!(plan.dirty.is_none());
+            assert_eq!(plan.dirty, Vec::new());
             assert!(root.deletion.as_ref().is_none_or(|d| !d.running));
             assert_eq!(
                 root.machines.as_ref().unwrap()[0]
@@ -807,7 +1119,7 @@ mod tests {
             let plan = root.deletion.as_ref().unwrap();
             assert_eq!(plan.targets.len(), 1);
             assert!(plan.workspace);
-            assert!(plan.dirty.is_none());
+            assert_eq!(plan.dirty, Vec::new());
             assert!(root.deletion.as_ref().is_none_or(|d| !d.running));
             assert_eq!(
                 root.machines.as_ref().unwrap()[0]
