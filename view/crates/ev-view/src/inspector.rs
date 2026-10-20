@@ -451,15 +451,7 @@ fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
             .join(" "),
         ),
     ]);
-    let mut detail = Vec::new();
-    if let Some(created) = s.session.created {
-        detail.push(format!(
-            "Started {}",
-            theme::local(created, "%b %-d, %H:%M")
-        ));
-    }
-    detail.push(short(&s.session.id).to_string());
-    rows.push(note(detail.join(" · ")));
+    rows.push(session_identity(&s.session));
     // the turns and tokens, once in a line under the bar.
     let turns = d.transcript.turns().count();
     if turns > 0 {
@@ -471,6 +463,27 @@ fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
         )));
     }
     rows
+}
+
+fn session_identity(session: &ev_protocol::Session) -> AnyElement {
+    let mut detail = Vec::new();
+    if let Some(created) = session.created {
+        detail.push(format!(
+            "Started {}",
+            theme::local(created, "%b %-d, %H:%M")
+        ));
+    }
+    detail.push(short(&session.id).to_string());
+    let id = session.id.clone();
+    clickable("session-id")
+        .debug_selector(|| "session-id".into())
+        .rounded_md()
+        .hover(|row| row.bg(theme::hover()))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
+        })
+        .child(note(detail.join(" · ")))
+        .into_any_element()
 }
 
 /// a compact workspace label that copies the full path.
@@ -833,6 +846,40 @@ mod tests {
         assert!(FOLDED.contains(&"Skills"), "the catalog starts folded");
     }
     use gpui::{ClipboardItem, TestAppContext};
+
+    struct Identity(String);
+
+    impl Render for Identity {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            session_identity(&ev_protocol::Session {
+                id: self.0.clone(),
+                ..Default::default()
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn session_id_click_copies_full_id(cx: &mut TestAppContext) {
+        let id = "6299687de3c2110123456789abcdef0123";
+        assert_ne!(short(id), id);
+        let (_, cx) = cx.add_window_view(|_, _| Identity(id.into()));
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+            window.draw(cx).clear();
+        });
+        let bounds = cx.debug_bounds("session-id").expect("session ID rendered");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some(id.into())
+            );
+        });
+    }
 
     struct Workspace(String);
 
