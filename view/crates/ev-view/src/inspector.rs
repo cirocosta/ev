@@ -762,32 +762,28 @@ fn skills(root: &str, catalog: &[ev_protocol::Skill]) -> Vec<AnyElement> {
 
 fn skill(id: ElementId, skill: &ev_protocol::Skill) -> AnyElement {
     let path = skill.path.clone();
+    // one text, so the line ends in an ellipsis at the pane's edge.
+    let mut line = skill.name.clone();
+    if !skill.description.is_empty() {
+        line = format!("{line}  {}", skill.description);
+    }
+    let name = (
+        0..skill.name.len(),
+        gpui::HighlightStyle {
+            color: Some(theme::muted().into()),
+            ..Default::default()
+        },
+    );
     clickable(id)
-        .flex()
-        .items_center()
         .min_w_0()
+        .truncate()
         .rounded_md()
+        .text_color(theme::faint())
         .hover(|row| row.bg(theme::hover()))
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
         })
-        .child(
-            div()
-                .flex_none()
-                .max_w(relative(0.6))
-                .truncate()
-                .text_color(theme::muted())
-                .child(skill.name.clone()),
-        )
-        .child(
-            div()
-                .ml_2()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(theme::faint())
-                .child(skill.description.clone()),
-        )
+        .child(gpui::StyledText::new(line).with_highlights([name]))
         .into_any_element()
 }
 
