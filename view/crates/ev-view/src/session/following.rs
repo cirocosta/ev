@@ -99,14 +99,15 @@ impl SessionView {
         if only_meta && !reset {
             // an edit of the title or description changes no row.
             self.tell_named(cx);
-            cx.notify();
+            self.panes.redraw_chrome(cx);
             return;
         }
         if only_text {
+            // text frames change only the streaming rows.
             if streamed {
                 self.restream();
                 self.keep_tail();
-                cx.notify();
+                self.panes.redraw_transcript(cx);
             }
             return;
         }
