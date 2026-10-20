@@ -108,6 +108,8 @@ impl Child {
                 Followed::Signal(Signal::Unreadable(seq, why)) => {
                     self.transcript.unreadable(seq, why);
                 }
+                // the feed keeps keep-alives to itself.
+                Followed::Signal(Signal::KeepAlive) => {}
                 Followed::Signal(Signal::Event(e)) => match e.kind.as_str() {
                     TYPE_STATUS => self.activity = e.status.map(|s| s.activity).unwrap_or_default(),
                     TYPE_LIVE => self.activity = e.live.unwrap_or_default().status.activity,

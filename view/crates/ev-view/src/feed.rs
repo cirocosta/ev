@@ -257,7 +257,13 @@ pub fn follow(client: Client, session: String) -> Receiver<Followed> {
         // times before the follow gives up.
         let mut waits = NOT_FOUND_WAITS.iter();
         let result = loop {
-            let result = client.follow(&session, 0, |signal| send(&tx, Followed::Signal(signal)));
+            let result = client.follow(&session, 0, |signal| match signal {
+                // a quiet session's stream ends once its view is gone,
+                // not at its next event, which may never come.
+                Signal::KeepAlive if tx.is_closed() => ControlFlow::Break(()),
+                Signal::KeepAlive => ControlFlow::Continue(()),
+                signal => send(&tx, Followed::Signal(signal)),
+            });
             match (&result, waits.next()) {
                 (Err(err), Some(wait)) if not_found(err) && !tx.is_closed() => {
                     thread::sleep(*wait);

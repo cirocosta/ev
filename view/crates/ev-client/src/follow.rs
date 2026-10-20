@@ -21,6 +21,9 @@ pub enum Signal {
     Reset,
     /// A persisted event or a live frame other than a keep-alive.
     Event(Box<Event>),
+    /// The server's keep-alive on a quiet stream, which lets a handler
+    /// that no longer wants the events stop.
+    KeepAlive,
     /// A persisted event that could not be decoded, with why; the follow
     /// moves past it.
     Unreadable(u64, String),
@@ -164,15 +167,15 @@ fn line_end(buf: &[u8], end: usize) -> Option<usize> {
     (buf[end + blanks] == b'\n').then_some(end + blanks + 1)
 }
 
-/// Hands `e` to `handle` unless it is a keep-alive, moving `after` past a
-/// persisted event, and returns whether the follow stops.
+/// Hands `e` to `handle`, a keep-alive as [`Signal::KeepAlive`], moving
+/// `after` past a persisted event, and returns whether the follow stops.
 fn deliver(
     e: Box<Event>,
     after: &mut u64,
     handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
 ) -> Result<bool, Error> {
     if e.kind == TYPE_PING {
-        return Ok(false);
+        return Ok(handle(Signal::KeepAlive).is_break());
     }
     if e.persisted() {
         if e.seq != *after + 1 {
@@ -301,16 +304,17 @@ mod tests {
             r#"{"seq":4,"time":"2026-10-18T10:00:05Z","type":"close"}"#,
         ];
         let (seen, ended) = alike(&lines.join("\n"));
-        assert_eq!(seen.len(), 5, "{seen:?}");
-        assert!(seen[2].starts_with("Unreadable(3"), "{seen:?}");
-        assert_eq!((seen[4].as_str(), ended.as_str()), ("4 close", "Ok(true)"));
+        assert_eq!(seen.len(), 6, "{seen:?}");
+        assert_eq!(seen[2], "KeepAlive");
+        assert!(seen[3].starts_with("Unreadable(3"), "{seen:?}");
+        assert_eq!((seen[5].as_str(), ended.as_str()), ("4 close", "Ok(true)"));
 
         let body = lines[..6].join("\n") + "\n" + &lines[6][..20];
         let (seen, ended) = alike(&body);
         assert_eq!(
             (seen.len(), ended.as_str()),
             (
-                4,
+                5,
                 "Err(Decode(\"EOF while parsing a string at line 1 column 20\"))"
             )
         );

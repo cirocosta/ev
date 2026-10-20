@@ -85,6 +85,8 @@ impl SessionView {
                 Followed::Signal(Signal::Unreadable(seq, why)) => {
                     self.transcript.unreadable(seq, why);
                 }
+                // the feed keeps keep-alives to itself.
+                Followed::Signal(Signal::KeepAlive) => {}
                 Followed::Signal(Signal::Event(e)) => self.event(e),
                 Followed::Ended(why) => self.ended(why),
             }

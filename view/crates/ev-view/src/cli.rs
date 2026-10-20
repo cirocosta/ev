@@ -115,7 +115,7 @@ fn fetch(prefix: &str) -> Result<Transcript, String> {
                 lost = Some(why);
                 ControlFlow::Break(())
             }
-            Signal::Connected => ControlFlow::Continue(()),
+            Signal::Connected | Signal::KeepAlive => ControlFlow::Continue(()),
         })
         .map_err(|err| format!("{}: {err}", server.machine))?;
     // a partial replay is not the session as the server has it.
