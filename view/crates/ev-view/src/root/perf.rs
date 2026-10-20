@@ -42,6 +42,10 @@ pub const CASES: &[Case] = &[
     // out whole at each new width (the live window, resized beside a
     // 300 KB answer, drew 10 frames a second).
     Case::new("window.resize_answers", 16_667, window_resize_answers),
+    // the same beside one 300 KB answer of prose, code, tables and
+    // diagrams: 10 frames a second live before answers laid out at
+    // estimated heights while the width moves.
+    Case::new("window.resize_300k", 16_667, window_resize_300k),
     // keys typed in the box below 4 large answers, in the whole window:
     // the transcript above the box stays as it was drawn.
     Case::new("window.type", 8_333, window_type),
@@ -432,6 +436,18 @@ fn window_resize(cx: &mut App) -> Vec<Sample> {
 /// answers, the last of them in view.
 fn window_resize_answers(cx: &mut App) -> Vec<Sample> {
     let (window, _) = answers_window(cx);
+    drag_inspector(cx, window)
+}
+
+/// Frames as the reader drags the inspector's edge beside a 300 KB
+/// answer.
+fn window_resize_300k(cx: &mut App) -> Vec<Sample> {
+    let events = crate::session::perf::big_session();
+    let session = crate::session::perf::session_view(cx, &events);
+    let root = root(cx, true);
+    root.update(cx, |root, _| root.session = Some(session.clone()));
+    let window = bench::window(cx, |_, _| root);
+    bench::draw(cx, window);
     drag_inspector(cx, window)
 }
 

@@ -335,6 +335,8 @@ impl Element for Column {
             // once: the view that holds the column draws again.
             let view = window.current_view();
             window.on_next_frame(move |_, cx| cx.notify(view));
+            #[cfg(feature = "perf")]
+            ASKED.set(true);
         }
         (paint, alone)
     }
@@ -360,6 +362,18 @@ impl Element for Column {
             }
         });
     }
+}
+
+#[cfg(feature = "perf")]
+thread_local! {
+    static ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a column asked for another frame since the last call, for
+/// perf cases, whose hidden windows draw only when told.
+#[cfg(feature = "perf")]
+pub fn asked() -> bool {
+    ASKED.replace(false)
 }
 
 /// Wraps a list, and notes its width for the rows it draws while it
