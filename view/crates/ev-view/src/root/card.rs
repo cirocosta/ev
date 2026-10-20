@@ -15,7 +15,7 @@ use crate::attention;
 use crate::cards::clickable;
 use crate::composer::who;
 use crate::icons::{self, Icon};
-use crate::session::Field;
+use crate::session::{Field, Surface};
 use crate::theme;
 
 /// How long the pointer rests on a row before its card shows.
@@ -184,7 +184,9 @@ impl Root {
                 self.hide_card(cx);
                 self.select(key.0, key.1, client, cx);
                 if let Some(view) = &self.session {
-                    view.update(cx, |view, cx| view.start_naming(Field::Title, cx));
+                    view.update(cx, |view, cx| {
+                        view.start_naming(Field::Title, Surface::Bar, cx);
+                    });
                 }
             }
             Act::Read => {

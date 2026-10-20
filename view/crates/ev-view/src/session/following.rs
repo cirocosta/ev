@@ -338,9 +338,9 @@ impl SessionView {
             cx.emit(Named(self.named.clone()));
         }
         if self.replayed
-            && let Some((field, inspector)) = self.pending_naming.take()
+            && let Some((field, surface)) = self.pending_naming.take()
         {
-            self.start_naming_at(field, inspector, cx);
+            self.start_naming(field, surface, cx);
         }
     }
 }
