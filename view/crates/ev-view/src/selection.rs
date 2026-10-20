@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardItem, DispatchPhase, Element, ElementId, FocusHandle,
     GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, KeyDownEvent,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, StyledText, TextLayout, Window, fill, point, px, size,
+    SharedString, StyledText, TextAlign, TextLayout, Window, fill, point, px, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -33,11 +33,13 @@ struct State {
 /// How a text joins the one before it in a copy: blocks with a blank
 /// line, list items and table rows with a line break, table cells with a
 /// tab. A list item's marker leads its text when the copy starts at or
-/// before it.
+/// before it. It also says how the text aligns, which hit testing needs
+/// and which reading the window's text style for every text would cost.
 #[derive(Clone, Copy, Default)]
 pub struct Join {
     sep: Sep,
     item: Option<Item>,
+    align: TextAlign,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -59,15 +61,23 @@ impl Join {
     pub const BLOCK: Join = Join {
         sep: Sep::Block,
         item: None,
+        align: TextAlign::Left,
     };
     pub const LINE: Join = Join {
         sep: Sep::Line,
         item: None,
+        align: TextAlign::Left,
     };
     pub const CELL: Join = Join {
         sep: Sep::Cell,
         item: None,
+        align: TextAlign::Left,
     };
+
+    /// This join for a text drawn with `align`.
+    pub fn aligned(self, align: TextAlign) -> Self {
+        Join { align, ..self }
+    }
 
     /// The first text of a list item, numbered or bulleted, nested
     /// `depth` lists deep; the first item of a top list starts a block.
@@ -79,6 +89,7 @@ impl Join {
                 Sep::Line
             },
             item: Some(Item { number, depth }),
+            align: TextAlign::Left,
         }
     }
 
@@ -113,11 +124,8 @@ struct LeafLayout {
 }
 
 impl LeafLayout {
-    fn align(&mut self, align: gpui::TextAlign) {
+    fn align(&mut self, align: TextAlign) {
         self.row_offsets.clear();
-        if align == gpui::TextAlign::Left {
-            return;
-        }
         let mut offset = 0;
         for logical in self.text.split_inclusive('\n') {
             let Some(line) = self.layout.line_layout_for_index(offset) else {
@@ -694,9 +702,10 @@ impl Element for Leaf {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let align = window.text_style().text_align;
         self.child.prepaint(window, cx);
-        self.selection.0.borrow_mut().texts[self.index].align(align);
+        if self.join.align != TextAlign::Left {
+            self.selection.0.borrow_mut().texts[self.index].align(self.join.align);
+        }
     }
     fn paint(
         &mut self,
@@ -748,12 +757,12 @@ mod tests {
                     .child(selection.text(
                         StyledText::new(self.text.clone()),
                         self.text.clone(),
-                        Join::BLOCK,
+                        Join::BLOCK.aligned(self.align),
                     ))
                     .child(selection.text(
                         StyledText::new("last paragraph"),
                         "last paragraph",
-                        Join::BLOCK,
+                        Join::BLOCK.aligned(self.align),
                     ))
                     .into_any_element()
             }))
