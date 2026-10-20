@@ -604,8 +604,8 @@
       "p99_us": 0,
       "max_us": 10119,
       "samples": 5,
-      "allocs": 37367,
-      "instructions": 98987703
+      "allocs": 16367,
+      "instructions": 91766882
     },
     "session.rename": {
       "p50_us": 1244,
@@ -623,8 +623,8 @@
       "p99_us": 0,
       "max_us": 14123,
       "samples": 5,
-      "allocs": 49605,
-      "instructions": 135377936
+      "allocs": 28605,
+      "instructions": 128510816
     },
     "session.settle": {
       "p50_us": 9203,
