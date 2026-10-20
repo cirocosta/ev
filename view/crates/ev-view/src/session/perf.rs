@@ -41,6 +41,11 @@ pub const CASES: &[Case] = &[
     // frames: a frame at 120 Hz is 8.3 ms, all of it for the slowest.
     Case::new("transcript.first_frame", 50_000, transcript_first_frame),
     Case::new("transcript.scroll", 8_333, transcript_scroll),
+    // the same with every inspector section open over a plan of 60
+    // steps, 60 subagents and 200 files: each frame lays out every row
+    // of the inspector: about 7 ms on a quiet machine, against 1.1 ms
+    // for transcript.scroll.
+    Case::new("inspector.scroll", 16_667, inspector_scroll),
     // folding a turn near the end of the long session, every turn open:
     // the rows of that turn on are laid out again, and the frame after.
     Case::new("transcript.toggle", 8_333, transcript_toggle),
@@ -242,6 +247,47 @@ fn transcript_first_frame(cx: &mut App) -> Vec<Duration> {
 /// Frames as the reader scrolls up from the end of the long session.
 fn transcript_scroll(cx: &mut App) -> Vec<Duration> {
     let window = open(cx, &long());
+    bench::draw(cx, window);
+    let frames = (0..SCROLL_FRAMES)
+        .map(|_| {
+            window
+                .update(cx, |view, _, _| view.list.scroll_by(px(-SCROLL_STEP)))
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames as the reader scrolls the long session with a busy inspector.
+fn inspector_scroll(cx: &mut App) -> Vec<Duration> {
+    let view = session_view(cx, &long());
+    view.update(cx, |view, _| {
+        view.closed_sections.clear();
+        let steps = (0..60)
+            .map(|i| ev_protocol::Step {
+                text: format!("Step {i}: change the parser and rerun the suite"),
+                status: if i < 20 { "done" } else { "pending" }.into(),
+            })
+            .collect();
+        view.transcript.state.plan = Some(ev_protocol::Plan {
+            title: "Ship the parser".into(),
+            goal: "A parser that streams".into(),
+            steps,
+        });
+        view.summary.children = (0..60)
+            .map(|i| (String::new(), format!("{i:032x}"), "idle".into()))
+            .collect();
+        let files = view.summary.files.len();
+        view.summary.files.extend((files..200).map(|i| {
+            (
+                format!("/home/x/dev/project/src/module{i}/file.rs"),
+                crate::summary::Touch::Edited,
+            )
+        }));
+    });
+    let window = bench::window(cx, |_, _| view);
     bench::draw(cx, window);
     let frames = (0..SCROLL_FRAMES)
         .map(|_| {

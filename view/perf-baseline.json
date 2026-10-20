@@ -165,6 +165,13 @@
       "samples": 200,
       "provisional": true
     },
+    "inspector.scroll": {
+      "p50_us": 6946,
+      "p95_us": 7226,
+      "max_us": 7639,
+      "samples": 200,
+      "provisional": true
+    },
     "markdown.scroll": {
       "p50_us": 3823,
       "p95_us": 3994,
