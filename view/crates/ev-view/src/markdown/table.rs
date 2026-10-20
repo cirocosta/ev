@@ -458,7 +458,7 @@ fn filled(
         .filter(|(_, span)| *span == Span::Code)
         .map(|(range, _)| range.clone())
         .collect();
-    let content = SharedString::from(cell.text.clone());
+    let content = cell.text.clone();
     let text = cell_text(cell, content.clone(), base, color);
     let clicks = super::clicks(cell, None, selection);
     // hold the cell's place in reading order: its element is built at layout.

@@ -64,7 +64,8 @@ pub enum Block {
 /// Text with styled ranges.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Inline {
-    pub text: String,
+    /// Shared, so each frame hands it to its text element without a copy.
+    pub text: SharedString,
     pub spans: Vec<(Range<usize>, Span)>,
     /// Browser destinations, by the byte ranges of their words.
     pub links: Vec<(Range<usize>, String)>,
@@ -86,7 +87,7 @@ impl Inline {
             .map(|(r, span)| (r.start..r.end.min(at), *span))
             .collect();
         Inline {
-            text: format!("{}\u{2026}", &self.text[..at]),
+            text: format!("{}\u{2026}", &self.text[..at]).into(),
             spans,
             links: self
                 .links
@@ -130,7 +131,7 @@ pub fn inline(source: &str) -> Inline {
     match parse(source).as_slice() {
         [Block::Paragraph(inline)] => inline.clone(),
         _ => Inline {
-            text: source.to_string(),
+            text: source.to_string().into(),
             spans: Vec::new(),
             links: Vec::new(),
         },
@@ -296,10 +297,38 @@ enum FrameKind {
     },
 }
 
+/// An [`Inline`] being parsed, whose text still grows.
+#[derive(Default)]
+struct Draft {
+    text: String,
+    spans: Vec<(Range<usize>, Span)>,
+    links: Vec<(Range<usize>, String)>,
+}
+
+/// The finished draft, its text copied once into a shared string, and
+/// its buffer kept in `spare` for the next draft.
+fn take_inline(draft: &mut Option<Draft>, spare: &mut String) -> Option<Inline> {
+    let Draft {
+        mut text,
+        spans,
+        links,
+    } = draft.take()?;
+    let inline = Inline {
+        text: SharedString::new(text.as_str()),
+        spans,
+        links,
+    };
+    text.clear();
+    *spare = text;
+    Some(inline)
+}
+
 #[derive(Default)]
 struct Builder {
     frames: Vec<Frame>,
-    inline: Option<Inline>,
+    inline: Option<Draft>,
+    /// The text buffer of the last finished draft, which the next reuses.
+    spare: String,
     /// Open inline styles and where each started.
     open: Vec<(Span, usize)>,
     heading: Option<u8>,
@@ -412,7 +441,7 @@ impl Builder {
             TagEnd::Paragraph => self.flush_inline(),
             TagEnd::Heading(_) => {
                 let level = self.heading.take().unwrap_or(1);
-                if let Some(inline) = self.inline.take() {
+                if let Some(inline) = self.take_inline() {
                     self.push(Block::Heading(level, inline));
                 }
             }
@@ -459,7 +488,7 @@ impl Builder {
                 self.push(Block::Quote(blocks));
             }
             TagEnd::TableCell => {
-                let cell = self.inline.take().unwrap_or_default();
+                let cell = self.take_inline().unwrap_or_default();
                 self.open.clear();
                 if let Some(table) = &mut self.table {
                     table.row.push(cell);
@@ -485,8 +514,16 @@ impl Builder {
         }
     }
 
-    fn inline(&mut self) -> &mut Inline {
-        self.inline.get_or_insert_with(Inline::default)
+    fn inline(&mut self) -> &mut Draft {
+        let spare = &mut self.spare;
+        self.inline.get_or_insert_with(|| Draft {
+            text: std::mem::take(spare),
+            ..Draft::default()
+        })
+    }
+
+    fn take_inline(&mut self) -> Option<Inline> {
+        take_inline(&mut self.inline, &mut self.spare)
     }
 
     fn text(&mut self, text: &str) {
@@ -543,7 +580,7 @@ impl Builder {
     }
 
     fn flush_inline(&mut self) {
-        if let Some(inline) = self.inline.take() {
+        if let Some(inline) = self.take_inline() {
             self.push(Block::Paragraph(inline));
         }
     }
@@ -575,7 +612,7 @@ impl Builder {
 
     fn finish(mut self) -> Vec<Block> {
         if let Some(table) = &mut self.table
-            && let Some(cell) = self.inline.take()
+            && let Some(cell) = take_inline(&mut self.inline, &mut self.spare)
         {
             table.row.push(cell);
         }
@@ -1000,7 +1037,7 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         .map(|(range, _)| range.clone())
         .collect();
     // one shared copy of the text serves both the drawing and a copy.
-    let shared = SharedString::from(inline.text.clone());
+    let shared = inline.text.clone();
     let selection = diagrams
         .selection
         .clone()
