@@ -86,6 +86,7 @@ icons! {
     Mic => "mic",
     MicOff => "mic-off",
     AudioLines => "audio-lines",
+    Trash => "trash-2",
 }
 
 impl Icon {

@@ -236,7 +236,8 @@ impl Root {
             .into_any_element()
     }
 
-    /// A faint row that shows or hides what was archived under it.
+    /// A faint row that shows or hides what was archived under it. While
+    /// open, it offers to delete what it shows, under the pointer.
     fn archived_row(
         archive: &Archive,
         label: String,
@@ -244,8 +245,9 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let toggled = archive.clone();
-        let deleting = archive.clone();
-        clickable(gpui::ElementId::Name(format!("archived/{archive}").into()))
+        let group = format!("archived/{archive}");
+        clickable(gpui::ElementId::Name(group.clone().into()))
+            .group(group.clone())
             .flex()
             .items_center()
             .h(px(24.))
@@ -260,16 +262,23 @@ impl Root {
             }))
             .child(label)
             .child(div().ml_1().child(chevron(shown)))
-            .child(
-                div()
-                    .id("delete-archived")
-                    .ml_2()
-                    .child("Delete archived...")
-                    .on_click(cx.listener(move |root, _, _, cx| {
-                        cx.stop_propagation();
-                        root.delete_group(&deleting, cx);
-                    })),
-            )
+            .when(shown, |row| {
+                let deleting = archive.clone();
+                row.child(
+                    clickable(gpui::ElementId::Name(format!("delete/{archive}").into()))
+                        .ml_auto()
+                        .px_1()
+                        .rounded_sm()
+                        .opacity(0.)
+                        .group_hover(group, |b| b.opacity(1.))
+                        .hover(|b| b.text_color(theme::danger()))
+                        .on_click(cx.listener(move |root, _, _, cx| {
+                            cx.stop_propagation();
+                            root.delete_group(&deleting, cx);
+                        }))
+                        .child("Delete all..."),
+                )
+            })
             .into_any_element()
     }
 
