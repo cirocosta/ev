@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -63,6 +64,13 @@ impl State {
     /// Folds the next persisted event into the state. An inconsistent
     /// event leaves the state unchanged.
     pub fn apply(&mut self, e: &Event) -> Result<(), FoldError> {
+        self.apply_with(e, None)
+    }
+
+    /// Folds the next event as [`State::apply`] does, given the input
+    /// taken out of an input event (`e.input` is then `None`), so the
+    /// queue keeps it without a copy.
+    pub fn apply_with(&mut self, e: &Event, input: Option<Input>) -> Result<(), FoldError> {
         let fail = |message: String| FoldError {
             seq: e.seq,
             message,
@@ -80,7 +88,10 @@ impl State {
             crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
             crate::TYPE_FILE_EDIT => self.apply_file_edit(e),
-            TYPE_INPUT => self.apply_input(e),
+            TYPE_INPUT => self.apply_input(match input {
+                Some(input) => Some(Cow::Owned(input)),
+                None => e.input.as_ref().map(Cow::Borrowed),
+            }),
             TYPE_DISCARD => self.apply_discard(e),
             TYPE_TURN_START => self.apply_turn_start(e),
             TYPE_MESSAGE => self.apply_message(e),
@@ -260,8 +271,8 @@ impl State {
         Ok(())
     }
 
-    fn apply_input(&mut self, e: &Event) -> Result<(), String> {
-        let input = e.input.as_ref().filter(|i| !i.id.is_empty());
+    fn apply_input(&mut self, input: Option<Cow<'_, Input>>) -> Result<(), String> {
+        let input = input.filter(|i| !i.id.is_empty());
         let input = input.ok_or("missing input")?;
         if self.seen.contains(&input.id) {
             return Err(format!("duplicate input {}", input.id));
@@ -269,8 +280,6 @@ impl State {
         if input.mode != STEER && input.mode != QUEUE {
             return Err(format!("unknown input mode {:?}", input.mode));
         }
-        self.seen.insert(input.id.clone());
-        self.queue.push(input.clone());
         for d in &mut self.delegations {
             d.paused = false;
         }
@@ -282,6 +291,8 @@ impl State {
         if self.title.is_empty() {
             self.title = title(&input.text);
         }
+        self.seen.insert(input.id.clone());
+        self.queue.push(input.into_owned());
         Ok(())
     }
 
