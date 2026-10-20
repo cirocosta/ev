@@ -1,4 +1,6 @@
 //! Sendable blocks: table measurement caches belong only to the UI thread.
+use std::sync::Arc;
+
 use crate::{
     diagram,
     markdown::{Align, Block, Inline, Widths},
@@ -12,6 +14,7 @@ pub(super) enum Prepared {
     Quote(Vec<Self>),
     Rule,
     Diagram(String, u64, Option<String>),
+    Svg(Arc<str>, u64),
     Table(Vec<Align>, Vec<Inline>, Vec<Vec<Inline>>),
 }
 
@@ -30,6 +33,7 @@ impl Prepared {
             ),
             Block::Quote(blocks) => Self::Quote(blocks.into_iter().map(Self::take).collect()),
             Block::Rule => Self::Rule,
+            Block::Svg { source, hash } => Self::Svg(source, hash),
             Block::Diagram {
                 source,
                 hash,
@@ -55,6 +59,7 @@ impl Prepared {
             },
             Self::Quote(blocks) => Block::Quote(blocks.into_iter().map(Self::restore).collect()),
             Self::Rule => Block::Rule,
+            Self::Svg(source, hash) => Block::Svg { source, hash },
             Self::Diagram(source, hash, problem) => {
                 // the renderer's diagram cache is thread-local; prime the bounded
                 // source on its owning thread before the canvas looks it up.

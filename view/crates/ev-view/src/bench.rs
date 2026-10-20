@@ -142,6 +142,8 @@ fn cases() -> Vec<&'static Case> {
         crate::voice::perf::CASES,
         crate::file_editor::perf::CASES,
         crate::file_preview::perf::CASES,
+        crate::svg_profile::CASES,
+        crate::svg::perf::CASES,
         crate::session::exploring::perf::CASES,
     ]
     .into_iter()

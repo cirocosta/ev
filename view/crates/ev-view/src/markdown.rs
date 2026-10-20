@@ -6,8 +6,10 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext, Context, ElementId, FontStyle, FontWeight,
@@ -24,6 +26,8 @@ mod code_text;
 pub mod column;
 #[cfg(test)]
 mod link_tests;
+#[cfg(test)]
+mod svg_tests;
 mod table;
 
 use table::TableBuild;
@@ -51,6 +55,11 @@ pub enum Block {
         source: String,
         hash: u64,
         problem: Option<String>,
+    },
+    /// A closed SVG fence; validation and rasterization belong to the worker.
+    Svg {
+        source: Arc<str>,
+        hash: u64,
     },
     /// A table of inline cells; every row has a cell per column.
     Table {
@@ -456,6 +465,13 @@ impl Builder {
                             hash,
                             problem,
                         });
+                    } else if language.eq_ignore_ascii_case("svg") && self.fence_closed {
+                        let mut hasher = std::hash::DefaultHasher::new();
+                        ("svg", text.as_str()).hash(&mut hasher);
+                        self.push(Block::Svg {
+                            source: text.into(),
+                            hash: hasher.finish(),
+                        });
                     } else {
                         self.push(Block::Code { language, text });
                     }
@@ -844,6 +860,11 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             hash,
             problem: None,
         } => diagram_panel(source, *hash, diagrams),
+        Block::Svg { source, hash } => {
+            visual_panel(source, *hash, "svg", "svg-switch", diagrams, || {
+                crate::svg::visual(source.clone(), *hash).into_any_element()
+            })
+        }
         Block::Table {
             aligns,
             head,
@@ -919,9 +940,22 @@ const GAP_GUESS: f32 = 6.;
 /// A diagram on a soft panel across the column, with a faint label and a
 /// switch to its source.
 fn diagram_panel(source: &str, hash: u64, diagrams: &Diagrams) -> AnyElement {
+    visual_panel(source, hash, "mermaid", "mermaid-switch", diagrams, || {
+        diagram::canvas(hash, diagrams.group.clone()).into_any_element()
+    })
+}
+
+fn visual_panel(
+    source: &str,
+    hash: u64,
+    label: &'static str,
+    switch_id: &'static str,
+    diagrams: &Diagrams,
+    visual: impl FnOnce() -> AnyElement,
+) -> AnyElement {
     let showing_source = diagrams.sources.contains(&hash);
     let mut switch = div()
-        .id(ElementId::NamedInteger("mermaid-switch".into(), hash))
+        .id(ElementId::NamedInteger(switch_id.into(), hash))
         .px_1()
         .rounded_sm()
         .child(if showing_source { "Diagram" } else { "Source" });
@@ -936,7 +970,7 @@ fn diagram_panel(source: &str, hash: u64, diagrams: &Diagrams) -> AnyElement {
         .justify_between()
         .text_xs()
         .text_color(theme::faint())
-        .child(div().font_family(theme::MONO).child("mermaid"))
+        .child(div().font_family(theme::MONO).child(label))
         .children(diagrams.toggle.is_some().then_some(switch));
     let body = if showing_source {
         div()
@@ -947,7 +981,7 @@ fn diagram_panel(source: &str, hash: u64, diagrams: &Diagrams) -> AnyElement {
             .child(selectable_text(source.trim_end(), diagrams))
             .into_any_element()
     } else {
-        diagram::canvas(hash, diagrams.group.clone()).into_any_element()
+        visual()
     };
     div()
         .w_full()

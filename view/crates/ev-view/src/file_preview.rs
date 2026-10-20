@@ -258,6 +258,7 @@ fn complexity(block: &Block, depth: usize) -> Result<usize, &'static str> {
         Block::Paragraph(text) | Block::Heading(_, text) => text.text.len() + text.spans.len() * 16,
         Block::Code { text, .. } => text.len(),
         Block::Diagram { source, .. } => source.len(),
+        Block::Svg { source, .. } => source.len(),
         Block::Rule => 1,
     };
     if size > 16 * 1024 {

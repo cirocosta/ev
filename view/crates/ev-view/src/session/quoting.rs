@@ -243,6 +243,7 @@ fn block_text(block: &Block, list: Option<usize>) -> String {
         },
         Block::Quote(blocks) => blocks_text(blocks),
         Block::Diagram { source, .. } => source.trim_end().to_string(),
+        Block::Svg { source, .. } => source.trim_end().to_string(),
         Block::Table { head, rows, .. } => std::iter::once(head)
             .chain(rows)
             .map(|row| {
@@ -440,6 +441,15 @@ mod tests {
         assert_eq!(relative("/w/src/a.rs", "/w/"), "src/a.rs");
         assert_eq!(relative("/other/a.rs", "/w"), "/other/a.rs");
         assert_eq!(relative("/wx/a.rs", "/w"), "/wx/a.rs");
+    }
+
+    #[test]
+    fn svg_quotes_original_source() {
+        let blocks = crate::markdown::parse("```svg\n<svg>\n  <text>hello</text>\n</svg>\n```\n");
+        assert_eq!(
+            block_text(&blocks[0], None),
+            "<svg>\n  <text>hello</text>\n</svg>"
+        );
     }
 
     #[test]
