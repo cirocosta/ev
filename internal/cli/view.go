@@ -56,6 +56,11 @@ func (a *app) startViewer(ctx context.Context, path string, args []string, repla
 	env := append(os.Environ(),
 		"EV_STATE="+a.paths.State, "EV_HOME="+a.paths.ConfigDir, "CODEX_HOME="+a.paths.CodexHome,
 	)
+	// local helpers, such as dictation, use this ev even when ev-view was
+	// found on PATH.
+	if exe, err := os.Executable(); err == nil {
+		env = append(env, "EV_BIN="+exe)
+	}
 	if replace {
 		if err := syscall.Exec(path, append([]string{path}, args...), env); err != nil {
 			return fmt.Errorf("cannot start %s: %w", viewerName, err)

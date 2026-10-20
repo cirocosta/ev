@@ -44,9 +44,25 @@ type queueAPI struct {
 
 var queueDevices [nativeQueueSlots]atomic.Pointer[queueDevice]
 
+const (
+	failureSourceCallback int32 = iota + 1
+	failureSourceCapture
+	failureSourceStop
+)
+
 type queueFailure struct {
-	queue atomic.Pointer[queueDevice]
-	ready chan struct{}
+	queue    atomic.Pointer[queueDevice]
+	ready    chan struct{}
+	signaled atomic.Int32
+}
+
+func (f *queueFailure) signal() { f.signalSource(failureSourceCallback) }
+
+// the first source to publish wins; its payload must be stored before signaling.
+func (f *queueFailure) signalSource(source int32) {
+	if f.signaled.CompareAndSwap(0, source) {
+		close(f.ready)
+	}
 }
 
 func newQueueFailure() *queueFailure { return &queueFailure{ready: make(chan struct{})} }
@@ -269,6 +285,6 @@ func (d *queueDevice) enqueueCallback(b *queueBuffer) {
 
 func (d *queueDevice) recordCallbackError(status int32) {
 	if d.callbackError.CompareAndSwap(0, status) && d.failure.queue.CompareAndSwap(nil, d) {
-		close(d.failure.ready)
+		d.failure.signal()
 	}
 }

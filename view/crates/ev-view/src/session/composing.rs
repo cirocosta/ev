@@ -61,7 +61,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         if !draft.trim().is_empty() {
-            let text = composer::stack(self.editor.read(cx).text(), draft);
+            let text = composer::stack(self.editor.read(cx).draft_text(), draft);
             self.set_box(&text, cx);
         }
         if let Some(input) = input {
@@ -82,6 +82,8 @@ impl SessionView {
     pub(super) fn box_events(editor: &Entity<Editor>, cx: &mut Context<Self>) -> [Subscription; 2] {
         [
             cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
+                EditorEvent::Interrupt if view.dictation.is_some() => view.cancel_dictation(cx),
+                _ if view.dictation.is_some() => {}
                 EditorEvent::Pasted => view.attach_pasted(cx),
                 _ if view.slash.items.is_some() => view.slash_key(*e, cx),
                 EditorEvent::Send => view.send(false, false, cx),
@@ -92,6 +94,11 @@ impl SessionView {
             // a change of the box redraws this view, an ancestor of the
             // box, but leaves the transcript pane as it was drawn.
             cx.observe(editor, |view, _, cx| {
+                if view.dictation.is_some()
+                    && !view.editor.read(cx).dictation_is(view.dictation_generation)
+                {
+                    view.cancel_dictation(cx);
+                }
                 view.panes.box_changed();
                 view.edited(cx);
             }),
@@ -113,7 +120,7 @@ impl SessionView {
     /// one, or queued for the next turn. When another client has control,
     /// the reader confirms first, by `take` or by a second Enter.
     pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
-        if self.files.visible {
+        if self.dictation.is_some() || self.files.visible {
             return;
         }
         // a command runs instead; the button that takes control
@@ -214,7 +221,7 @@ impl SessionView {
         if self.transcript.state.seen(&input.id) {
             return;
         }
-        let text = composer::stack(&input.text, self.editor.read(cx).text());
+        let text = composer::stack(&input.text, self.editor.read(cx).draft_text());
         self.editor
             .update(cx, |editor, cx| editor.set_text(&text, cx));
         self.restore_attachments(&input.attachments);
@@ -308,6 +315,9 @@ impl SessionView {
 
     /// Makes the suggestions for what the box holds.
     pub(super) fn suggest(&mut self, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         let text = self.editor.read(cx).text().to_string();
         let (model, effort) = self.picked();
         let choices = commands::Choices {
@@ -361,6 +371,9 @@ impl SessionView {
 
     /// Takes a suggestion: runs its command, or shows its choices.
     pub fn pick_slash(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         let Some(pick) = self
             .slash
             .items
@@ -391,6 +404,9 @@ impl SessionView {
         value: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.dictation.is_some() {
+            return;
+        }
         // starting the voice takes control: it sends what is asked as us.
         let starts_voice = command == Command::Voice
             && matches!(value.as_deref().map(str::trim), None | Some("" | "on"))
@@ -548,7 +564,16 @@ impl SessionView {
         let empty = self.editor.read(cx).text().trim().is_empty()
             && self.draft_count() == 0
             && self.attaching.pending.is_empty();
-        let chips = self.chips(empty);
+        let chips = if self.dictation.is_some() {
+            Chips::None
+        } else {
+            self.chips(empty)
+        };
+        let voice = if self.dictation.is_some() {
+            self.dictation_bar(view)
+        } else {
+            self.voice_bar(view, cx)
+        };
         Composer {
             editor: &self.editor,
             choice: Choice {
@@ -563,12 +588,12 @@ impl SessionView {
             },
             chips,
             attachments: self.attachment_row(view),
-            voice: self.voice_bar(view, cx),
+            voice,
             control: self.control(),
             waiting: self.waiting(),
             notice: self.notice.clone(),
             closed: self.transcript.state.closed,
-            empty,
+            empty: empty || self.dictation.is_some(),
         }
         .render(Box::new(
             cx.listener(|view, _, _, cx| view.send(false, true, cx)),

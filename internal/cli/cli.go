@@ -1,4 +1,4 @@
-// Package cli implements the ev command. Every command is a client of an ev
+// Package cli implements the ev command. Session commands are clients of an ev
 // server: the local one, started on demand, or a remote one.
 package cli
 
@@ -165,6 +165,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		"stop":     a.stop,
 		"remote":   a.remote,
 		"view":     a.view,
+		"dictate":  a.dictate,
 		"version": func(context.Context, []string) error {
 			_, err := fmt.Fprintln(a.io.Out, "ev", a.version)
 			return err
