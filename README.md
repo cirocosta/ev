@@ -25,10 +25,11 @@ Install Go 1.27.1 or newer (see `go.mod`). From a checkout:
 make install
 ```
 
-Put the directory printed by `go env GOBIN` on your `PATH`, or
-`$(go env GOPATH)/bin` when
-`GOBIN` is empty. To try ev without installing it, use `make build`
-and run `bin/ev` instead.
+On macOS with `cargo` on `PATH`, this also builds and installs ev-view
+(see [Install and run](#install-and-run)); `make install INSTALL_VIEW=`
+installs ev alone. Put the directory printed by `go env GOBIN` on your
+`PATH`, or `$(go env GOPATH)/bin` when `GOBIN` is empty. To try ev
+without installing it, use `make build` and run `bin/ev` instead.
 
 ev uses your Codex credentials. Log in once with the Codex CLI
 (`codex login`); ev reads `~/.codex/auth.json` and never writes it. A
@@ -866,10 +867,11 @@ sudo apt-get install build-essential pkg-config libxcb1-dev libxkbcommon-dev lib
 The development packages provide the libraries needed at link time; errors
 such as `unable to find library -lxcb`, `-lxkbcommon`, or `-lxkbcommon-x11`
 mean they are missing. These prerequisites apply to `make view`,
-`make view-run`, and `make view-install`.
+`make view-run`, and `make view-install`. On Linux, `make install`
+installs ev alone; run `make view-install` to add ev-view.
 
 ```sh
-make install view-install  # install ev, then build and install ev-view
+make install               # on macOS, build and install ev-view, then ev
 ev view                    # open the window
 ev view open 3f2a          # start on a session (id prefix)
 ev view sessions           # list sessions of every machine

@@ -1,4 +1,4 @@
-.PHONY: build install test test-short check fmt view view-run view-install view-check view-test view-perf view-perf-baseline
+.PHONY: build install view-skip test test-short check fmt view view-run view-install view-check view-test view-perf view-perf-baseline
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
@@ -6,8 +6,17 @@ GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
 build:
 	go build $(GOFLAGS) -o bin/ev ./cmd/ev
 
-install: view-install
+# install also builds and installs ev-view on macOS (view-install, the
+# dist profile). elsewhere, like the linux servers, it installs ev alone.
+# set INSTALL_VIEW= to skip the viewer, or INSTALL_VIEW=view-install to
+# build it anyway.
+INSTALL_VIEW ?= $(if $(filter Darwin,$(shell uname -s)),$(if $(shell command -v cargo),view-install,view-skip))
+
+install: $(INSTALL_VIEW)
 	go install $(GOFLAGS) ./cmd/ev
+
+view-skip:
+	@echo "skipping ev-view: cargo is not on PATH; install Rust (CONTRIBUTING.md), then run make view-install"
 
 test:
 	go test -race ./...

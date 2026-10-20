@@ -50,8 +50,11 @@ scp /tmp/ev tokyo:.local/bin/ev
 
 Install Rust with [rustup](https://rustup.rs) and add
 `. "$HOME/.cargo/env"` to your shell profile; `make` needs `cargo` on
-`PATH`. Run `make install view-install` in that order, so `ev-view` lands
-beside `ev`. The first release build takes a few minutes. On Linux, install
+`PATH`. On macOS, `make install` builds ev-view with the `dist` profile
+(fat LTO) and installs it beside `ev`; the first build takes about four
+minutes. Elsewhere `make install` installs `ev` alone, so the Linux
+servers never build Rust; run `make view-install` to add the viewer there.
+`make install INSTALL_VIEW=` skips the viewer on macOS. On Linux, install
 the system build prerequisites listed in the README's
 [Install and run](README.md#install-and-run) section before running any
 viewer build or test targets.
