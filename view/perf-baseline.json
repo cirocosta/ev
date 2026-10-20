@@ -408,8 +408,8 @@
       "p99_us": 0,
       "max_us": 1326,
       "samples": 400,
-      "allocs": 41,
-      "instructions": 1655290
+      "allocs": 29,
+      "instructions": 1634650
     },
     "model.update.open": {
       "p50_us": 1201,
@@ -417,8 +417,8 @@
       "p99_us": 1351,
       "max_us": 2070,
       "samples": 400,
-      "allocs": 2024,
-      "instructions": 13906843
+      "allocs": 34,
+      "instructions": 13745368
     },
     "model.update.timeline": {
       "p50_us": 395,
@@ -426,8 +426,8 @@
       "p99_us": 0,
       "max_us": 1510,
       "samples": 400,
-      "allocs": 2128,
-      "instructions": 5938848
+      "allocs": 2118,
+      "instructions": 5940151
     },
     "notify.arrive": {
       "p50_us": 415,
@@ -622,8 +622,8 @@
       "p99_us": 0,
       "max_us": 14123,
       "samples": 5,
-      "allocs": 28605,
-      "instructions": 128510816
+      "allocs": 19605,
+      "instructions": 124540503
     },
     "session.settle": {
       "p50_us": 9203,
