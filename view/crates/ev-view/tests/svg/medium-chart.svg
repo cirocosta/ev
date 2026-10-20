@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="560" viewBox="0 0 480 280">
+ <rect width="480" height="280" fill="#f8fafc"/>
+ <g font-family="IBM Plex Sans" fill="#253349"><text x="32" y="28" font-size="18" font-weight="600">Weekly response latency</text><text x="32" y="48" font-size="12">Median and tail latency, milliseconds</text></g>
+ <g stroke="#d7deea"><path d="M56 76H450M56 116H450M56 156H450M56 196H450M56 236H450"/></g>
+ <g font-family="IBM Plex Mono" font-size="11" fill="#526079" text-anchor="end"><text x="46" y="80">400</text><text x="46" y="120">300</text><text x="46" y="160">200</text><text x="46" y="200">100</text><text x="46" y="240">0</text></g>
+ <g fill="#93b8ec"><path d="M78 236V180H104V236ZM132 236V165H158V236ZM186 236V172H212V236ZM240 236V148H266V236ZM294 236V158H320V236ZM348 236V138H374V236ZM402 236V150H428V236Z"/></g>
+ <path d="M91 130 145 116 199 124 253 96 307 108 361 84 415 100" fill="none" stroke="#7049b7" stroke-width="3" stroke-linejoin="round"/>
+ <g fill="#7049b7"><circle cx="91" cy="130" r="4"/><circle cx="145" cy="116" r="4"/><circle cx="199" cy="124" r="4"/><circle cx="253" cy="96" r="4"/><circle cx="307" cy="108" r="4"/><circle cx="361" cy="84" r="4"/><circle cx="415" cy="100" r="4"/></g>
+ <g font-family="IBM Plex Sans" font-size="12" text-anchor="middle" fill="#253349"><text x="91" y="255">Mon</text><text x="145" y="255">Tue</text><text x="199" y="255">Wed</text><text x="253" y="255">Thu</text><text x="307" y="255">Fri</text><text x="361" y="255">Sat</text><text x="415" y="255">Sun</text></g>
+</svg>

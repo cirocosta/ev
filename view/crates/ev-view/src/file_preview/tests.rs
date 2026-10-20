@@ -55,6 +55,42 @@ fn bounds_mermaid_before_shared_parser() {
 }
 
 #[test]
+fn svg_preparation_restores_shared_source_without_validation() {
+    fn assert_send<T: Send>() {}
+    assert_send::<prepared::Prepared>();
+    let original = markdown::parse("```svg\nnot XML <svg broken\n```")
+        .pop()
+        .unwrap();
+    let Block::Svg { source, hash } = &original else {
+        panic!("closed SVG fence")
+    };
+    let source = source.clone();
+    let hash = *hash;
+    let prepared = prepared::Prepared::take(original);
+    let restored = std::thread::spawn(move || match prepared.restore() {
+        Block::Svg { source, hash } => (source, hash),
+        _ => panic!("restored SVG"),
+    })
+    .join()
+    .unwrap();
+    assert!(std::sync::Arc::ptr_eq(&source, &restored.0));
+    assert_eq!(hash, restored.1);
+    assert_eq!(
+        blocks("> ```SVG\n> not XML <svg broken\n> ```"),
+        markdown::parse("> ```SVG\n> not XML <svg broken\n> ```")
+    );
+}
+
+#[test]
+fn svg_preview_complexity_counts_source_bytes() {
+    let source = "```svg\n<svg/>\n```";
+    let result = blocks(source);
+    assert_eq!(complexity(&result[0], 0), Ok("<svg/>".len()));
+    assert!(prepare(&format!("```svg\n{}\n```", "x".repeat(16 * 1024))).is_ok());
+    assert!(prepare(&format!("```svg\n{}\n```", "x".repeat(16 * 1024 + 1))).is_err());
+}
+
+#[test]
 fn transfers_nested_tables_and_safe_links_without_execution() {
     let source = "> | [safe](https://example.com) |\n> |---|\n> | [unsafe](javascript:alert) |\n\n<script>alert('x')</script>\n\n![alt](https://example.com/image.png)";
     assert_eq!(blocks(source), markdown::parse(source));

@@ -1634,6 +1634,8 @@ dependencies = [
  "image",
  "profiling",
  "pulldown-cmark",
+ "resvg",
+ "roxmltree",
  "serde",
  "serde_json",
  "tracing-core",

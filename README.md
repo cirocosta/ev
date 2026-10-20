@@ -813,6 +813,11 @@ part in them. It follows the system's light or dark appearance; set
   lists, tables, links, and inline code.
 - Mermaid blocks are drawn natively: flowchart, sequence, state, ER, and
   class diagrams. Source switches to the text.
+- Closed `svg` fences show static visuals, prepared in the background and
+  cached as images. Shapes, paths, text, gradients, and clipping are
+  supported; scripts, animation, images, CSS, and external resources are
+  not. Source shows the original SVG, including unsupported content. See
+  [SVG chat visuals](docs/svg-visuals.md) for the supported subset and limits.
 - Turns start folded to one line each, and each run of tool calls to a
   summary such as "7 tool calls, ran 7 commands". Click to open them;
   a turn that starts while you watch opens. Unfold all in the session

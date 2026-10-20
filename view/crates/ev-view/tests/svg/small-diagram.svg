@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="240" viewBox="0 0 320 120">
+ <rect width="320" height="120" rx="12" fill="#f4f6fb"/>
+ <g stroke="#526789" stroke-width="2" fill="none"><path d="M96 60H128M204 60H232"/><path d="m120 55 8 5-8 5m104-10 8 5-8 5"/></g>
+ <g fill="#dbeafe" stroke="#31598c"><rect x="12" y="36" width="84" height="48" rx="8"/><rect x="128" y="36" width="76" height="48" rx="8"/><rect x="232" y="36" width="76" height="48" rx="8"/></g>
+ <g font-family="IBM Plex Sans" font-size="13" text-anchor="middle" fill="#172942"><text x="54" y="65">Prompt</text><text x="166" y="65">Model</text><text x="270" y="65">Answer</text></g>
+</svg>
