@@ -351,7 +351,7 @@ func (m *Manager) resumeManaged(id string) (*Session, error) {
 	}
 	if m.deleting[id] != nil {
 		m.mu.Unlock()
-		return nil, ErrClosed
+		return nil, errDeleting
 	}
 	if s := m.sessions[id]; s != nil {
 		m.mu.Unlock()
