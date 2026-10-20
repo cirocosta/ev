@@ -89,10 +89,9 @@ impl SessionView {
                 EditorEvent::Interrupt => view.escape(cx),
                 EditorEvent::Complete | EditorEvent::Move(_) => {}
             }),
-            cx.observe(editor, |view, _, cx| {
-                view.edited(cx);
-                cx.notify();
-            }),
+            // a change of the box redraws this view, an ancestor of the
+            // box, but leaves the transcript pane as it was drawn.
+            cx.observe(editor, |view, _, cx| view.edited(cx)),
         ]
     }
 

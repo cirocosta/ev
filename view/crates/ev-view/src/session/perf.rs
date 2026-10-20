@@ -254,7 +254,9 @@ fn transcript_scroll(cx: &mut App) -> Vec<Duration> {
     let frames = (0..SCROLL_FRAMES)
         .map(|_| {
             window
-                .update(cx, |view, _, _| view.list.scroll_by(px(-SCROLL_STEP)))
+                .update(cx, |view, _, cx| {
+                    view.scroll_transcript(px(-SCROLL_STEP), cx);
+                })
                 .unwrap();
             bench::draw(cx, window)
         })
@@ -327,7 +329,9 @@ fn diff_scroll(cx: &mut App) -> Vec<Duration> {
     let frames = (0..SCROLL_FRAMES)
         .map(|_| {
             window
-                .update(cx, |view, _, _| view.list.scroll_by(px(-SCROLL_STEP)))
+                .update(cx, |view, _, cx| {
+                    view.scroll_transcript(px(-SCROLL_STEP), cx);
+                })
                 .unwrap();
             bench::draw(cx, window)
         })
@@ -424,9 +428,10 @@ fn comment_toggle(cx: &mut App) -> Vec<Duration> {
         .map(|_| {
             let start = Instant::now();
             window
-                .update(cx, |view, _, _| {
+                .update(cx, |view, _, cx| {
                     view.toggle_draft("diff:c0:5-5");
                     view.relayout(false);
+                    cx.notify();
                 })
                 .unwrap();
             start.elapsed() + bench::draw(cx, window)
@@ -820,7 +825,7 @@ fn markdown_scroll(cx: &mut App) -> Vec<Duration> {
                 SCROLL_STEP
             };
             window
-                .update(cx, |view, _, _| view.list.scroll_by(px(step)))
+                .update(cx, |view, _, cx| view.scroll_transcript(px(step), cx))
                 .unwrap();
             bench::draw(cx, window)
         })
@@ -1478,7 +1483,7 @@ fn images_scroll(cx: &mut App) -> Vec<Duration> {
                 SCROLL_STEP
             };
             window
-                .update(cx, |view, _, _| view.list.scroll_by(px(step)))
+                .update(cx, |view, _, cx| view.scroll_transcript(px(step), cx))
                 .unwrap();
             bench::draw(cx, window)
         })
