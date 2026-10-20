@@ -163,10 +163,11 @@ type Scheduler struct {
 	// Done, when set, hears of each result once it is stored.
 	Done func(Result)
 
-	mu   sync.Mutex
-	runs []time.Time
-	wake chan struct{}
-	once sync.Once
+	execution sync.Mutex
+	mu        sync.Mutex
+	runs      []time.Time
+	wake      chan struct{}
+	once      sync.Once
 }
 
 // Wake asks the scheduler to look for work now rather than at its next
@@ -201,6 +202,10 @@ func (s *Scheduler) Run(ctx context.Context) {
 // Tick runs every routine on the targets that are due, in order, until
 // the budget runs out or ctx ends.
 func (s *Scheduler) Tick(ctx context.Context) {
+	if !s.execution.TryLock() {
+		return
+	}
+	defer s.execution.Unlock()
 	for _, r := range s.Routines {
 		if !s.tick(ctx, r) {
 			return
@@ -231,7 +236,7 @@ func (s *Scheduler) tick(ctx context.Context, r Routine) bool {
 		if !s.spend() {
 			return false
 		}
-		s.run(ctx, r, target, previous)
+		_, _ = s.run(ctx, r, target, previous)
 	}
 	return true
 }
@@ -280,7 +285,12 @@ func (s *Scheduler) spend() bool {
 	return true
 }
 
-func (s *Scheduler) run(ctx context.Context, r Routine, target Target, previous *Result) {
+func (s *Scheduler) run(
+	ctx context.Context,
+	r Routine,
+	target Target,
+	previous *Result,
+) (Result, error) {
 	result := Result{
 		Routine: r.Name(),
 		Target:  target.ID,
@@ -289,9 +299,9 @@ func (s *Scheduler) run(ctx context.Context, r Routine, target Target, previous 
 	}
 	data, err := r.Run(ctx, target, previous)
 	switch {
-	case err != nil && ctx.Err() != nil:
-		// the server stops; the target runs again next time.
-		return
+	case ctx.Err() != nil:
+		// cancellation must not replace the last result.
+		return Result{}, ctx.Err()
 	case err != nil:
 		result.Error = err.Error()
 		if previous != nil {
@@ -300,11 +310,12 @@ func (s *Scheduler) run(ctx context.Context, r Routine, target Target, previous 
 	default:
 		result.Data = data
 	}
-	if err := s.Store.Put(ctx, result); err != nil {
-		s.report(err)
-		return
+	if putErr := s.Store.Put(ctx, result); putErr != nil {
+		s.report(putErr)
+		return Result{}, putErr
 	}
 	if s.Done != nil {
 		s.Done(result)
 	}
+	return result, err
 }
