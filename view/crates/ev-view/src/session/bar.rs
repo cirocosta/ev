@@ -11,7 +11,6 @@ use crate::cards;
 use crate::crumbs::{self, Trail};
 use crate::icons::Icon;
 use crate::theme;
-use crate::tools;
 
 impl SessionView {
     /// Navigation and controls in a window `width` wide.
@@ -164,14 +163,7 @@ impl SessionView {
         // the approval's call in one line, as a listing's hint says it.
         let waiting = match (&state.approval, &state.question) {
             (Some(a), _) => last
-                .and_then(|t| {
-                    t.items.iter().find_map(|item| match item {
-                        ev_protocol::Item::Tool(tool) if tool.call.id == a.call_id => {
-                            Some(tools::hint(&tool.call))
-                        }
-                        _ => None,
-                    })
-                })
+                .and_then(|turn| cards::approval_hint(turn, a))
                 .filter(|h| !h.is_empty())
                 .unwrap_or_else(|| a.tool.clone()),
             (None, Some(q)) => q

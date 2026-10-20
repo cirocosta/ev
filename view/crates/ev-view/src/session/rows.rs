@@ -141,14 +141,14 @@ impl Folds {
 /// built yet, which every layout of open turns needs again.
 #[derive(Default)]
 pub(super) struct ToolCache {
-    views: RefCell<HashMap<(Key, bool), Rc<ToolView>>>,
+    views: RefCell<HashMap<(Key, bool, bool), Rc<ToolView>>>,
     diff_lens: RefCell<HashMap<(Key, bool), usize>>,
 }
 
 impl ToolCache {
     /// Keeps only the entries of calls `keep` accepts.
     pub(super) fn retain(&self, mut keep: impl FnMut(&Key) -> bool) {
-        self.views.borrow_mut().retain(|(key, _), _| keep(key));
+        self.views.borrow_mut().retain(|(key, _, _), _| keep(key));
         self.diff_lens.borrow_mut().retain(|(key, _), _| keep(key));
     }
 
@@ -286,21 +286,37 @@ fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize)) -> Vec<Step>
     all
 }
 
-/// What a tool card shows, from the cache or built once.
+/// What an explicitly inspected test card shows, from the cache or built once.
+#[cfg(test)]
 pub(super) fn tool_view(
     views: &ToolCache,
     key: Key,
     tool: &ev_protocol::ToolCallItem,
 ) -> Rc<ToolView> {
+    tool_view_with(views, key, tool, true)
+}
+
+/// Collapsed MCP cards keep only status; inspection is built on demand.
+pub(super) fn tool_view_with(
+    views: &ToolCache,
+    key: Key,
+    tool: &ev_protocol::ToolCallItem,
+    details: bool,
+) -> Rc<ToolView> {
     let result = tool.result.as_ref();
+    let details = details || !tools::is_mcp(&tool.call);
     views
         .views
         .borrow_mut()
-        .entry((key, result.is_some()))
+        .entry((key, result.is_some(), details))
         .or_insert_with(|| {
             Rc::new(ToolView {
                 status: tools::status(&tool.call, result),
-                body: tools::body(&tool.call, result),
+                body: if details {
+                    tools::body(&tool.call, result)
+                } else {
+                    tools::Body::Text(String::new())
+                },
                 tests: tools::tests(&tool.call, result),
             })
         })
@@ -435,7 +451,7 @@ fn diff_rows(
     let built = views
         .views
         .borrow()
-        .get(&cached)
+        .get(&(key, tool.result.is_some(), true))
         .map(|view| match &view.body {
             tools::Body::Diff(diff) => Some(diff.lines.len()),
             _ => None,
@@ -748,6 +764,50 @@ mod tests {
     use super::super::fixture;
     use super::*;
     use ev_protocol::Event;
+
+    #[test]
+    fn mcp_inspection_is_lazy_cached_and_changes_on_result() {
+        let events = fixture::mcp_session(64 * 1024, false);
+        let call_at = events
+            .iter()
+            .position(|event| {
+                event
+                    .message
+                    .as_ref()
+                    .is_some_and(|message| message.tool_calls.iter().any(|call| call.id == "jira"))
+            })
+            .expect("Jira call");
+        let mut transcript = Transcript::from_events(&events[..=call_at]);
+        let Item::Tool(pending) = transcript.turns().next().unwrap().items[3].clone() else {
+            panic!("Jira call after prompt, discovery and selection");
+        };
+        let cache = ToolCache::default();
+        let key = Key::top(0, 3);
+        let collapsed = tool_view_with(&cache, key, &pending, false);
+        assert!(matches!(&collapsed.body, tools::Body::Text(text) if text.is_empty()));
+        let expanded = tool_view_with(&cache, key, &pending, true);
+        assert!(matches!(&expanded.body, tools::Body::Mcp { output, .. } if output.is_empty()));
+        assert!(Rc::ptr_eq(
+            &expanded,
+            &tool_view_with(&cache, key, &pending, true)
+        ));
+        transcript.push(&events[call_at + 1]);
+        let Item::Tool(done) = &transcript.turns().next().unwrap().items[3] else {
+            panic!("Jira call");
+        };
+        let result = tool_view_with(&cache, key, done, true);
+        assert!(!Rc::ptr_eq(&expanded, &result));
+        assert!(matches!(&result.body, tools::Body::Mcp { output, .. }
+            if !output.is_empty() && output.len() <= 32 * 1024));
+        assert!(Rc::ptr_eq(
+            &result,
+            &tool_view_with(&cache, key, done, true)
+        ));
+        assert!(Rc::ptr_eq(
+            &collapsed,
+            &tool_view_with(&cache, key, &pending, false)
+        ));
+    }
 
     fn rows(
         t: &Transcript,

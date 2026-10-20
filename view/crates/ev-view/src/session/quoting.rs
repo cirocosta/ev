@@ -16,6 +16,30 @@ use crate::tools;
 const QUOTE_CHARS: usize = 300;
 
 impl SessionView {
+    pub(crate) fn copy_mcp_original(
+        &mut self,
+        key: Key,
+        arguments: bool,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let transcript = match key.call {
+            Some(call) => match self.children.get(&call) {
+                Some(child) => &child.transcript,
+                None => return,
+            },
+            None => &self.transcript,
+        };
+        let Some(Entry::Turn(turn)) = transcript.entries.get(key.entry) else {
+            return;
+        };
+        let Some(Item::Tool(tool)) = turn.items.get(key.item) else {
+            return;
+        };
+        if let Some(text) = mcp_original(tool, arguments) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+    }
+
     /// The diff a call shows, if it shows one.
     pub(super) fn diff_at(&self, entry: usize, item: usize) -> Option<Rc<diff::Diff>> {
         let Some(Entry::Turn(turn)) = self.transcript.entries.get(entry) else {
@@ -72,9 +96,14 @@ impl SessionView {
                 review::short(text, QUOTE_CHARS),
             ),
             (Part::Whole, Item::Tool(tool)) => {
-                let what = match tools::body(&tool.call, None) {
-                    tools::Body::Command { command, .. } => command,
-                    _ => tools::exact_hint(&tool.call),
+                let what = if tools::is_mcp(&tool.call) {
+                    // only an explicit review quote includes remote arguments.
+                    tool.call.arguments.to_string()
+                } else {
+                    match tools::body(&tool.call, None) {
+                        tools::Body::Command { command, .. } => command,
+                        _ => tools::exact_hint(&tool.call),
+                    }
                 };
                 (
                     format!("The {} call in turn {n}", tool.call.name),
@@ -179,6 +208,17 @@ impl SessionView {
     }
 }
 
+fn mcp_original(tool: &ev_protocol::ToolCallItem, arguments: bool) -> Option<String> {
+    if !tools::is_mcp(&tool.call) {
+        return None;
+    }
+    if arguments {
+        Some(tool.call.arguments.to_string())
+    } else {
+        tool.result.as_ref().map(|result| result.text.clone())
+    }
+}
+
 /// `path` relative to the session's directory when it is inside it.
 fn relative(path: &str, cwd: &str) -> String {
     let cwd = cwd.trim_end_matches('/');
@@ -226,6 +266,173 @@ fn blocks_text(blocks: &[Block]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
+
+    fn mcp_tool() -> ev_protocol::ToolCallItem {
+        ev_protocol::ToolCallItem {
+            time: "2026-10-20T12:00:00Z".parse().unwrap(),
+            call: ev_protocol::ToolCall {
+                id: "remote".into(),
+                name: "mcp__opaque".into(),
+                arguments: serde_json::json!({"query": "private\n東京", "limit": 7}),
+            },
+            mcp: Some(Box::new(ev_protocol::MCPCall {
+                server: "work".into(),
+                tool: "search".into(),
+            })),
+            result: None,
+            child: None,
+        }
+    }
+
+    fn original_result() -> String {
+        format!("  original\n{}\n\n", "東京 🦀\n".repeat(20_000))
+    }
+
+    fn completed_tool() -> ev_protocol::ToolCallItem {
+        let mut tool = mcp_tool();
+        tool.result = Some(ev_protocol::ToolResult {
+            time: tool.time,
+            text: original_result(),
+            failed: false,
+            interrupted: false,
+            facts: None,
+            run: None,
+        });
+        tool
+    }
+
+    #[test]
+    fn mcp_original_preserves_exact_json_and_unbounded_result() {
+        let tool = completed_tool();
+        assert_eq!(
+            mcp_original(&tool, true).as_deref(),
+            Some("{\"query\":\"private\\n東京\",\"limit\":7}")
+        );
+        assert_eq!(mcp_original(&tool, false), Some(original_result()));
+    }
+
+    #[test]
+    fn mcp_original_pending_and_non_mcp_have_no_result() {
+        let mut tool = mcp_tool();
+        assert_eq!(mcp_original(&tool, false), None);
+        assert_eq!(
+            mcp_original(&tool, true),
+            Some(tool.call.arguments.to_string())
+        );
+        tool.call.name = "shell".into();
+        tool.result = completed_tool().result;
+        assert_eq!(mcp_original(&tool, true), None);
+        assert_eq!(mcp_original(&tool, false), None);
+    }
+
+    fn quoting_view(cx: &mut gpui::TestAppContext) -> gpui::Entity<SessionView> {
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/quoting-test.sock".into()),
+                "test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            let batch = super::super::fixture::mcp_session(0, false)
+                .into_iter()
+                .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
+                .collect();
+            view.apply(batch, cx);
+            view
+        })
+    }
+
+    fn install_tool(view: &mut SessionView) -> Key {
+        let (entry, turn) = view
+            .transcript
+            .entries
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, e)| match e {
+                Entry::Turn(turn) => Some((i, turn)),
+                _ => None,
+            })
+            .unwrap();
+        turn.items[1] = Item::Tool(completed_tool());
+        Key::top(entry, 1)
+    }
+
+    #[gpui::test]
+    fn explicit_mcp_whole_quote_keeps_arguments_but_summaries_do_not(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let view = quoting_view(cx);
+        view.update(cx, |view, _| {
+            let key = install_tool(view);
+            let quote = view
+                .describe(
+                    Spot {
+                        entry: key.entry,
+                        item: key.item,
+                        part: Part::Whole,
+                    },
+                    None,
+                    None,
+                )
+                .unwrap();
+            let tool = mcp_tool();
+            assert_eq!(quote.quote, tool.call.arguments.to_string());
+            assert_eq!(quote.location, "The mcp__opaque call in turn 1");
+            assert_eq!(tools::hint(&tool.call), "MCP call");
+            assert_eq!(tools::exact_hint(&tool.call), "MCP call");
+            assert_eq!(tools::display_hint(&tool), "search on work");
+        });
+    }
+
+    #[gpui::test]
+    fn copy_mcp_original_resolves_top_and_child_keys(cx: &mut gpui::TestAppContext) {
+        let view = quoting_view(cx);
+        let key = view.update(cx, |view, _| {
+            let key = install_tool(view);
+            let mut child = crate::subagent::Child::new("remote".into(), "child".into());
+            child.transcript = view.transcript.clone();
+            view.children.insert((2, 3), child);
+            let Entry::Turn(turn) = &mut view.transcript.entries[key.entry] else {
+                panic!("turn")
+            };
+            let Item::Tool(tool) = &mut turn.items[key.item] else {
+                panic!("tool")
+            };
+            tool.call.arguments = serde_json::json!({"top": "distinct"});
+            tool.result.as_mut().unwrap().text = "top result".into();
+            key
+        });
+        for (key, arguments, expected) in [
+            (key, true, "{\"top\":\"distinct\"}".into()),
+            (key, false, "top result".into()),
+            (
+                Key::child((2, 3), key.entry, key.item),
+                true,
+                mcp_tool().call.arguments.to_string(),
+            ),
+            (
+                Key::child((2, 3), key.entry, key.item),
+                false,
+                original_result(),
+            ),
+        ] {
+            view.update(cx, |view, cx| view.copy_mcp_original(key, arguments, cx));
+            cx.update(|cx| {
+                assert_eq!(
+                    cx.read_from_clipboard().and_then(|item| item.text()),
+                    Some(expected)
+                );
+            });
+        }
+    }
 
     #[test]
     fn paths_read_from_the_session_directory() {

@@ -10,7 +10,7 @@ use gpui::{
 
 use super::rows::{
     DiffLine, DiffRow, Row, Step, TestRow, ToolView, row_entry, run_end, step_quiet, stream_key,
-    tool_view,
+    tool_view_with,
 };
 use super::{Key, SessionView};
 use crate::border;
@@ -254,12 +254,7 @@ impl SessionView {
                 if key.call.is_none() {
                     return card;
                 }
-                // a child's words read quieter and smaller than the parent's.
-                div()
-                    .text_size(px(theme::SMALL))
-                    .text_color(theme::muted())
-                    .child(card)
-                    .into_any_element()
+                child_answer(card)
             }
             Some(Item::Tool(tool)) if top => {
                 let card = self.tool_card(ix, key, tool, view);
@@ -278,7 +273,15 @@ impl SessionView {
                     },
                 };
                 let full = self.folds.full.contains(&key);
-                cards::approval((ix, key, full), approval, decision.as_ref(), answer, view)
+                let label = self.approval_label(key, approval);
+                cards::approval(
+                    (ix, key, full),
+                    approval,
+                    label.as_deref(),
+                    decision.as_ref(),
+                    answer,
+                    view,
+                )
             }
             Some(Item::Question {
                 question, answer, ..
@@ -307,6 +310,17 @@ impl SessionView {
             }
             Some(Item::Note(note)) => cards::note(note),
             None => div().into_any_element(),
+        }
+    }
+
+    fn approval_label(&self, key: Key, approval: &ev_protocol::Approval) -> Option<String> {
+        let transcript = key
+            .call
+            .and_then(|call| self.children.get(&call))
+            .map_or(&self.transcript, |child| &child.transcript);
+        match transcript.entries.get(key.entry) {
+            Some(Entry::Turn(turn)) => cards::approval_label(turn, approval),
+            _ => None,
         }
     }
 
@@ -521,7 +535,7 @@ impl SessionView {
     }
 
     pub(super) fn tool_view(&self, key: Key, tool: &ev_protocol::ToolCallItem) -> Rc<ToolView> {
-        tool_view(&self.tool_views, key, tool)
+        tool_view_with(&self.tool_views, key, tool, self.folds.calls.contains(&key))
     }
 
     pub(super) fn blocks(&self, key: Key, text: &str) -> Rc<Vec<Block>> {
@@ -652,6 +666,15 @@ fn prompt(turn: &Turn) -> &str {
             _ => None,
         })
         .unwrap_or_default()
+}
+
+// a child's words read quieter and smaller than the parent's.
+fn child_answer(card: AnyElement) -> AnyElement {
+    div()
+        .text_size(px(theme::SMALL))
+        .text_color(theme::muted())
+        .child(card)
+        .into_any_element()
 }
 
 /// Calls inside an open run hang from a rule under its chevron.

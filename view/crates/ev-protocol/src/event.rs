@@ -456,6 +456,13 @@ pub struct TurnStart {
     pub id: String,
 }
 
+/// Historical display identity, not an authority to dispatch a call.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MCPCall {
+    pub server: String,
+    pub tool: String,
+}
+
 /// One conversation message: a user message names the input it
 /// delivered, and a tool message reports whether the tool failed.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -467,6 +474,10 @@ pub struct Message {
     pub text: String,
     #[serde(default)]
     pub tool_calls: Vec<ToolCall>,
+    /// Display identity by call id; absent in older logs and never sent
+    /// to the model. Boxed so ordinary messages stay small.
+    #[serde(default, deserialize_with = "mcp_calls")]
+    pub mcp_calls: Option<Box<std::collections::HashMap<String, MCPCall>>>,
     #[serde(default)]
     pub tool_call_id: String,
     #[serde(default)]
@@ -557,6 +568,27 @@ impl Mark {
 /// Whether a number is zero, which serde leaves out.
 pub(crate) fn is_zero<T: Default + PartialEq>(n: &T) -> bool {
     *n == T::default()
+}
+
+// optional display evidence must not make an otherwise usable event unreadable.
+// box the rare map to keep ordinary messages and the event enum small.
+#[allow(clippy::box_collection)]
+fn mcp_calls<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Box<std::collections::HashMap<String, MCPCall>>>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let Some(entries) = value.as_object() else {
+        return Ok(None);
+    };
+    let calls: std::collections::HashMap<_, _> = entries
+        .iter()
+        .filter_map(|(id, value)| {
+            let identity: MCPCall = serde_json::from_value(value.clone()).ok()?;
+            (!identity.server.trim().is_empty() && !identity.tool.trim().is_empty())
+                .then(|| (id.clone(), identity))
+        })
+        .collect();
+    Ok((!calls.is_empty()).then(|| Box::new(calls)))
 }
 
 /// Decodes a list or nothing, so a malformed list never fails its message.

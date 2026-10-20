@@ -501,7 +501,12 @@ fn step_node(
             };
             let target = step.item.map(|item| (entry, item));
             node.target = children.and(target);
-            node.label = format!("{} {}", tool.call.name, tools::hint(&tool.call)).into();
+            let name = if tools::is_mcp(&tool.call) {
+                tools::display_verb(tool)
+            } else {
+                &tool.call.name
+            };
+            node.label = format!("{name} {}", tools::display_hint(tool)).into();
             if step.kind == StepKind::Queued {
                 node.kind = Kind::Queued;
                 node.detail = Detail::Queued { ms };
@@ -600,7 +605,7 @@ fn approval_detail(turn: &Turn, step: &Step, ms: i64) -> String {
     };
     format!(
         "waiting on approval · {} · {} · {} · {outcome}",
-        approval.tool,
+        crate::cards::approval_label(turn, approval).unwrap_or_else(|| approval.tool.clone()),
         approval.effect,
         theme::duration(ms)
     )
@@ -609,8 +614,8 @@ fn approval_detail(turn: &Turn, step: &Step, ms: i64) -> String {
 fn tool_detail(tool: &ToolCallItem, ms: i64) -> String {
     let result = tool.result.as_ref();
     let mut parts = vec![
-        tool.call.name.clone(),
-        tools::hint(&tool.call),
+        tools::display_name(tool),
+        tools::display_hint(tool),
         theme::duration(ms),
         tools::status(&tool.call, result).label(),
     ];
@@ -839,13 +844,16 @@ fn classify(step: &Step, tool: Option<&ToolCallItem>) -> (Kind, &'static str, St
         (StepKind::Queued, _) => (Kind::Queued, "queued", String::new()),
         (StepKind::Tool, None) => (Kind::Tool, "tools", String::new()),
         (StepKind::Tool, Some(tool)) => {
-            let hint: String = tools::hint(&tool.call).chars().take(LABEL_CHARS).collect();
+            let hint: String = tools::display_hint(tool)
+                .chars()
+                .take(LABEL_CHARS)
+                .collect();
             match tool.call.name.as_str() {
                 "shell" => (Kind::Tool, "command", hint),
                 "read_file" | "edit_file" | "write_file" => (Kind::Tool, "files", hint),
                 "glob_files" | "grep_files" => (Kind::Tool, "search", hint),
                 "subagent" => (Kind::Subagent, "subagent", hint),
-                _ => (Kind::Tool, "tools", tool.call.name.clone()),
+                _ => (Kind::Tool, "tools", tools::display_name(tool)),
             }
         }
     }
