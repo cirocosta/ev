@@ -195,6 +195,7 @@ func TestOAuthCallbackStateAndCancellation(t *testing.T) {
 		"https://example.com/authorize",
 		"expected",
 		"https://example.com",
+		nil,
 		func(string) error {
 			resp, e := http.Get(c.redirect() + "?state=wrong&code=evil")
 			if e != nil {
@@ -659,5 +660,25 @@ func TestOAuthResourceMetadataRequiresExactResource(t *testing.T) {
 	defer client.CloseIdleConnections()
 	if _, e := discoverIssuer(context.Background(), client, server.URL+"/mcp"); e == nil {
 		t.Fatal("resource metadata without resource accepted")
+	}
+}
+
+func TestOAuthPastedRedirect(t *testing.T) {
+	gate := &callbackGate{
+		state:  "expected",
+		issuer: "https://example.com",
+		result: make(chan string, 1),
+	}
+	gate.read(strings.NewReader(strings.Join([]string{
+		"not a url",
+		"http://127.0.0.1:1234/auth/callback?state=wrong&code=evil",
+		"  http://127.0.0.1:1234/auth/callback?state=expected&code=good  ",
+		"http://127.0.0.1:1234/auth/callback?state=expected&code=late",
+	}, "\n")))
+	if code := <-gate.result; code != "good" {
+		t.Fatalf("code = %q", code)
+	}
+	if gate.accept("state=expected&code=late") != errCallbackTaken {
+		t.Fatal("second code accepted")
 	}
 }

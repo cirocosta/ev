@@ -1,13 +1,16 @@
 package mcp
 
 import (
+	"bufio"
 	"context"
 	"crypto/subtle"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -30,26 +33,34 @@ func (c *oauthCallback) redirect() string {
 	return "http://" + c.listener.Addr().String() + "/auth/callback"
 }
 
+// fetch waits for the authorization code: from the browser's redirect to
+// the loopback listener, or, when paste is set, from the redirected
+// address typed into the terminal. The paste path signs in a server on
+// another machine, whose loopback the browser cannot reach.
 func (c *oauthCallback) fetch(
 	ctx context.Context,
 	address, state, issuer string,
+	paste io.Reader,
 	present func(string) error,
 ) (string, error) {
-	result := make(chan string, 1)
+	gate := &callbackGate{state: state, issuer: issuer, result: make(chan string, 1)}
 	c.server = &http.Server{
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      5 * time.Second,
 		MaxHeaderBytes:    16 << 10,
-		Handler:           callbackHandler(state, issuer, result),
+		Handler:           gate,
 	}
 	c.done = make(chan struct{})
 	go func() { defer close(c.done); _ = c.server.Serve(c.listener) }()
 	if e := present(address); e != nil {
 		return "", errors.New("OAuth URL presenter failed")
 	}
+	if paste != nil {
+		go gate.read(paste)
+	}
 	select {
-	case code := <-result:
+	case code := <-gate.result:
 		if code == "" {
 			return "", errors.New("OAuth authorization declined")
 		}
@@ -84,28 +95,67 @@ func (c *oauthCallback) close() {
 	}
 }
 
-func callbackHandler(state, issuer string, result chan<- string) http.Handler {
-	var received atomic.Bool
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(r.RequestURI) > 16<<10 || r.Method != "GET" || r.URL.Path != "/auth/callback" {
-			http.Error(w, "Invalid callback", http.StatusBadRequest)
-			return
-		}
-		q, e := url.ParseQuery(r.URL.RawQuery)
-		if e != nil || !validCallback(q, state, issuer) {
-			http.Error(w, "Invalid callback", http.StatusBadRequest)
-			return
-		}
-		code := q.Get("code")
-		if q.Get("error") != "" {
-			code = ""
-		}
-		if !received.CompareAndSwap(false, true) {
-			http.Error(w, "Callback already received", http.StatusConflict)
-			return
-		}
-		result <- code
+// callbackGate accepts the first valid redirect, from either path.
+type callbackGate struct {
+	state, issuer string
+	received      atomic.Bool
+	result        chan string
+}
+
+func callbackHandler(state, issuer string, result chan string) http.Handler {
+	return &callbackGate{state: state, issuer: issuer, result: result}
+}
+
+func (g *callbackGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if len(r.RequestURI) > 16<<10 || r.Method != "GET" || r.URL.Path != "/auth/callback" {
+		http.Error(w, "Invalid callback", http.StatusBadRequest)
+		return
+	}
+	switch g.accept(r.URL.RawQuery) {
+	case errCallbackInvalid:
+		http.Error(w, "Invalid callback", http.StatusBadRequest)
+	case errCallbackTaken:
+		http.Error(w, "Callback already received", http.StatusConflict)
+	default:
 		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(http.StatusOK)
-	})
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "ev received the sign-in. You can close this tab.\n")
+	}
+}
+
+var (
+	errCallbackInvalid = errors.New("invalid OAuth callback")
+	errCallbackTaken   = errors.New("OAuth callback already received")
+)
+
+func (g *callbackGate) accept(rawQuery string) error {
+	q, e := url.ParseQuery(rawQuery)
+	if e != nil || !validCallback(q, g.state, g.issuer) {
+		return errCallbackInvalid
+	}
+	code := q.Get("code")
+	if q.Get("error") != "" {
+		code = ""
+	}
+	if !g.received.CompareAndSwap(false, true) {
+		return errCallbackTaken
+	}
+	g.result <- code
+	return nil
+}
+
+// read takes pasted redirect addresses, one per line, until one is valid.
+// Only the query matters: state still binds it to this sign-in.
+func (g *callbackGate) read(r io.Reader) {
+	lines := bufio.NewScanner(r)
+	lines.Buffer(make([]byte, 0, 4096), 16<<10)
+	for lines.Scan() {
+		u, e := url.Parse(strings.TrimSpace(lines.Text()))
+		if e != nil || u.RawQuery == "" {
+			continue
+		}
+		if g.accept(u.RawQuery) != errCallbackInvalid {
+			return
+		}
+	}
 }

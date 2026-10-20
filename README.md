@@ -458,10 +458,14 @@ ev mcp auth atlassian
 ```
 
 `auth` prints a sign-in URL and waits up to five minutes. Open that URL in
-your browser and approve access. The browser must reach the loopback
-callback on the execution machine. ev uses PKCE and stores its own tokens
-privately; it does not import credentials from another agent. It refreshes
-tokens before sending requests, but never starts sign-in during a tool call.
+your browser and approve access. The provider then redirects the browser
+to a loopback address on the execution machine. When the browser runs on
+another machine (for example, `ssh tokyo ev mcp auth atlassian` from your
+laptop), that last page fails to load: copy its address from the browser
+and paste it into the `auth` terminal. ev uses PKCE and stores its own
+tokens privately (`mcp-auth/` in the profile directory, mode `0600`); it
+does not import credentials from another agent. It refreshes tokens before
+sending requests, but never starts sign-in during a tool call.
 
 Check the connection without calling a remote tool:
 
@@ -472,7 +476,9 @@ ev ask 'Use the Atlassian MCP to fetch Jira issue EXAMPLE-123. Discover the tool
 
 Replace `EXAMPLE-123` with an issue you can access. The model searches with
 `mcp_search`, selects each needed tool with `mcp_select_tool`, and receives
-its callable schema on the next model request. Selection lasts only for
+its callable schema on the next model request, named
+`mcp__SERVER__TOOL` (names that do not fit model tool names are cleaned,
+cut, and suffixed with a short hash). Selection lasts only for
 that turn. Subagents must discover and select their own tools.
 
 ### Configuration and trust
@@ -504,7 +510,9 @@ file yourself, keep its permissions at `0600`. Profile definitions are
 trusted and take precedence over project definitions with the same name.
 
 A project's `.mcp.json` uses the same `servers` envelope and applies only
-to that exact workspace directory. Project definitions require explicit
+to that exact workspace directory. Sessions ignore a `.mcp.json` that ev
+cannot use, such as Claude Code's `mcpServers` file; `ev mcp list` reports
+why as `problem`. Project definitions require explicit
 trust before discovery can start a process or connect to a server:
 
 ```sh
@@ -519,9 +527,12 @@ definition requires another review and approval. Use `trust reject` with
 the current fingerprint to revoke trust. Calls recheck trust,
 configuration, schema, and OAuth login identity after effect approval.
 Every MCP call uses ev's ordinary effect approval policy, even if the
-server labels its tool read-only. Full-access sessions still bypass
+server labels its tool read-only; the approval shows the call's arguments. Full-access sessions still bypass
 individual effect approval. Trusting a stdio server permits it to run
 code on the execution machine and inherit the session's command environment.
+Trust covers the definition, not the files it runs: a definition such as
+`node server.js` runs whatever `server.js` holds when a turn starts it.
+Discovery starts trusted servers without asking; calls ask.
 Bare commands use that environment's `PATH`, with the server's `env` overrides.
 Empty and `.` PATH entries are ignored; use an explicit path to run a workspace
 executable. Relative PATH entries resolve from the workspace.
@@ -551,9 +562,10 @@ permissions at the provider.
 
 `--remote NAME` supports only the redacted list. Inspection, mutations,
 and probes require the execution machine's local Unix socket. Run `auth`
-and `logout` in a terminal on that machine, without `--remote`; for a
-remote browser, arrange an SSH forward for a fixed `callback_port`. The
-remote host needs its own configuration and credentials.
+and `logout` in a terminal on that machine (over SSH is fine), without
+`--remote`; paste the redirected address as described above, or forward a
+fixed `callback_port` over SSH. The remote host needs its own
+configuration and credentials.
 
 Remote descriptions and results are untrusted data, not instructions.
 Text and structured JSON results enter the ordinary session log; do not

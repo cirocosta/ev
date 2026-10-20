@@ -78,13 +78,22 @@ func (a *app) mcpAuth(ctx context.Context, o mcpOptions, args []string) error {
 		Config: mcp.Config{ProfileDir: a.paths.ConfigDir, Workspace: o.cwd},
 		Getenv: a.io.Getenv,
 	}
+	if a.io.In != nil {
+		auth.Paste = a.io.In
+	}
 	if args[0] == "logout" {
 		return auth.Logout(ctx, args[1])
 	}
-	return auth.Login(ctx, args[1], func(address string) error {
-		_, err := fmt.Fprintln(a.io.Out, "Open this URL to sign in:\n"+address)
+	err := auth.Login(ctx, args[1], func(address string) error {
+		_, err := fmt.Fprintf(a.io.Out, "Open this URL to sign in:\n%s\n\n"+
+			"If the browser runs on another machine, its last page fails to load:\n"+
+			"paste that page's address here and press Enter.\n", address)
 		return err
 	})
+	if err == nil {
+		_, err = fmt.Fprintf(a.io.Out, "Signed in to %s.\n", args[1])
+	}
+	return err
 }
 
 func (a *app) mcpManagement(ctx context.Context, o mcpOptions, args []string) error {
