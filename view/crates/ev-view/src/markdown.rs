@@ -1000,7 +1000,6 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         .collect();
     // one shared copy of the text serves both the drawing and a copy.
     let shared = SharedString::from(inline.text.clone());
-    // take the join now: code text builds its element at layout.
     let selection = diagrams
         .selection
         .clone()
@@ -1026,18 +1025,19 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
     let clicks = clicks(inline, diagrams.refs.as_ref(), diagrams.selection.as_ref());
     let source = inline.text.clone();
     let fills = code.clone();
+    // hold the text's place in reading order: its element is built at layout.
+    let selection =
+        selection.map(|(join, selection)| (selection.reserve(shared.clone(), join), selection));
     let text = code_text::CodeText::new(fills, move |style| {
         let runs = code_runs(&source, style, &highlights, &code);
-        let text = StyledText::new(shared.clone()).with_runs(runs);
+        let text = StyledText::new(shared).with_runs(runs);
         let layout = text.layout().clone();
         let element = match clicks {
             Some(clicks) => clicks.attach(text),
             None => text.into_any_element(),
         };
-        let element = match &selection {
-            Some((join, selection)) => {
-                selection.styled(shared.clone(), element, layout.clone(), *join)
-            }
+        let element = match selection {
+            Some((slot, selection)) => selection.place(slot, element, layout.clone()),
             None => element,
         };
         (element, layout)

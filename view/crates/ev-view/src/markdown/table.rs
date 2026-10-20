@@ -447,15 +447,17 @@ fn filled(
     let content = SharedString::from(cell.text.clone());
     let text = cell_text(cell, content.clone(), base, color);
     let clicks = super::clicks(cell, None, selection);
-    let selection = selection.cloned();
+    // hold the cell's place in reading order: its element is built at layout.
+    let selection =
+        selection.map(|selection| (selection.reserve(content, join), selection.clone()));
     super::code_text::CodeText::new(code, move |_| {
         let layout = text.layout().clone();
         let child = match clicks {
             Some(clicks) => clicks.attach(text),
             None => text.into_any_element(),
         };
-        let child = match &selection {
-            Some(selection) => selection.styled(content, child, layout.clone(), join),
+        let child = match selection {
+            Some((slot, selection)) => selection.place(slot, child, layout.clone()),
             None => child,
         };
         (child, layout)
