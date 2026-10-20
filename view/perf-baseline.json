@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes and inspector.skills cases added provisionally",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally",
   "cases": {
     "changes.open": {
       "p50_us": 2731,
@@ -194,6 +194,15 @@
       "max_us": 625,
       "samples": 200,
       "allocs": 620
+    },
+    "explorer.badges": {
+      "p50_us": 2522,
+      "p95_us": 2588,
+      "p99_us": 2695,
+      "max_us": 2706,
+      "samples": 200,
+      "allocs": 53315,
+      "provisional": true
     },
     "explorer.flatten": {
       "p50_us": 1925,
