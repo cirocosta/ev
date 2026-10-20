@@ -258,7 +258,11 @@ func TestGitDirectorySubstitutionOmitsDecorations(t *testing.T) {
 				}
 				bin := t.TempDir()
 				script := "#!/bin/sh\nif [ \"$5\" = '" + command + "' ]; then /bin/mv '" + root + "' '" + root + "-original'; /bin/ln -s '" + other + "' '" + root + "'; fi\nif [ \"$5\" = rev-parse ]; then printf '\\n'; else printf '?? file\\000'; fi\n"
-				if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+				if err := os.WriteFile(
+					filepath.Join(bin, "git"),
+					[]byte(script),
+					0o700,
+				); err != nil {
 					t.Fatal(err)
 				}
 				t.Setenv("PATH", bin)
