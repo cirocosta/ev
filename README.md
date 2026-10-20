@@ -831,7 +831,7 @@ make check       # go vet and golangci-lint
 make view-test   # ev-view tests
 make view-check  # rustfmt and clippy, with warnings as errors
 make view-perf   # ev-view frame times against view/perf-baseline.json
-make view        # build view/target/release/ev-view
+make view        # build view/target/dist/ev-view, as installed
 make view-run    # build and open ev-view from the checkout
 ```
 

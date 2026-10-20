@@ -41,3 +41,11 @@ crc32fast = { opt-level = 3 }
 simd-adler32 = { opt-level = 3 }
 zune-jpeg = { opt-level = 3 }
 image-webp = { opt-level = 3 }
+
+# what `make view` builds and installs: one optimization unit across all
+# crates, for frames 3-10% faster than release, at minutes per build.
+# release stays quick to build for tests and perf runs.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
