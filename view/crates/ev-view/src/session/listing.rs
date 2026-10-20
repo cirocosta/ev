@@ -226,6 +226,18 @@ impl SessionView {
         cx.notify();
     }
 
+    pub(crate) fn toggle_skills(
+        &mut self,
+        entry: usize,
+        group: crate::cards::skills::Group,
+        cx: &mut Context<Self>,
+    ) {
+        flip(&mut self.folds.skills, (entry, group));
+        self.at_tail.set(false);
+        self.relayout_from(false, entry);
+        cx.notify();
+    }
+
     pub fn toggle_setup(&mut self, entry: usize, cx: &mut Context<Self>) {
         flip(&mut self.folds.setup, entry);
         self.relayout_from(false, entry);
@@ -397,5 +409,163 @@ mod tests {
                 }
             });
         }
+    }
+    struct CatalogList(gpui::Entity<SessionView>);
+
+    impl gpui::Render for CatalogList {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div()
+                .flex()
+                .flex_col()
+                .w(px(600.))
+                .h(px(300.))
+                .child(self.0.read(cx).transcript_list(&self.0))
+        }
+    }
+
+    fn large_catalog(cx: &mut gpui::TestAppContext) -> gpui::Entity<SessionView> {
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            let time = chrono::Utc::now().fixed_offset();
+            view.transcript
+                .entries
+                .push(Entry::Setup(Box::new(ev_protocol::Setup {
+                    start: time,
+                    end: Some(time),
+                    repository: String::new(),
+                    base_ref: String::new(),
+                    path: "/work".into(),
+                    branch: String::new(),
+                    commit: String::new(),
+                    failed: false,
+                    error: None,
+                    skills: (0..200)
+                        .map(|i| ev_protocol::Skill {
+                            name: format!("skill-{i}"),
+                            description: "Useful skill metadata".into(),
+                            path: format!(
+                                "{}/skill-{i}/SKILL.md",
+                                if i < 100 { "/work" } else { "/global" }
+                            ),
+                        })
+                        .collect(),
+                })));
+            for i in 0..30 {
+                view.transcript.entries.push(Entry::Turn(ev_protocol::Turn {
+                    id: format!("turn-{i}"),
+                    start: time,
+                    end: None,
+                    items: Vec::new(),
+                    calls: Vec::new(),
+                }));
+            }
+            view.folds.setup.insert(0);
+            view.at_tail.set(false);
+            view.relayout(false);
+            view
+        })
+    }
+
+    #[test]
+    fn catalog_list_keeps_disclosure_visible_after_expansion_tab_and_collapse() {
+        use crate::cards::skills::Group;
+        let mut cx = gpui::TestAppContext::single();
+        let view = large_catalog(&mut cx);
+        let (_, visual) = cx.add_window_view(|_, cx| {
+            cx.observe(&view, |_, _, cx| cx.notify()).detach();
+            CatalogList(view.clone())
+        });
+        let draw = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|window, cx| window.draw(cx).clear());
+        };
+        let visible = |visual: &mut gpui::VisualTestContext, selector| {
+            let bounds = visual
+                .debug_bounds(selector)
+                .expect("retained control is rendered");
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(300.),
+                "{selector} must be visible: {bounds:?}"
+            );
+        };
+        draw(visual);
+        visual.update(|window, _| {
+            window.focus_next();
+        });
+        draw(visual);
+        visual.update(|window, _| {
+            window.focus_next();
+        });
+        draw(visual);
+        visible(visual, "skill-toggle-Project");
+        let project_top = visual.debug_bounds("skill-toggle-Project").unwrap().top();
+        visual.simulate_keystrokes("enter");
+        draw(visual);
+        visible(visual, "skill-toggle-Project");
+        assert_eq!(
+            visual.debug_bounds("skill-toggle-Project").unwrap().top(),
+            project_top,
+            "expansion leaves the first newly shown entries below the control"
+        );
+        view.read_with(visual, |v, _| {
+            assert!(v.folds.skills.contains(&(0, Group::Project)));
+        });
+        visual.update(|window, _| window.focus_next());
+        draw(visual);
+        visible(visual, "skill-toggle-Global");
+        visual.simulate_keystrokes("enter");
+        draw(visual);
+        visible(visual, "skill-toggle-Global");
+        view.update(visual, |v, cx| {
+            v.list.scroll_to(ListOffset {
+                item_ix: 1,
+                offset_in_item: px(4000.),
+            });
+            cx.notify();
+        });
+        draw(visual);
+        view.update(visual, |v, cx| v.toggle_skills(0, Group::Project, cx));
+        draw(visual);
+        assert_eq!(
+            view.read_with(visual, |v, _| v.list.logical_scroll_top().item_ix),
+            1,
+            "collapse must keep the setup catalog, not jump into following turns"
+        );
+        visible(visual, "skill-toggle-Project");
+        view.update(visual, |v, cx| {
+            v.list.scroll_to(ListOffset {
+                item_ix: 1,
+                offset_in_item: px(4000.),
+            });
+            cx.notify();
+        });
+        draw(visual);
+        view.read_with(visual, |v, _| {
+            assert!(v.list.logical_scroll_top().offset_in_item > px(3000.));
+        });
+        view.update(visual, |v, cx| v.toggle_skills(0, Group::Global, cx));
+        draw(visual);
+        assert_eq!(
+            view.read_with(visual, |v, _| v.list.logical_scroll_top().item_ix),
+            1,
+            "collapsing the last large group must not jump into following turns"
+        );
+        visible(visual, "skill-toggle-Global");
     }
 }

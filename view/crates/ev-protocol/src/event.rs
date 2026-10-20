@@ -1269,13 +1269,24 @@ pub struct WorkspaceBase {
     pub commit: String,
 }
 
-/// The completed workspace binding. Discovery context is not viewer content.
+/// A discovered skill's metadata, not its instructions or resources.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(default)]
+pub struct Skill {
+    pub name: String,
+    pub description: String,
+    pub path: String,
+}
+
+/// The completed workspace binding and the catalog available to its agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct WorkspaceReady {
     pub id: String,
     pub path: String,
     pub branch: String,
     pub commit: String,
+    #[serde(default)]
+    pub skills: Vec<Skill>,
 }
 
 /// How far a managed workspace's provisioning has come, as a session

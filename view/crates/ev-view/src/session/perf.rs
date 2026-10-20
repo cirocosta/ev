@@ -24,6 +24,7 @@ use crate::{flame, summary, tools};
 pub const CASES: &[Case] = &[
     // opening a long session should feel instant.
     Case::new("model.load", 150_000, load),
+    Case::new("model.skills_catalog", 4_000, skills_catalog),
     // the replay that opening it feeds the view: fold, rows and summary.
     Case::new("session.open", 150_000, session_open),
     // the replay's NDJSON decoded into events, as a follow reads it.
@@ -157,6 +158,37 @@ fn session_decode(_: &mut App) -> Vec<Duration> {
             let took = start.elapsed();
             black_box(events);
             took
+        })
+        .collect()
+}
+
+fn skills_catalog(_: &mut App) -> Vec<Duration> {
+    let setup = ev_protocol::Setup {
+        start: chrono::Utc::now().fixed_offset(),
+        end: None,
+        repository: String::new(),
+        base_ref: String::new(),
+        path: "/work".into(),
+        branch: String::new(),
+        commit: String::new(),
+        failed: false,
+        error: None,
+        skills: (0..2_000)
+            .map(|i| ev_protocol::Skill {
+                name: format!("skill-{i}"),
+                description: "Available recorded metadata".into(),
+                path: format!(
+                    "{}/skills/skill-{i}/SKILL.md",
+                    if i % 2 == 0 { "/work" } else { "/global" }
+                ),
+            })
+            .collect(),
+    };
+    (0..10)
+        .map(|_| {
+            let start = Instant::now();
+            black_box(crate::cards::skills::groups(&setup));
+            start.elapsed()
         })
         .collect()
 }
