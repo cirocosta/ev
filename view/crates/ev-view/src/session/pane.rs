@@ -64,7 +64,9 @@ impl Panes {
         };
         let bar = pane(|view, _, window, cx| {
             let width = f32::from(window.viewport_size().width);
-            view.bar(view.title(), width, cx).into_any_element()
+            view.bar(view.title(), width, cx)
+                .w_full()
+                .into_any_element()
         });
         let transcript = pane(|view, entity, _, _| {
             // a cached view's root lays out as a block: fill it, and let
