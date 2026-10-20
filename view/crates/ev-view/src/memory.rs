@@ -10,7 +10,8 @@ use ev_client::{Client, FactChange, FactDraft, MemoryList, Proposal, Tidy};
 use ev_protocol::{Fact, LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION, MemoryUse, Time, Version};
 use gpui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
-    IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, prelude::*, px,
+    IntoElement, ListAlignment, ListState, ParentElement, Render, Styled, Subscription, Task,
+    Window, div, prelude::*, px,
 };
 
 use crate::cards::{self, clickable};
@@ -684,49 +685,99 @@ pub fn session_rows(
     rows
 }
 
-impl Render for MemoryPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.renders += 1;
+/// A part of a panel, in the order it draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    Proposal(usize),
+    Nothing,
+    Row(usize),
+    More(usize),
+    Undo,
+    Error,
+    Add,
+}
+
+impl Part {
+    /// What the part shows, for telling which parts a change moved.
+    fn key<'a>(&self, panel: &'a MemoryPanel) -> (&Self, Option<&'a str>) {
+        let id = match self {
+            Part::Proposal(i) => panel.proposals.get(*i).map(|p| p.id.as_str()),
+            Part::Row(i) => panel.rows.get(*i).map(|r| r.fact.id.as_str()),
+            _ => None,
+        };
+        (self, id)
+    }
+}
+
+impl MemoryPanel {
+    /// What the panel draws, in order.
+    fn parts(&self) -> Vec<Part> {
+        let mut parts: Vec<Part> = (0..self.proposals.len()).map(Part::Proposal).collect();
+        let shown = &self.rows;
+        if shown.is_empty() && self.current.is_some() {
+            parts.push(Part::Nothing);
+        }
+        let limit = if self.all { usize::MAX } else { SHOWN };
+        parts.extend((0..shown.len().min(limit)).map(Part::Row));
+        if shown.len() > limit {
+            parts.push(Part::More(shown.len() - limit));
+        }
+        if self.undo.is_some() {
+            parts.push(Part::Undo);
+        }
+        if self.error.is_some() {
+            parts.push(Part::Error);
+        }
+        if self.current.is_some() {
+            parts.push(Part::Add);
+        }
+        parts
+    }
+
+    fn part(&self, part: &Part, now: Time, view: &Entity<Self>) -> AnyElement {
+        match part {
+            Part::Proposal(i) => self.proposal(&self.proposals[*i], view),
+            Part::Nothing => note(match self.scope {
+                Scope::Session(_) => "This session used no memory yet.",
+                _ => "Nothing remembered yet.",
+            }),
+            Part::Row(i) => self.row(&self.rows[*i], now, view),
+            Part::More(hidden) => more_row(*hidden, view),
+            Part::Undo => self
+                .undo
+                .as_ref()
+                .map_or_else(|| div().into_any_element(), |u| undo_row(&u.fact, view)),
+            Part::Error => div()
+                .text_xs()
+                .text_color(theme::danger())
+                .children(self.error.clone())
+                .into_any_element(),
+            Part::Add => self.add_row(view),
+        }
+    }
+
+    /// Focuses the editor that asked for it.
+    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editing) = self.editing.as_mut()
             && std::mem::take(&mut editing.take_focus)
         {
             gpui::Focusable::focus_handle(editing.editor.read(cx), cx).focus(window);
         }
+    }
+}
+
+impl Render for MemoryPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        self.take_focus(window, cx);
         let view = cx.entity();
         let now = chrono::Utc::now().fixed_offset();
-        let shown = &self.rows;
-        let mut body = div().flex().flex_col().gap_1();
-        for p in &self.proposals {
-            body = body.child(self.proposal(p, &view));
-        }
-        if shown.is_empty() && self.current.is_some() {
-            body = body.child(note(match self.scope {
-                Scope::Session(_) => "This session used no memory yet.",
-                _ => "Nothing remembered yet.",
-            }));
-        }
-        let limit = if self.all { usize::MAX } else { SHOWN };
-        for row in shown.iter().take(limit) {
-            body = body.child(self.row(row, now, &view));
-        }
-        if shown.len() > limit {
-            body = body.child(more_row(shown.len() - limit, &view));
-        }
-        if let Some(undo) = &self.undo {
-            body = body.child(undo_row(&undo.fact, &view));
-        }
-        if let Some(error) = &self.error {
-            body = body.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::danger())
-                    .child(error.clone()),
-            );
-        }
-        if self.current.is_some() {
-            body = body.child(self.add_row(&view));
-        }
-        body
+        let parts = self.parts();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(parts.iter().map(|part| self.part(part, now, &view)))
     }
 }
 
@@ -1203,11 +1254,16 @@ fn undo_row(fact: &Fact, view: &Entity<MemoryPanel>) -> AnyElement {
 }
 
 /// A project's memory as a page of its own, in place of a session: what
-/// every session in a checkout of the project starts with.
+/// every session in a checkout of the project starts with. Its list
+/// draws only the facts in view.
 pub struct ProjectMemory {
     pub key: String,
     panel: Entity<MemoryPanel>,
-    _events: Subscription,
+    /// The panel's parts as the list last counted them, by what each
+    /// shows.
+    parts: Vec<(Part, Option<String>)>,
+    list: ListState,
+    _events: [Subscription; 2],
 }
 
 impl EventEmitter<OpenSource> for ProjectMemory {}
@@ -1219,17 +1275,110 @@ impl ProjectMemory {
             panel.project.clone_from(&key);
             panel
         });
-        let events = cx.subscribe(&panel, |_, _, open: &OpenSource, cx| cx.emit(open.clone()));
-        Self {
+        Self::with_panel(key, panel, cx)
+    }
+
+    fn with_panel(key: String, panel: Entity<MemoryPanel>, cx: &mut Context<Self>) -> Self {
+        let events = [
+            cx.subscribe(&panel, |_, _, open: &OpenSource, cx| cx.emit(open.clone())),
+            cx.observe(&panel, |page, _, cx| {
+                page.sync(cx);
+                cx.notify();
+            }),
+        ];
+        let mut page = Self {
             key,
             panel,
+            parts: Vec::new(),
+            list: ListState::new(1, ListAlignment::Top, px(400.)),
             _events: events,
+        };
+        page.sync(cx);
+        page
+    }
+
+    /// Has the list measure again the parts that changed, after the
+    /// description.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let panel = self.panel.read(cx);
+        let parts: Vec<(Part, Option<String>)> = panel
+            .parts()
+            .into_iter()
+            .map(|part| {
+                let id = part.key(panel).1.map(str::to_string);
+                (part, id)
+            })
+            .collect();
+        let old = &self.parts;
+        let prefix = old.iter().zip(&parts).take_while(|(a, b)| a == b).count();
+        let room = old.len().min(parts.len()) - prefix;
+        let suffix = old
+            .iter()
+            .rev()
+            .zip(parts.iter().rev())
+            .take(room)
+            .take_while(|(a, b)| a == b)
+            .count();
+        if prefix + suffix != old.len() || old.len() != parts.len() {
+            let range = 1 + prefix..1 + old.len() - suffix;
+            self.list.splice(range, parts.len() - prefix - suffix);
         }
+        self.parts = parts;
+    }
+
+    /// The list's item `ix`: the description, then the panel's parts, in
+    /// the page's centered column.
+    fn item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let column = div()
+            .w_full()
+            .max_w(px(theme::MEASURE))
+            .mx_auto()
+            .flex()
+            .flex_col();
+        let column = if ix == 0 {
+            column.child(div().text_sm().text_color(theme::faint()).child(format!(
+                "Facts every session in {} starts with, on every machine.",
+                self.key
+            )))
+        } else {
+            let view = self.panel.clone();
+            let now = chrono::Utc::now().fixed_offset();
+            let panel = self.panel.read(cx);
+            let part = self.parts.get(ix - 1).map_or_else(
+                || div().into_any_element(),
+                |(part, _)| panel.part(part, now, &view),
+            );
+            // the gaps of the column the parts once stacked in.
+            column
+                .pt(px(if ix == 1 { 12. } else { 4. }))
+                .text_sm()
+                .child(part)
+        };
+        // the list lays its items out apart from the window's text style,
+        // and its own padding would not scroll.
+        div()
+            .w_full()
+            .px_8()
+            .when(ix == 0, Styled::pt_8)
+            .when(ix == self.parts.len(), Styled::pb_12)
+            .font_family(theme::SANS)
+            .text_color(theme::text())
+            .child(column)
+            .into_any_element()
     }
 }
 
 impl Render for ProjectMemory {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.panel
+            .update(cx, |panel, cx| panel.take_focus(window, cx));
+        let page = cx.entity().downgrade();
+        let items = gpui::list(self.list.clone(), move |ix, _, cx| {
+            page.update(cx, |page, cx| page.item(ix, cx))
+                .unwrap_or_else(|_| div().into_any_element())
+        })
+        .with_sizing_behavior(gpui::ListSizingBehavior::Auto)
+        .size_full();
         div()
             .size_full()
             .flex()
@@ -1257,28 +1406,9 @@ impl Render for ProjectMemory {
                     .id("memory-page")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .border_t_1()
                     .border_color(theme::border())
-                    .px_8()
-                    .pt_8()
-                    .pb_12()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(theme::MEASURE))
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(div().text_sm().text_color(theme::faint()).child(format!(
-                                "Facts every session in {} starts with, on every machine.",
-                                self.key
-                            )))
-                            .child(div().text_sm().child(self.panel.clone())),
-                    ),
+                    .child(items),
             )
     }
 }
