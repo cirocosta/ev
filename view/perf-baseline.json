@@ -21,6 +21,14 @@
       "max_us": 2826,
       "samples": 120
     },
+    "composer.type": {
+      "p50_us": 395,
+      "p95_us": 412,
+      "p99_us": 428,
+      "max_us": 450,
+      "samples": 120,
+      "provisional": true
+    },
     "delegation.long": {
       "p50_us": 110,
       "p95_us": 113,
@@ -410,6 +418,14 @@
       "samples": 200,
       "provisional": true
     },
+    "window.halo": {
+      "p50_us": 649,
+      "p95_us": 690,
+      "p99_us": 701,
+      "max_us": 701,
+      "samples": 60,
+      "provisional": true
+    },
     "window.open": {
       "p50_us": 5209,
       "p95_us": 6526,
@@ -435,6 +451,14 @@
       "p95_us": 7708,
       "max_us": 7708,
       "samples": 10
+    },
+    "window.type": {
+      "p50_us": 653,
+      "p95_us": 673,
+      "p99_us": 719,
+      "max_us": 815,
+      "samples": 120,
+      "provisional": true
     }
   }
 }
