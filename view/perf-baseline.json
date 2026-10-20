@@ -650,8 +650,8 @@
       "p99_us": 0,
       "max_us": 1868,
       "samples": 60,
-      "allocs": 4008,
-      "instructions": 15250781
+      "allocs": 3908,
+      "instructions": 15181762
     },
     "sidebar.first_frame": {
       "p50_us": 8236,
@@ -659,8 +659,8 @@
       "p99_us": 0,
       "max_us": 8961,
       "samples": 5,
-      "allocs": 5693,
-      "instructions": 70529472
+      "allocs": 5593,
+      "instructions": 70285070
     },
     "sidebar.folded": {
       "p50_us": 811,
@@ -686,8 +686,8 @@
       "p99_us": 0,
       "max_us": 1041,
       "samples": 60,
-      "allocs": 3395,
-      "instructions": 10880189
+      "allocs": 3295,
+      "instructions": 10807822
     },
     "sidebar.placing": {
       "p50_us": 1177,
@@ -695,8 +695,8 @@
       "p99_us": 0,
       "max_us": 1577,
       "samples": 60,
-      "allocs": 3813,
-      "instructions": 13854930,
+      "allocs": 3713,
+      "instructions": 13784403,
       "provisional": true
     },
     "sidebar.resize": {
@@ -705,8 +705,8 @@
       "p99_us": 0,
       "max_us": 4783,
       "samples": 100,
-      "allocs": 11372,
-      "instructions": 40804159,
+      "allocs": 11223,
+      "instructions": 40634487,
       "provisional": true
     },
     "sidebar.routines": {
@@ -715,8 +715,8 @@
       "p99_us": 0,
       "max_us": 1185,
       "samples": 60,
-      "allocs": 3443,
-      "instructions": 11101564,
+      "allocs": 3343,
+      "instructions": 11034970,
       "provisional": true
     },
     "sidebar.scroll": {
@@ -725,8 +725,8 @@
       "p99_us": 0,
       "max_us": 1221,
       "samples": 100,
-      "allocs": 3461,
-      "instructions": 11335389
+      "allocs": 3357,
+      "instructions": 11275959
     },
     "sidebar.thousand": {
       "p50_us": 1564,
@@ -734,8 +734,8 @@
       "p99_us": 0,
       "max_us": 2004,
       "samples": 60,
-      "allocs": 3591,
-      "instructions": 12511814,
+      "allocs": 3415,
+      "instructions": 12362185,
       "provisional": true
     },
     "table.layout": {
@@ -888,8 +888,8 @@
       "p99_us": 0,
       "max_us": 7708,
       "samples": 10,
-      "allocs": 8376,
-      "instructions": 31651455
+      "allocs": 8276,
+      "instructions": 31524728
     },
     "window.type": {
       "p50_us": 653,
