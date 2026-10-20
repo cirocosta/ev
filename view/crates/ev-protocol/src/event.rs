@@ -4,6 +4,83 @@ use serde::{Deserialize, Serialize};
 /// A point in time as the server writes it: RFC 3339 with an offset.
 pub type Time = DateTime<FixedOffset>;
 
+/// Decodes a [`Time`] as chrono does, reading the shape the server
+/// writes (`2026-10-18T22:21:56.587848+02:00`, or `Z`) without chrono's
+/// general parser; anything else goes through chrono.
+fn server_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Time, D::Error> {
+    struct Visitor;
+    impl serde::de::Visitor<'_> for Visitor {
+        type Value = Time;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an RFC 3339 formatted date and time string")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Time, E> {
+            match parse_server_time(s.as_bytes()) {
+                Some(time) => Ok(time),
+                None => s.parse().map_err(E::custom),
+            }
+        }
+    }
+    d.deserialize_str(Visitor)
+}
+
+/// Parses `YYYY-MM-DDTHH:MM:SS[.F]` with 1 to 9 fraction digits and a
+/// `Z` or `+HH:MM` offset, or `None` for any other text.
+fn parse_server_time(s: &[u8]) -> Option<Time> {
+    use chrono::{NaiveDate, NaiveTime, TimeZone};
+    fn num(s: &[u8]) -> Option<u32> {
+        s.iter().try_fold(0u32, |n, &b| {
+            b.is_ascii_digit().then(|| n * 10 + u32::from(b - b'0'))
+        })
+    }
+    if s.len() < 20
+        || s[4] != b'-'
+        || s[7] != b'-'
+        || s[10] != b'T'
+        || s[13] != b':'
+        || s[16] != b':'
+    {
+        return None;
+    }
+    let date = NaiveDate::from_ymd_opt(
+        i32::try_from(num(&s[..4])?).ok()?,
+        num(&s[5..7])?,
+        num(&s[8..10])?,
+    )?;
+    let (hour, minute, second) = (num(&s[11..13])?, num(&s[14..16])?, num(&s[17..19])?);
+    if second > 59 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    let mut nanos = 0;
+    if let [b'.', tail @ ..] = rest {
+        let digits = tail.iter().take_while(|b| b.is_ascii_digit()).count();
+        if !(1..=9).contains(&digits) {
+            return None;
+        }
+        nanos = num(&tail[..digits])? * 10u32.pow(9 - u32::try_from(digits).ok()?);
+        rest = &tail[digits..];
+    }
+    let offset = match rest {
+        [b'Z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] => {
+            let (hours, minutes) = (num(&[*h1, *h2])?, num(&[*m1, *m2])?);
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let seconds = i32::try_from(hours * 3600 + minutes * 60).ok()?;
+            if *sign == b'-' { -seconds } else { seconds }
+        }
+        _ => return None,
+    };
+    let time = NaiveTime::from_hms_nano_opt(hour, minute, second, nanos)?;
+    FixedOffset::east_opt(offset)?
+        .from_local_datetime(&date.and_time(time))
+        .single()
+}
+
 // persisted event types, in the order a log uses them.
 pub const TYPE_DELEGATION: &str = "delegation";
 pub const TYPE_SESSION: &str = "session";
@@ -65,6 +142,7 @@ pub const ROLE_TOOL: &str = "tool";
 pub struct Event {
     #[serde(default)]
     pub seq: u64,
+    #[serde(deserialize_with = "server_time")]
     pub time: Time,
     #[serde(rename = "type")]
     pub kind: String,
@@ -1203,4 +1281,90 @@ pub struct WorkspaceState {
 pub struct WorkspaceError {
     pub phase: String,
     pub message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fast path must decode every time as chrono does, and leave
+    /// every text it does not take to chrono.
+    #[test]
+    fn server_times_decode_as_chrono_does() {
+        let mut texts: Vec<String> = [
+            "2026-10-18T22:21:56.587848+02:00",
+            "2026-10-18T22:21:56Z",
+            "2026-10-18T22:21:56.5Z",
+            "2026-10-18T22:21:56.123456789-07:30",
+            "2026-10-18T22:21:56.1234567891Z",
+            "2026-10-18T22:21:56.Z",
+            "2026-10-18T22:21:60Z",
+            "2026-10-18T22:21:59.999999999+23:59",
+            "2026-10-18T22:21:59-00:00",
+            "2026-10-18T24:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2024-02-29T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-10-18t22:21:56z",
+            "2026-10-18 22:21:56Z",
+            "2026-10-18T22:21:56+0200",
+            "2026-10-18T22:21:56+24:00",
+            "2026-10-18T22:21:56+02:60",
+            "0000-01-01T00:00:00Z",
+            "9999-12-31T23:59:59.999999999Z",
+            "+2026-10-18T22:21:56Z",
+            "2026-1-18T22:21:56Z",
+            "2026-10-18T22:21:5aZ",
+            "",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for _ in 0..20_000 {
+            let digits = usize::try_from(next(11)).unwrap();
+            let fraction = if digits == 0 {
+                String::new()
+            } else {
+                format!(".{:010}", next(10u64.pow(10)))[..=digits].to_string()
+            };
+            let offset = match next(3) {
+                0 => "Z".to_string(),
+                1 => format!("+{:02}:{:02}", next(26), next(62)),
+                _ => format!("-{:02}:{:02}", next(26), next(62)),
+            };
+            texts.push(format!(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}{offset}",
+                next(10_000),
+                next(14),
+                next(33),
+                next(26),
+                next(62),
+                next(62),
+            ));
+        }
+        for text in texts {
+            let json = serde_json::to_string(&text).unwrap();
+            let fast = server_time(&mut serde_json::Deserializer::from_str(&json))
+                .map_err(|e| e.to_string());
+            let chrono = serde_json::from_str::<Time>(&json).map_err(|e| e.to_string());
+            assert_eq!(fast, chrono, "{text}");
+            if let Ok(time) = fast {
+                assert_eq!(time.offset(), chrono.unwrap().offset(), "{text}");
+            }
+        }
+        assert!(parse_server_time(b"2026-10-18T22:21:56.587848+02:00").is_some());
+        let wrong = serde_json::from_str::<Event>(r#"{"time":5,"type":"ping"}"#).unwrap_err();
+        assert!(
+            wrong
+                .to_string()
+                .contains("expected an RFC 3339 formatted date and time string"),
+            "{wrong}"
+        );
+    }
 }
