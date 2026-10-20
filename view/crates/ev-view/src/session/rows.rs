@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
 use ev_protocol::{Entry, Item, Streamed, Transcript, Turn};
@@ -203,17 +204,43 @@ fn first_plan(turn: &Turn) -> Option<usize> {
     turn.items.iter().position(is_plan)
 }
 
-/// Runs of two or more tool calls in a row, as item ranges. The first
-/// plan call stands apart, and later ones neither join nor end a run.
+/// The runs of a turn, as [`each_run`] finds them.
+#[cfg(test)]
 pub(super) fn runs(turn: &Turn) -> Vec<(usize, usize)> {
     let mut runs = Vec::new();
     runs_into(turn, &mut runs);
     runs
 }
 
-/// [`runs`] into `runs`, which it clears first.
+/// The runs of a turn into `runs`, which it clears first.
 fn runs_into(turn: &Turn, runs: &mut Vec<(usize, usize)>) {
     runs.clear();
+    each_run(turn, |run| {
+        runs.push(run);
+        ControlFlow::Continue(())
+    });
+}
+
+/// The first run that `pick` accepts.
+pub(super) fn find_run(
+    turn: &Turn,
+    pick: impl Fn((usize, usize)) -> bool,
+) -> Option<(usize, usize)> {
+    let mut found = None;
+    each_run(turn, |run| {
+        if pick(run) {
+            found = Some(run);
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    });
+    found
+}
+
+/// Calls `f` with each run of two or more tool calls in a row, as an
+/// item range, in order, until it breaks. The first plan call stands
+/// apart, and later ones neither join nor end a run.
+fn each_run(turn: &Turn, mut f: impl FnMut((usize, usize)) -> ControlFlow<()>) {
     let plan = first_plan(turn);
     // the first item of the open run and how many calls it has.
     let mut open: Option<(usize, usize)> = None;
@@ -227,8 +254,8 @@ fn runs_into(turn: &Turn, runs: &mut Vec<(usize, usize)>) {
                 open = Some((first, calls + 1));
             }
             Some((first, calls)) => {
-                if calls > 1 {
-                    runs.push((first, index));
+                if calls > 1 && f((first, index)).is_break() {
+                    return;
                 }
                 open = None;
             }
@@ -238,16 +265,13 @@ fn runs_into(turn: &Turn, runs: &mut Vec<(usize, usize)>) {
     if let Some((first, calls)) = open
         && calls > 1
     {
-        runs.push((first, turn.items.len()));
+        let _ = f((first, turn.items.len()));
     }
 }
 
 /// Where the run that starts at `start` ends.
 pub(super) fn run_end(turn: &Turn, start: usize) -> usize {
-    runs(turn)
-        .into_iter()
-        .find(|r| r.0 == start)
-        .map_or(start, |r| r.1)
+    find_run(turn, |r| r.0 == start).map_or(start, |r| r.1)
 }
 
 /// Buffers that the steps of one turn after another reuse.
