@@ -207,34 +207,16 @@ impl Root {
     /// is among them.
     pub(super) fn side_rows(&self, place: Option<&Reveal>) -> (Vec<SideRow>, Option<usize>) {
         let mut out = Vec::new();
-        let mut pending: Vec<_> = self.starting.keys().collect();
-        pending.sort();
-        for id in pending {
-            out.push(SideRow::new(0., Side::Starting(id.clone())));
-        }
-        if let Some(attempt) = &self.project_attempt
-            && !self.starting.contains_key(&attempt.request_id())
-        {
-            out.push(SideRow::new(
+        out.extend(self.setups.iter().map(|s| {
+            SideRow::new(
                 0.,
-                Side::ProjectAttempt(attempt.notice(), None),
-            ));
-        }
-        for (index, attempt) in self.retained_projects.iter().enumerate() {
-            if self.starting.contains_key(&attempt.request_id()) {
-                continue;
-            }
-            out.push(SideRow::new(
-                0.,
-                Side::ProjectAttempt(
-                    format!(
-                        "Retained for later (this window only): {}",
-                        attempt.notice()
-                    ),
-                    Some(index),
-                ),
-            ));
-        }
+                Side::Setup {
+                    id: s.id.clone(),
+                    title: s.title.clone(),
+                    state: s.state,
+                },
+            )
+        }));
         if let Some(notice) = &self.notice {
             out.push(SideRow::new(0., Side::Notice(notice.clone())));
         }
@@ -525,8 +507,12 @@ impl SideRow {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Side {
     Notice(String),
-    Starting(String),
-    ProjectAttempt(String, Option<usize>),
+    /// A new session the server still prepares.
+    Setup {
+        id: String,
+        title: String,
+        state: super::starting::State,
+    },
     /// Why there is nothing to list, and whether it went wrong.
     Message(String, bool),
     /// The Projects section's header, and how many sessions in it need

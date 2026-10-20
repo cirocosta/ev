@@ -99,15 +99,15 @@ impl Root {
             )
             .child(
                 ghost(format!("machine-card/new/{machine}"), Icon::Plus, label).on_click(
-                    cx.listener(move |root, e: &gpui::ClickEvent, window, cx| {
+                    cx.listener(move |root, e: &gpui::ClickEvent, _, cx| {
                         if !e.standard_click() {
                             return;
                         }
                         root.hide_card(cx);
                         if let Some(key) = &key {
-                            root.start_project(key, Some(&here), cwd.clone(), window, cx);
+                            root.start_project(key, Some(&here), cwd.clone(), cx);
                         } else {
-                            root.new_session(here.clone(), cwd.clone(), window, cx);
+                            root.new_session(here.clone(), cwd.clone(), cx);
                         }
                     }),
                 ),

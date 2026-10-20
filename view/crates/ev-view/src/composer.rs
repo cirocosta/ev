@@ -131,36 +131,7 @@ impl Composer<'_> {
         };
         let footer = footer(&self.control, self.empty, send, pickers(&self.choice), hint);
         let chips = chips(&self.chips, self.choice.view);
-        // an open line between two rules, with a prompt mark, as a
-        // terminal agent's input reads.
-        let field = div()
-            .flex()
-            .flex_col()
-            .border_t_1()
-            .border_b_1()
-            .border_color(theme::border())
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .py_2()
-                    .child(div().h(px(22.)).flex().items_center().child(icons::icon(
-                        Icon::ChevronRight,
-                        14.,
-                        theme::faint(),
-                    )))
-                    .child(
-                        div()
-                            .id("composer-text")
-                            .ml_2()
-                            .text_size(px(theme::TEXT))
-                            .flex_1()
-                            .min_w_0()
-                            .max_h(px(220.))
-                            .overflow_y_scroll()
-                            .child(self.editor.clone()),
-                    ),
-            );
+        let field = field(self.editor);
         let mut column = column.children(waiting);
         if let Some(notice) = self.notice {
             column = column.child(
@@ -531,7 +502,41 @@ fn footer(
         .child(div().ml_3().child(button))
 }
 
-fn center(column: gpui::Div) -> AnyElement {
+/// The box: an open line between two rules, with a prompt mark, as a
+/// terminal agent's input reads.
+pub fn field(editor: &Entity<Editor>) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .border_t_1()
+        .border_b_1()
+        .border_color(theme::border())
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .py_2()
+                .child(div().h(px(22.)).flex().items_center().child(icons::icon(
+                    Icon::ChevronRight,
+                    14.,
+                    theme::faint(),
+                )))
+                .child(
+                    div()
+                        .id("composer-text")
+                        .ml_2()
+                        .text_size(px(theme::TEXT))
+                        .flex_1()
+                        .min_w_0()
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .child(editor.clone()),
+                ),
+        )
+}
+
+/// Places the composer's column at the foot of the main pane.
+pub fn center(column: gpui::Div) -> AnyElement {
     div()
         .flex()
         .px_6()

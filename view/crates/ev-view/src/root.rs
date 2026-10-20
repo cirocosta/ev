@@ -64,12 +64,10 @@ pub struct Root {
     open: Option<Wanted>,
     /// Why the last request to open a session failed.
     notice: Option<String>,
-    starting: HashMap<String, starting::Pending>,
+    /// New sessions the servers still prepare, oldest first.
+    setups: Vec<starting::Setup>,
+    /// The view whose box takes the focus at the next frame.
     composer_focus: Option<gpui::EntityId>,
-    preparing_id: Option<String>,
-    project_attempt: Option<project::Attempt>,
-    retained_projects: Vec<project::Attempt>,
-    project_preparing: Option<Task<()>>,
     session_events: Vec<Subscription>,
     /// The page shown instead of a session, and what the root hears
     /// from it.
@@ -160,7 +158,7 @@ struct MainWindow(gpui::WeakEntity<Root>);
 
 impl gpui::Global for MainWindow {}
 
-/// Whether unsaved file drafts in the main window keep the app open.
+/// Whether unsaved drafts in the main window keep the app open.
 pub fn keep_drafts(cx: &mut gpui::App) -> bool {
     let Some(root) = cx.try_global::<MainWindow>().and_then(|w| w.0.upgrade()) else {
         return false;
@@ -267,12 +265,8 @@ impl Root {
                 prefix,
             }),
             notice: None,
-            starting: HashMap::new(),
+            setups: Vec::new(),
             composer_focus: None,
-            preparing_id: None,
-            project_attempt: None,
-            retained_projects: Vec::new(),
-            project_preparing: None,
             session_events: Vec::new(),
             page: None,
             page_events: Vec::new(),
@@ -342,13 +336,18 @@ impl Root {
 
     /// Follows the window's activation, so that what the reader sees is
     /// read and what they miss may reach macOS.
-    /// Whether an unsaved file draft must keep the app open; it says so
-    /// in the sidebar.
+    /// Whether an unsaved file draft, or a message written while a
+    /// session is set up, must keep the app open; it says so in the
+    /// sidebar.
     fn keep_drafts(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.has_dirty_files(cx) {
+        let why = if self.has_dirty_files(cx) {
+            "Save or explicitly discard all file drafts before quitting"
+        } else if self.setups.iter().any(|s| s.view.read(cx).holds_text(cx)) {
+            "A new session holds your message: wait for its setup, or discard it, before quitting"
+        } else {
             return false;
-        }
-        self.notice = Some("Save or explicitly discard all file drafts before quitting".into());
+        };
+        self.notice = Some(why.into());
         cx.notify();
         true
     }

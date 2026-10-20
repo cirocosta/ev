@@ -1,34 +1,95 @@
-//! An editable first prompt while the server prepares a session.
+//! New sessions while their server prepares them: a page where the
+//! reader writes the first message at once, and the request behind it,
+//! which retries under one ID until it succeeds or the reader discards
+//! it. Nothing here deletes what a server made.
 
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ev_client::{Client, ConfiguredProject, Create, ProjectCreate, SessionInfo};
 use ev_protocol::Input;
-use gpui::Focusable;
-use gpui::{App, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*, px};
+use gpui::{
+    App, Context, Entity, EventEmitter, Focusable, Subscription, Window, div, prelude::*, px,
+};
 
+use super::{Page, Root};
+use crate::cards::{drag_region, link_button};
+use crate::composer;
 use crate::editor::{Editor, EditorEvent};
 use crate::theme;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a setup does now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum State {
+    Running,
+    Failed,
+    /// Cancelled by the reader; a retry continues under the same ID.
+    Stopped,
+}
+
+/// What the page asks of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Retry,
     Cancel,
+    Discard,
 }
 
+/// What a setup asks the server for.
+#[derive(Clone)]
+pub(super) enum Plan {
+    /// A session in a directory.
+    Plain(Create),
+    /// A session in a fresh workspace of a configured project. The
+    /// request is resolved once, then pinned: a retry uses the original
+    /// target and settings.
+    Project {
+        target: ConfiguredProject,
+        request: Option<ProjectCreate>,
+    },
+}
+
+/// A new session on its way, under the ID the server will give it.
+pub(super) struct Setup {
+    pub(super) id: String,
+    pub(super) title: String,
+    pub(super) state: State,
+    pub(super) view: Entity<Starting>,
+    machine: String,
+    client: Client,
+    plan: Plan,
+    /// The running attempt's flag; set, it stops the attempt at its next
+    /// step.
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The page of a session in setup: what setup does, and a box for the
+/// first message.
 pub(super) struct Starting {
     pub(super) editor: Entity<Editor>,
     title: String,
+    state: State,
+    /// What setup does now, or why it stopped.
     status: String,
-    error: Option<String>,
+    /// The first message, sent with its id once the session exists.
     queued: Option<Input>,
-    notice: Option<&'static str>,
-    _subscriptions: Vec<Subscription>,
+    _editor: Subscription,
 }
 
 impl EventEmitter<Action> for Starting {}
 
 impl Starting {
-    pub(super) fn new(title: String, cx: &mut Context<Self>) -> Self {
-        let editor =
-            cx.new(|cx| Editor::new("Write the first message while setup finishes...", cx));
+    fn new(title: String, cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| Editor::new("Write the first message", cx));
         let subscription = cx.subscribe(&editor, |view, _, event, cx| {
             if matches!(event, EditorEvent::Send | EditorEvent::Queue) {
                 view.queue(cx);
@@ -37,590 +98,679 @@ impl Starting {
         Self {
             editor,
             title,
-            status: "Preparing session...".into(),
-            error: None,
+            state: State::Running,
+            status: String::new(),
             queued: None,
-            notice: None,
-            _subscriptions: vec![subscription],
+            _editor: subscription,
         }
     }
 
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus(&self, window: &mut Window, cx: &App) {
         self.editor.read(cx).focus_handle(cx).focus(window);
     }
 
-    pub(super) fn status(&mut self, status: &str, cx: &mut Context<Self>) {
-        self.status = status.into();
-        self.error = None;
+    fn set(&mut self, state: State, status: &str, cx: &mut Context<Self>) {
+        self.state = state;
+        status.clone_into(&mut self.status);
         cx.notify();
     }
 
-    pub(super) fn stopped(&mut self, cx: &mut Context<Self>) {
-        self.status = "Setup stopped".into();
-        cx.notify();
+    /// Whether quitting would lose what the reader wrote here.
+    pub(super) fn holds_text(&self, cx: &App) -> bool {
+        self.queued.is_some() || !self.editor.read(cx).text().trim().is_empty()
     }
 
-    pub(super) fn fail(&mut self, error: String, cx: &mut Context<Self>) {
-        self.error = Some(error);
-        cx.notify();
+    /// Hands over the queued message and the draft.
+    fn take(&mut self, cx: &mut Context<Self>) -> (Option<Input>, String) {
+        let draft = self.editor.read(cx).text().to_owned();
+        self.editor.update(cx, |e, cx| e.set_text("", cx));
+        (self.queued.take(), draft)
     }
 
-    pub(super) fn take_queued(&mut self) -> Option<Input> {
-        self.queued.take()
-    }
-
-    pub(super) fn failed(&self) -> bool {
-        self.error.is_some()
-    }
-
-    pub(super) fn draft(&self, cx: &App) -> String {
-        self.editor.read(cx).text().to_owned()
-    }
-
+    /// Queues what the box holds as the first message; while one waits,
+    /// the box keeps the next draft.
     fn queue(&mut self, cx: &mut Context<Self>) {
-        if self.queued.is_some() {
-            self.notice = Some(
-                "One message is already queued. Your next draft stays here until setup finishes.",
-            );
-            cx.notify();
-            return;
-        }
-        let text = self.draft(cx);
-        if text.trim().is_empty() {
+        let text = self.editor.read(cx).text().trim().to_string();
+        if self.queued.is_some() || text.is_empty() {
             return;
         }
         self.queued = Some(Input {
             id: ev_client::new_input_id(),
             text,
             mode: ev_protocol::QUEUE.into(),
-            review: None,
-            attachments: Vec::new(),
-            voice: None,
+            ..Input::default()
         });
-        self.editor.update(cx, |editor, cx| editor.set_text("", cx));
-        self.notice = None;
+        self.editor.update(cx, |e, cx| e.set_text("", cx));
         cx.notify();
+    }
+
+    /// Takes the queued message back into the box, above the draft.
+    fn edit_queued(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = self.queued.take() else {
+            return;
+        };
+        let draft = self.editor.read(cx).text().trim().to_string();
+        let text = if draft.is_empty() {
+            input.text
+        } else {
+            format!("{}\n{draft}", input.text)
+        };
+        self.editor.update(cx, |e, cx| e.set_text(&text, cx));
+        cx.notify();
+    }
+
+    fn actions(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let button = |id: &'static str, label: &'static str, action: Action| {
+            link_button(id)
+                .text_xs()
+                .child(label)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(action)))
+        };
+        let row = div().flex().items_center().gap_1().mx(px(-4.));
+        match self.state {
+            State::Running => row.child(button("setup-cancel", "Cancel", Action::Cancel)),
+            State::Failed | State::Stopped => row
+                .child(button("setup-retry", "Retry", Action::Retry))
+                .child(button("setup-discard", "Discard", Action::Discard)),
+        }
+    }
+
+    fn queued_row(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let input = self.queued.as_ref()?;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .h(px(24.))
+                .px_2()
+                .text_xs()
+                .child(
+                    div()
+                        .size(px(6.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(theme::accent()),
+                )
+                .child(div().ml_2().text_color(theme::muted()).child("Queued"))
+                .child(
+                    div()
+                        .ml_2()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme::faint())
+                        .child(input.text.lines().next().unwrap_or_default().to_string()),
+                )
+                .child(
+                    link_button("setup-edit-queued")
+                        .child("Edit")
+                        .on_click(cx.listener(|view, _, _, cx| view.edit_queued(cx))),
+                ),
+        )
     }
 }
 
 impl Render for Starting {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = div()
+            .text_sm()
+            .text_color(if self.state == State::Failed {
+                theme::danger()
+            } else {
+                theme::muted()
+            })
+            .child(self.status.clone());
+        let hint = if self.queued.is_some() {
+            "It is sent once the session is ready; the box keeps your next draft"
+        } else {
+            "Enter queues it for when the session is ready; text only"
+        };
+        let column = || div().w_full().max_w(px(theme::MEASURE)).flex().flex_col();
         div()
+            .size_full()
             .flex()
             .flex_col()
-            .size_full()
             .bg(theme::ground())
             .text_color(theme::text())
-            .font_family(theme::SANS)
-            .text_size(px(theme::TEXT))
             .child(
-                div()
-                    .p_4()
-                    .border_b_1()
-                    .border_color(theme::border())
+                drag_region("setup-bar")
+                    .h(px(theme::BAR))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px_6()
+                    .text_sm()
+                    .text_color(theme::muted())
                     .child(self.title.clone()),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_h_0()
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .px_6()
+                    .pt_8()
                     .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_4()
-                    .child("Session setup")
-                    .child(div().text_color(theme::muted()).child(self.status.clone()))
-                    .children(
-                        self.error
-                            .clone()
-                            .map(|error| div().text_color(theme::danger()).child(error)),
-                    )
+                    .child(column().gap_1().child(status).child(self.actions(cx))),
+            )
+            .child(composer::center(
+                column()
+                    .children(self.queued_row(cx))
+                    .child(composer::field(&self.editor))
                     .child(
                         div()
-                            .flex()
-                            .gap_3()
-                            .children(self.error.as_ref().map(|_| {
-                                div()
-                                    .id("retry-setup")
-                                    .cursor_pointer()
-                                    .child("Retry")
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Retry)))
-                            }))
-                            .child(
-                                div()
-                                    .id("cancel-setup")
-                                    .cursor_pointer()
-                                    .child("Cancel")
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Cancel))),
-                            ),
+                            .pt_2()
+                            .text_xs()
+                            .text_color(theme::faint())
+                            .child(hint),
                     ),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_4()
-                    .children(self.queued.as_ref().map(|input| {
-                        div()
-                            .text_color(theme::muted())
-                            .child(format!("First message queued: {}", input.text))
-                    }))
-                    .children(
-                        self.notice
-                            .map(|notice| div().text_color(theme::muted()).child(notice)),
-                    )
-                    .child(div().text_color(theme::muted()).child(
-                        "Text only. Slash commands are queued as text; images are not attached.",
-                    ))
-                    .child(self.editor.clone())
-                    .child(
-                        div()
-                            .id("queue-first-message")
-                            .cursor_pointer()
-                            .text_color(theme::link())
-                            .child("Queue message")
-                            .on_click(cx.listener(|view, _, _, cx| view.queue(cx))),
-                    ),
-            )
+            ))
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn queued_prompt_keeps_its_id_and_draft_across_failures() {
-        let mut cx = gpui::TestAppContext::single();
-        let view = cx.new(|cx| Starting::new("New session".into(), cx));
-        view.update(&mut cx, |view, cx| {
-            view.editor
-                .update(cx, |editor, cx| editor.set_text("/plan first prompt", cx));
-            view.queue(cx);
-            let id = view.queued.as_ref().unwrap().id.clone();
-            assert_ne!(id, "");
-            assert_eq!(view.draft(cx), "");
-            view.editor
-                .update(cx, |editor, cx| editor.set_text("next draft", cx));
-            view.fail("Setup failed".into(), cx);
-            view.status("Retrying...", cx);
-            view.fail("Setup failed again".into(), cx);
-            assert_eq!(view.draft(cx), "next draft");
-            let input = view.take_queued().unwrap();
-            assert_eq!(input.id, id);
-            assert_eq!(input.text, "/plan first prompt");
-            assert_eq!(input.mode, ev_protocol::QUEUE);
-            assert_eq!(input.attachments, [] as [ev_protocol::Attachment; 0]);
-        });
-    }
-
-    #[test]
-    fn stopped_status_keeps_error_queued_input_and_draft() {
-        let mut cx = gpui::TestAppContext::single();
-        let view = cx.new(|cx| Starting::new("New session".into(), cx));
-        view.update(&mut cx, |view, cx| {
-            view.editor.update(cx, |e, cx| e.set_text("first", cx));
-            view.queue(cx);
-            let id = view.queued.as_ref().unwrap().id.clone();
-            view.editor.update(cx, |e, cx| e.set_text("next", cx));
-            view.fail("Setup cancelled. Your message is retained.".into(), cx);
-            view.stopped(cx);
-            assert_eq!(view.status, "Setup stopped");
-            assert_eq!(
-                view.error.as_deref(),
-                Some("Setup cancelled. Your message is retained.")
-            );
-            assert_eq!(view.queued.as_ref().unwrap().id, id);
-            assert_eq!(view.draft(cx), "next");
-        });
-    }
-
-    #[test]
-    fn second_queue_keeps_the_next_draft() {
-        let mut cx = gpui::TestAppContext::single();
-        let view = cx.new(|cx| Starting::new("New session".into(), cx));
-        view.update(&mut cx, |view, cx| {
-            view.editor
-                .update(cx, |editor, cx| editor.set_text("first", cx));
-            view.queue(cx);
-            let id = view.queued.as_ref().unwrap().id.clone();
-            view.editor
-                .update(cx, |editor, cx| editor.set_text("second", cx));
-            view.queue(cx);
-            assert_eq!(view.draft(cx), "second");
-            assert!(view.notice.is_some());
-            let input = view.take_queued().unwrap();
-            assert_eq!(input.text, "first");
-            assert_eq!(input.id, id);
-        });
+/// One attempt, off the window's thread: the plan with what it pinned,
+/// and the session or why not.
+fn attempt(
+    client: &Client,
+    id: &str,
+    plan: Plan,
+    cancel: &AtomicBool,
+    progress: &async_channel::Sender<String>,
+) -> (Plan, Result<SessionInfo, String>) {
+    match plan {
+        Plan::Plain(create) => {
+            let created = if cancel.load(Ordering::Relaxed) {
+                Err(String::new())
+            } else {
+                client
+                    .create(&create)
+                    .map_err(|e| format!("Could not start the session: {e}"))
+            };
+            (Plan::Plain(create), created)
+        }
+        Plan::Project { target, request } => {
+            let request = match request.map_or_else(|| client.project_request(&target), Ok) {
+                Ok(request) => ProjectCreate {
+                    id: id.to_owned(),
+                    ..request
+                },
+                Err(e) => {
+                    let why = format!("Could not prepare the project: {e}");
+                    return (
+                        Plan::Project {
+                            target,
+                            request: None,
+                        },
+                        Err(why),
+                    );
+                }
+            };
+            let created = client
+                .create_project(&request, |message| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return ControlFlow::Break(());
+                    }
+                    if let Some(message) = message {
+                        let _ = progress.try_send(message.to_string());
+                    }
+                    ControlFlow::Continue(())
+                })
+                .map_err(|e| format!("Setup failed: {e}"));
+            let plan = Plan::Project {
+                target,
+                request: Some(request),
+            };
+            (plan, created)
+        }
     }
 }
 
-pub(super) struct Pending {
-    pub(super) target: Option<ev_client::ConfiguredProject>,
-    pub(super) view: Entity<Starting>,
-    pub(super) machine: String,
-    pub(super) client: ev_client::Client,
-    pub(super) request: Option<ev_client::Create>,
-    pub(super) cancelled: bool,
-    pub(super) running: bool,
-    pub(super) run: u64,
-}
-
-impl super::Root {
-    pub(super) fn begin_starting(
+impl Root {
+    /// Shows a new session's page at once, focused, and starts asking
+    /// the server for it.
+    pub(super) fn start_setup(
         &mut self,
-        id: &str,
         machine: String,
-        client: ev_client::Client,
-        request: Option<ev_client::Create>,
+        client: Client,
+        plan: Plan,
         cx: &mut Context<Self>,
     ) {
-        let view = cx.new(|cx| Starting::new(format!("New session on {machine}"), cx));
-        self.starting.insert(
-            id.to_owned(),
-            Pending {
-                target: None,
-                view,
-                machine,
-                client,
-                request,
-                cancelled: false,
-                running: false,
-                run: 0,
-            },
-        );
-        self.show_starting(id, cx);
+        let (id, title) = match &plan {
+            Plan::Plain(create) => (create.id.clone(), format!("New session on {machine}")),
+            Plan::Project { target, .. } => (
+                ev_client::new_input_id(),
+                format!("New {} session on {machine}", target.alias),
+            ),
+        };
+        let view = cx.new(|cx| Starting::new(title.clone(), cx));
+        self.setups.push(Setup {
+            id: id.clone(),
+            title,
+            state: State::Running,
+            view,
+            machine,
+            client,
+            plan,
+            cancel: None,
+        });
+        self.show_setup(&id, cx);
+        self.run_setup(&id, cx);
     }
 
-    pub(super) fn show_starting(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(pending) = self.starting.get(id) else {
+    fn setup(&mut self, id: &str) -> Option<&mut Setup> {
+        self.setups.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Whether the main pane shows setup `id`.
+    pub(super) fn shows_setup(&self, id: &str) -> bool {
+        let Some(Page::Starting(page)) = &self.page else {
+            return false;
+        };
+        self.setups.iter().any(|s| s.id == id && s.view == *page)
+    }
+
+    pub(super) fn show_setup(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(view) = self.setup(id).map(|s| s.view.clone()) else {
             return;
         };
-        let view = pending.view.clone();
         let id = id.to_owned();
         let events = vec![
             cx.subscribe(&view, move |root, _, action: &Action, cx| match action {
-                Action::Cancel => {
-                    if let Some(pending) = root.starting.get_mut(&id) {
-                        pending.cancelled = true;
-                        pending.view.update(cx, |v, cx| {
-                            v.fail("Setup cancelled. Your message is retained.".into(), cx);
-                            v.stopped(cx);
-                        });
-                    }
-                    if root.preparing_id.as_ref() == Some(&id)
-                        || root
-                            .project_attempt
-                            .as_ref()
-                            .is_some_and(|a| a.request_id() == id)
-                    {
-                        root.cancel_project(cx);
-                    }
-                }
-                Action::Retry => root.retry_starting(&id, cx),
+                Action::Retry => root.run_setup(&id, cx),
+                Action::Cancel => root.cancel_setup(&id, cx),
+                Action::Discard => root.discard_setup(&id, cx),
             }),
         ];
         self.composer_focus = Some(view.entity_id());
-        self.show_page(super::Page::Starting(view), events, cx);
+        self.show_page(Page::Starting(view), events, cx);
     }
 
-    fn retry_starting(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.starting.get(id).is_some_and(|p| p.request.is_some()) {
-            self.retry_plain(id, cx);
+    /// Shows what setup `id` does, on its page and in the sidebar.
+    fn set_setup(&mut self, id: &str, state: State, status: &str, cx: &mut Context<Self>) {
+        let Some(setup) = self.setup(id) else {
+            return;
+        };
+        setup.state = state;
+        setup.view.update(cx, |v, cx| v.set(state, status, cx));
+        cx.notify();
+    }
+
+    /// Runs one attempt of setup `id`, unless one runs.
+    fn run_setup(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(setup) = self.setup(id) else {
+            return;
+        };
+        if setup.cancel.is_some() {
             return;
         }
-        if self
-            .project_attempt
-            .as_ref()
-            .is_some_and(|a| a.request_id() == id)
-        {
-            self.retry_project_background(cx);
+        let cancel = Arc::new(AtomicBool::new(false));
+        setup.cancel = Some(cancel.clone());
+        let (client, plan) = (setup.client.clone(), setup.plan.clone());
+        self.set_setup(id, State::Running, "Preparing the session", cx);
+        let (tx, rx) = async_channel::bounded::<String>(8);
+        let (id, flag) = (id.to_owned(), cancel.clone());
+        let progress_id = id.clone();
+        cx.spawn(async move |this, cx| {
+            while let Ok(message) = rx.recv().await {
+                let shown = this.update(cx, |root, cx| {
+                    // a late message of a stopped attempt says nothing.
+                    let current = root
+                        .setup(&progress_id)
+                        .is_some_and(|s| s.cancel.as_ref().is_some_and(|c| Arc::ptr_eq(c, &flag)));
+                    if current && !flag.load(Ordering::Relaxed) {
+                        root.set_setup(&progress_id, State::Running, &message, cx);
+                    }
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let attempt_id = id.clone();
+            let (plan, outcome) = cx
+                .background_executor()
+                .spawn(async move { attempt(&client, &attempt_id, plan, &cancel, &tx) })
+                .await;
+            let _ = this.update(cx, |root, cx| root.setup_done(&id, plan, outcome, cx));
+        })
+        .detach();
+    }
+
+    fn setup_done(
+        &mut self,
+        id: &str,
+        plan: Plan,
+        outcome: Result<SessionInfo, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(setup) = self.setup(id) else {
             return;
+        };
+        setup.plan = plan;
+        let cancelled = setup
+            .cancel
+            .take()
+            .is_some_and(|c| c.load(Ordering::Relaxed));
+        match outcome {
+            // a session made after all stays on the server; a retry,
+            // under the same ID, opens it.
+            _ if cancelled => self.set_setup(
+                id,
+                State::Stopped,
+                "Setup cancelled. Retry continues with the same session ID",
+                cx,
+            ),
+            Ok(info) => self.finish_setup(id, info.id, cx),
+            Err(why) => self.set_setup(id, State::Failed, &why, cx),
         }
-        let Some(index) = self
-            .retained_projects
+    }
+
+    fn cancel_setup(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(cancel) = self.setup(id).and_then(|s| s.cancel.clone()) else {
+            return;
+        };
+        cancel.store(true, Ordering::Relaxed);
+        self.set_setup(id, State::Running, "Cancelling", cx);
+    }
+
+    /// Forgets a stopped setup and what the reader wrote on its page.
+    /// What the server made stays where it is.
+    fn discard_setup(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(at) = self
+            .setups
             .iter()
-            .position(|a| a.request_id() == id)
+            .position(|s| s.id == id && s.cancel.is_none())
         else {
-            self.prepare_project(id, cx);
             return;
         };
-        if self.project_attempt.as_ref().is_some_and(|a| a.running)
-            || self.project_preparing.is_some()
-        {
-            return;
+        if self.shows_setup(id) {
+            self.page = None;
+            self.page_events.clear();
         }
-        if let Some(a) = self.project_attempt.take() {
-            self.retained_projects.push(a);
-        }
-        self.project_attempt = Some(self.retained_projects.remove(index));
-        self.retry_project_background(cx);
+        self.setups.remove(at);
+        cx.notify();
     }
 
-    pub(super) fn finish_starting(&mut self, id: &str, session_id: String, cx: &mut Context<Self>) {
-        let Some(pending) = self.starting.get(id) else {
+    /// Opens the session setup `id` made, with what the reader wrote,
+    /// if its page still shows; elsewhere the reader stays where they are.
+    pub(super) fn finish_setup(&mut self, id: &str, session: String, cx: &mut Context<Self>) {
+        let visible = self.shows_setup(id);
+        let Some(at) = self.setups.iter().position(|s| s.id == id) else {
             return;
         };
-        if pending.cancelled {
-            pending.view.update(cx, Starting::stopped);
-            return;
-        }
-        let pending = self.starting.remove(id).unwrap();
-        let visible =
-            matches!(&self.page, Some(super::Page::Starting(view)) if view == &pending.view);
-        let key = (pending.machine.clone(), session_id.clone());
+        let setup = self.setups.remove(at);
+        let key = (setup.machine.clone(), session.clone());
         let view = self
             .retained
             .entry(key)
             .or_insert_with(|| {
                 cx.new(|cx| {
                     crate::session::SessionView::new(
-                        pending.machine.clone(),
-                        session_id.clone(),
-                        pending.client.clone(),
+                        setup.machine.clone(),
+                        session.clone(),
+                        setup.client.clone(),
                         self.clients.clone(),
                         cx,
                     )
                 })
             })
             .clone();
-        let (input, draft) = pending
-            .view
-            .update(cx, |v, cx| (v.take_queued(), v.draft(cx)));
+        let (input, draft) = setup.view.update(cx, Starting::take);
         view.update(cx, |v, cx| v.accept_initial(input, &draft, cx));
-        let machine = pending.machine.clone();
-        let client = pending.client.clone();
         if visible {
-            self.select(machine, session_id, client, cx);
-            self.composer_focus = self.session.as_ref().map(Entity::entity_id);
+            self.select(setup.machine.clone(), session, setup.client.clone(), cx);
+            self.composer_focus = Some(view.entity_id());
         }
-    }
-
-    pub(super) fn start_plain(
-        &mut self,
-        machine: String,
-        client: ev_client::Client,
-        request: ev_client::Create,
-        cx: &mut Context<Self>,
-    ) {
-        let id = request.id.clone();
-        self.begin_starting(&id, machine, client, Some(request), cx);
-        self.retry_plain(&id, cx);
-    }
-
-    fn retry_plain(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(p) = self.starting.get_mut(id) else {
-            return;
-        };
-        if p.running {
-            return;
-        }
-        p.running = true;
-        p.cancelled = false;
-        let (client, request) = (p.client.clone(), p.request.clone().unwrap());
-        p.view
-            .update(cx, |v, cx| v.status("Preparing session...", cx));
-        let id = id.to_owned();
-        cx.spawn(async move |this, cx| {
-            // yield to the owner before POST so immediate cancellation can stop it.
-            let allowed = this
-                .update(cx, |root, _| {
-                    root.starting.get(&id).is_some_and(|p| !p.cancelled)
-                })
-                .unwrap_or(false);
-            if !allowed {
-                let _ = this.update(cx, |root, _| {
-                    if let Some(p) = root.starting.get_mut(&id) {
-                        p.running = false;
-                    }
-                });
-                return;
-            }
-            let result = cx
-                .background_executor()
-                .spawn(async move { client.create(&request) })
-                .await;
-            let _ = this.update(cx, |root, cx| {
-                let Some(p) = root.starting.get_mut(&id) else {
-                    return;
-                };
-                p.running = false;
-                match result {
-                    Ok(info) => root.finish_starting(&id, info.id, cx),
-                    Err(e) => p.view.update(cx, |v, cx| {
-                        v.fail(format!("Could not start session: {e}"), cx);
-                    }),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        cx.notify();
     }
 }
 
 #[cfg(test)]
-mod ownership_tests {
-    use super::super::{Root, Seen};
+mod tests {
+    use super::super::Seen;
     use super::*;
+    use gpui::TestAppContext;
+
+    fn root(cx: &mut TestAppContext) -> (Entity<Root>, &mut gpui::VisualTestContext) {
+        let (_, rx) = async_channel::bounded(1);
+        cx.add_window_view(|_, cx| {
+            Root::with_feed(None, rx, Seen::new(chrono::Utc::now().fixed_offset()), cx)
+        })
+    }
+
+    fn nowhere() -> Client {
+        Client::new(ev_client::Endpoint::Socket("/nonexistent".into()), "test")
+    }
+
+    fn plain(id: &str) -> Plan {
+        Plan::Plain(Create {
+            id: id.into(),
+            cwd: "/w".into(),
+            ..Create::default()
+        })
+    }
+
+    /// Answers `count` requests with `status` and `body`, and returns
+    /// what each asked.
+    fn server(
+        count: usize,
+        status: u16,
+        body: &'static str,
+    ) -> (
+        Client,
+        std::thread::JoinHandle<Vec<(String, serde_json::Value)>>,
+    ) {
+        use std::io::{BufRead, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let task = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..count {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let request = line.trim().to_string();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                seen.push((request, serde_json::from_slice(&bytes).unwrap_or_default()));
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        (client, task)
+    }
+
+    fn type_and_queue(root: &Root, id: &str, first: &str, next: &str, cx: &mut App) {
+        let view = root
+            .setups
+            .iter()
+            .find(|s| s.id == id)
+            .unwrap()
+            .view
+            .clone();
+        view.update(cx, |v, cx| {
+            v.editor.update(cx, |e, cx| e.set_text(first, cx));
+            v.queue(cx);
+            v.editor.update(cx, |e, cx| e.set_text(next, cx));
+        });
+    }
+
+    #[test]
+    fn queue_keeps_one_message_and_the_next_draft() {
+        let mut cx = TestAppContext::single();
+        let view = cx.new(|cx| Starting::new("New session".into(), cx));
+        view.update(&mut cx, |view, cx| {
+            view.editor
+                .update(cx, |e, cx| e.set_text("/plan first", cx));
+            view.queue(cx);
+            let id = view.queued.as_ref().unwrap().id.clone();
+            view.editor.update(cx, |e, cx| e.set_text("second", cx));
+            view.queue(cx);
+            assert_eq!(
+                view.editor.read(cx).text(),
+                "second",
+                "a second queue waits"
+            );
+            assert_eq!(view.queued.as_ref().unwrap().id, id);
+            assert_eq!(view.queued.as_ref().unwrap().text, "/plan first");
+            assert_eq!(view.queued.as_ref().unwrap().mode, ev_protocol::QUEUE);
+            view.edit_queued(cx);
+            assert!(view.queued.is_none());
+            assert_eq!(view.editor.read(cx).text(), "/plan first\nsecond");
+        });
+    }
 
     #[gpui::test]
-    fn pending_composer_focus_is_consumed_only_for_the_visible_view(cx: &mut gpui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
-        let (root, cx) = cx.add_window_view(|_, cx| {
-            Root::with_feed(None, rx, Seen::new(chrono::Utc::now().fixed_offset()), cx)
+    fn failed_setup_keeps_what_was_written_and_retries_the_same_id(cx: &mut TestAppContext) {
+        let (client, task) = server(2, 500, "");
+        let (root, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.start_setup("mac".into(), client, plain("same-id"), cx);
+            assert!(
+                root.shows_setup("same-id"),
+                "the page shows before any reply"
+            );
+            type_and_queue(root, "same-id", "first", "next", cx);
         });
-        cx.update(|window, cx| {
-            root.update(cx, |root, cx| {
-                let client = ev_client::Client::new(
-                    ev_client::Endpoint::Socket("/nonexistent".into()),
-                    "test",
-                );
-                root.begin_starting("a", "mac".into(), client.clone(), None, cx);
-                let editor = root.starting["a"].view.read(cx).editor.clone();
-                root.focus_pending_composer(window, cx);
-                assert!(editor.read(cx).focus_handle(cx).is_focused(window));
-                assert!(root.composer_focus.is_none());
-                root.finish_starting("a", "created".into(), cx);
-                root.focus_pending_composer(window, cx);
-                assert!(!editor.read(cx).focus_handle(cx).is_focused(window));
-                root.begin_starting("b", "mac".into(), client.clone(), None, cx);
-                root.select("mac".into(), "other".into(), client, cx);
-                root.focus.focus(window);
-                root.focus_pending_composer(window, cx);
-                assert!(
-                    root.focus.is_focused(window),
-                    "stale pending request cannot steal focus"
-                );
-                root.finish_starting("b", "background".into(), cx);
-                root.focus_pending_composer(window, cx);
-                assert!(
-                    root.focus.is_focused(window),
-                    "offpage completion cannot steal focus"
-                );
-            });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            let setup = &root.setups[0];
+            assert_eq!(setup.state, State::Failed);
+            assert!(setup.view.read(cx).holds_text(cx));
+            assert!(root.keep_drafts(cx), "quit waits for the message");
+            root.run_setup("same-id", cx);
+        });
+        cx.run_until_parked();
+        let seen = task.join().unwrap();
+        assert_eq!(seen.len(), 2);
+        for (request, body) in seen {
+            assert_eq!(request, "POST /v1/sessions HTTP/1.1");
+            assert_eq!(body["id"], "same-id");
+        }
+        root.update(cx, |root, cx| {
+            let view = root.setups[0].view.read(cx);
+            assert_eq!(view.queued.as_ref().unwrap().text, "first");
+            assert_eq!(view.editor.read(cx).text(), "next");
+            root.discard_setup("same-id", cx);
+            assert!(root.setups.is_empty());
+            assert!(root.page.is_none());
+            assert!(!root.keep_drafts(cx));
         });
     }
 
-    #[test]
-    fn completion_reuses_the_already_selected_session() {
-        let mut cx = gpui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx
-            .new(|cx| Root::with_feed(None, rx, Seen::new(chrono::Utc::now().fixed_offset()), cx));
-        root.update(&mut cx, |root, cx| {
-            let client =
-                ev_client::Client::new(ev_client::Endpoint::Socket("/nonexistent".into()), "test");
-            root.begin_starting("pending", "mac".into(), client.clone(), None, cx);
-            root.select("mac".into(), "created".into(), client, cx);
-            let session = root.session.clone().unwrap();
-            root.composer_focus = None;
-            root.finish_starting("pending", "created".into(), cx);
-            assert_eq!(root.retained[&("mac".into(), "created".into())], session);
-            assert_eq!(root.session.as_ref(), Some(&session));
-            assert!(root.composer_focus.is_none());
-            session.update(cx, |view, cx| view.use_next("existing draft", cx));
-            root.begin_starting(
-                "retry",
+    #[gpui::test]
+    fn cancel_before_the_request_sends_nothing(cx: &mut TestAppContext) {
+        let (root, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.start_setup("mac".into(), nowhere(), plain("a"), cx);
+            root.discard_setup("a", cx);
+            assert_eq!(root.setups.len(), 1, "a running setup cannot be discarded");
+            root.cancel_setup("a", cx);
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, _| {
+            assert_eq!(root.setups[0].state, State::Stopped);
+            assert!(root.setups[0].cancel.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn project_request_is_pinned_once_resolved(cx: &mut TestAppContext) {
+        // the info call answers; the project call fails, twice.
+        let info = r#"{"api":4,"machine":"host","capabilities":["projects"],"defaults":{"model":"first"}}"#;
+        let (client, task) = server(3, 200, info);
+        let (root, cx) = root(cx);
+        let target = ConfiguredProject {
+            alias: "a".into(),
+            repository: "https://host/repo".into(),
+            base_branch: "main".into(),
+            repository_key: "host/repo".into(),
+            endpoint_hash: "pin".into(),
+        };
+        root.update(cx, |root, cx| {
+            root.start_setup(
                 "mac".into(),
-                ev_client::Client::new(ev_client::Endpoint::Socket("/nonexistent".into()), "test"),
-                None,
+                client,
+                Plan::Project {
+                    target,
+                    request: None,
+                },
                 cx,
             );
-            root.show_starting("retry", cx);
-            root.finish_starting("retry", "created".into(), cx);
-            assert_eq!(root.session.as_ref(), Some(&session));
-            assert_eq!(root.composer_focus, Some(session.entity_id()));
         });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            assert_eq!(root.setups[0].state, State::Failed);
+            root.run_setup(&root.setups[0].id.clone(), cx);
+        });
+        cx.run_until_parked();
+        let seen = task.join().unwrap();
+        let id = root.read_with(cx, |root, _| root.setups[0].id.clone());
+        assert_eq!(seen[0].0, "GET /v1/info HTTP/1.1");
+        for (request, body) in &seen[1..] {
+            assert_eq!(request, "POST /v1/project-sessions HTTP/1.1");
+            assert_eq!(body["id"], id.as_str(), "a retry keeps the ID");
+            assert_eq!(body["repository"], "host/repo");
+            assert_eq!(body["settings"]["model"], "first");
+        }
     }
 
-    #[test]
-    fn pending_focus_tracks_only_visible_setup_transitions() {
-        let mut cx = gpui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx
-            .new(|cx| Root::with_feed(None, rx, Seen::new(chrono::Utc::now().fixed_offset()), cx));
-        root.update(&mut cx, |root, cx| {
-            let client =
-                ev_client::Client::new(ev_client::Endpoint::Socket("/nonexistent".into()), "test");
-            root.begin_starting("a", "mac".into(), client.clone(), None, cx);
-            let setup = root.starting["a"].view.entity_id();
-            assert_eq!(root.composer_focus, Some(setup), "immediate /new composer");
-            root.composer_focus = None;
-            root.show_starting("a", cx);
-            assert_eq!(root.composer_focus, Some(setup), "sidebar reopen");
-            root.finish_starting("a", "created".into(), cx);
-            assert_eq!(
-                root.composer_focus,
-                Some(root.session.as_ref().unwrap().entity_id()),
-                "visible completion"
-            );
-            root.begin_starting("b", "mac".into(), client.clone(), None, cx);
-            root.select("mac".into(), "other".into(), client, cx);
-            root.composer_focus = None;
-            root.finish_starting("b", "background".into(), cx);
-            assert!(
-                root.composer_focus.is_none(),
-                "background completion must not request focus"
-            );
-        });
-    }
+    #[gpui::test]
+    fn completion_opens_the_session_only_from_its_page(cx: &mut TestAppContext) {
+        let (root, cx) = root(cx);
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.start_setup("mac".into(), nowhere(), plain("a"), cx);
+                let editor = root.setups[0].view.read(cx).editor.clone();
+                root.focus_pending_composer(window, cx);
+                assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+                root.finish_setup("a", "a".into(), cx);
+                assert_eq!(root.selected, Some(("mac".into(), "a".into())));
+                assert_eq!(
+                    root.composer_focus,
+                    root.session.as_ref().map(Entity::entity_id),
+                    "the session's box takes the focus"
+                );
 
-    #[test]
-    fn completed_setup_retires_and_clean_session_is_evicted() {
-        let mut cx = gpui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx
-            .new(|cx| Root::with_feed(None, rx, Seen::new(chrono::Utc::now().fixed_offset()), cx));
-        root.update(&mut cx, |root, cx| {
-            let client =
-                ev_client::Client::new(ev_client::Endpoint::Socket("/nonexistent".into()), "test");
-            root.begin_starting("pending", "mac".into(), client.clone(), None, cx);
-            root.finish_starting("pending", "created".into(), cx);
-            assert!(
-                root.starting.is_empty(),
-                "completed setup must not duplicate the session row"
-            );
-            root.select("mac".into(), "other".into(), client, cx);
-            assert!(
-                !root
-                    .retained
-                    .contains_key(&("mac".into(), "created".into())),
-                "clean session must release its streams"
-            );
-        });
-    }
-
-    #[test]
-    fn offpage_completion_keeps_navigation_and_transfers_draft_once() {
-        let mut cx = gpui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx
-            .new(|cx| Root::with_feed(None, rx, Seen::new(chrono::Utc::now().fixed_offset()), cx));
-        root.update(&mut cx, |root, cx| {
-            let client =
-                ev_client::Client::new(ev_client::Endpoint::Socket("/nonexistent".into()), "test");
-            root.begin_starting("pending", "mac".into(), client.clone(), None, cx);
-            let pending = root.starting["pending"].view.clone();
-            pending.update(cx, |v, cx| {
-                v.editor.update(cx, |e, cx| e.set_text("unsent draft", cx));
+                root.start_setup("mac".into(), nowhere(), plain("b"), cx);
+                type_and_queue(root, "b", "first", "unsent draft", cx);
+                root.select("mac".into(), "other".into(), nowhere(), cx);
+                root.focus.focus(window);
+                root.composer_focus = None;
+                root.finish_setup("b", "b".into(), cx);
+                assert_eq!(root.selected, Some(("mac".into(), "other".into())));
+                assert!(root.composer_focus.is_none(), "no focus taken off-page");
+                assert!(root.setups.is_empty());
+                let key = ("mac".to_string(), "b".to_string());
+                let made = root.retained[&key].clone();
+                root.select("mac".into(), "third".into(), nowhere(), cx);
+                assert_eq!(root.retained[&key], made, "its draft keeps the view");
+                root.select("mac".into(), "b".into(), nowhere(), cx);
+                assert_eq!(root.session.as_ref(), Some(&made));
             });
-            root.select("mac".into(), "other".into(), client.clone(), cx);
-            root.finish_starting("pending", "created".into(), cx);
-            assert_eq!(root.selected, Some(("mac".into(), "other".into())));
-            assert!(root.starting.is_empty());
-            let key = ("mac".into(), "created".into());
-            let session = root.retained[&key].clone();
-            root.finish_starting("pending", "created".into(), cx);
-            assert_eq!(root.retained[&key], session);
-            root.select("mac".into(), "third".into(), client.clone(), cx);
-            assert_eq!(
-                root.retained[&key], session,
-                "unsent draft survives navigation"
-            );
-            root.select("mac".into(), "created".into(), client, cx);
-            assert_eq!(root.selected, Some(("mac".into(), "created".into())));
-            assert_eq!(root.session.as_ref(), Some(&session));
         });
     }
 }

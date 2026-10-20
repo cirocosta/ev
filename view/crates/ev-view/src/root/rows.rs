@@ -10,6 +10,7 @@ use gpui::{
 use super::card::{self, Hover};
 use super::listing::{Entry, activity, archived, project_name};
 use super::sidebar::{Archive, At, Group, SIDE_PAD, Side, toggle};
+use super::starting::State;
 use super::{Key, Page, Root};
 use crate::attention::{self, Mark};
 use crate::cards::{chevron, clickable};
@@ -211,7 +212,7 @@ impl Root {
         let id = format!("new/{group}");
         dashed_row(gpui::ElementId::Name(id.clone().into()), "New session")
             .group("new-row")
-            .on_click(cx.listener(move |root, e: &gpui::ClickEvent, window, cx| {
+            .on_click(cx.listener(move |root, e: &gpui::ClickEvent, _, cx| {
                 // a right click opens the menu on its way down.
                 if !e.standard_click() {
                     return;
@@ -220,7 +221,7 @@ impl Root {
                     root.open_placing(project, e.position(), cx);
                     return;
                 }
-                root.start_project(&key, Some(&machine), cwd.clone(), window, cx);
+                root.start_project(&key, Some(&machine), cwd.clone(), cx);
             }))
             .when_some(pressed, |row, project| {
                 row.on_mouse_down(
@@ -261,107 +262,46 @@ impl Root {
             .into_any_element()
     }
 
-    fn project_attempt_row(
-        &self,
-        notice: &str,
-        retained: Option<usize>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
+    /// A new session the server still prepares: its dot says whether
+    /// setup runs or failed, and a click opens its page.
+    fn setup_row(&self, id: &str, title: &str, state: State, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.shows_setup(id);
+        let (mark, label) = match state {
+            State::Running => (Mark::Running, "Setting up"),
+            State::Failed => (Mark::Failed, "Failed"),
+            State::Stopped => (Mark::Quiet, "Stopped"),
+        };
+        let id = id.to_owned();
+        clickable(gpui::ElementId::Name(format!("setup/{id}").into()))
+            .flex()
+            .items_center()
             .px_2()
-            .pb_2()
-            .text_xs()
-            .text_color(theme::accent())
-            .child(notice.to_owned())
-            .when(
-                retained.is_none() && self.project_attempt.is_some(),
-                |row| {
-                    row.child(
-                        div()
-                            .id("project-retry")
-                            .cursor_pointer()
-                            .child("Retry same ID")
-                            .on_click(cx.listener(|root, _, window, cx| {
-                                root.retry_project(window, cx);
-                            })),
-                    )
-                },
+            .py_1()
+            .rounded_md()
+            .when(selected, |row| row.bg(theme::selected()))
+            .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
+            .on_click(cx.listener(move |root, _, _, cx| root.show_setup(&id, cx)))
+            .child(attention::dot(mark, None))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .child(title.to_owned()),
             )
-            .when(
-                retained.is_none() && self.project_attempt.as_ref().is_some_and(|a| a.running),
-                |row| {
-                    row.child(
-                        div()
-                            .id("project-cancel")
-                            .cursor_pointer()
-                            .child("Cancel attempt")
-                            .on_click(cx.listener(|root, _, _, cx| root.cancel_project(cx))),
-                    )
-                },
+            .child(
+                div()
+                    .ml_2()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(label),
             )
-            .when(
-                retained.is_none() && self.project_attempt.as_ref().is_some_and(|a| !a.running),
-                |row| {
-                    row.child(
-                        div()
-                            .id("project-retain")
-                            .cursor_pointer()
-                            .child("Retain for later; allow unrelated projects")
-                            .on_click(cx.listener(|root, _, _, cx| root.retain_project(cx))),
-                    )
-                    .child(
-                        div()
-                            .id("project-discard")
-                            .cursor_pointer()
-                            .child("Discard")
-                            .on_click(cx.listener(|root, _, _, cx| root.discard_project(None, cx))),
-                    )
-                },
-            )
-            .when_some(retained, |row, index| {
-                row.child(
-                    div()
-                        .id(("project-resume", index))
-                        .cursor_pointer()
-                        .child("Retry retained ID")
-                        .on_click(cx.listener(move |root, _, window, cx| {
-                            root.resume_project(index, window, cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .id(("project-discard-retained", index))
-                        .cursor_pointer()
-                        .child("Discard")
-                        .on_click(cx.listener(move |root, _, _, cx| {
-                            root.discard_project(Some(index), cx);
-                        })),
-                )
-            })
             .into_any_element()
     }
 
     /// Draws row `ix` of the sidebar's list.
-    fn starting_row(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let label = self.starting.get(id).map_or("New session setup", |p| {
-            if p.view.read(cx).failed() {
-                "Session setup stopped"
-            } else {
-                "Preparing new session..."
-            }
-        });
-        let id = id.to_owned();
-        div()
-            .id(gpui::ElementId::Name(format!("starting/{id}").into()))
-            .px_2()
-            .py_1()
-            .text_xs()
-            .cursor_pointer()
-            .child(label)
-            .on_click(cx.listener(move |root, _, _, cx| root.show_starting(&id, cx)))
-            .into_any_element()
-    }
-
     pub(super) fn side_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.side.get(ix) else {
             return div().into_any_element();
@@ -386,10 +326,7 @@ impl Root {
                 .text_color(theme::accent())
                 .child(notice.clone())
                 .into_any_element(),
-            Side::Starting(id) => self.starting_row(id, cx),
-            Side::ProjectAttempt(notice, retained) => {
-                self.project_attempt_row(notice, *retained, cx)
-            }
+            Side::Setup { id, title, state } => self.setup_row(id, title, *state, cx),
             Side::Message(text, danger) => message(text, *danger),
             Side::Projects { open, needing } => {
                 Self::section_header("Projects", *open, *needing, cx, |root| {
