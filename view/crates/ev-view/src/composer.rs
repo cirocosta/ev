@@ -106,7 +106,12 @@ type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App)>;
 
 impl Composer<'_> {
     pub fn render(self, send: OnClick) -> AnyElement {
-        let column = div().w_full().max_w(px(theme::MEASURE)).flex().flex_col();
+        let column = div()
+            .debug_selector(|| "session-composer".into())
+            .w_full()
+            .max_w(px(theme::MEASURE))
+            .flex()
+            .flex_col();
         if self.closed {
             return center(
                 column.child(
