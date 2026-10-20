@@ -244,12 +244,8 @@ impl SessionView {
                 let markdown = if top {
                     self.answer_blocks(ix, key, &blocks, &diagrams, view)
                 } else {
-                    cards::selection_item(
-                        view.entity_id(),
-                        key,
-                        markdown::render(&blocks, &diagrams),
-                    )
-                    .into_any_element()
+                    cards::selection_item(key, markdown::render(&blocks, &diagrams))
+                        .into_any_element()
                 };
                 let card = cards::assistant(ix, text, markdown, *interrupted);
                 if key.call.is_none() {
@@ -383,7 +379,7 @@ impl SessionView {
         } else {
             markdown
         };
-        stream_part(view.entity_id(), stream_key(&self.transcript), part, body).into_any_element()
+        stream_part(stream_key(&self.transcript), part, body).into_any_element()
     }
 
     fn tool_card(
@@ -672,17 +668,9 @@ fn nest(body: AnyElement) -> AnyElement {
 }
 
 /// Keeps each live block's selection separate, even when list rows move.
-fn stream_part(
-    session: gpui::EntityId,
-    key: Option<Key>,
-    part: usize,
-    body: AnyElement,
-) -> gpui::Stateful<gpui::Div> {
+fn stream_part(key: Option<Key>, part: usize, body: AnyElement) -> gpui::Stateful<gpui::Div> {
     div()
-        .id(ElementId::NamedInteger(
-            format!("stream-selection-{session:?}-{key:?}").into(),
-            part as u64,
-        ))
+        .id(cards::hashed("stream-selection", (key, part)))
         .child(body)
 }
 
@@ -694,10 +682,9 @@ mod selection_identity_tests {
     struct StreamParts;
 
     impl Render for StreamParts {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().flex().flex_col().children((0..3).map(|part| {
                 stream_part(
-                    cx.entity_id(),
                     Some(Key::top(0, 1)),
                     part,
                     markdown::render_parts(

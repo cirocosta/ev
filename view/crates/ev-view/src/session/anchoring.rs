@@ -98,7 +98,7 @@ impl SessionView {
         body: AnyElement,
         view: &Entity<Self>,
     ) -> AnyElement {
-        let id = ElementId::Name(format!("comment-at-{:?}-{spot:?}", view.entity_id()).into());
+        let id = crate::cards::hashed("comment-at", spot);
         let anchor = anchor_at(view, &self.reviewing.hovered, id, spot, body, 24.);
         with_below(anchor, self.below(ix, spot, view))
     }
@@ -150,8 +150,7 @@ impl SessionView {
                 .children(column.collect::<Vec<_>>())
                 .into_any_element()
         });
-        crate::cards::selection_item(view.entity_id(), key, answer.into_any_element())
-            .into_any_element()
+        crate::cards::selection_item(key, answer.into_any_element()).into_any_element()
     }
 
     fn block_anchor(
