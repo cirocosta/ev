@@ -389,9 +389,10 @@ Use a private network; the server speaks plain HTTP.
 ## Subagents
 
 The model can hand a self-contained task to a subagent: a child session on
-this machine or on another machine of your tailnet. Ask for it in plain
-words, such as "run the tests on xps and gcp-tokyo-01 in parallel". Up to
-4 subagents can be active per parent across turns. Starting a child returns
+this machine, on another machine of your tailnet, or in a configured
+Kubernetes worker. Ask for it in plain words, such as "run the tests on xps
+and gcp-tokyo-01 in parallel". Up to 10 subagents can be active per parent
+across turns. Starting a child returns
 its handle promptly, so the parent can continue other work. Results arrive
 at a safe boundary in the current turn, or start a continuation turn when
 the parent is idle.
@@ -418,6 +419,13 @@ call returns. Subagents cannot start subagents.
 After recovery, ev resumes observing children but pauses automatic result
 delivery. New accepted user input resumes automatic delivery and continuation
 for existing children, including unfinished tasks and results already waiting.
+
+Kubernetes workers start with empty workspaces and retain their pods,
+files, and session history until explicit cleanup. Tools run in the pod;
+Codex credentials stay on the parent host. See
+[the Kubernetes setup guide](docs/kubernetes.md) for kind configuration,
+placement selectors, inspection, and cleanup. The ordinary `ev resume`
+examples above apply to local and tailnet sessions, not pod workers.
 
 ## Memory
 

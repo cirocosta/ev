@@ -51,14 +51,14 @@ const subagentInstructions = `Subagents: the subagent tool schedules a task in a
 a handle promptly. Children outlive this turn. Use session without task to wait;
 waiting yields to steering. Use action=stop with session to stop an owned child.
 Results arrive as attributed child messages, not human instructions. Give it a self-contained task with the context it needs.
-Several subagent calls in one response run in parallel (at most 4).`
+Several subagent calls in one response run in parallel (at most 10).`
 
-const placementInstructions = `Placement: the other machines of your tailnet can run subagents; the
-machines tool lists them with their load and capacity. Use another machine
-for self-contained work that needs no local state (uncommitted edits, local
-services, files only here): tests on another OS or architecture, CPU-heavy
-builds, research. Prefer idle machines: load well below their CPUs, free
-memory, few running sessions. Keep work that edits this checkout here.`
+const placementInstructions = `Placement: the machines tool lists configured placement targets, including
+local and tailnet machines and Kubernetes when configured. Use a target for
+self-contained work that needs no local state. Kubernetes workers have isolated
+filesystems and an empty /data/workspace; host files and environment are not
+copied. Use absolute cwd paths inside the target. Prefer idle machines when
+load and capacity are available. Keep work that edits this checkout here.`
 
 const childInstructions = `You are a subagent: another session gave you a task. Work on your own and
 do not ask questions. End with a complete report of what you did and found.`
@@ -75,10 +75,8 @@ func (d *Deps) instructions(info event.Session) string {
 	switch {
 	case info.Parent != nil:
 		text += "\n\n" + childInstructions
-	case d.Subagents != nil && d.Tailnet != nil && d.Tailnet():
-		text += "\n\n" + subagentInstructions + "\n\n" + placementInstructions
 	case d.Subagents != nil:
-		text += "\n\n" + subagentInstructions
+		text += "\n\n" + subagentInstructions + "\n\n" + placementInstructions
 	}
 	if d.Memory != nil {
 		text += "\n\n" + memoryInstructions

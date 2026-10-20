@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -247,7 +248,7 @@ func startOffline(t *testing.T) (*Session, *delegator, string) {
 		Type: event.TypeDelegation,
 		Delegation: &event.Delegation{
 			Action: "start", Child: child, Call: "launch", Machine: "xps", Task: "work",
-			Permissions: event.FullAccess, Status: "starting",
+			Permissions: event.FullAccess, Status: "starting", LaunchPending: true,
 		},
 	})
 	s.mu.Unlock()
@@ -291,5 +292,85 @@ func TestStoppingAnUnreachableChildAbandonsIt(t *testing.T) {
 	defer s.mu.Unlock()
 	if got := s.state.Delegation(child).Status; got != event.Interrupted {
 		t.Fatalf("status = %q, want interrupted", got)
+	}
+}
+
+// capacityDelegate keeps every accepted child active until session shutdown.
+type capacityDelegate struct{ offlineDelegate }
+
+func (capacityDelegate) Observe(
+	ctx context.Context,
+	_ tool.Call,
+	_ tool.SubagentRequest,
+) tool.Result {
+	<-ctx.Done()
+	return tool.Result{Failed: true, Text: ctx.Err().Error()}
+}
+
+func TestTenConcurrentDelegations(t *testing.T) {
+	h := newHarnessWith(t, capacityDelegate{})
+	s := h.create(event.FullAccess)
+	d := &delegator{s: s, transport: capacityDelegate{}}
+	for i := 0; i < 11; i++ {
+		result := d.Run(
+			t.Context(),
+			tool.Call{
+				Session:     s.snapshot().Session.ID,
+				Permissions: event.FullAccess,
+				ID:          fmt.Sprintf("launch-%d", i),
+			},
+			tool.SubagentRequest{Task: "work"},
+		)
+		if result.Failed != (i == 10) {
+			t.Fatalf("child %d: failed=%v: %s", i+1, result.Failed, result.Text)
+		}
+	}
+	state := s.snapshot()
+	if got := state.DelegationActive(); got != 10 {
+		t.Fatalf("active=%d, want 10", got)
+	}
+}
+
+type recoveryFlagDelegate struct {
+	offlineDelegate
+	requests []bool
+	launch   bool
+}
+
+func (b *recoveryFlagDelegate) Observe(
+	_ context.Context,
+	c tool.Call,
+	r tool.SubagentRequest,
+) tool.Result {
+	b.requests = append(b.requests, r.Recover)
+	if len(b.requests) == 1 {
+		if b.launch {
+			if err := c.ChildLaunching(); err != nil {
+				return delegateFailure(err)
+			}
+		}
+	}
+	if len(b.requests) < 3 {
+		return tool.Result{Failed: true, Text: "unreachable"}
+	}
+	return tool.Result{Facts: &event.Facts{Subagent: &event.SubagentFacts{Status: event.Failed}}}
+}
+
+func TestDelegationRecoveryIntent(t *testing.T) {
+	retry := followRetry
+	followRetry = time.Millisecond
+	defer func() { followRetry = retry }()
+	for _, recovering := range []bool{false, true} {
+		t.Run(fmt.Sprint(recovering), func(t *testing.T) {
+			s, d, child := startOffline(t)
+			b := &recoveryFlagDelegate{launch: recovering}
+			d.transport = b
+			state := s.snapshot()
+			d.follow(*state.Delegation(child), tool.Call{Session: state.Session.ID})
+			if len(b.requests) != 3 || b.requests[0] || b.requests[1] != recovering ||
+				b.requests[2] != recovering {
+				t.Fatalf("recovery flags: %v", b.requests)
+			}
+		})
 	}
 }

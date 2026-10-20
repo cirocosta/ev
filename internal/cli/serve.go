@@ -27,7 +27,6 @@ import (
 	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
-	"github.com/cirocosta/ev/internal/subagent"
 	"github.com/cirocosta/ev/internal/tailnet"
 )
 
@@ -206,13 +205,17 @@ func (a *app) manager(
 		_, _ = fmt.Fprintf(a.io.Err, "ev: configured projects are disabled: %v\n", err)
 		provisioner = nil
 	}
+	runner, err := a.subagentRunner()
+	if err != nil {
+		return nil, nil, err
+	}
 	manager, err := session.NewManager(session.Deps{
 		Projects: provisioner, ProjectSettings: filepath.Join(a.paths.ConfigDir, "settings.json"),
 		Dir:       a.paths.sessions(),
 		Runtime:   runtimes,
 		UserHome:  a.paths.UserHome,
 		ConfigDir: a.paths.ConfigDir,
-		Subagents: subagent.New(a.paths.socket()),
+		Subagents: runner,
 		Tailnet:   daemon.Available,
 
 		Annotations: a.paths.annotations(a.io.Getenv),

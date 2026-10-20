@@ -1,0 +1,7 @@
+**
+!bin/
+!bin/ev-linux
+!deploy/
+!deploy/kubernetes/
+!deploy/kubernetes/Dockerfile
+!.dockerignore

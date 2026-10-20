@@ -188,3 +188,69 @@ func TestAcceptedInputResumesPausedDelegations(t *testing.T) {
 		})
 	}
 }
+
+func TestDelegationLaunch(t *testing.T) {
+	s := State{Session: Session{ID: NewID()}}
+	child := ChildID(s.Session.ID, "call")
+	launch := Delegation{Action: "launch", Child: child}
+	if s.applyDelegation(Event{Delegation: &launch}) == nil {
+		t.Fatal("absent launch accepted")
+	}
+	if err := s.startDelegation(
+		Delegation{
+			Child:         child,
+			Call:          "call",
+			Task:          "work",
+			Permissions:   Ask,
+			Status:        "starting",
+			LaunchPending: true,
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if s.Delegation(child).Launched {
+		t.Fatal("pending intent already launched")
+	}
+	for i, status := range []string{"starting", "unreachable", "running"} {
+		if err := s.updateDelegation(Delegation{Child: child, Status: status}); err != nil {
+			t.Fatal(err)
+		}
+		if i > 0 && !s.Delegation(child).Launched {
+			t.Fatal("update cleared launch")
+		}
+		if err := s.applyDelegation(Event{Delegation: &launch}); err != nil {
+			t.Fatal(err)
+		}
+		if !s.Delegation(child).Launched {
+			t.Fatal("launch forgotten")
+		}
+		if s.Delegation(child).Status != status {
+			t.Fatal("launch changed status")
+		}
+	}
+	if err := s.updateDelegation(Delegation{Child: child, Status: Done}); err != nil {
+		t.Fatal(err)
+	}
+	if s.applyDelegation(Event{Delegation: &launch}) == nil {
+		t.Fatal("terminal launch accepted")
+	}
+}
+
+func TestLegacyDelegationAssumesLaunched(t *testing.T) {
+	s := State{Session: Session{ID: NewID()}}
+	child := ChildID(s.Session.ID, "legacy")
+	if err := s.startDelegation(
+		Delegation{
+			Child:       child,
+			Call:        "legacy",
+			Task:        "work",
+			Permissions: Ask,
+			Status:      "starting",
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Delegation(child).Launched {
+		t.Fatal("legacy intent may have run; retry would duplicate work")
+	}
+}

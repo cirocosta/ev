@@ -30,6 +30,13 @@ func (r *Runner) Machines(ctx context.Context, call tool.Call) (string, error) {
 	for _, m := range machines {
 		describe(&b, m)
 	}
+	if r.Kubernetes != nil {
+		fmt.Fprintf(
+			&b,
+			"%s\n  Kubernetes worker; isolated filesystem, empty workspace /data/workspace; host-local inference; no host files or environment inherited\n",
+			r.Kubernetes.Name(),
+		)
+	}
 	return b.String(), nil
 }
 

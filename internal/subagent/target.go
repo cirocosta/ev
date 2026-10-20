@@ -28,6 +28,8 @@ type target struct {
 	remote bool
 	cwd    string
 	env    []string
+	close  func()
+	pump   func(context.Context) (context.Context, func())
 }
 
 // target resolves where request runs. No machine, or this machine's name,
@@ -43,6 +45,9 @@ func (r *Runner) target(
 	info, err := local.Check(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach the local ev server: %w", err)
+	}
+	if strings.HasPrefix(request.Machine, "kubernetes/") {
+		return r.kubernetesTarget(ctx, call, request, info.Name)
 	}
 	if request.Machine == "" || strings.EqualFold(request.Machine, info.Name) {
 		return localTarget(local, info.Name, call, request.Cwd), nil

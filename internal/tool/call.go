@@ -18,15 +18,16 @@ const (
 // SessionFacts, and Project on its turn's context; the agent loop adds ID
 // and Approve for each call.
 type Call struct {
-	ChildStarted  func(event.SubagentFacts) error
-	ID            string
-	Session       string
-	Turn          string
-	Dir           string
-	Permissions   string
-	Env           []string
-	Approve       func(ctx context.Context, effect string) (bool, error)
-	ChildActivity func(event.Event)
+	ChildLaunching func() error
+	ChildStarted   func(event.SubagentFacts) error
+	ID             string
+	Session        string
+	Turn           string
+	Dir            string
+	Permissions    string
+	Env            []string
+	Approve        func(ctx context.Context, effect string) (bool, error)
+	ChildActivity  func(event.Event)
 	// Ask shows questions of call id to the reader and waits for one reply
 	// per question; nil when no one can answer.
 	Ask func(ctx context.Context, id string, queries []event.Query) ([]event.Reply, error)

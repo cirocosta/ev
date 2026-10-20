@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/kube"
+	"github.com/cirocosta/ev/internal/llm"
 )
 
 // Limits of one observation; variables so that tests can shorten them.
@@ -27,7 +29,9 @@ const maxAnswer = 16384
 
 // Runner runs subagents for the sessions of one server.
 type Runner struct {
-	socket string
+	socket     string
+	Kubernetes *kube.Cluster
+	Inference  llm.Provider
 }
 
 // New returns a runner that reaches the local server on socket.

@@ -4,21 +4,22 @@ import "fmt"
 
 // Delegation records immutable launch intent or a child observation.
 type Delegation struct {
-	Action      string `json:"action"`
-	Child       string `json:"child,omitzero"`
-	Call        string `json:"call,omitzero"`
-	Machine     string `json:"machine,omitzero"`
-	Task        string `json:"task,omitzero"`
-	Cwd         string `json:"cwd,omitzero"`
-	Permissions string `json:"permissions,omitzero"`
-	Status      string `json:"status,omitzero"`
-	Text        string `json:"text,omitzero"`
+	LaunchPending bool   `json:"launch_pending,omitzero"`
+	Action        string `json:"action"`
+	Child         string `json:"child,omitzero"`
+	Call          string `json:"call,omitzero"`
+	Machine       string `json:"machine,omitzero"`
+	Task          string `json:"task,omitzero"`
+	Cwd           string `json:"cwd,omitzero"`
+	Permissions   string `json:"permissions,omitzero"`
+	Status        string `json:"status,omitzero"`
+	Text          string `json:"text,omitzero"`
 }
 
 // DelegationState is the durable state of one task, not later child turns.
 type DelegationState struct {
 	Child, Call, Machine, Task, Cwd, Permissions, Status, Text string
-	Paused, Delivered                                          bool
+	Paused, Delivered, Launched                                bool
 }
 
 // Terminal reports whether observation of this task has finished.
@@ -80,6 +81,13 @@ func (s *State) applyDelegation(e Event) error {
 		return nil
 	case "start":
 		return s.startDelegation(*d)
+	case "launch":
+		old := s.Delegation(d.Child)
+		if old == nil || old.Terminal() {
+			return fmt.Errorf("launch of absent or terminal delegation")
+		}
+		old.Launched = true
+		return nil
 	case "update":
 		return s.updateDelegation(*d)
 	}
@@ -105,6 +113,8 @@ func (s *State) startDelegation(d Delegation) error {
 			Cwd:         d.Cwd,
 			Permissions: d.Permissions,
 			Status:      d.Status,
+			// legacy intents may have run without a launch marker.
+			Launched: !d.LaunchPending,
 		},
 	)
 	return nil

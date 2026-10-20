@@ -18,11 +18,34 @@ func (r *Runner) Observe(
 	ctx context.Context,
 	call tool.Call,
 	request tool.SubagentRequest,
-) tool.Result {
+) (result tool.Result) {
 	t, err := r.target(ctx, call, request)
 	if err != nil {
 		return launchFailure(err, call, request)
 	}
+	defer t.cleanup()
+	if t.pump != nil {
+		var stop func()
+		ctx, stop = t.pump(ctx)
+		defer stop()
+		defer func() {
+			if cause := context.Cause(
+				ctx,
+			); cause != nil && !errors.Is(cause, context.Canceled) &&
+				!errors.Is(cause, context.DeadlineExceeded) {
+				result.Text = cause.Error()
+				result.Failed = true
+			}
+		}()
+	}
+	return t.observe(ctx, call, request)
+}
+
+func (t *target) observe(
+	ctx context.Context,
+	call tool.Call,
+	request tool.SubagentRequest,
+) tool.Result {
 	child := event.ChildID(call.Session, call.ID)
 	w := &waiter{
 		target: t,
@@ -31,13 +54,16 @@ func (r *Runner) Observe(
 		task:   event.TaskInputID(child),
 		text:   request.Task,
 	}
+	if err := t.launching(call); err != nil {
+		return launchFailure(err, call, request)
+	}
 	if err := t.start(ctx, call, request.Task, child); err != nil {
 		return w.startFailure(err, request)
 	}
 	// the replay verifies ownership too, rather than trusting an
 	// idempotent create response.
 	w.catchUp = true
-	err = w.follow(ctx)
+	err := w.follow(ctx)
 	w.catchUp = false
 	if !errors.Is(err, errLive) && !errors.Is(err, errDone) {
 		return tool.Result{Text: err.Error(), Failed: true, Facts: w.facts()}
@@ -77,10 +103,12 @@ func (r *Runner) Stop(
 	call tool.Call,
 	request tool.SubagentRequest,
 ) tool.Result {
+	request.Action = "stop"
 	t, err := r.target(ctx, call, request)
 	if err != nil {
 		return tool.Result{Text: err.Error(), Failed: true}
 	}
+	defer t.cleanup()
 	child, err := t.resolve(ctx, call.Session, request.Session)
 	if err != nil {
 		return tool.Result{Text: err.Error(), Failed: true}

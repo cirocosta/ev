@@ -46,14 +46,15 @@ func (d *delegator) Run(ctx context.Context, c tool.Call, r tool.SubagentRequest
 	}
 	child := event.ChildID(c.Session, c.ID)
 	intent := event.Delegation{
-		Action:      "start",
-		Child:       child,
-		Call:        c.ID,
-		Machine:     r.Machine,
-		Task:        r.Task,
-		Cwd:         r.Cwd,
-		Permissions: c.Permissions,
-		Status:      "starting",
+		LaunchPending: true,
+		Action:        "start",
+		Child:         child,
+		Call:          c.ID,
+		Machine:       r.Machine,
+		Task:          r.Task,
+		Cwd:           r.Cwd,
+		Permissions:   c.Permissions,
+		Status:        "starting",
 	}
 	if err := s.appendLocked(
 		event.Event{Type: event.TypeDelegation, Delegation: &intent},
@@ -155,15 +156,24 @@ func (d *delegator) follow(state event.DelegationState, c tool.Call) {
 	c.ID = state.Call
 	c.Approve = d.approver(state, c)
 	c.ChildActivity = d.reportChild
+	c.ChildLaunching = func() error { return d.launching(state.Child) }
 	starting := &start{started: state.Status != "starting"}
 	c.ChildStarted = func(f event.SubagentFacts) error {
 		starting.started = true
 		return d.update(state.Child, "running", f.Machine, "")
 	}
-	r := tool.SubagentRequest{Task: state.Task, Machine: state.Machine, Cwd: state.Cwd}
+	r := tool.SubagentRequest{
+		Task:    state.Task,
+		Machine: state.Machine,
+		Cwd:     state.Cwd,
+		Recover: state.Launched,
+	}
 	retry := followRetry
 	for s.followCtx.Err() == nil {
 		result := d.transport.Observe(s.followCtx, c, r)
+		s.mu.Lock()
+		r.Recover = s.state.Delegation(state.Child).Launched
+		s.mu.Unlock()
 		if s.followCtx.Err() != nil {
 			return
 		}
@@ -216,6 +226,32 @@ func resultStatus(r tool.Result) string {
 		return r.Facts.Subagent.Status
 	}
 	return "unreachable"
+}
+
+func (d *delegator) launching(child string) error {
+	s := d.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return ErrClosed
+	}
+	// a failed write can leave the fold launched without a durable marker.
+	if s.broken != nil {
+		return s.broken
+	}
+	old := s.state.Delegation(child)
+	if old == nil || old.Terminal() {
+		return fmt.Errorf("launch of absent or terminal delegation")
+	}
+	if old.Launched {
+		return nil
+	}
+	return s.appendLocked(
+		event.Event{
+			Type:       event.TypeDelegation,
+			Delegation: &event.Delegation{Action: "launch", Child: child},
+		},
+	)
 }
 
 func (d *delegator) update(child, status, machine, text string) error {

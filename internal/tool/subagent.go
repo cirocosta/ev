@@ -14,10 +14,12 @@ import (
 const maxTask = 32768
 
 // MaxSubagents is how many consecutive subagent calls run at once.
-const MaxSubagents = 4
+const MaxSubagents = 10
 
 // SubagentRequest is the input of one subagent tool call.
 type SubagentRequest struct {
+	// Recover reconnects a recorded launch without replacing lost storage.
+	Recover bool   `json:"-"`
 	Action  string `json:"action"`
 	Task    string `json:"task"`
 	Machine string `json:"machine"`
@@ -52,16 +54,16 @@ func subagentTool(subagents Subagents) Tool {
 			SubagentTool,
 			fmt.Sprintf("Schedule a task in a child session and return its handle promptly. The "+
 				"child starts with no context: make the task self-contained. Omit machine "+
-				"to stay on this machine; give a tailnet machine name (see the machines "+
-				"tool) for self-contained work there. Several subagent calls in one "+
+				"to stay on this machine; give a configured placement target (see the machines "+
+				"tool), including Kubernetes, for self-contained work in its own filesystem. Several subagent calls in one "+
 				"response run in parallel, at most %d. Pass session, without a task, to "+
 				"wait again on an earlier child that was unreachable or timed out.",
 				MaxSubagents),
 			`{"action":{"type":"string","enum":["stop"],"description":"stop an owned child; requires session"},"task":{"type":"string","maxLength":`+strconv.Itoa(
 				maxTask,
 			)+`},`+
-				`"machine":{"type":"string","description":"tailnet machine name; omit to stay on this machine"},`+
-				`"cwd":{"type":"string","description":"absolute on another machine; default: that server's directory"},`+
+				`"machine":{"type":"string","description":"configured placement target from machines; omit to stay on this machine"},`+
+				`"cwd":{"type":"string","description":"absolute path in the target filesystem; default: target workspace"},`+
 				`"session":{"type":"string","description":"id of an earlier child of this session to wait on"}}`,
 		),
 		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
@@ -97,10 +99,12 @@ func checkRequest(request SubagentRequest) error {
 
 func machinesTool(subagents Subagents) Tool {
 	return Tool{
-		Spec: spec(MachinesTool,
-			"List the tailnet machines that can run subagents, with their OS, CPUs, "+
+		Spec: spec(
+			MachinesTool,
+			"List configured subagent placement targets, including Kubernetes workers with isolated filesystems, and tailnet machines with their OS, CPUs, "+
 				"load, free memory, running sessions, and directory.",
-			`{}`),
+			`{}`,
+		),
 		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			if len(args) > 0 {
 				var none struct{}

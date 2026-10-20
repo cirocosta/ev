@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/cirocosta/ev/internal/client"
@@ -212,7 +213,11 @@ func (w *waiter) result() (string, bool) {
 	case event.Failed:
 		outcome = "failed: " + t.err
 	}
-	text := fmt.Sprintf("%s: %s (ev resume %s)", w.name(), outcome, event.Short(w.child))
+	hint := "ev resume " + event.Short(w.child)
+	if strings.HasPrefix(w.target.machine, "kubernetes/") {
+		hint = "retained worker; inspect with ev kube list"
+	}
+	text := fmt.Sprintf("%s: %s (%s)", w.name(), outcome, hint)
 	if t.text != "" {
 		text += "\n\n" + tool.CapAt(t.text, maxAnswer)
 	}

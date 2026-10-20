@@ -26,6 +26,8 @@ Usage:
   ev projects show ALIAS [--remote NAME]
                                show one configured project
   ev machines                   list the machines of your tailnet
+  ev kube list                  list this server's retained Kubernetes workers
+  ev kube delete CHILD_ID       permanently delete a worker and its workspace
   ev view [open ID]             open ev-view, the native session viewer
   ev close [--remote NAME] ID   end a session
   ev serve [--listen ADDR]      run the server in the foreground
@@ -149,16 +151,18 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.interactive(ctx, nil)
 	}
 	commands := map[string]func(context.Context, []string) error{
-		"ask":      a.ask,
-		"resume":   a.resume,
-		"sessions": a.sessions,
-		"projects": a.projects,
-		"machines": a.machines,
-		"close":    a.close,
-		"serve":    a.serve,
-		"stop":     a.stop,
-		"remote":   a.remote,
-		"view":     a.view,
+		"ask":        a.ask,
+		"resume":     a.resume,
+		"sessions":   a.sessions,
+		"projects":   a.projects,
+		"machines":   a.machines,
+		"close":      a.close,
+		"serve":      a.serve,
+		"pod-worker": a.podWorker,
+		"kube":       a.kube,
+		"stop":       a.stop,
+		"remote":     a.remote,
+		"view":       a.view,
 		"version": func(context.Context, []string) error {
 			_, err := fmt.Fprintln(a.io.Out, "ev", a.version)
 			return err

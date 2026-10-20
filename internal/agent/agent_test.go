@@ -266,9 +266,9 @@ func TestSubagentCallsRunConcurrentlyAndRecordInOrder(t *testing.T) {
 	}
 }
 
-func TestFifthSubagentCallFailsAtOnce(t *testing.T) {
+func TestExcessSubagentCallFailsAtOnce(t *testing.T) {
 	provider := &scripted{answers: []func(llm.Request) (llm.Response, error){
-		calls(slices.Repeat([]string{tool.SubagentTool}, 5)...), text("done"),
+		calls(slices.Repeat([]string{tool.SubagentTool}, tool.MaxSubagents+1)...), text("done"),
 	}}
 	var ran sync.Map
 	l := withFakes(provider, fakeSubagents{run: func(_ context.Context, call tool.Call) string {
@@ -279,15 +279,23 @@ func TestFifthSubagentCallFailsAtOnce(t *testing.T) {
 	if _, err := l.Run(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"c0:ok", "c1:ok", "c2:ok", "c3:ok", "c4:" + tooManySubagents}
-	if got := results(h); !slices.Equal(got, want) {
+	var want []string
+	for i := 0; i < tool.MaxSubagents; i++ {
+		want = append(want, fmt.Sprintf("c%d:ok", i))
+	}
+	want = append(want, fmt.Sprintf("c%d:%s", tool.MaxSubagents, tooManySubagents))
+	got := results(h)
+	if len(got) == len(want) {
+		got[len(got)-1], _, _ = strings.Cut(got[len(got)-1], "\n\n[ev:")
+	}
+	if !slices.Equal(got, want) {
 		t.Fatalf("results = %q, want %q", got, want)
 	}
-	if fifth := h.records[5]; !fifth.Failed {
-		t.Fatalf("fifth result not failed: %+v", fifth)
+	if excess := h.records[tool.MaxSubagents+1]; !excess.Failed {
+		t.Fatalf("excess result not failed: %+v", excess)
 	}
-	if _, ok := ran.Load("c4"); ok {
-		t.Fatal("the fifth subagent call ran")
+	if _, ok := ran.Load(fmt.Sprint("c", tool.MaxSubagents)); ok {
+		t.Fatal("the excess subagent call ran")
 	}
 }
 

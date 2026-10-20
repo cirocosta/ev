@@ -78,6 +78,11 @@ type Config struct {
 	Routines *RoutinesConfig
 	// Voice runs spoken conversations with sessions; nil serves none.
 	Voice Voice
+	// Inference is the pod worker's inference mailbox, behind the same
+	// authentication as its session API. nil on ordinary servers.
+	Inference http.Handler
+	// WorkerSession restricts a pod worker to its assigned child ID.
+	WorkerSession string
 }
 
 // Info describes a server.
@@ -262,6 +267,9 @@ func routes(config Config, trusted bool) http.Handler {
 		}
 	}
 	mux := http.NewServeMux()
+	if config.Inference != nil {
+		mux.Handle("/v1/inference/", config.Inference)
+	}
 	mux.HandleFunc("GET /v1/info", h.info)
 	mux.HandleFunc("GET /v1/machine", h.report)
 	mux.HandleFunc("GET /v1/projects", h.projects)
@@ -396,9 +404,24 @@ func (h *handler) report(w http.ResponseWriter, r *http.Request) {
 	reply(w, report)
 }
 
+// acceptChild keeps a pod worker from becoming an unrelated session server.
+func (h *handler) acceptChild(request CreateRequest) bool {
+	id := h.config.WorkerSession
+	return id == "" || (request.ID == id && request.Parent != nil)
+}
+
 func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	var request CreateRequest
 	if !decode(w, r, &request) {
+		return
+	}
+	if !h.acceptChild(request) {
+		fail(
+			w,
+			http.StatusForbidden,
+			CodeForbidden,
+			errors.New("this worker only serves its assigned child session"),
+		)
 		return
 	}
 	settings, err := h.catalog().Select(h.config.Defaults, request.Provider, request.Model)
