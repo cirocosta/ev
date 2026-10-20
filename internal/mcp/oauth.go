@@ -414,13 +414,12 @@ func (a *Auth) refresh(ctx context.Context, entry Entry, r *oauthRecord, path st
 	if e := a.exchange(ctx, c, entry.Server, r, v); e != nil {
 		return e
 	}
-	if e := a.revalidate(ctx, entry); e != nil {
+	// the provider may have rotated the refresh token: keep the new one
+	// even when the turn ends now, or the next use must sign in again.
+	if e := saveJSON(context.WithoutCancel(ctx), path, r); e != nil {
 		return e
 	}
-	if e := saveJSON(ctx, path, r); e != nil {
-		return e
-	}
-	return nil
+	return a.revalidate(ctx, entry)
 }
 
 func validateSavedEndpoints(s Server, r oauthRecord) error {
