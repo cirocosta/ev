@@ -173,12 +173,14 @@ impl SessionView {
                 .unwrap_or_default(),
             (None, None) => String::new(),
         };
+        // a remote tool reads by the identity its running call recorded.
+        let activity = crate::tools::activity(&self.activity, last);
         let facts = crate::attention::Facts {
             status,
             activity: if state.turn.is_none() && state.can_stop() {
                 "background work"
             } else {
-                &self.activity
+                &activity
             },
             started: last.filter(|t| t.end.is_none()).map(|t| t.start),
             ended: last

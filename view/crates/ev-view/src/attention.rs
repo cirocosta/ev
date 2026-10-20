@@ -310,9 +310,9 @@ pub fn status(f: &Facts, now: Time) -> Status {
         SESSION_CLOSED => return line(Tone::Closed, "Archived", String::new()),
         SESSION_RUNNING => {
             let what = if f.activity.is_empty() {
-                "working"
+                "working".into()
             } else {
-                f.activity
+                crate::tools::activity(f.activity, None)
             };
             let detail = match f.started {
                 Some(started) => format!("{what}, {}", elapsed(started, now)),
@@ -612,6 +612,11 @@ mod tests {
         assert_eq!(
             line(&running),
             (Tone::Running, "Running", "working, 1m".into())
+        );
+        running.activity = "running mcp__fake__sleep".into();
+        assert_eq!(
+            line(&running),
+            (Tone::Running, "Running", "running sleep on fake, 1m".into())
         );
         assert_eq!(
             line(&session("n", "idle")),
