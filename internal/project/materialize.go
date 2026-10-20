@@ -165,11 +165,9 @@ func (p *Provisioner) build(
 	})
 }
 
-// copyHistory clones the cache into stage without a checkout. A local
-// clone copies the cache's object files, which fetch already verified,
-// instead of repacking them: the workspace gets every base fetched from
-// the endpoint, not only the pinned one. It holds the cache's lock
-// against a fetch.
+// copyHistory copies the cache's objects without repacking them. The
+// workspace gets every fetched base, not only the pinned one. Hold the
+// cache lock against a fetch until all objects have been copied.
 func (p *Provisioner) copyHistory(
 	ctx context.Context,
 	w *event.WorkspaceIntent,
@@ -184,19 +182,7 @@ func (p *Provisioner) copyHistory(
 	if err := safeAdmin(cache); err != nil {
 		return err
 	}
-	_, err = fixedGit(
-		ctx,
-		filepath.Dir(stage),
-		"clone",
-		"--quiet",
-		"--no-checkout",
-		"--no-hardlinks",
-		"--template=",
-		"--",
-		cache,
-		stage,
-	)
-	return err
+	return cloneHistory(ctx, cache, stage)
 }
 
 // Verify permits user edits, staging, commits and branch changes after publication.

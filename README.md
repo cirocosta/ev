@@ -332,8 +332,21 @@ The selected commit's full ancestry is available locally. The acquisition
 cache speeds up creation but is not needed to keep a ready workspace's
 history usable.
 
-Each workspace is a local clone of the project's acquisition cache: it
-copies the cache's object files, then checks out the selected commit.
+Each workspace copies the project's acquisition cache objects into private
+Git administration, then checks out the selected commit. On macOS, ev tries
+native copy-on-write cloning for each object file. On APFS, these files can
+share initial data blocks while retaining separate inodes and independent
+writes. Unsupported cloning or a copy across filesystems falls back to
+copying bytes. Other platforms use a local Git clone without hardlinks.
+Neither method needs mounts, filesystem extensions, or extra software.
+
+Copy-on-write saves initial Git object data, not checked-out files,
+installed dependencies, or build outputs. Creation still traverses and
+syncs files, and each workspace checks out its own working tree. Writes
+and Git repacking can allocate more space; hundreds of sessions still need
+a disk budget. Summed `du` output counts shared data more than once and
+is not a measure of unique physical storage.
+
 Independent Git storage is not a sandbox: tools still run as the server
 user under the session's permission mode.
 

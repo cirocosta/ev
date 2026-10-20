@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cirocosta/ev/internal/event"
@@ -14,7 +15,8 @@ import (
 
 // BenchmarkProvision times a cold workspace (fresh managed root) and a
 // warm one (same root and base) from a bare copy of this repository, or
-// of EV_BENCH_REPO when set.
+// of EV_BENCH_REPO when set. parallel retains every workspace; use
+// -benchtime=200x -cpu=20 to exercise 200 workspaces with 20 creators.
 func BenchmarkProvision(b *testing.B) {
 	source := os.Getenv("EV_BENCH_REPO")
 	if source == "" {
@@ -30,10 +32,9 @@ func BenchmarkProvision(b *testing.B) {
 		b.Fatal(err)
 	}
 	d := Definition{Repository: origin, BaseBranch: strings.TrimSpace(string(branch))}
-	n := 0
-	provision := func(b *testing.B, p *Provisioner) {
-		n++
-		id := fmt.Sprintf("%032x", n)
+	var n atomic.Uint64
+	provision := func(p *Provisioner) error {
+		id := fmt.Sprintf("%032x", n.Add(1))
 		path, _ := p.Path(id)
 		w := &event.WorkspaceIntent{
 			Materialization: "git-copy-v1",
@@ -50,11 +51,9 @@ func BenchmarkProvision(b *testing.B) {
 		ctx := context.Background()
 		commit, err := p.Select(ctx, w)
 		if err != nil {
-			b.Fatal(err)
+			return err
 		}
-		if err := p.Checkout(ctx, w, commit, RecipeKey(w, commit)); err != nil {
-			b.Fatal(err)
-		}
+		return p.Checkout(ctx, w, commit, RecipeKey(w, commit))
 	}
 	b.Run("cold", func(b *testing.B) {
 		for b.Loop() {
@@ -64,7 +63,9 @@ func BenchmarkProvision(b *testing.B) {
 				b.Fatal(err)
 			}
 			b.StartTimer()
-			provision(b, p)
+			if err := provision(p); err != nil {
+				b.Fatal(err)
+			}
 		}
 	})
 	b.Run("warm", func(b *testing.B) {
@@ -72,9 +73,28 @@ func BenchmarkProvision(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		provision(b, p)
-		for b.Loop() {
-			provision(b, p)
+		if err := provision(p); err != nil {
+			b.Fatal(err)
 		}
+		for b.Loop() {
+			if err := provision(p); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("parallel", func(b *testing.B) {
+		p, err := NewProvisioner(filepath.Join(b.TempDir(), "state"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.ResetTimer()
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				if err := provision(p); err != nil {
+					b.Error(err)
+					return
+				}
+			}
+		})
 	})
 }
