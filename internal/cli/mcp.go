@@ -112,8 +112,8 @@ func (a *app) mcpManagement(ctx context.Context, o mcpOptions, args []string) er
 	case "show":
 		result, err = t.client.MCPShow(ctx, o.cwd, args[1])
 	default:
-		err = t.client.MCPMutate(ctx, o.cwd, request)
-		result = struct{}{}
+		// a mutation succeeds quietly, like other ev commands.
+		return t.client.MCPMutate(ctx, o.cwd, request)
 	}
 	if err != nil {
 		return err
