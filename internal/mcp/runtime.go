@@ -59,26 +59,15 @@ type Manager struct {
 	peers   map[string]*peer
 	pending map[string]selected
 	active  map[string]selected
+	loaded  bool
+	problem error
 	closed  bool
 }
 
-// Open reads configuration without launching or connecting to any server.
-func Open(
-	ctx context.Context,
-	config Config,
-	env []string,
-	getenv func(string) string,
-) (*Manager, error) {
-	cwd, err := config.canonical()
-	if err != nil {
-		return nil, errors.New("MCP workspace unavailable")
-	}
-	config.Workspace = cwd
-	entries, err := config.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	m := &Manager{
+// New returns a turn's manager. It reads configuration on first use, so a
+// runtime that never asks for ev's tools never touches it.
+func New(config Config, env []string, getenv func(string) string) *Manager {
+	return &Manager{
 		config:  config,
 		env:     append([]string(nil), env...),
 		auth:    Auth{Config: config, Getenv: getenv},
@@ -87,12 +76,50 @@ func Open(
 		active:  map[string]selected{},
 		dirty:   map[string]bool{},
 	}
+}
+
+// Open is New followed by reading configuration, without launching or
+// connecting to any server.
+func Open(
+	ctx context.Context,
+	config Config,
+	env []string,
+	getenv func(string) string,
+) (*Manager, error) {
+	m := New(config, env, getenv)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.load(ctx); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// load reads configuration once per turn. A failure is kept as the turn's
+// problem, which search reports instead of failing the turn.
+func (m *Manager) load(ctx context.Context) error {
+	if m.loaded {
+		return m.problem
+	}
+	m.loaded = true
+	cwd, err := m.config.canonical()
+	if err != nil {
+		m.problem = errors.New("MCP workspace unavailable")
+		return m.problem
+	}
+	m.config.Workspace = cwd
+	m.auth.Config = m.config
+	entries, err := m.config.Usable(ctx)
+	if err != nil {
+		m.problem = err
+		return err
+	}
 	for _, e := range entries {
 		if authorized(e) {
 			m.peers[e.Name] = &peer{entry: e}
 		}
 	}
-	return m, nil
+	return nil
 }
 
 func authorized(
@@ -101,11 +128,13 @@ func authorized(
 	return !e.Disabled && (e.Source == "profile" || e.Trust == "approved")
 }
 
-// Available reports whether this turn has authorized servers.
+// Available reports whether this turn has authorized servers, or a
+// configuration problem that search should report.
 func (m *Manager) Available() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return !m.closed && len(m.peers) > 0
+	_ = m.load(context.Background())
+	return !m.closed && (len(m.peers) > 0 || m.problem != nil)
 }
 
 func safeError(ctx context.Context, name, action string, causes ...error) error {
@@ -135,7 +164,7 @@ func (m *Manager) current(
 }
 
 func validateEntry(ctx context.Context, config Config, e Entry) error {
-	entries, err := config.List(ctx)
+	entries, err := config.Usable(ctx)
 	if err != nil {
 		return safeError(ctx, e.Name, "configuration unavailable", err)
 	}
@@ -192,6 +221,9 @@ func (m *Manager) ready(ctx context.Context, p *peer) error {
 func (m *Manager) Search(ctx context.Context, query string) ([]Match, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.load(ctx); err != nil {
+		return nil, err
+	}
 	matches := []Match{}
 	size := 2
 	for _, name := range m.names() {
@@ -223,6 +255,9 @@ func (m *Manager) names() []string {
 func (m *Manager) Select(ctx context.Context, server, remote string) (llm.ToolSpec, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.load(ctx); err != nil {
+		return llm.ToolSpec{}, err
+	}
 	p := m.peers[server]
 	if p == nil {
 		return llm.ToolSpec{}, errors.New("MCP server unavailable or not trusted")
@@ -354,6 +389,7 @@ func (m *Manager) Health() []Health {
 // Probe connects authorized servers without invoking tools.
 func (m *Manager) Probe(ctx context.Context) []Health {
 	m.mu.Lock()
+	_ = m.load(ctx)
 	for _, name := range m.names() {
 		p := m.peers[name]
 		if err := m.ready(ctx, p); err != nil {

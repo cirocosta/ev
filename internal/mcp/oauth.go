@@ -61,7 +61,7 @@ func authBinding(s Server) string {
 }
 
 func (a *Auth) entry(ctx context.Context, name string, authorized bool) (Entry, error) {
-	entries, e := a.Config.List(ctx)
+	entries, e := a.Config.Usable(ctx)
 	if e != nil {
 		return Entry{}, e
 	}

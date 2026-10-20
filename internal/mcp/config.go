@@ -154,8 +154,20 @@ func (c Config) canonical() (string, error) {
 	return filepath.EvalSymlinks(p)
 }
 
-// List reads configuration and trust without executing commands or using the network.
+// List reads configuration and trust without executing commands or using
+// the network. Any invalid file fails it, so management sees every problem.
 func (c Config) List(ctx context.Context) ([]Entry, error) {
+	return c.list(ctx, true)
+}
+
+// Usable is List for turns: a project .mcp.json that ev cannot use, such
+// as another tool's file of the same name, adds no servers instead of
+// failing every turn in that workspace.
+func (c Config) Usable(ctx context.Context) ([]Entry, error) {
+	return c.list(ctx, false)
+}
+
+func (c Config) list(ctx context.Context, strict bool) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -164,7 +176,7 @@ func (c Config) List(ctx context.Context) ([]Entry, error) {
 		return nil, errors.New("MCP workspace is unavailable")
 	}
 	project, err := loadConfig(filepath.Join(cwd, ".mcp.json"), false)
-	if err != nil {
+	if err != nil && strict {
 		return nil, err
 	}
 	profile, err := c.loadProfile()
@@ -228,17 +240,21 @@ func loadConfig(path string, private bool) (configFile, error) {
 		return f, nil
 	}
 	if err != nil {
-		return f, errors.New("cannot read MCP configuration safely")
+		hint := "keep it a regular file"
+		if private {
+			hint += " that only you can read (chmod 600)"
+		}
+		return configFile{}, fmt.Errorf("cannot read %s safely: %s", path, hint)
 	}
 	if err = Decode(b, &f); err != nil {
-		return f, errors.New("invalid MCP configuration JSON")
+		return configFile{}, fmt.Errorf("%s is not ev MCP configuration: %w", path, err)
 	}
 	if len(f.Servers) > 32 {
-		return f, errors.New("MCP configuration exceeds 32 servers")
+		return configFile{}, fmt.Errorf("%s has more than 32 servers", path)
 	}
 	for n, s := range f.Servers {
 		if err = ValidateServer(n, s); err != nil {
-			return f, fmt.Errorf("invalid MCP server %q: %w", safeLabel(n), err)
+			return configFile{}, fmt.Errorf("%s: server %q: %w", path, safeLabel(n), err)
 		}
 	}
 	return f, nil
