@@ -117,6 +117,7 @@ pub fn line(goal: &Goal, running: bool, history: bool, view: &Entity<SessionView
                 ))
         }));
     let mut body = div()
+        .debug_selector(|| "session-goal-column".into())
         .w_full()
         .max_w(px(theme::MEASURE))
         .px_3()
@@ -148,7 +149,8 @@ pub fn line(goal: &Goal, running: bool, history: bool, view: &Entity<SessionView
     if history {
         body = body.child(verdicts(&goal.audits));
     }
-    div().px_6().pt_2().pb_1().flex().child(body)
+    let frame = div().px_6().pt_2().pb_1().flex();
+    frame.justify_center().child(body)
 }
 
 /// Why it paused or how it ended, or what Jev said last.
