@@ -52,10 +52,13 @@ view-test:
 	cd view && cargo test
 
 # view-perf times the viewer in release (model work per event, and frames
-# of real views drawn in a hidden window), compares each case with
-# view/perf-baseline.json, prints a table, and fails when a case's p95 is
-# 30% slower than the baseline or over its budget. run it after every
-# change under view/ and paste the table into the pr.
+# of real views drawn in a hidden window) and counts allocations per
+# sample, compares each case with view/perf-baseline.json, prints a
+# table, and fails when a case's p95 is 30% slower than the baseline or
+# over its budget, or when it allocates more than 1% more. the perf
+# feature installs the counting allocator; other builds keep the
+# system's. run it after every change under view/ and paste the table
+# into the pr.
 view-perf:
 	cd view && cargo build --release -p ev-view --features perf && ./target/release/ev-view perf
 

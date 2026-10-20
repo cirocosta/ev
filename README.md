@@ -905,14 +905,15 @@ make test        # go test -race ./...
 make check       # go vet and golangci-lint
 make view-test   # ev-view tests
 make view-check  # rustfmt and clippy, with warnings as errors
-make view-perf   # ev-view frame times against view/perf-baseline.json
+make view-perf   # ev-view frame times and allocations against view/perf-baseline.json
 make view        # build view/target/dist/ev-view, as installed
 make view-run    # build and open ev-view from the checkout
 ```
 
 `make view-perf` draws real views in a hidden window and fails when a
 case's p95 is 30% slower than `view/perf-baseline.json` or over its
-budget. Run it after each change under `view/`.
+budget, or when a case allocates more than 1% more per sample. Run it
+after each change under `view/`.
 
 ev-view lives in `view/`, a Cargo workspace beside the Go module:
 
