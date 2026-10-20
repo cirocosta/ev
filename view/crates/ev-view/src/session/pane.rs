@@ -5,7 +5,7 @@
 //! they were drawn.
 
 use gpui::{
-    AnyElement, AnyView, AppContext as _, Context, Entity, IntoElement, ParentElement, Render,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render,
     StyleRefinement, Styled, Subscription, WeakEntity, Window, div, px, relative,
 };
 
@@ -93,6 +93,20 @@ impl Panes {
             transcript,
             inspector,
             _notify: notify,
+        }
+    }
+
+    /// Draws the transcript again, and neither the bar nor the
+    /// inspector, for a change only the transcript shows.
+    pub(super) fn redraw_transcript(&self, cx: &mut App) {
+        self.transcript.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Draws the bar and the inspector again, and not the transcript,
+    /// for a change only they show.
+    pub(super) fn redraw_chrome(&self, cx: &mut App) {
+        for pane in [&self.bar, &self.inspector] {
+            pane.update(cx, |_, cx| cx.notify());
         }
     }
 
@@ -215,5 +229,36 @@ mod tests {
             again.iter().zip(drawn).all(|(&a, d)| a > d),
             "a notify of the session view redraws every pane: {again:?} after {drawn:?}"
         );
+    }
+
+    /// Text frames of a streaming answer draw the transcript again, and
+    /// reuse the bar and the inspector.
+    #[gpui::test]
+    fn streamed_text_draws_only_the_transcript(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        let start: ev_protocol::Event = serde_json::from_value(serde_json::json!({
+            "seq": 7, "time": "2026-10-19T00:00:01Z", "type": "turn.start",
+            "turn_start": {"id": "t2"}}))
+        .unwrap();
+        view.update(cx, |view, cx| view.apply(vec![followed(start)], cx));
+        cx.run_until_parked();
+        let drawn = renders(&view, cx);
+        let text: ev_protocol::Event = serde_json::from_value(serde_json::json!({
+            "time": "2026-10-19T00:00:02Z", "type": "text",
+            "text": {"turn": "t2", "offset": 0, "delta": "Streaming"}}))
+        .unwrap();
+        view.update(cx, |view, cx| view.apply(vec![followed(text)], cx));
+        cx.run_until_parked();
+        let [bar, transcript, inspector] = renders(&view, cx);
+        assert_eq!(
+            [bar, inspector],
+            [drawn[0], drawn[2]],
+            "text redrew the bar or inspector"
+        );
+        assert!(transcript > drawn[1], "text did not redraw the transcript");
+    }
+
+    fn followed(e: ev_protocol::Event) -> crate::feed::Followed {
+        crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e)))
     }
 }
