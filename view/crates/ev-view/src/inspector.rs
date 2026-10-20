@@ -465,31 +465,34 @@ fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
     rows
 }
 
-/// when the session started, then its short id, which copies the full id.
+/// when the session started, then its short id: one text whose id
+/// alone copies the full id.
 fn session_identity(session: &ev_protocol::Session) -> AnyElement {
-    let id = session.id.clone();
-    let copy = clickable("session-id")
-        .debug_selector(|| "session-id".into())
-        .rounded_md()
-        .text_xs()
-        .text_color(theme::faint())
-        .hover(|row| row.bg(theme::hover()))
-        .on_click(move |_, _, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
-        })
-        .child(short(&session.id).to_string());
-    let Some(created) = session.created else {
-        return copy.into_any_element();
-    };
-    div()
-        .flex()
-        .text_xs()
-        .text_color(theme::faint())
-        .child(div().mr_1().child(format!(
-            "Started {} \u{b7}",
+    let short = short(&session.id);
+    let line = match session.created {
+        Some(created) => format!(
+            "Started {} \u{b7} {short}",
             theme::local(created, "%b %-d, %H:%M")
-        )))
-        .child(copy)
+        ),
+        None => short.to_string(),
+    };
+    let ids = line.len() - short.len()..line.len();
+    let tint = gpui::HighlightStyle {
+        color: Some(theme::muted().into()),
+        ..Default::default()
+    };
+    let text = gpui::StyledText::new(line).with_highlights([(ids.clone(), tint)]);
+    let id = session.id.clone();
+    div()
+        .debug_selector(|| "session-id".into())
+        .text_xs()
+        .text_color(theme::faint())
+        .child(gpui::InteractiveText::new("session-id", text).on_click(
+            vec![ids],
+            move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
+            },
+        ))
         .into_any_element()
 }
 
@@ -862,11 +865,12 @@ mod tests {
             _: &mut gpui::Window,
             _: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            session_identity(&ev_protocol::Session {
+            // a row, so the line is as wide as its text.
+            div().flex().child(session_identity(&ev_protocol::Session {
                 id: self.0.clone(),
                 created: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").ok(),
                 ..Default::default()
-            })
+            }))
         }
     }
 
@@ -880,8 +884,8 @@ mod tests {
             window.draw(cx).clear();
         });
         let bounds = cx.debug_bounds("session-id").expect("session ID rendered");
-        // the start time beside the id is plain text.
-        let date = gpui::point(bounds.origin.x - px(20.), bounds.center().y);
+        // the start time before the id is plain text.
+        let date = gpui::point(bounds.origin.x + px(2.), bounds.center().y);
         cx.simulate_click(date, gpui::Modifiers::default());
         cx.update(|_, cx| {
             assert_eq!(
@@ -889,7 +893,8 @@ mod tests {
                 Some("unchanged".into())
             );
         });
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        let last = gpui::point(bounds.right() - px(2.), bounds.center().y);
+        cx.simulate_click(last, gpui::Modifiers::default());
         cx.update(|_, cx| {
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
