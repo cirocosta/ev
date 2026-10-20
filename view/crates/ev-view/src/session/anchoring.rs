@@ -298,12 +298,12 @@ fn anchor_at(
     spot: Spot,
     body: AnyElement,
     inset: f32,
-) -> gpui::Stateful<gpui::Div> {
-    let button = (hovered.get() == Some(spot)).then(|| {
-        let id = ElementId::NamedChild(Box::new(id.clone()), "comment".into());
+) -> comments::Anchor {
+    let button = (hovered.get() == Some(spot)).then(move || {
+        let id = ElementId::NamedChild(Box::new(id), "comment".into());
         SessionView::shown_comment_button(id, spot, view)
     });
-    comments::anchor(id, body, button, inset, hover_handler(view, hovered, spot))
+    comments::anchor(body, button, inset, hover_handler(view, hovered, spot))
 }
 
 /// Keeps `hovered` on `spot` while the pointer is over its anchor, and
@@ -328,7 +328,7 @@ fn hover_handler(
 }
 
 /// An anchor with the cards under it; the anchor alone when it has none.
-fn with_below(anchor: gpui::Stateful<gpui::Div>, below: Vec<AnyElement>) -> AnyElement {
+fn with_below(anchor: comments::Anchor, below: Vec<AnyElement>) -> AnyElement {
     if below.is_empty() {
         return anchor.into_any_element();
     }
