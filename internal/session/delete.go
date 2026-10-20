@@ -123,6 +123,9 @@ func (m *Manager) endDelete(id string, d *deletion) {
 // busyLocked returns what to wait for before deleting id: its provisioning
 // or recovery, or another deletion of it.
 func (m *Manager) busyLocked(id string) <-chan struct{} {
+	if a := m.forking[id]; a != nil {
+		return a.done
+	}
 	if a := m.pending[id]; a != nil {
 		return a.done
 	}

@@ -340,3 +340,19 @@ func (p *process) stop(force bool) {
 	_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
 	<-p.done
 }
+
+// ReserveID prevents a historical process handle from naming a new process.
+func (m *Manager) ReserveID(id string) {
+	if len(id) < 3 || id[:2] != "sh" {
+		return
+	}
+	n, err := strconv.Atoi(id[2:])
+	if err != nil || n < 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n > m.next {
+		m.next = n
+	}
+}

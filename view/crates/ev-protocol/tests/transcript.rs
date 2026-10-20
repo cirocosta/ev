@@ -965,3 +965,46 @@ fn settings_switch_the_provider() {
         ("claude", "opus")
     );
 }
+
+#[test]
+fn fork_boundaries_preserve_message_event_sequences_in_both_fold_paths() {
+    let log = load("recall");
+    let borrowed = Transcript::from_events(&log);
+    let mut owned = Transcript::default();
+    for e in &log {
+        owned.push_owned(Box::new(e.clone()));
+    }
+    assert_eq!(borrowed.entries, owned.entries);
+    let mut checked = 0;
+    for item in borrowed.turns().flat_map(|t| &t.items) {
+        let (seq, text, role) = match item {
+            Item::User { seq, text, .. } => (*seq, text, "user"),
+            Item::Assistant { seq, text, .. } => (*seq, text, "assistant"),
+            _ => continue,
+        };
+        let source = log
+            .iter()
+            .find(|e| e.seq == seq)
+            .expect("exact persisted sequence");
+        let message = source.message.as_ref().unwrap();
+        assert_eq!(message.role, role);
+        assert_eq!(&message.text, text);
+        checked += 1;
+    }
+    assert!(checked > 1);
+}
+
+#[test]
+fn fork_provenance_is_separate_from_subagent_parent_and_optional_on_old_logs() {
+    let log = load("recall");
+    assert!(Transcript::from_events(&log).state.session.fork.is_none());
+    let header = event(
+        r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"0123456789abcdef0123456789abcdef","cwd":"/w","fork":{"session":"source","seq":987654321}}}"#,
+    );
+    let state = Transcript::from_events(&[header]).state;
+    let fork = state.session.fork.unwrap();
+    assert_eq!(fork.session, "source");
+    assert_eq!(fork.seq, 987_654_321);
+    assert!(state.session.parent.is_none());
+    assert_eq!(state.session.cwd, "/w");
+}

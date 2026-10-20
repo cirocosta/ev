@@ -78,6 +78,7 @@ type Manager struct {
 	sessions map[string]*Session
 	pending  map[string]*projectAttempt
 	deleting map[string]*deletion
+	forking  map[string]*forkAttempt
 	closed   bool
 }
 
@@ -93,6 +94,7 @@ func NewManager(deps Deps) (*Manager, error) {
 		started:  time.Now(),
 		sessions: make(map[string]*Session),
 		pending:  make(map[string]*projectAttempt),
+		forking:  make(map[string]*forkAttempt),
 		deleting: make(map[string]*deletion),
 	}, nil
 }
@@ -281,6 +283,10 @@ func (m *Manager) get(id string) (*Session, error) {
 		m.mu.Unlock()
 		return nil, ErrClosed
 	}
+	if m.forking[id] != nil {
+		m.mu.Unlock()
+		return nil, ErrProvisioning
+	}
 	if m.pending[id] != nil {
 		m.mu.Unlock()
 		return nil, ErrProvisioning
@@ -307,6 +313,9 @@ func (m *Manager) get(id string) (*Session, error) {
 func (m *Manager) getLocked(id string) (*Session, error) {
 	if m.closed {
 		return nil, ErrClosed
+	}
+	if m.forking[id] != nil {
+		return nil, ErrProvisioning
 	}
 	if m.pending[id] != nil {
 		return nil, ErrProvisioning
@@ -515,12 +524,20 @@ func (m *Manager) LoadedShells() map[string][]shell.Info {
 func (m *Manager) Shutdown() error {
 	m.mu.Lock()
 	m.closed = true
+	forks := make(map[*forkAttempt]bool)
+	for _, a := range m.forking {
+		forks[a] = true
+		a.cancel()
+	}
 	attempts := slices.Collect(maps.Values(m.pending))
 	for _, a := range attempts {
 		a.cancel()
 	}
 	deletions := slices.Collect(maps.Values(m.deleting))
 	m.mu.Unlock()
+	for a := range forks {
+		<-a.done
+	}
 	for _, a := range attempts {
 		<-a.done
 	}

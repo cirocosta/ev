@@ -211,6 +211,7 @@ func (info *Info) header(e event.Event) {
 	switch {
 	case e.Session != nil:
 		info.Cwd = e.Session.Cwd
+		info.Fork = e.Session.Fork
 		info.Parent = e.Session.Parent
 		info.Routine = e.Session.Routine
 		info.Model, info.Effort = e.Session.Settings.Model, e.Session.Settings.Effort

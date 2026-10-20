@@ -276,6 +276,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("DELETE /v1/projects/{alias}", h.mutateProject)
 	mux.HandleFunc("POST /v1/project-sessions", h.createProject)
 	mux.HandleFunc("POST /v1/sessions", h.create)
+	mux.HandleFunc("POST /v1/sessions/{id}/fork", h.fork)
 	mux.HandleFunc("GET /v1/sessions", h.list)
 	mux.HandleFunc("GET /v1/sessions/{id}/events", h.events)
 	mux.HandleFunc("GET /v1/sessions/{id}/changes", h.changes)
@@ -376,7 +377,7 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 			name = *learned
 		}
 	}
-	capabilities := []string{"session-delete", "workspace-files", "mcp"}
+	capabilities := []string{"session-delete", "session-fork", "workspace-files", "mcp"}
 	if h.config.Labels != nil {
 		capabilities = append(capabilities, "label-refresh")
 	}
