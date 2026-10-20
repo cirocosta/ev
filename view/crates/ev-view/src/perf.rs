@@ -173,11 +173,11 @@ pub fn animate<E: IntoElement + 'static>(
     })
 }
 
-/// Asks for another frame of the view being drawn, for work spread over
+/// Asks for another frame that draws `view` again, for work spread over
 /// frames, counted as an animation frame so the idle check sees it.
-pub fn next_frame(window: &mut gpui::Window) {
+pub fn next_frame(window: &mut gpui::Window, view: gpui::EntityId) {
     count_animated();
-    window.request_animation_frame();
+    window.on_next_frame(move |_, cx| cx.notify(view));
 }
 
 fn count_animated() {
