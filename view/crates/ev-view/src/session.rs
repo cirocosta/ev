@@ -39,6 +39,9 @@ pub struct OpenSession {
 #[derive(Debug, Clone)]
 pub struct NewSession(pub OpenSession);
 
+/// Reports a settled fork, including failures from a hidden source.
+pub(crate) struct ForkSettled(pub Option<String>);
+
 pub struct RequestNew {
     pub repository: Option<String>,
     pub machine: String,
@@ -164,6 +167,7 @@ pub struct SessionView {
     label: Option<ev_client::Label>,
     /// An explicit AI label request is in flight.
     refreshing_label: bool,
+    forking: forking::Forking,
     /// The refresh control whose area the pointer is over; controls are
     /// built only while hovered or refreshing.
     refresh_hover: Option<&'static str>,
@@ -238,6 +242,7 @@ pub struct JevContinue {
 
 impl EventEmitter<OpenSession> for SessionView {}
 impl EventEmitter<NewSession> for SessionView {}
+impl EventEmitter<ForkSettled> for SessionView {}
 impl EventEmitter<RequestNew> for SessionView {}
 impl EventEmitter<Named> for SessionView {}
 impl EventEmitter<Reveal> for SessionView {}
@@ -341,6 +346,7 @@ impl SessionView {
             memory: None,
             label: None,
             refreshing_label: false,
+            forking: forking::Forking::default(),
             refresh_hover: None,
             replacing_title: false,
             naming: None,
@@ -549,6 +555,7 @@ mod files;
 #[cfg(any(test, feature = "perf"))]
 mod fixture;
 mod following;
+mod forking;
 mod judging;
 pub(crate) mod labelling;
 mod listing;

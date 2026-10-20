@@ -966,3 +966,113 @@ fn sidebar_context_drops_stale_questions() {
         );
     }
 }
+
+#[gpui::test]
+fn conversation_tabs_keep_native_controls_clear_and_close_without_selection_bubbling(
+    cx: &mut TestAppContext,
+) {
+    let (root, cx) = window(cx, listing((5..25).map(session)), false);
+    root.update(cx, |root, cx| {
+        for id in 5..25 {
+            let key: super::Key = ("mac".into(), format!("{id:032x}"));
+            let (_, rx) = async_channel::unbounded();
+            let view = cx.new(|cx| {
+                SessionView::with_feed(
+                    key.0.clone(),
+                    key.1.clone(),
+                    crate::bench_client(),
+                    root.clients.clone(),
+                    rx,
+                    cx,
+                )
+            });
+            root.retained.insert(key.clone(), view);
+            root.select(key.0, key.1, crate::bench_client(), cx);
+        }
+        crate::layout::Panes::toggle_sidebar(cx);
+    });
+    cx.run_until_parked();
+    // scrolling a new strip waits for its first laid-out viewport.
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+    let strip = cx.debug_bounds("conversation-tabs").unwrap();
+    let toggle = cx.debug_bounds("sidebar-toggle").unwrap();
+    assert_eq!(strip.top(), gpui::px(0.));
+    let last = cx.debug_bounds("conversation-tab-19").unwrap();
+    assert!(
+        last.left() >= toggle.right(),
+        "tabs must not cover native controls"
+    );
+    assert!(last.right() <= strip.right(), "selection scrolls into view");
+    let close = cx.debug_bounds("close-conversation-tab-19").unwrap();
+    cx.simulate_click(close.center(), Modifiers::default());
+    cx.run_until_parked();
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.tabs.len(), 19);
+        assert_eq!(root.selected, Some(("mac".into(), format!("{:032x}", 23))));
+        assert!(
+            root.listed(&("mac".into(), format!("{:032x}", 24)))
+                .is_some()
+        );
+    });
+}
+
+#[gpui::test]
+fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppContext) {
+    let (root, cx) = window(cx, listing((5..7).map(session)), false);
+    root.update(cx, |root, cx| {
+        root.tabs = vec![
+            ("mac".into(), format!("{:032x}", 5)),
+            ("mac".into(), format!("{:032x}", 6)),
+        ];
+        root.selected = Some(root.tabs[0].clone());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    let renders = root.read_with(cx, |root, cx| {
+        root.tab_view.as_ref().unwrap().read(cx).renders
+    });
+    for _ in 0..3 {
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+    root.read_with(cx, |root, cx| {
+        assert_eq!(root.tab_view.as_ref().unwrap().read(cx).renders, renders);
+    });
+    for change in 0..4 {
+        let before = root.read_with(cx, |root, cx| {
+            root.tab_view.as_ref().unwrap().read(cx).renders
+        });
+        root.update(cx, |root, cx| {
+            match change {
+                0 => root.selected = Some(root.tabs[1].clone()),
+                1 => {
+                    root.machines.as_mut().unwrap()[0]
+                        .sessions
+                        .as_mut()
+                        .unwrap()[0]
+                        .title = "renamed conversation".into();
+                }
+                2 => {
+                    root.machines.as_mut().unwrap()[0]
+                        .sessions
+                        .as_mut()
+                        .unwrap()[0]
+                        .status = ev_client::SESSION_RUNNING.into();
+                }
+                _ => root.tabs.swap(0, 1),
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        root.read_with(cx, |root, cx| {
+            assert!(root.tab_view.as_ref().unwrap().read(cx).renders > before);
+        });
+    }
+}

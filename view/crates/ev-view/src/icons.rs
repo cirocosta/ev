@@ -50,6 +50,7 @@ icons! {
     ChevronDown => "chevron-down",
     ArrowUp => "arrow-up",
     Copy => "copy",
+    GitFork => "git-fork",
     ListChecks => "list-checks",
     ShieldCheck => "shield-check",
     Square => "square",

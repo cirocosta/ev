@@ -25,6 +25,15 @@ impl SessionView {
         let all_folded = self.folds.open.is_empty() && self.transcript.turns().next().is_some();
         cards::window_bar("session-bar", cx)
             .child(crumbs.debug_selector(|| "bar-crumbs".into()))
+            .children(self.transcript.state.session.fork.as_ref().map(|fork| {
+                let source = fork.session.clone();
+                cards::clickable("fork-source").ml_2().text_xs().text_color(theme::muted())
+                    .child("Fork; shared files")
+                    .tooltip(|_, cx| cx.new(|_| cards::Tip("Open source conversation. Both sessions use the same directory and files.")).into())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.emit(super::OpenSession { machine: view.machine.clone(), session: source.clone() });
+                    }))
+            }))
             .children(running.then(|| self.stop_button(cx)))
             .children(self.has_file().then(|| {
                 div().ml_1().flex_none().child(

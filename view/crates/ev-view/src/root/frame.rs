@@ -16,19 +16,8 @@ impl Render for Root {
         let _trace = crate::perf::span(c"root");
         theme::set_appearance(window.appearance());
         self.focus_pending_composer(window, cx);
-        let view = match (&self.page, &self.session) {
-            (Some(page), _) => Some(cached(page.view())),
-            // GPUI draws every view under a cached view that draws again,
-            // so a session view cached here would draw its cached parts
-            // on each key typed in its box.
-            (None, Some(session)) => Some(AnyView::from(session.clone()).into_any_element()),
-            (None, None) => None,
-        };
-        #[cfg(test)]
-        let view = view.or_else(|| self.probe.clone().map(cached));
-        let view = view.unwrap_or_else(|| cached(self.empty_view.clone().into()));
+        let main = self.conversation_pane(window, cx);
         let width = crate::layout::Panes::sidebar_width(cx);
-        let main = main_pane(view);
         let mut style = StyleRefinement::default();
         style.size.width = Some(px(width).into());
         style.size.height = Some(gpui::relative(1.).into());
@@ -42,6 +31,20 @@ impl Render for Root {
         self.show_meter(cx);
         div()
             .track_focus(&self.focus)
+            .when(!self.tabs.is_empty(), |frame| {
+                frame.on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if key.key == "tab"
+                        && key.modifiers.control
+                        && !key.modifiers.platform
+                        && !key.modifiers.alt
+                    {
+                        root.cycle_tab(key.modifiers.shift, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .on_action(cx.listener(|root, _: &crate::Quit, _, cx| {
                 if !root.keep_drafts(cx) {
                     // the settings window may hold unsaved edits too.
@@ -110,6 +113,36 @@ impl Render for Root {
 }
 
 impl Root {
+    fn conversation_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = self.main_view();
+        if self.tabs.is_empty() {
+            return main_pane(view).h_full().into_any_element();
+        }
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(self.cached_tab_strip(window, cx))
+            .child(main_pane(view))
+            .into_any_element()
+    }
+
+    fn main_view(&self) -> AnyElement {
+        let view = match (&self.page, &self.session) {
+            (Some(page), _) => Some(cached(page.view())),
+            // GPUI draws every view under a cached view that draws again,
+            // so a session view cached here would draw its cached parts
+            // on each key typed in its box.
+            (None, Some(session)) => Some(AnyView::from(session.clone()).into_any_element()),
+            (None, None) => None,
+        };
+        #[cfg(test)]
+        let view = view.or_else(|| self.probe.clone().map(cached));
+        view.unwrap_or_else(|| cached(self.empty_view.clone().into()))
+    }
+
     /// Focuses the box a setup asked for, if its view still shows: a
     /// setup that finished out of sight takes no focus.
     pub(super) fn focus_pending_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -176,12 +209,12 @@ fn cached(view: AnyView) -> AnyElement {
 
 /// The pane beside the sidebar. Each page's top bar leaves room for the
 /// window's controls itself while the sidebar is hidden.
-fn main_pane(view: AnyElement) -> impl IntoElement {
+fn main_pane(view: AnyElement) -> gpui::Div {
     div()
         .debug_selector(|| "main-page".into())
         .flex_1()
         .min_w_0()
-        .h_full()
+        .min_h_0()
         .child(view)
 }
 

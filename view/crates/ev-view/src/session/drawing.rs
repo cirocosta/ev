@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use ev_protocol::{Entry, Item, Turn};
 use gpui::{
-    AnyElement, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
-    Window, div, list, px,
+    AnyElement, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, Window, div, list, px,
 };
 
 use super::rows::{
@@ -256,11 +256,7 @@ impl SessionView {
                     })
                     .into_any_element()
                 };
-                let card = cards::assistant(ix, text, markdown, *interrupted);
-                if key.call.is_none() {
-                    return card;
-                }
-                child_answer(card)
+                self.assistant_card(ix, key, text, markdown, *interrupted, view)
             }
             Some(Item::Tool(tool)) if top => {
                 let card = self.tool_card(ix, key, tool, view);
@@ -317,6 +313,28 @@ impl SessionView {
             Some(Item::Note(note)) => cards::note(note),
             None => div().into_any_element(),
         }
+    }
+
+    fn assistant_card(
+        &self,
+        ix: usize,
+        key: Key,
+        text: &str,
+        markdown: AnyElement,
+        interrupted: bool,
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        if key.call.is_some() {
+            return child_answer(cards::assistant(ix, text, markdown, interrupted));
+        }
+        cards::assistant_body(ix, text, markdown, interrupted)
+            .id(cards::hashed("assistant-message", key))
+            .on_hover(Self::fork_hover(key, view))
+            .children(
+                self.fork_button(key, view)
+                    .map(|button| div().absolute().top_0().right(px(25.)).child(button)),
+            )
+            .into_any_element()
     }
 
     fn approval_label(&self, key: Key, approval: &ev_protocol::Approval) -> Option<String> {

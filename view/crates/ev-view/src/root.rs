@@ -32,6 +32,7 @@ mod routines;
 mod rows;
 mod sidebar;
 mod starting;
+mod tabs;
 
 use crate::attention::{self, Halos, Seen, Spots};
 use crate::crumbs::Reveal;
@@ -75,7 +76,12 @@ pub struct Root {
     /// The project catalog page, kept while it holds a draft.
     project_manager: Option<Entity<crate::project_manager::ProjectManager>>,
     directory_session: Option<Entity<crate::directory_session::DirectorySession>>,
-    session_events: Vec<Subscription>,
+    session_events: HashMap<Key, Vec<Subscription>>,
+    /// Open conversations in the order the reader opened them.
+    tabs: Vec<Key>,
+    tab_view: Option<Entity<tabs::Strip>>,
+    tab_scroll: gpui::ScrollHandle,
+    tab_reveal: Option<Key>,
     /// The page shown instead of a session, and what the root hears
     /// from it.
     page: Option<Page>,
@@ -297,7 +303,11 @@ impl Root {
             composer_focus: None,
             project_manager: None,
             directory_session: None,
-            session_events: Vec::new(),
+            session_events: HashMap::new(),
+            tabs: Vec::new(),
+            tab_view: None,
+            tab_scroll: gpui::ScrollHandle::new(),
+            tab_reveal: None,
             page: None,
             page_events: Vec::new(),
             routine_folds: routines::Folds::default(),
@@ -648,7 +658,7 @@ mod file_retention_tests {
     use super::*;
 
     #[test]
-    fn switching_away_releases_a_session_without_drafts() {
+    fn switching_and_pages_retain_open_conversation_views() {
         let mut cx = gpui::TestAppContext::single();
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -682,15 +692,17 @@ mod file_retention_tests {
                 root.client(&first.0).unwrap(),
                 cx,
             );
-            // without an unsaved draft, the old view and its stream go.
-            assert_ne!(
+            // open tabs retain the same view even without local work.
+            assert_eq!(
                 root.session.as_ref().unwrap().entity_id(),
                 original.entity_id()
             );
-            assert_eq!(root.retained.len(), 1);
-            // a page in its place drops it too.
+            assert_eq!(root.retained.len(), 2);
+            assert_eq!(root.tabs, vec![first.clone(), second]);
+            assert_eq!(root.session_events.len(), 2);
+            // pages leave conversation tabs available.
             root.show_machine(&first.0, cx);
-            assert!(root.retained.is_empty());
+            assert_eq!(root.retained.len(), 2);
         });
     }
 }
