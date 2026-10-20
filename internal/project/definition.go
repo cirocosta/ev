@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -36,6 +38,26 @@ func (d Definition) Validate(alias string) error {
 		)
 	}
 	return nil
+}
+
+// CheckLocal reports a local endpoint that names no Git repository on
+// this machine, so a mistyped path fails when it is saved, not when a
+// session starts. Network endpoints are checked when a session fetches.
+func (d Definition) CheckLocal() error {
+	path := d.Repository
+	if u, err := url.Parse(path); err == nil && u.Scheme == "file" {
+		path = u.Path
+	}
+	if !filepath.IsAbs(path) {
+		return nil
+	}
+	// a work tree has .git; a bare repository has HEAD.
+	for _, marker := range []string{".git", "HEAD"} {
+		if _, err := os.Stat(filepath.Join(path, marker)); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("no Git repository at %s on this machine; check the path", path)
 }
 
 // Identity is the grouping/memory key, never a Git target or cache key.
