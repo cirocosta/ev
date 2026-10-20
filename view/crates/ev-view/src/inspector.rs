@@ -28,6 +28,7 @@ const SKILLS_SHOWN: usize = 50;
 struct Section<'a> {
     closed: &'a HashSet<&'static str>,
     view: &'a Entity<SessionView>,
+    refreshing_label: bool,
 }
 
 impl Section<'_> {
@@ -52,6 +53,13 @@ impl Section<'_> {
                     .child(n.to_string())
             }))
             .child(div().flex_1())
+            .when(title == "Summary", |header| {
+                header.child(SessionView::refresh_label_button(
+                    "refresh-summary",
+                    self.refreshing_label,
+                    self.view,
+                ))
+            })
             .child(icons::icon(Icon::chevron(open), 12., theme::faint()));
         let section = div().flex().flex_col().child(header);
         if open {
@@ -155,6 +163,7 @@ pub struct Details<'a> {
     pub description: Option<Described>,
     pub naming: Option<&'a Naming>,
     pub label: Option<&'a ev_client::Label>,
+    pub refreshing_label: bool,
     pub machine: &'a str,
     /// Session titles by id, for linked sessions.
     pub titles: &'a HashMap<String, String>,
@@ -175,6 +184,7 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
     let section = Section {
         closed: d.closed,
         view,
+        refreshing_label: d.refreshing_label,
     };
     let summary = d.summary;
     let mut body = div()
@@ -197,11 +207,15 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
                 .as_ref()
                 .map(|p| section.make("Plan", None, || plan(p))),
         )
-        .children(
-            d.label
+        .child(section.make("Summary", None, || {
+            match d
+                .label
                 .filter(|l| !l.summary.is_empty() || !l.next.is_empty())
-                .map(|l| section.make("Summary", None, || about(l))),
-        );
+            {
+                Some(label) => about(label),
+                None => vec![note("No AI summary yet")],
+            }
+        }));
     if let Some(memory) = d.memory {
         let count = Some(d.transcript.memory.len()).filter(|n| *n > 0);
         body = body.child(section.make("Memory", count, || {

@@ -1,0 +1,253 @@
+//! On-demand AI titles and summaries, without changing personal metadata.
+
+use gpui::{Context, Div, Entity, InteractiveElement, Stateful, Styled, prelude::*, px};
+
+use super::SessionView;
+use crate::{cards, icons::Icon, theme};
+
+impl SessionView {
+    pub(crate) fn refresh_label_button(
+        id: &'static str,
+        pending: bool,
+        view: &Entity<Self>,
+    ) -> Stateful<Div> {
+        let view = view.clone();
+        cards::icon_button(
+            id,
+            if pending {
+                Icon::Loader
+            } else {
+                Icon::RotateCw
+            },
+            theme::faint(),
+        )
+        .debug_selector(move || id.into())
+        .size(px(24.))
+        .p_0()
+        .flex_none()
+        .when(pending, |button| button.opacity(0.5).cursor_default())
+        .tooltip(move |_, cx| {
+            cx.new(|_| {
+                cards::Tip(if pending {
+                    "Refreshing AI title and summary..."
+                } else {
+                    "Refresh AI title and summary (keeps custom titles)"
+                })
+            })
+            .into()
+        })
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            view.update(cx, Self::refresh_label);
+        })
+    }
+
+    fn refresh_label(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing_label {
+            return;
+        }
+        self.refreshing_label = true;
+        self.notice = None;
+        cx.notify();
+        let (client, session) = (self.client.clone(), self.id.clone());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { client.refresh_label(&session) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.refreshing_label = false;
+                if let Err(err) = result {
+                    view.notice =
+                        Some(format!("Could not refresh the AI title and summary: {err}"));
+                }
+                // keep the listing as the sole label source; an older
+                // in-flight listing could undo an optimistic response.
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::SessionView;
+    use ev_client::{Client, Endpoint, Label};
+    use gpui::{AppContext as _, Entity, TestAppContext, px};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::time::Duration;
+
+    fn view(cx: &mut TestAppContext, client: Client) -> Entity<SessionView> {
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.client = client;
+            view
+        })
+    }
+
+    fn server(answers: Vec<(u16, String)>) -> (Client, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "viewer",
+        );
+        let worker = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    request.push_str(&line);
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                requests.push(request);
+                write!(stream, "HTTP/1.1 {status} Result\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            requests
+        });
+        (client, worker)
+    }
+
+    #[test]
+    fn refresh_is_guarded_and_listings_keep_ownership_of_labels() {
+        let mut cx = TestAppContext::single();
+        let fresh = Label {
+            title: "Fresh".into(),
+            summary: "New summary".into(),
+            ..Label::default()
+        };
+        let (client, worker) = server(vec![(
+            200,
+            r#"{"title":"Fresh","summary":"New summary"}"#.into(),
+        )]);
+        let view = view(&mut cx, client);
+        view.update(&mut cx, |v, cx| {
+            v.label = Some(Label {
+                title: "Old".into(),
+                ..Label::default()
+            });
+            v.transcript.state.meta = serde_json::from_value(serde_json::json!({
+                "title": {"text": "Mine", "client": "viewer", "time": "2026-10-19T10:00:00Z"}
+            }))
+            .unwrap();
+            v.refresh_label(cx);
+            v.refresh_label(cx);
+            assert!(v.refreshing_label);
+        });
+        cx.run_until_parked();
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("POST /v1/sessions/test/label HTTP/1.1\r\n"));
+        assert!(
+            requests[0]
+                .to_ascii_lowercase()
+                .contains("x-ev-client: viewer\r\n")
+        );
+        view.update(&mut cx, |v, cx| {
+            assert!(!v.refreshing_label);
+            assert!(v.notice.is_none());
+            assert_eq!(v.label.as_ref().unwrap().title, "Old");
+            v.set_label(Some(fresh), std::collections::HashMap::new(), cx);
+            assert_eq!(v.label.as_ref().unwrap().summary, "New summary");
+            assert_eq!(v.title(), "Mine");
+        });
+    }
+
+    #[test]
+    fn failed_refresh_keeps_the_label_and_allows_retry() {
+        let mut cx = TestAppContext::single();
+        let label = Label {
+            title: "Existing".into(),
+            ..Label::default()
+        };
+        let (client, worker) = server(vec![
+            (503, r#"{"error":"try again","code":"unavailable"}"#.into()),
+            (200, r#"{"title":"Existing"}"#.into()),
+        ]);
+        let view = view(&mut cx, client);
+        view.update(&mut cx, |v, cx| {
+            v.label = Some(label.clone());
+            v.refresh_label(cx);
+        });
+        cx.run_until_parked();
+        view.update(&mut cx, |v, cx| {
+            assert!(!v.refreshing_label);
+            assert_eq!(v.label, Some(label));
+            assert!(v.notice.as_ref().unwrap().contains("try again"));
+            v.refresh_label(cx);
+            assert!(v.refreshing_label);
+        });
+        cx.run_until_parked();
+        assert_eq!(worker.join().unwrap().len(), 2);
+        view.read_with(&cx, |v, _| assert!(!v.refreshing_label));
+    }
+
+    #[gpui::test]
+    fn refresh_is_available_without_a_label_and_when_summary_is_folded(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        for label in [None, Some(ev_client::Label::default())] {
+            view.update(cx, |v, _| v.label = label);
+            for folded in [false, true] {
+                view.update(cx, |v, cx| {
+                    if folded {
+                        v.closed_sections.insert("Summary");
+                    } else {
+                        v.closed_sections.remove("Summary");
+                    }
+                    cx.notify();
+                });
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                });
+                assert!(cx.debug_bounds("refresh-title").is_some());
+                assert!(cx.debug_bounds("refresh-summary").is_some());
+                for selector in ["refresh-title", "refresh-summary"] {
+                    let button = cx.debug_bounds(selector).unwrap();
+                    cx.simulate_click(button.center(), gpui::Modifiers::default());
+                    view.read_with(cx, |v, _| {
+                        assert!(v.naming.is_none(), "refresh must not open title editing");
+                        assert_eq!(v.closed_sections.contains("Summary"), folded);
+                    });
+                }
+            }
+        }
+    }
+}

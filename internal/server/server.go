@@ -63,6 +63,8 @@ type Config struct {
 	// Results holds what routines wrote, such as session labels; nil
 	// when routines are off.
 	Results *routine.Store
+	// Labels refreshes AI labels through the background scheduler; nil disables refresh.
+	Labels *routine.Scheduler
 	// Providers are what may run a session's turns, each with the models
 	// a client may pick, its default first. The first provider runs the
 	// sessions that name none.
@@ -289,6 +291,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/settings", h.configure)
 	mux.HandleFunc("POST /v1/sessions/{id}/goal", h.goal)
 	mux.HandleFunc("POST /v1/sessions/{id}/meta", h.meta)
+	mux.HandleFunc("POST /v1/sessions/{id}/label", h.refreshLabel)
 	mux.HandleFunc("POST /v1/sessions/{id}/voice", h.voice)
 	mux.HandleFunc("GET /v1/models", h.models)
 	mux.HandleFunc("POST /v1/sessions/{id}/close", h.close)

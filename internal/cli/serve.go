@@ -130,6 +130,13 @@ func (a *app) serverConfig(
 		Voice:         a.voiceOwner(manager, results),
 	}
 	background := a.schedulers(settings, results, codex, audits, store, manager)
+	if len(background) > 0 {
+		config.Labels = background[0]
+		config.Labels.Done = chain(
+			config.Labels.Done,
+			func(r routine.Result) { center.Changed(r.Target) },
+		)
+	}
 	watchProposals(center, store, background)
 	return config, append(background, user), nil
 }

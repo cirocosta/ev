@@ -103,9 +103,11 @@ impl SessionView {
         labels.extend(trail.parents.iter().map(|p| p.label.as_str()));
         labels.push(&title);
         let open = self.crumbs_open.as_ref() == Some(&self.parent_ids());
-        let narrow = !crumbs::fits(&labels, width - CHROME - self.controls_width());
+        let narrow = !crumbs::fits(&labels, width - CHROME - self.controls_width() - 24.);
         let folded = crumbs::hidden(trail.parents.len(), open, narrow);
-        crumbs::render(trail, self.title_crumb(title, view), &folded, view)
+        crumbs::render(trail, self.title_crumb(title, view), &folded, view).child(
+            Self::refresh_label_button("refresh-title", self.refreshing_label, view),
+        )
     }
 
     /// Shows where the session sits, as the window's listing says.

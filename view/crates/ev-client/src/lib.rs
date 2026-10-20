@@ -40,6 +40,8 @@ pub use voice::*;
 const APIS: [u32; 4] = [3, 4, 5, 6];
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+// a refresh waits for a complete model generation, not an ordinary mutation.
+const LABEL_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_RESPONSE: u64 = 16 << 20;
 /// How long a stream may stay quiet, keep-alives included, before the
 /// connection counts as lost. The server pings every 15 s.
@@ -592,6 +594,21 @@ impl Client {
         self.post(&format!("/v1/sessions/{session}/meta"), change)
     }
 
+    /// Regenerates the AI title and summary without changing personal metadata.
+    pub fn refresh_label(&self, session: &str) -> Result<Label, Error> {
+        let path = format!("/v1/sessions/{session}/label");
+        let response = http::request_with_deadline(
+            &self.endpoint,
+            "POST",
+            &path,
+            &self.id,
+            None,
+            (LABEL_TIMEOUT, HEAD_TIMEOUT),
+            Some(LABEL_TIMEOUT),
+        )?;
+        decode(&path, &answer(response, &path)?)
+    }
+
     /// The models and efforts a session may switch to; empty lists from a
     /// server without them.
     pub fn models(&self) -> Result<Models, Error> {
@@ -960,6 +977,41 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn label_refresh_waits_for_generation_beyond_the_ordinary_timeout() {
+        use std::io::{BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            assert!(request.starts_with("POST /v1/sessions/session-1/label HTTP/1.1"));
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                assert_ne!(line, "");
+            }
+            std::thread::sleep(HEAD_TIMEOUT + Duration::from_secs(1));
+            let body = r#"{"title":"Fresh","summary":"Updated"}"#;
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
+        let result = client.refresh_label("session-1");
+        server.join().unwrap();
+        assert_eq!(result.unwrap().summary, "Updated");
+    }
 
     #[test]
     fn models_follow_the_sessions_provider() {
