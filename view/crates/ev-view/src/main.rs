@@ -45,6 +45,7 @@ mod routines;
 mod selection;
 mod session;
 mod settings;
+mod skills;
 mod subagent;
 mod summary;
 mod theme;

@@ -24,7 +24,6 @@ use crate::{flame, summary, tools};
 pub const CASES: &[Case] = &[
     // opening a long session should feel instant.
     Case::new("model.load", 150_000, load),
-    Case::new("model.skills_catalog", 4_000, skills_catalog),
     // the replay that opening it feeds the view: fold, rows and summary.
     Case::new("session.open", 150_000, session_open),
     // the replay's NDJSON decoded into events, as a follow reads it.
@@ -54,6 +53,9 @@ pub const CASES: &[Case] = &[
     // of the inspector: about 7 ms on a quiet machine, against 1.1 ms
     // for transcript.scroll.
     Case::new("inspector.scroll", 16_667, inspector_scroll),
+    // opening and folding the inspector's skills over a catalog of 300,
+    // more than any real one: each group stops at 50 rows.
+    Case::new("inspector.skills", 8_333, inspector_skills),
     // folding a turn near the end of the long session, every turn open:
     // the rows of that turn on are laid out again, and the frame after.
     Case::new("transcript.toggle", 8_333, transcript_toggle),
@@ -158,37 +160,6 @@ fn session_decode(_: &mut App) -> Vec<Duration> {
             let took = start.elapsed();
             black_box(events);
             took
-        })
-        .collect()
-}
-
-fn skills_catalog(_: &mut App) -> Vec<Duration> {
-    let setup = ev_protocol::Setup {
-        start: chrono::Utc::now().fixed_offset(),
-        end: None,
-        repository: String::new(),
-        base_ref: String::new(),
-        path: "/work".into(),
-        branch: String::new(),
-        commit: String::new(),
-        failed: false,
-        error: None,
-        skills: (0..2_000)
-            .map(|i| ev_protocol::Skill {
-                name: format!("skill-{i}"),
-                description: "Available recorded metadata".into(),
-                path: format!(
-                    "{}/skills/skill-{i}/SKILL.md",
-                    if i % 2 == 0 { "/work" } else { "/global" }
-                ),
-            })
-            .collect(),
-    };
-    (0..10)
-        .map(|_| {
-            let start = Instant::now();
-            black_box(crate::cards::skills::groups(&setup));
-            start.elapsed()
         })
         .collect()
 }
@@ -376,6 +347,37 @@ fn inspector_scroll(cx: &mut App) -> Vec<Duration> {
         .map(|_| {
             window
                 .update(cx, |view, _, _| view.list.scroll_by(px(-SCROLL_STEP)))
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames as the reader opens and folds the Skills section.
+fn inspector_skills(cx: &mut App) -> Vec<Duration> {
+    let view = session_view(cx, &long());
+    view.update(cx, |view, _| {
+        let cwd = view.transcript.state.session.cwd.clone();
+        view.transcript.state.session.skills = (0..300)
+            .map(|i| ev_protocol::Skill {
+                name: format!("skill-{i}"),
+                description: "Query the warehouse and summarize what changed".into(),
+                path: if i < 100 {
+                    format!("{cwd}/.claude/skills/skill-{i}/SKILL.md")
+                } else {
+                    format!("/home/x/.ev/skills/skill-{i}/SKILL.md")
+                },
+            })
+            .collect();
+    });
+    let window = bench::window(cx, |_, _| view);
+    bench::draw(cx, window);
+    let frames = (0..60)
+        .map(|_| {
+            window
+                .update(cx, |view, _, cx| view.toggle_section("Skills", cx))
                 .unwrap();
             bench::draw(cx, window)
         })

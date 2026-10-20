@@ -227,6 +227,21 @@ pub struct Session {
     /// Set on a subagent's session (API 4 and later).
     #[serde(default)]
     pub parent: Option<Parent>,
+    /// The skill catalog discovered when the session started; a managed
+    /// session's comes with `workspace_ready` instead.
+    #[serde(default)]
+    pub skills: Vec<Skill>,
+    /// The project a session started inside of was discovered from.
+    #[serde(default)]
+    pub discovery: Option<Discovery>,
+}
+
+/// The project root a session's instructions and skills were read from,
+/// when it started under a project's owned directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Discovery {
+    #[serde(default)]
+    pub root: String,
 }
 
 /// Links a child session to the session and tool call that started it.

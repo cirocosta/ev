@@ -545,6 +545,20 @@ impl Transcript {
     }
 
     /// The turns, oldest first.
+    /// The skill catalog the agent was offered and the directory its
+    /// project skills sit under: a managed session's workspace once ready,
+    /// else the project root it was discovered from, else its directory.
+    pub fn skills(&self) -> (&str, &[crate::Skill]) {
+        let session = &self.state.session;
+        match self.entries.first() {
+            Some(Entry::Setup(setup)) => (&setup.path, &setup.skills),
+            _ => match &session.discovery {
+                Some(d) if !d.root.is_empty() => (&d.root, &session.skills),
+                _ => (&session.cwd, &session.skills),
+            },
+        }
+    }
+
     pub fn turns(&self) -> impl Iterator<Item = &Turn> {
         self.entries.iter().filter_map(|entry| match entry {
             Entry::Turn(turn) => Some(turn),

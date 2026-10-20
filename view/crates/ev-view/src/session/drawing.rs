@@ -57,22 +57,9 @@ impl SessionView {
                     cards::setup(ix, entry, setup, self.folds.setup.contains(&entry), view),
                     14.,
                 ),
-                (Row::SetupDetails(entry), Some(Entry::Setup(setup))) => pad(
-                    nest(cards::setup_details(
-                        setup,
-                        entry,
-                        [
-                            self.folds
-                                .skills
-                                .contains(&(entry, cards::skills::Group::Project)),
-                            self.folds
-                                .skills
-                                .contains(&(entry, cards::skills::Group::Global)),
-                        ],
-                        view,
-                    )),
-                    0.,
-                ),
+                (Row::SetupDetails(_), Some(Entry::Setup(setup))) => {
+                    pad(nest(cards::setup_details(setup)), 0.)
+                }
                 (Row::Note(_), Some(Entry::Note(note))) => {
                     let top = if self.spoken_row(previous) && spoken(note) {
                         6.
