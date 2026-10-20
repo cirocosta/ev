@@ -100,6 +100,9 @@ pub struct SessionView {
     /// The rows the list shows, each with its shape when last measured.
     rows: Vec<(Row, u64)>,
     list: ListState,
+    /// The bar, the transcript and the inspector, drawn as views of
+    /// their own.
+    panes: pane::Panes,
     /// Whether the last row is in view, so that new rows keep it there.
     at_tail: Rc<Cell<bool>>,
     activity: String,
@@ -271,12 +274,14 @@ impl SessionView {
         Self::fetch_verdicts(client.clone(), id.clone(), cx);
         let editor_events = Self::box_events(&editor, cx);
         let voice = Self::voice_events(cx);
+        let panes = pane::Panes::new(cx);
         Self {
             machine,
             id,
             transcript: Transcript::default(),
             rows: Vec::new(),
             list,
+            panes,
             at_tail,
             activity: String::new(),
             connection: Connection::Connecting,
@@ -366,7 +371,7 @@ impl Render for SessionView {
 
 impl SessionView {
     /// The inspector, unless it is hidden.
-    fn inspector(&self, view: &Entity<Self>, cx: &Context<Self>) -> Option<AnyElement> {
+    fn inspector(&self, view: &Entity<Self>, cx: &gpui::App) -> Option<AnyElement> {
         let width = crate::layout::Panes::inspector_width(cx);
         if width <= 0. {
             return None;
@@ -399,18 +404,18 @@ impl SessionView {
     ) -> impl IntoElement + use<> {
         let view: Entity<Self> = cx.entity();
         self.asking.focus_now(window);
-        let width = f32::from(window.viewport_size().width);
         self.focus_naming(window, cx);
-        let title = self.title();
-        let inspector = self.inspector(&view, cx);
-        let bar = self.bar(title, width, cx);
+        let inspector = self
+            .panes
+            .inspector(crate::layout::Panes::inspector_width(cx));
+        let bar = self.panes.bar();
         let strip = self.timeline(&view, window);
         let transcript = if let Some(pane) = self.file_pane(window, cx) {
             pane
         } else if self.changing.open {
             self.render_changes(&view)
         } else {
-            self.transcript_list(&view).into_any_element()
+            self.panes.transcript()
         };
         let composer = self.composer(&view, cx);
         let preview = self.preview_overlay(window, &view);
@@ -487,6 +492,7 @@ mod following;
 mod judging;
 mod listing;
 mod naming;
+mod pane;
 #[cfg(feature = "perf")]
 pub mod perf;
 mod quoting;
