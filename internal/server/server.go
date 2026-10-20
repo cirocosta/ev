@@ -364,7 +364,7 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 			name = *learned
 		}
 	}
-	capabilities := []string{"session-delete"}
+	capabilities := []string{"session-delete", "workspace-files"}
 	if h.config.ProjectSettings != "" {
 		capabilities = append(capabilities, "projects", "project-management")
 	}

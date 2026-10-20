@@ -29,37 +29,35 @@ func Open(cwd, path string) (*Handle, error) {
 	if err := validPath(path); err != nil {
 		return nil, err
 	}
+	parts := strings.Split(path, "/")
+	parent, err := openDir(cwd, parts[:len(parts)-1])
+	if err != nil {
+		return nil, err
+	}
+	return &Handle{parent: parent, name: parts[len(parts)-1], path: path}, nil
+}
+
+// openDir opens the canonical cwd, then each of parts beneath it by
+// descriptor, refusing a link at every step.
+func openDir(cwd string, parts []string) (*os.File, error) {
 	canonical, err := filepath.EvalSymlinks(cwd)
 	if err != nil {
 		return nil, err
 	}
-	fd, err := unix.Open(
-		canonical,
-		unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW,
-		0,
-	)
+	const flags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW
+	fd, err := unix.Open(canonical, flags, 0)
 	if err != nil {
 		return nil, err
 	}
-	parts := strings.Split(path, "/")
-	for _, part := range parts[:len(parts)-1] {
-		next, openErr := unix.Openat(
-			fd,
-			part,
-			unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW,
-			0,
-		)
+	for _, part := range parts {
+		next, openErr := unix.Openat(fd, part, flags, 0)
 		_ = unix.Close(fd)
 		if openErr != nil {
 			return nil, openErr
 		}
 		fd = next
 	}
-	return &Handle{
-		parent: os.NewFile(uintptr(fd), canonical),
-		name:   parts[len(parts)-1],
-		path:   path,
-	}, nil
+	return os.NewFile(uintptr(fd), canonical), nil
 }
 
 func validPath(path string) error {

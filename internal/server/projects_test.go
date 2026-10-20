@@ -37,8 +37,9 @@ func TestProjectCatalogCapabilities(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Contains(info.Capabilities, "session-delete") {
-			t.Fatalf("missing deletion capability: %v", info.Capabilities)
+		if !slices.Contains(info.Capabilities, "session-delete") ||
+			!slices.Contains(info.Capabilities, "workspace-files") {
+			t.Fatalf("missing capabilities: %v", info.Capabilities)
 		}
 		if slices.Contains(info.Capabilities, "projects") != configured {
 			t.Fatalf("capabilities=%v", info.Capabilities)

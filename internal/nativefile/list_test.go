@@ -24,7 +24,13 @@ func TestListSafetyAndOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(root, "link")); err != nil {
+	// a linked directory and a directory beneath it both exist, so
+	// only the link itself can refuse them.
+	outside := t.TempDir()
+	if err := os.Mkdir(filepath.Join(outside, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
 	if err := unix.Mkfifo(filepath.Join(root, "fifo"), 0o600); err != nil {
