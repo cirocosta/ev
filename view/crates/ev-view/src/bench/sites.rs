@@ -108,6 +108,9 @@ fn timed() -> Option<Stats> {
         .filter(|s| s.timing && !s.inside)
 }
 
+// kept out of the allocator's fast path, which runs with sampling off.
+#[cold]
+#[inline(never)]
 pub fn alloc(bytes: usize) {
     let Some(mut s) = timed() else { return };
     s.allocs += 1;
@@ -126,6 +129,9 @@ pub fn alloc(bytes: usize) {
     }
 }
 
+// kept out of the allocator's fast path, which runs with sampling off.
+#[cold]
+#[inline(never)]
 pub fn realloc(old: usize, new: usize) {
     update(|s| {
         if s.timing && !s.inside {
@@ -136,6 +142,9 @@ pub fn realloc(old: usize, new: usize) {
     alloc(new);
 }
 
+// kept out of the allocator's fast path, which runs with sampling off.
+#[cold]
+#[inline(never)]
 pub fn free() {
     update(|s| {
         if s.timing && !s.inside {
