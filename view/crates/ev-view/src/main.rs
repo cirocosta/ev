@@ -18,6 +18,7 @@ mod dump;
 mod editor;
 mod feed;
 mod file_editor;
+mod file_preview;
 mod flame;
 mod goal;
 mod icons;

@@ -192,6 +192,7 @@ pub struct SessionView {
     /// The Changes view: the files the session and its children changed.
     changing: changing::Changing,
     files: files::Files,
+    exploring: exploring::Explorer,
     /// Images on their way with the next message, and the thumbnails of
     /// those sent.
     attaching: attaching::Attaching,
@@ -236,7 +237,9 @@ type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
 impl SessionView {
     /// Puts the cursor in the message box, for a session just started.
     pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
-        gpui::Focusable::focus_handle(self.editor.read(cx), cx).focus(window);
+        if !self.files.visible {
+            gpui::Focusable::focus_handle(self.editor.read(cx), cx).focus(window);
+        }
     }
 
     pub fn new(
@@ -327,6 +330,7 @@ impl SessionView {
             reviewing,
             changing,
             files: files::Files::default(),
+            exploring: exploring::Explorer::new(cx),
             attaching,
             jev: crate::jev::Verdicts::default(),
             voice,
@@ -371,10 +375,14 @@ impl Render for SessionView {
 
 impl SessionView {
     /// The inspector, unless it is hidden.
-    fn inspector(&self, view: &Entity<Self>, cx: &gpui::App) -> Option<AnyElement> {
+    fn inspector(&mut self, view: &Entity<Self>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let width = crate::layout::Panes::inspector_width(cx);
         if width <= 0. {
             return None;
+        }
+        if self.exploring.files {
+            let body = self.explorer_body(view);
+            return Some(self.inspector_shell(body, view, width));
         }
         let details = inspector::Details {
             transcript: &self.transcript,
@@ -394,7 +402,8 @@ impl SessionView {
             memory: self.memory.as_ref().map(|(panel, _)| panel),
             voice: self.voice_line(cx),
         };
-        Some(inspector::render(details, view, width))
+        let body = inspector::render(details, view);
+        Some(self.inspector_shell(body, view, width))
     }
 
     fn render_traced(
@@ -403,13 +412,20 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let view: Entity<Self> = cx.entity();
-        self.asking.focus_now(window);
+        let file_open = self.files.visible;
+        if !file_open {
+            self.asking.focus_now(window);
+        }
         self.focus_naming(window, cx);
         let inspector = self
             .panes
             .inspector(crate::layout::Panes::inspector_width(cx));
         let bar = self.panes.bar();
-        let strip = self.timeline(&view, window);
+        let strip = if file_open {
+            None
+        } else {
+            self.timeline(&view, window)
+        };
         let transcript = if let Some(pane) = self.file_pane(window, cx) {
             pane
         } else if self.changing.open {
@@ -417,7 +433,12 @@ impl SessionView {
         } else {
             self.panes.transcript()
         };
-        let composer = self.panes.composer(window, cx);
+        let composer = (!file_open).then(|| {
+            div()
+                .debug_selector(|| "session-composer".into())
+                .child(self.panes.composer(window, cx))
+        });
+        let goal = (!file_open).then(|| self.goal_line(&view)).flatten();
         let preview = self.preview_overlay(window, &view);
         div()
             .flex()
@@ -429,7 +450,9 @@ impl SessionView {
                 view.toggle_voice(cx);
             }))
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
-                view.attach_paths(paths.paths(), cx);
+                if !view.files.visible {
+                    view.attach_paths(paths.paths(), cx);
+                }
             }))
             .on_drag_move(|e: &DragMoveEvent<inspector::Resizing>, _, cx| {
                 let width = f32::from(e.bounds.right() - e.event.position.x);
@@ -446,7 +469,9 @@ impl SessionView {
                     .min_w_0()
                     .h_full()
                     .bg(theme::ground())
-                    .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::bubble()))
+                    .when(!file_open, |pane| {
+                        pane.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::bubble()))
+                    })
                     .child(bar)
                     .child(
                         div()
@@ -456,10 +481,10 @@ impl SessionView {
                             .min_h_0()
                             .border_t_1()
                             .border_color(theme::border())
-                            .children(self.goal_line(&view))
+                            .children(goal)
                             .children(strip)
                             .child(transcript)
-                            .child(composer),
+                            .children(composer),
                     ),
             )
             .children(inspector)
@@ -485,6 +510,7 @@ mod bar;
 mod changing;
 mod composing;
 mod drawing;
+pub(crate) mod exploring;
 mod files;
 #[cfg(any(test, feature = "perf"))]
 mod fixture;

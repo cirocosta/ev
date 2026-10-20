@@ -249,6 +249,18 @@ impl FileEditor {
         self.reveal();
         cx.notify();
     }
+    pub fn navigate(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.buffer.escape();
+        self.buffer.goto(line);
+        self.selected = self.buffer.cursor..self.buffer.cursor;
+        self.reversed = false;
+        self.marked = None;
+        self.selecting = false;
+        self.goal = None;
+        self.goal_column = None;
+        self.reveal();
+        cx.notify();
+    }
     pub fn text(&self) -> &str {
         self.buffer.text()
     }
@@ -1439,6 +1451,30 @@ mod tests {
 mod native_tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn reference_navigation_preserves_text_baseline_and_undo(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.bind_keys(bindings()));
+        let (editor, cx) =
+            cx.add_window_view(|_, cx| FileEditor::new("one\ntwo\nthree".into(), 1, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+        cx.simulate_keystrokes("i");
+        cx.simulate_input("new ");
+        cx.simulate_keystrokes("escape");
+        editor.update(cx, |editor, cx| {
+            editor.navigate(2, cx);
+            assert_eq!(editor.buffer.row(editor.cursor()), 1);
+            editor.navigate(3, cx);
+            assert_eq!(editor.buffer.row(editor.cursor()), 2);
+            assert_eq!(editor.text(), "new one\ntwo\nthree");
+            assert!(editor.dirty());
+        });
+        cx.simulate_keystrokes("u");
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.text(), "one\ntwo\nthree");
+            assert!(!editor.dirty());
+        });
+    }
 
     #[gpui::test]
     fn focused_native_input_groups_history_and_preserves_newer_typing(cx: &mut TestAppContext) {

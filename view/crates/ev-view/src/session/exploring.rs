@@ -1,0 +1,759 @@
+//! Lazy, bounded workspace listings owned by this session, never by child refs.
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use super::{Key, SessionView};
+use crate::{
+    cards,
+    icons::{self, Icon},
+    inspector, theme,
+};
+use ev_protocol::DirectoryListing;
+use gpui::{
+    AnyElement, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Styled,
+    UniformListScrollHandle, div, prelude::*, px, uniform_list,
+};
+
+#[cfg(feature = "perf")]
+pub(crate) mod perf;
+
+const CACHE_LIMIT: usize = 128;
+const LOAD_LIMIT: usize = 8;
+// bound row allocation for frames and keyboard events, not just network work.
+const ROW_LIMIT: usize = 16_384;
+
+pub(super) struct Explorer {
+    pub files: bool,
+    generation: u64,
+    in_flight: usize,
+    expanded: HashSet<String>,
+    cache: HashMap<String, Result<DirectoryListing, String>>,
+    loading: HashSet<String>,
+    selected: Option<String>,
+    notice: Option<String>,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+}
+
+#[derive(Clone)]
+struct Row {
+    path: String,
+    name: String,
+    depth: usize,
+    directory: bool,
+    feedback: bool,
+}
+
+impl Row {
+    fn selection(&self) -> String {
+        if self.feedback {
+            format!("{}/", self.path)
+        } else {
+            self.path.clone()
+        }
+    }
+
+    fn is_selected(&self, selection: Option<&str>) -> bool {
+        let selection = if self.feedback {
+            selection.and_then(|s| s.strip_suffix('/'))
+        } else {
+            selection
+        };
+        selection == Some(self.path.as_str())
+    }
+}
+
+struct Hint(String);
+
+impl gpui::Render for Hint {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(440.))
+            .p_2()
+            .rounded_sm()
+            .bg(theme::raised())
+            .text_xs()
+            .text_color(theme::text())
+            .child(self.0.clone())
+    }
+}
+
+impl Explorer {
+    pub fn new(cx: &mut Context<SessionView>) -> Self {
+        Self {
+            files: false,
+            generation: 0,
+            in_flight: 0,
+            expanded: HashSet::new(),
+            cache: HashMap::new(),
+            loading: HashSet::new(),
+            selected: None,
+            notice: None,
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    fn begin(&mut self, path: &str) -> Option<u64> {
+        if self.cache.contains_key(path) || self.loading.contains(path) {
+            return None;
+        }
+        if self.in_flight >= LOAD_LIMIT {
+            self.notice = Some("Eight folders are loading. Retry when they finish.".into());
+            return None;
+        }
+        if self.cache.len() + self.loading.len() >= CACHE_LIMIT {
+            self.notice = Some("128 folders cached. Refresh to explore more folders.".into());
+            return None;
+        }
+        self.notice = None;
+        self.in_flight += 1;
+        self.loading.insert(path.into());
+        Some(self.generation)
+    }
+
+    fn finish(&mut self, path: String, generation: u64, result: Result<DirectoryListing, String>) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        if generation != self.generation {
+            return;
+        }
+        self.loading.remove(&path);
+        self.cache.insert(path, result);
+    }
+
+    fn refresh(&mut self) {
+        self.generation += 1;
+        self.cache.clear();
+        self.loading.clear();
+        self.notice = None;
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        self.append("", 0, &mut rows);
+        if rows.len() > ROW_LIMIT {
+            rows.truncate(ROW_LIMIT);
+            rows.push(Row {
+                path: String::new(),
+                name: "Explorer row limit (16384). Collapse folders to see more.".into(),
+                depth: 0,
+                directory: false,
+                feedback: true,
+            });
+        }
+        rows
+    }
+
+    fn feedback(&self, path: &str) -> Option<String> {
+        if self.loading.contains(path) {
+            return Some("Loading...".into());
+        }
+        match self.cache.get(path) {
+            Some(Err(error)) => Some(format!("{error} - click to retry")),
+            Some(Ok(list)) if list.entries.is_empty() => Some(if list.truncated {
+                "No ordinary files in scanned subset (listing incomplete)".into()
+            } else {
+                "Empty folder".into()
+            }),
+            None => Some("Click to load folder".into()),
+            _ => None,
+        }
+    }
+
+    fn append(&self, path: &str, depth: usize, rows: &mut Vec<Row>) {
+        if let Some(name) = self.feedback(path) {
+            rows.push(Row {
+                path: path.into(),
+                name,
+                depth,
+                directory: true,
+                feedback: true,
+            });
+            return;
+        }
+        let Some(Ok(list)) = self.cache.get(path) else {
+            return;
+        };
+        for entry in &list.entries {
+            if rows.len() > ROW_LIMIT {
+                return;
+            }
+            let child = if path.is_empty() {
+                entry.name.clone()
+            } else {
+                format!("{path}/{}", entry.name)
+            };
+            rows.push(Row {
+                path: child.clone(),
+                name: entry.name.clone(),
+                depth,
+                directory: entry.directory,
+                feedback: false,
+            });
+            if entry.directory && self.expanded.contains(&child) {
+                self.append(&child, depth + 1, rows);
+            }
+        }
+        if list.truncated && rows.len() <= ROW_LIMIT {
+            rows.push(Row {
+                path: path.into(),
+                name: "Listing incomplete (server limit). Refresh to rescan.".into(),
+                depth,
+                directory: true,
+                feedback: true,
+            });
+        }
+    }
+}
+
+impl SessionView {
+    fn request_directory(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(generation) = self.exploring.begin(&path) else {
+            return;
+        };
+        let client = self.client.clone();
+        let session = self.id.clone();
+        cx.spawn(async move |this, cx| {
+            let request_path = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    client
+                        .files(&session, &request_path)
+                        .map_err(|error| error.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.exploring.finish(path, generation, result);
+                view.load_expanded_directories(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_expanded_directories(&mut self, cx: &mut Context<Self>) {
+        if !self.exploring.files {
+            return;
+        }
+        self.request_directory(String::new(), cx);
+        let paths: Vec<_> = self
+            .exploring
+            .rows()
+            .into_iter()
+            .filter(|row| {
+                row.directory && !row.feedback && self.exploring.expanded.contains(&row.path)
+            })
+            .map(|row| row.path)
+            .collect();
+        for path in paths {
+            self.request_directory(path, cx);
+        }
+    }
+
+    fn explorer_activate(&mut self, row: Row, cx: &mut Context<Self>) {
+        self.exploring.selected = Some(row.selection());
+        if row.feedback {
+            if !row.directory || self.exploring.loading.contains(&row.path) {
+                return;
+            }
+            self.exploring.cache.remove(&row.path);
+            self.request_directory(row.path, cx);
+        } else if row.directory {
+            if !self.exploring.expanded.remove(&row.path) {
+                self.exploring.expanded.insert(row.path.clone());
+                self.request_directory(row.path, cx);
+            }
+        } else {
+            self.open_file(Key::top(0, 0), &row.path, 1, cx);
+        }
+        cx.notify();
+    }
+
+    fn explorer_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let rows = self.exploring.rows();
+        if rows.is_empty() {
+            return;
+        }
+        let index = rows
+            .iter()
+            .position(|r| r.is_selected(self.exploring.selected.as_deref()))
+            .unwrap_or(0);
+        match event.keystroke.key.as_str() {
+            "up" => self.exploring.selected = Some(rows[index.saturating_sub(1)].selection()),
+            "down" => {
+                self.exploring.selected = Some(rows[(index + 1).min(rows.len() - 1)].selection());
+            }
+            "enter" => self.explorer_activate(rows[index].clone(), cx),
+            "right" if rows[index].directory => {
+                self.exploring.expanded.insert(rows[index].path.clone());
+                self.request_directory(rows[index].path.clone(), cx);
+            }
+            "left" if rows[index].feedback => {
+                self.exploring.selected = Some(rows[index].path.clone());
+            }
+            "left" => {
+                if !self.exploring.expanded.remove(&rows[index].path) {
+                    self.exploring.selected = rows[index]
+                        .path
+                        .rsplit_once('/')
+                        .map(|(parent, _)| parent.to_string());
+                }
+            }
+            _ => return,
+        }
+        if let Some(index) = rows
+            .iter()
+            .position(|r| r.is_selected(self.exploring.selected.as_deref()))
+        {
+            self.exploring
+                .scroll
+                .scroll_to_item(index, gpui::ScrollStrategy::Top);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn inspector_shell(
+        &self,
+        body: AnyElement,
+        view: &Entity<Self>,
+        width: f32,
+    ) -> AnyElement {
+        let mut tabs = div()
+            .h(px(theme::BAR))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px_3()
+            .gap_3()
+            .border_b_1()
+            .border_color(theme::border());
+        for (label, files) in [("Files", true), ("Details", false)] {
+            let view = view.clone();
+            tabs = tabs.child(
+                cards::clickable(label)
+                    .debug_selector(move || format!("inspector-tab-{label}"))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_xs()
+                    .text_color(if self.exploring.files == files {
+                        theme::text()
+                    } else {
+                        theme::faint()
+                    })
+                    .hover(|s| s.bg(theme::hover()))
+                    .on_click(move |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            v.exploring.files = files;
+                            if files {
+                                v.exploring.focus.focus(window);
+                                v.request_directory(String::new(), cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .child(label),
+            );
+        }
+        div()
+            .relative()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .bg(theme::panel())
+            .border_l_1()
+            .border_color(theme::border())
+            .child(div().size_full().flex().flex_col().child(tabs).child(body))
+            .child(cards::resize_edge(
+                "inspector-handle",
+                -3.,
+                inspector::Resizing { from: width },
+                crate::layout::Panes::reset,
+            ))
+            .into_any_element()
+    }
+
+    fn explorer_header(&self, view: &Entity<Self>) -> AnyElement {
+        let refresh = view.clone();
+        let root = view.clone();
+        let root_path = self.transcript.state.session.cwd.clone();
+        let root_hint = format!("{}: {}", self.machine, root_path);
+        div()
+            .flex()
+            .items_center()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(self.machine.clone())
+                    .child(
+                        cards::clickable("explorer-root")
+                            .debug_selector(|| "explorer-root".into())
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .text_color(theme::muted())
+                            .tooltip(move |_, cx| cx.new(|_| Hint(root_hint.clone())).into())
+                            .on_click(move |_, window, cx| {
+                                root.update(cx, |v, cx| {
+                                    v.exploring.focus.focus(window);
+                                    v.exploring.selected = None;
+                                    v.exploring
+                                        .scroll
+                                        .scroll_to_item(0, gpui::ScrollStrategy::Top);
+                                    cx.notify();
+                                });
+                            })
+                            .child(icons::icon(Icon::Folder, 12., theme::faint()))
+                            .child(div().min_w_0().truncate().child(root_path)),
+                    ),
+            )
+            .child(
+                cards::clickable("explorer-refresh")
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child("Refresh")
+                    .on_click(move |_, _, cx| {
+                        refresh.update(cx, |v, cx| {
+                            v.exploring.refresh();
+                            v.request_directory(String::new(), cx);
+                            cx.notify();
+                        });
+                    }),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn explorer_body(&self, view: &Entity<Self>) -> AnyElement {
+        let rows = Rc::new(self.exploring.rows());
+        let expanded = Rc::new(self.exploring.expanded.clone());
+        let selected = self
+            .active_file_path()
+            .map(str::to_owned)
+            .or_else(|| self.exploring.selected.clone());
+        let keyboard = self.exploring.selected.clone();
+        let list_view = view.clone();
+        let keys = view.clone();
+        let list = uniform_list("workspace-tree", rows.len(), move |range, _, _| {
+            range
+                .map(|index| {
+                    let row = rows[index].clone();
+                    let open = expanded.contains(&row.path);
+                    let selected = row.is_selected(selected.as_deref());
+                    let keyboard = row.is_selected(keyboard.as_deref());
+                    explorer_row(row, index, open, selected, keyboard, &list_view)
+                })
+                .collect::<Vec<_>>()
+        })
+        .track_scroll(self.exploring.scroll.clone())
+        .flex_1()
+        .min_h_0();
+        div()
+            .id("explorer")
+            .track_focus(&self.exploring.focus)
+            .on_key_down(move |e, _, cx| keys.update(cx, |v, cx| v.explorer_key(e, cx)))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(self.explorer_header(view))
+            .children(self.exploring.notice.as_ref().map(|text| {
+                div()
+                    .px_3()
+                    .pb_2()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(text.clone())
+            }))
+            .child(list)
+            .into_any_element()
+    }
+}
+
+fn explorer_row(
+    row: Row,
+    index: usize,
+    open: bool,
+    selected: bool,
+    keyboard: bool,
+    view: &Entity<SessionView>,
+) -> impl IntoElement + use<> {
+    let click = row.clone();
+    let hint = if row.feedback {
+        row.name.clone()
+    } else {
+        row.path.clone()
+    };
+    let view = view.clone();
+    cards::row_button(gpui::ElementId::Name(format!("tree-{index}").into()), 26.)
+        .debug_selector(move || format!("explorer-row-{index}"))
+        .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
+        .mx_0()
+        .pl(px(6.
+            + f32::from(u16::try_from(row.depth).unwrap_or(u16::MAX))
+                * 14.))
+        .pr_2()
+        .rounded_md()
+        .text_size(px(12.))
+        .border_1()
+        .border_color(theme::panel())
+        .when(keyboard, |s| s.border_color(theme::faint()))
+        .when(selected, |s| s.bg(theme::selected()))
+        .on_click(move |_, window, cx| {
+            view.update(cx, |v, cx| {
+                v.exploring.focus.focus(window);
+                v.explorer_activate(click.clone(), cx);
+            });
+        })
+        .child(
+            div()
+                .w(px(14.))
+                .flex_none()
+                .when(row.directory && !row.feedback, |d| {
+                    d.child(icons::icon(Icon::chevron(open), 11., theme::faint()))
+                }),
+        )
+        .child(icons::icon(
+            if row.feedback && !row.directory {
+                Icon::CircleAlert
+            } else if row.directory {
+                Icon::Folder
+            } else {
+                Icon::FileText
+            },
+            13.,
+            theme::faint(),
+        ))
+        .child(
+            div()
+                .ml_1p5()
+                .min_w_0()
+                .truncate()
+                .text_color(theme::muted())
+                .child(row.name),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_protocol::FileEntry;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn listing(entries: &[(&str, bool)]) -> DirectoryListing {
+        DirectoryListing {
+            path: String::new(),
+            entries: entries
+                .iter()
+                .map(|(name, directory)| FileEntry {
+                    name: (*name).into(),
+                    directory: *directory,
+                })
+                .collect(),
+            truncated: false,
+        }
+    }
+
+    fn session(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+        cx.add_window_view(|_, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            SessionView::with_feed(
+                "local".into(),
+                "s".into(),
+                ev_client::Client::new(
+                    ev_client::Endpoint::Socket("/nonexistent/explorer-test.sock".into()),
+                    "test",
+                ),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn lazy_cache_stale_response_and_retry(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, _| {
+            let e = &mut v.exploring;
+            assert!(!e.files);
+            assert!(e.loading.is_empty());
+            let old = e.begin("").unwrap();
+            assert!(e.begin("").is_none(), "duplicate load");
+            e.refresh();
+            let current = e.begin("").unwrap();
+            e.finish(String::new(), old, Ok(listing(&[("old", false)])));
+            assert!(e.cache.is_empty());
+            assert!(e.loading.contains(""));
+            e.finish(String::new(), current, Err("offline".into()));
+            assert!(e.rows()[0].name.contains("offline"));
+            e.cache.remove("");
+            let retry = e.begin("").unwrap();
+            e.finish(
+                String::new(),
+                retry,
+                Ok(listing(&[("src", true), (".env", false)])),
+            );
+            assert_eq!(e.rows().len(), 2);
+            assert!(e.begin("").is_none(), "cached root reloaded");
+            assert!(!e.cache.contains_key("src"), "child eagerly loaded");
+            e.expanded.insert("src".into());
+            assert_eq!(e.rows()[1].name, "Click to load folder");
+            e.expanded.remove("src");
+            assert_eq!(e.rows().len(), 2);
+        });
+    }
+
+    #[gpui::test]
+    fn flattened_tree_is_bounded_and_collapsing_exposes_remaining_entries(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, cx| {
+            let files = DirectoryListing {
+                path: String::new(),
+                entries: (0..4096)
+                    .map(|i| FileEntry {
+                        name: format!("file-{i}"),
+                        directory: false,
+                    })
+                    .collect(),
+                truncated: false,
+            };
+            let e = &mut v.exploring;
+            e.cache.insert(
+                String::new(),
+                Ok(listing(&[
+                    ("a", true),
+                    ("b", true),
+                    ("c", true),
+                    ("d", true),
+                    ("e", true),
+                    ("last", false),
+                ])),
+            );
+            for name in ["a", "b", "c", "d", "e"] {
+                e.expanded.insert(name.into());
+                e.cache.insert(name.into(), Ok(files.clone()));
+            }
+            let rows = e.rows();
+            assert!(rows.len() <= 16_385);
+            let limit = rows.last().unwrap().clone();
+            assert!(limit.feedback && !limit.directory);
+            assert!(limit.name.contains("Collapse"));
+            v.explorer_activate(limit, cx);
+            assert!(v.exploring.loading.is_empty());
+            v.exploring.expanded.clear();
+            let collapsed = v.exploring.rows();
+            assert_eq!(collapsed.len(), 6);
+            assert_eq!(collapsed.last().unwrap().name, "last");
+        });
+    }
+
+    #[gpui::test]
+    fn bounds_survive_refresh(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, _| {
+            let e = &mut v.exploring;
+            for i in 0..LOAD_LIMIT {
+                assert!(e.begin(&i.to_string()).is_some());
+            }
+            assert!(e.begin("blocked").is_none());
+            assert!(e.notice.is_some());
+            e.refresh();
+            assert!(
+                e.begin("").is_none(),
+                "refresh bypassed physical request limit"
+            );
+            for i in 0..LOAD_LIMIT {
+                e.finish(i.to_string(), 0, Ok(listing(&[])));
+            }
+            assert!(e.begin("").is_some());
+            e.finish(String::new(), 1, Ok(listing(&[])));
+            for i in 1..CACHE_LIMIT {
+                e.cache.insert(i.to_string(), Ok(listing(&[])));
+            }
+            assert!(e.begin("over-capacity").is_none());
+            assert!(e.notice.as_ref().unwrap().contains("128"));
+        });
+    }
+
+    #[gpui::test]
+    fn tabs_tree_click_and_keyboard(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, cx| {
+            v.exploring.cache.insert(
+                String::new(),
+                Ok(listing(&[("src", true), ("README.md", false)])),
+            );
+            v.exploring
+                .cache
+                .insert("src".into(), Ok(listing(&[("main.rs", false)])));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let bounds = cx
+            .debug_bounds("inspector-tab-Files")
+            .expect("Files tab visible");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.exploring.files));
+        let bounds = cx
+            .debug_bounds("explorer-row-0")
+            .expect("root child visible");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.exploring.expanded.contains("src")));
+        cx.simulate_keystrokes("down");
+        assert_eq!(
+            view.read_with(cx, |v, _| v.exploring.selected.clone()),
+            Some("src/main.rs".into())
+        );
+        cx.simulate_keystrokes("left");
+        assert_eq!(
+            view.read_with(cx, |v, _| v.exploring.selected.clone()),
+            Some("src".into())
+        );
+        cx.simulate_keystrokes("left");
+        assert!(!view.read_with(cx, |v, _| v.exploring.expanded.contains("src")));
+        cx.simulate_keystrokes("right");
+        assert!(view.read_with(cx, |v, _| v.exploring.expanded.contains("src")));
+        cx.simulate_keystrokes("enter");
+        assert!(!view.read_with(cx, |v, _| v.exploring.expanded.contains("src")));
+        cx.simulate_keystrokes("enter");
+        assert!(view.read_with(cx, |v, _| v.exploring.expanded.contains("src")));
+        cx.simulate_keystrokes("down up");
+        assert_eq!(
+            view.read_with(cx, |v, _| v.exploring.selected.clone()),
+            Some("src".into())
+        );
+        view.update(cx, |v, cx| {
+            v.exploring
+                .cache
+                .insert("src".into(), Err("offline".into()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        assert_eq!(
+            view.read_with(cx, |v, _| v.exploring.selected.clone()),
+            Some("src/".into())
+        );
+        cx.simulate_keystrokes("down");
+        assert_eq!(
+            view.read_with(cx, |v, _| v.exploring.selected.clone()),
+            Some("README.md".into())
+        );
+        let bounds = cx.debug_bounds("inspector-tab-Details").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |v, _| v.exploring.files));
+    }
+}
