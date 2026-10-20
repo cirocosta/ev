@@ -1,6 +1,7 @@
-//! Cases for `ev-view perf` on memory: a project page of 200 facts, the
-//! most a scope holds (40 draw until the reader asks for all), with
-//! proposals, drawn first and after a change.
+//! Cases for `ev-view perf` on memory: a panel of 200 facts, the most a
+//! scope holds (40 draw until the reader asks for all), with proposals,
+//! drawn first and after a change; and a project's page of them, whose
+//! list draws the facts in view.
 
 use std::time::Duration;
 
@@ -8,13 +9,16 @@ use ev_client::{MemoryList, Proposal};
 use ev_protocol::{Fact, LEVEL_PROJECT};
 use gpui::{App, AppContext as _, Entity};
 
-use super::{MemoryPanel, Scope};
+use super::{MemoryPanel, ProjectMemory, Scope};
 use crate::bench::{self, Case};
 
 pub const CASES: &[Case] = &[
     Case::new("memory.first_frame", 20_000, first_frame),
     // a fact that changed elsewhere: the panel lists again and redraws.
     Case::new("memory.update", 4_000, update),
+    Case::new("memory.page_first_frame", 20_000, page_first_frame),
+    // the page with every fact shown, as the pointer moves over rows.
+    Case::new("memory.page_hover", 4_000, page_hover),
 ];
 
 const FACTS: usize = 200;
@@ -80,6 +84,36 @@ fn update(cx: &mut App) -> Vec<Duration> {
             view.update(cx, |panel, cx| {
                 panel.set_list(list(i % FACTS), proposals());
                 cx.notify();
+            });
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+fn page(cx: &mut App) -> Entity<ProjectMemory> {
+    let panel = panel(cx);
+    cx.new(|cx| ProjectMemory::with_panel(KEY.into(), panel, cx))
+}
+
+fn page_first_frame(cx: &mut App) -> Vec<Duration> {
+    bench::first_frames(cx, 5, page)
+}
+
+fn page_hover(cx: &mut App) -> Vec<Duration> {
+    let view = page(cx);
+    let panel = view.read(cx).panel.clone();
+    panel.update(cx, |panel, cx| {
+        panel.all = true;
+        cx.notify();
+    });
+    let window = bench::window(cx, |_, _| view.clone());
+    bench::draw(cx, window);
+    let frames = (0..FRAMES)
+        .map(|i| {
+            panel.update(cx, |panel, cx| {
+                panel.hover(&format!("m{:010x}", i % 12), true, cx);
             });
             bench::draw(cx, window)
         })
