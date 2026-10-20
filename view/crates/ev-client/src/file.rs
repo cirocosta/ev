@@ -3,8 +3,18 @@ use crate::{Client, Error, escape};
 use ev_protocol::{DirectoryListing, FileContent};
 
 impl Client {
+    /// One directory of the session's workspace. A server that predates
+    /// listings answers 404 without a code (an unknown session has one).
     pub fn files(&self, session: &str, path: &str) -> Result<DirectoryListing, Error> {
         self.get_json(&files_path(session, path))
+            .map_err(|err| match err {
+                Error::Refused {
+                    status: 404,
+                    ref code,
+                    ..
+                } if code.is_empty() => Error::Invalid(UNSUPPORTED.into()),
+                err => err,
+            })
     }
 
     pub fn file(&self, session: &str, path: &str) -> Result<FileContent, Error> {
@@ -15,6 +25,8 @@ impl Client {
         self.send(&format!("/v1/sessions/{}/file", escape(session)), file)
     }
 }
+
+const UNSUPPORTED: &str = "Update ev to browse files";
 
 fn files_path(session: &str, path: &str) -> String {
     format!(
@@ -58,6 +70,41 @@ mod tests {
 #[cfg(test)]
 mod directory_tests {
     use super::*;
+
+    #[test]
+    fn a_server_without_listings_asks_for_an_update() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            crate::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let server = std::thread::spawn(move || {
+            for body in [
+                "404 page not found\n",
+                r#"{"error":"no such session","code":"not_found"}"#,
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                // read the whole request: closing with unread input resets.
+                let mut input = std::io::BufReader::new(socket.try_clone().unwrap());
+                let mut line = String::new();
+                while input.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 404 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let old = client.files("s", "").unwrap_err();
+        assert_eq!(old.to_string(), UNSUPPORTED);
+        let unknown = client.files("s", "").unwrap_err();
+        assert_eq!(unknown.code(), Some("not_found"), "{unknown}");
+        server.join().unwrap();
+    }
 
     #[test]
     fn directory_paths_encode_session_and_query() {
