@@ -89,11 +89,10 @@ func (a *app) viewSession(
 	}
 	if err != nil {
 		return session.Info{}, fmt.Errorf(
-			"could not confirm session %s in %q: %w; check ev sessions, then use ev view %q --resume %s if it exists",
+			"could not confirm session %s in %q: %w; check ev sessions before retrying; if it exists, use ev view with the original directory and --resume %s",
 			request.ID,
 			launch.cwd,
 			err,
-			launch.cwd,
 			request.ID,
 		)
 	}

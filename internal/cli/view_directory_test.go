@@ -230,28 +230,45 @@ func TestViewDirectoryDispatch(t *testing.T) {
 }
 
 func TestViewDirectoryLostResponseReportsRecovery(t *testing.T) {
-	ids := make(chan string, 1)
-	a, output := viewApp(t, func(w http.ResponseWriter, r *http.Request) {
-		var request server.CreateRequest
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Error(err)
-		}
-		ids <- request.ID
-		conn, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		_ = conn.Close()
-	})
-	cwd := t.TempDir()
-	err := a.view(t.Context(), []string{cwd})
-	id := <-ids
-	if !event.ValidID(id) || err == nil || !strings.Contains(err.Error(), "--resume "+id) ||
-		!strings.Contains(err.Error(), cwd) {
-		t.Fatalf("lost response did not preserve recovery details: id %q, error %v", id, err)
-	}
-	if _, err := os.Stat(output); !os.IsNotExist(err) {
-		t.Fatal("unconfirmed create launched the viewer")
+	for _, name := range []string{"plain", "$HOME", "$(printf expanded)", "`printf expanded`", "quote's"} {
+		t.Run(name, func(t *testing.T) {
+			ids := make(chan string, 1)
+			a, output := viewApp(t, func(w http.ResponseWriter, r *http.Request) {
+				var request server.CreateRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+				}
+				ids <- request.ID
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_ = conn.Close()
+			})
+			cwd := filepath.Join(t.TempDir(), name)
+			if err := os.Mkdir(cwd, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			err := a.view(t.Context(), []string{cwd})
+			id := <-ids
+			if !event.ValidID(id) || err == nil || !strings.Contains(err.Error(), "--resume "+id) ||
+				!strings.Contains(
+					err.Error(),
+					cwd,
+				) || !strings.Contains(err.Error(), "check ev sessions") {
+				t.Fatalf(
+					"lost response did not preserve recovery details: id %q, error %v",
+					id,
+					err,
+				)
+			}
+			if strings.Contains(err.Error(), "ev view \"") {
+				t.Fatalf("recovery hint interpolates a directory into a shell command: %v", err)
+			}
+			if _, err := os.Stat(output); !os.IsNotExist(err) {
+				t.Fatal("unconfirmed create launched the viewer")
+			}
+		})
 	}
 }
