@@ -265,7 +265,9 @@ func TestGitDiscardsStderr(t *testing.T) {
 
 func TestGitSkipsSlowFolders(t *testing.T) {
 	previous := gitTimeout
-	gitTimeout = 100 * time.Millisecond
+	// long enough that rev-parse, which answers at once, never times out
+	// on a loaded machine; status sleeps far past it.
+	gitTimeout = time.Second
 	t.Cleanup(func() { gitTimeout = previous })
 	bin := t.TempDir()
 	calls := filepath.Join(t.TempDir(), "calls")
