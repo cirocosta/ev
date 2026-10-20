@@ -1,6 +1,7 @@
 package tool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -106,12 +107,10 @@ func (s *Set) mcpTool(name string) (Tool, bool) {
 		return Tool{}, false
 	}
 	return Tool{
-		Effect: func(json.RawMessage) string {
-			return fmt.Sprintf(
-				"call MCP server %q tool %q in this session's execution environment",
-				server,
-				remote,
-			)
+		// the arguments are what the user approves, as for a shell command.
+		Effect: func(args json.RawMessage) string {
+			return fmt.Sprintf("call MCP server %q tool %q with %s", server, remote,
+				CapAt(compactJSON(args), 4<<10))
 		},
 		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
 			text, failed, err := s.mcp.Call(ctx, name, args)
@@ -124,4 +123,12 @@ func (s *Set) mcpTool(name string) (Tool, bool) {
 			return text, nil, nil
 		},
 	}, true
+}
+
+func compactJSON(raw json.RawMessage) string {
+	var out bytes.Buffer
+	if json.Compact(&out, raw) != nil {
+		return string(raw)
+	}
+	return out.String()
 }
