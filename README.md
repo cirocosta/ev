@@ -532,8 +532,9 @@ part in them. It follows the system's light or dark appearance; set
   sets the session up; its row at the top of the sidebar shows progress.
   Enter queues the first message, which is sent with its ID once the
   session is ready; the box keeps your next draft, which moves into the
-  session's box. If the page still shows, the session opens; otherwise you
-  stay where you are. A collapsed **Session setup** row in
+  session's box. If the page still shows, the session opens; otherwise the
+  first message is sent, you stay where you are, and a draft waits on the
+  setup's row until you open it. Several setups may run at once. A collapsed **Session setup** row in
   the transcript expands to show the selected base, workspace location,
   task branch, commit, and instruction discovery. These details come from the
   session log and remain available when you reopen it. Cancel stops the

@@ -502,6 +502,15 @@ fn footer(
         .child(div().ml_3().child(button))
 }
 
+/// `top` above `below`, a line apart; either may be empty.
+pub fn stack(top: &str, below: &str) -> String {
+    match (top.trim_end(), below.trim()) {
+        (top, "") => top.to_string(),
+        ("", below) => below.to_string(),
+        (top, below) => format!("{top}\n{below}"),
+    }
+}
+
 /// The box: an open line between two rules, with a prompt mark, as a
 /// terminal agent's input reads.
 pub fn field(editor: &Entity<Editor>) -> gpui::Div {

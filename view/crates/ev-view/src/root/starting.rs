@@ -1,7 +1,7 @@
 //! New sessions while their server prepares them: a page where the
 //! reader writes the first message at once, and the request behind it,
-//! which retries under one ID until it succeeds or the reader discards
-//! it. Nothing here deletes what a server made.
+//! which the reader retries under one ID, or discards. Nothing here
+//! deletes what a server made.
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -23,6 +23,10 @@ use crate::theme;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum State {
     Running,
+    /// The session exists; its first message is on its way.
+    Sending,
+    /// The session exists, out of sight; the draft waits for the reader.
+    Ready,
     Failed,
     /// Cancelled by the reader; a retry continues under the same ID.
     Stopped,
@@ -59,6 +63,8 @@ pub(super) struct Setup {
     machine: String,
     client: Client,
     plan: Plan,
+    /// The session the server made.
+    session: Option<String>,
     /// The running attempt's flag; set, it stops the attempt at its next
     /// step.
     cancel: Option<Arc<AtomicBool>>,
@@ -149,12 +155,7 @@ impl Starting {
         let Some(input) = self.queued.take() else {
             return;
         };
-        let draft = self.editor.read(cx).text().trim().to_string();
-        let text = if draft.is_empty() {
-            input.text
-        } else {
-            format!("{}\n{draft}", input.text)
-        };
+        let text = composer::stack(&input.text, self.editor.read(cx).text());
         self.editor.update(cx, |e, cx| e.set_text(&text, cx));
         cx.notify();
     }
@@ -169,6 +170,7 @@ impl Starting {
         let row = div().flex().items_center().gap_1().mx(px(-4.));
         match self.state {
             State::Running => row.child(button("setup-cancel", "Cancel", Action::Cancel)),
+            State::Sending | State::Ready => row,
             State::Failed | State::Stopped => row
                 .child(button("setup-retry", "Retry", Action::Retry))
                 .child(button("setup-discard", "Discard", Action::Discard)),
@@ -201,11 +203,13 @@ impl Starting {
                         .text_color(theme::faint())
                         .child(input.text.lines().next().unwrap_or_default().to_string()),
                 )
-                .child(
-                    link_button("setup-edit-queued")
-                        .child("Edit")
-                        .on_click(cx.listener(|view, _, _, cx| view.edit_queued(cx))),
-                ),
+                .when(self.state != State::Sending, |row| {
+                    row.child(
+                        link_button("setup-edit-queued")
+                            .child("Edit")
+                            .on_click(cx.listener(|view, _, _, cx| view.edit_queued(cx))),
+                    )
+                }),
         )
     }
 }
@@ -278,9 +282,11 @@ fn attempt(
     cancel: &AtomicBool,
     progress: &async_channel::Sender<String>,
 ) -> (Plan, Result<SessionInfo, String>) {
+    // a cancelled attempt stops before each request it has not sent.
+    let stopped = || cancel.load(Ordering::Relaxed);
     match plan {
         Plan::Plain(create) => {
-            let created = if cancel.load(Ordering::Relaxed) {
+            let created = if stopped() {
                 Err(String::new())
             } else {
                 client
@@ -288,6 +294,9 @@ fn attempt(
                     .map_err(|e| format!("Could not start the session: {e}"))
             };
             (Plan::Plain(create), created)
+        }
+        Plan::Project { target, request } if stopped() => {
+            (Plan::Project { target, request }, Err(String::new()))
         }
         Plan::Project { target, request } => {
             let request = match request.map_or_else(|| client.project_request(&target), Ok) {
@@ -306,9 +315,16 @@ fn attempt(
                     );
                 }
             };
+            if stopped() {
+                let plan = Plan::Project {
+                    target,
+                    request: Some(request),
+                };
+                return (plan, Err(String::new()));
+            }
             let created = client
                 .create_project(&request, |message| {
-                    if cancel.load(Ordering::Relaxed) {
+                    if stopped() {
                         return ControlFlow::Break(());
                     }
                     if let Some(message) = message {
@@ -352,6 +368,7 @@ impl Root {
             machine,
             client,
             plan,
+            session: None,
             cancel: None,
         });
         self.show_setup(&id, cx);
@@ -371,9 +388,15 @@ impl Root {
     }
 
     pub(super) fn show_setup(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(view) = self.setup(id).map(|s| s.view.clone()) else {
+        let Some(setup) = self.setup(id) else {
             return;
         };
+        // a made session opens, with what the reader wrote for it.
+        if setup.session.is_some() && setup.cancel.is_none() {
+            self.open_setup(id, cx);
+            return;
+        }
+        let view = setup.view.clone();
         let id = id.to_owned();
         let events = vec![
             cx.subscribe(&view, move |root, _, action: &Action, cx| match action {
@@ -402,6 +425,10 @@ impl Root {
             return;
         };
         if setup.cancel.is_some() {
+            return;
+        }
+        if setup.session.is_some() {
+            self.send_first(id, cx);
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -463,13 +490,82 @@ impl Root {
                 "Setup cancelled. Retry continues with the same session ID",
                 cx,
             ),
-            Ok(info) => self.finish_setup(id, info.id, cx),
+            Ok(info) => {
+                if let Some(setup) = self.setup(id) {
+                    setup.session = Some(info.id);
+                }
+                self.send_first(id, cx);
+            }
             Err(why) => self.set_setup(id, State::Failed, &why, cx),
         }
     }
 
+    /// Sends the first message of the session setup `id` made, unless its
+    /// page shows: there the session opens and its box sends it.
+    fn send_first(&mut self, id: &str, cx: &mut Context<Self>) {
+        let shows = self.shows_setup(id);
+        let Some(setup) = self.setup(id) else {
+            return;
+        };
+        let queued = setup.view.read(cx).queued.clone();
+        let (Some(session), Some(input), false) = (setup.session.clone(), queued, shows) else {
+            self.settle(id, cx);
+            return;
+        };
+        setup.cancel = Some(Arc::new(AtomicBool::new(false)));
+        let client = setup.client.clone();
+        self.set_setup(id, State::Sending, "Sending the first message", cx);
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let sent = cx
+                .background_executor()
+                .spawn(async move { client.submit(&session, &input) })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                let Some(setup) = root.setup(&id) else {
+                    return;
+                };
+                setup.cancel = None;
+                match sent {
+                    Ok(()) => {
+                        setup.view.update(cx, |v, _| v.queued = None);
+                        root.settle(&id, cx);
+                    }
+                    Err(e) => {
+                        let why = format!("Could not send the first message: {e}");
+                        root.set_setup(&id, State::Failed, &why, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Ends setup `id` once its session exists and nothing is on its way:
+    /// the session opens if the page shows; out of sight, a draft waits in
+    /// the sidebar, and a setup that holds nothing more leaves it.
+    fn settle(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.shows_setup(id) {
+            self.open_setup(id, cx);
+            return;
+        }
+        let Some(setup) = self.setup(id) else {
+            return;
+        };
+        if setup.view.read(cx).holds_text(cx) {
+            self.set_setup(id, State::Ready, "Ready; open it to continue", cx);
+        } else {
+            self.setups.retain(|s| s.id != id);
+            cx.notify();
+        }
+    }
+
     fn cancel_setup(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(cancel) = self.setup(id).and_then(|s| s.cancel.clone()) else {
+        let Some(cancel) = self
+            .setup(id)
+            .filter(|s| s.state == State::Running)
+            .and_then(|s| s.cancel.clone())
+        else {
             return;
         };
         cancel.store(true, Ordering::Relaxed);
@@ -494,11 +590,13 @@ impl Root {
         cx.notify();
     }
 
-    /// Opens the session setup `id` made, with what the reader wrote,
-    /// if its page still shows; elsewhere the reader stays where they are.
-    pub(super) fn finish_setup(&mut self, id: &str, session: String, cx: &mut Context<Self>) {
-        let visible = self.shows_setup(id);
+    /// Opens the session setup `id` made, with what the reader wrote for
+    /// it, and ends the setup.
+    fn open_setup(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(at) = self.setups.iter().position(|s| s.id == id) else {
+            return;
+        };
+        let Some(session) = self.setups[at].session.clone() else {
             return;
         };
         let setup = self.setups.remove(at);
@@ -520,10 +618,8 @@ impl Root {
             .clone();
         let (input, draft) = setup.view.update(cx, Starting::take);
         view.update(cx, |v, cx| v.accept_initial(input, &draft, cx));
-        if visible {
-            self.select(setup.machine.clone(), session, setup.client.clone(), cx);
-            self.composer_focus = Some(view.entity_id());
-        }
+        self.select(setup.machine.clone(), session, setup.client.clone(), cx);
+        self.composer_focus = Some(view.entity_id());
         cx.notify();
     }
 }
@@ -738,39 +834,82 @@ mod tests {
         }
     }
 
+    const MADE: &str =
+        r#"{"id":"made","cwd":"/w","status":"idle","updated":"2026-10-19T00:00:00Z"}"#;
+
     #[gpui::test]
-    fn completion_opens_the_session_only_from_its_page(cx: &mut TestAppContext) {
+    fn completion_on_its_page_opens_the_session(cx: &mut TestAppContext) {
+        let (client, task) = server(1, 200, MADE);
         let (root, cx) = root(cx);
         cx.update(|window, cx| {
             root.update(cx, |root, cx| {
-                root.start_setup("mac".into(), nowhere(), plain("a"), cx);
+                root.start_setup("mac".into(), client, plain("made"), cx);
                 let editor = root.setups[0].view.read(cx).editor.clone();
                 root.focus_pending_composer(window, cx);
                 assert!(editor.read(cx).focus_handle(cx).is_focused(window));
-                root.finish_setup("a", "a".into(), cx);
-                assert_eq!(root.selected, Some(("mac".into(), "a".into())));
-                assert_eq!(
-                    root.composer_focus,
-                    root.session.as_ref().map(Entity::entity_id),
-                    "the session's box takes the focus"
-                );
-
-                root.start_setup("mac".into(), nowhere(), plain("b"), cx);
-                type_and_queue(root, "b", "first", "unsent draft", cx);
-                root.select("mac".into(), "other".into(), nowhere(), cx);
-                root.focus.focus(window);
-                root.composer_focus = None;
-                root.finish_setup("b", "b".into(), cx);
-                assert_eq!(root.selected, Some(("mac".into(), "other".into())));
-                assert!(root.composer_focus.is_none(), "no focus taken off-page");
-                assert!(root.setups.is_empty());
-                let key = ("mac".to_string(), "b".to_string());
-                let made = root.retained[&key].clone();
-                root.select("mac".into(), "third".into(), nowhere(), cx);
-                assert_eq!(root.retained[&key], made, "its draft keeps the view");
-                root.select("mac".into(), "b".into(), nowhere(), cx);
-                assert_eq!(root.session.as_ref(), Some(&made));
+                type_and_queue(root, "made", "first", "next", cx);
             });
+        });
+        cx.run_until_parked();
+        task.join().unwrap();
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                assert!(root.setups.is_empty());
+                assert_eq!(root.selected, Some(("mac".into(), "made".into())));
+                let session = root.session.clone().unwrap();
+                root.focus_pending_composer(window, cx);
+                assert!(session.read(cx).box_focused(window, cx));
+                // the box sends the first message; this server takes no
+                // input, so it comes back above the draft.
+                assert_eq!(session.read(cx).box_text(cx), "first\nnext");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn completion_out_of_sight_sends_and_keeps_the_draft(cx: &mut TestAppContext) {
+        let (client, task) = server(2, 200, MADE);
+        let (root, cx) = root(cx);
+        let queued = root.update(cx, |root, cx| {
+            root.start_setup("mac".into(), client, plain("made"), cx);
+            type_and_queue(root, "made", "first", "next", cx);
+            root.select("mac".into(), "other".into(), nowhere(), cx);
+            root.setups[0].view.read(cx).queued.clone().unwrap()
+        });
+        cx.run_until_parked();
+        let seen = task.join().unwrap();
+        assert_eq!(seen[1].0, "POST /v1/sessions/made/input HTTP/1.1");
+        assert_eq!(seen[1].1["id"], queued.id.as_str());
+        assert_eq!(seen[1].1["text"], "first");
+        root.update(cx, |root, cx| {
+            assert_eq!(root.selected, Some(("mac".into(), "other".into())));
+            assert_eq!(root.setups[0].state, State::Ready);
+            assert!(root.keep_drafts(cx), "the draft still keeps the app open");
+            assert!(
+                !root.retained.contains_key(&("mac".into(), "made".into())),
+                "no hidden view holds a stream"
+            );
+            root.show_setup("made", cx);
+            assert!(root.setups.is_empty());
+            assert_eq!(root.selected, Some(("mac".into(), "made".into())));
+            let session = root.session.clone().unwrap();
+            assert_eq!(session.read(cx).box_text(cx), "next");
+        });
+    }
+
+    #[gpui::test]
+    fn completion_out_of_sight_with_nothing_written_leaves(cx: &mut TestAppContext) {
+        let (client, task) = server(1, 200, MADE);
+        let (root, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.start_setup("mac".into(), client, plain("made"), cx);
+            root.select("mac".into(), "other".into(), nowhere(), cx);
+        });
+        cx.run_until_parked();
+        task.join().unwrap();
+        root.update(cx, |root, _| {
+            assert!(root.setups.is_empty());
+            assert_eq!(root.selected, Some(("mac".into(), "other".into())));
         });
     }
 }

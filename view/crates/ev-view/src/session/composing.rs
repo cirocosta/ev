@@ -31,13 +31,23 @@ pub(super) struct Slash {
 
 impl SessionView {
     /// Whether closing the view would lose what the reader did here: a
-    /// file or message draft, or a send still on its way.
+    /// file or message draft (a failed send is back in the box), or a
+    /// send still on its way.
     pub(crate) fn has_local_work(&self, cx: &gpui::App) -> bool {
         self.file_blocks_close(cx)
             || !self.editor.read(cx).text().trim().is_empty()
             || !self.attaching.pending.is_empty()
             || !self.sending.is_empty()
-            || self.unsent.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn box_text(&self, cx: &gpui::App) -> String {
+        self.editor.read(cx).text().to_owned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn box_focused(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
+        gpui::Focusable::focus_handle(self.editor.read(cx), cx).is_focused(window)
     }
 
     /// Takes over what the reader wrote while the session was set up:
@@ -51,12 +61,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         if !draft.trim().is_empty() {
-            let typed = self.editor.read(cx).text().trim_end();
-            let text = if typed.is_empty() {
-                draft.to_string()
-            } else {
-                format!("{typed}\n{draft}")
-            };
+            let text = composer::stack(self.editor.read(cx).text(), draft);
             self.set_box(&text, cx);
         }
         if let Some(input) = input {
@@ -204,12 +209,7 @@ impl SessionView {
         if self.transcript.state.seen(&input.id) {
             return;
         }
-        let typed = self.editor.read(cx).text().trim().to_string();
-        let text = if typed.is_empty() {
-            input.text.clone()
-        } else {
-            format!("{}\n{typed}", input.text)
-        };
+        let text = composer::stack(&input.text, self.editor.read(cx).text());
         self.editor
             .update(cx, |editor, cx| editor.set_text(&text, cx));
         self.restore_attachments(&input.attachments);
