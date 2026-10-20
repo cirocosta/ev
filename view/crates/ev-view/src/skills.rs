@@ -42,16 +42,20 @@ fn normalized(path: &str) -> PathBuf {
 }
 
 /// Project skills sit under `root`, compared by whole components; the
-/// rest are global. Both keep the server's order.
+/// rest are global. Both keep the server's order. The server records
+/// resolved skill paths, so a root under macOS's /tmp or /var also
+/// matches under /private, where those links lead.
 pub(crate) fn groups<'a>(root: &str, skills: &'a [Skill]) -> [(Group, Vec<Entry<'a>>); 2] {
     let absolute = Path::new(root).is_absolute();
     let root = normalized(root);
+    let private = Path::new("/private").join(root.strip_prefix("/").unwrap_or(&root));
     let mut project = Vec::new();
     let mut global = Vec::new();
     for skill in skills {
         let path = normalized(&skill.path);
         let relative = path
             .strip_prefix(&root)
+            .or_else(|_| path.strip_prefix(&private))
             .ok()
             .filter(|_| absolute && Path::new(&skill.path).is_absolute());
         match relative {
@@ -100,5 +104,11 @@ mod tests {
             ["/work-other/a", "/work/../outside/a", "relative"]
         );
         assert!(groups("", &skills)[0].1.is_empty());
+        let resolved = [Skill {
+            path: "/private/tmp/repo/.claude/skills/q/SKILL.md".into(),
+            ..Default::default()
+        }];
+        let [(_, project), _] = groups("/tmp/repo", &resolved);
+        assert_eq!(project[0].path, ".claude/skills/q/SKILL.md");
     }
 }
