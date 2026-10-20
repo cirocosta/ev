@@ -3,14 +3,12 @@
 //! drawn first and after a change; and a project's page of them, whose
 //! list draws the facts in view.
 
-use std::time::Duration;
-
 use ev_client::{MemoryList, Proposal};
 use ev_protocol::{Fact, LEVEL_PROJECT};
 use gpui::{App, AppContext as _, Entity};
 
 use super::{MemoryPanel, ProjectMemory, Scope};
-use crate::bench::{self, Case};
+use crate::bench::{self, Case, Sample};
 
 pub const CASES: &[Case] = &[
     Case::new("memory.first_frame", 20_000, first_frame),
@@ -71,11 +69,11 @@ fn panel(cx: &mut App) -> Entity<MemoryPanel> {
     })
 }
 
-fn first_frame(cx: &mut App) -> Vec<Duration> {
+fn first_frame(cx: &mut App) -> Vec<Sample> {
     bench::first_frames(cx, 5, panel)
 }
 
-fn update(cx: &mut App) -> Vec<Duration> {
+fn update(cx: &mut App) -> Vec<Sample> {
     let view = panel(cx);
     let window = bench::window(cx, |_, _| view.clone());
     bench::draw(cx, window);
@@ -97,11 +95,11 @@ fn page(cx: &mut App) -> Entity<ProjectMemory> {
     cx.new(|cx| ProjectMemory::with_panel(KEY.into(), panel, cx))
 }
 
-fn page_first_frame(cx: &mut App) -> Vec<Duration> {
+fn page_first_frame(cx: &mut App) -> Vec<Sample> {
     bench::first_frames(cx, 5, page)
 }
 
-fn page_hover(cx: &mut App) -> Vec<Duration> {
+fn page_hover(cx: &mut App) -> Vec<Sample> {
     let view = page(cx);
     let panel = view.read(cx).panel.clone();
     panel.update(cx, |panel, cx| {

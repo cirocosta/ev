@@ -1,15 +1,14 @@
 //! Real-platform frames while scrolling bounded file previews.
 use super::{FilePreview, prepare, prepared::Prepared};
-use crate::bench::{self, Case};
+use crate::bench::{self, Case, Sample, Timer};
 use gpui::{App, AppContext as _};
-use std::time::{Duration, Instant};
 
 pub const CASES: &[Case] = &[
     Case::new("preview.markdown_scroll", 8_333, |cx| scroll(cx, false)),
     Case::new("preview.mermaid_scroll", 8_333, |cx| scroll(cx, true)),
 ];
 
-fn scroll(cx: &mut App, mermaid: bool) -> Vec<Duration> {
+fn scroll(cx: &mut App, mermaid: bool) -> Vec<Sample> {
     let source = if mermaid {
         "# Diagram\n\n```mermaid\nflowchart LR\nA --> B\nB --> C\n```\n\nA paragraph.\n\n".repeat(8)
     } else {
@@ -31,7 +30,7 @@ fn scroll(cx: &mut App, mermaid: bool) -> Vec<Duration> {
     bench::draw(cx, window);
     let frames = (0..200)
         .map(|i| {
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |preview, _, cx| {
                     let count = preview.blocks.len();
@@ -40,7 +39,7 @@ fn scroll(cx: &mut App, mermaid: bool) -> Vec<Duration> {
                     cx.notify();
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);

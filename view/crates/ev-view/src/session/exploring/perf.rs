@@ -1,12 +1,11 @@
 //! Owner-thread work of the workspace explorer, including real inspector frames.
 use std::hint::black_box;
-use std::time::{Duration, Instant};
 
 use ev_protocol::{DirectoryListing, FileEntry};
 use gpui::{App, AppContext as _, Entity, ScrollStrategy};
 
 use super::{CACHE_LIMIT, Explorer, ROW_LIMIT, SessionView};
-use crate::bench::{self, Case};
+use crate::bench::{self, Case, Sample, Timer};
 
 pub const CASES: &[Case] = &[
     Case::new("explorer.scroll", 8_333, scroll),
@@ -77,7 +76,7 @@ fn file_entries(count: usize) -> Vec<FileEntry> {
 // 100 directories plus 100 files each: 10,100 rows, using 101 of the
 // 128 cache slots. rendering must rebuild these rows even though the
 // uniform list only lays out the few dozen rows visible in the inspector.
-fn scroll(cx: &mut App) -> Vec<Duration> {
+fn scroll(cx: &mut App) -> Vec<Sample> {
     let previous = crate::layout::Panes::of(cx);
     cx.set_global(crate::layout::Panes::default());
     let view = session(cx);
@@ -90,7 +89,7 @@ fn scroll(cx: &mut App) -> Vec<Duration> {
     let frames = (0..FRAMES)
         .map(|i| {
             let step = if i < FRAMES / 2 { i } else { FRAMES - 1 - i };
-            let start = Instant::now();
+            let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
                     view.exploring
@@ -100,7 +99,7 @@ fn scroll(cx: &mut App) -> Vec<Duration> {
                     cx.notify();
                 })
                 .unwrap();
-            start.elapsed() + bench::draw(cx, window)
+            start.stop() + bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
@@ -113,7 +112,7 @@ fn scroll(cx: &mut App) -> Vec<Duration> {
 // this represents 524,288 entries at the listing/cache limits. row construction
 // must stop at ROW_LIMIT and include a capacity notice rather than block a frame.
 // this isolates row construction, not rendering; scroll above covers frames.
-fn flatten(cx: &mut App) -> Vec<Duration> {
+fn flatten(cx: &mut App) -> Vec<Sample> {
     let view = session(cx);
     view.update(cx, |view, _| {
         let directories = CACHE_LIMIT - 1;
@@ -128,9 +127,9 @@ fn flatten(cx: &mut App) -> Vec<Duration> {
         assert_eq!(view.exploring.rows().len(), expected);
         (0..30)
             .map(|_| {
-                let start = Instant::now();
+                let start = Timer::start();
                 let rows = black_box(&view.exploring).rows();
-                let elapsed = start.elapsed();
+                let elapsed = start.stop();
                 assert_eq!(black_box(&rows).len(), expected);
                 // destruction is untimed, matching a rows-building microbenchmark.
                 elapsed

@@ -20,7 +20,7 @@ gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 unicode-segmentation = "1"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
