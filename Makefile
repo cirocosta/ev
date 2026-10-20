@@ -25,7 +25,7 @@ fmt:
 
 # ev-view, the native session viewer in view/ (rust).
 view:
-	cd view && cargo build --release
+	cd view && cargo build --profile dist
 
 view-run:
 	cd view && cargo run --release
@@ -33,7 +33,7 @@ view-run:
 # install ev-view beside ev, where `ev view` looks for it.
 view-install: view
 	@bin="$$(go env GOBIN)"; bin="$${bin:-$$(go env GOPATH)/bin}"; \
-	install -d "$$bin" && install -m 0755 view/target/release/ev-view "$$bin/ev-view" && \
+	install -d "$$bin" && install -m 0755 view/target/dist/ev-view "$$bin/ev-view" && \
 	echo "installed $$bin/ev-view"
 
 view-check:
