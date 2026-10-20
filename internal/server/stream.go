@@ -32,19 +32,13 @@ func newNDJSON(w http.ResponseWriter) *ndjson {
 
 // send writes v and flushes it to the client.
 func (w *ndjson) send(v any) error {
-	if err := w.write(v); err != nil {
+	if err := w.encoder.Encode(v); err != nil {
 		return err
 	}
 	if err := w.buf.Flush(); err != nil {
 		return err
 	}
 	return w.controller.Flush()
-}
-
-// write writes v without flushing, for a run of values such as a
-// replay, which the next send flushes.
-func (w *ndjson) write(v any) error {
-	return w.encoder.Encode(v)
 }
 
 // deadlined sets the write deadline before each write to the client.

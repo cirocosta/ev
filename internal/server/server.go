@@ -738,10 +738,9 @@ func (h *handler) events(w http.ResponseWriter, r *http.Request) {
 }
 
 func stream(ctx context.Context, w *ndjson, sub *session.Subscription) {
-	for i := range sub.Replay {
-		if w.write(&sub.Replay[i]) != nil {
-			return
-		}
+	// the replay gathers in the buffer, which the live frame flushes.
+	if sub.WriteReplay(w.buf) != nil {
+		return
 	}
 	live := sub.Live
 	if w.send(event.Event{Time: time.Now(), Type: event.TypeLive, Live: &live}) != nil {
