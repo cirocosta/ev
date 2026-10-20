@@ -1,11 +1,13 @@
-//! Just enough HTTP/1.1 for the ev API: one request per connection, a
-//! response body framed by `Content-Length`, chunked encoding, or the end
-//! of the connection.
+//! Just enough HTTP/1.1 for the ev API: a response body framed by
+//! `Content-Length`, chunked encoding, or the end of the connection. Over
+//! TCP a connection whose response was read to its end serves the next
+//! request to the same server; the local socket uses one per request.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -19,26 +21,49 @@ pub enum Endpoint {
 }
 
 /// A connection that the response body reads from.
-trait Conn: Read + Write + Send {
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+enum Conn {
+    Unix(UnixStream),
+    Tcp(TcpStream),
 }
 
-impl Conn for UnixStream {
+impl Conn {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        UnixStream::set_read_timeout(self, timeout)
+        match self {
+            Self::Unix(s) => s.set_read_timeout(timeout),
+            Self::Tcp(s) => s.set_read_timeout(timeout),
+        }
     }
+
     fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        UnixStream::set_write_timeout(self, timeout)
+        match self {
+            Self::Unix(s) => s.set_write_timeout(timeout),
+            Self::Tcp(s) => s.set_write_timeout(timeout),
+        }
     }
 }
 
-impl Conn for TcpStream {
-    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        TcpStream::set_read_timeout(self, timeout)
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Unix(s) => s.read(buf),
+            Self::Tcp(s) => s.read(buf),
+        }
     }
-    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        TcpStream::set_write_timeout(self, timeout)
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Unix(s) => s.write(buf),
+            Self::Tcp(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Unix(s) => s.flush(),
+            Self::Tcp(s) => s.flush(),
+        }
     }
 }
 
@@ -76,7 +101,7 @@ pub fn get_unless(
         client,
         unless: tag,
     };
-    send(endpoint, head, None, (timeout, timeout), None)
+    send(endpoint, &head, None, (timeout, timeout), None)
 }
 
 /// A request body: its type, its bytes, and what learns how many of
@@ -152,7 +177,7 @@ pub(crate) fn request_with_deadline(
         client,
         unless: None,
     };
-    send(endpoint, head, body, timeouts, total)
+    send(endpoint, &head, body, timeouts, total)
 }
 
 /// The request line and headers of a request.
@@ -164,83 +189,295 @@ struct Head<'a> {
     unless: Option<&'a str>,
 }
 
+/// How long a GET on a reused connection waits for the answer to begin
+/// before it tries a new connection: the server's machine may have gone
+/// away while the connection sat idle, which a new connection learns
+/// within `CONNECT_TIMEOUT`.
+const REUSED_WAIT: Duration = CONNECT_TIMEOUT;
+
 fn send(
     endpoint: &Endpoint,
-    Head {
-        method,
-        path,
-        client,
-        unless,
-    }: Head,
-    body: Option<Body>,
-    (head, idle): (Duration, Duration),
+    head: &Head,
+    mut body: Option<Body>,
+    (wait, idle): (Duration, Duration),
     total: Option<Duration>,
 ) -> io::Result<Response> {
     let until = total.map(|d| Instant::now() + d);
-    let (mut conn, host): (Box<dyn Conn>, &str) = match endpoint {
-        Endpoint::Socket(path) => (Box::new(UnixStream::connect(path)?), "ev"),
-        Endpoint::Tcp(addr) => {
-            let stream = connect(addr)?;
-            stream.set_nodelay(true)?;
-            (Box::new(stream), addr)
+    let addr = match endpoint {
+        Endpoint::Socket(path) => {
+            let conn = Conn::Unix(UnixStream::connect(path)?);
+            let exchange = Exchange::new(conn, None, until, (wait, idle));
+            return exchange
+                .run(head, body.as_mut())
+                .map_err(Failure::into_inner);
         }
+        Endpoint::Tcp(addr) => addr,
     };
-    conn.set_read_timeout(Some(head))?;
-    // a peer that stops reading fails a request instead of holding it,
-    // as an upload to a machine that went away would.
-    conn.set_write_timeout(Some(head))?;
-    write!(
-        conn,
-        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Ev-Client: {client}\r\nAccept: application/json\r\nConnection: close\r\n"
-    )?;
-    if let Some(tag) = unless {
-        write!(conn, "If-None-Match: {tag}\r\n")?;
+    if let Some(stream) = pool::take(addr) {
+        // a GET goes again on a new connection; anything else may have
+        // reached the server, so its failure is the caller's to handle.
+        let again = body.is_none();
+        let first = if again { wait.min(REUSED_WAIT) } else { wait };
+        let exchange = Exchange::new(Conn::Tcp(stream), Some(addr), until, (first, idle));
+        match exchange.run(head, body.as_mut()) {
+            Ok(response) => return Ok(response),
+            Err(Failure::Unanswered(_)) if again => pool::forget(addr),
+            Err(failure) => {
+                pool::forget(addr);
+                return Err(failure.into_inner());
+            }
+        }
     }
-    if let Some(body) = &body {
+    let stream = connect(addr)?;
+    stream.set_nodelay(true)?;
+    let exchange = Exchange::new(Conn::Tcp(stream), Some(addr), until, (wait, idle));
+    exchange
+        .run(head, body.as_mut())
+        .map_err(Failure::into_inner)
+}
+
+/// Why a request failed.
+enum Failure {
+    /// Nothing of the answer arrived.
+    Unanswered(io::Error),
+    /// The answer began and then failed.
+    Answered(io::Error),
+}
+
+impl Failure {
+    fn into_inner(self) -> io::Error {
+        match self {
+            Self::Unanswered(err) | Self::Answered(err) => err,
+        }
+    }
+}
+
+/// One request on one connection.
+struct Exchange<'a> {
+    conn: Conn,
+    /// The server a TCP connection goes back to the pool for.
+    addr: Option<&'a str>,
+    until: Option<Instant>,
+    /// How long to wait for the answer to begin, then for each read of
+    /// the body.
+    waits: (Duration, Duration),
+}
+
+impl<'a> Exchange<'a> {
+    fn new(
+        conn: Conn,
+        addr: Option<&'a str>,
+        until: Option<Instant>,
+        waits: (Duration, Duration),
+    ) -> Self {
+        Self {
+            conn,
+            addr,
+            until,
+            waits,
+        }
+    }
+
+    fn run(mut self, head: &Head, body: Option<&mut Body>) -> Result<Response, Failure> {
+        let (wait, idle) = self.waits;
+        self.write(head, body).map_err(Failure::Unanswered)?;
+        let mut reader = BufReader::new(DeadlineConn {
+            conn: self.conn,
+            until: self.until,
+            idle: wait,
+        });
+        let status = read_status(&mut reader).map_err(Failure::Unanswered)?;
+        let headers = read_headers(&mut reader).map_err(Failure::Answered)?;
+        let framing = if status == 304 {
+            Framing::Length(0)
+        } else {
+            headers.framing
+        };
+        // macos refuses the change with EINVAL once the peer has closed, which
+        // a short response with Connection: close often has; the rest of the
+        // body is then already buffered by the kernel.
+        reader.get_mut().idle = idle;
+        let _ = reader.get_ref().conn.set_read_timeout(Some(idle));
+        let keep = self.addr.filter(|_| !headers.close).map(str::to_string);
+        let body: Box<dyn BufRead + Send> = match framing {
+            Framing::Chunked => Box::new(BufReader::with_capacity(
+                CHUNK,
+                Framed::new(Frame::Chunked(Chunked::new(reader)), keep),
+            )),
+            Framing::Length(n) => Box::new(BufReader::new(Framed::new(
+                Frame::Length(reader.take(n)),
+                keep,
+            ))),
+            Framing::Close => Box::new(reader),
+        };
+        Ok(Response {
+            status,
+            etag: headers.etag,
+            body,
+        })
+    }
+
+    fn write(&mut self, head: &Head, body: Option<&mut Body>) -> io::Result<()> {
+        let conn = &mut self.conn;
+        conn.set_read_timeout(Some(self.waits.0))?;
+        // a peer that stops reading fails a request instead of holding it,
+        // as an upload to a machine that went away would.
+        conn.set_write_timeout(Some(self.waits.0))?;
+        let Head {
+            method,
+            path,
+            client,
+            unless,
+        } = head;
+        let (host, close) = match self.addr {
+            Some(addr) => (addr, ""),
+            None => ("ev", "Connection: close\r\n"),
+        };
         write!(
             conn,
-            "Content-Type: {}\r\nContent-Length: {}\r\n",
-            body.content_type,
-            body.bytes.len()
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nX-Ev-Client: {client}\r\nAccept: application/json\r\n{close}"
         )?;
+        if let Some(tag) = unless {
+            write!(conn, "If-None-Match: {tag}\r\n")?;
+        }
+        if let Some(body) = &body {
+            write!(
+                conn,
+                "Content-Type: {}\r\nContent-Length: {}\r\n",
+                body.content_type,
+                body.bytes.len()
+            )?;
+        }
+        conn.write_all(b"\r\n")?;
+        if let Some(body) = body {
+            let mut written = 0;
+            for chunk in body.bytes.chunks(CHUNK) {
+                conn.write_all(chunk)?;
+                written += chunk.len();
+                (body.progress)(written);
+            }
+        }
+        conn.flush()
     }
-    conn.write_all(b"\r\n")?;
-    if let Some(body) = body {
-        let mut written = 0;
-        for chunk in body.bytes.chunks(CHUNK) {
-            conn.write_all(chunk)?;
-            written += chunk.len();
-            (body.progress)(written);
+}
+
+/// How a pooled body is framed on its connection.
+enum Frame {
+    Chunked(Chunked<BufReader<DeadlineConn>>),
+    Length(io::Take<BufReader<DeadlineConn>>),
+}
+
+/// A body that, once its last byte came off the connection, hands the
+/// connection back to the pool for the next request to its server.
+/// Dropped earlier, it closes the connection, which also tells the
+/// server that the client went away.
+struct Framed {
+    frame: Option<Frame>,
+    keep: Option<String>,
+}
+
+impl Framed {
+    fn new(frame: Frame, keep: Option<String>) -> Self {
+        Self {
+            frame: Some(frame),
+            keep,
         }
     }
-    conn.flush()?;
+}
 
-    let mut reader = BufReader::new(DeadlineConn {
-        conn,
-        until,
-        idle: head,
-    });
-    let status = read_status(&mut reader)?;
-    let (mut framing, etag) = read_headers(&mut reader)?;
-    if status == 304 {
-        framing = Framing::Length(0);
+impl Read for Framed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match &mut self.frame {
+            Some(Frame::Chunked(c)) => c.read(buf),
+            Some(Frame::Length(t)) => t.read(buf),
+            None => Ok(0),
+        }
     }
-    // macos refuses the change with EINVAL once the peer has closed, which
-    // a short response with Connection: close often has; the rest of the
-    // body is then already buffered by the kernel.
-    reader.get_mut().idle = idle;
-    let _ = reader.get_ref().conn.set_read_timeout(Some(idle));
-    let body: Box<dyn BufRead + Send> = match framing {
-        Framing::Chunked => Box::new(BufReader::with_capacity(CHUNK, Chunked::new(reader))),
-        Framing::Length(n) => Box::new(BufReader::new(reader.take(n))),
-        Framing::Close => Box::new(reader),
-    };
-    Ok(Response { status, etag, body })
+}
+
+impl Drop for Framed {
+    fn drop(&mut self) {
+        let (Some(addr), Some(frame)) = (self.keep.take(), self.frame.take()) else {
+            return;
+        };
+        let reader = match frame {
+            Frame::Chunked(c) if c.done => c.inner,
+            Frame::Length(t) if t.limit() == 0 => t.into_inner(),
+            _ => return,
+        };
+        // bytes past the response mean the connection lost its framing.
+        if reader.buffer().is_empty()
+            && let Conn::Tcp(stream) = reader.into_inner().conn
+        {
+            pool::keep(addr, stream);
+        }
+    }
+}
+
+/// Idle TCP connections, by server. Over a tailnet a new connection
+/// costs a round trip to the other machine, as much as the request.
+mod pool {
+    use super::{Duration, Instant, Mutex, PoisonError, TcpStream, io};
+
+    /// How long a connection waits idle for its next request.
+    const IDLE_FOR: Duration = Duration::from_secs(30);
+    /// The most idle connections kept for one server.
+    const PER_SERVER: usize = 4;
+
+    struct Idle {
+        addr: String,
+        stream: TcpStream,
+        since: Instant,
+    }
+
+    static IDLE: Mutex<Vec<Idle>> = Mutex::new(Vec::new());
+
+    /// The connection to `addr` used last, if one still waits open.
+    pub(super) fn take(addr: &str) -> Option<TcpStream> {
+        let mut idle = IDLE.lock().unwrap_or_else(PoisonError::into_inner);
+        idle.retain(|c| c.since.elapsed() < IDLE_FOR);
+        while let Some(i) = idle.iter().rposition(|c| c.addr == addr) {
+            let conn = idle.remove(i);
+            if quiet(&conn.stream) {
+                return Some(conn.stream);
+            }
+        }
+        None
+    }
+
+    pub(super) fn keep(addr: String, stream: TcpStream) {
+        let mut idle = IDLE.lock().unwrap_or_else(PoisonError::into_inner);
+        if idle.iter().filter(|c| c.addr == addr).count() < PER_SERVER {
+            idle.push(Idle {
+                addr,
+                stream,
+                since: Instant::now(),
+            });
+        }
+    }
+
+    /// Drops the idle connections to `addr` after one failed: they
+    /// likely share its fate, as when the server restarted.
+    pub(super) fn forget(addr: &str) {
+        let mut idle = IDLE.lock().unwrap_or_else(PoisonError::into_inner);
+        idle.retain(|c| c.addr != addr);
+    }
+
+    /// Whether the server has neither closed the connection nor sent
+    /// anything unasked.
+    fn quiet(stream: &TcpStream) -> bool {
+        if stream.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let pending = stream.peek(&mut [0]);
+        stream.set_nonblocking(false).is_ok()
+            && matches!(pending, Err(err) if err.kind() == io::ErrorKind::WouldBlock)
+    }
 }
 
 // enforce the absolute bound before every socket read, below chunk decoding.
 struct DeadlineConn {
-    conn: Box<dyn Conn>,
+    conn: Conn,
     until: Option<Instant>,
     idle: Duration,
 }
@@ -306,31 +543,43 @@ fn read_status(reader: &mut impl BufRead) -> io::Result<u16> {
     }
 }
 
-/// Reads the headers up to the body: how the body is framed, and the
-/// `ETag`.
-fn read_headers(reader: &mut impl BufRead) -> io::Result<(Framing, Option<String>)> {
-    let mut framing = Framing::Close;
-    let mut etag = None;
+/// What the client needs of a response's headers.
+struct Headers {
+    framing: Framing,
+    etag: Option<String>,
+    /// Whether the server closes the connection after this response.
+    close: bool,
+}
+
+/// Reads the headers up to the body.
+fn read_headers(reader: &mut impl BufRead) -> io::Result<Headers> {
+    let mut headers = Headers {
+        framing: Framing::Close,
+        etag: None,
+        close: false,
+    };
     loop {
         let line = read_line(reader)?;
         if line.is_empty() {
-            return Ok((framing, etag));
+            return Ok(headers);
         }
         let Some((name, value)) = line.split_once(':') else {
             return Err(invalid(&format!("bad header {line:?}")));
         };
         let value = value.trim();
         if name.eq_ignore_ascii_case("etag") {
-            etag = Some(value.to_string());
+            headers.etag = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("connection") {
+            headers.close = value.eq_ignore_ascii_case("close");
         } else if name.eq_ignore_ascii_case("transfer-encoding")
             && value.eq_ignore_ascii_case("chunked")
         {
-            framing = Framing::Chunked;
+            headers.framing = Framing::Chunked;
         } else if name.eq_ignore_ascii_case("content-length")
-            && !matches!(framing, Framing::Chunked)
+            && !matches!(headers.framing, Framing::Chunked)
         {
             let n = value.parse().map_err(|_| invalid("bad content length"))?;
-            framing = Framing::Length(n);
+            headers.framing = Framing::Length(n);
         }
     }
 }
@@ -427,15 +676,15 @@ mod tests {
     fn reads_status_and_framing() {
         let mut head = "HTTP/1.1 409 Conflict\r\nContent-Length: 12\r\nX: y\r\n\r\n".as_bytes();
         assert_eq!(read_status(&mut head).unwrap(), 409);
-        assert!(matches!(
-            read_headers(&mut head).unwrap(),
-            (Framing::Length(12), None)
-        ));
+        let headers = read_headers(&mut head).unwrap();
+        assert!(matches!(headers.framing, Framing::Length(12)));
+        assert!(headers.etag.is_none() && !headers.close);
         let mut head =
-            "Transfer-Encoding: chunked\r\nContent-Length: 3\r\nEtag: \"ab\"\r\n\r\n".as_bytes();
-        let (framing, etag) = read_headers(&mut head).unwrap();
-        assert!(matches!(framing, Framing::Chunked));
-        assert_eq!(etag.as_deref(), Some("\"ab\""));
+            "Transfer-Encoding: chunked\r\nContent-Length: 3\r\nEtag: \"ab\"\r\nConnection: close\r\n\r\n".as_bytes();
+        let headers = read_headers(&mut head).unwrap();
+        assert!(matches!(headers.framing, Framing::Chunked));
+        assert_eq!(headers.etag.as_deref(), Some("\"ab\""));
+        assert!(headers.close);
     }
 }
 
@@ -495,5 +744,120 @@ mod deadline_tests {
             drop(response);
             task.join().unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// Reads one request head and answers it with `body`, keeping the
+    /// connection open.
+    fn answer(input: &mut BufReader<TcpStream>, body: &str) -> io::Result<()> {
+        loop {
+            let mut line = String::new();
+            if input.read_line(&mut line)? == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            if line == "\r\n" {
+                break;
+            }
+        }
+        write!(
+            input.get_mut(),
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn accept(listener: &TcpListener) -> BufReader<TcpStream> {
+        BufReader::new(listener.accept().unwrap().0)
+    }
+
+    fn fetch(endpoint: &Endpoint) -> String {
+        let wait = (Duration::from_secs(10), Duration::from_secs(10));
+        let mut response = request(endpoint, "GET", "/", "test", None, wait).unwrap();
+        let mut body = String::new();
+        response.body.read_to_string(&mut body).unwrap();
+        body
+    }
+
+    fn server() -> (TcpListener, Endpoint) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
+        (listener, endpoint)
+    }
+
+    #[test]
+    fn requests_share_a_connection_read_to_its_end() {
+        let (listener, endpoint) = server();
+        let task = std::thread::spawn(move || {
+            let mut conn = accept(&listener);
+            answer(&mut conn, "one").unwrap();
+            answer(&mut conn, "two").unwrap();
+        });
+        assert_eq!(fetch(&endpoint), "one");
+        assert_eq!(fetch(&endpoint), "two");
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn a_body_dropped_early_closes_its_connection() {
+        let (listener, endpoint) = server();
+        let task = std::thread::spawn(move || {
+            // a body of which only part has come.
+            let mut first = accept(&listener);
+            let mut line = String::new();
+            while line != "\r\n" {
+                line.clear();
+                first.read_line(&mut line).unwrap();
+            }
+            write!(
+                first.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234"
+            )
+            .unwrap();
+            let mut second = accept(&listener);
+            answer(&mut second, "two").unwrap();
+            // the first connection closed without another request.
+            assert_eq!(first.read(&mut [0]).unwrap(), 0);
+        });
+        let wait = (Duration::from_secs(10), Duration::from_secs(10));
+        let mut response = request(&endpoint, "GET", "/", "test", None, wait).unwrap();
+        response.body.read_exact(&mut [0; 4]).unwrap();
+        drop(response);
+        assert_eq!(fetch(&endpoint), "two");
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn a_get_moves_on_from_a_connection_the_server_closed() {
+        let (listener, endpoint) = server();
+        let task = std::thread::spawn(move || {
+            answer(&mut accept(&listener), "one").unwrap();
+            answer(&mut accept(&listener), "two").unwrap();
+        });
+        assert_eq!(fetch(&endpoint), "one");
+        assert_eq!(fetch(&endpoint), "two");
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn a_get_moves_on_from_a_connection_that_stopped_answering() {
+        let (listener, endpoint) = server();
+        let task = std::thread::spawn(move || {
+            let mut first = accept(&listener);
+            answer(&mut first, "one").unwrap();
+            // the first connection stays open and silent, as one to a
+            // machine that went away would.
+            answer(&mut accept(&listener), "two").unwrap();
+            drop(first);
+        });
+        assert_eq!(fetch(&endpoint), "one");
+        let start = Instant::now();
+        assert_eq!(fetch(&endpoint), "two");
+        assert!(start.elapsed() < REUSED_WAIT + Duration::from_secs(2));
+        task.join().unwrap();
     }
 }
