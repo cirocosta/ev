@@ -6,7 +6,7 @@ GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
 build:
 	go build $(GOFLAGS) -o bin/ev ./cmd/ev
 
-install:
+install: view-install
 	go install $(GOFLAGS) ./cmd/ev
 
 test:
