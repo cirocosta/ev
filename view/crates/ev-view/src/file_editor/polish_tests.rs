@@ -35,7 +35,7 @@ fn footer_clicks_do_not_start_selection_or_move_the_cursor(cx: &mut TestAppConte
             editor.move_to(text.len(), cx);
         });
         cx.run_until_parked();
-        let footer = cx.debug_bounds("file-editor-status").unwrap().center();
+        let footer = editor.read_with(cx, |editor, _| editor.footer.center());
         cx.simulate_mouse_down(footer, MouseButton::Left, Modifiers::default());
         editor.read_with(cx, |editor, _| {
             assert!(!editor.selecting);
@@ -52,7 +52,7 @@ fn a_drag_released_over_the_footer_stops_selecting(cx: &mut TestAppContext) {
     let at = editor.read_with(cx, |editor, _| {
         editor.shaped.as_ref().unwrap().bounds.origin + point(px(0.), px(10.))
     });
-    let footer = cx.debug_bounds("file-editor-status").unwrap().center();
+    let footer = editor.read_with(cx, |editor, _| editor.footer.center());
     cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
     editor.read_with(cx, |editor, _| assert!(editor.selecting));
     cx.simulate_mouse_move(footer, MouseButton::Left, Modifiers::default());
@@ -96,7 +96,9 @@ fn footer_keeps_command_feedback_and_unicode_position(cx: &mut TestAppContext) {
         assert_eq!(editor.buffer.status(), ":");
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("file-editor-status").is_some());
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.footer.size.height, footer::HEIGHT);
+    });
 }
 
 #[gpui::test]
@@ -110,28 +112,37 @@ fn narrow_footer_labels_do_not_overlap(cx: &mut TestAppContext) {
         assert_eq!(editor.mode(), "VISUAL BLOCK");
         assert_eq!(editor.position_label(), "Ln 100000, Col 10000");
     });
-    for width in [420., 280., 220.] {
+    for width in [420., 280., 220., 60.] {
         cx.simulate_resize(size(px(width), px(300.)));
         cx.run_until_parked();
-        let footer = cx.debug_bounds("file-editor-status").unwrap();
-        let mut right = footer.left();
-        for selector in [
-            "file-editor-mode",
-            "file-editor-modified",
-            "file-editor-position",
-        ] {
-            let bounds = cx.debug_bounds(selector).unwrap();
-            assert!(
-                bounds.left() >= right,
-                "{selector} overlaps preceding label"
-            );
-            assert!(
-                bounds.right() <= footer.right(),
-                "{selector} exceeds footer"
-            );
-            right = bounds.right();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.footer.size.width, px(width));
+        });
+    }
+}
+
+#[test]
+fn footer_halves_stay_apart_and_inside() {
+    // mode and feedback on the left, modified and position on the right.
+    let (left, right) = (px(150.), px(190.));
+    for width in [1000., 420., 280., 220., 60., 0.] {
+        let width = px(width);
+        let [(lx, lw), (rx, rw)] = footer::place(width, left, right);
+        assert!(lx >= px(0.) && lw >= px(0.) && rw >= px(0.));
+        assert!(rx + rw <= width.max(px(24.)) - px(12.));
+        if lw > px(0.) {
+            assert!(lx + lw < rx, "{width:?}: halves overlap");
         }
     }
+    // the position keeps its room first; the mode gives way.
+    assert_eq!(
+        footer::place(px(220.), left, right)[1].1,
+        right.min(px(196.))
+    );
+    assert_eq!(
+        footer::place(px(1000.), left, right),
+        [(px(12.), left), (px(1000.) - px(12.) - right, right)]
+    );
 }
 
 #[gpui::test]
