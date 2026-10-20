@@ -9,6 +9,7 @@ use gpui::{
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 mod card;
@@ -97,6 +98,9 @@ pub struct Root {
     /// The sidebar's order while the pointer is over it, by machine and
     /// id, so rows never move under the reader; `None` otherwise.
     frozen: Option<HashMap<(String, String), usize>>,
+    /// The titles of the listed sessions by id, for the open session's
+    /// links: built once per listing, not once per session opened.
+    titles: Option<Rc<HashMap<String, String>>>,
     /// The sidebar's rows as last laid out, the list that draws those in
     /// view, and the place a crumb asked it to show.
     side: Vec<SideRow>,
@@ -206,6 +210,7 @@ impl Root {
             }
         }
         self.machines = update;
+        self.titles = None;
         self.tell_voice(cx);
         self.follow_notifications(cx);
         self.replace();
@@ -285,6 +290,7 @@ impl Root {
             unfolded: HashSet::new(),
             archives: HashSet::new(),
             frozen: None,
+            titles: None,
             side: Vec::new(),
             sidebar_list: ListState::new(0, ListAlignment::Top, px(200.)),
             scroll_to: None,
@@ -507,12 +513,17 @@ impl Root {
         let listed = listing::listed(machines, key);
         let label = listed.and_then(|s| s.label.clone());
         let verdict = listed.and_then(|s| s.jev.clone());
-        let titles = machines
-            .iter()
-            .filter_map(|m| m.sessions.as_ref().ok())
-            .flatten()
-            .map(|s| (s.id.clone(), s.display_title().to_string()))
-            .collect();
+        let titles = self
+            .titles
+            .get_or_insert_with(|| {
+                let titles = machines
+                    .iter()
+                    .filter_map(|m| m.sessions.as_ref().ok())
+                    .flatten()
+                    .map(|s| (s.id.clone(), s.display_title().to_string()));
+                Rc::new(titles.collect())
+            })
+            .clone();
         let all = entries(machines);
         let local = machines
             .iter()

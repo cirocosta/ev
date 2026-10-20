@@ -294,7 +294,7 @@ mod tests {
             assert!(!v.refreshing_label);
             assert!(v.notice.is_none());
             assert_eq!(v.label.as_ref().unwrap().title, "Old");
-            v.set_label(Some(fresh), std::collections::HashMap::new(), cx);
+            v.set_label(Some(fresh), std::rc::Rc::default(), cx);
             assert_eq!(v.label.as_ref().unwrap().summary, "New summary");
             assert_eq!(v.title(), "Mine");
         });
@@ -343,7 +343,7 @@ mod tests {
                     title: "Fresh".into(),
                     ..Default::default()
                 }),
-                std::collections::HashMap::new(),
+                std::rc::Rc::default(),
                 cx,
             );
             assert_eq!(v.title(), "Fresh");
