@@ -528,15 +528,19 @@ part in them. It follows the system's light or dark appearance; set
   card use managed creation for configured projects. Composer `/new` starts
   a session in the same directory with the selected settings, including in
   managed workspaces; the server retains the recorded discovery boundary.
-  Progress identifies the target and machine. Successful creation opens the
-  session and clears the sidebar notice. A collapsed **Session setup** row in
+  A new session opens a page with a focused box at once, while the server
+  sets the session up; its row at the top of the sidebar shows progress.
+  Enter queues the first message, which is sent with its ID once the
+  session is ready; the box keeps your next draft, which moves into the
+  session's box. If the page still shows, the session opens; otherwise you
+  stay where you are. A collapsed **Session setup** row in
   the transcript expands to show the selected base, workspace location,
   task branch, commit, and instruction discovery. These details come from the
-  session log and remain available when you reopen it. Cancel stops the attempt;
-  Retry retains the original
-  ID, server endpoint, repository target, and resolved settings. This retry
-  state lasts only in the current viewer process, stays visible after
-  navigation, and must resolve before another project attempt can start.
+  session log and remain available when you reopen it. Cancel stops the
+  attempt; Retry keeps the original ID, server endpoint, repository target,
+  and resolved settings; Discard forgets a stopped setup and what you wrote
+  there, never what the server made. Setups last only in the current viewer
+  process; Quit and closing the window wait while one holds your message.
   Catalog or capability failures disable placement and appear in machine cards. A known managed project never falls back to a
   personal cwd when its catalog disappears; refresh the catalog or upgrade
   the executing server.

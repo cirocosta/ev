@@ -86,8 +86,8 @@ impl Root {
             caption = Some(format!("in {} on {machine}", project_name(&key)));
             actions = actions.child(
                 empty_button("empty-new", true)
-                    .on_click(cx.listener(move |root, _, window, cx| {
-                        root.start_project(&key, Some(&machine), cwd.clone(), window, cx);
+                    .on_click(cx.listener(move |root, _, _, cx| {
+                        root.start_project(&key, Some(&machine), cwd.clone(), cx);
                     }))
                     .child(icons::icon(Icon::Plus, 13., theme::ground()))
                     .child("New session"),

@@ -69,13 +69,14 @@ it with a cwd request on an old or unavailable server. CLI retry requests
 are durable client-side input, not session state. Viewer retry input is
 retained only for the current viewer process. Both require explicit retry.
 
-In the viewer, cancel requests that an active attempt stop; it keeps its identity.
-After it stops, "Retain for later; allow unrelated projects" leaves its ID,
-original target, settings, and retry control visible in the sidebar. It does
-not remove server artifacts. Unrelated repositories can then start; the same
-unresolved repository cannot get a new ID. Retry a retained row only after
-stopping and retaining any current attempt. Closing the window loses these
-in-memory retry inputs.
+In the viewer, each new session is a setup with its own ID and page, where
+the reader writes the first message while the server works. Cancel requests
+that an active attempt stop; it keeps its identity, and Retry continues
+under it with the original target and settings. Discard forgets a stopped
+setup; it does not remove server artifacts. A setup that finishes while its
+page shows opens the session; elsewhere the reader stays where they are.
+Closing the window loses these in-memory retry inputs, so Quit and closing
+the window wait while a setup holds a message.
 
 Ordinary cwd sessions remain supported; a new cwd session inside a managed
 workspace inherits its recorded discovery owner and root instead of

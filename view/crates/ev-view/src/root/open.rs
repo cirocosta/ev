@@ -3,7 +3,7 @@
 //! in its place.
 
 use ev_client::{Client, SessionInfo};
-use gpui::{AnyView, AppContext as _, Context, Entity, Subscription, Window};
+use gpui::{AnyView, AppContext as _, Context, Entity, Subscription};
 
 use super::listing::entries;
 use super::{Key, Root};
@@ -259,8 +259,9 @@ impl Root {
     }
 
     /// Drops the views of sessions that no longer show, with their
-    /// streams, but `keep`: only a session holding an unsaved file draft
-    /// stays open in the background.
+    /// streams, but `keep`: a session holding local work (a file or
+    /// message draft, or a send still on its way) stays open in the
+    /// background.
     fn drop_hidden(&mut self, keep: Option<&Key>, cx: &mut Context<Self>) {
         self.retained
             .retain(|k, view| Some(k) == keep || view.read(cx).has_local_work(cx));
@@ -282,14 +283,8 @@ impl Root {
     }
 
     /// Starts a session on a machine in a directory with the server's
-    /// default settings, and opens it.
-    pub(super) fn new_session(
-        &mut self,
-        machine: String,
-        cwd: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// default settings; its page shows while the server makes it.
+    pub(super) fn new_session(&mut self, machine: String, cwd: String, cx: &mut Context<Self>) {
         let Some(client) = self.client(&machine) else {
             return;
         };
@@ -298,9 +293,6 @@ impl Root {
             cwd,
             ..ev_client::Create::default()
         };
-        self.start_plain(machine, client, request, cx);
-        if let Some(Page::Starting(view)) = &self.page {
-            view.update(cx, |view, cx| view.focus(window, cx));
-        }
+        self.start_setup(machine, client, super::starting::Plan::Plain(request), cx);
     }
 }

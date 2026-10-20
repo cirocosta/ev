@@ -111,6 +111,8 @@ impl Render for Root {
 }
 
 impl Root {
+    /// Focuses the box a setup asked for, if its view still shows: a
+    /// setup that finished out of sight takes no focus.
     pub(super) fn focus_pending_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.composer_focus.take() else {
             return;

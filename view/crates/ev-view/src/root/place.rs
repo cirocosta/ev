@@ -4,7 +4,7 @@
 //! menu opens without asking any server.
 
 use gpui::{
-    AnyElement, Context, FontWeight, Pixels, Point, SharedString, Window, anchored, deferred, div,
+    AnyElement, Context, FontWeight, Pixels, Point, SharedString, anchored, deferred, div,
     prelude::*, px,
 };
 
@@ -80,13 +80,7 @@ impl Root {
 
     /// Starts a session of `project` where the reader chose, `None` for
     /// Auto, and remembers the choice as a soft preference.
-    fn choose(
-        &mut self,
-        project: &str,
-        machine: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn choose(&mut self, project: &str, machine: Option<&str>, cx: &mut Context<Self>) {
         self.placing = None;
         if self.prefs.choose(project, machine) {
             self.replace();
@@ -109,7 +103,7 @@ impl Root {
         else {
             return;
         };
-        self.start_project(project, Some(&machine), cwd, window, cx);
+        self.start_project(project, Some(&machine), cwd, cx);
     }
 
     /// The placement menu, where the pointer opened it.
@@ -128,11 +122,11 @@ impl Root {
         let key = project.clone();
         let auto_row = menu_row(format!("placing/{project}/auto"), auto.is_some())
             .when(auto.is_some(), |row| {
-                row.on_click(cx.listener(move |root, e: &gpui::ClickEvent, window, cx| {
+                row.on_click(cx.listener(move |root, e: &gpui::ClickEvent, _, cx| {
                     if !e.standard_click() {
                         return;
                     }
-                    root.choose(&key, None, window, cx);
+                    root.choose(&key, None, cx);
                 }))
             })
             .child(icons::icon(Icon::Server, 13., theme::muted()))
@@ -205,11 +199,11 @@ impl Root {
         }
         menu_row(format!("placing/{project}/{}", c.machine), usable)
             .when(usable, |row| {
-                row.on_click(cx.listener(move |root, e: &gpui::ClickEvent, window, cx| {
+                row.on_click(cx.listener(move |root, e: &gpui::ClickEvent, _, cx| {
                     if !e.standard_click() {
                         return;
                     }
-                    root.choose(&key, Some(&machine), window, cx);
+                    root.choose(&key, Some(&machine), cx);
                 }))
             })
             .when(!usable, |row| row.opacity(0.45))
