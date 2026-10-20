@@ -483,10 +483,12 @@ impl Root {
         let card = self.shows_card(&key).then(|| self.card(&key, cx)).flatten();
         let unread = mark == Mark::Unread;
         let armed = self.is_armed(&key, &card::Act::Archive);
-        let action = if gone {
-            Self::delete_button(&key, cx)
+        // a subagent shown archived under its parent but still open gets
+        // neither: deleting it alone would only be refused.
+        let action = if archived(s) {
+            Some(Self::delete_button(&key, cx))
         } else {
-            Self::archive_button(&machine, &s.id, armed, cx)
+            (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx))
         };
         let (hover, menu_key) = (Hover::Session(key.clone()), key);
         let stale = self.stale(&machine);
@@ -546,7 +548,7 @@ impl Root {
                             .text_xs()
                             .text_color(theme::faint())
                             .child(theme::ago(s.updated, now))
-                            .child(action),
+                            .children(action),
                     ),
             )
             .children(card)
