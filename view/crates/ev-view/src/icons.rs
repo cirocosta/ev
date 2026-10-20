@@ -92,6 +92,7 @@ icons! {
     AudioLines => "audio-lines",
     Trash => "trash-2",
     Plug => "plug",
+    Ticket => "ticket",
 }
 
 impl Icon {

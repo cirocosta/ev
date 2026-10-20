@@ -163,6 +163,8 @@ pub(super) struct ToolView {
     pub(super) status: tools::Status,
     pub(super) body: tools::Body,
     pub(super) tests: Option<tools::Tests>,
+    /// What a presenter read from an MCP call's result.
+    pub(super) outcome: Option<tools::present::Outcome>,
 }
 
 /// The tool that asks the reader questions.
@@ -318,6 +320,7 @@ pub(super) fn tool_view_with(
                     tools::Body::Text(String::new())
                 },
                 tests: tools::tests(&tool.call, result),
+                outcome: tools::present::outcome(tool),
             })
         })
         .clone()

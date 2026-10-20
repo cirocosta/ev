@@ -7,6 +7,8 @@ use std::rc::Rc;
 
 use crate::diff::{self, Diff};
 
+pub mod present;
+
 /// A command that ran this long shows how long it took.
 const SLOW_MS: i64 = 3000;
 
@@ -126,18 +128,32 @@ pub fn tool_label(name: &str) -> String {
     }
 }
 
+/// A remote call's server and tool: as the server recorded them before
+/// the call ran, else from its callable `mcp__SERVER__TOOL` (older logs).
+pub fn identity(item: &ToolCallItem) -> Option<(&str, &str)> {
+    let rest = item.call.name.strip_prefix("mcp__")?;
+    let shown = |text: &str| {
+        text.chars()
+            .take(96)
+            .any(|c| !invisible(c) && !c.is_whitespace())
+    };
+    match item.mcp.as_deref() {
+        Some(m) if shown(&m.server) && shown(&m.tool) => Some((&m.server, &m.tool)),
+        _ => rest.split_once("__"),
+    }
+}
+
 /// A call's tool for people: a remote MCP tool by the identity the server
 /// recorded before it ran, else by its callable name.
 pub fn display_name(item: &ToolCallItem) -> String {
-    item.mcp
-        .as_deref()
-        .filter(|_| item.call.name.starts_with("mcp__"))
-        .and_then(|m| on_server(&m.tool, &m.server))
+    identity(item)
+        .and_then(|(server, tool)| on_server(tool, server))
         .unwrap_or_else(|| tool_label(&item.call.name))
 }
 
 /// The hint of a call's line. Remote calls show their tool, never their
-/// arguments, which only the expanded card shows.
+/// arguments, which only the expanded card shows; a presenter may add a
+/// few safe words, such as an issue key.
 pub fn display_hint(item: &ToolCallItem) -> String {
     match item.call.name.as_str() {
         "mcp_search" => display_atom(argument(&item.call, "query")),
@@ -147,37 +163,14 @@ pub fn display_hint(item: &ToolCallItem) -> String {
         }
         name if name.starts_with("mcp__") => {
             let mut label = display_name(item);
-            if item
-                .mcp
-                .as_deref()
-                .is_some_and(|m| m.tool == "getJiraIssue")
-            {
-                let key = argument(&item.call, "issueIdOrKey");
-                if issue_key(key) {
-                    label.push(' ');
-                    label.push_str(key);
-                }
+            if let Some(more) = present::hint(item) {
+                label.push(' ');
+                label.push_str(&more);
             }
             label
         }
         _ => hint(&item.call),
     }
-}
-
-fn issue_key(key: &str) -> bool {
-    if key.len() > 64 {
-        return false;
-    }
-    let Some((project, number)) = key.split_once('-') else {
-        return false;
-    };
-    !project.is_empty()
-        && project.as_bytes()[0].is_ascii_uppercase()
-        && project
-            .bytes()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
-        && !number.is_empty()
-        && number.bytes().all(|c| c.is_ascii_digit())
 }
 
 fn preview(text: &str) -> String {
@@ -948,6 +941,16 @@ mod tests {
         assert_eq!(display_name(&item), "legacy_custom");
         assert_eq!(display_hint(&item), hint(&item.call));
         assert!(!is_mcp(&call("mcp_custom", json!({}))));
+    }
+
+    #[test]
+    fn old_logs_find_presenters_by_callable() {
+        let mut item = mcp_item("unused", json!({"issueIdOrKey": "PROJ-9"}));
+        item.mcp = None;
+        item.call.name = "mcp__atlassian__getJiraIssue".into();
+        assert_eq!(display_hint(&item), "getJiraIssue on atlassian PROJ-9");
+        item.call.name = "mcp__atlassian__searchJiraIssuesUsingJql".into();
+        assert_eq!(display_hint(&item), "searchJiraIssuesUsingJql on atlassian");
     }
 
     #[test]

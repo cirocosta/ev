@@ -405,7 +405,7 @@ impl SessionView {
         view: &Entity<Self>,
     ) -> AnyElement {
         let shown = self.tool_view(key, tool);
-        let (status, body) = (&shown.status, &shown.body);
+        let (status, body, outcome) = (&shown.status, &shown.body, shown.outcome.as_ref());
         if let Some(tests) = &shown.tests {
             // only this session's runs list their files, in the rows under
             // the call.
@@ -443,7 +443,7 @@ impl SessionView {
             .call
             .and_then(|call| self.children.get(&call))
             .map_or(self.machine.as_str(), |c| c.machine.as_str());
-        cards::tool(ix, key, tool, (status, body, shown), machine, view)
+        cards::tool(ix, key, tool, (status, body, outcome, shown), machine, view)
     }
 
     /// A step of a child, hung from a rule under its subagent call's mark.

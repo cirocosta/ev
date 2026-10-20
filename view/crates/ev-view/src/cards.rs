@@ -14,6 +14,7 @@ use crate::border;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
 use crate::theme;
+use crate::tools::present::Outcome;
 use crate::tools::{self, Body, CaseStatus, Status, TestCase, TestFile, Tests, Tone};
 
 /// The most text an expanded call lays out, so one huge result cannot
@@ -477,6 +478,20 @@ fn tool_icon(name: &str) -> Icon {
     }
 }
 
+/// A call's icon: its presenter's, else its tool's.
+fn call_icon(tool: &ToolCallItem) -> Icon {
+    tools::present::icon(tool).unwrap_or_else(|| tool_icon(&tool.call.name))
+}
+
+/// A call's hint, then the title its presenter read from the result.
+fn titled(mut hint: String, outcome: Option<&Outcome>) -> String {
+    if let Some(title) = outcome.map(|o| o.title.as_str()).filter(|t| !t.is_empty()) {
+        hint.push(' ');
+        hint.push_str(title);
+    }
+    hint
+}
+
 /// A call's icon before its text: faint once it ran, a spinner while it
 /// runs, red when it failed.
 fn mark(status: &Status, icon: Icon) -> Div {
@@ -584,7 +599,7 @@ pub fn tool(
     row: usize,
     key: Key,
     tool: &ToolCallItem,
-    (status, body, shown): (&Status, &Body, Shown),
+    (status, body, outcome, shown): (&Status, &Body, Option<&Outcome>, Shown),
     machine: &str,
     view: &Entity<SessionView>,
 ) -> AnyElement {
@@ -597,14 +612,17 @@ pub fn tool(
     let result = tool.result.as_ref();
     let mut line = call_line(ElementId::NamedInteger("tool".into(), row as u64))
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
-        .child(mark(status, tool_icon(&tool.call.name)))
+        .child(mark(status, call_icon(tool)))
         .child(call_text(
             &tool.call.name,
             tools::call_verb(&tool.call, result),
-            tools::display_hint(tool),
+            titled(tools::display_hint(tool), outcome),
             color,
         ))
-        .children(details(tools::details(&tool.call, result)));
+        .children(details(match outcome {
+            Some(o) => o.facts.iter().map(|f| (f.clone(), Tone::Faint)).collect(),
+            None => tools::details(&tool.call, result),
+        }));
     if let Some((verb, hint)) = &shown.live {
         line = line.child(
             div()
@@ -646,7 +664,21 @@ pub fn tool(
         };
         card = card.child(expanded_body(body, row, shown.full, show_all));
         if tools::is_mcp(&tool.call) {
-            card = card.child(mcp_copy_controls(key, result.is_some(), view));
+            let page = outcome.and_then(|o| o.link.as_ref());
+            card = card.child(
+                mcp_copy_controls(key, result.is_some(), view).children(page.map(
+                    |(label, url)| {
+                        let url = url.clone();
+                        link_button(hashed("mcp-link", key))
+                            .text_xs()
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                cx.open_url(&url);
+                            })
+                            .child(label.clone())
+                    },
+                )),
+            );
         }
     }
     card.into_any_element()
