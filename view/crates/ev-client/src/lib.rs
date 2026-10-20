@@ -5,6 +5,9 @@
 //!
 //! Calls block, so the viewer runs them on threads of their own.
 
+mod catalog;
+pub use catalog::ProjectDefinition;
+
 mod file;
 mod follow;
 mod http;

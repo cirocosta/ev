@@ -69,6 +69,8 @@ pub struct Root {
     setups: Vec<starting::Setup>,
     /// The view whose box takes the focus at the next frame.
     composer_focus: Option<gpui::EntityId>,
+    /// The project catalog page, kept while it holds a draft.
+    project_manager: Option<Entity<crate::project_manager::ProjectManager>>,
     session_events: Vec<Subscription>,
     /// The page shown instead of a session, and what the root hears
     /// from it.
@@ -270,6 +272,7 @@ impl Root {
             notice: None,
             setups: Vec::new(),
             composer_focus: None,
+            project_manager: None,
             session_events: Vec::new(),
             page: None,
             page_events: Vec::new(),
@@ -342,7 +345,14 @@ impl Root {
     /// session is set up, must keep the app open; it says so in the
     /// sidebar.
     fn keep_drafts(&mut self, cx: &mut Context<Self>) -> bool {
-        let why = if self.has_dirty_files(cx) {
+        let why = if self
+            .project_manager
+            .as_ref()
+            .is_some_and(|page| page.read(cx).has_draft())
+        {
+            self.show_projects(cx);
+            "Save or cancel the project draft before quitting"
+        } else if self.has_dirty_files(cx) {
             "Save or explicitly discard all file drafts before quitting"
         } else if self.setups.iter().any(|s| s.view.read(cx).holds_text(cx)) {
             "A new session holds a message you wrote: open it, or cancel and discard it, before quitting"
