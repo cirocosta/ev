@@ -45,7 +45,9 @@ type peer struct {
 	stop      func()
 	tools     map[string]llm.ToolSpec
 	attempted bool
-	err       error
+	// err is a failed connection, final for the turn; last is the latest
+	// other failure, shown by Health but retried on the next use.
+	err, last error
 }
 
 // Manager owns resources for one native turn. Callbacks only mark dirty entries.
@@ -214,6 +216,7 @@ func (m *Manager) ready(ctx context.Context, p *peer) error {
 		}
 		p.tools = tools
 	}
+	p.last = nil
 	return nil
 }
 
@@ -229,7 +232,7 @@ func (m *Manager) Search(ctx context.Context, query string) ([]Match, error) {
 	for _, name := range m.names() {
 		p := m.peers[name]
 		if err := m.ready(ctx, p); err != nil {
-			p.err = err
+			p.last = err
 			continue
 		}
 		additions, used := searchPeer(name, p.tools, query, 16<<10-size)
@@ -380,6 +383,9 @@ func (m *Manager) Health() []Health {
 		if p.err != nil {
 			status = "connection failed"
 			diagnostic = p.err.Error()
+		} else if p.last != nil {
+			status = "unavailable"
+			diagnostic = p.last.Error()
 		}
 		out = append(out, Health{Server: name, Status: status, Error: diagnostic})
 	}
@@ -393,7 +399,7 @@ func (m *Manager) Probe(ctx context.Context) []Health {
 	for _, name := range m.names() {
 		p := m.peers[name]
 		if err := m.ready(ctx, p); err != nil {
-			p.err = err
+			p.last = err
 		}
 	}
 	m.mu.Unlock()

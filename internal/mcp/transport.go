@@ -47,7 +47,9 @@ func (m *Manager) transport(ctx context.Context, e Entry) (sdk.Transport, func()
 	}
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	base.Proxy = nil
-	base.DisableKeepAlives = true
+	// connections stay open for the turn: net/http never resends a POST
+	// that reached the wire without GetBody or an idempotency key, which
+	// RoundTrip strips.
 	base.ResponseHeaderTimeout = e.Server.OperationTimeout()
 	rt := &boundedHTTP{base: base, auth: &m.auth, entry: e}
 	if e.Server.OAuth != nil {

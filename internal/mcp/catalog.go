@@ -90,12 +90,8 @@ func projectResult(r *sdk.CallToolResult) (string, bool, error) {
 		b, _ := json.Marshal(r.StructuredContent)
 		parts = append(parts, string(b))
 	}
-	text := strings.Join(parts, "\n")
-	if len(text) > 64<<10 {
-		const marker = "\n[MCP result truncated]"
-		text = text[:(64<<10)-len(marker)] + marker
-	}
-	return text, r.IsError, nil
+	// the tool set caps the text like any other tool output.
+	return strings.Join(parts, "\n"), r.IsError, nil
 }
 
 func appendCatalog(
