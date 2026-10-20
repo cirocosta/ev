@@ -152,7 +152,10 @@ func (p *Provisioner) build(
 	if err := refuseCollisions(ctx, stage, commit); err != nil {
 		return err
 	}
-	if _, err := fixedGit(ctx, stage, "read-tree", "--reset", "-u", "HEAD"); err != nil {
+	// parallel checkout workers, one per core, write the tree's files.
+	if _, err := fixedGit(
+		ctx, stage, "-c", "checkout.workers=0", "read-tree", "--reset", "-u", "HEAD",
+	); err != nil {
 		return err
 	}
 	return writeOwner(ownerPath(stage), owner{
