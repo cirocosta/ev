@@ -60,7 +60,8 @@ pub fn mark(machine: &str, s: &SessionInfo, seen: Option<&Seen>) -> Mark {
         SESSION_QUESTION => Mark::Question,
         SESSION_RUNNING => Mark::Running,
         _ if s.failed() || blocked => Mark::Failed,
-        _ if seen.is_some_and(|seen| seen.unread(machine, s)) => Mark::Unread,
+        // subagent results belong to their parent, not the reader's queue.
+        _ if s.parent.is_none() && seen.is_some_and(|seen| seen.unread(machine, s)) => Mark::Unread,
         _ => Mark::Quiet,
     }
 }
@@ -591,6 +592,38 @@ mod tests {
         assert_eq!(mark("m", &failed, Some(&seen)), Mark::Failed);
         assert_eq!(mark("m", &session("a", "approval"), None), Mark::Approval);
         assert_eq!(mark("m", &session("c", "closed"), None), Mark::Quiet);
+    }
+
+    #[test]
+    fn subagent_completions_are_quiet_but_requests_still_need_you() {
+        let seen = Seen::new(at(0));
+        let mut child = session("child", "idle");
+        child.parent = Some(
+            serde_json::from_value(serde_json::json!({"session": "parent", "call": "c"})).unwrap(),
+        );
+        ended(&mut child, 7, "done");
+        assert!(seen.unread("m", &child), "the child has not been opened");
+        assert_eq!(mark("m", &child, Some(&seen)), Mark::Quiet);
+        assert!(next(&[(mark("m", &child, Some(&seen)), "m", &child)], None).is_none());
+
+        for (status, expected) in [
+            ("approval", Mark::Approval),
+            ("question", Mark::Question),
+            ("running", Mark::Running),
+            ("closed", Mark::Quiet),
+        ] {
+            child.status = status.into();
+            assert_eq!(mark("m", &child, Some(&seen)), expected);
+        }
+        child.status = "idle".into();
+        ended(&mut child, 8, "failed");
+        assert_eq!(mark("m", &child, Some(&seen)), Mark::Failed);
+        ended(&mut child, 9, "done");
+        child.label = Some(ev_client::Label {
+            state: LABEL_BLOCKED.into(),
+            ..ev_client::Label::default()
+        });
+        assert_eq!(mark("m", &child, Some(&seen)), Mark::Failed);
     }
 
     #[test]

@@ -571,6 +571,48 @@ impl Root {
 }
 
 #[cfg(test)]
+mod attention_tests {
+    use super::*;
+
+    #[test]
+    fn reviewed_parent_leaves_no_subagent_completion_badge() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let parent = fixture::session(5);
+            let mut child = fixture::session(7);
+            child.parent = Some(
+                serde_json::from_value(serde_json::json!({
+                    "session": parent.id, "call": "c",
+                }))
+                .unwrap(),
+            );
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.seen.mark("mac", &parent);
+            root.machines = Ok(fixture::listing([parent, child].into_iter()));
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            let all = entries(root.machines.as_ref().unwrap());
+            let machine_count = root.needing(&all);
+            assert_eq!(
+                machine_count, 0,
+                "reviewing the parent clears the blue count"
+            );
+            let (rows, _) = root.side_rows(None);
+            assert!(
+                rows.iter()
+                    .any(|row| matches!(row.side, sidebar::Side::Project { count: (_, 0), .. }))
+            );
+            assert!(
+                rows.iter()
+                    .any(|row| matches!(row.side, sidebar::Side::Projects { needing: 0, .. }))
+            );
+        });
+    }
+}
+
+#[cfg(test)]
 mod file_retention_tests {
     use super::*;
 
