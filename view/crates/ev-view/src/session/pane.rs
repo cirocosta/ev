@@ -188,6 +188,12 @@ impl Panes {
         }
     }
 
+    /// The bar's view, to notify for a change only the session view's
+    /// own elements show.
+    pub(super) fn bar_id(&self) -> gpui::EntityId {
+        self.bar.entity_id()
+    }
+
     /// The bar, as high as it always is.
     pub(super) fn bar(&self) -> AnyElement {
         let mut style = fill(None);

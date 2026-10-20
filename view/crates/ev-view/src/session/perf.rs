@@ -667,6 +667,14 @@ fn timeline_opens(cx: &mut App) -> Vec<Vec<Duration>> {
             bench::draw(cx, window);
             let mut frames = vec![start.elapsed()];
             while laying_out(cx, window) {
+                // what the frame that asked for the next one notifies.
+                window
+                    .update(cx, |view, _, cx| {
+                        let pane = view.timeline_frame();
+                        let app: &mut App = cx;
+                        app.notify(pane);
+                    })
+                    .unwrap();
                 frames.push(bench::draw(cx, window));
             }
             bench::close(cx, window);
