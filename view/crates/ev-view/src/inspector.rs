@@ -471,8 +471,15 @@ fn workspace(cwd: &str) -> AnyElement {
 pub fn tilde(path: &str) -> String {
     static HOME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let home = HOME.get_or_init(|| std::env::var("HOME").unwrap_or_default());
-    match path.strip_prefix(home.as_str()) {
-        Some(rest) if !home.is_empty() => format!("~{rest}"),
+    tilde_in(path, home)
+}
+
+fn tilde_in(path: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    match path.strip_prefix(home) {
+        Some(rest) if home.starts_with('/') && (rest.is_empty() || rest.starts_with('/')) => {
+            format!("~{rest}")
+        }
         _ => path.to_string(),
     }
 }
@@ -738,6 +745,35 @@ mod tests {
                 .line_height(px(20.))
                 .child(workspace(&self.0))
         }
+    }
+
+    #[test]
+    fn tilde_does_not_contract_a_sibling_of_home() {
+        let home = std::env::var("HOME").expect("test has a home directory");
+        let sibling = format!("{home}-other/file.rs");
+        assert_eq!(tilde(&sibling), sibling);
+        assert_eq!(tilde(&home), "~");
+        assert_eq!(tilde(&format!("{home}/file.rs")), "~/file.rs");
+        assert_eq!(tilde("relative/file.rs"), "relative/file.rs");
+    }
+
+    #[test]
+    fn tilde_handles_missing_or_nonstandard_home_without_changing_other_paths() {
+        for home in ["", "/", "relative"] {
+            for path in ["", "relative/file", "/other/file"] {
+                assert_eq!(tilde_in(path, home), path);
+            }
+        }
+        assert_eq!(tilde_in("/home/me/file", "/home/me/"), "~/file");
+        assert_eq!(tilde_in("/home/me", "/home/me/"), "~");
+        assert_eq!(
+            tilde_in("/home/me-too/file", "/home/me/"),
+            "/home/me-too/file"
+        );
+        assert_eq!(
+            tilde_in("/elsewhere/home/me/file", "/home/me"),
+            "/elsewhere/home/me/file"
+        );
     }
 
     #[gpui::test]

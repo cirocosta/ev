@@ -518,7 +518,7 @@ impl SessionView {
                     .font_family(theme::MONO)
                     .text_xs()
                     .text_color(theme::text())
-                    .child(file.short.clone()),
+                    .child(crate::inspector::tilde(&file.short)),
             )
             .child(
                 div()
@@ -728,26 +728,20 @@ fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<SessionVi
             base.pt_1()
                 .text_xs()
                 .text_color(theme::faint())
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(format!("{}  {}", group.machine, group.dir)),
-                )
+                .child(div().min_w_0().truncate().child(format!(
+                    "{}  {}",
+                    group.machine,
+                    crate::inspector::tilde(&group.dir)
+                )))
                 .into_any_element()
         }
         Some(Row::File(f)) => {
             let file = &model.files[*f];
             let view = view.clone();
             let f = *f;
-            let name = file
-                .short
-                .rsplit('/')
-                .next()
-                .unwrap_or(&file.short)
-                .to_string();
-            let dir = file
-                .short
+            let short = crate::inspector::tilde(&file.short);
+            let name = short.rsplit('/').next().unwrap_or(&short).to_string();
+            let dir = short
                 .strip_suffix(name.as_str())
                 .unwrap_or_default()
                 .to_string();

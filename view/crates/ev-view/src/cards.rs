@@ -1391,7 +1391,10 @@ pub fn note(note: &Note) -> AnyElement {
         Note::Compact { .. } => "Earlier messages compacted for the model".into(),
         Note::FileEdit { edit, .. } => format!(
             "Human edit by {}: {} (+{}, -{})",
-            edit.client, edit.edit.path, edit.edit.added, edit.edit.removed
+            edit.client,
+            crate::inspector::tilde(&edit.edit.path),
+            edit.edit.added,
+            edit.edit.removed
         ),
         Note::Close { .. } => "Session closed".into(),
         Note::Voice { voice, .. } => voice_note(voice),
@@ -1735,8 +1738,11 @@ fn setup_step(setup: &ev_protocol::Setup, index: usize, step: String) -> Div {
                         .children(setup_detail("Commit", &setup.commit))
                 })
                 .when(index == 1, |s| {
-                    s.children(setup_detail("Location", &setup.path))
-                        .children(setup_detail("Branch", &setup.branch))
+                    s.children(setup_detail(
+                        "Location",
+                        &crate::inspector::tilde(&setup.path),
+                    ))
+                    .children(setup_detail("Branch", &setup.branch))
                 }),
         )
 }

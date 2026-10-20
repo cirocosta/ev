@@ -951,7 +951,10 @@ impl Settings {
                         self.snapshot.as_ref().map_or_else(
                             || "Applies after restarting the local server.".to_string(),
                             |snapshot| {
-                                format!("{} (restart server to apply)", snapshot.path.display())
+                                format!(
+                                    "{} (restart server to apply)",
+                                    crate::inspector::tilde(&snapshot.path.to_string_lossy())
+                                )
                             },
                         )
                     } else {

@@ -92,10 +92,10 @@ fn full_hint(call: &ToolCall) -> String {
             .get("start_line")
             .and_then(serde_json::Value::as_u64)
         {
-            Some(line) => format!("{path}:{line}"),
-            None => path.to_string(),
+            Some(line) => format!("{}:{line}", crate::inspector::tilde(path)),
+            None => crate::inspector::tilde(path),
         },
-        "write_file" | "edit_file" => path.to_string(),
+        "write_file" | "edit_file" => crate::inspector::tilde(path),
         "memory" => [
             argument(call, "text"),
             argument(call, "query"),
@@ -132,7 +132,7 @@ fn in_path(what: &str, path: &str) -> String {
     if path.is_empty() {
         what.to_string()
     } else {
-        format!("{what} in {path}")
+        format!("{what} in {}", crate::inspector::tilde(path))
     }
 }
 
@@ -636,6 +636,45 @@ mod tests {
             "continue 5d78c948"
         );
         assert_eq!(hint(&call("machines", json!({}))), "");
+    }
+
+    #[test]
+    fn file_hints_contract_home_without_changing_arguments_or_bodies() {
+        let home = std::env::var("HOME").expect("test has a home directory");
+        let path = format!("{home}/project with spaces/東京/file.rs");
+        for name in ["read_file", "write_file", "edit_file"] {
+            let call = call(name, json!({"path": path, "start_line": 12}));
+            let expected = if name == "read_file" {
+                "~/project with spaces/東京/file.rs:12"
+            } else {
+                "~/project with spaces/東京/file.rs"
+            };
+            assert_eq!(hint(&call), expected, "{name}");
+            assert_eq!(argument(&call, "path"), path);
+        }
+        for name in ["glob_files", "grep_files"] {
+            let call = call(
+                name,
+                json!({"path": path, "pattern": "*.rs", "query": "TODO"}),
+            );
+            let what = if name == "glob_files" { "*.rs" } else { "TODO" };
+            assert_eq!(
+                hint(&call),
+                format!("{what} in ~/project with spaces/東京/file.rs")
+            );
+            assert_eq!(argument(&call, "path"), path);
+        }
+        let command = format!("cat '{path}'");
+        let shell = call("shell", json!({"command": command}));
+        assert_eq!(hint(&shell), command);
+        assert_eq!(
+            body(&shell, Some(&result(&path, false))),
+            Body::Command {
+                command,
+                output: path.clone(),
+            }
+        );
+        assert_eq!(hint(&call("memory", json!({"text": path}))), path);
     }
 
     #[test]

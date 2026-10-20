@@ -467,7 +467,7 @@ impl SessionView {
                         .truncate()
                         .text_sm()
                         .text_color(theme::text())
-                        .child(target.path.clone()),
+                        .child(crate::inspector::tilde(&target.path)),
                 ),
             )
             .child(div().text_xs().text_color(theme::faint()).child(origin))
