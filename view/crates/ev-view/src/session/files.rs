@@ -404,6 +404,7 @@ impl SessionView {
                         editor.update(cx, |editor, cx| editor.saved(snapshot, cx));
                         view.files.notice = "File saved".into();
                         view.fetch_nets(cx);
+                        view.refresh_visible_explorer(cx);
                     }
                     Err(error) => {
                         view.files.notice = format!(
