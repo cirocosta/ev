@@ -31,6 +31,7 @@ Usage:
   ev mcp auth NAME | logout NAME (local only)
   ev machines                   list the machines of your tailnet
   ev view [open ID]             open ev-view, the native session viewer
+  ev view DIR [--resume ID]     new local directory session, or explicit resume
   ev close [--remote NAME] ID   end a session
   ev serve [--listen ADDR]      run the server in the foreground
   ev stop                       stop the local server

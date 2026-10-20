@@ -361,7 +361,10 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let (id, title) = match &plan {
-            Plan::Plain(create) => (create.id.clone(), format!("New session on {machine}")),
+            Plan::Plain(create) => (
+                create.id.clone(),
+                format!("New session on {machine}: {}", create.cwd),
+            ),
             Plan::Project { target, .. } => (
                 ev_client::new_input_id(),
                 format!("New {} session on {machine}", target.alias),
@@ -797,6 +800,59 @@ mod tests {
             assert!(root.page.is_none());
             assert!(!root.keep_drafts(cx));
         });
+    }
+
+    #[gpui::test]
+    fn directory_remote_client_is_pinned_and_never_provisions_a_project(cx: &mut TestAppContext) {
+        let (remote, requests) = server(2, 500, "directory missing");
+        let (root, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.machines = Ok(super::super::fixture::listing(
+                [super::super::fixture::session(5)].into_iter(),
+            ));
+            if let Ok(machines) = &mut root.machines {
+                machines[0].projects = Ok(vec![ConfiguredProject {
+                    alias: "configured".into(),
+                    repository: "/remote/work".into(),
+                    base_branch: "main".into(),
+                    repository_key: "repo".into(),
+                    endpoint_hash: "hash".into(),
+                }]);
+            }
+            root.show_directory(cx);
+            let page = root.directory_session.clone().unwrap();
+            page.update(cx, |_, cx| {
+                cx.emit(crate::directory_session::Submit {
+                    machine: "remote".into(),
+                    client: remote,
+                    create: Create {
+                        id: "directory-id".into(),
+                        cwd: "/remote/work".into(),
+                        ..Create::default()
+                    },
+                });
+            });
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            let setup = &root.setups[0];
+            assert_eq!(setup.state, State::Failed);
+            assert!(setup.title.contains("remote"));
+            assert!(setup.title.contains("/remote/work"));
+            assert!(setup.view.read(cx).status.contains("directory missing"));
+            root.machines = Ok(Vec::new());
+            root.run_setup("directory-id", cx);
+        });
+        cx.run_until_parked();
+        let requests = requests.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        for (method, body) in requests {
+            assert_eq!(method, "POST /v1/sessions HTTP/1.1");
+            assert_eq!(
+                body,
+                serde_json::json!({"id":"directory-id", "cwd":"/remote/work"})
+            );
+        }
     }
 
     #[gpui::test]

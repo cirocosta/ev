@@ -1071,6 +1071,9 @@ installs ev alone; run `make view-install` to add ev-view.
 ```sh
 make install               # on macOS, build and install ev-view, then ev
 ev view                    # open the window
+ev view .                  # new session directly in this local directory
+ev view ~/src/app          # another existing directory; no Git required
+ev view . --resume 3f2a    # explicitly resume a local session in this directory
 ev view open 3f2a          # start on a session (id prefix)
 ev view sessions           # list sessions of every machine
 ev view dump --live 3f2a   # print a session as text
@@ -1085,6 +1088,25 @@ that bundles ev and ev-view and opens from Finder; `make install` is
 unchanged. [macOS readiness and distribution](docs/macos-readiness.md)
 covers packaging, the icon, and what a public release still needs. There
 is no published cask yet.
+
+`ev view DIR` always creates a fresh conversation directly in that existing
+local directory, using your shell's environment and the server's model and
+permission defaults. It does not provision a Git workspace, even inside a
+configured project. These sessions share the directory's files; use a project
+workspace when you need file isolation. The command prints the session ID
+before opening the viewer so you can recover if the window cannot open.
+
+`ev view DIR --resume ID` accepts a full local session ID or unique prefix.
+It checks that the session uses the supplied directory, including symlink
+aliases, and never creates a session if resume fails. For a directory named
+`open`, `settings`, or another viewer command, use `./open` or `ev view -- open`.
+
+In the viewer, choose **New directory session**, select the executing machine,
+and enter an absolute directory path on that machine. This also works for a
+remote server. The selected server validates the directory and supplies its
+own environment and defaults; automatic project placement is not used. Setup
+errors stay on the page for retry with the same machine and path. Cluster
+navigation remains available in both flows.
 
 ### Keys
 

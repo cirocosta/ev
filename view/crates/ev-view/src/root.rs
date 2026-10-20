@@ -14,6 +14,7 @@ use std::time::Duration;
 
 mod card;
 mod delete;
+mod directory;
 mod empty;
 #[cfg(any(test, feature = "perf"))]
 pub(crate) mod fixture;
@@ -45,6 +46,7 @@ use empty::Facts;
 use frame::Part;
 use listing::trail;
 pub(crate) use listing::{Entry, Keys, archived, entries, machine_projects, project_name};
+pub use open::OpenTarget;
 use open::{Page, Wanted};
 use sidebar::{Archive, Group, SideRow};
 
@@ -72,6 +74,7 @@ pub struct Root {
     composer_focus: Option<gpui::EntityId>,
     /// The project catalog page, kept while it holds a draft.
     project_manager: Option<Entity<crate::project_manager::ProjectManager>>,
+    directory_session: Option<Entity<crate::directory_session::DirectorySession>>,
     session_events: Vec<Subscription>,
     /// The page shown instead of a session, and what the root hears
     /// from it.
@@ -181,12 +184,24 @@ impl Root {
     /// A window fed listings by `rx`; a listing that is already in
     /// draws in the first frame.
     pub fn new(
-        open: Option<String>,
+        open: Option<OpenTarget>,
         rx: async_channel::Receiver<Result<Vec<MachineSessions>, String>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let first = rx.try_recv().ok();
-        let mut root = Self::with_feed(open, rx, Seen::load(), cx);
+        let mut root = Self::with_feed(None, rx, Seen::load(), cx);
+        root.open = open.map(|target| match target {
+            OpenTarget::Cluster(prefix) => Wanted {
+                machine: None,
+                prefix,
+                local: false,
+            },
+            OpenTarget::Local(prefix) => Wanted {
+                machine: None,
+                prefix,
+                local: true,
+            },
+        });
         root.prefs = Preferences::load();
         root.follow_voice(cx);
         if let Some(update) = first {
@@ -275,11 +290,13 @@ impl Root {
             open: open.map(|prefix| Wanted {
                 machine: None,
                 prefix,
+                local: false,
             }),
             notice: None,
             setups: Vec::new(),
             composer_focus: None,
             project_manager: None,
+            directory_session: None,
             session_events: Vec::new(),
             page: None,
             page_events: Vec::new(),
@@ -362,6 +379,13 @@ impl Root {
         {
             self.show_projects(cx);
             "Save or cancel the project draft before quitting"
+        } else if self
+            .directory_session
+            .as_ref()
+            .is_some_and(|p| p.read(cx).has_draft(cx))
+        {
+            self.show_directory(cx);
+            "Start or cancel the directory session draft before quitting"
         } else if self.has_dirty_files(cx) {
             "Save or explicitly discard all file drafts before quitting"
         } else if self.setups.iter().any(|s| s.view.read(cx).holds_text(cx)) {

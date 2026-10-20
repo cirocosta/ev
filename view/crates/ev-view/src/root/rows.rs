@@ -386,6 +386,9 @@ impl Root {
             },
             Side::Routines { open, count } => Self::routines_header(*open, *count, cx),
             Side::NewRoutine => Self::new_routine_row(cx),
+            Side::NewDirectory => dashed_row("new-directory".into(), "New directory session")
+                .on_click(cx.listener(|root, _, _, cx| root.show_directory(cx)))
+                .into_any_element(),
             Side::ManageProjects => dashed_row("manage-projects".into(), "Manage projects")
                 .on_click(cx.listener(|root, _, _, cx| root.show_projects(cx)))
                 .into_any_element(),
