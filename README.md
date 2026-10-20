@@ -738,11 +738,20 @@ since the voice sends what you ask as ev-view.
 
 ### Edit files
 
-Open a file reference in an answer, or click **Edit** on a file in
-**Changes**, to edit its current contents in ev-view. References with a
-line number open at that line. The editor uses the originating session's
-machine and directory, including references from subagents; it does not
-edit a local copy of a remote file.
+Open a file from the **Files** tab of the inspector, a file reference in
+an answer, or **Edit** on a file in **Changes**, to edit its current
+contents in the center of the session, in place of the conversation.
+References with a line number open at that line, and a reference to a
+Markdown file opens in **Preview** (switch to **Edit** above the file).
+The editor uses the originating session's machine and directory,
+including references from subagents; it does not edit a local copy of a
+remote file.
+
+The **Files** tab lists the session's directory one folder at a time:
+click a folder, or use Up, Down, Left, Right and Enter, to open it.
+Listings leave out symlinks, special files, and `.git`; dotfiles show.
+A folder lists at most 4096 entries, and **Refresh** reads the folders
+again. Machines that run an older ev ask for an update instead.
 
 The editor starts in Normal mode and supports a small Vim-style command
 set, not full Vim. These bindings apply only while the file editor has
@@ -771,23 +780,26 @@ are explicit saves; there is no autosave. You can keep typing during a
 save: later typing stays unsaved after that save completes.
 
 Opening needs no session control. Saving needs control of an open session;
-use **Take Control** when another client controls it. A `busy` refusal
+use the shield button (Take control to save) when another client
+controls it. A `busy` refusal
 means that session is running a turn, or the server is saving another
 file. Wait for the turn to end, then save again. Input sent while a save
 runs waits for it and then starts its turn.
 
 A `conflict` means the file changed since it was opened. Failed saves keep
-your draft. Use **Copy Draft** before **Reload**, then reconcile your text
+your draft. Use **Copy draft** before **Reload from disk**, then reconcile your text
 with the current file. Do the same after a connection failure or a
 `saved_unrecorded` or `saved_uncertain` error: the file may already have
 been saved, so reload and inspect it before retrying. Saves are not
 retried automatically.
 
-**Back to Session** hides the editor without discarding its draft.
-Switching sessions also retains drafts in memory. Save or explicitly
-discard a dirty draft before opening another file in that session.
-**Close** and **Reload** ask for **Discard Draft** when changes are
-unsaved. Window close and Cmd-Q are blocked while any retained draft is
+**Conversation** hides the file without discarding its draft, and the
+file button in the session bar returns to it. Switching sessions also
+retains drafts in memory. Save or explicitly discard a dirty draft before
+opening another file in that session. Closing the file returns to the
+conversation, or to **Changes** if it was opened from there. **Close
+file** and **Reload from disk** ask for **Discard draft** when changes
+are unsaved. Window close and Cmd-Q are blocked while any retained draft is
 dirty or a save is in flight. Drafts are not stored on disk and do not
 survive an app crash or forced exit.
 
@@ -803,7 +815,9 @@ the file rather than editing its inode in place.
 
 ### Inspector
 
-The inspector on the right reads top to bottom:
+The inspector on the right has two tabs: **Files** browses the session's
+directory (see Edit files), and **Details**, the default, reads top to
+bottom:
 
 - **Description**: what the session is for. Click to edit it; Reset to
   auto restores the generated one. Click the title in the session bar to

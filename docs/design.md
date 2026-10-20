@@ -429,6 +429,7 @@ The draft is client memory, not session state or a durable snapshot.
 | Request | Effect |
 |---|---|
 | `GET /v1/sessions/ID/file?path=src%2Fmain.rs` | reads an existing session-relative file; returns `{"path", "content", "version"}` without requiring control |
+| `GET /v1/sessions/ID/files?path=src` | lists one session-relative directory (empty path: the session directory); returns `{"path", "entries": [{"name", "directory"}], "truncated"}` without requiring control |
 | `POST /v1/sessions/ID/file` | takes `{"path", "content", "version"}` with the opaque version returned by the read; requires `X-Ev-Client` control of an open session and returns the saved file with its new version |
 
 These endpoints use the server's usual authentication. The save decoder
@@ -438,6 +439,13 @@ components, backslashes, symlinks, or case-insensitive `.git` components.
 On macOS and Linux, traversal starts at the canonical session directory
 and uses no-follow directory descriptors, pinning the parent for the
 replacement. Other server platforms refuse native editing.
+
+Listings follow the same path rules and traversal. They omit links,
+special files, `.git`, the editor's temporary files, and names that are
+not UTF-8, and sort folders first, then names without case. A listing
+reads at most 8192 names and returns at most 4096 entries, setting
+`truncated` when it stops early. Servers advertise the endpoint with the
+`workspace-files` capability.
 
 Reads and saves accept only regular files owned by the server's effective
 user, with one hard link and no setuid, setgid, sticky bits, extended
