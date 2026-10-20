@@ -21,6 +21,7 @@ use crate::selection::{Join, Selection};
 use crate::{diagram, selection, theme};
 
 mod code_text;
+pub mod column;
 #[cfg(test)]
 mod link_tests;
 mod table;

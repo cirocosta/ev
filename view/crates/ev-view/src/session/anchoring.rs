@@ -110,46 +110,66 @@ impl SessionView {
         &self,
         ix: usize,
         key: Key,
-        blocks: &[Block],
+        blocks: &Rc<Vec<Block>>,
         diagrams: &markdown::Diagrams,
         view: &Entity<Self>,
     ) -> AnyElement {
         let id = crate::cards::hashed("answer-selection", key);
         crate::selection::scope_as(id, |selection| {
             // the answer's diagrams share one scale, though drawn block by block.
-            let diagrams = &diagrams.grouped(&[blocks]).selectable(selection);
+            let diagrams = &diagrams
+                .grouped(&[blocks.as_slice()])
+                .selectable(selection.clone());
             let spot = |part| Spot {
                 entry: key.entry,
                 item: key.item,
                 part,
             };
             let mut n = 0;
+            let mut below = false;
             let mut anchor = |part: Part, body: AnyElement| {
                 n += 1;
-                self.block_anchor(ix * 64 + n, spot(part), body, view)
+                let (anchor, cards) = self.block_anchor(ix * 64 + n, spot(part), body, view);
+                below |= cards;
+                anchor
             };
-            let column = blocks.iter().enumerate().map(|(b, block)| match block {
-                Block::List { start, items } => div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .children(items.iter().enumerate().map(|(i, item)| {
-                        let body = markdown::render_item(*start, i, item, diagrams);
-                        anchor(Part::Block(b, Some(i)), body.into_any_element())
-                    }))
-                    .into_any_element(),
-                _ => anchor(
-                    Part::Block(b, None),
-                    markdown::render_block(block, diagrams),
-                ),
-            });
-            div()
-                .flex()
-                .flex_col()
-                .gap(gpui::px(10.))
-                .line_height(gpui::relative(1.5))
-                .children(column.collect::<Vec<_>>())
-                .into_any_element()
+            let mut column = Vec::with_capacity(blocks.len());
+            for (b, block) in blocks.iter().enumerate() {
+                let from = selection.len();
+                let child = match block {
+                    Block::List { start, items } => div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .children(items.iter().enumerate().map(|(i, item)| {
+                            let body = markdown::render_item(*start, i, item, diagrams);
+                            anchor(Part::Block(b, Some(i)), body.into_any_element())
+                        }))
+                        .into_any_element(),
+                    _ => anchor(
+                        Part::Block(b, None),
+                        markdown::render_block(block, diagrams),
+                    ),
+                };
+                column.push((child, from..selection.len()));
+            }
+            // comment cards change heights as the reader writes them.
+            let width = self.list_width.get().filter(|_| !below);
+            let heights = width.map(|width| (heights_key(blocks, diagrams), width));
+            let keep = match self.reviewing.hovered.get() {
+                Some(Spot {
+                    entry,
+                    item,
+                    part: Part::Block(b, _),
+                }) if (entry, item) == (key.entry, key.item) => Some(b),
+                _ => None,
+            };
+            let mut out =
+                markdown::column::Column::new("blocks".into(), heights, Some(selection), keep);
+            for (child, slots) in column {
+                out.block(child, slots);
+            }
+            out.into_any_element()
         })
         .into_any_element()
     }
@@ -160,7 +180,7 @@ impl SessionView {
         spot: Spot,
         body: AnyElement,
         view: &Entity<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, bool) {
         let placed = self.reviewing.placement.get(spot);
         let body = match placed.iter().find(|p| matches!(p.state, State::Draft(_))) {
             _ if placed.is_empty() => body,
@@ -176,7 +196,9 @@ impl SessionView {
         };
         let element = ElementId::NamedInteger("comment-block".into(), id as u64);
         let anchor = anchor_at(view, &self.reviewing.hovered, element, spot, body, 24.);
-        with_below(anchor, self.below(id, spot, view))
+        let below = self.below(id, spot, view);
+        let cards = !below.is_empty();
+        (with_below(anchor, below), cards)
     }
 
     /// What a diff line row adds: its comment button, whether it is in a
@@ -338,4 +360,20 @@ fn with_below(anchor: comments::Anchor, below: Vec<AnyElement>) -> AnyElement {
         .child(anchor)
         .children(below)
         .into_any_element()
+}
+
+/// What the heights of an answer's blocks depend on at a width: the
+/// blocks, and which diagrams show their source.
+fn heights_key(blocks: &Rc<Vec<Block>>, diagrams: &markdown::Diagrams) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    Rc::as_ptr(blocks).hash(&mut hasher);
+    blocks.len().hash(&mut hasher);
+    diagrams
+        .sources
+        .iter()
+        .fold(0u64, |all, hash| all ^ hash)
+        .hash(&mut hasher);
+    diagrams.refs.as_ref().map(Rc::as_ptr).hash(&mut hasher);
+    hasher.finish()
 }
