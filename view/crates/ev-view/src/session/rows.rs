@@ -408,11 +408,21 @@ fn diff_rows(
     if !tools::has_diff(&tool.call, tool.result.as_ref()) || !folds.diff_open(key) {
         return;
     }
-    let shown = tool_view(views, key, tool);
-    let tools::Body::Diff(diff) = &shown.body else {
-        return;
+    // a diff is built when its rows draw; counting its lines is cheaper,
+    // which matters when a long session opens with its turns open.
+    let built = views
+        .borrow()
+        .get(&(key, tool.result.is_some()))
+        .map(|view| match &view.body {
+            tools::Body::Diff(diff) => Some(diff.lines.len()),
+            _ => None,
+        });
+    let lines = match built {
+        Some(Some(lines)) => lines,
+        Some(None) => return,
+        None => tools::diff_len(&tool.call, tool.result.as_ref()),
     };
-    let (count, hidden) = diff::shown(diff, folds.full.contains(&key));
+    let (count, hidden) = diff::split_shown(lines, folds.full.contains(&key));
     let total = count + usize::from(hidden > 0);
     let lines = (0..count).map(DiffLine::Line);
     let more = (hidden > 0).then_some(DiffLine::ShowAll(hidden));

@@ -144,6 +144,12 @@ pub fn from_facts(facts: &DiffFacts) -> Diff {
     Diff::new(lines)
 }
 
+/// How many lines `from_facts` makes, without making them.
+pub fn facts_len(facts: &DiffFacts) -> usize {
+    let hunks: usize = facts.hunks.iter().map(|h| 1 + h.lines.len()).sum();
+    hunks + usize::from(facts.more > 0)
+}
+
 fn split(line: &str) -> (Kind, &str) {
     match line.as_bytes().first() {
         Some(b'+') => (Kind::Added, &line[1..]),
@@ -178,6 +184,55 @@ pub fn from_texts(old: &str, new: &str) -> Diff {
         .collect();
     mark_words(&mut lines);
     Diff::new(lines)
+}
+
+/// How many lines `from_texts` makes, without making them: each line of
+/// both texts, less those they share.
+pub fn texts_len(old: &str, new: &str) -> usize {
+    // lines both texts start or end with are always shared; the table
+    // covers only the middle that changed.
+    let (mut a, mut b) = (old.lines(), new.lines());
+    let mut shared = 0;
+    loop {
+        let (rest_a, rest_b) = (a.clone(), b.clone());
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) if x == y => shared += 1,
+            _ => {
+                (a, b) = (rest_a, rest_b);
+                break;
+            }
+        }
+    }
+    loop {
+        let (rest_a, rest_b) = (a.clone(), b.clone());
+        match (a.next_back(), b.next_back()) {
+            (Some(x), Some(y)) if x == y => shared += 1,
+            _ => {
+                (a, b) = (rest_a, rest_b);
+                break;
+            }
+        }
+    }
+    let a: Vec<&str> = a.collect();
+    let b: Vec<&str> = b.collect();
+    let (whole_a, whole_b) = (shared + a.len(), shared + b.len());
+    if whole_a * whole_b > MAX_CELLS {
+        return whole_a + whole_b;
+    }
+    // the longest common subsequence, a row of the table at a time.
+    let mut below = vec![0u32; b.len() + 1];
+    let mut row = vec![0u32; b.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            row[j] = if a[i] == b[j] {
+                below[j + 1] + 1
+            } else {
+                below[j].max(row[j + 1])
+            };
+        }
+        std::mem::swap(&mut below, &mut row);
+    }
+    whole_a + whole_b - shared - below[0] as usize
 }
 
 /// The lines of a and b in order, as kept, removed, or added: the longest
@@ -315,7 +370,11 @@ pub struct Edge {
 /// How many rows a diff shows, and how many lines it hides behind
 /// "Show all" unless `full`.
 pub fn shown(diff: &Diff, full: bool) -> (usize, usize) {
-    let total = diff.lines.len();
+    split_shown(diff.lines.len(), full)
+}
+
+/// `shown` for a diff of `total` lines.
+pub fn split_shown(total: usize, full: bool) -> (usize, usize) {
     if full || total <= SHOWN + 10 {
         (total, 0)
     } else {
@@ -554,6 +613,67 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn lengths_match_the_lines_made() {
+        let long_a = (0..600)
+            .map(|i| format!("a{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let long_b = (0..600)
+            .map(|i| format!("b{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for (old, new) in [
+            ("", ""),
+            ("", "x\ny"),
+            ("x\ny", ""),
+            ("a\nb\nc\nd", "a\nx\nc\ny\nd\nz"),
+            ("same\nsame\nother", "same\nother\nsame"),
+            ("\tindented\n\n", "\tindented\nnew\n\n"),
+            ("head\nx\nmid\ny\ntail", "head\ny\nmid\nx\ntail"),
+            ("a\na\na", "a\na"),
+            ("a\nb", "a\nb"),
+            (long_a.as_str(), long_b.as_str()),
+        ] {
+            assert_eq!(
+                texts_len(old, new),
+                from_texts(old, new).lines.len(),
+                "{old:?} {new:?}"
+            );
+        }
+        // every pair of texts of up to four lines of "a" and "b".
+        let texts: Vec<String> = (0..31u32)
+            .map(|n| {
+                let len = 32 - (n + 1).leading_zeros() - 1;
+                (0..len)
+                    .map(|i| if (n + 1) >> i & 1 == 1 { "a" } else { "b" })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .collect();
+        for old in &texts {
+            for new in &texts {
+                assert_eq!(texts_len(old, new), from_texts(old, new).lines.len());
+            }
+        }
+        let hunk = |lines: &[&str]| Hunk {
+            old_start: 1,
+            old_lines: 1,
+            new_start: 1,
+            new_lines: 1,
+            section: String::new(),
+            lines: lines.iter().map(|l| (*l).to_string()).collect(),
+        };
+        for more in [0, 3] {
+            let facts = DiffFacts {
+                path: "a".into(),
+                hunks: vec![hunk(&[" x", "-y", "+z"]), hunk(&["+w"])],
+                more,
+            };
+            assert_eq!(facts_len(&facts), from_facts(&facts).lines.len());
+        }
     }
 
     #[test]
