@@ -64,6 +64,9 @@ pub const CASES: &[Case] = &[
     Case::new("transcript.toggle", 8_333, transcript_toggle),
     // a frame lays out only the blocks of the answer in view: about 1 ms.
     Case::new("session.stream", 12_000, session_stream),
+    // the frame in which a streamed answer of some 20 KB lands as its
+    // message and is laid out whole: a hitch live (17 ms in the app).
+    Case::new("session.settle", 50_000, session_settle),
     // each frame that opens the timeline lays out what it has time for:
     // about 7 ms the frame, over some ten frames on this session.
     Case::new("timeline.first_frame", 8_333, timeline_first_frame).allocs_ungated(),
@@ -613,9 +616,13 @@ fn changes_step(cx: &mut App) -> Vec<Sample> {
 /// every 40 ms, so a fast model sends a few dozen bytes each.
 const STREAM_BYTES: usize = 48;
 
-/// Frames of an answer that streams into a running turn at the end of a
-/// session: each applies a text frame, then draws.
-fn session_stream(cx: &mut App) -> Vec<Sample> {
+/// The long session with a turn that has just started, waiting for its
+/// answer to stream, and the turn's id and time.
+fn streaming_session() -> (
+    Vec<Event>,
+    &'static str,
+    chrono::DateTime<chrono::FixedOffset>,
+) {
     let mut events = long_session(20);
     let turn = "perf-stream";
     let last = events.last().map(|e| e.time).unwrap();
@@ -636,6 +643,13 @@ fn session_stream(cx: &mut App) -> Vec<Sample> {
         v["type"] = kind.into();
         events.push(serde_json::from_value(v).unwrap());
     }
+    (events, turn, last)
+}
+
+/// Frames of an answer that streams into a running turn at the end of a
+/// session: each applies a text frame, then draws.
+fn session_stream(cx: &mut App) -> Vec<Sample> {
+    let (events, turn, last) = streaming_session();
     let window = open(cx, &events);
     bench::draw(cx, window);
     let answer = long_answer(30);
@@ -665,6 +679,56 @@ fn session_stream(cx: &mut App) -> Vec<Sample> {
     bench::close(cx, window);
     frames
 }
+
+/// The frame in which a streamed answer of some 20 KB lands as its
+/// message, which lays the whole answer out once: the streamed rows
+/// measured only the blocks in view.
+fn session_settle(cx: &mut App) -> Vec<Sample> {
+    let (events, turn, last) = streaming_session();
+    let answer = long_answer(30);
+    let event = |body: serde_json::Value| -> Event {
+        let mut v = body;
+        v["time"] = last.to_rfc3339().into();
+        serde_json::from_value(v).unwrap()
+    };
+    let mut frames = Vec::new();
+    for _ in 0..SETTLES {
+        let window = open(cx, &events);
+        bench::draw(cx, window);
+        for (at, chunk) in answer.as_bytes().chunks(4096).enumerate() {
+            let offset = at * 4096;
+            let delta = String::from_utf8_lossy(chunk).into_owned();
+            let frame = event(json!({
+                "type": "text",
+                "text": {"turn": turn, "offset": offset, "delta": delta},
+            }));
+            window
+                .update(cx, |view, _, cx| {
+                    view.apply(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
+                })
+                .unwrap();
+            bench::draw(cx, window);
+        }
+        let landed = event(json!({
+            "seq": events.len() as u64 + 1,
+            "type": "message",
+            "message": {"role": "assistant", "text": &answer},
+        }));
+        let start = Timer::start();
+        window
+            .update(cx, |view, _, cx| {
+                view.apply(vec![Followed::Signal(Signal::Event(Box::new(landed)))], cx);
+            })
+            .unwrap();
+        bench::draw(cx, window);
+        frames.push(start.stop());
+        bench::close(cx, window);
+    }
+    frames
+}
+
+/// Answers that land in `session.settle`, each in a window of its own.
+const SETTLES: usize = 12;
 
 fn open_timeline(cx: &mut App, events: &[Event]) -> WindowHandle<SessionView> {
     let window = open(cx, events);
