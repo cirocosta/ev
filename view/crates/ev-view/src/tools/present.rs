@@ -30,7 +30,7 @@ struct Presenter {
     /// A few words from the arguments after `TOOL on SERVER`. Arguments
     /// can be private, so it shows only what is safe to show, such as
     /// an issue key, never free text.
-    hint: fn(&Value) -> Option<String>,
+    hint: fn(&Value) -> Option<&str>,
     /// What the call's result says, from its text.
     outcome: Option<fn(&str) -> Option<Outcome>>,
 }
@@ -73,7 +73,7 @@ pub fn icon(item: &ToolCallItem) -> Option<Icon> {
 }
 
 /// The words a presenter adds to a call's hint.
-pub fn hint(item: &ToolCallItem) -> Option<String> {
+pub fn hint(item: &ToolCallItem) -> Option<&str> {
     (find(item)?.hint)(&item.call.arguments)
 }
 
@@ -101,10 +101,11 @@ fn first<'a, T: Deserialize<'a>>(text: &'a str) -> Option<T> {
 /// REST API returns them.
 mod jira {
     use super::{Deserialize, Outcome, Value, display_atom, first};
+    use std::borrow::Cow;
 
-    pub fn key_hint(arguments: &Value) -> Option<String> {
+    pub fn key_hint(arguments: &Value) -> Option<&str> {
         let key = arguments.get("issueIdOrKey")?.as_str()?;
-        issue_key(key).then(|| key.to_string())
+        issue_key(key).then_some(key)
     }
 
     /// An issue key, such as `PROJ-123`: a project key, a dash, a number.
@@ -124,42 +125,44 @@ mod jira {
             && number.bytes().all(|c| c.is_ascii_digit())
     }
 
+    // strings borrow from the result text where they can: an issue
+    // without the fields shown allocates nothing.
     #[derive(Deserialize)]
-    struct Issue {
-        #[serde(default)]
-        key: String,
+    struct Issue<'a> {
+        #[serde(default, borrow)]
+        key: Cow<'a, str>,
         /// The issue's REST URL, whose site serves its page.
-        #[serde(default, rename = "self")]
-        api: String,
-        #[serde(default)]
-        fields: Fields,
+        #[serde(default, borrow, rename = "self")]
+        api: Cow<'a, str>,
+        #[serde(default, borrow)]
+        fields: Fields<'a>,
     }
 
     #[derive(Default, Deserialize)]
-    struct Fields {
-        #[serde(default)]
-        summary: Option<String>,
-        #[serde(default)]
-        status: Option<Named>,
-        #[serde(default)]
-        assignee: Option<Person>,
+    struct Fields<'a> {
+        #[serde(default, borrow)]
+        summary: Option<Cow<'a, str>>,
+        #[serde(default, borrow)]
+        status: Option<Named<'a>>,
+        #[serde(default, borrow)]
+        assignee: Option<Person<'a>>,
     }
 
     #[derive(Deserialize)]
-    struct Named {
-        #[serde(default)]
-        name: String,
+    struct Named<'a> {
+        #[serde(default, borrow)]
+        name: Cow<'a, str>,
     }
 
     #[derive(Deserialize)]
-    struct Person {
-        #[serde(default, rename = "displayName")]
-        display_name: String,
+    struct Person<'a> {
+        #[serde(default, borrow, rename = "displayName")]
+        display_name: Cow<'a, str>,
     }
 
     /// An issue's summary, status and assignee, and its page.
     pub fn issue(text: &str) -> Option<Outcome> {
-        let issue: Issue = first(text)?;
+        let issue: Issue<'_> = first(text)?;
         let fields = issue.fields;
         let facts = [
             fields.status.map(|s| s.name),
@@ -263,17 +266,17 @@ mod tests {
         );
         assert!(find(&recorded).is_some());
         assert_eq!(icon(&recorded), Some(Icon::Ticket));
-        assert_eq!(hint(&recorded).as_deref(), Some("PROJ-123"));
+        assert_eq!(hint(&recorded), Some("PROJ-123"));
         // an older log names the tool only in its callable.
         let old = item("mcp__atlassian__getJiraIssue", None, args.clone());
-        assert_eq!(hint(&old).as_deref(), Some("PROJ-123"));
+        assert_eq!(hint(&old), Some("PROJ-123"));
         // a blank recorded identity falls back to the callable too.
         let blank = item(
             "mcp__atlassian__editJiraIssue",
             Some((" ", "")),
             args.clone(),
         );
-        assert_eq!(hint(&blank).as_deref(), Some("PROJ-123"));
+        assert_eq!(hint(&blank), Some("PROJ-123"));
         // the recorded tool wins over the callable.
         let other = item(
             "mcp__work__getJiraIssue",
