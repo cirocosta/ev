@@ -21,10 +21,16 @@ type Draw = fn(
 pub(super) struct Pane {
     session: WeakEntity<SessionView>,
     draw: Draw,
+    #[cfg(test)]
+    renders: usize,
 }
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
         let draw = self.draw;
         match self.session.upgrade() {
             Some(session) => {
@@ -49,7 +55,12 @@ impl Panes {
         let session = cx.weak_entity();
         let mut pane = |draw: Draw| {
             let session = session.clone();
-            cx.new(|_| Pane { session, draw })
+            cx.new(|_| Pane {
+                session,
+                draw,
+                #[cfg(test)]
+                renders: 0,
+            })
         };
         let bar = pane(|view, _, window, cx| {
             let width = f32::from(window.viewport_size().width);
@@ -121,4 +132,86 @@ fn fill(width: Option<f32>) -> StyleRefinement {
     style.size.width = Some(width.map_or_else(|| relative(1.).into(), |w| px(w).into()));
     style.size.height = Some(relative(1.).into());
     style
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{EntityInputHandler as _, TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    fn session(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+        let events: Vec<ev_protocol::Event> = [
+            serde_json::json!({"type": "session", "session": {"id": "s", "cwd": "/w",
+                "settings": {"model": "m", "permissions": "full-access"}}}),
+            serde_json::json!({"type": "input", "input": {"id": "i", "text": "Hi", "mode": "queue"}}),
+            serde_json::json!({"type": "turn.start", "turn_start": {"id": "t"}}),
+            serde_json::json!({"type": "message", "message": {"role": "user", "text": "Hi", "input": "i"}}),
+            serde_json::json!({"type": "message", "message": {"role": "assistant", "text": "Hello."}}),
+            serde_json::json!({"type": "turn.end", "turn_end": {"id": "t", "status": "done"}}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut v)| {
+            v["seq"] = (i as u64 + 1).into();
+            v["time"] = "2026-10-19T00:00:00Z".into();
+            serde_json::from_value(v).unwrap()
+        })
+        .collect();
+        cx.add_window_view(move |_, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            let batch = events
+                .into_iter()
+                .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
+                .collect();
+            view.apply(batch, cx);
+            view
+        })
+    }
+
+    fn renders(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> [usize; 3] {
+        view.read_with(cx, |view, cx| {
+            let p = &view.panes;
+            [&p.bar, &p.transcript, &p.inspector].map(|pane| pane.read(cx).renders)
+        })
+    }
+
+    /// A key typed in the box draws the box again, and reuses the bar,
+    /// the transcript and the inspector as they were drawn.
+    #[gpui::test]
+    fn a_key_typed_draws_no_pane_again(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        cx.run_until_parked();
+        let drawn = renders(&view, cx);
+        assert!(drawn.iter().all(|&n| n > 0), "{drawn:?}");
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(None, "x", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(editor.read_with(cx, |e, _| e.text().to_string()), "x");
+        assert_eq!(renders(&view, cx), drawn, "a key redrew a pane");
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let again = renders(&view, cx);
+        assert!(
+            again.iter().zip(drawn).all(|(&a, d)| a > d),
+            "a notify of the session view redraws every pane: {again:?} after {drawn:?}"
+        );
+    }
 }
