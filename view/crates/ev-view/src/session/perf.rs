@@ -28,6 +28,10 @@ pub const CASES: &[Case] = &[
     Case::new("session.open", 150_000, session_open),
     // the replay's NDJSON decoded into events, as a follow reads it.
     Case::new("session.decode", 150_000, session_decode),
+    // the replay then the live mark that ends it, which opens the turns
+    // a reader arrives to, and the window's first frame after it.
+    Case::new("session.replayed", 150_000, session_replayed),
+    Case::new("session.first_frame", 50_000, session_first_frame),
     // half a frame at 120 Hz, leaving the rest to layout and paint.
     Case::new("model.update.live", 4_000, |_| updates(Mode::Live)),
     Case::new("model.update.open", 4_000, |_| updates(Mode::Open)),
@@ -185,6 +189,48 @@ fn session_open(cx: &mut App) -> Vec<Duration> {
             took
         })
         .collect()
+}
+
+fn session_replayed(cx: &mut App) -> Vec<Duration> {
+    let events = long();
+    (0..5)
+        .map(|_| {
+            let batch = replay_live(&events);
+            let mut took = Duration::ZERO;
+            let view = cx.new(|cx| {
+                let mut view = fed(cx);
+                let start = Instant::now();
+                view.apply(batch, cx);
+                took = start.elapsed();
+                view
+            });
+            drop(view);
+            took
+        })
+        .collect()
+}
+
+fn session_first_frame(cx: &mut App) -> Vec<Duration> {
+    let events = long();
+    bench::first_frames(cx, FIRST_FRAMES, |cx| {
+        let batch = replay_live(&events);
+        cx.new(|cx| {
+            let mut view = fed(cx);
+            view.apply(batch, cx);
+            view
+        })
+    })
+}
+
+/// A replay as a follow delivers it on open: the log, then `live`.
+fn replay_live(events: &[Event]) -> Vec<Followed> {
+    let mut batch = replay(events);
+    let seq = events.last().map_or(0, |e| e.seq) + 1;
+    let live = json!({"type": "live", "seq": seq, "time": "2026-10-18T12:00:00Z", "live": {}});
+    batch.push(Followed::Signal(Signal::Event(Box::new(
+        serde_json::from_value(live).unwrap(),
+    ))));
+    batch
 }
 
 /// What following a session delivers for `events`.
