@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,39 +11,142 @@ import (
 	"github.com/cirocosta/ev/internal/event"
 )
 
+// deletion marks a session whose deletion is in progress. Work on that id
+// waits for done; other sessions never wait on a deletion.
+type deletion struct {
+	done chan struct{}
+	// workspace is the managed workspace the deletion may remove, set
+	// before dependents are checked, so no new session starts inside it.
+	workspace string
+}
+
 // Delete permanently removes an archived session. The journal is removed last.
 // force only acknowledges workspace dirtiness, never retained dependencies.
 func (m *Manager) Delete(ctx context.Context, id string, workspace, force bool) error {
 	if !event.ValidID(id) {
 		return ErrNotFound
 	}
-	m.lifecycle.Lock()
-	defer m.lifecycle.Unlock()
-	m.mu.Lock()
-	s, pending, closed := m.sessions[id], m.pending[id] != nil, m.closed
-	m.mu.Unlock()
-	if closed {
-		return ErrClosed
+	d, s, err := m.beginDelete(ctx, id)
+	if err != nil {
+		return err
 	}
-	if pending {
-		return ErrProvisioning
-	}
+	defer m.endDelete(id, d)
 	if s != nil {
-		if s.Info().Status != StatusClosed {
-			return invalid{errors.New("archive the session before deleting it")}
-		}
-		err := s.retireDeleted()
-		m.mu.Lock()
-		delete(m.sessions, id)
-		m.mu.Unlock()
-		if err != nil {
+		if err := s.retireDeleted(); err != nil {
 			return err
 		}
 	}
-	return m.deleteStored(ctx, id, workspace, force)
+	return m.deleteStored(ctx, d, id, workspace, force)
 }
 
-func (m *Manager) deleteStored(ctx context.Context, id string, workspace, force bool) error {
+// beginDelete waits out provisioning and other deletions of id, then marks
+// it deleting and takes its loaded session out of the manager.
+func (m *Manager) beginDelete(ctx context.Context, id string) (*deletion, *Session, error) {
+	for {
+		d, s, err := m.tryBeginDelete(ctx, id)
+		if d != nil || err != nil {
+			return d, s, err
+		}
+	}
+}
+
+// tryBeginDelete makes one attempt; it returns no deletion and no error
+// when the caller should try again.
+func (m *Manager) tryBeginDelete(ctx context.Context, id string) (*deletion, *Session, error) {
+	m.mu.Lock()
+	closed, wait, s := m.closed, m.busyLocked(id), m.sessions[id]
+	m.mu.Unlock()
+	if closed {
+		return nil, nil, ErrClosed
+	}
+	if wait != nil {
+		return nil, nil, waitFor(ctx, wait)
+	}
+	// Info takes the session's lock, which is never held under the manager's.
+	if s != nil && s.Info().Status != StatusClosed {
+		return nil, nil, invalid{errors.New("archive the session before deleting it")}
+	}
+	return m.markDeleting(id, s), s, nil
+}
+
+// markDeleting marks id deleting unless its state changed since s was read.
+func (m *Manager) markDeleting(id string, s *Session) *deletion {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.busyLocked(id) != nil || m.sessions[id] != s {
+		return nil
+	}
+	d := &deletion{done: make(chan struct{})}
+	m.deleting[id] = d
+	delete(m.sessions, id)
+	return d
+}
+
+func waitFor(ctx context.Context, done <-chan struct{}) error {
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) endDelete(id string, d *deletion) {
+	m.mu.Lock()
+	delete(m.deleting, id)
+	m.mu.Unlock()
+	close(d.done)
+}
+
+// busyLocked returns what to wait for before deleting id: its provisioning
+// or recovery, or another deletion of it.
+func (m *Manager) busyLocked(id string) <-chan struct{} {
+	if a := m.pending[id]; a != nil {
+		return a.done
+	}
+	if d := m.deleting[id]; d != nil {
+		return d.done
+	}
+	return nil
+}
+
+// awaitDeletion waits until no deletion of id is in progress.
+func (m *Manager) awaitDeletion(id string) {
+	for {
+		m.mu.Lock()
+		d := m.deleting[id]
+		m.mu.Unlock()
+		if d == nil {
+			return
+		}
+		<-d.done
+	}
+}
+
+// checkDeletingLocked refuses a session that would depend on one being
+// deleted: its own id, its parent, or a cwd in the workspace being removed.
+func (m *Manager) checkDeletingLocked(id, cwd string, parent *event.Parent) error {
+	refused := invalid{errors.New("a session it depends on is being deleted; retry")}
+	if m.deleting[id] != nil || parent != nil && m.deleting[parent.Session] != nil {
+		return refused
+	}
+	for _, d := range m.deleting {
+		if d.workspace == "" {
+			continue
+		}
+		if rel, err := filepath.Rel(d.workspace, cwd); err == nil && filepath.IsLocal(rel) {
+			return refused
+		}
+	}
+	return nil
+}
+
+func (m *Manager) deleteStored(
+	ctx context.Context,
+	d *deletion,
+	id string,
+	workspace, force bool,
+) error {
 	p, err := recoverPending(m.path(id))
 	if os.IsNotExist(err) {
 		return nil
@@ -51,13 +155,7 @@ func (m *Manager) deleteStored(ctx context.Context, id string, workspace, force 
 		return err
 	}
 	defer func() { _ = p.close() }()
-	if !p.state.Closed {
-		return invalid{errors.New("archive the session before deleting it")}
-	}
-	if err := m.checkDeleteDependents(id, p.state.Session); err != nil {
-		return err
-	}
-	if err := m.preflightWorkspace(ctx, p.state, workspace, force); err != nil {
+	if err := m.checkDelete(ctx, d, id, p.state, workspace, force); err != nil {
 		return err
 	}
 	if err := p.recordDelete(workspace); err != nil {
@@ -73,6 +171,31 @@ func (m *Manager) deleteStored(ctx context.Context, id string, workspace, force 
 		return err
 	}
 	return syncDirectory(m.deps.Dir)
+}
+
+// checkDelete refuses a deletion before anything irreversible happens.
+func (m *Manager) checkDelete(
+	ctx context.Context,
+	d *deletion,
+	id string,
+	state event.State,
+	workspace, force bool,
+) error {
+	if !state.Closed {
+		return invalid{errors.New("archive the session before deleting it")}
+	}
+	if w := state.Session.Workspace; w != nil {
+		m.mu.Lock()
+		d.workspace = w.Path
+		m.mu.Unlock()
+	}
+	if err := m.checkDeleteParent(state.Session.Parent); err != nil {
+		return err
+	}
+	if err := m.checkDeleteDependents(id, state.Session); err != nil {
+		return err
+	}
+	return m.preflightWorkspace(ctx, state, workspace, force)
 }
 
 func (m *Manager) preflightWorkspace(
@@ -121,6 +244,35 @@ func (m *Manager) checkDeleteDependents(id string, owner event.Session) error {
 		if err := m.checkDeleteDependent(other, id, owner.Workspace); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// checkDeleteParent keeps the child of a live local parent: the parent may
+// follow its delegation again and would start the child afresh. A parent
+// on another machine is checked by the client.
+func (m *Manager) checkDeleteParent(parent *event.Parent) error {
+	if parent == nil {
+		return nil
+	}
+	m.mu.Lock()
+	s := m.sessions[parent.Session]
+	m.mu.Unlock()
+	status := ""
+	if s != nil {
+		status = s.Info().Status
+	} else {
+		info, err := m.peek(parent.Session)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		status = info.Status
+	}
+	if status != StatusClosed {
+		return invalid{errors.New("archive the parent session before deleting its subagent")}
 	}
 	return nil
 }

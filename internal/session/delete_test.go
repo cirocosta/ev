@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/project"
@@ -289,5 +290,68 @@ func TestDeleteRetriesRetirementCloseFailure(t *testing.T) {
 	}
 	if err := h.manager.Delete(context.Background(), id, false, false); err != nil {
 		t.Fatalf("retry after retirement close failure: %v", err)
+	}
+}
+
+func TestDeleteChildOfLiveParent(t *testing.T) {
+	h := newHarness(t)
+	parent := h.create(event.FullAccess)
+	child := h.createChild(event.FullAccess, &event.Parent{Session: parent.Info().ID, Call: "call"})
+	if err := child.Close(""); err != nil {
+		t.Fatal(err)
+	}
+	id := child.Info().ID
+	if err := h.manager.Delete(
+		context.Background(),
+		id,
+		false,
+		false,
+	); !errors.Is(
+		err,
+		ErrInvalid,
+	) {
+		t.Fatalf("child of a live parent: %v", err)
+	}
+	if err := parent.Close(""); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.manager.Delete(context.Background(), id, false, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeletionWaitsOnlyForItsSession(t *testing.T) {
+	h := newHarness(t)
+	other := h.create(event.FullAccess)
+	gone, workspace := event.NewID(), t.TempDir()
+	d := &deletion{done: make(chan struct{}), workspace: workspace}
+	h.manager.mu.Lock()
+	h.manager.deleting[gone] = d
+	h.manager.mu.Unlock()
+	if _, err := h.manager.Get(other.Info().ID); err != nil {
+		t.Fatalf("another session waited: %v", err)
+	}
+	inside := filepath.Join(workspace, "sub")
+	if err := os.Mkdir(inside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.manager.Create(
+		event.NewID(), inside, nil, event.Settings{}, nil,
+	); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("session started in a workspace being removed: %v", err)
+	}
+	got := make(chan error, 1)
+	go func() {
+		_, err := h.manager.Get(gone)
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		t.Fatalf("get did not wait for the deletion: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	h.manager.endDelete(gone, d)
+	if err := <-got; !errors.Is(err, ErrNotFound) {
+		t.Fatalf("get after deletion: %v", err)
 	}
 }

@@ -50,8 +50,6 @@ func (m *Manager) CreateProject(
 	env []string,
 	progress ...chan<- string,
 ) (*Session, error) {
-	m.lifecycle.RLock()
-	defer m.lifecycle.RUnlock()
 	if request.Base != nil {
 		base := *request.Base
 		request.Base = &base
@@ -62,8 +60,9 @@ func (m *Manager) CreateProject(
 	if m.deps.Projects == nil {
 		return nil, errors.New("managed projects are not configured on this server")
 	}
+	m.awaitDeletion(request.ID)
 	m.mu.Lock()
-	if m.closed {
+	if m.closed || m.deleting[request.ID] != nil {
 		m.mu.Unlock()
 		return nil, ErrClosed
 	}
@@ -349,6 +348,10 @@ func (m *Manager) resumeManaged(id string) (*Session, error) {
 	if m.pending[id] != nil {
 		m.mu.Unlock()
 		return nil, ErrProvisioning
+	}
+	if m.deleting[id] != nil {
+		m.mu.Unlock()
+		return nil, ErrClosed
 	}
 	if s := m.sessions[id]; s != nil {
 		m.mu.Unlock()
