@@ -139,6 +139,13 @@ struct Editing {
     _events: Subscription,
 }
 
+/// A change the server refused: the fact it was for, empty for a new
+/// fact, and why in the words a reader needs.
+struct Refusal {
+    id: String,
+    text: String,
+}
+
 /// A fact just forgotten, which Undo brings back while it shows.
 struct Undo {
     fact: Fact,
@@ -166,7 +173,11 @@ pub struct MemoryPanel {
     rows: Vec<Shown>,
     proposals: Vec<Proposal>,
     pub project: String,
+    /// Why the server could not list the facts.
     error: Option<String>,
+    /// The last change the server refused, shown under its fact until
+    /// the next edit; a listing does not clear it.
+    refusal: Option<Refusal>,
     editing: Option<Editing>,
     undo: Option<Undo>,
     /// The fact whose move choices show.
@@ -215,6 +226,7 @@ impl MemoryPanel {
             proposals: Vec::new(),
             project: String::new(),
             error: None,
+            refusal: None,
             editing: None,
             undo: None,
             moving: None,
@@ -383,6 +395,7 @@ impl MemoryPanel {
             EditorEvent::Complete | EditorEvent::Move(_) | EditorEvent::Pasted => {}
         });
         self.moving = None;
+        self.refusal = None;
         self.editing = Some(Editing {
             id,
             editor,
@@ -394,6 +407,7 @@ impl MemoryPanel {
     }
 
     fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.refusal = None;
         if self.editing.take().is_some() {
             cx.notify();
         }
@@ -600,7 +614,7 @@ impl MemoryPanel {
                 let forgot = panel.forgetting.take_if(|f| f.id == id);
                 match result {
                     Ok(()) => {
-                        panel.error = None;
+                        panel.refusal.take_if(|r| r.id == id);
                         if editing {
                             panel.editing = None;
                         }
@@ -609,10 +623,13 @@ impl MemoryPanel {
                         }
                     }
                     Err(err) => {
-                        panel.error = Some(refused(&err));
                         if let Some(e) = panel.editing.as_mut().filter(|_| editing) {
                             e.saving = false;
                         }
+                        panel.refusal = Some(Refusal {
+                            id,
+                            text: refused(&err),
+                        });
                     }
                 }
                 panel.refresh(cx);
@@ -826,6 +843,7 @@ impl MemoryPanel {
             .py_1()
             .when(busy, |d| d.opacity(0.6))
             .child(head)
+            .children(self.refusal_of(&f.id))
             .child(meta);
         if self.moving.as_deref() == Some(f.id.as_str()) {
             row_el = row_el.child(self.move_choices(f, view));
@@ -1136,18 +1154,25 @@ impl MemoryPanel {
                     .child(button("Accept", true))
                     .child(button("Reject", false)),
             )
+            .children(self.refusal_of(&p.id))
             .into_any_element()
     }
 
     /// A faint row that writes a new fact at the panel's level.
     fn add_row(&self, view: &Entity<Self>) -> AnyElement {
         if let Some(e) = self.editing.as_ref().filter(|e| e.id.is_empty()) {
-            return div()
+            let head = div()
                 .flex()
                 .items_start()
                 .gap_2()
                 .child(cards::level_chip(self.scope.level()).mt(px(2.)))
-                .child(editor_box(&e.editor, e.saving))
+                .child(editor_box(&e.editor, e.saving));
+            return div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(head)
+                .children(self.refusal_of(""))
                 .into_any_element();
         }
         let view = view.clone();
@@ -1166,6 +1191,21 @@ impl MemoryPanel {
             .child(icons::icon(Icon::Plus, 11., theme::faint()))
             .child("Remember something")
             .into_any_element()
+    }
+}
+
+impl MemoryPanel {
+    /// Why the server refused the last change of the fact `id`, or of a
+    /// new fact when `id` is empty.
+    fn refusal_of(&self, id: &str) -> Option<Div> {
+        let refusal = self.refusal.as_ref().filter(|r| r.id == id)?;
+        Some(
+            div()
+                .text_xs()
+                .text_color(theme::danger())
+                .debug_selector(|| "memory-refusal".into())
+                .child(refusal.text.clone()),
+        )
     }
 }
 
@@ -1199,6 +1239,7 @@ fn editor_box(editor: &Entity<Editor>, saving: bool) -> Div {
         .border_color(theme::border())
         .text_color(theme::text())
         .when(saving, |d| d.opacity(0.6))
+        .debug_selector(|| "memory-editing".into())
         .child(editor.clone())
 }
 
@@ -1532,5 +1573,122 @@ mod tests {
         ] {
             assert_eq!(provenance(&shown), want, "{shown:?}");
         }
+    }
+
+    /// Answers a panel's requests as a server whose memory refuses every
+    /// change as too similar to another fact; hands over each POST.
+    fn refusing_server() -> (Client, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let (status, answer) = if request.starts_with("GET /v1/memory/proposals") {
+                    (200, r#"{"proposals":[]}"#)
+                } else if request.starts_with("GET /v1/memory?") {
+                    (
+                        200,
+                        r#"{"seq":1,"facts":[
+                            {"id":"m1","level":"project","scope":"github.com/x/y","text":"Tests run with make test."},
+                            {"id":"m2","level":"project","scope":"github.com/x/y","text":"The build runs with make build."}]}"#,
+                    )
+                } else if request.starts_with("POST ") {
+                    let _ = tx.send(request.clone());
+                    (
+                        409,
+                        r#"{"error":"a similar project fact exists, m2","code":"similar"}"#,
+                    )
+                } else {
+                    (404, r#"{"error":"not found","code":"not_found"}"#)
+                };
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .unwrap();
+            }
+        });
+        (client, rx)
+    }
+
+    /// Enter on a fact's editor, through the window's keymap, sends the
+    /// change; a refusal keeps the editor and says why beside the fact,
+    /// past the listing that follows every change.
+    #[gpui::test]
+    fn a_refused_edit_keeps_the_editor_and_says_why(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
+        let (client, posts) = refusing_server();
+        let key = "github.com/x/y".to_string();
+        let (page, cx) = cx.add_window_view(|_, cx| {
+            let panel = cx.new(|cx| {
+                let mut panel = MemoryPanel::detached(client, Scope::Project(key.clone()));
+                panel.project.clone_from(&key);
+                // no store to follow in a test.
+                panel.watching = Some(Task::ready(()));
+                panel.refresh(cx);
+                panel
+            });
+            ProjectMemory::with_panel(key.clone(), panel, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(SETTLE);
+            cx.run_until_parked();
+        };
+        settle(cx);
+        let panel = page.read_with(cx, |page, _| page.panel.clone());
+        panel.update(cx, |p, cx| {
+            assert_eq!(p.rows.len(), 2, "the server listed the facts");
+            p.start_edit("m1".into(), "Tests run with make test.", cx);
+        });
+        cx.run_until_parked();
+        let editor = panel.read_with(cx, |p, _| p.editing.as_ref().unwrap().editor.clone());
+        editor.update(cx, |e, cx| {
+            e.set_text("The build runs with make build always.", cx);
+        });
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        let post = posts.try_recv().expect("Enter sent the change");
+        assert!(post.starts_with("POST /v1/memory/facts/m1 "), "{post}");
+        panel.read_with(cx, |p, cx| {
+            let editing = p.editing.as_ref().expect("the editor stays open");
+            assert!(!editing.saving);
+            assert_eq!(
+                editing.editor.read(cx).text(),
+                "The build runs with make build always."
+            );
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let why = cx
+            .debug_bounds("memory-refusal")
+            .expect("the refusal shows");
+        let fact = cx.debug_bounds("memory-editing").expect("the editor shows");
+        assert!(why.top() >= fact.bottom() && why.top() - fact.bottom() < px(40.));
     }
 }
