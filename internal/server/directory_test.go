@@ -55,4 +55,24 @@ func TestListFilesHTTPWatcher(t *testing.T) {
 	if response := get(h, missing, "watcher"); response.Code != http.StatusNotFound {
 		t.Fatalf("unknown session: %d", response.Code)
 	}
+	response = get(h, route+"?path=&git=defer", "watcher")
+	listing = nativefile.DirectoryListing{}
+	if err := json.NewDecoder(response.Body).Decode(&listing); err != nil ||
+		!listing.GitDeferred || len(listing.Entries) != 1 {
+		t.Fatalf("deferred listing: %+v %v", listing, err)
+	}
+	response = get(h, route+"/status?path=", "watcher")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status: %d %s", response.Code, response.Body)
+	}
+	var status nativefile.DirectoryStatus
+	if err := json.NewDecoder(response.Body).Decode(&status); err != nil ||
+		status.Entries == nil {
+		t.Fatalf("status: %+v %v", status, err)
+	}
+	for path, code := range map[string]int{"..": http.StatusBadRequest, "note": http.StatusBadRequest} {
+		if response := get(h, route+"/status?path="+path, "watcher"); response.Code != code {
+			t.Fatalf("status %s: %d %s", path, response.Code, response.Body)
+		}
+	}
 }

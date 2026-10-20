@@ -18,9 +18,11 @@ const (
 	entryLimit = 4096
 )
 
-// List traverses only pinned directory descriptors and never follows entry links.
-func List(cwd, path string) (DirectoryListing, error) {
-	result := DirectoryListing{Path: path, Entries: []FileEntry{}}
+// List traverses only pinned directory descriptors and never follows entry
+// links. Unless deferGit, entries carry their git status, which can take
+// seconds in a large repository.
+func List(cwd, path string, deferGit bool) (DirectoryListing, error) {
+	result := DirectoryListing{Path: path, Entries: []FileEntry{}, GitDeferred: deferGit}
 	dir, err := openDirectory(cwd, path)
 	if err != nil {
 		return result, err
@@ -47,7 +49,24 @@ func List(cwd, path string) (DirectoryListing, error) {
 		result.Truncated = true
 		result.Entries = result.Entries[:entryLimit]
 	}
-	decorateGit(dir, filepath.Join(cwd, path), result.Entries)
+	if !deferGit {
+		decorateGit(dir, filepath.Join(cwd, path), result.Entries)
+	}
+	return result, nil
+}
+
+// Status reports the git status of the names in one directory, reached
+// through the same pinned traversal as List.
+func Status(cwd, path string) (DirectoryStatus, error) {
+	result := DirectoryStatus{Path: path, Entries: map[string]string{}}
+	dir, err := openDirectory(cwd, path)
+	if err != nil {
+		return result, err
+	}
+	defer func() { _ = dir.Close() }()
+	if statuses := gitStatuses(dir, filepath.Join(cwd, path)); statuses != nil {
+		result.Entries = statuses
+	}
 	return result, nil
 }
 

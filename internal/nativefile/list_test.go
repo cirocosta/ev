@@ -36,7 +36,7 @@ func TestListSafetyAndOrder(t *testing.T) {
 	if err := unix.Mkfifo(filepath.Join(root, "fifo"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := List(root, "")
+	got, err := List(root, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,12 +52,12 @@ func TestListSafetyAndOrder(t *testing.T) {
 	}
 	for _, path := range []string{"/tmp", "../", ".", "dir/..", "dir/", "a\\b", "a\x00b", ".GiT", "link", "link/sub", "z"} {
 		t.Run(path, func(t *testing.T) {
-			if _, err := List(root, path); err == nil {
+			if _, err := List(root, path, false); err == nil {
 				t.Fatal("unsafe directory accepted")
 			}
 		})
 	}
-	nested, err := List(root, "dir")
+	nested, err := List(root, "dir", false)
 	if err != nil || nested.Path != "dir" || nested.Entries == nil || len(nested.Entries) != 0 {
 		t.Fatalf("empty: %+v %v", nested, err)
 	}
@@ -82,7 +82,7 @@ func TestListBounds(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, err := List(root, "")
+			got, err := List(root, "", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,7 +103,7 @@ func TestListOmitsInvalidUTF8(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, name), nil, 0o600); err != nil {
 		t.Skipf("filesystem rejects invalid UTF-8 names: %v", err)
 	}
-	got, err := List(root, "")
+	got, err := List(root, "", false)
 	if err != nil || len(got.Entries) != 0 {
 		t.Fatalf("invalid name: %+v %v", got, err)
 	}
