@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,6 +23,9 @@ import (
 type Auth struct {
 	Config Config
 	Getenv func(string) string
+	// Paste, when set, lets Login take the redirected address typed in a
+	// terminal instead of the browser reaching the loopback callback.
+	Paste io.Reader
 }
 
 // OAuthCredential is transport-only. LoginID changes on sign-in, not refresh.
@@ -157,7 +161,7 @@ func (a *Auth) Login(ctx context.Context, name string, present func(string) erro
 		state,
 		verifier,
 	)
-	code, e := callback.fetch(ctx, address, state, metadata.Issuer, present)
+	code, e := callback.fetch(ctx, address, state, metadata.Issuer, a.Paste, present)
 	if e != nil {
 		return e
 	}
