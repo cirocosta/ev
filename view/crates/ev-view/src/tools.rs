@@ -69,17 +69,33 @@ fn observation(result: &ToolResult) -> Option<Observation> {
 }
 
 /// The arguments of a call in one line: a command of many lines shows
-/// its first.
+/// its first, and paths under the viewer's home read as `~`.
 pub fn hint(call: &ToolCall) -> String {
-    let hint = full_hint(call);
+    one_line(&full_hint(call, true))
+}
+
+/// The hint with paths as the call wrote them, for text the agent reads.
+pub fn exact_hint(call: &ToolCall) -> String {
+    one_line(&full_hint(call, false))
+}
+
+fn one_line(hint: &str) -> String {
     match hint.trim().split_once('\n') {
         Some((first, _)) => format!("{} ...", first.trim_end()),
         None => hint.trim().to_string(),
     }
 }
 
-fn full_hint(call: &ToolCall) -> String {
-    let path = argument(call, "path");
+fn full_hint(call: &ToolCall, home: bool) -> String {
+    // only file calls pay for the path.
+    let path = || {
+        let raw = argument(call, "path");
+        if home {
+            crate::inspector::tilde(raw)
+        } else {
+            raw.to_string()
+        }
+    };
     match call.name.as_str() {
         "shell" => match argument(call, "action") {
             "run" | "" => argument(call, "command").to_string(),
@@ -92,10 +108,10 @@ fn full_hint(call: &ToolCall) -> String {
             .get("start_line")
             .and_then(serde_json::Value::as_u64)
         {
-            Some(line) => format!("{}:{line}", crate::inspector::tilde(path)),
-            None => crate::inspector::tilde(path),
+            Some(line) => format!("{}:{line}", path()),
+            None => path(),
         },
-        "write_file" | "edit_file" => crate::inspector::tilde(path),
+        "write_file" | "edit_file" => path(),
         "memory" => [
             argument(call, "text"),
             argument(call, "query"),
@@ -105,8 +121,8 @@ fn full_hint(call: &ToolCall) -> String {
         .find(|a| !a.is_empty())
         .unwrap_or_default()
         .to_string(),
-        "glob_files" => in_path(argument(call, "pattern"), path),
-        "grep_files" => in_path(argument(call, "query"), path),
+        "glob_files" => in_path(argument(call, "pattern"), &path()),
+        "grep_files" => in_path(argument(call, "query"), &path()),
         "subagent" => {
             let machine = argument(call, "machine");
             let task = argument(call, "task");
@@ -132,7 +148,7 @@ fn in_path(what: &str, path: &str) -> String {
     if path.is_empty() {
         what.to_string()
     } else {
-        format!("{what} in {}", crate::inspector::tilde(path))
+        format!("{what} in {path}")
     }
 }
 
@@ -175,7 +191,7 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
         "shell" => {
             let output = result.and_then(observation).map_or(text, |o| o.output);
             Body::Command {
-                command: full_hint(call),
+                command: full_hint(call, false),
                 output,
             }
         }
@@ -650,6 +666,7 @@ mod tests {
                 "~/project with spaces/東京/file.rs"
             };
             assert_eq!(hint(&call), expected, "{name}");
+            assert_eq!(exact_hint(&call), expected.replace('~', &home), "{name}");
             assert_eq!(argument(&call, "path"), path);
         }
         for name in ["glob_files", "grep_files"] {

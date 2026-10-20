@@ -74,7 +74,7 @@ impl SessionView {
             (Part::Whole, Item::Tool(tool)) => {
                 let what = match tools::body(&tool.call, None) {
                     tools::Body::Command { command, .. } => command,
-                    _ => tools::hint(&tool.call),
+                    _ => tools::exact_hint(&tool.call),
                 };
                 (
                     format!("The {} call in turn {n}", tool.call.name),
