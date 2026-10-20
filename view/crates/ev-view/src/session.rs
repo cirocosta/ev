@@ -417,7 +417,7 @@ impl SessionView {
         } else {
             self.panes.transcript()
         };
-        let composer = self.composer(&view, cx);
+        let composer = self.panes.composer(window, cx);
         let preview = self.preview_overlay(window, &view);
         div()
             .flex()

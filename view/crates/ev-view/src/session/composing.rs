@@ -91,7 +91,10 @@ impl SessionView {
             }),
             // a change of the box redraws this view, an ancestor of the
             // box, but leaves the transcript pane as it was drawn.
-            cx.observe(editor, |view, _, cx| view.edited(cx)),
+            cx.observe(editor, |view, _, cx| {
+                view.panes.box_changed();
+                view.edited(cx);
+            }),
         ]
     }
 

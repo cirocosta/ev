@@ -1,11 +1,15 @@
 //! Parts of the session view drawn as views of their own: the bar, the
-//! transcript and the inspector. Each draws again only when the session
-//! view notifies, so a frame that changes only the rest, such as a key
-//! typed in the box or a frame of the sidebar's dots, reuses them as
-//! they were drawn.
+//! transcript, the inspector and the box. Each draws again only when the
+//! session view notifies, so a frame that changes only the rest, such as
+//! a key typed in the box or a frame of the sidebar's dots, reuses them
+//! as they were drawn.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Element, ElementId, Entity,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Render,
     StyleRefinement, Styled, Subscription, WeakEntity, Window, div, px, relative,
 };
 
@@ -47,7 +51,25 @@ pub(super) struct Panes {
     bar: Entity<Pane>,
     transcript: Entity<Pane>,
     inspector: Entity<Pane>,
+    composer: Entity<Pane>,
+    size: Rc<BoxSize>,
     _notify: Subscription,
+}
+
+/// What the box needs to be drawn as a cached view: a cached view takes
+/// a fixed height, and the box grows with its text.
+#[derive(Default)]
+struct BoxSize {
+    /// The box's height when last drawn.
+    height: Cell<Option<Pixels>>,
+    /// Whether the box may have changed since: then it draws in place,
+    /// at the height its content takes.
+    stale: Cell<bool>,
+    /// The height it is cached at this frame, if it is.
+    slot: Cell<Option<Pixels>>,
+    /// The widths that place the box: the window, the sidebar and the
+    /// inspector, when it was last drawn.
+    widths: Cell<[Pixels; 3]>,
 }
 
 impl Panes {
@@ -82,9 +104,31 @@ impl Panes {
             view.inspector(entity, cx)
                 .unwrap_or_else(|| div().into_any_element())
         });
+        let size = Rc::new(BoxSize::default());
+        let composer = pane(|view, entity, _, cx| {
+            let mut child = view.composer(entity, cx);
+            let size = view.panes.size.clone();
+            if size.slot.get().is_some() {
+                // a cached view's root lays out at its content's width: lay
+                // it out in a column as wide as the pane, as in place.
+                child = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(child)
+                    .into_any_element();
+            }
+            Measure { child, size }.into_any_element()
+        });
         let notify = cx.observe_self(|view, cx| {
             let panes = &view.panes;
-            for pane in [&panes.bar, &panes.transcript, &panes.inspector] {
+            panes.size.stale.set(true);
+            for pane in [
+                &panes.bar,
+                &panes.transcript,
+                &panes.inspector,
+                &panes.composer,
+            ] {
                 pane.update(cx, |_, cx| cx.notify());
             }
         });
@@ -92,7 +136,38 @@ impl Panes {
             bar,
             transcript,
             inspector,
+            composer,
+            size,
             _notify: notify,
+        }
+    }
+
+    /// Notes a change of the box's text, which may change its height.
+    pub(super) fn box_changed(&self) {
+        self.size.stale.set(true);
+    }
+
+    /// The box: cached at the height it last took while nothing it shows
+    /// or its width changed, else drawn in place to take its new height.
+    pub(super) fn composer(&self, window: &Window, cx: &App) -> AnyElement {
+        let size = &self.size;
+        let widths = [
+            window.viewport_size().width,
+            px(crate::layout::Panes::sidebar_width(cx)),
+            px(crate::layout::Panes::inspector_width(cx)),
+        ];
+        let moved = size.widths.replace(widths) != widths;
+        let slot = size.height.get().filter(|_| !size.stale.get() && !moved);
+        size.slot.set(slot);
+        let view = AnyView::from(self.composer.clone());
+        match slot {
+            Some(height) => {
+                let mut style = fill(None);
+                style.size.height = Some(height.into());
+                style.flex_shrink = Some(0.);
+                view.cached(style).into_any_element()
+            }
+            None => view.into_any_element(),
         }
     }
 
@@ -148,6 +223,81 @@ fn fill(width: Option<f32>) -> StyleRefinement {
     style.size.width = Some(width.map_or_else(|| relative(1.).into(), |w| px(w).into()));
     style.size.height = Some(relative(1.).into());
     style
+}
+
+/// The box's content, which notes the height it takes.
+struct Measure {
+    child: AnyElement,
+    size: Rc<BoxSize>,
+}
+
+impl IntoElement for Measure {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Measure {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let size = &self.size;
+        let height = bounds.size.height;
+        size.height.set(Some(height));
+        match size.slot.get() {
+            None => size.stale.set(false),
+            // a cached box drew again and took another height: draw it in
+            // place on the next frame.
+            Some(slot) if slot != height => {
+                size.stale.set(true);
+                window.refresh();
+            }
+            Some(_) => {}
+        }
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }
 
 #[cfg(test)]
@@ -256,6 +406,53 @@ mod tests {
             "text redrew the bar or inspector"
         );
         assert!(transcript > drawn[1], "text did not redraw the transcript");
+    }
+
+    /// How often the box drew, and the height it last took.
+    fn boxed(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> (usize, Option<Pixels>) {
+        view.read_with(cx, |view, cx| {
+            let panes = &view.panes;
+            assert!(!panes.size.stale.get(), "the box drew at another height");
+            (panes.composer.read(cx).renders, panes.size.height.get())
+        })
+    }
+
+    fn redraw_transcript(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
+        view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
+        cx.run_until_parked();
+    }
+
+    /// Frames that draw the session view but change nothing in the box
+    /// reuse it; a change of its text draws it at its new height, at
+    /// which it is then cached.
+    #[gpui::test]
+    fn the_box_is_cached_at_the_height_its_text_takes(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        cx.run_until_parked();
+        // the first cached frame draws the box once more.
+        redraw_transcript(&view, cx);
+        let (drawn, one_line) = boxed(&view, cx);
+        redraw_transcript(&view, cx);
+        assert_eq!(
+            boxed(&view, cx),
+            (drawn, one_line),
+            "a frame redrew the box"
+        );
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(None, "one\ntwo\nthree", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let (typed, taller) = boxed(&view, cx);
+        assert!(typed > drawn, "a change of the text did not redraw the box");
+        assert!(taller > one_line, "{taller:?} after {one_line:?}");
+        redraw_transcript(&view, cx);
+        let (cached, height) = boxed(&view, cx);
+        assert_eq!(height, taller);
+        redraw_transcript(&view, cx);
+        assert_eq!(boxed(&view, cx), (cached, taller), "a frame redrew the box");
     }
 
     fn followed(e: ev_protocol::Event) -> crate::feed::Followed {
