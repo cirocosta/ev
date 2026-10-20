@@ -50,6 +50,39 @@ fn render_setup(out: &mut String, setup: &ev_protocol::Setup) {
             let _ = writeln!(out, "  {label}: {value}");
         }
     }
+    if crate::cards::setup_status(setup) == "ready" {
+        if setup.skills.is_empty() {
+            let _ = writeln!(out, "    No skills recorded");
+        } else {
+            let _ = writeln!(
+                out,
+                "    {} {} available",
+                setup.skills.len(),
+                if setup.skills.len() == 1 {
+                    "skill"
+                } else {
+                    "skills"
+                }
+            );
+            let _ = writeln!(
+                out,
+                "    Available to the agent; not necessarily used in this session."
+            );
+        }
+        for (group, skills) in crate::cards::skills::groups(setup) {
+            if skills.is_empty() {
+                continue;
+            }
+            let _ = writeln!(out, "    {}", group.label());
+            for item in skills {
+                let _ = writeln!(
+                    out,
+                    "      {}\n        {}\n        {}",
+                    item.skill.name, item.skill.description, item.path
+                );
+            }
+        }
+    }
     if let Some(error) = &setup.error {
         let _ = writeln!(out, "  {}: {}", error.phase, error.message);
     }
@@ -156,4 +189,58 @@ fn one_line(text: &str) -> String {
     }
     let cut: String = line.chars().take(LIMIT).collect();
     format!("{cut}...")
+}
+
+#[cfg(test)]
+mod skill_catalog_tests {
+    use super::*;
+
+    #[test]
+    fn dump_shows_full_ready_catalog_but_never_pending_or_failed() {
+        let mut setup = ev_protocol::Setup {
+            start: chrono::Utc::now().fixed_offset(),
+            end: None,
+            repository: String::new(),
+            base_ref: String::new(),
+            path: "/work".into(),
+            branch: String::new(),
+            commit: String::new(),
+            failed: false,
+            error: None,
+            skills: (0..8)
+                .map(|i| ev_protocol::Skill {
+                    name: format!("skill-{i}"),
+                    description: "plain description".into(),
+                    path: format!(
+                        "{}/skill-{i}/SKILL.md",
+                        if i < 4 { "/work" } else { "/global" }
+                    ),
+                })
+                .collect(),
+        };
+        let dump = |setup: &ev_protocol::Setup| {
+            let mut out = String::new();
+            render_setup(&mut out, setup);
+            out
+        };
+        assert!(!dump(&setup).contains("skills available"));
+        setup.end = Some(setup.start);
+        let out = dump(&setup);
+        assert!(out.contains("8 skills available"));
+        assert!(out.contains("Available to the agent; not necessarily used in this session."));
+        assert!(out.contains("    Project\n      skill-0"));
+        assert!(out.contains("        skill-3/SKILL.md"));
+        assert!(out.contains("    Global\n      skill-4"));
+        assert!(out.contains("        /global/skill-7/SKILL.md"));
+        setup.failed = true;
+        assert!(!dump(&setup).contains("skills available"));
+        setup.failed = false;
+        setup.skills.truncate(1);
+        assert!(dump(&setup).contains("1 skill available"));
+        setup.skills.clear();
+        let out = dump(&setup);
+        assert!(out.contains("No skills recorded"));
+        assert!(!out.contains("    Project\n"));
+        assert!(!out.contains("    Global\n"));
+    }
 }

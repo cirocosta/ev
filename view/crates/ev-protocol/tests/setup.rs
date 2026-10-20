@@ -79,6 +79,50 @@ fn managed_setup_tracks_base_failure_and_retry_ready() {
 }
 
 #[test]
+fn ready_setup_keeps_skill_metadata_without_loading_bodies() {
+    let events = [
+        session(true),
+        event(
+            2,
+            "workspace_ready",
+            json!({
+                "id":"session", "path":"/work", "branch":"ev/task/session", "commit":"abc",
+                "instructions":"PRIVATE_INSTRUCTIONS",
+                "skills":[
+                    {"name":"databricks-query", "description":"Query customer data", "path":"/work/.claude/skills/databricks-query/SKILL.md", "body":"PRIVATE_BODY"},
+                    {"name":"review", "description":"Review changes", "path":"/home/user/.ev/skills/review/SKILL.md"}
+                ]
+            }),
+        ),
+    ];
+    let replay = Transcript::from_events(&events);
+    let mut owned = Transcript::default();
+    for event in &events {
+        owned.push_owned(Box::new(event.clone()));
+    }
+    assert_eq!(replay.entries, owned.entries);
+    let Entry::Setup(setup) = &replay.entries[0] else {
+        panic!("setup entry")
+    };
+    assert_eq!(setup.skills.len(), 2);
+    assert_eq!(setup.skills[0].name, "databricks-query");
+    assert_eq!(setup.skills[0].description, "Query customer data");
+    assert_eq!(
+        setup.skills[0].path,
+        "/work/.claude/skills/databricks-query/SKILL.md"
+    );
+    let metadata = format!("{setup:?}");
+    assert!(
+        metadata.contains("databricks-query"),
+        "recorded catalog must be visible"
+    );
+    assert!(metadata.contains("Query customer data"));
+    assert!(metadata.contains("/home/user/.ev/skills/review/SKILL.md"));
+    assert!(!metadata.contains("PRIVATE_INSTRUCTIONS"));
+    assert!(!metadata.contains("PRIVATE_BODY"));
+}
+
+#[test]
 fn ordinary_session_has_no_setup() {
     let transcript = Transcript::from_events(&[session(false)]);
     assert_eq!(transcript.entries.len(), 0);
@@ -90,12 +134,13 @@ fn live_workspace_frames_do_not_finish_setup() {
     transcript.push(&event(
         0,
         "workspace_ready",
-        json!({"id":"session","path":"/work","branch":"ev/task/session","commit":"abc"}),
+        json!({"id":"session","path":"/work","branch":"ev/task/session","commit":"abc", "skills":[{"name":"transient", "path":"/work/.claude/skills/transient/SKILL.md"}]}),
     ));
     let Entry::Setup(setup) = &transcript.entries[0] else {
         panic!("setup entry")
     };
     assert_eq!(setup.end, None);
+    assert_eq!(setup.skills, []);
 }
 
 #[test]
@@ -121,6 +166,7 @@ fn ready_setup_precedes_turns_and_replay_matches_incremental_fold() {
         panic!("setup entry")
     };
     assert_eq!(setup.end, Some(events[2].time));
+    assert!(setup.skills.is_empty(), "older logs may omit the catalog");
     assert!(!setup.failed);
     assert_eq!(setup.error, None);
     assert_eq!(replay.turns().count(), 1);

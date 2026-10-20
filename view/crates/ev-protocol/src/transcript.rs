@@ -96,6 +96,8 @@ pub struct Setup {
     pub path: String,
     pub branch: String,
     pub commit: String,
+    /// Metadata captured at readiness; never rediscovered by the viewer.
+    pub skills: Vec<crate::Skill>,
     pub failed: bool,
     pub error: Option<WorkspaceError>,
 }
@@ -573,6 +575,7 @@ impl Transcript {
             path: workspace.path.clone(),
             branch: workspace.branch.clone(),
             commit: String::new(),
+            skills: Vec::new(),
             failed: false,
             error: None,
         })));
@@ -594,6 +597,7 @@ impl Transcript {
             crate::TYPE_WORKSPACE_READY => {
                 if let Some(ready) = &e.workspace_ready {
                     setup.commit.clone_from(&ready.commit);
+                    setup.skills.clone_from(&ready.skills);
                     setup.end = Some(e.time);
                     setup.failed = false;
                     setup.error = None;
