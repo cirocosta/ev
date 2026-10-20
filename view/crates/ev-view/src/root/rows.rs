@@ -386,6 +386,9 @@ impl Root {
             },
             Side::Routines { open, count } => Self::routines_header(*open, *count, cx),
             Side::NewRoutine => Self::new_routine_row(cx),
+            Side::ManageProjects => dashed_row("manage-projects".into(), "Manage projects")
+                .on_click(cx.listener(|root, _, _, cx| root.show_projects(cx)))
+                .into_any_element(),
             Side::Routine { mi, ri, open } => self.routine_row(*mi, *ri, *open, cx),
             Side::MachineError(mi) => div()
                 .px_2()

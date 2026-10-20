@@ -134,7 +134,19 @@ default, `full-access`, does not ask.
 Use a configured project to start each task in a new, independent Git
 workspace instead of your existing checkout. Git must be installed on the
 executing server, and that server must have access to the repository.
-Add a `projects` object to that server's `~/.ev/settings.json`
+In ev-view, open **Manage projects** under **Projects**, select the executing
+machine, and choose **New project** to connect a repository. Supply an alias,
+a repository URL or absolute path, and a base branch. A local path must name
+a Git repository on that machine. Use **Edit** to change a definition or
+**Remove** to remove it. Removal preserves existing sessions, managed
+workspaces, and repository files; it only removes the catalog definition.
+Changes apply to new sessions, not existing workspaces.
+
+Repository paths refer to the selected server's filesystem, not the Mac
+running ev-view. The base branch selects the starting point for each fresh
+Git workspace; it does not change the source checkout's current branch.
+
+You can also add a `projects` object to that server's `~/.ev/settings.json`
 (`$EV_HOME/settings.json` when set), keeping any other settings:
 
 ```json
@@ -224,8 +236,10 @@ automatically. The CLI saves the request before sending it in the
 client's `$EV_STATE/project-requests/ID.json`, without environment
 variables. Retry requires that saved request, the full ID, the original
 remote name, and the original transport endpoint. It preserves the
-original alias, repository target, settings, and whether a base override
-was supplied; it does not resolve a replacement from the current catalog.
+original alias, repository target, settings, and selected base branch,
+including the catalog default when `--base` was omitted. Saved requests
+from older clients that omitted the base remain valid and are replayed
+unchanged. Retry does not resolve a replacement from the current catalog.
 Once the server has recorded intent, its recorded target and base branch
 remain authoritative. Once it records a selected commit, retry reuses
 that commit even if the branch moves. A ready retry verifies the existing
@@ -489,7 +503,9 @@ there too: `view-layout.json`, `view-seen.json`, `view-placement.json`,
 and review drafts in `view-reviews/`. ev reads
 `~/.ev/settings.json`, `~/.ev/models.json`, `~/.ev/AGENTS.md`, the
 `AGENTS.md` files of your projects, and `~/.ev/typesafe-auth.json` when
-Jev is on, and never changes them. `$EV_HOME` moves `~/.ev`.
+Jev is on, and never changes credentials or instruction files. Project
+management rewrites the executing server's `settings.json` (indented, keys
+sorted) and keeps its other settings. `$EV_HOME` moves `~/.ev`.
 
 ## See every session with ev-view
 
@@ -529,6 +545,8 @@ part in them. It follows the system's light or dark appearance; set
   fetch) stops the deletion and asks again before discarding that work.
   A subagent of a live session cannot be deleted; archive the parent first.
   Every machine involved needs an ev that can delete sessions.
+- **Manage projects**: under **Projects**, opens the server-local catalog
+  editor described in [Configured projects](#configured-projects).
 - **New session**: under each project. For a configured project, Auto
   selects an eligible online server from its catalog; no existing checkout
   is required. Placement considers preference, recency, free memory, and

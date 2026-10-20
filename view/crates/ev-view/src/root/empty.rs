@@ -5,7 +5,7 @@ use gpui::{AnyElement, Context, Div, ParentElement, Styled, div, prelude::*, px}
 
 use super::Root;
 use super::listing::{Entry, Keys, archived, entries, project_name};
-use crate::cards::clickable;
+use crate::cards::button;
 use crate::icons::{self, Icon};
 use crate::theme;
 
@@ -85,7 +85,7 @@ impl Root {
         if let Some((key, machine, cwd)) = start {
             caption = Some(format!("in {} on {machine}", project_name(&key)));
             actions = actions.child(
-                empty_button("empty-new", true)
+                button("empty-new", true)
                     .on_click(cx.listener(move |root, _, _, cx| {
                         root.start_project(&key, Some(&machine), cwd.clone(), cx);
                     }))
@@ -95,7 +95,7 @@ impl Root {
         }
         if waiting > 0 {
             actions = actions.child(
-                empty_button("empty-next", false)
+                button("empty-next", false)
                     .on_click(cx.listener(|root, _, _, cx| root.next_needing_you(cx)))
                     .child(format!("{waiting} waiting on you"))
                     .child(
@@ -114,31 +114,6 @@ impl Root {
 pub(super) struct Facts {
     pub(super) waiting: usize,
     pub(super) start: Option<(String, String, String)>,
-}
-
-/// A button of the empty state: dark when primary, outlined otherwise.
-fn empty_button(id: &'static str, primary: bool) -> gpui::Stateful<Div> {
-    clickable(id)
-        .h(px(30.))
-        .px_3p5()
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .rounded(px(8.))
-        .text_size(px(13.))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .when(primary, |b| {
-            b.bg(theme::text())
-                .text_color(theme::ground())
-                .hover(|b| b.opacity(0.9))
-        })
-        .when(!primary, |b| {
-            b.border_1()
-                .border_color(theme::border())
-                .bg(theme::raised())
-                .text_color(theme::text())
-                .hover(|b| b.bg(theme::hover()))
-        })
 }
 
 /// The empty state's centered card: an icon tile, a title, a line of

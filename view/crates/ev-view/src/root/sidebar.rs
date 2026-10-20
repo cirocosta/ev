@@ -265,6 +265,7 @@ impl Root {
                 .filter(|(_, s)| s.routine.is_none())
                 .collect();
             found = self.group_rows(&projects, &keys, None, find, &at, &mut out);
+            out.push(SideRow::new(INDENT, Side::ManageProjects));
         }
         self.routine_rows(&all, &at, &mut out);
         if place == Some(&Reveal::Cluster) {
@@ -557,6 +558,8 @@ pub(super) enum Side {
         count: usize,
     },
     NewRoutine,
+    /// Opens the page that edits the machines' project catalogs.
+    ManageProjects,
     /// A routine by the index of its machine and its index there.
     Routine {
         mi: usize,

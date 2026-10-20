@@ -72,6 +72,31 @@ pub fn drag_region(id: impl Into<ElementId>) -> Stateful<Div> {
         })
 }
 
+/// A button of a page: dark and filled when `primary`, else outlined.
+pub fn button(id: impl Into<ElementId>, primary: bool) -> Stateful<Div> {
+    clickable(id)
+        .h(px(30.))
+        .px_3p5()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .when(primary, |b| {
+            b.bg(theme::text())
+                .text_color(theme::ground())
+                .hover(|b| b.opacity(0.9))
+        })
+        .when(!primary, |b| {
+            b.border_1()
+                .border_color(theme::border())
+                .bg(theme::raised())
+                .text_color(theme::text())
+                .hover(|b| b.bg(theme::hover()))
+        })
+}
+
 /// A link-colored text that acts in place, such as "Show all", with a
 /// soft fill under the pointer.
 pub fn link_button(id: impl Into<ElementId>) -> Stateful<Div> {

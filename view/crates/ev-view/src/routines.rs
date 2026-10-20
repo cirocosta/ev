@@ -815,7 +815,8 @@ fn backdrop() -> gpui::Rgba {
     c
 }
 
-fn field(label: &'static str, body: impl IntoElement) -> Div {
+/// A labeled part of a form.
+pub(crate) fn field(label: &'static str, body: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
@@ -841,7 +842,8 @@ fn focusing(editor: &Entity<Editor>, field: Div) -> Div {
         })
 }
 
-fn input(editor: &Entity<Editor>, height: f32) -> Div {
+/// A text box of a form, at least `height` tall.
+pub(crate) fn input(editor: &Entity<Editor>, height: f32) -> Div {
     focusing(editor, div())
         .min_h(px(height))
         .px_2p5()
@@ -878,7 +880,7 @@ fn faint(text: &str) -> Div {
 }
 
 /// A choice among a few, filled when picked.
-fn chip(id: String, label: &str, on: bool) -> Stateful<Div> {
+pub(crate) fn chip(id: String, label: &str, on: bool) -> Stateful<Div> {
     clickable(gpui::ElementId::Name(id.into()))
         .h(px(26.))
         .px_2p5()
