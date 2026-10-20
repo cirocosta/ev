@@ -63,6 +63,11 @@ actions!(ev_view, [Quit]);
 const USAGE: &str =
     "usage: ev-view [open SESSION | settings | sessions | dump FILE | dump --live SESSION]";
 
+// perf builds count allocations around it (bench/alloc.rs).
+#[cfg(not(feature = "perf"))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     perf::started();
     let args: Vec<String> = std::env::args().skip(1).collect();

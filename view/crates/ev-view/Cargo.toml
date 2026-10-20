@@ -6,6 +6,9 @@ publish.workspace = true
 
 [dependencies]
 async-channel.workspace = true
+# the global allocator: frames 5-12% and session opens 15-25% faster
+# than the system's, for a larger heap (PR description).
+mimalloc = { version = "0.1", default-features = false }
 # call sites of sampled allocations in `ev-view perf`; gpui already
 # depends on it.
 backtrace = { version = "0.3", optional = true }

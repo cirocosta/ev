@@ -1,11 +1,13 @@
 //! Counts allocations for `ev-view perf`. A count does not move with
 //! the machine's load, so it catches regressions that timings hide in
-//! noise. Only the perf build installs this allocator; the app keeps
-//! the system's.
+//! noise. Only the perf build installs this allocator, around the
+//! app's mimalloc.
 #![allow(unsafe_code)]
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
+
+use mimalloc::MiMalloc;
 
 use super::sites;
 
@@ -72,14 +74,15 @@ fn count(size: usize) {
 
 struct Counting;
 
-// SAFETY: every call goes to the system allocator unchanged.
+// SAFETY: every call goes to mimalloc unchanged, so perf runs time
+// the allocator that ships.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count(layout.size());
         if sites::on() {
             sites::alloc(layout.size());
         }
-        unsafe { System.alloc(layout) }
+        unsafe { MiMalloc.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -87,14 +90,14 @@ unsafe impl GlobalAlloc for Counting {
         if sites::on() {
             sites::alloc(layout.size());
         }
-        unsafe { System.alloc_zeroed(layout) }
+        unsafe { MiMalloc.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         if sites::on() {
             sites::free();
         }
-        unsafe { System.dealloc(ptr, layout) }
+        unsafe { MiMalloc.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
@@ -102,7 +105,7 @@ unsafe impl GlobalAlloc for Counting {
         if sites::on() {
             sites::realloc(layout.size(), new_size);
         }
-        unsafe { System.realloc(ptr, layout, new_size) }
+        unsafe { MiMalloc.realloc(ptr, layout, new_size) }
     }
 }
 
