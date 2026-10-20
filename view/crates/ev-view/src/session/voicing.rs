@@ -60,6 +60,14 @@ impl SessionView {
     /// Takes the lines being spoken here and the status of the work the
     /// voice delegated, when they changed.
     fn voice_changed(&mut self, cx: &mut Context<Self>) {
+        if self.dictation.is_some()
+            && self
+                .voice
+                .as_ref()
+                .is_some_and(|(hub, _)| hub.read(cx).state.attached())
+        {
+            self.cancel_dictation(cx);
+        }
         let Some(hub) = self.hub().cloned() else {
             return;
         };
@@ -132,6 +140,9 @@ impl SessionView {
     /// Starts the voice here, or ends it when it is here. When another
     /// client has control, a second press takes control and starts it.
     pub fn toggle_voice(&mut self, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         if self.voice_here(cx) != Here::Off {
             if let Some(hub) = self.hub().cloned() {
                 hub.update(cx, Voice::stop);
@@ -160,6 +171,9 @@ impl SessionView {
     /// Starts the voice here; with `claim`, takes control first, since
     /// the voice sends what the reader asks as this viewer.
     fn start_voice(&mut self, claim: bool, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         let Some(hub) = self.hub().cloned() else {
             return;
         };
@@ -177,7 +191,8 @@ impl SessionView {
             true,
             |_, _| Ok(()),
             move |view, result, cx| match result {
-                Ok(()) => hub.update(cx, |v, cx| v.start(target, cx)),
+                Ok(()) if view.dictation.is_none() => hub.update(cx, |v, cx| v.start(target, cx)),
+                Ok(()) => {}
                 Err(err) => view.failed("take control for voice", &err),
             },
         );

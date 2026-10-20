@@ -132,6 +132,9 @@ impl Composer<'_> {
                 .get(at)
                 .map_or("Esc to clear", |s| s.detail.as_str())
                 .to_string(),
+            _ if cfg!(target_os = "macos") && self.empty && self.voice.is_none() => {
+                "Hold left Option-Space to dictate".into()
+            }
             _ => "Enter to send, Cmd-Enter to queue".into(),
         };
         let footer = footer(&self.control, self.empty, send, pickers(&self.choice), hint);

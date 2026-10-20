@@ -147,6 +147,7 @@ pub struct Editor {
     /// Images pasted and not yet taken; `None` when the owner takes no
     /// images.
     pasted: Option<Vec<gpui::Image>>,
+    dictation: Option<dictating::Transaction>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -174,6 +175,7 @@ impl Editor {
             goal: None,
             suggesting: false,
             pasted: None,
+            dictation: None,
         }
     }
 
@@ -227,6 +229,7 @@ impl Editor {
 
     /// Replaces the text, such as with a draft that failed to send.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.cancel_dictation(cx);
         self.text = text.to_string();
         self.revision += 1;
         self.selected = self.text.len()..self.text.len();
@@ -261,6 +264,9 @@ impl Editor {
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         self.selected = offset..offset;
         self.reversed = false;
         self.goal = None;
@@ -268,6 +274,9 @@ impl Editor {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         if self.reversed {
             self.selected.start = offset;
         } else {
@@ -433,6 +442,9 @@ impl Editor {
 
     /// Selects all the text, so that typing replaces it.
     pub fn select_everything(&mut self, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         self.selected = 0..self.text.len();
         self.reversed = false;
         cx.notify();
@@ -440,6 +452,9 @@ impl Editor {
 
     /// Deletes the selection, or else the text from the cursor to `to`.
     fn delete_to(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         if self.selected.is_empty() {
             self.select_to(to, cx);
         }
@@ -486,6 +501,9 @@ impl Editor {
     /// Pastes text as it always did; an image without text goes to the
     /// session as an attachment.
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
@@ -509,6 +527,9 @@ impl Editor {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         if !self.selected.is_empty() {
             let text = self.text[self.selected.clone()].to_string();
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -516,6 +537,9 @@ impl Editor {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         if !self.selected.is_empty() {
             let text = self.text[self.selected.clone()].to_string();
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -524,6 +548,9 @@ impl Editor {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dictation.is_some() {
+            return;
+        }
         window.focus(&self.focus);
         let Some(offset) = self.offset_at(e.position) else {
             return;
@@ -633,7 +660,8 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.editing, Editing::Disabled)
+        if self.dictation.is_some()
+            || matches!(self.editing, Editing::Disabled)
             || (matches!(self.lines, Lines::Single) && text.chars().any(char::is_control))
         {
             return;
@@ -657,7 +685,8 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.editing, Editing::Disabled)
+        if self.dictation.is_some()
+            || matches!(self.editing, Editing::Disabled)
             || (matches!(self.lines, Lines::Single) && text.chars().any(char::is_control))
         {
             return;
@@ -907,7 +936,10 @@ impl EditorElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = match editor.marked.as_ref().filter(|_| !editor.text.is_empty()) {
+        let runs = match editor
+            .provisional_range()
+            .filter(|_| !editor.text.is_empty())
+        {
             Some(marked) => [
                 TextRun {
                     len: marked.start,
@@ -1157,3 +1189,5 @@ mod tests {
         assert_eq!(utf16_to_byte("ab", 9), 2);
     }
 }
+
+mod dictating;

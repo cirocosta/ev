@@ -1,0 +1,114 @@
+// Package dictate runs one local, reversible dictation attempt for ev-view.
+package dictate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/cirocosta/ev/internal/dictate/transcription"
+	"github.com/cirocosta/ev/internal/voice/audio"
+)
+
+const (
+	startupLimit = 10 * time.Second
+	recordLimit  = 60 * time.Second
+	finishLimit  = 15 * time.Second
+)
+
+type event struct {
+	Type  string   `json:"type"`
+	Text  string   `json:"text"`
+	Error string   `json:"error,omitempty"`
+	Level *float64 `json:"level,omitempty"`
+}
+
+type dependencies struct {
+	open                          func() (audio.Capture, error)
+	stream                        func(context.Context, <-chan transcription.Audio, func(string)) (string, error)
+	startup, recording, finishing time.Duration
+}
+
+// Run speaks NDJSON to the viewer. A finish line drains accepted audio and
+// requests a confirmed final transcript. EOF or cancel aborts without a final.
+// The caller owns stdin; this short-lived process exits after a terminal event.
+func Run(ctx context.Context, in io.Reader, out io.Writer, client *transcription.Client) error {
+	return run(ctx, in, out, dependencies{
+		open: audio.OpenCapture, stream: client.Stream,
+		startup: startupLimit, recording: recordLimit, finishing: finishLimit,
+	})
+}
+
+func run(ctx context.Context, in io.Reader, out io.Writer, deps dependencies) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	commands := readCommands(ctx, in)
+	encode := json.NewEncoder(out).Encode
+	capture, err := startCapture(ctx, commands, deps)
+	if err != nil {
+		return terminal(encode, "", err)
+	}
+	stop := newStopper(capture)
+	defer stop.start()
+	if err := encode(event{Type: "ready"}); err != nil {
+		return err
+	}
+	updates := newUpdates()
+	result := transcribe(ctx, capture, deps.stream, updates)
+	s := attempt{
+		capture: capture, stop: stop, commands: commands, updates: updates,
+		result: result, encode: encode, limits: deps,
+	}
+	text, err := s.listen(ctx)
+	return terminal(encode, text, err)
+}
+
+func terminal(encode func(any) error, text string, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	if err != nil {
+		return encode(event{Type: "error", Error: err.Error()})
+	}
+	return encode(event{Type: "final", Text: text})
+}
+
+type opened struct {
+	capture audio.Capture
+	err     error
+}
+
+func startCapture(
+	ctx context.Context,
+	commands <-chan command,
+	deps dependencies,
+) (audio.Capture, error) {
+	ctx, cancel := context.WithTimeout(ctx, deps.startup)
+	defer cancel()
+	ready := make(chan opened)
+	go func() {
+		capture, err := deps.open()
+		select {
+		case ready <- opened{capture, err}:
+		case <-ctx.Done():
+			if capture != nil {
+				_ = capture.Stop()
+			}
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, context.Canceled
+		}
+		return nil, errors.New(
+			"microphone did not start; check microphone permission in System Settings and try again",
+		)
+	case cmd := <-commands:
+		return nil, cmd.abort()
+	case result := <-ready:
+		return result.capture, result.err
+	}
+}

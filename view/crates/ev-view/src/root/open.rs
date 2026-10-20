@@ -125,6 +125,9 @@ impl Root {
         if self.selected.as_ref() == Some(&(machine.clone(), id.clone())) {
             return;
         }
+        if let Some(session) = &self.session {
+            session.update(cx, SessionView::cancel_dictation);
+        }
         self.page = None;
         self.page_events.clear();
         self.selected = Some((machine.clone(), id.clone()));
@@ -303,6 +306,9 @@ impl Root {
         events: Vec<Subscription>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(session) = &self.session {
+            session.update(cx, SessionView::cancel_dictation);
+        }
         self.open = None;
         self.page = Some(page);
         self.page_events = events;

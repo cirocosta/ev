@@ -13,6 +13,7 @@ mod comments;
 mod composer;
 mod crumbs;
 mod diagram;
+mod dictation;
 mod diff;
 mod directory_session;
 mod dump;

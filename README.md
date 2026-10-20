@@ -882,6 +882,30 @@ its call. Flame graph adds the same time up by what ran.
   confirms. A terminal that loses control says so, and Enter there takes
   it back.
 
+### Dictation
+
+On macOS, focus the message box and hold **left Option+Space** to dictate.
+Wait for **Listening**, then speak. Provisional words appear underlined in
+place of the current selection, or at the cursor. Release either key to
+finish; after **Finishing**, the confirmed text is an ordinary editable
+draft. Dictation never sends it. Review the words, then press Enter to send.
+
+Esc or Cancel discards that dictation and restores the original draft and
+selection. Leaving the session, moving focus out of the box, or switching
+away from the window also cancels it. Typing and sending are disabled while
+the transcript is changing. A capture or transcription failure restores the
+original draft instead of accepting an incomplete result. Each recording
+is limited to 60 seconds.
+
+Dictation uses this Mac's microphone and Codex subscription login, even for
+a session on another machine. Run `codex login` if needed, and allow
+microphone access in macOS System Settings when prompted. It needs neither
+Accessibility nor Input Monitoring permission and does not use the clipboard.
+End `/voice` before dictating. Unlike voice, dictation sends only audio to
+OpenAI's subscription transcription service, not session context. ev does
+not save the audio or provisional transcripts; the confirmed words follow
+the normal draft and message lifecycle.
+
 ### Voice
 
 `/voice`, Cmd-Shift-V, or View > Start or End Voice starts a spoken
@@ -1116,6 +1140,7 @@ navigation remains available in both flows.
 | Cmd-Shift-C | show or hide Changes |
 | Cmd-Shift-I | show or hide the inspector (View menu) |
 | Cmd-Shift-V | start or end voice on the open session (View menu) |
+| Hold left Option+Space | dictate into the message box on macOS; release either key to finish |
 | Enter | send, or run the highlighted command |
 | Shift-Enter | new line |
 | Cmd-Enter | queue for the next turn; in a comment, add it |

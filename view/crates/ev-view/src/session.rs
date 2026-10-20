@@ -145,6 +145,8 @@ pub struct SessionView {
     /// The children of subagent calls the transcript follows, by call.
     children: HashMap<(usize, usize), Child>,
     editor: Entity<Editor>,
+    dictation: Option<dictating::Active>,
+    dictation_generation: u64,
     /// What the view knows of control, and the calls that need it.
     steering: Steering,
     /// Input this viewer sent that the server has not yet recorded.
@@ -327,6 +329,8 @@ impl SessionView {
             clients,
             children: HashMap::new(),
             editor,
+            dictation: None,
+            dictation_generation: 0,
             steering,
             sending: Vec::new(),
             unsent: None,
@@ -538,6 +542,7 @@ mod changing;
 #[cfg(test)]
 mod compacting_tests;
 mod composing;
+mod dictating;
 mod drawing;
 pub(crate) mod exploring;
 mod files;

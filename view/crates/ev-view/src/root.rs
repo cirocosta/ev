@@ -372,6 +372,9 @@ impl Root {
     /// session is set up, must keep the app open; it says so in the
     /// sidebar.
     fn keep_drafts(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(session) = &self.session {
+            session.update(cx, SessionView::cancel_dictation);
+        }
         let why = if self
             .project_manager
             .as_ref()
