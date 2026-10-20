@@ -366,7 +366,18 @@ impl SessionView {
             .bg(theme::panel())
             .border_l_1()
             .border_color(theme::border())
-            .child(div().size_full().flex().flex_col().child(tabs).child(body))
+            .child(tabs)
+            // a box of definite size under the tabs: as a flex item, the
+            // body's whole subtree would be measured again each frame.
+            .child(
+                div()
+                    .absolute()
+                    .top(px(theme::BAR))
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .child(body),
+            )
             .child(cards::resize_edge(
                 "inspector-handle",
                 -3.,
@@ -462,10 +473,9 @@ impl SessionView {
             .id("explorer")
             .track_focus(&self.exploring.focus)
             .on_key_down(move |e, _, cx| keys.update(cx, |v, cx| v.explorer_key(e, cx)))
+            .size_full()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
             .child(self.explorer_header(view))
             .children(self.exploring.notice.as_ref().map(|text| {
                 div()
