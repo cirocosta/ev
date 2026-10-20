@@ -213,18 +213,20 @@ pub fn texts_len(old: &str, new: &str) -> usize {
             }
         }
     }
-    let a: Vec<&str> = a.collect();
+    let a_len = a.clone().count();
     let b: Vec<&str> = b.collect();
-    let (whole_a, whole_b) = (shared + a.len(), shared + b.len());
+    let (whole_a, whole_b) = (shared + a_len, shared + b.len());
     if whole_a * whole_b > MAX_CELLS {
         return whole_a + whole_b;
     }
-    // the longest common subsequence, a row of the table at a time.
-    let mut below = vec![0u32; b.len() + 1];
-    let mut row = vec![0u32; b.len() + 1];
-    for i in (0..a.len()).rev() {
+    // the longest common subsequence, a row of the table at a time, from
+    // the last line of a up; both rows share one buffer.
+    let width = b.len() + 1;
+    let mut table = vec![0u32; 2 * width];
+    let (mut below, mut row) = table.split_at_mut(width);
+    for x in a.rev() {
         for j in (0..b.len()).rev() {
-            row[j] = if a[i] == b[j] {
+            row[j] = if x == b[j] {
                 below[j + 1] + 1
             } else {
                 below[j].max(row[j + 1])

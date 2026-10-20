@@ -82,16 +82,18 @@ pub fn summarize_with(t: &Transcript, now: Time, memo: &mut Memo) -> Summary {
         *memo = Memo::default();
     }
     let mut turns = t.turns().skip(memo.turns).peekable();
+    // the busy stretches of one turn at a time.
+    let mut busy = Vec::new();
     while let Some(turn) = turns.next_if(|turn| turn.end.is_some()) {
         if memo.before_subagents.is_none() && has_subagent(turn) {
             memo.before_subagents = Some((memo.turns, memo.summary.clone()));
         }
-        add(&mut memo.summary, turn, now);
+        add(&mut memo.summary, turn, now, &mut busy);
         memo.turns += 1;
     }
     let mut summary = memo.summary.clone();
     for turn in turns {
-        add(&mut summary, turn, now);
+        add(&mut summary, turn, now, &mut busy);
     }
     summary
         .tools
@@ -175,9 +177,9 @@ fn segments(stretches: &[(Activity, i64)], n: usize) -> Vec<(Activity, f32)> {
     out
 }
 
-fn add(summary: &mut Summary, turn: &ev_protocol::Turn, now: Time) {
+fn add(summary: &mut Summary, turn: &ev_protocol::Turn, now: Time, busy: &mut Vec<(Time, Time)>) {
     let end = turn.end.as_ref().map_or(now, |(time, _)| *time);
-    let mut busy: Vec<(Time, Time)> = Vec::new();
+    busy.clear();
     for item in &turn.items {
         let Item::Tool(tool) = item else { continue };
         let finished = tool.result.as_ref().map_or(end, |r| r.time);
@@ -230,7 +232,7 @@ fn touch(files: &mut Vec<(String, Touch)>, call: &ev_protocol::ToolCall) {
 
 /// Splits a turn into model and tool stretches, merging tool calls that
 /// overlap, such as parallel subagents.
-fn stretches(out: &mut Vec<(Activity, i64)>, start: Time, end: Time, mut busy: Vec<(Time, Time)>) {
+fn stretches(out: &mut Vec<(Activity, i64)>, start: Time, end: Time, busy: &mut [(Time, Time)]) {
     busy.sort();
     let mut push = |activity: Activity, from: Time, to: Time| {
         let ms = (to - from).num_milliseconds();
@@ -243,7 +245,7 @@ fn stretches(out: &mut Vec<(Activity, i64)>, start: Time, end: Time, mut busy: V
         }
     };
     let mut cursor = start;
-    for (from, to) in busy {
+    for &(from, to) in busy.iter() {
         if to <= cursor {
             continue;
         }
@@ -361,7 +363,7 @@ mod tests {
             &mut out,
             at(0),
             at(20),
-            vec![(at(4), at(18)), (at(4), at(19))],
+            &mut [(at(4), at(18)), (at(4), at(19))],
         );
         assert_eq!(
             out,
