@@ -25,6 +25,10 @@ func TestMCPAuthority(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	entries, err := c.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	config := Config{MCPDir: dir, Dir: workspace}
 	for _, test := range []struct {
 		name, method, path, body, token string
@@ -52,12 +56,16 @@ func TestMCPAuthority(t *testing.T) {
 			if !test.trusted && strings.Contains(w.Body.String(), "literal-secret") {
 				t.Fatal("literal leaked")
 			}
+			// a fingerprint hashes literal values, which can be guessed offline.
+			if !test.trusted && strings.Contains(w.Body.String(), entries[0].Fingerprint) {
+				t.Fatal("fingerprint leaked")
+			}
 			if test.name == "local show" && !strings.Contains(w.Body.String(), "literal-secret") {
 				t.Fatal("show omitted definition")
 			}
 		})
 	}
-	entries, err := c.List(context.Background())
+	entries, err = c.List(context.Background())
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("mutation changed config: %v %v", entries, err)
 	}
