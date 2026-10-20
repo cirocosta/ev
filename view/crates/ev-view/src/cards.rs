@@ -1521,6 +1521,36 @@ pub fn capitalize(text: &str) -> String {
         .unwrap_or_default()
 }
 
+/// A temporary feed row while the model summarizes earlier context.
+pub fn compacting() -> AnyElement {
+    div()
+        .id("compacting-context")
+        .debug_selector(|| "compacting-context".into())
+        .flex()
+        .items_start()
+        .gap_2()
+        .py_2()
+        .text_size(px(theme::SMALL))
+        .text_color(theme::muted())
+        .child(crate::attention::dot(crate::attention::Mark::Running, None))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child("Compacting context")
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child("Summarizing earlier messages so the conversation can continue."),
+                ),
+        )
+        .into_any_element()
+}
+
 pub fn note(note: &Note) -> AnyElement {
     if let Note::Voice { voice, .. } = note
         && voice.action == ev_protocol::VOICE_UTTERANCE

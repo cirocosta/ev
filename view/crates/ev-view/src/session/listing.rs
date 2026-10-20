@@ -6,7 +6,7 @@ use ev_protocol::{Entry, Item};
 use gpui::{Context, ListOffset, Pixels, px};
 
 use super::rows::{Row, TestRow, find_run, row_entry, rows_with, shape, stream_rows, voice_rows};
-use super::{Key, SessionView, flip};
+use super::{Connection, Key, SessionView, flip};
 use crate::tools;
 
 impl SessionView {
@@ -64,6 +64,9 @@ impl SessionView {
             &self.streamed,
             &mut self.stream_markdown,
         ));
+        if let Some(row) = self.compacting_row() {
+            rows.push((row, 0));
+        }
         rows.extend(voice_rows(&self.transcript, &self.voice_lines));
         if reset {
             self.list.reset(rows.len());
@@ -91,6 +94,16 @@ impl SessionView {
             self.changing.forget();
             self.relayout_pane();
         }
+    }
+
+    /// Live activity is transient: never replay it as conversation history.
+    fn compacting_row(&self) -> Option<Row> {
+        if !self.replayed || self.connection != Connection::Live || self.activity != "compacting" {
+            return None;
+        }
+        let entry = self.transcript.entries.len().checked_sub(1)?;
+        let running = matches!(self.transcript.entries.get(entry), Some(Entry::Turn(turn)) if turn.end.is_none());
+        (running && self.folds.open.contains(&entry)).then_some(Row::Compacting(entry))
     }
 
     /// Has the list measure the rows in `range` again, now `new`. The
@@ -147,13 +160,13 @@ impl SessionView {
             &self.streamed,
             &mut self.stream_markdown,
         );
-        let voice = self.tail_start(|row| matches!(row, Row::Voice(..)));
+        let tail = self.tail_start(|row| matches!(row, Row::Compacting(_) | Row::Voice(..)));
         let start = self
             .rows
             .iter()
             .position(|(row, _)| matches!(row, Row::Stream(..)))
-            .unwrap_or(voice);
-        self.replace_tail(start, voice, new);
+            .unwrap_or(tail);
+        self.replace_tail(start, tail, new);
     }
 
     /// Measures the rows of the lines being spoken again: a line that
