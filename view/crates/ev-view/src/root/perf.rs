@@ -38,6 +38,10 @@ pub const CASES: &[Case] = &[
     // dragging the inspector's edge over the long session: each frame
     // lays the transcript out at a new width.
     Case::new("window.resize", 8_333, window_resize),
+    // the same drag beside 4 large answers: an answer in view is laid
+    // out whole at each new width (the live window, resized beside a
+    // 300 KB answer, drew 10 frames a second).
+    Case::new("window.resize_answers", 16_667, window_resize_answers),
     // keys typed in the box below 4 large answers, in the whole window:
     // the transcript above the box stays as it was drawn.
     Case::new("window.type", 8_333, window_type),
@@ -421,6 +425,19 @@ fn window_resize(cx: &mut App) -> Vec<Sample> {
     root.update(cx, |root, _| root.session = Some(session.clone()));
     let window = bench::window(cx, |_, _| root);
     bench::draw(cx, window);
+    drag_inspector(cx, window)
+}
+
+/// Frames as the reader drags the inspector's edge beside 4 large
+/// answers, the last of them in view.
+fn window_resize_answers(cx: &mut App) -> Vec<Sample> {
+    let (window, _) = answers_window(cx);
+    drag_inspector(cx, window)
+}
+
+/// Frames as the inspector's edge moves 4 pixels a frame, wider and
+/// back, then closes the window.
+fn drag_inspector(cx: &mut App, window: WindowHandle<Root>) -> Vec<Sample> {
     let from = crate::layout::INSPECTOR;
     let frames = (0..SCROLL_FRAMES)
         .map(|i| {
