@@ -5,6 +5,9 @@ use gpui::{Context, Div, Entity, InteractiveElement, Stateful, Styled, prelude::
 use super::SessionView;
 use crate::{cards, icons::Icon, theme};
 
+/// The side of a refresh button, which the title bar keeps room for.
+pub(super) const REFRESH: f32 = 24.;
+
 impl SessionView {
     pub(crate) fn refresh_label_button(
         id: &'static str,
@@ -22,7 +25,7 @@ impl SessionView {
             theme::faint(),
         )
         .debug_selector(move || id.into())
-        .size(px(24.))
+        .size(px(REFRESH))
         .p_0()
         .flex_none()
         .when(pending, |button| button.opacity(0.5).cursor_default())
