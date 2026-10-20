@@ -686,17 +686,7 @@ impl Root {
             }))
             .child(div().my_1().h(px(1.)).bg(theme::border()))
             .child(Self::menu_next(cx))
-            .children((s.status == SESSION_CLOSED).then(|| {
-                let key = key.clone();
-                div()
-                    .id("delete-session")
-                    .px_3()
-                    .py_1()
-                    .child("Delete...")
-                    .on_click(cx.listener(move |root, _, _, cx| {
-                        root.prepare_delete(vec![key.clone()], cx);
-                    }))
-            }));
+            .children((s.status == SESSION_CLOSED).then(|| Self::menu_delete(&key, cx)));
         Some(
             deferred(
                 anchored()
@@ -809,6 +799,24 @@ impl Root {
                     .text_size(px(META))
                     .text_color(theme::faint())
                     .child(hint),
+            )
+            .into_any_element()
+    }
+
+    /// The menu's last row on an archived session: deletes it for good,
+    /// after a confirmation.
+    fn menu_delete(key: &Key, cx: &mut Context<Self>) -> AnyElement {
+        let key = key.clone();
+        div()
+            .child(div().my_1().h(px(1.)).bg(theme::border()))
+            .child(
+                menu_row(format!("menu/{}/{}/delete", key.0, key.1))
+                    .text_color(theme::danger())
+                    .on_click(cx.listener(move |root, _, _, cx| {
+                        root.prepare_delete(vec![key.clone()], cx);
+                    }))
+                    .child(icons::icon(Icon::Trash, 13., theme::danger()))
+                    .child(div().flex_1().child("Delete...")),
             )
             .into_any_element()
     }

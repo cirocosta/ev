@@ -1,18 +1,14 @@
-//! Captured, irreversible deletion plans; network work never runs on the UI owner.
+//! Deleting archived sessions for good: a plan captured from the listing,
+//! a confirmation, and requests sent off the UI thread, children first.
 use super::listing::{Keys, Slot, configured_groups, is_child, nest, project_slots};
 use super::sidebar::Archive;
 use super::{Key, Root, archived, entries};
+use crate::cards::clickable;
 use crate::theme;
 use ev_client::{Client, SessionInfo};
-use gpui::{AnyElement, Context, ParentElement, Styled, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, ParentElement, Styled, div, prelude::*, px};
 use std::collections::HashSet;
-
-#[derive(Default, PartialEq, Eq)]
-pub(super) enum Execution {
-    #[default]
-    Idle,
-    Running,
-}
+use std::fmt::Write;
 
 #[derive(Clone)]
 struct Target {
@@ -20,17 +16,33 @@ struct Target {
     session: SessionInfo,
     client: Client,
 }
+
 #[derive(Clone)]
 pub(super) struct Confirmation {
     targets: Vec<Target>,
     workspace: bool,
-    dirty: bool,
+    /// The session whose workspace a server refused to remove, and why;
+    /// the next attempt discards that workspace's work, and only its.
+    dirty: Option<(Key, String)>,
+    running: bool,
 }
 
 impl Confirmation {
     fn toggle_workspace(&mut self) {
         self.workspace = !self.workspace;
-        self.dirty = false;
+        self.dirty = None;
+    }
+}
+
+/// What a deletion did: the sessions it removed, and the error that
+/// stopped it, with the session when its workspace was dirty.
+type Outcome = (Vec<Key>, Option<(Option<Key>, String)>);
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
     }
 }
 
@@ -112,11 +124,10 @@ impl Root {
 
     pub(super) fn prepare_delete(&mut self, roots: Vec<Key>, cx: &mut Context<Self>) {
         self.menu = None;
-        if self.deleting == Execution::Running {
+        if self.deletion.as_ref().is_some_and(|d| d.running) {
             return;
         }
-        let result = self.capture_delete(roots);
-        match result {
+        match self.capture_delete(roots) {
             Ok(targets) if !targets.is_empty() => {
                 if self.delete_blocked_by_drafts(&targets, cx) {
                     cx.notify();
@@ -126,7 +137,8 @@ impl Root {
                 self.deletion = Some(Confirmation {
                     targets,
                     workspace,
-                    dirty: false,
+                    dirty: None,
+                    running: false,
                 });
             }
             Ok(_) => (),
@@ -163,6 +175,19 @@ impl Root {
         for key in roots {
             visit(&key, &all, &mut active, &mut done, &mut out)?;
         }
+        // a live parent may follow its delegation again and start the
+        // child afresh.
+        let kept = |t: &Target| !out.iter().any(|o| o.key == t.key);
+        let live_parent = out.iter().any(|t| {
+            all.iter().any(|p| {
+                is_child((&t.key.0, &t.session), (&p.key.0, &p.session))
+                    && !archived(&p.session)
+                    && kept(p)
+            })
+        });
+        if live_parent {
+            return Err("Archive the parent session before deleting its subagent".into());
+        }
         Ok(out)
     }
 
@@ -182,99 +207,68 @@ impl Root {
     }
 
     fn execute_delete(&mut self, cx: &mut Context<Self>) {
-        let Some(plan) = self.deletion.take() else {
+        let Some(plan) = self.deletion.as_mut().filter(|p| !p.running) else {
             return;
         };
+        let plan = plan.clone();
         // drafts can change while the confirmation is open.
         if self.delete_blocked_by_drafts(&plan.targets, cx) {
-            self.deletion = Some(plan);
             cx.notify();
             return;
         }
-        self.deleting = Execution::Running;
+        if let Some(open) = &mut self.deletion {
+            open.running = true;
+        }
+        let task = cx.background_executor().spawn(async move {
+            let outcome = send_deletes(&plan);
+            (plan, outcome)
+        });
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut removed = Vec::new();
-                    let mut error = None;
-                    // preflight every target before the first irreversible request.
-                    for t in &plan.targets {
-                        match t.client.info() {
-                            Ok(info) if info.capabilities.iter().any(|c| c == "session-delete") => {
-                            }
-                            Ok(_) => {
-                                error = Some((
-                                    false,
-                                    format!(
-                                        "{}: upgrade server (session-delete required)",
-                                        t.key.0
-                                    ),
-                                ));
-                                break;
-                            }
-                            Err(e) => {
-                                error = Some((false, format!("{}: {e}", t.key.0)));
-                                break;
-                            }
-                        }
-                    }
-                    if error.is_none() {
-                        for t in &plan.targets {
-                            match t.client.delete_session(
-                                &t.key.1,
-                                plan.workspace && t.session.workspace.is_some(),
-                                plan.dirty,
-                            ) {
-                                Ok(()) => removed.push(t.key.clone()),
-                                Err(e) => {
-                                    error = Some((
-                                        e.code() == Some("workspace_dirty"),
-                                        format!(
-                                            "{}/{}: {e}; remaining parents kept",
-                                            t.key.0, t.key.1
-                                        ),
-                                    ));
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    (plan, removed, error)
-                })
-                .await;
-            let _ = this.update(cx, |root, cx| {
-                let (mut plan, removed, error) = result;
-                root.deleting = Execution::Idle;
-                for key in &removed {
-                    root.retained.remove(key);
-                    if root.selected.as_ref() == Some(key) {
-                        root.selected = None;
-                        root.session = None;
-                    }
-                }
-                if let Ok(machines) = &mut root.machines {
-                    for m in machines {
-                        if let Ok(sessions) = &mut m.sessions {
-                            sessions.retain(|s| {
-                                !removed.contains(&(m.server.machine.clone(), s.id.clone()))
-                            });
-                        }
-                    }
-                }
-                root.notice = Some(format!("Permanently deleted {} sessions", removed.len()));
-                if let Some((dirty, text)) = error {
-                    root.notice = Some(text);
-                    if dirty {
-                        plan.targets.retain(|t| !removed.contains(&t.key));
-                        plan.dirty = true;
-                        root.deletion = Some(plan);
-                    }
-                }
-                cx.notify();
-            });
+            let (plan, outcome) = task.await;
+            let _ = this.update(cx, |root, cx| root.deleted(plan, outcome, cx));
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Drops what the deletion removed from the window, and reopens the
+    /// confirmation when a dirty workspace stopped it.
+    fn deleted(
+        &mut self,
+        mut plan: Confirmation,
+        (removed, error): Outcome,
+        cx: &mut Context<Self>,
+    ) {
+        self.deletion = None;
+        for key in &removed {
+            self.retained.remove(key);
+            if self.selected.as_ref() == Some(key) {
+                self.selected = None;
+                self.session = None;
+            }
+        }
+        if let Ok(machines) = &mut self.machines {
+            for m in machines {
+                if let Ok(sessions) = &mut m.sessions {
+                    sessions
+                        .retain(|s| !removed.contains(&(m.server.machine.clone(), s.id.clone())));
+                }
+            }
+        }
+        self.notice = Some(format!(
+            "Deleted {}",
+            count(removed.len(), "session", "sessions")
+        ));
+        match error {
+            Some((Some(key), text)) => {
+                plan.targets.retain(|t| !removed.contains(&t.key));
+                plan.dirty = Some((key, text));
+                plan.running = false;
+                self.deletion = Some(plan);
+            }
+            Some((None, text)) => self.notice = Some(text),
+            None => (),
+        }
         cx.notify();
     }
 
@@ -285,29 +279,230 @@ impl Root {
             .iter()
             .filter(|t| t.session.workspace.is_some())
             .count();
-        let children = plan
-            .targets
-            .iter()
-            .filter(|t| t.session.parent.is_some())
-            .count();
-        let label = if plan.dirty {
-            "Discard local changes and commits not known on a remote, then permanently delete"
-        } else {
-            "Permanently delete"
+        let title = match plan.targets.len() {
+            1 => "Delete this archived session?".to_string(),
+            n => format!("Delete {n} archived sessions?"),
         };
-        Some(div().absolute().inset_0().flex().items_center().justify_center().occlude()
-            .child(div().w(px(480.)).p_4().rounded_lg().bg(theme::raised()).text_color(theme::text()).flex().flex_col().gap_3()
-                .child(format!("Permanently delete {} archived sessions ({} subagents, including other machines)?", plan.targets.len(), children))
-                .child("History and attachments cannot be recovered. Children are deleted first. A failure keeps remaining parents.")
-                .child(div().id("delete-workspace")
-                    .cursor_pointer()
-                    .child(format!("[{}] Remove {} managed workspaces (not shared or unowned directories)", if plan.workspace { "x" } else { " " }, managed))
-                    .on_click(cx.listener(|root, _, _, cx| { if let Some(p) = &mut root.deletion { p.toggle_workspace(); } cx.notify(); })))
-                .children(plan.dirty.then(|| div().child("Workspace has local changes or commits not known on a remote. Cancel to view history, uncheck workspace removal to keep files, or discard these changes irreversibly. Force does not bypass ownership or sharing checks.")))
-                .child(div().id("confirm-delete").cursor_pointer().child(label).on_click(cx.listener(|root, _, window, cx| { root.focus.focus(window); root.execute_delete(cx); })))
-                .child(div().id("cancel-delete").cursor_pointer().child("Cancel").on_click(cx.listener(|root, _, _, cx| { root.deletion = None; cx.notify(); }))))
-            .into_any_element())
+        let body = div()
+            .px_6()
+            .pt_5()
+            .pb_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(muted(describe(plan)))
+            .children((managed > 0).then(|| Self::workspace_choice(plan, managed, cx)))
+            .children(plan.dirty.clone().map(|(_, reason)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_size(px(12.5))
+                    .child(div().text_color(theme::danger()).child(reason))
+                    .child(muted(
+                        "Delete again to discard that work, or turn off workspace \
+                         removal to keep the files."
+                            .into(),
+                    ))
+            }));
+        let dialog = div()
+            .id("delete-dialog")
+            .occlude()
+            .w(px(440.))
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_lg()
+            .text_color(theme::text())
+            .child(body)
+            .child(Self::dialog_footer(plan, cx));
+        Some(
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(backdrop())
+                    .occlude()
+                    .child(dialog),
+            )
+            .with_priority(4)
+            .into_any_element(),
+        )
     }
+
+    fn dialog_footer(plan: &Confirmation, cx: &mut Context<Self>) -> gpui::Div {
+        let label = match (plan.running, plan.dirty.is_some()) {
+            (true, _) => "Deleting...",
+            (false, true) => "Discard and delete",
+            (false, false) => "Delete",
+        };
+        div()
+            .px_6()
+            .py_3()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .rounded_b(px(12.))
+            .border_t_1()
+            .border_color(theme::border())
+            .bg(theme::panel())
+            .child(
+                crate::notify::button("delete-cancel".into(), "Cancel", false, false)
+                    .h(px(30.))
+                    .px_3()
+                    .text_size(px(13.))
+                    .when(!plan.running, |b| {
+                        b.on_click(cx.listener(|root, _, _, cx| {
+                            root.deletion = None;
+                            cx.notify();
+                        }))
+                    }),
+            )
+            .child(
+                clickable("delete-confirm")
+                    .h(px(30.))
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.))
+                    .bg(theme::danger())
+                    .text_color(theme::on_attention())
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(plan.running, |b| b.opacity(0.6))
+                    .when(!plan.running, |b| {
+                        b.hover(|b| b.opacity(0.88))
+                            .on_click(cx.listener(|root, _, window, cx| {
+                                root.focus.focus(window);
+                                root.execute_delete(cx);
+                            }))
+                    })
+                    .child(label),
+            )
+    }
+
+    fn workspace_choice(plan: &Confirmation, managed: usize, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                clickable("delete-workspace")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(13.))
+                    .when(!plan.running, |b| {
+                        b.on_click(cx.listener(|root, _, _, cx| {
+                            if let Some(p) = &mut root.deletion {
+                                p.toggle_workspace();
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    .child(crate::notify::center::switch(plan.workspace))
+                    .child(format!(
+                        "Also remove {}",
+                        count(managed, "managed workspace", "managed workspaces")
+                    )),
+            )
+            .child(muted(
+                "Only directories ev created for these sessions; repository caches stay. \
+                 ev refuses a workspace another session still uses."
+                    .into(),
+            ))
+            .into_any_element()
+    }
+}
+
+/// Checks every server first, then deletes in order, stopping at the
+/// first failure.
+fn send_deletes(plan: &Confirmation) -> Outcome {
+    let mut checked = HashSet::new();
+    for t in &plan.targets {
+        if !checked.insert(&t.key.0) {
+            continue;
+        }
+        match t.client.info() {
+            Ok(info) if info.capabilities.iter().any(|c| c == "session-delete") => {}
+            Ok(_) => {
+                let text = format!("Upgrade ev on {} to delete sessions there", t.key.0);
+                return (Vec::new(), Some((None, text)));
+            }
+            Err(e) => return (Vec::new(), Some((None, format!("{}: {e}", t.key.0)))),
+        }
+    }
+    let mut removed = Vec::new();
+    for t in &plan.targets {
+        let workspace = plan.workspace && t.session.workspace.is_some();
+        let force = plan.dirty.as_ref().is_some_and(|(key, _)| key == &t.key);
+        if let Err(e) = t.client.delete_session(&t.key.1, workspace, force) {
+            let dirty = (e.code() == Some("workspace_dirty")).then(|| t.key.clone());
+            let name = match t.session.display_title() {
+                "" => t.key.1.as_str(),
+                title => title,
+            };
+            return (removed, Some((dirty, format!("{name}: {e}"))));
+        }
+        removed.push(t.key.clone());
+    }
+    (removed, None)
+}
+
+/// What the deletion removes, in a sentence or two.
+fn describe(plan: &Confirmation) -> String {
+    let mut about = "Its history and attachments are removed for good.".to_string();
+    let children = plan
+        .targets
+        .iter()
+        .filter(|t| t.session.parent.is_some())
+        .count();
+    if children == 0 {
+        return about;
+    }
+    let machines = plan
+        .targets
+        .iter()
+        .map(|t| &t.key.0)
+        .collect::<HashSet<_>>()
+        .len();
+    let _ = write!(
+        about,
+        " This includes {}, deleted first",
+        count(children, "subagent", "subagents")
+    );
+    if machines > 1 {
+        let _ = write!(about, ", on {machines} machines");
+    }
+    about.push_str("; if one fails, the rest are kept.");
+    about
+}
+
+fn muted(text: String) -> gpui::Div {
+    div()
+        .text_size(px(12.5))
+        .text_color(theme::muted())
+        .child(text)
+}
+
+/// The dim layer under a dialog.
+fn backdrop() -> gpui::Rgba {
+    let mut c = gpui::rgb(0x0000_0000);
+    c.a = if theme::is_dark() { 0.45 } else { 0.18 };
+    c
 }
 
 #[cfg(test)]
@@ -342,19 +537,38 @@ mod tests {
             let mut plan = Confirmation {
                 targets: Vec::new(),
                 workspace,
-                dirty: true,
+                dirty: Some((("mac".into(), "a".into()), "dirty".into())),
+                running: false,
             };
             plan.toggle_workspace();
             assert_eq!(plan.workspace, !workspace);
-            assert!(!plan.dirty);
+            assert!(plan.dirty.is_none());
         }
-        let mut plan = Confirmation {
-            targets: Vec::new(),
-            workspace: true,
-            dirty: false,
-        };
-        plan.toggle_workspace();
-        assert!(!plan.workspace);
+    }
+
+    #[gpui::test]
+    fn live_parent_blocks_child(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::root::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            let sessions = [
+                target("mac", "parent", None, "idle").session,
+                target("mac", "child", Some("parent"), "closed").session,
+            ];
+            root.machines = Ok(super::super::fixture::listing(sessions.into_iter()));
+            root
+        });
+        root.update(cx, |root, cx| {
+            root.prepare_delete(vec![("mac".into(), "child".into())], cx);
+            assert!(root.deletion.is_none());
+            assert!(root.notice.as_ref().unwrap().contains("parent"));
+        });
     }
 
     #[gpui::test]
@@ -390,7 +604,7 @@ mod tests {
             root.retained.insert(key.clone(), view.clone());
             root.prepare_delete(vec![key.clone()], cx);
             assert!(root.deletion.is_none());
-            assert!(root.deleting == Execution::Idle);
+            assert!(root.deletion.as_ref().is_none_or(|d| !d.running));
             assert!(root.notice.as_ref().unwrap().contains("file drafts"));
             root.retained.clear();
             root.prepare_delete(vec![key.clone()], cx);
@@ -398,7 +612,7 @@ mod tests {
             // a draft appeared after confirmation opened.
             root.retained.insert(key.clone(), view.clone());
             root.execute_delete(cx);
-            assert!(root.deleting == Execution::Idle);
+            assert!(root.deletion.as_ref().is_none_or(|d| !d.running));
             assert!(root.deletion.is_some());
             assert!(root.retained.contains_key(&key));
             assert_eq!(
@@ -537,8 +751,8 @@ mod tests {
             let plan = root.deletion.as_ref().unwrap();
             assert_eq!(plan.targets.len(), 1);
             assert!(!plan.workspace);
-            assert!(!plan.dirty);
-            assert!(root.deleting == Execution::Idle);
+            assert!(plan.dirty.is_none());
+            assert!(root.deletion.as_ref().is_none_or(|d| !d.running));
             assert_eq!(
                 root.machines.as_ref().unwrap()[0]
                     .sessions
@@ -572,8 +786,8 @@ mod tests {
             let plan = root.deletion.as_ref().unwrap();
             assert_eq!(plan.targets.len(), 1);
             assert!(plan.workspace);
-            assert!(!plan.dirty);
-            assert!(root.deleting == Execution::Idle);
+            assert!(plan.dirty.is_none());
+            assert!(root.deletion.as_ref().is_none_or(|d| !d.running));
             assert_eq!(
                 root.machines.as_ref().unwrap()[0]
                     .sessions

@@ -124,8 +124,8 @@ pub struct Root {
     /// An action that takes control from another client, armed by a
     /// first click.
     armed: Option<(Key, card::Act)>,
+    /// The deletion being confirmed or sent.
     deletion: Option<delete::Confirmation>,
-    deleting: delete::Execution,
     /// Actions on their way.
     sending: HashSet<(Key, card::Act)>,
     /// The fastest frame interval the dots drawn last asked for, and the
@@ -297,7 +297,6 @@ impl Root {
             placing: None,
             armed: None,
             deletion: None,
-            deleting: delete::Execution::Idle,
             sending: HashSet::new(),
             frames: Cell::new(None),
             breath: None,

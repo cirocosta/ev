@@ -40,6 +40,7 @@ impl Render for Root {
         let sidebar = AnyView::from(self.sidebar_view.clone()).cached(style);
         let menu = self.menu(cx);
         let placing = self.placing_menu(cx);
+        let deletion = self.delete_dialog(cx);
         let bell = crate::notify::center::bell_bounds(width);
         self.show_meter(cx);
         div()
@@ -99,6 +100,7 @@ impl Render for Root {
             .children(self.editing.as_ref().map(|e| e.editor.clone()))
             .children(menu)
             .children(placing)
+            .children(deletion)
             .when(crate::perf::tracing(), |root| {
                 // painted after everything else, so it ends the frame.
                 root.child(
