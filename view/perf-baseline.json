@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally; editor.type, editor.scroll, editor.visual_block, editor.block_delete, editor.block_undo and editor.block_redo re-recorded at load 2.53 after 13/20 px editor type (29% more rows in view; at the old metrics the frame allocates as before)",
   "cases": {
     "changes.open": {
       "p50_us": 2731,
@@ -140,28 +140,28 @@
       "allocs": 41604
     },
     "editor.block_delete": {
-      "p50_us": 2198,
-      "p95_us": 2388,
-      "p99_us": 0,
-      "max_us": 2388,
+      "p50_us": 2848,
+      "p95_us": 3124,
+      "p99_us": 3124,
+      "max_us": 3124,
       "samples": 20,
-      "allocs": 21314
+      "allocs": 21578
     },
     "editor.block_redo": {
-      "p50_us": 1179,
-      "p95_us": 1303,
-      "p99_us": 0,
-      "max_us": 1303,
+      "p50_us": 1570,
+      "p95_us": 1693,
+      "p99_us": 1693,
+      "max_us": 1693,
       "samples": 20,
-      "allocs": 838
+      "allocs": 1027
     },
     "editor.block_undo": {
-      "p50_us": 1260,
-      "p95_us": 1321,
-      "p99_us": 0,
-      "max_us": 1321,
+      "p50_us": 1643,
+      "p95_us": 1719,
+      "p99_us": 1719,
+      "max_us": 1719,
       "samples": 20,
-      "allocs": 839
+      "allocs": 1023
     },
     "editor.long_line_map": {
       "p50_us": 3923,
@@ -172,28 +172,28 @@
       "allocs": 13
     },
     "editor.scroll": {
-      "p50_us": 276,
-      "p95_us": 285,
-      "p99_us": 0,
-      "max_us": 308,
+      "p50_us": 362,
+      "p95_us": 377,
+      "p99_us": 408,
+      "max_us": 416,
       "samples": 200,
-      "allocs": 578
+      "allocs": 693
     },
     "editor.type": {
-      "p50_us": 261,
-      "p95_us": 273,
-      "p99_us": 0,
-      "max_us": 298,
+      "p50_us": 350,
+      "p95_us": 366,
+      "p99_us": 383,
+      "max_us": 389,
       "samples": 200,
-      "allocs": 575
+      "allocs": 694
     },
     "editor.visual_block": {
-      "p50_us": 298,
-      "p95_us": 312,
-      "p99_us": 0,
-      "max_us": 625,
+      "p50_us": 389,
+      "p95_us": 414,
+      "p99_us": 437,
+      "max_us": 1253,
       "samples": 200,
-      "allocs": 620
+      "allocs": 745
     },
     "explorer.badges": {
       "p50_us": 2522,
