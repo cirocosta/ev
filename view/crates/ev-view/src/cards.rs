@@ -668,9 +668,17 @@ pub fn tool(
             card = card.child(
                 mcp_copy_controls(key, result.is_some(), view).children(page.map(
                     |(label, url)| {
-                        let url = url.clone();
+                        let (url, keyed) = (url.clone(), url.clone());
                         link_button(hashed("mcp-link", key))
                             .text_xs()
+                            .focusable()
+                            .tab_index(0)
+                            .on_key_down(move |event, _, cx| {
+                                if setup_toggle_key(&event.keystroke.key) {
+                                    cx.stop_propagation();
+                                    cx.open_url(&keyed);
+                                }
+                            })
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 cx.open_url(&url);
