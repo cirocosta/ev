@@ -266,6 +266,8 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("GET /v1/machine", h.report)
 	mux.HandleFunc("GET /v1/projects", h.projects)
 	mux.HandleFunc("GET /v1/projects/{alias}", h.project)
+	mux.HandleFunc("PUT /v1/projects/{alias}", h.mutateProject)
+	mux.HandleFunc("DELETE /v1/projects/{alias}", h.mutateProject)
 	mux.HandleFunc("POST /v1/project-sessions", h.createProject)
 	mux.HandleFunc("POST /v1/sessions", h.create)
 	mux.HandleFunc("GET /v1/sessions", h.list)
@@ -360,7 +362,7 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 	}
 	capabilities := []string{"session-delete"}
 	if h.config.ProjectSettings != "" {
-		capabilities = append(capabilities, "projects")
+		capabilities = append(capabilities, "projects", "project-management")
 	}
 	reply(
 		w,
