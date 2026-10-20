@@ -19,7 +19,10 @@ import (
 )
 
 const (
-	maxFrameBytes  = 1 << 20
+	// maxFrameBytes bounds one stream-json line; the Claude Code CLI
+	// puts a whole message or tool result on one line, so this only
+	// stops a runaway process, and a session log could not hold more.
+	maxFrameBytes  = 64 << 20
 	initializeID   = "ev-initialize"
 	frameQueueSize = 256
 	frameQueueWait = 5 * time.Second
@@ -194,10 +197,13 @@ func readFrames(
 ) {
 	defer close(frames)
 	defer cancel()
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 4096), maxFrameBytes)
-	for scanner.Scan() {
-		raw := append([]byte(nil), scanner.Bytes()...)
+	lines := bufio.NewReaderSize(reader, 64<<10)
+	for {
+		raw, err := readLine(lines)
+		if err != nil {
+			result <- err
+			return
+		}
 		var frame struct {
 			Type      string `json:"type"`
 			RequestID string `json:"request_id"`
@@ -215,11 +221,36 @@ func readFrames(
 			return
 		}
 	}
-	if scanner.Err() != nil {
-		result <- fmt.Errorf("read Claude output (maximum frame %d bytes): %w", maxFrameBytes, scanner.Err())
-		return
+}
+
+// readLine returns the next line of r without its newline, in a slice of
+// its own. A line longer than r's buffer is gathered in pieces, so its
+// size is bounded only by maxFrameBytes.
+func readLine(r *bufio.Reader) ([]byte, error) {
+	piece, err := r.ReadSlice('\n')
+	line := append([]byte(nil), piece...)
+	for err == bufio.ErrBufferFull {
+		if len(line) > maxFrameBytes {
+			return nil, fmt.Errorf(
+				"claude output line exceeds %d MiB; ask for smaller tool output and retry",
+				maxFrameBytes>>20,
+			)
+		}
+		piece, err = r.ReadSlice('\n')
+		line = append(line, piece...)
 	}
-	result <- errors.New("claude exited without a result; check authentication with claude auth status")
+	if err == nil {
+		return line[:len(line)-1], nil
+	}
+	if !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("read Claude output: %w", err)
+	}
+	if len(line) > 0 {
+		return line, nil
+	}
+	return nil, errors.New(
+		"claude exited without a result; check authentication with claude auth status",
+	)
 }
 
 func queueFrame(ctx context.Context, frames chan<- []byte, raw []byte) error {

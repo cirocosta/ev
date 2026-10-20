@@ -12,6 +12,7 @@ import (
 	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 // protocol follows the stream-json frames of one Claude Code run: it
@@ -210,7 +211,9 @@ func (p *protocol) block(f protocolFrame, b protocolBlock, id blockIdentity) err
 				Message: llm.Message{
 					Role:       llm.Tool,
 					ToolCallID: b.ToolUseID,
-					Text:       resultText(b.Content),
+					// cut like a native tool result, so a large output
+					// does not crowd the log or the next turn.
+					Text: tool.Cap(resultText(b.Content)),
 				},
 				Failed: b.IsError,
 			},

@@ -3,6 +3,8 @@ package claude
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 // transportHost is a quiet host with a fixed conversation.
@@ -115,11 +118,6 @@ IFS= read -r unexpected
 		{"missing result", fakeInitialize + "exit 0\n", "without a result"},
 		{"malformed", fakeInitialize + "printf 'not-json\\n'\n", "malformed"},
 		{"truncated", fakeInitialize + `printf '{"type":'` + "\n", "malformed"},
-		{
-			"oversized",
-			fakeInitialize + `printf '"'; head -c 1100000 /dev/zero | tr '\000' a; printf '"\n'` + "\n",
-			"maximum frame",
-		},
 		{"stderr", fakeInitialize + "printf SECRET >&2\nexit 1\n", "without a result"},
 	}
 	for _, tt := range tests {
@@ -135,6 +133,70 @@ IFS= read -r unexpected
 			}
 		})
 	}
+}
+
+// fakeLongLine prints a frame whose string field holds n copies of c.
+func fakeLongLine(prefix string, n int, c, suffix string) string {
+	return fmt.Sprintf(
+		"printf '%%s' '%s'; head -c %d /dev/zero | tr '\\000' %s; printf '%%s\\n' '%s'\n",
+		prefix, n, c, suffix,
+	)
+}
+
+func TestRunnerReadsLongLines(t *testing.T) {
+	const size = 3 << 20
+	body := fakeInitialize +
+		fakeLongLine(
+			`{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"`,
+			size,
+			"a",
+			`"}]}}`,
+		) +
+		`printf '%s\n' '{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"cat big"}}]}}'
+` +
+		fakeLongLine(
+			`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"`,
+			size,
+			"b",
+			`"}]}}`,
+		) +
+		fakeResult
+	h := &protocolHost{}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := fakeRuntime(t, body).Run(ctx, runIn(t.TempDir(), h)); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.records) != 3 {
+		t.Fatalf("recorded %d messages; want 3", len(h.records))
+	}
+	if text := h.records[0].Text; len(text) != size || strings.Trim(text, "a") != "" {
+		t.Fatalf("assistant text has %d bytes; want %d", len(text), size)
+	}
+	result := h.records[2]
+	if result.Role != llm.Tool || result.Text != tool.Cap(strings.Repeat("b", size)) {
+		t.Fatalf("tool result has %d bytes; want it cut like a native result", len(result.Text))
+	}
+}
+
+func TestReaderBoundsLine(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	frames := make(chan []byte, 1)
+	result := make(chan error, 1)
+	endless := io.MultiReader(strings.NewReader(`{"text":"`), zeros{})
+	readFrames(ctx, endless, frames, result, func(string) {}, cancel)
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "exceeds 64 MiB") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// zeros is an endless reader of zero bytes.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 func TestRunnerMissingExecutable(t *testing.T) {
