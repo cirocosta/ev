@@ -256,6 +256,7 @@ impl State {
             );
         }
         self.session = (**session).clone();
+        self.session.created.get_or_insert(e.time);
         Ok(())
     }
 
