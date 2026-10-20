@@ -67,6 +67,18 @@ pub const CASES: &[Case] = &[
     // the frame in which a streamed answer of some 20 KB lands as its
     // message and is laid out whole: a hitch live (17 ms in the app).
     Case::new("session.settle", 50_000, session_settle),
+    // every frame from the one in which an answer lands until its column
+    // stops asking for more: a streamed block of some 25 KB, as a model
+    // writes in 30 s, and a 300 KB answer of prose, code, tables and
+    // diagrams.
+    Case::new("session.settle_25k", 16_667, |cx| {
+        settle_frames(cx, &streamed_block(25 * 1024), SETTLES)
+    }),
+    Case::new("session.settle_300k", 16_667, |cx| {
+        settle_frames(cx, &big_answer(300 * 1024), BIG_SETTLES)
+    }),
+    // the first frame of a session that holds that 300 KB answer.
+    Case::new("session.open_300k", 50_000, session_open_300k),
     // each frame that opens the timeline lays out what it has time for:
     // about 7 ms the frame, over some ten frames on this session.
     Case::new("timeline.first_frame", 8_333, timeline_first_frame).allocs_ungated(),
@@ -684,47 +696,200 @@ fn session_stream(cx: &mut App) -> Vec<Sample> {
 /// message, which lays the whole answer out once: the streamed rows
 /// measured only the blocks in view.
 fn session_settle(cx: &mut App) -> Vec<Sample> {
+    settles(cx, &long_answer(30), SETTLES)
+        .into_iter()
+        .map(|frames| frames[0])
+        .collect()
+}
+
+/// Every frame from the one in which `answer` lands until its column
+/// stops asking for frames, in `windows` windows.
+fn settle_frames(cx: &mut App, answer: &str, windows: usize) -> Vec<Sample> {
+    settles(cx, answer, windows).concat()
+}
+
+/// For each of `windows` windows: `answer` streams into the running turn
+/// of the long session, then lands as its message; the frames from the
+/// one that applies the message until no column asks for another.
+fn settles(cx: &mut App, answer: &str, windows: usize) -> Vec<Vec<Sample>> {
     let (events, turn, last) = streaming_session();
-    let answer = long_answer(30);
     let event = |body: serde_json::Value| -> Event {
         let mut v = body;
         v["time"] = last.to_rfc3339().into();
         serde_json::from_value(v).unwrap()
     };
-    let mut frames = Vec::new();
-    for _ in 0..SETTLES {
-        let window = open(cx, &events);
-        bench::draw(cx, window);
-        for (at, chunk) in answer.as_bytes().chunks(4096).enumerate() {
-            let offset = at * 4096;
-            let delta = String::from_utf8_lossy(chunk).into_owned();
-            let frame = event(json!({
-                "type": "text",
-                "text": {"turn": turn, "offset": offset, "delta": delta},
+    (0..windows)
+        .map(|_| {
+            let window = open(cx, &events);
+            bench::draw(cx, window);
+            for (at, chunk) in answer.as_bytes().chunks(4096).enumerate() {
+                let offset = at * 4096;
+                let delta = String::from_utf8_lossy(chunk).into_owned();
+                let frame = event(json!({
+                    "type": "text",
+                    "text": {"turn": turn, "offset": offset, "delta": delta},
+                }));
+                window
+                    .update(cx, |view, _, cx| {
+                        view.apply(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
+                    })
+                    .unwrap();
+                bench::draw(cx, window);
+            }
+            crate::markdown::column::asked();
+            let landed = event(json!({
+                "seq": events.len() as u64 + 1,
+                "type": "message",
+                "message": {"role": "assistant", "text": answer},
             }));
+            let start = Timer::start();
             window
                 .update(cx, |view, _, cx| {
-                    view.apply(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
+                    view.apply(vec![Followed::Signal(Signal::Event(Box::new(landed)))], cx);
                 })
                 .unwrap();
             bench::draw(cx, window);
-        }
-        let landed = event(json!({
-            "seq": events.len() as u64 + 1,
-            "type": "message",
-            "message": {"role": "assistant", "text": &answer},
-        }));
+            let mut frames = vec![start.stop()];
+            frames.extend(asked_frames(cx, window));
+            bench::close(cx, window);
+            frames
+        })
+        .collect()
+}
+
+/// The frames that answer columns ask for, as GPUI would draw them: each
+/// notifies the transcript's pane, until a frame asks for no more.
+fn asked_frames(cx: &mut App, window: WindowHandle<SessionView>) -> Vec<Sample> {
+    let mut frames = Vec::new();
+    while crate::markdown::column::asked() && frames.len() < MAX_ASKED {
         let start = Timer::start();
         window
-            .update(cx, |view, _, cx| {
-                view.apply(vec![Followed::Signal(Signal::Event(Box::new(landed)))], cx);
-            })
+            .update(cx, |view, _, cx| view.panes.redraw_transcript(cx))
             .unwrap();
-        bench::draw(cx, window);
-        frames.push(start.stop());
-        bench::close(cx, window);
+        frames.push(start.stop() + bench::draw(cx, window));
     }
     frames
+}
+
+/// A bound on the frames a settle may ask for, should a column never
+/// stop asking.
+const MAX_ASKED: usize = 600;
+
+/// The first frame of a few windows on a session whose answer is 300 KB.
+fn session_open_300k(cx: &mut App) -> Vec<Sample> {
+    let events = big_session();
+    bench::first_frames(cx, FIRST_FRAMES, |cx| session_view(cx, &events))
+}
+
+/// A session of one turn whose answer is 300 KB.
+pub(crate) fn big_session() -> Vec<Event> {
+    super::fixture::answer_session(1, &big_answer(300 * 1024))
+}
+
+/// Windows of `session.settle_300k`, each slow to stream into.
+const BIG_SETTLES: usize = 4;
+
+/// Words of the answers a fake model writes.
+const WORDS: &[&str] = &[
+    "the",
+    "quick",
+    "brown",
+    "fox",
+    "jumps",
+    "over",
+    "the",
+    "lazy",
+    "dog",
+    "while",
+    "`code`",
+    "and",
+    "**bold**",
+    "text",
+    "stream",
+    "into",
+    "the",
+    "transcript",
+    "as",
+    "a",
+    "long",
+    "markdown",
+    "answer",
+    "with",
+    "lists",
+    "and",
+    "paragraphs",
+];
+
+/// A block of about `size` bytes as a model streams it for 30 s: short
+/// phrases run into long paragraphs, with a short list after every 40.
+fn streamed_block(size: usize) -> String {
+    let mut text = String::new();
+    let mut i = 0;
+    while text.len() < size {
+        for k in 0..6 {
+            text.push_str(WORDS[(i + k) % WORDS.len()]);
+            text.push(' ');
+        }
+        if i % 40 == 39 {
+            text.push_str("\n\n- a list item with `inline code`\n- another item\n\n");
+        }
+        i += 1;
+    }
+    text
+}
+
+/// An answer of about `size` bytes: sections of prose with short lists,
+/// 30-line code blocks, 25-row tables, and up to 4 diagrams.
+fn big_answer(size: usize) -> String {
+    let mut answer = String::new();
+    let mut i = 0;
+    while answer.len() < size {
+        match i % 12 {
+            0 => {
+                let _ = write!(answer, "## Section {i}\n\n");
+            }
+            3 => {
+                answer.push_str("```rust\n");
+                for j in 0..30 {
+                    let _ = writeln!(
+                        answer,
+                        "fn step_{i}_{j}(x: u64) -> u64 {{ x.wrapping_mul({}) ^ 0x{i:x} }}",
+                        j + 3
+                    );
+                }
+                answer.push_str("```\n\n");
+            }
+            6 => {
+                answer.push_str("| name | size | status | note |\n|---|---:|---|---|\n");
+                for j in 0..25 {
+                    let _ = writeln!(
+                        answer,
+                        "| row{j} | {} | ok | `cell {i}.{j}` with text |",
+                        j * 37
+                    );
+                }
+                answer.push('\n');
+            }
+            9 if i < 40 => {
+                answer.push_str("```mermaid\nflowchart TD\n");
+                for j in 0..12 {
+                    let _ = writeln!(answer, "  A{j}[step {j}] --> A{}[step {}]", j + 1, j + 1);
+                }
+                answer.push_str("```\n\n");
+            }
+            _ => {
+                for m in 0..80 {
+                    if m > 0 {
+                        answer.push(' ');
+                    }
+                    answer.push_str(WORDS[(i + m) % WORDS.len()]);
+                }
+                answer.push_str("\n\n- item `a`\n- item **b**\n\n");
+            }
+        }
+        i += 1;
+    }
+    answer
 }
 
 /// Answers that land in `session.settle`, each in a window of its own.
