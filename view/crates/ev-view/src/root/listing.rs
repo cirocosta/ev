@@ -100,11 +100,11 @@ pub(super) fn shells_noun(n: usize) -> &'static str {
 pub fn machine_projects<'a>(
     machine: &'a str,
     sessions: &'a [SessionInfo],
-    page: &'a [SessionInfo],
+    page: &[&'a SessionInfo],
 ) -> Vec<(String, Vec<&'a SessionInfo>)> {
     let all: Vec<Entry> = sessions.iter().map(|s| (machine, s)).collect();
     let keys = Keys::new(&all);
-    let page: Vec<Entry> = page.iter().map(|s| (machine, s)).collect();
+    let page: Vec<Entry> = page.iter().map(|&s| (machine, s)).collect();
     by_project(&page, &keys)
         .into_iter()
         .map(|(key, members)| {

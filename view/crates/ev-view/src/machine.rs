@@ -28,6 +28,7 @@ use crate::theme;
 const WINDOW: Duration = Duration::from_secs(120);
 /// How many samples a sparkline shows: one per 2px of its width.
 const SLOTS: usize = 40;
+/// How many sessions one page of the list shows.
 const SESSION_PAGE_SIZE: usize = 25;
 
 /// One answer of the machine.
@@ -295,7 +296,7 @@ impl MachineView {
         }
         let now = chrono::Utc::now().fixed_offset();
         let page = session_page(sessions, self.session_page);
-        let mut list = list.child(self.session_pager(sessions.len(), "top", cx));
+        let mut list = list.children(self.session_pager(sessions.len(), "top", cx));
         for (name, members) in machine_projects(&self.machine, sessions, &page) {
             list = list.child(
                 div()
@@ -323,15 +324,20 @@ impl MachineView {
                 list = list.child(self.session_row(s, now, cx));
             }
         }
-        list.child(self.session_pager(sessions.len(), "bottom", cx))
+        list.children(self.session_pager(sessions.len(), "bottom", cx))
     }
 
+    /// The range shown and buttons to the pages around it; nothing when
+    /// every session fits on one page.
     fn session_pager(
         &self,
         total: usize,
         position: &str,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> Option<gpui::Stateful<Div>> {
+        if total <= SESSION_PAGE_SIZE {
+            return None;
+        }
         let page = self.session_page.min(last_session_page(total));
         let start = page * SESSION_PAGE_SIZE;
         let mut row = div()
@@ -346,11 +352,8 @@ impl MachineView {
             .when(position == "top", |row| {
                 row.anchor_scroll(Some(self.sessions_anchor.clone()))
             });
-        if total <= SESSION_PAGE_SIZE {
-            return row;
-        }
         row = row.child(format!(
-            "{}-{} of {} conversations",
+            "{}-{} of {} sessions",
             start + 1,
             (start + SESSION_PAGE_SIZE).min(total),
             total
@@ -386,7 +389,7 @@ impl MachineView {
                 .child(label),
             );
         }
-        row
+        Some(row)
     }
 
     /// A session as the sidebar shows it: a status mark, the title, and
@@ -678,15 +681,13 @@ fn last_session_page(total: usize) -> usize {
     total.saturating_sub(1) / SESSION_PAGE_SIZE
 }
 
-fn session_page(sessions: &[SessionInfo], page: usize) -> Vec<SessionInfo> {
+/// One page of sessions, most recently updated first.
+fn session_page(sessions: &[SessionInfo], page: usize) -> Vec<&SessionInfo> {
     let mut sorted: Vec<_> = sessions.iter().collect();
     sorted.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
-    sorted
-        .into_iter()
-        .skip(page.min(last_session_page(sessions.len())) * SESSION_PAGE_SIZE)
-        .take(SESSION_PAGE_SIZE)
-        .cloned()
-        .collect()
+    let start = page.min(last_session_page(sessions.len())) * SESSION_PAGE_SIZE;
+    sorted.truncate(start + SESSION_PAGE_SIZE);
+    sorted.split_off(start.min(sorted.len()))
 }
 
 #[cfg(test)]
