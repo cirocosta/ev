@@ -2,10 +2,14 @@
 //! composer card under the anchor, and the cards of draft and sent
 //! comments.
 
+use std::rc::Rc;
+
 use ev_protocol::Comment;
 use gpui::{
-    AnyElement, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    AnyElement, App, Bounds, ClickEvent, DispatchPhase, Div, Element, ElementId, Entity,
+    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement,
+    IntoElement, LayoutId, MouseMoveEvent, ParentElement, Pixels, Position, Stateful,
+    StatefulInteractiveElement, Style, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::cards::{clickable, link_button};
@@ -57,22 +61,119 @@ pub type OnHover = Box<dyn Fn(&bool, &mut gpui::Window, &mut gpui::App) + 'stati
 /// its comment `button`. Only the hovered anchor gets a button, so the
 /// rows in view build no hidden ones; `on_hover` says which it is.
 pub fn anchor(
-    id: ElementId,
     body: impl IntoElement,
     button: Option<Stateful<Div>>,
     inset: f32,
     on_hover: OnHover,
-) -> Stateful<Div> {
+) -> Anchor {
     // the anchor reaches into the margin, so the button stays shown while
     // the pointer goes to it.
-    div()
-        .id(id)
-        .relative()
-        .ml(px(-inset))
-        .pl(px(inset))
-        .on_hover(on_hover)
-        .child(body)
-        .children(button.map(|b| div().absolute().top(px(2.)).left_0().child(b)))
+    Anchor {
+        body: body.into_any_element(),
+        button: button.map(|b| {
+            div()
+                .absolute()
+                .top(px(2.))
+                .left_0()
+                .child(b)
+                .into_any_element()
+        }),
+        inset: px(inset),
+        on_hover: Rc::new(on_hover),
+    }
+}
+
+/// A block that a comment can anchor to: the body, reaching `inset`
+/// into the margin on its left, and the button over that margin. It is
+/// one element rather than a div, as every block of an answer is one.
+pub struct Anchor {
+    body: AnyElement,
+    button: Option<AnyElement>,
+    inset: Pixels,
+    on_hover: Rc<OnHover>,
+}
+
+impl IntoElement for Anchor {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Anchor {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style {
+            position: Position::Relative,
+            ..Style::default()
+        };
+        style.margin.left = (-self.inset).into();
+        style.padding.left = self.inset.into();
+        let mut children = vec![self.body.request_layout(window, cx)];
+        if let Some(button) = &mut self.button {
+            children.push(button.request_layout(window, cx));
+        }
+        (window.request_layout(style, children, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Hitbox {
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.body.prepaint(window, cx);
+        if let Some(button) = &mut self.button {
+            button.prepaint(window, cx);
+        }
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // hover handlers act on the state they find, so telling them on
+        // every move is the same as telling them on each change.
+        let (hitbox, on_hover) = (hitbox.clone(), self.on_hover.clone());
+        window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                let hovered = !cx.has_active_drag() && hitbox.is_hovered(window);
+                on_hover(&hovered, window, cx);
+            }
+        });
+        self.body.paint(window, cx);
+        if let Some(button) = &mut self.button {
+            button.paint(window, cx);
+        }
+    }
 }
 
 /// A card's label, set like small caps: mono, upper case, faint, such
@@ -377,5 +478,64 @@ mod tests {
             split_suggestion(&joined(&c)),
             (c.comment.clone(), c.suggestion.clone())
         );
+    }
+
+    struct Anchors {
+        hovered: Rc<std::cell::Cell<Option<usize>>>,
+        bodies: Rc<std::cell::RefCell<Vec<gpui::TextLayout>>>,
+    }
+
+    impl gpui::Render for Anchors {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            self.bodies.borrow_mut().clear();
+            div().pl(px(40.)).w(px(300.)).children((0..2).map(|n| {
+                let text = gpui::StyledText::new(format!("block {n}"));
+                self.bodies.borrow_mut().push(text.layout().clone());
+                let hovered = self.hovered.clone();
+                let button =
+                    (hovered.get() == Some(n)).then(|| div().id(("button", n)).size(px(20.)));
+                anchor(
+                    text,
+                    button,
+                    24.,
+                    Box::new(move |on, _, _| {
+                        if *on {
+                            hovered.set(Some(n));
+                        } else if hovered.get() == Some(n) {
+                            hovered.set(None);
+                        }
+                    }),
+                )
+            }))
+        }
+    }
+
+    /// The pointer over a block, or over the margin left of it, hovers
+    /// that block; moving on to the next or away moves the hover along.
+    #[gpui::test]
+    fn hover_follows_the_pointer_across_anchors(cx: &mut gpui::TestAppContext) {
+        let hovered = Rc::new(std::cell::Cell::new(None));
+        let bodies = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Anchors {
+            hovered: hovered.clone(),
+            bodies: bodies.clone(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let body = |n: usize| bodies.borrow()[n].bounds();
+        assert_eq!(body(0).left(), px(40.), "the margin does not move the body");
+        let move_to = |cx: &mut gpui::VisualTestContext, at| {
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        };
+        move_to(cx, body(0).center());
+        assert_eq!(hovered.get(), Some(0));
+        // the margin that holds the button belongs to the block.
+        move_to(cx, gpui::point(px(20.), body(1).center().y));
+        assert_eq!(hovered.get(), Some(1));
+        move_to(cx, gpui::point(px(5.), body(1).center().y));
+        assert_eq!(hovered.get(), None);
     }
 }
