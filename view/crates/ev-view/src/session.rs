@@ -118,6 +118,9 @@ pub struct SessionView {
     closed_sections: HashSet<&'static str>,
     /// Assistant messages parsed once; a message never changes.
     markdown: MarkdownCache,
+    /// What each block of an answer reserves in its selection, so that a
+    /// frame builds only the blocks it lays out.
+    answer_texts: RefCell<HashMap<Key, (u64, Rc<anchoring::AnswerTexts>)>>,
     /// The refs of answers, by message, built once: the runs they name
     /// finished before the answer.
     refs: RefCell<HashMap<Key, Option<Rc<markdown::Refs>>>>,
@@ -307,6 +310,7 @@ impl SessionView {
             folds: Folds::default(),
             closed_sections: inspector::FOLDED.into_iter().collect(),
             markdown: RefCell::new(HashMap::new()),
+            answer_texts: RefCell::default(),
             list_width: Rc::default(),
             refs: RefCell::new(HashMap::new()),
             streamed: Streamed::default(),
