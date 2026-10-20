@@ -95,17 +95,26 @@ func TestEmptyResponsesEndTheTurn(t *testing.T) {
 	}
 }
 
+type activityHost struct {
+	host
+	activities []string
+}
+
+func (h *activityHost) Activity(activity string) {
+	h.activities = append(h.activities, activity)
+}
+
 func TestContextLimitCompactsAndRetries(t *testing.T) {
 	provider := &scripted{answers: []func(llm.Request) (llm.Response, error){
 		fail(llm.ErrContextLimit),
 		text("the summary"),
 		text("answer"),
 	}}
-	h := &host{messages: []llm.Message{
+	h := &activityHost{host: host{messages: []llm.Message{
 		{Role: llm.User, Text: strings.Repeat("old ", 100)},
 		{Role: llm.Assistant, Text: strings.Repeat("answer ", 60)},
 		{Role: llm.User, Text: "question"},
-	}}
+	}}}
 	l := loop(provider)
 	l.Window = 2000
 	if _, err := l.Run(t.Context(), h); err != nil {
@@ -116,6 +125,16 @@ func TestContextLimitCompactsAndRetries(t *testing.T) {
 	}
 	if retried := provider.requests[2].Messages; retried[0].Text != "the summary" {
 		t.Fatalf("retried request starts with %+v", retried[0])
+	}
+	if want := []string{
+		"waiting for scripted",
+		"compacting",
+		"waiting for scripted",
+	}; !slices.Equal(
+		h.activities,
+		want,
+	) {
+		t.Fatalf("activity transitions = %q, want %q", h.activities, want)
 	}
 	c := h.compacts[0]
 	if c.Call == nil || c.BeforeTokens <= c.AfterTokens || c.AfterTokens == 0 {

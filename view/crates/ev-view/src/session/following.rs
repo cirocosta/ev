@@ -79,7 +79,10 @@ impl SessionView {
             only_text = false;
             match message {
                 Followed::Signal(Signal::Connected) => self.connection = Connection::Live,
-                Followed::Signal(Signal::Lost(why)) => self.connection = Connection::Lost(why),
+                Followed::Signal(Signal::Lost(why)) => {
+                    self.activity.clear();
+                    self.connection = Connection::Lost(why);
+                }
                 Followed::Signal(Signal::Reset) => {
                     streamed |= self.forget();
                     reset = true;
@@ -163,6 +166,7 @@ impl SessionView {
     /// Forgets the log, which the stream replays from its start; true
     /// when that drops streamed text.
     fn forget(&mut self) -> bool {
+        self.activity.clear();
         self.transcript = Transcript::default();
         self.strip.forget();
         self.summary_memo = summary::Memo::default();
@@ -182,6 +186,7 @@ impl SessionView {
 
     /// The stream ended: nothing more will arrive to settle what waits.
     fn ended(&mut self, why: Option<String>) {
+        self.activity.clear();
         self.connection = Connection::Ended(why);
         self.sending.clear();
         self.steering.stopping = None;
@@ -221,6 +226,9 @@ impl SessionView {
                     self.attaching.want(&m.attachments);
                 }
                 let started = e.kind == TYPE_TURN_START;
+                if started || e.kind == TYPE_TURN_END {
+                    self.activity.clear();
+                }
                 self.transcript.push_owned(e);
                 if started && self.replayed {
                     let last = self.transcript.entries.len().saturating_sub(1);

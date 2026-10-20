@@ -532,6 +532,8 @@ mod asking;
 mod attaching;
 mod bar;
 mod changing;
+#[cfg(test)]
+mod compacting_tests;
 mod composing;
 mod drawing;
 pub(crate) mod exploring;

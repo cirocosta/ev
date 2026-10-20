@@ -164,6 +164,7 @@ func (l *Loop) respond(
 		if err := l.prepare(ctx); err != nil {
 			return llm.Response{}, nil, err
 		}
+		h.Activity("waiting for " + l.Provider.Model())
 		start = time.Now()
 		response, err = l.Provider.Complete(ctx, l.request(h), h)
 	}

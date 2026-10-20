@@ -55,6 +55,8 @@ pub(super) enum Row {
     /// one for the blocks that may still change, so that a frame lays out
     /// only the blocks in view.
     Stream(usize, usize),
+    /// The live compaction phase, after the running turn's content.
+    Compacting(usize),
     /// A line being spoken in the voice, by its place in the lines, after
     /// every entry, until its final words land in the log.
     Voice(usize, usize),
@@ -641,6 +643,7 @@ pub(super) fn shape(
         | Row::TurnEnd(_)
         | Row::Note(_)
         | Row::Stream(..)
+        | Row::Compacting(_)
         | Row::Diff(_)
         | Row::Voice(..) => 0,
     }
@@ -797,6 +800,7 @@ pub(super) fn row_entry(row: Row) -> usize {
         | Row::TurnEnd(e)
         | Row::Note(e)
         | Row::Stream(e, _)
+        | Row::Compacting(e)
         | Row::Voice(e, _)
         | Row::Child((e, _), _)
         | Row::Test(TestRow { entry: e, .. })
