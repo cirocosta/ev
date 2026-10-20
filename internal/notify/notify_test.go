@@ -354,11 +354,12 @@ func TestQuestionsAnswerWithTheirOptions(t *testing.T) {
 				{Title: "Files"},
 				{Title: "Memory"},
 				{Title: "S3"},
+				{Title: "Fifth"},
 			},
 		},
 	}}
 	n := FromSession(s, nil, nil)
-	if n.Kind != KindQuestion || len(n.Actions) != 3 || n.Actions[1].Option != 1 ||
+	if n.Kind != KindQuestion || len(n.Actions) != 5 || n.Actions[1].Option != 1 ||
 		n.Actions[1].Question != "q1" || n.Detail != "Pick a store: Which store?" {
 		t.Errorf("simple: %+v", n)
 	}
@@ -419,5 +420,55 @@ func TestGoalsSpeakWhenTheyEnd(t *testing.T) {
 	if n := c.look(fake, s); n == nil || n.Title != "Goal verified" ||
 		n.Detail != "Ship the parser: Jev verified it after 2 turns" {
 		t.Errorf("verified: %+v", n)
+	}
+}
+
+func TestQuestionProjectionIsIndependent(t *testing.T) {
+	s := idle(sessID, "test")
+	s.Status = session.StatusQuestion
+	s.Question = &event.Question{
+		ID:     "q",
+		CallID: "call",
+		Questions: []event.Query{
+			{
+				Question: "Which?",
+				Hint:     "Context",
+				Options: []event.Option{
+					{Title: "a"},
+					{Title: "b", Recommended: true},
+					{Title: "c"},
+					{Title: "d"},
+					{Title: "e"},
+				},
+			},
+		},
+	}
+	n := FromSession(s, nil, nil)
+	if n.Question == nil || n.Question.CallID != "call" ||
+		n.Question.Questions[0].Hint != "Context" {
+		t.Fatalf("question = %+v", n.Question)
+	}
+	if len(n.Actions) != 5 || n.Actions[0].Primary || !n.Actions[1].Primary {
+		t.Fatalf("actions = %+v", n.Actions)
+	}
+	s.Question.Questions[0].Question = "changed"
+	s.Question.Questions[0].Options[0].Title = "changed"
+	if n.Question.Questions[0].Question != "Which?" ||
+		n.Question.Questions[0].Options[0].Title != "a" {
+		t.Fatal("projection aliases source")
+	}
+	c := clone(n)
+	c.Question.Questions[0].Question = "clone changed"
+	c.Question.Questions[0].Options[0].Title = "clone changed"
+	if n.Question.Questions[0].Question != "Which?" ||
+		n.Question.Questions[0].Options[0].Title != "a" {
+		t.Fatal("clone aliases projection")
+	}
+	s.Question.Questions[0].Multiple = true
+	s.Question.Questions[0].Options[2].Recommended = true
+	n = FromSession(s, nil, nil)
+	if len(n.Actions) != 0 || !n.Question.Questions[0].Multiple ||
+		!n.Question.Questions[0].Options[2].Recommended {
+		t.Fatalf("multiple = %+v", n)
 	}
 }

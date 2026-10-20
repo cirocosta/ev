@@ -10,6 +10,7 @@ package notify
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -71,7 +72,8 @@ type Notification struct {
 	Title  string `json:"title"`
 	Detail string `json:"detail,omitzero"`
 	Target Target `json:"target"`
-	// Actions answer the notification, the primary one first.
+	// Actions answer the notification. For questions, Primary marks an
+	// explicit recommendation.
 	Actions []Action `json:"actions,omitzero"`
 	// State names the state the notification shows, such as the waiting
 	// approval's id or the ended turn's; a change of state raises it
@@ -85,6 +87,8 @@ type Notification struct {
 	Done string `json:"done,omitzero"`
 	// Jev is the verdict a Jev or finished notification shows.
 	Jev *event.Verdict `json:"jev,omitzero"`
+	// Question carries the complete pending question as a derived view.
+	Question *event.Question `json:"question,omitzero"`
 	// Members are the subagent sessions a subagents notification counts.
 	Members []string `json:"members,omitzero"`
 	// Version orders the changes of all notifications of a server.
@@ -234,10 +238,11 @@ func approval(s session.Info) *Notification {
 func question(s session.Info) *Notification {
 	q := s.Question
 	n := &Notification{
-		Kind:  KindQuestion,
-		Level: LevelImportant,
-		Title: "Question",
-		State: "question:" + q.ID,
+		Kind:     KindQuestion,
+		Level:    LevelImportant,
+		Title:    "Question",
+		State:    "question:" + q.ID,
+		Question: cloneQuestion(q),
 	}
 	if len(q.Questions) == 0 {
 		n.Detail = Title(s)
@@ -248,10 +253,10 @@ func question(s session.Info) *Notification {
 	// one simple question answers from the notification; more open the
 	// session.
 	if len(q.Questions) == 1 && !first.Multiple {
-		for i, option := range first.Options[:min(len(first.Options), 3)] {
+		for i, option := range first.Options {
 			n.Actions = append(n.Actions, Action{
 				ID: fmt.Sprintf("answer-%d", i), Label: option.Title, Effect: EffectAnswer,
-				Question: q.ID, Option: i, Primary: i == 0,
+				Question: q.ID, Option: i, Primary: option.Recommended,
 			})
 		}
 	}
@@ -446,4 +451,16 @@ func oneLine(text string, n int) string {
 		n--
 	}
 	return strings.TrimSpace(line[:n]) + "..."
+}
+
+func cloneQuestion(q *event.Question) *event.Question {
+	if q == nil {
+		return nil
+	}
+	c := *q
+	c.Questions = slices.Clone(q.Questions)
+	for i := range c.Questions {
+		c.Questions[i].Options = slices.Clone(q.Questions[i].Options)
+	}
+	return &c
 }

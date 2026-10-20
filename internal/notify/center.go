@@ -411,6 +411,7 @@ func clone(n *Notification) *Notification {
 	}
 	c := *n
 	c.Actions = slices.Clone(n.Actions)
+	c.Question = cloneQuestion(n.Question)
 	c.Members = slices.Clone(n.Members)
 	return &c
 }
