@@ -304,8 +304,8 @@
       "p99_us": 5749,
       "max_us": 5749,
       "samples": 60,
-      "allocs": 9686,
-      "instructions": 73233945,
+      "allocs": 7900,
+      "instructions": 72412758,
       "provisional": true
     },
     "markdown.scroll": {
