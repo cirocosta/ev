@@ -150,7 +150,7 @@ pub struct SessionView {
     naming: Option<naming::Naming>,
     /// A field to edit once the replay is in, so that the editor starts
     /// from the session's own title rather than an empty log's.
-    pending_naming: Option<(naming::Field, bool)>,
+    pending_naming: Option<(naming::Field, naming::Surface)>,
     /// The title and description people set, as last told to the window.
     named: ev_protocol::Meta,
     /// Titles of the sessions the servers list, by id, for links.
@@ -497,7 +497,7 @@ mod strip;
 mod voicing;
 
 use composing::{Confirm, PLACEHOLDER, Slash};
-pub use naming::{Described, Field, Naming};
+pub use naming::{Described, Field, Naming, Surface};
 use rows::{Folds, Row, ToolCache};
 use steering::Steering;
 use strip::Strip;

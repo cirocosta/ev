@@ -1,6 +1,7 @@
-//! Naming the session: its title in the bar or inspector and its
-//! description in the inspector, edited in place. An edit needs no control, since it changes
-//! no turn; the server records a meta event that the stream brings back.
+//! Naming the session: its title in the bar or the inspector and its
+//! description in the inspector, edited in place. An edit needs no
+//! control, since it changes no turn; the server records a meta event
+//! that the stream brings back.
 
 use ev_protocol::MetaChange;
 use gpui::{
@@ -36,11 +37,17 @@ impl Field {
     }
 }
 
+/// Where an editor opened: only that place shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    Bar,
+    Inspector,
+}
+
 /// A title or description being edited.
 pub struct Naming {
     pub field: Field,
-    /// The surface that opened this editor; only it mounts the editor.
-    pub inspector: bool,
+    pub surface: Surface,
     pub editor: Entity<Editor>,
     /// The edit is on its way to the server.
     pub saving: bool,
@@ -107,15 +114,10 @@ impl SessionView {
         }
     }
 
-    /// Opens `field` for editing, holding what it shows now.
-    pub fn start_naming(&mut self, field: Field, cx: &mut Context<Self>) {
-        self.start_naming_at(field, false, cx);
-    }
-
-    /// Opens an editor on the surface that requested it, even after replay.
-    pub fn start_naming_at(&mut self, field: Field, inspector: bool, cx: &mut Context<Self>) {
+    /// Opens `field` for editing on `surface`, holding what it shows now.
+    pub fn start_naming(&mut self, field: Field, surface: Surface, cx: &mut Context<Self>) {
         if !self.replayed {
-            self.pending_naming = Some((field, inspector));
+            self.pending_naming = Some((field, surface));
             return;
         }
         let text = self.current(field);
@@ -132,7 +134,7 @@ impl SessionView {
         });
         self.naming = Some(Naming {
             field,
-            inspector,
+            surface,
             editor,
             saving: false,
             error: None,
@@ -251,7 +253,10 @@ impl SessionView {
     /// The last crumb: the title, which a click opens for editing, or its
     /// editor.
     pub(super) fn title_crumb(&self, title: String, view: &Entity<Self>) -> AnyElement {
-        if let Some(naming) = self.naming_of(Field::Title).filter(|n| !n.inspector) {
+        if let Some(naming) = self
+            .naming_of(Field::Title)
+            .filter(|n| n.surface == Surface::Bar)
+        {
             return div()
                 .debug_selector(|| "crumb-naming".into())
                 .flex_1()
@@ -289,7 +294,9 @@ impl SessionView {
             .font_weight(gpui::FontWeight::MEDIUM)
             .hover(|t| t.bg(theme::hover()))
             .on_click(move |_, _, cx| {
-                view.update(cx, |view, cx| view.start_naming(Field::Title, cx));
+                view.update(cx, |view, cx| {
+                    view.start_naming(Field::Title, Surface::Bar, cx);
+                });
             })
             .child(title)
             .into_any_element()
@@ -363,15 +370,15 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("crumb-naming").is_some());
         view.update(cx, |v, _| {
-            assert!(!v.naming_of(Field::Title).unwrap().inspector);
+            assert_eq!(v.naming_of(Field::Title).unwrap().surface, Surface::Bar);
         });
         // saving unchanged text closes the editor without changing metadata.
         cx.simulate_keystrokes("enter");
         view.update(cx, |v, _| assert!(v.naming.is_none()));
         view.update(cx, |v, cx| {
-            for inspector in [true, false] {
+            for surface in [Surface::Inspector, Surface::Bar] {
                 v.replayed = false;
-                v.start_naming_at(Field::Title, inspector, cx);
+                v.start_naming(Field::Title, surface, cx);
                 assert!(v.naming.is_none());
                 let live = serde_json::from_value(serde_json::json!({
                     "type": "live", "time": "2026-10-19T10:00:00Z"
@@ -389,7 +396,7 @@ mod tests {
                     cx,
                 );
                 let naming = v.naming_of(Field::Title).unwrap();
-                assert_eq!(naming.inspector, inspector);
+                assert_eq!(naming.surface, surface);
                 assert_eq!(naming.editor.read(cx).text(), "Replayed title");
                 v.cancel_naming(cx);
             }
@@ -453,7 +460,7 @@ mod tests {
             assert!(!v.set_by_person(Field::Title));
             assert!(v.set_by_person(Field::Description));
             // opening and cancelling an editor changes nothing.
-            v.start_naming(Field::Description, cx);
+            v.start_naming(Field::Description, Surface::Inspector, cx);
             assert!(v.naming_of(Field::Description).is_some());
             v.cancel_naming(cx);
             assert!(v.naming.is_none());

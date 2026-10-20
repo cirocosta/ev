@@ -11,7 +11,7 @@ use gpui::{
 use crate::attention::{self, Status};
 use crate::cards::{self, clickable, drag_region, row_button};
 use crate::icons::{self, Icon};
-use crate::session::{Described, Field, Naming, OpenSession, SessionView, short};
+use crate::session::{Described, Field, Naming, OpenSession, SessionView, Surface, short};
 use crate::summary::{Activity, Bar, Summary};
 use crate::theme;
 
@@ -306,13 +306,15 @@ fn metadata(
     naming: Option<&Naming>,
     view: &Entity<SessionView>,
 ) -> Vec<AnyElement> {
-    if let Some(naming) = naming.filter(|n| n.field == field && n.inspector) {
+    if let Some(naming) = naming.filter(|n| n.field == field && n.surface == Surface::Inspector) {
         return naming_editor(naming);
     }
     let edit = {
         let view = view.clone();
         move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
-            view.update(cx, |view, cx| view.start_naming_at(field, true, cx));
+            view.update(cx, |view, cx| {
+                view.start_naming(field, Surface::Inspector, cx);
+            });
         }
     };
     let Some(described) = value else {
