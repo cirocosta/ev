@@ -375,8 +375,8 @@ const CODE_SIZE: f32 = 12.;
 const CHAR_WIDTH: f32 = CODE_SIZE * 0.6;
 /// The width of the marker column.
 const MARKER: f32 = 16.;
-/// How many lines a diff shows before "Show all".
-pub const SHOWN: usize = 80;
+/// How many lines a diff preview shows before its expansion control.
+pub const SHOWN: usize = 10;
 
 /// Where a row sits in its diff's box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -393,7 +393,7 @@ pub fn shown(diff: &Diff, full: bool) -> (usize, usize) {
 
 /// `shown` for a diff of `total` lines.
 pub fn split_shown(total: usize, full: bool) -> (usize, usize) {
-    if full || total <= SHOWN + 10 {
+    if full || total <= SHOWN {
         (total, 0)
     } else {
         (SHOWN, total - SHOWN)
@@ -487,8 +487,9 @@ pub fn show_all(
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let link = cards::link_button(id)
+        .debug_selector(|| "diff-expand".into())
         .on_click(on_click)
-        .child(format!("Show all ({hidden} more lines)"));
+        .child(format!("... ({hidden} more lines)"));
     frame(
         edge,
         div()
@@ -631,6 +632,18 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn previews_stop_at_ten_lines_unless_expanded() {
+        for total in [0, 1, 9, 10, 11, 20, 81, 90, 192] {
+            assert_eq!(
+                split_shown(total, false),
+                (total.min(10), total.saturating_sub(10)),
+                "preview of {total} lines"
+            );
+            assert_eq!(split_shown(total, true), (total, 0));
+        }
     }
 
     #[test]
