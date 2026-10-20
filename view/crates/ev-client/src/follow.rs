@@ -107,6 +107,11 @@ pub fn read_events(
         // the whole lines in the buffer decode where they lie, with one
         // decoder, which keeps its scratch space from line to line.
         let buf = body.fill_buf()?;
+        // up to the last newline, so that a cut line is not decoded twice.
+        let buf = buf
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(&buf[..0], |last| &buf[..=last]);
         let mut values = serde_json::Deserializer::from_slice(buf).into_iter::<Box<Event>>();
         let mut used = 0;
         while let Some(Ok(e)) = values.next() {
