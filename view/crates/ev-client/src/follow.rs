@@ -104,6 +104,26 @@ pub fn read_events(
 ) -> Result<bool, Error> {
     let mut line = Vec::new();
     loop {
+        // the whole lines in the buffer decode where they lie, with one
+        // decoder, which keeps its scratch space from line to line.
+        let buf = body.fill_buf()?;
+        let mut values = serde_json::Deserializer::from_slice(buf).into_iter::<Box<Event>>();
+        let mut used = 0;
+        while let Some(Ok(e)) = values.next() {
+            let Some(end) = line_end(buf, values.byte_offset()) else {
+                break;
+            };
+            used = end;
+            if deliver(e, after, &mut handle)? {
+                return Ok(true);
+            }
+        }
+        if used > 0 {
+            body.consume(used);
+            continue;
+        }
+        // a line that is not whole in the buffer, blank, or not exactly
+        // one event is copied out.
         line.clear();
         if body.read_until(b'\n', &mut line)? == 0 {
             return Ok(false);
@@ -111,8 +131,8 @@ pub fn read_events(
         if line.trim_ascii().is_empty() {
             continue;
         }
-        let e: Box<Event> = match serde_json::from_slice(&line) {
-            Ok(e) => e,
+        let stop = match serde_json::from_slice::<Box<Event>>(&line) {
+            Ok(e) => deliver(e, after, &mut handle)?,
             Err(err) => {
                 // the next event of the log, in a shape this viewer
                 // cannot read: report it and move past it, since
@@ -121,26 +141,42 @@ pub fn read_events(
                     .filter(|seq| *seq == *after + 1)
                     .ok_or_else(|| Error::Decode(err.to_string()))?;
                 *after = seq;
-                if handle(Signal::Unreadable(seq, err.to_string())).is_break() {
-                    return Ok(true);
-                }
-                continue;
+                handle(Signal::Unreadable(seq, err.to_string())).is_break()
             }
         };
-        if e.kind == TYPE_PING {
-            continue;
-        }
-        if e.persisted() {
-            if e.seq != *after + 1 {
-                return Err(Error::Decode(format!("event {} after {}", e.seq, after)));
-            }
-            *after = e.seq;
-        }
-        let closed = e.persisted() && e.kind == TYPE_CLOSE;
-        if handle(Signal::Event(e)).is_break() || closed {
+        if stop {
             return Ok(true);
         }
     }
+}
+
+/// Where the line ends whose JSON value ends at `end` of `buf`: past its
+/// newline, when only blanks come before it.
+fn line_end(buf: &[u8], end: usize) -> Option<usize> {
+    let blanks = buf[end..]
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\t' | b'\r'))?;
+    (buf[end + blanks] == b'\n').then_some(end + blanks + 1)
+}
+
+/// Hands `e` to `handle` unless it is a keep-alive, moving `after` past a
+/// persisted event, and returns whether the follow stops.
+fn deliver(
+    e: Box<Event>,
+    after: &mut u64,
+    handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
+) -> Result<bool, Error> {
+    if e.kind == TYPE_PING {
+        return Ok(false);
+    }
+    if e.persisted() {
+        if e.seq != *after + 1 {
+            return Err(Error::Decode(format!("event {} after {}", e.seq, after)));
+        }
+        *after = e.seq;
+    }
+    let closed = e.persisted() && e.kind == TYPE_CLOSE;
+    Ok(handle(Signal::Event(e)).is_break() || closed)
 }
 
 /// How long following a server-wide stream waits before it reconnects,
@@ -212,7 +248,73 @@ fn unreadable_seq(line: &[u8]) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::unreadable_seq;
+    use std::io::BufReader;
+    use std::ops::ControlFlow;
+
+    use super::{Signal, read_events, unreadable_seq};
+
+    /// What `read_events` hands over from `body` read through a buffer of
+    /// `capacity` bytes, and how it ends.
+    fn signals(body: &str, capacity: usize) -> (Vec<String>, String) {
+        let mut seen = Vec::new();
+        let ended = read_events(
+            BufReader::with_capacity(capacity, body.as_bytes()),
+            &mut 0,
+            |signal| {
+                seen.push(match signal {
+                    Signal::Event(e) => format!("{} {}", e.seq, e.kind),
+                    other => format!("{other:?}"),
+                });
+                ControlFlow::Continue(())
+            },
+        );
+        (seen, format!("{ended:?}"))
+    }
+
+    /// What `body` gives through a large buffer, after checking that
+    /// every smaller buffer gives the same.
+    fn alike(body: &str) -> (Vec<String>, String) {
+        let whole = signals(body, 1 << 20);
+        for capacity in 1..=body.len() {
+            assert_eq!(signals(body, capacity), whole, "capacity {capacity}");
+        }
+        whole
+    }
+
+    /// Lines decode alike wherever the buffer splits them: blank lines,
+    /// CRLF, a keep-alive, an unreadable event, a cut last line, and a
+    /// line with more than one value.
+    #[test]
+    fn events_decode_alike_through_any_buffer() {
+        let lines = [
+            r#"{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{"id":"s","cwd":"/"}}"#,
+            "",
+            r#"  {"seq":2,"time":"2026-10-18T10:00:01.5+02:00","type":"turn.start","turn_start":{"id":"t"}} "#,
+            r#"{"time":"2026-10-18T10:00:02Z","type":"ping"}"#,
+            "{\"seq\":3,\"time\":\"2026-10-18T10:00:03Z\",\"type\":\"compact\",\"compact\":{\"start\":-1}}\r",
+            r#"{"time":"2026-10-18T10:00:04Z","type":"status","status":{"activity":"thinking"}}"#,
+            r#"{"seq":4,"time":"2026-10-18T10:00:05Z","type":"close"}"#,
+        ];
+        let (seen, ended) = alike(&lines.join("\n"));
+        assert_eq!(seen.len(), 5, "{seen:?}");
+        assert!(seen[2].starts_with("Unreadable(3"), "{seen:?}");
+        assert_eq!((seen[4].as_str(), ended.as_str()), ("4 close", "Ok(true)"));
+
+        let body = lines[..6].join("\n") + "\n" + &lines[6][..20];
+        let (seen, ended) = alike(&body);
+        assert_eq!(
+            (seen.len(), ended.as_str()),
+            (
+                4,
+                "Err(Decode(\"EOF while parsing a string at line 1 column 20\"))"
+            )
+        );
+
+        let two = lines[0].to_string() + "\n" + lines[2] + r#" {"seq":3}"#;
+        let (seen, ended) = alike(&two);
+        assert_eq!(seen, ["1 session"]);
+        assert!(ended.contains("trailing characters"), "{ended}");
+    }
 
     #[test]
     fn finds_the_sequence_of_an_unreadable_event() {
