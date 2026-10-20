@@ -1,0 +1,307 @@
+//! An explicit executing machine and directory, without project provisioning.
+use crate::{
+    cards::{button, window_bar},
+    editor::Editor,
+    project_manager::Place,
+    projects, routines, theme,
+};
+use ev_client::{Client, Create};
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
+    Styled, Window, div, prelude::*,
+};
+
+#[derive(Clone)]
+pub struct Submit {
+    pub machine: String,
+    pub client: Client,
+    pub create: Create,
+}
+
+pub struct DirectorySession {
+    places: Vec<Place>,
+    selected: Option<usize>,
+    path: Entity<Editor>,
+    error: Option<String>,
+}
+impl EventEmitter<Submit> for DirectorySession {}
+
+fn request(path: &str) -> Result<Create, String> {
+    if path.trim().is_empty() || !std::path::Path::new(path).is_absolute() {
+        return Err("Enter an absolute directory path on the selected machine.".into());
+    }
+    Ok(Create {
+        id: ev_client::new_input_id(),
+        cwd: path.into(),
+        ..Create::default()
+    })
+}
+
+impl DirectorySession {
+    pub fn new(places: Vec<Place>, cx: &mut Context<Self>) -> Self {
+        let selected = places
+            .iter()
+            .position(|p| p.local)
+            .or_else(|| (!places.is_empty()).then_some(0));
+        Self {
+            places,
+            selected,
+            path: cx.new(|cx| {
+                Editor::new("Absolute directory on the selected machine", cx).single_line()
+            }),
+            error: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn write_path(&self, text: &str, cx: &mut Context<Self>) {
+        self.path.update(cx, |e, cx| e.set_text(text, cx));
+    }
+
+    pub fn refresh_places(&mut self, places: Vec<Place>, cx: &mut Context<Self>) {
+        self.selected = self
+            .selected
+            .and_then(|index| self.places.get(index))
+            .and_then(|selected| {
+                places
+                    .iter()
+                    .position(|place| place.machine == selected.machine)
+            });
+        self.places = places;
+        self.error = None;
+        cx.notify();
+    }
+
+    pub fn has_draft(&self, cx: &App) -> bool {
+        !self.path.read(cx).text().is_empty()
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        let Some(place) = self.selected.and_then(|index| self.places.get(index)) else {
+            self.error = Some(if self.places.is_empty() {
+                "No ev server is available. Wait for a machine, then reopen this form.".into()
+            } else {
+                "Select an executing machine.".into()
+            });
+            cx.notify();
+            return;
+        };
+        match request(self.path.read(cx).text()) {
+            Ok(create) => {
+                let submit = Submit {
+                    machine: place.machine.clone(),
+                    client: place.client.clone(),
+                    create,
+                };
+                self.cancel(cx);
+                cx.emit(submit);
+            }
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.path.update(cx, |e, cx| e.set_text("", cx));
+        self.error = None;
+        cx.notify();
+    }
+}
+
+impl Render for DirectorySession {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let machines =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(self.places.iter().enumerate().map(|(index, place)| {
+                    routines::chip(
+                        format!("directory-machine/{index}"),
+                        &place.machine,
+                        self.selected == Some(index),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some(index);
+                        this.error = None;
+                        cx.notify();
+                    }))
+                }));
+        div().size_full().flex().flex_col().bg(theme::ground()).text_color(theme::text())
+            .child(window_bar("directory-bar", cx).child("New directory session"))
+            .child(div().id("directory-form").flex_1().min_h_0().overflow_y_scroll().p_8().flex().flex_col().gap_4()
+                .child(projects::heading("Executing machine", String::new()))
+                .child(machines)
+                .when(self.places.is_empty(), |body| body.child(projects::note("No ev server is available. Wait for a machine, then reopen this form.")))
+                .child(routines::field("Directory on this machine", routines::input(&self.path, 32.)))
+                .child(div().text_sm().text_color(theme::muted()).child("Use an existing absolute directory. No Git checkout or project setup. Model and permissions use this server's defaults."))
+                .children(self.error.as_ref().map(|error| div().debug_selector(|| "directory-error".into()).text_sm().text_color(theme::danger()).child(error.clone())))
+                .child(div().flex().gap_2()
+                    .child(button("start-directory", true).child("Start session").on_click(cx.listener(|this, _, _, cx| this.submit(cx))))
+                    .child(button("cancel-directory", false).child("Cancel draft").on_click(cx.listener(|this, _, _, cx| this.cancel(cx))))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_path_must_be_nonempty_and_absolute() {
+        for path in ["", "   ", "relative", "~/work"] {
+            assert!(request(path).is_err(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn remote_directory_is_only_checked_lexically_and_uses_server_defaults() {
+        let create = request("/not/on/this/viewer/../remote work").unwrap();
+        assert_eq!(create.cwd, "/not/on/this/viewer/../remote work");
+        assert_ne!(create.id, "");
+        let json = serde_json::to_value(create).unwrap();
+        assert!(json.get("env").is_none());
+        assert!(json.get("model").is_none());
+        assert!(json.get("provider").is_none());
+    }
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    fn place(machine: &str, endpoint: &str) -> Place {
+        Place {
+            machine: machine.into(),
+            client: Client::new(ev_client::Endpoint::Socket(endpoint.into()), "test"),
+            local: false,
+        }
+    }
+
+    #[test]
+    fn directory_refresh_discovers_machines_without_losing_path() {
+        let mut cx = TestAppContext::single();
+        let form = cx.new(|cx| DirectorySession::new(Vec::new(), cx));
+        form.update(&mut cx, |form, cx| {
+            form.write_path("/remote/draft", cx);
+            form.refresh_places(vec![place("remote", "/new")], cx);
+            assert_eq!(form.path.read(cx).text(), "/remote/draft");
+            assert_eq!(form.places.len(), 1);
+            assert!(form.selected.is_none());
+            form.submit(cx);
+            assert_eq!(form.error.as_deref(), Some("Select an executing machine."));
+            form.selected = Some(0);
+            form.submit(cx);
+            assert!(form.error.is_none());
+            assert!(!form.has_draft(cx));
+        });
+    }
+
+    #[test]
+    fn directory_refresh_removed_selection_requires_explicit_choice() {
+        let mut cx = TestAppContext::single();
+        let form = cx.new(|cx| DirectorySession::new(vec![place("old", "/old")], cx));
+        form.update(&mut cx, |form, cx| {
+            form.write_path("/old/draft", cx);
+            form.refresh_places(vec![place("other", "/other")], cx);
+            assert!(form.selected.is_none());
+            form.submit(cx);
+            assert_eq!(form.error.as_deref(), Some("Select an executing machine."));
+            assert_eq!(form.path.read(cx).text(), "/old/draft");
+        });
+    }
+
+    #[test]
+    fn directory_refresh_preserves_identity_and_updates_endpoint() {
+        let mut cx = TestAppContext::single();
+        let form = cx.new(|cx| {
+            DirectorySession::new(
+                vec![place("selected", "/old"), place("other", "/other")],
+                cx,
+            )
+        });
+        form.update(&mut cx, |form, cx| {
+            form.write_path("/selected/draft", cx);
+            form.refresh_places(
+                vec![place("other", "/other"), place("selected", "/new")],
+                cx,
+            );
+            assert_eq!(form.selected, Some(1));
+            assert!(format!("{:?}", form.places[1].client).contains("/new"));
+            assert_eq!(form.path.read(cx).text(), "/selected/draft");
+        });
+    }
+
+    #[gpui::test]
+    fn choosing_remote_emits_its_explicit_client_and_clears_the_draft(cx: &mut TestAppContext) {
+        let places = [true, false]
+            .into_iter()
+            .map(|local| Place {
+                machine: if local { "local" } else { "remote" }.into(),
+                client: Client::new(
+                    ev_client::Endpoint::Socket(if local { "/local" } else { "/remote" }.into()),
+                    "test",
+                ),
+                local,
+            })
+            .collect();
+        let (form, cx) = cx.add_window_view(|_, cx| DirectorySession::new(places, cx));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let captured = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&form, move |_, event: &Submit, _| {
+                captured.borrow_mut().push(event.clone());
+            })
+            .detach();
+        });
+        form.update(cx, |form, cx| {
+            assert_eq!(form.selected, Some(0));
+            form.selected = Some(1);
+            form.write_path("/only/on/remote", cx);
+            form.submit(cx);
+            assert!(!form.has_draft(cx));
+        });
+        cx.run_until_parked();
+        let events = events.borrow();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].machine, "remote");
+        assert_eq!(events[0].create.cwd, "/only/on/remote");
+        assert!(format!("{:?}", events[0].client).contains("/remote"));
+    }
+
+    #[test]
+    fn missing_machine_and_invalid_path_are_visible_errors() {
+        let mut cx = TestAppContext::single();
+        let form = cx.new(|cx| DirectorySession::new(Vec::new(), cx));
+        form.update(&mut cx, |form, cx| {
+            form.submit(cx);
+            assert_eq!(
+                form.error.as_deref(),
+                Some("No ev server is available. Wait for a machine, then reopen this form.")
+            );
+            form.places.push(Place {
+                machine: "remote".into(),
+                client: ev_client::Client::new(
+                    ev_client::Endpoint::Socket("/absent".into()),
+                    "test",
+                ),
+                local: false,
+            });
+            form.selected = Some(0);
+            for path in ["", "relative"] {
+                form.path.update(cx, |e, cx| e.set_text(path, cx));
+                form.submit(cx);
+                assert_eq!(
+                    form.error.as_deref(),
+                    Some("Enter an absolute directory path on the selected machine.")
+                );
+            }
+            form.path.update(cx, |e, cx| e.set_text("/remote", cx));
+            assert!(form.has_draft(cx));
+            form.cancel(cx);
+            assert!(!form.has_draft(cx));
+        });
+    }
+}

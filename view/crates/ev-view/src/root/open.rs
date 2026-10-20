@@ -12,8 +12,16 @@ use crate::crumbs::Reveal;
 use crate::machine::MachineView;
 use crate::session::{JevContinue, Named, NewSession, OpenSession, SessionView, short};
 
+/// A session to open at startup, across the cluster or only locally.
+pub enum OpenTarget {
+    Cluster(String),
+    Local(String),
+}
+
 /// A session to open once a machine lists it.
 pub(super) struct Wanted {
+    /// Local startup resolves an exact id only on the socket's server.
+    pub(super) local: bool,
     /// The machine that lists it; any when `None`.
     pub(super) machine: Option<String>,
     /// A prefix of its id.
@@ -25,6 +33,7 @@ pub(super) enum Page {
     Machine(Entity<MachineView>),
     Starting(Entity<super::starting::Starting>),
     Projects(Entity<crate::project_manager::ProjectManager>),
+    Directory(Entity<crate::directory_session::DirectorySession>),
     /// A project's memory.
     Memory(Entity<crate::memory::ProjectMemory>),
 }
@@ -34,6 +43,7 @@ impl Page {
         match self {
             Page::Starting(page) => page.clone().into(),
             Page::Projects(page) => page.clone().into(),
+            Page::Directory(page) => page.clone().into(),
             Page::Machine(page) => page.clone().into(),
             Page::Memory(page) => page.clone().into(),
         }
@@ -49,13 +59,18 @@ impl Root {
             .iter()
             .filter(|m| {
                 let name = &m.server.machine;
-                wanted.machine.as_ref().is_none_or(|w| w == name)
+                (!wanted.local || m.server.local)
+                    && wanted.machine.as_ref().is_none_or(|w| w == name)
             })
             .find_map(|m| {
                 let sessions = m.sessions.as_ref().ok()?;
-                let s = sessions
-                    .iter()
-                    .find(|s| s.id.starts_with(wanted.prefix.as_str()))?;
+                let s = sessions.iter().find(|s| {
+                    if wanted.local {
+                        s.id == wanted.prefix
+                    } else {
+                        s.id.starts_with(wanted.prefix.as_str())
+                    }
+                })?;
                 Some((
                     m.server.machine.clone(),
                     s.id.clone(),
@@ -73,6 +88,7 @@ impl Root {
     fn open_session(&mut self, request: &OpenSession, cx: &mut Context<Self>) {
         // a link from an older server names no machine.
         self.open = Some(Wanted {
+            local: false,
             machine: Some(request.machine.clone()).filter(|m| !m.is_empty()),
             prefix: request.session.clone(),
         });
@@ -335,5 +351,54 @@ impl Root {
             ..ev_client::Create::default()
         };
         self.start_setup(machine, client, super::starting::Plan::Plain(request), cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn local_startup_never_selects_a_remote_copy_or_prefix(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        let exact = super::super::fixture::session(1);
+        let mut prefix = exact.clone();
+        prefix.id.push('a');
+        let mut remote = super::super::fixture::listing(std::iter::once(exact.clone()));
+        remote[0].server.local = false;
+        remote[0].server.machine = "remote".into();
+        let mut local = super::super::fixture::listing(std::iter::once(prefix));
+        remote.append(&mut local);
+        root.update(cx, |root, cx| {
+            root.machines = Ok(remote);
+            root.open = Some(Wanted {
+                local: true,
+                machine: None,
+                prefix: exact.id.clone(),
+            });
+            root.open_requested(cx);
+            assert!(root.selected.is_none(), "no exact local session exists yet");
+            assert!(
+                root.open.is_some(),
+                "remote match must not consume local intent"
+            );
+            root.machines.as_mut().unwrap()[1]
+                .sessions
+                .as_mut()
+                .unwrap()
+                .push(exact.clone());
+            root.open_requested(cx);
+            assert_eq!(root.selected, Some(("mac".into(), exact.id)));
+            assert!(root.open.is_none());
+        });
     }
 }

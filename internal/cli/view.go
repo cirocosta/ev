@@ -24,20 +24,39 @@ func (a *app) view(ctx context.Context, args []string) error {
 	if replace {
 		args = args[1:]
 	}
+	launch, err := a.parseViewDirectory(args)
+	if err != nil {
+		return err
+	}
 	exe, _ := os.Executable()
 	path, err := findViewer(exe, exec.LookPath)
 	if err != nil {
 		return err
 	}
-	if _, err := a.localServer(ctx, !replace); err != nil {
+	c, err := a.localServer(ctx, !replace)
+	if err != nil {
 		return fmt.Errorf("cannot start the local server for %s: %w", viewerName, err)
 	}
+	if launch != nil {
+		info, err := a.viewSession(ctx, c, launch)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(a.io.Out, "ev session %s on local | %s\n", info.ID, info.Cwd)
+		args = []string{"open", "--local", info.ID}
+	}
+	// the viewer and client must resolve the same socket, even when the
+	// invoking shell gave relative paths or no EV_STATE.
+	env := append(os.Environ(),
+		"EV_STATE="+a.paths.State, "EV_HOME="+a.paths.ConfigDir, "CODEX_HOME="+a.paths.CodexHome,
+	)
 	if replace {
-		if err := syscall.Exec(path, append([]string{path}, args...), os.Environ()); err != nil {
+		if err := syscall.Exec(path, append([]string{path}, args...), env); err != nil {
 			return fmt.Errorf("cannot start %s: %w", viewerName, err)
 		}
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = env
 	if !opensWindow(args) {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = a.io.In, a.io.Out, a.io.Err
 		return cmd.Run()
@@ -52,7 +71,15 @@ func (a *app) view(ctx context.Context, args []string) error {
 // opensWindow reports whether ev-view's arguments open its window rather
 // than print.
 func opensWindow(args []string) bool {
-	return len(args) == 0 || args[0] == "open"
+	if len(args) == 0 {
+		return true
+	}
+	switch args[0] {
+	case "sessions", "dump", "perf":
+		return false
+	default:
+		return true
+	}
 }
 
 // findViewer looks for ev-view next to the ev executable, where

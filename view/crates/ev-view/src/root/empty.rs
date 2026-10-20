@@ -66,7 +66,7 @@ impl Root {
             ),
             Ok(_) if !any => (
                 "No sessions yet",
-                "Start a session in a project, here or on any machine of the cluster.",
+                "Start a session in a directory or project on any machine of the cluster.",
             ),
             Ok(_) => (
                 "No session open",
@@ -80,7 +80,11 @@ impl Root {
                 start: self.start_of(&all, &Keys::new(&all)),
             },
         };
-        let mut actions = div().flex().items_center().gap_2();
+        let mut actions = div().flex().flex_wrap().items_center().gap_2().child(
+            button("empty-directory", false)
+                .child("New directory session")
+                .on_click(cx.listener(|root, _, _, cx| root.show_directory(cx))),
+        );
         let mut caption = None;
         if let Some((key, machine, cwd)) = start {
             caption = Some(format!("in {} on {machine}", project_name(&key)));

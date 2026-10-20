@@ -14,6 +14,7 @@ mod composer;
 mod crumbs;
 mod diagram;
 mod diff;
+mod directory_session;
 mod dump;
 mod editor;
 mod feed;
@@ -61,8 +62,7 @@ use gpui::{
 
 actions!(ev_view, [Quit]);
 
-const USAGE: &str =
-    "usage: ev-view [open SESSION | settings | sessions | dump FILE | dump --live SESSION]";
+const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump FILE | dump --live SESSION]";
 
 fn main() {
     perf::started();
@@ -74,7 +74,13 @@ fn main() {
         .as_slice()
     {
         [] => open_window(None, false),
-        ["open", session] => open_window(Some((*session).to_string()), false),
+        ["open", session] if !session.starts_with('-') => open_window(
+            Some(root::OpenTarget::Cluster((*session).to_string())),
+            false,
+        ),
+        ["open", "--local", session] if full_session_id(session) => {
+            open_window(Some(root::OpenTarget::Local((*session).to_string())), false);
+        }
         ["settings"] => open_window(None, true),
         ["sessions"] => exit_on_error(cli::sessions()),
         ["dump", "--live", session] => exit_on_error(cli::dump(session, true)),
@@ -127,7 +133,14 @@ fn setup(cx: &mut App) {
     cx.set_global(layout::Panes::load());
 }
 
-fn open_window(open: Option<String>, settings_only: bool) {
+fn full_session_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn open_window(open: Option<root::OpenTarget>, settings_only: bool) {
     // the first listing is on its way while the app starts.
     let mut feed = (!settings_only).then(feed::machines);
     Application::new()
@@ -221,4 +234,21 @@ fn menus() -> Vec<Menu> {
             )],
         },
     ]
+}
+
+#[cfg(test)]
+mod startup_tests {
+    #[test]
+    fn local_open_requires_a_full_lowercase_id() {
+        assert!(super::full_session_id("0123456789abcdef0123456789abcdef"));
+        for invalid in [
+            "",
+            "abc",
+            "--local",
+            "0123456789ABCDEF0123456789ABCDEF",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ] {
+            assert!(!super::full_session_id(invalid), "{invalid:?}");
+        }
+    }
 }

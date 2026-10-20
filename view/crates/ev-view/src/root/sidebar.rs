@@ -220,6 +220,7 @@ impl Root {
         if let Some(notice) = &self.notice {
             out.push(SideRow::new(0., Side::Notice(notice.clone())));
         }
+        out.push(SideRow::new(0., Side::NewDirectory));
         let machines = match &self.machines {
             Err(why) => {
                 out.push(SideRow::new(0., Side::Message(why.clone(), true)));
@@ -566,6 +567,7 @@ pub(super) enum Side {
     NewRoutine,
     /// Opens the page that edits the machines' project catalogs.
     ManageProjects,
+    NewDirectory,
     /// A routine by the index of its machine and its index there.
     Routine {
         mi: usize,
