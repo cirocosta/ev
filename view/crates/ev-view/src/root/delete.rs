@@ -701,7 +701,7 @@ mod tests {
                 let reply = reply.to_string();
                 write!(
                     socket,
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{reply}",
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                     reply.len()
                 )
                 .unwrap();
