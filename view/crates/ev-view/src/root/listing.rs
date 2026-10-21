@@ -188,7 +188,9 @@ pub(super) fn live_count(members: &[Entry]) -> usize {
 /// Sessions grouped by project, in the order given.
 pub(super) fn by_project<'a>(sessions: &[Entry<'a>], keys: &Keys) -> Vec<(String, Vec<Entry<'a>>)> {
     let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
-    let mut index: HashMap<Cow<str>, usize> = HashMap::new();
+    // one lookup per session on every sidebar frame: SipHash cost more
+    // than the rest of the grouping.
+    let mut index: rustc_hash::FxHashMap<Cow<str>, usize> = rustc_hash::FxHashMap::default();
     for &entry in sessions {
         let key = keys.key(entry.1);
         if let Some(&i) = index.get(&key) {
