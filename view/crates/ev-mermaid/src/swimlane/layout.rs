@@ -61,6 +61,10 @@ struct Bands {
     rows: Vec<Vec<usize>>,
     values: Vec<i32>,
     channels: Vec<Option<usize>>,
+    slots: Vec<usize>,
+    slot_width: Vec<f64>,
+    slot_offset: Vec<f64>,
+    lane_width: Vec<f64>,
 }
 
 impl Bands {
@@ -147,6 +151,51 @@ impl Bands {
             rows,
             values: ranks.into_keys().collect(),
             channels,
+            slots: vec![],
+            slot_width: vec![],
+            slot_offset: vec![],
+            lane_width: vec![],
+        }
+    }
+
+    fn row_usage(&self, nodes: &[CNode], row: &[usize], sideways: bool, sep: f64) -> Vec<f64> {
+        let mut used = vec![0.; nodes.len()];
+        for &i in row {
+            used[self.slots[i]] +=
+                (if sideways { nodes[i].h } else { nodes[i].w }) + 2. * self.depth[i] + sep;
+        }
+        used
+    }
+
+    fn reserve_slots(&mut self, nodes: &[CNode], sideways: bool, sep: f64) {
+        self.slots = (0..nodes.len())
+            .map(|i| {
+                if nodes[i].is_group {
+                    i
+                } else {
+                    nodes[i].parent.unwrap_or(i)
+                }
+            })
+            .collect();
+        self.slot_width = vec![0.; nodes.len()];
+        self.slot_offset = vec![0.; nodes.len()];
+        self.lane_width = vec![0.; self.lanes.len().max(1)];
+        for row in &self.rows {
+            let used = self.row_usage(nodes, row, sideways, sep);
+            for (width, used) in self.slot_width.iter_mut().zip(used) {
+                *width = width.max(used);
+            }
+        }
+        // ancestry order keeps every subtree contiguous even when declarations
+        // are nested later by reference. Direct children share their own slot.
+        let mut order: Vec<_> = (0..nodes.len())
+            .filter(|&i| self.slot_width[i] > 0.)
+            .collect();
+        order.sort_by_key(|&i| ownership_path(nodes, i));
+        for i in order {
+            let lane = self.lane_of[i];
+            self.slot_offset[i] = self.lane_width[lane];
+            self.lane_width[lane] += self.slot_width[i];
         }
     }
 }
@@ -159,9 +208,15 @@ pub(super) fn layout(nodes: &mut [CNode], edges: &mut [CEdge], dir: Dir, opt: &O
         c.w = c.min_w.max(60.);
         c.h = c.pad_top + PAD;
     }
-    let bands = Bands::new(nodes, edges, dir);
+    let mut bands = Bands::new(nodes, edges, dir);
     let sideways = !dir.vertical();
-    let (starts, header, margin) = lane_bands(nodes, edges, &bands, sideways, opt);
+    bands.reserve_slots(nodes, sideways, opt.node_sep);
+    let separated = edges.iter().any(|e| {
+        bands.lane_of[e.src] != bands.lane_of[e.dst]
+            && nodes[e.src].is_group
+            && nodes[e.dst].is_group
+    });
+    let (starts, header, margin) = lane_bands(nodes, edges, &bands, sideways, separated);
     let count = starts.len() - 1;
     let (top, bottom, mut length) = rank_bands(nodes, edges, &bands, header, sideways, opt);
     for (r, row) in bands.rows.iter().enumerate() {
@@ -193,7 +248,7 @@ pub(super) fn layout(nodes: &mut [CNode], edges: &mut [CEdge], dir: Dir, opt: &O
             height: length,
         }
     };
-    finish_groups(nodes, &bands, &starts, header, dir, length);
+    finish_groups(nodes, &bands, &starts, header, dir, length, separated);
     routes(
         nodes, edges, &bands, &top, &bottom, &starts, header, dir, length,
     );
@@ -208,7 +263,14 @@ fn rank_bands(
     sideways: bool,
     opt: &Options,
 ) -> (Vec<f64>, Vec<f64>, f64) {
-    let along_head = if sideways { PAD } else { header + PAD };
+    // group routes are centered between frames, including when no ranks exist.
+    let label_margin = edges
+        .iter()
+        .filter(|e| nodes[e.src].is_group || nodes[e.dst].is_group)
+        .map(|e| if sideways { e.label_w } else { e.label_h })
+        .fold(0., f64::max)
+        / 2.;
+    let along_head = if sideways { PAD } else { header + PAD } + label_margin;
     let mut top = vec![0.; bands.rows.len()];
     let mut bottom = top.clone();
     let mut gaps = vec![opt.rank_sep; bands.rows.len()];
@@ -242,7 +304,7 @@ fn rank_bands(
         bottom[r] = at + depth;
         at += depth + gaps[r];
     }
-    (top, bottom, at + PAD)
+    (top, bottom, at + PAD + label_margin)
 }
 
 fn finish_groups(
@@ -252,6 +314,7 @@ fn finish_groups(
     header: f64,
     dir: Dir,
     length: f64,
+    separated: bool,
 ) {
     let sideways = !dir.vertical();
     for &i in &bands.real {
@@ -280,6 +343,13 @@ fn finish_groups(
                 length,
             )
         };
+        if separated {
+            if sideways {
+                c.h -= PAD;
+            } else {
+                c.w -= PAD;
+            }
+        }
         c.pad_top = header;
     }
 }
@@ -289,7 +359,7 @@ fn lane_bands(
     edges: &[CEdge],
     bands: &Bands,
     sideways: bool,
-    opt: &Options,
+    separated: bool,
 ) -> (Vec<f64>, f64, f64) {
     let count = bands.lanes.len().max(1);
     // horizontal titles require their width along the flow instead.
@@ -318,15 +388,8 @@ fn lane_bands(
         .max()
         .map_or(0, |k| k + 1);
     let margin = PAD + PITCH * number(tracks);
-    for row in &bands.rows {
-        let mut used = vec![0.; count];
-        for &i in row {
-            let cross = if sideways { nodes[i].h } else { nodes[i].w };
-            used[bands.lane_of[i]] += cross + 2. * bands.depth[i] + opt.node_sep;
-        }
-        for (b, u) in breadth.iter_mut().zip(used) {
-            *b = b.max(u + 2. * margin);
-        }
+    for (b, &used) in breadth.iter_mut().zip(&bands.lane_width) {
+        *b = b.max(used + 2. * margin);
     }
     let label_cross = edges
         .iter()
@@ -341,7 +404,10 @@ fn lane_bands(
     }
     let mut starts = vec![0.; count + 1];
     for k in 0..count {
-        starts[k + 1] = starts[k] + breadth[k] + if sideways { header } else { 0. };
+        starts[k + 1] = starts[k]
+            + breadth[k]
+            + if sideways { header } else { 0. }
+            + if separated { PAD } else { 0. };
     }
     (starts, header, margin)
 }
@@ -358,25 +424,21 @@ fn place_row(
     along: f64,
     sep: f64,
 ) {
-    let mut used = vec![0.; starts.len() - 1];
+    let used = bands.row_usage(nodes, row, sideways, sep);
+    let mut cursor = vec![0.; nodes.len()];
     for &i in row {
-        used[bands.lane_of[i]] +=
-            (if sideways { nodes[i].h } else { nodes[i].w }) + 2. * bands.depth[i] + sep;
-    }
-    let mut cursor: Vec<_> = starts
-        .windows(2)
-        .zip(used)
-        .map(|(s, used)| {
-            let head = if sideways { header } else { 0. };
-            (s[0] + head)
-                .midpoint(s[1] - used + sep)
-                .max(s[0] + head + margin)
-        })
-        .collect();
-    for &i in row {
+        let slot = bands.slots[i];
         let lane = bands.lane_of[i];
+        let head = if sideways { header } else { 0. };
+        let base = (starts[lane] + head)
+            .midpoint(starts[lane + 1] - bands.lane_width[lane] + sep)
+            .max(starts[lane] + head + margin);
+        cursor[slot] = base + bands.slot_offset[slot] + (bands.slot_width[slot] - used[slot]) / 2.;
+    }
+    for &i in row {
+        let slot = bands.slots[i];
         let cross = if sideways { nodes[i].h } else { nodes[i].w };
-        let center = cursor[lane] + bands.depth[i] + cross / 2.;
+        let center = cursor[slot] + bands.depth[i] + cross / 2.;
         (nodes[i].x, nodes[i].y) = if sideways {
             (along, center)
         } else {
@@ -386,7 +448,7 @@ fn place_row(
             nodes[i].w = nodes[i].w.max(nodes[i].min_w).max(60.);
             nodes[i].h = nodes[i].h.max(nodes[i].pad_top + PAD);
         }
-        cursor[lane] += cross + 2. * bands.depth[i] + sep;
+        cursor[slot] += cross + 2. * bands.depth[i] + sep;
     }
 }
 
@@ -617,4 +679,14 @@ fn channels(
             Some(slot)
         })
         .collect()
+}
+
+fn ownership_path(nodes: &[CNode], mut i: usize) -> Vec<usize> {
+    let mut path = vec![i];
+    while let Some(parent) = nodes[i].parent {
+        path.push(parent);
+        i = parent;
+    }
+    path.reverse();
+    path
 }

@@ -578,3 +578,196 @@ fn self_loop_labels_and_curves_fit_their_own_lane_in_every_direction() {
         }
     }
 }
+
+#[test]
+fn empty_lane_handoffs_have_contained_labels_and_nonzero_paths() {
+    for dir in ["LR", "RL", "TB", "TD", "BT"] {
+        let s = scene(&format!(
+            "swimlane-beta {dir}\nsubgraph A\nend\nsubgraph B\nend\nA -->|This is a deliberately very long handoff label for two empty lanes| B"
+        ));
+        contained(&s);
+        let paths: Vec<_> = s
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Path { segs, .. } => Some(segs),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paths.len(), 2, "shaft and arrowhead: {dir}");
+        for path in paths {
+            let points: Vec<_> = path
+                .iter()
+                .flat_map(|seg| match *seg {
+                    Seg::Move(p) | Seg::Line(p) => vec![p],
+                    Seg::Cubic(a, b, c) => vec![a, b, c],
+                    Seg::Close => vec![],
+                })
+                .collect();
+            assert!(
+                points
+                    .iter()
+                    .any(|p| (p.x - points[0].x).hypot(p.y - points[0].y) > 2.),
+                "collapsed path: {dir} {path:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sibling_nested_groups_do_not_overlap_when_ranks_interleave() {
+    for dir in ["LR", "RL", "TB", "TD", "BT"] {
+        let s = scene(&format!(
+            "swimlane-beta {dir}\nsubgraph Lane\nsubgraph One\na --> b\nend\nsubgraph Two\nc --> d\nend\nend\na --> c"
+        ));
+        contained(&s);
+        let frames: Vec<_> = s
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill: Some(paint),
+                    ..
+                } if paint.role == Role::SurfaceAlt && paint.alpha < 1. => Some((*x, *y, *w, *h)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(frames.len(), 2);
+        let (a, b) = (frames[0], frames[1]);
+        assert!(
+            a.0 + a.2 <= b.0 + 0.1
+                || b.0 + b.2 <= a.0 + 0.1
+                || a.1 + a.3 <= b.1 + 0.1
+                || b.1 + b.3 <= a.1 + 0.1,
+            "overlap: {dir} {a:?} {b:?}"
+        );
+        let lane = lanes(&s)[0];
+        for b in frames {
+            assert!(
+                b.0 >= lane.0
+                    && b.1 >= lane.1
+                    && b.0 + b.2 <= lane.0 + lane.2 + 0.1
+                    && b.1 + b.3 <= lane.1 + lane.3 + 0.1,
+                "outside owner: {dir} {b:?} {lane:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unlabeled_adjacent_lane_edges_have_a_shaft_and_arrowhead() {
+    for dir in ["LR", "RL", "TB", "TD", "BT"] {
+        let s = scene(&format!(
+            "swimlane-beta {dir}\nsubgraph A\nend\nsubgraph B\nend\nA --> B"
+        ));
+        contained(&s);
+        let boxes = lanes(&s);
+        assert!(
+            if matches!(dir, "LR" | "RL") {
+                boxes[1].1 - (boxes[0].1 + boxes[0].3) >= 20.
+            } else {
+                boxes[1].0 - (boxes[0].0 + boxes[0].2) >= 20.
+            },
+            "no usable relation corridor: {dir} {boxes:?}"
+        );
+        for item in &s.items {
+            if let Item::Path { segs, .. } = item {
+                let points: Vec<_> = segs
+                    .iter()
+                    .filter_map(|seg| match *seg {
+                        Seg::Move(p) | Seg::Line(p) => Some(p),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(points.len() >= 2);
+                assert!(
+                    points
+                        .iter()
+                        .any(|p| (p.x - points[0].x).hypot(p.y - points[0].y) > 2.),
+                    "collapsed path: {dir} {segs:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn populated_group_handoff_labels_fit_in_every_direction() {
+    for dir in ["LR", "RL", "TB", "TD", "BT"] {
+        for endpoints in ["A", "Inner"] {
+            let s = scene(&format!(
+                "swimlane-beta {dir}\nsubgraph A\nsubgraph Inner\na --> b\nend\nend\nsubgraph B\nc --> d\nend\n{endpoints} -->|{}| B",
+                "long populated group handoff ".repeat(20)
+            ));
+            contained(&s);
+        }
+    }
+}
+
+#[test]
+fn deep_sibling_slots_include_titles_empty_groups_and_direct_children() {
+    for dir in ["LR", "RL", "TB", "TD", "BT"] {
+        let s = scene(&format!(
+            "swimlane-beta {dir}\nsubgraph Lane\nsubgraph Wrapper\nx --> y\nsubgraph One [{}]\na --> b\nend\nsubgraph Two [{}]\nc --> d\nend\nsubgraph Vacant [{}]\nend\nend\nend\na --> c",
+            "One long title ".repeat(8),
+            "Two long title ".repeat(8),
+            "Empty long title ".repeat(8)
+        ));
+        contained(&s);
+        let frames: Vec<_> = s
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    fill: Some(paint),
+                    ..
+                } if paint.role == Role::SurfaceAlt && paint.alpha < 1. => Some((*x, *y, *w, *h)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(frames.len(), 4);
+        let smallest = |label: &str| {
+            *frames
+                .iter()
+                .filter(|&&b| inside(at(&s, label), b))
+                .min_by(|a, b| (a.2 * a.3).total_cmp(&(b.2 * b.3)))
+                .unwrap()
+        };
+        let siblings = [
+            smallest("a"),
+            smallest("c"),
+            smallest("Empty long title ".repeat(8).trim_end()),
+        ];
+        let owner = smallest("x");
+        for (i, &a) in siblings.iter().enumerate() {
+            assert!(
+                a.0 >= owner.0
+                    && a.1 >= owner.1
+                    && a.0 + a.2 <= owner.0 + owner.2 + 0.1
+                    && a.1 + a.3 <= owner.1 + owner.3 + 0.1,
+                "outside nested owner: {dir} {a:?} {owner:?}"
+            );
+            assert!(
+                !inside(at(&s, "x"), a) && !inside(at(&s, "y"), a),
+                "direct child enters sibling: {dir}"
+            );
+            for &b in &siblings[i + 1..] {
+                assert!(
+                    a.0 + a.2 <= b.0 + 0.1
+                        || b.0 + b.2 <= a.0 + 0.1
+                        || a.1 + a.3 <= b.1 + 0.1
+                        || b.1 + b.3 <= a.1 + 0.1,
+                    "deep overlap: {dir} {a:?} {b:?}"
+                );
+            }
+        }
+    }
+}
