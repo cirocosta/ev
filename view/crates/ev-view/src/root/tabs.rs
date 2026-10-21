@@ -1,5 +1,7 @@
 //! Open conversations belong to the window, not to their sidebar groups.
 
+use std::hash::{Hash, Hasher};
+
 use super::{Key, Root};
 use crate::{
     icons::{self, Icon},
@@ -7,30 +9,32 @@ use crate::{
 };
 use gpui::{
     AnyView, Context, IntoElement, ParentElement, Render, StyleRefinement, Styled, WeakEntity,
-    Window, WindowAppearance, div, prelude::*, px,
+    Window, div, prelude::*, px,
 };
 
-/// only render-derived presentation lives here; the root still owns every tab.
+/// How many conversations stay open: opening another closes the one used
+/// longest ago that holds no local work, so hidden views and their
+/// streams stay bounded.
+pub(super) const MAX_TABS: usize = 12;
+
+/// The width of a tab.
+const TAB: f32 = 200.;
+
+/// The strip of open conversations, drawn again only when what it shows
+/// changes; the root owns every tab.
 pub(super) struct Strip {
     root: WeakEntity<Root>,
-    tabs: Vec<Presentation>,
-    controls: bool,
-    appearance: WindowAppearance,
-    // consuming the reveal after prepaint must invalidate the next layout too.
-    reveal: Option<Key>,
+    shown: u64,
+    #[cfg(test)]
     pub(super) renders: usize,
-}
-
-struct Presentation {
-    key: Key,
-    title: String,
-    mark: crate::attention::Mark,
-    selected: bool,
 }
 
 impl Render for Strip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.renders += 1;
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
         self.root
             .update(cx, |root, cx| root.tab_strip(cx).into_any_element())
             .unwrap_or_else(|_| div().into_any_element())
@@ -43,50 +47,22 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let controls = crate::layout::Panes::sidebar_width(cx) == 0.;
-        let appearance = window.appearance();
+        let shown = self.tabs_shown(window, cx);
         let view = self
             .tab_view
             .get_or_insert_with(|| {
                 let root = cx.entity().downgrade();
                 cx.new(|_| Strip {
                     root,
-                    tabs: Vec::new(),
-                    controls,
-                    appearance,
-                    reveal: None,
+                    shown: !shown,
+                    #[cfg(test)]
                     renders: 0,
                 })
             })
             .clone();
-        let strip = view.read(cx);
-        let changed = strip.controls != controls
-            || strip.appearance != appearance
-            || strip.reveal != self.tab_reveal
-            || strip.tabs.len() != self.tabs.len()
-            || strip.tabs.iter().zip(&self.tabs).any(|(tab, key)| {
-                tab.key != *key
-                    || tab.title != self.tab_title(key)
-                    || tab.mark != self.tab_mark(key)
-                    || tab.selected != (self.selected.as_ref() == Some(key))
-            });
-        if changed || self.tab_reveal.is_some() {
+        if view.read(cx).shown != shown {
             view.update(cx, |strip, cx| {
-                if changed {
-                    strip.tabs = self
-                        .tabs
-                        .iter()
-                        .map(|key| Presentation {
-                            key: key.clone(),
-                            title: self.tab_title(key).to_owned(),
-                            mark: self.tab_mark(key),
-                            selected: self.selected.as_ref() == Some(key),
-                        })
-                        .collect();
-                    strip.controls = controls;
-                    strip.appearance = appearance;
-                    strip.reveal.clone_from(&self.tab_reveal);
-                }
+                strip.shown = shown;
                 cx.notify();
             });
         }
@@ -98,11 +74,33 @@ impl Root {
         AnyView::from(view).cached(style).into_any_element()
     }
 
+    /// A digest of everything the strip draws, so that other root frames
+    /// leave it cached without keeping a copy.
+    fn tabs_shown(&self, window: &Window, cx: &Context<Self>) -> u64 {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        crate::layout::Panes::sidebar_width(cx)
+            .to_bits()
+            .hash(&mut hash);
+        (window.appearance() as u8).hash(&mut hash);
+        self.many_machines().hash(&mut hash);
+        self.selected.hash(&mut hash);
+        for key in &self.tabs {
+            key.hash(&mut hash);
+            self.tab_title(key).hash(&mut hash);
+            self.tab_mark(key).hash(&mut hash);
+        }
+        hash.finish()
+    }
+
+    fn many_machines(&self) -> bool {
+        self.machines.as_ref().is_ok_and(|m| m.len() > 1)
+    }
+
     fn tab_title<'a>(&'a self, key: &'a Key) -> &'a str {
-        self.listed(key).map_or_else(
-            || crate::session::short(&key.1),
-            ev_client::SessionInfo::display_title,
-        )
+        match self.listed(key).map(ev_client::SessionInfo::display_title) {
+            Some(title) if !title.trim().is_empty() => title,
+            _ => crate::session::short(&key.1),
+        }
     }
 
     fn tab_mark(&self, key: &Key) -> crate::attention::Mark {
@@ -113,7 +111,7 @@ impl Root {
     }
 
     pub(super) fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = cx.entity().downgrade();
+        let machines = self.many_machines();
         crate::cards::drag_region("conversation-tabs")
             .debug_selector(|| "conversation-tabs".into())
             .flex()
@@ -122,30 +120,19 @@ impl Root {
             .w_full()
             .flex_shrink_0()
             .min_w_0()
-            .bg(theme::panel())
+            .px_3()
             .border_b_1()
             .border_color(theme::border())
-            // leave native controls and the sidebar toggle reachable.
+            // the traffic lights and the sidebar toggle sit at its left.
             .when(crate::layout::Panes::sidebar_width(cx) == 0., |strip| {
-                strip.pl(px(112.))
+                strip.pl(px(theme::CHROME + 16.))
             })
             .child(
                 div()
-                    .on_children_prepainted(move |_, _, cx| {
-                        // a new handle needs its first viewport before it can
-                        // reveal a tab. request one follow-up layout, not a timer.
-                        let _ = root.update(cx, |root, cx| {
-                            if let Some(key) = root.tab_reveal.take()
-                                && root.selected.as_ref() == Some(&key)
-                                && let Some(index) = root.tabs.iter().position(|tab| tab == &key)
-                            {
-                                root.tab_scroll.scroll_to_item(index);
-                                cx.notify();
-                            }
-                        });
-                    })
                     .id("conversation-tabs-scroll")
                     .flex()
+                    .items_center()
+                    .gap_1()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -155,7 +142,7 @@ impl Root {
                         self.tabs
                             .iter()
                             .enumerate()
-                            .map(|(index, key)| self.conversation_tab(index, key, cx)),
+                            .map(|(index, key)| self.conversation_tab(index, key, machines, cx)),
                     ),
             )
     }
@@ -164,79 +151,79 @@ impl Root {
         &self,
         index: usize,
         key: &Key,
+        machines: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let selected = self.selected.as_ref() == Some(key);
-        let title = self.tab_title(key).to_owned();
-        let mark = self.tab_mark(key);
-        let select = key.clone();
-        let close = key.clone();
+        let (select, close) = (key.clone(), key.clone());
         div()
-            .id(("conversation-tab", index))
+            .id(crate::cards::hashed("conversation-tab", key))
             .debug_selector(move || format!("conversation-tab-{index}"))
+            .group("conversation-tab")
             .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .h_full()
-            .min_w(px(120.))
-            .max_w(px(240.))
             .flex_shrink_0()
-            .border_r_1()
-            .border_color(theme::border())
-            .border_b_2()
-            .border_color(if selected {
-                theme::accent()
-            } else {
-                theme::border()
-            })
-            .bg(if selected {
-                theme::ground()
-            } else {
-                theme::panel()
-            })
+            .items_center()
+            .h(px(28.))
+            // a fixed width: text measured before flexing would lose its ellipsis.
+            .w(px(TAB))
+            .pl_1()
+            .pr_0p5()
+            .rounded_md()
+            .text_size(px(theme::SMALL))
             .text_color(if selected {
                 theme::text()
             } else {
                 theme::muted()
             })
-            .text_size(px(theme::SMALL))
+            .when(selected, |tab| tab.bg(theme::selected()))
+            .when(!selected, |tab| tab.hover(|tab| tab.bg(theme::hover())))
             .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
                 cx.stop_propagation();
             })
-            .hover(|tab| tab.bg(theme::hover()))
             .on_click(cx.listener(move |root, _, _, cx| root.select_tab(&select, cx)))
-            .child(crate::attention::dot(mark, None))
+            .child(crate::attention::dot(self.tab_mark(key), None))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(title)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::faint())
-                            .child(key.0.clone()),
-                    ),
+                    .truncate()
+                    .child(self.tab_title(key).to_owned()),
             )
+            .when(machines, |tab| {
+                tab.child(
+                    div()
+                        .flex_none()
+                        .ml_1p5()
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child(key.0.clone()),
+                )
+            })
             .child(
                 div()
-                    .id(("close-conversation-tab", index))
+                    .id(crate::cards::hashed("close-conversation-tab", key))
                     .debug_selector(move || format!("close-conversation-tab-{index}"))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .justify_center()
+                    .ml_1()
                     .size(px(20.))
                     .rounded_sm()
-                    .hover(|button| button.bg(theme::selected()).text_color(theme::text()))
+                    .when(!selected, |button| {
+                        button
+                            .opacity(0.)
+                            .group_hover("conversation-tab", |button| button.opacity(1.))
+                    })
+                    .hover(|button| button.opacity(1.).bg(theme::hover()))
                     .tooltip(|_, cx| {
                         cx.new(|_| crate::cards::Tip("Close tab (keeps the conversation)"))
                             .into()
                     })
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
                         cx.stop_propagation();
                     })
                     .on_click(cx.listener(move |root, _, _, cx| {
@@ -249,11 +236,46 @@ impl Root {
     }
 
     pub(super) fn select_tab(&mut self, key: &Key, cx: &mut Context<Self>) {
-        let client = self
-            .client(&key.0)
-            .or_else(|| self.clients.borrow().get(&key.0).cloned());
-        if let Some(client) = client {
+        if let Some(client) = self.client_for(&key.0) {
             self.select(key.0.clone(), key.1.clone(), client, cx);
+        }
+    }
+
+    /// The client of `machine`, listed or only known, as a machine that
+    /// has not listed yet is.
+    pub(super) fn client_for(&self, machine: &str) -> Option<ev_client::Client> {
+        self.client(machine)
+            .or_else(|| self.clients.borrow().get(machine).cloned())
+    }
+
+    /// Notes `key` as used now and reveals its tab.
+    pub(super) fn show_tab(&mut self, key: &Key) {
+        self.tab_used.retain(|used| used != key);
+        self.tab_used.push(key.clone());
+        if let Some(index) = self.tabs.iter().position(|tab| tab == key) {
+            self.tab_scroll.scroll_to_item(index);
+        }
+    }
+
+    /// Closes the tab used longest ago, other than `keep`, without local
+    /// work, while more than [`MAX_TABS`] are open.
+    pub(super) fn trim_tabs(&mut self, keep: &Key, cx: &mut Context<Self>) {
+        while self.tabs.len() > MAX_TABS {
+            let idle = |key: &Key| {
+                self.retained.get(key).is_none_or(|view| {
+                    let view = view.read(cx);
+                    !view.has_local_work(cx) && !view.has_fork_work()
+                })
+            };
+            let unused = self.tabs.iter().filter(|tab| !self.tab_used.contains(tab));
+            let Some(oldest) = unused
+                .chain(&self.tab_used)
+                .find(|tab| *tab != keep && Some(*tab) != self.selected.as_ref() && idle(tab))
+                .cloned()
+            else {
+                return;
+            };
+            self.close_tab(&oldest, cx);
         }
     }
 
@@ -281,23 +303,29 @@ impl Root {
             return;
         };
         self.tabs.remove(index);
+        self.tab_used.retain(|used| used != key);
         if self.selected.as_ref() == Some(key) {
             self.selected = None;
             self.session = None;
             self.composer_focus = None;
-            if let Some(next) = self
-                .tabs
-                .get(index.min(self.tabs.len().saturating_sub(1)))
-                .cloned()
-            {
-                self.select_tab(&next, cx);
-            } else {
-                self.sync_focus(cx);
-            }
+            self.select_neighbour(index, cx);
         }
         // hidden local work still participates in quit and deletion safeguards.
         self.drop_hidden(None, cx);
         cx.notify();
+    }
+
+    /// Selects the tab now at `index`, or the last one, after the
+    /// selected tab went away.
+    pub(super) fn select_neighbour(&mut self, index: usize, cx: &mut Context<Self>) {
+        let next = self
+            .tabs
+            .get(index.min(self.tabs.len().saturating_sub(1)))
+            .cloned();
+        match next {
+            Some(next) => self.select_tab(&next, cx),
+            None => self.sync_focus(cx),
+        }
     }
 }
 

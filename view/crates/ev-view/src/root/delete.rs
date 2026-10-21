@@ -250,8 +250,8 @@ impl Root {
         self.deletion = None;
         for key in &removed {
             self.retained.remove(key);
-            self.tabs.retain(|tab| tab != key);
             self.session_events.remove(key);
+            self.close_tab(key, cx);
             if self.selected.as_ref() == Some(key) {
                 self.selected = None;
                 self.session = None;

@@ -7,7 +7,7 @@ use gpui::{
     StyleRefinement, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 
-use super::{NextNeedingYou, Root};
+use super::{NextNeedingYou, NextTab, PreviousTab, Root};
 use crate::theme;
 
 impl Render for Root {
@@ -16,6 +16,9 @@ impl Render for Root {
         let _trace = crate::perf::span(c"root");
         theme::set_appearance(window.appearance());
         self.focus_pending_composer(window, cx);
+        if crate::layout::show_tabs(!self.tabs.is_empty()) {
+            self.redraw_bars(cx);
+        }
         let main = self.conversation_pane(window, cx);
         let width = crate::layout::Panes::sidebar_width(cx);
         let mut style = StyleRefinement::default();
@@ -31,20 +34,6 @@ impl Render for Root {
         self.show_meter(cx);
         div()
             .track_focus(&self.focus)
-            .when(!self.tabs.is_empty(), |frame| {
-                frame.on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                    let key = &event.keystroke;
-                    if key.key == "tab"
-                        && key.modifiers.control
-                        && !key.modifiers.platform
-                        && !key.modifiers.alt
-                    {
-                        root.cycle_tab(key.modifiers.shift, cx);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
-                }))
-            })
             .on_action(cx.listener(|root, _: &crate::Quit, _, cx| {
                 if !root.keep_drafts(cx) {
                     // the settings window may hold unsaved edits too.
@@ -54,6 +43,8 @@ impl Render for Root {
             .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
                 root.next_needing_you(cx);
             }))
+            .on_action(cx.listener(|root, _: &NextTab, _, cx| root.cycle_tab(false, cx)))
+            .on_action(cx.listener(|root, _: &PreviousTab, _, cx| root.cycle_tab(true, cx)))
             // the session view takes it while it holds the focus.
             .on_action(
                 cx.listener(|root, _: &crate::session::ToggleChanges, window, cx| {
@@ -113,6 +104,20 @@ impl Render for Root {
 }
 
 impl Root {
+    /// Draws the cached page or session again, whose top bar left room for
+    /// the window's controls before the tabs took them, or the reverse.
+    fn redraw_bars(&self, cx: &mut Context<Self>) {
+        let shown = match (&self.page, &self.session) {
+            (Some(page), _) => Some(page.view().entity_id()),
+            (None, Some(session)) => Some(session.entity_id()),
+            (None, None) => None,
+        };
+        if let Some(id) = shown {
+            let app: &mut gpui::App = cx;
+            app.notify(id);
+        }
+    }
+
     fn conversation_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let view = self.main_view();
         if self.tabs.is_empty() {

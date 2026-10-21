@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::theme;
 
 /// How a session is, as its dot shows it, most pressing first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Mark {
     /// An approval waits: blue, breathing.
     Approval,
