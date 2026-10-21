@@ -291,12 +291,12 @@ pub fn turn_end(turn: &Turn) -> AnyElement {
             theme::tokens(end.usage.input_tokens),
             theme::tokens(end.usage.output_tokens)
         )));
-    if !end.error.is_empty() && end.reason != "compaction" {
+    if !end.error.is_empty() && end.reason != ev_protocol::EndReason::Compaction {
         line = line.child(
             div()
                 .ml_3()
                 .min_w_0()
-                .whitespace_normal()
+                .truncate()
                 .text_color(theme::danger())
                 .child(end.error.clone()),
         );

@@ -398,7 +398,7 @@ pub(super) fn rows_with(
             if turn
                 .end
                 .as_ref()
-                .is_some_and(|(_, end)| end.reason == "compaction")
+                .is_some_and(|(_, end)| end.reason == ev_protocol::EndReason::Compaction)
             {
                 rows.push(Row::TurnEnd(entry));
             }

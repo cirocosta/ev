@@ -416,7 +416,7 @@ impl State {
     fn apply_turn_end(&mut self, e: &Event) -> Result<(), String> {
         match &e.turn_end {
             Some(end) if self.turn.as_deref() == Some(end.id.as_str()) => {
-                if end.reason == "compaction" {
+                if end.reason == crate::EndReason::Compaction {
                     self.compaction_paused = Some(end.id.clone());
                 }
                 self.turn = None;

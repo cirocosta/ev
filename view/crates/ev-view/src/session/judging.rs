@@ -185,7 +185,7 @@ impl SessionView {
         if turn
             .end
             .as_ref()
-            .is_some_and(|(_, end)| end.reason == "compaction")
+            .is_some_and(|(_, end)| end.reason == ev_protocol::EndReason::Compaction)
         {
             return self.compaction_failure(turn, view);
         }
