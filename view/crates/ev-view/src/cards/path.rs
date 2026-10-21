@@ -1,44 +1,87 @@
-//! A file call's path as one element that keeps the file name and its
-//! `:line` in view: a long path gives up its directory first, then the
-//! end of the file name. GPUI truncates each text once, at the width of
-//! its first measure, so sibling texts that shrink together overflow
+//! A file path as one element that keeps the file name and its `:line`
+//! in view: a long path gives up its directory first, then the end of
+//! the file name. GPUI truncates each text once, at the width of its
+//! first measure, so sibling texts that shrink together overflow
 //! without an ellipsis; this element cuts at the width it is given.
 
+use std::ops::Range;
+
 use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, SharedString, Style, TextStyle, Window, point, px, size,
+    App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
+    IntoElement, LayoutId, Pixels, ShapedLine, SharedString, Style, TextRun, TextStyle, Window,
+    point, px, size,
 };
 
 const ELLIPSIS: &str = "\u{2026}";
 
 pub struct PathText {
-    directory: SharedString,
-    file: SharedString,
-    line: SharedString,
+    text: SharedString,
+    /// Where the file name and the `:line` start in `text`.
+    file: usize,
+    line: usize,
+    /// The directory's color when it is quieter than the name.
+    directory_color: Option<Hsla>,
 }
 
 impl PathText {
     /// Splits `hint`, a path with an optional `:line`.
-    pub fn new(hint: &str) -> Self {
-        let (directory, file) = hint
-            .rfind('/')
-            .map_or(("", hint), |slash| hint.split_at(slash + 1));
-        let (file, line) = file
+    pub fn new(hint: impl Into<SharedString>) -> Self {
+        let text: SharedString = hint.into();
+        let file = text.rfind('/').map_or(0, |slash| slash + 1);
+        let line = text[file..]
             .rfind(':')
-            .filter(|colon| file[colon + 1..].parse::<u64>().is_ok())
-            .map_or((file, ""), |colon| file.split_at(colon));
-        let shared = |s: &str| {
-            if s.is_empty() {
-                SharedString::default()
-            } else {
-                SharedString::new(s)
-            }
-        };
+            .map(|colon| file + colon)
+            .filter(|&colon| text[colon + 1..].parse::<u64>().is_ok())
+            .unwrap_or(text.len());
         Self {
-            directory: shared(directory),
-            file: shared(file),
-            line: shared(line),
+            text,
+            file,
+            line,
+            directory_color: None,
         }
+    }
+
+    /// Draws the directory in `color`, the file name in the text's own.
+    pub fn directory_color(mut self, color: impl Into<Hsla>) -> Self {
+        self.directory_color = Some(color.into());
+        self
+    }
+
+    fn parts(&self) -> [Range<usize>; 3] {
+        [
+            0..self.file,
+            self.file..self.line,
+            self.line..self.text.len(),
+        ]
+    }
+
+    /// The runs of a text of `len` bytes whose first `directory` bytes
+    /// are the directory.
+    fn runs(&self, style: &TextStyle, len: usize, directory: usize) -> ([TextRun; 2], usize) {
+        let mut quiet = style.to_run(directory);
+        if let Some(color) = self.directory_color {
+            quiet.color = color;
+        }
+        let rest = style.to_run(len - directory);
+        if directory == 0 {
+            ([rest, quiet], 1)
+        } else {
+            ([quiet, rest], 2)
+        }
+    }
+
+    fn shape(
+        &self,
+        window: &Window,
+        style: &TextStyle,
+        text: SharedString,
+        directory: usize,
+    ) -> ShapedLine {
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let (runs, n) = self.runs(style, text.len(), directory);
+        window
+            .text_system()
+            .shape_line(text, font_size, &runs[..n], None)
     }
 }
 
@@ -88,21 +131,17 @@ impl Element for PathText {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, TextStyle) {
-        let text = window.text_style();
-        let rem = window.rem_size();
-        let font_size = text.font_size.to_pixels(rem);
-        let line_height = text.line_height.to_pixels(text.font_size, rem);
+        let style = window.text_style();
+        let line_height = style
+            .line_height
+            .to_pixels(style.font_size, window.rem_size());
         // the whole path, measured once: the row shrinks the element.
-        let whole = [&self.directory, &self.file, &self.line]
-            .into_iter()
-            .map(|part| f32::from(shape(window, &text, part.clone(), font_size).width))
-            .sum::<f32>()
-            .ceil();
-        let mut style = Style::default();
-        style.min_size.width = px(0.).into();
-        style.flex_shrink = 1.;
-        style.size = size(px(whole).into(), line_height.into());
-        (window.request_layout(style, [], cx), text)
+        let whole = self.shape(window, &style, self.text.clone(), self.file);
+        let mut layout = Style::default();
+        layout.min_size.width = px(0.).into();
+        layout.flex_shrink = 1.;
+        layout.size = size(px(f32::from(whole.width).ceil()).into(), line_height.into());
+        (window.request_layout(layout, [], cx), style)
     }
 
     fn prepaint(
@@ -121,66 +160,73 @@ impl Element for PathText {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        text: &mut TextStyle,
+        style: &mut TextStyle,
         (): &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
-        let rem = window.rem_size();
-        let font_size = text.font_size.to_pixels(rem);
-        let line_height = text.line_height.to_pixels(text.font_size, rem);
-        let mut parts = [&self.directory, &self.file, &self.line]
-            .map(|part| (part.clone(), shape(window, text, part.clone(), font_size)));
-        let widths = parts.each_ref().map(|(_, shaped)| shaped.width);
-        let ellipsis = shape(window, text, ELLIPSIS.into(), font_size).width;
-        if let Some(cuts) = fit(widths, ellipsis, bounds.size.width) {
-            let mut wrapper = cx.text_system().line_wrapper(text.font(), font_size);
-            for (ix, room) in [(0, cuts.0), (1, cuts.1)] {
-                let Some(room) = room else { continue };
-                let cut = match parts[ix].0.strip_suffix('/') {
-                    _ if room <= px(0.) => SharedString::default(),
-                    // keep the slash before the file name after the ellipsis.
-                    Some(directory) => {
-                        let room = room - shape(window, text, "/".into(), font_size).width;
-                        let cut = wrapper.truncate_line(
-                            SharedString::new(directory),
-                            room,
-                            ELLIPSIS,
-                            &mut Vec::new(),
-                        );
-                        format!("{cut}/").into()
-                    }
-                    None => {
-                        wrapper.truncate_line(parts[ix].0.clone(), room, ELLIPSIS, &mut Vec::new())
-                    }
-                };
-                parts[ix] = (cut.clone(), shape(window, text, cut, font_size));
-            }
+        let line_height = style
+            .line_height
+            .to_pixels(style.font_size, window.rem_size());
+        // the same shape as the layout's, from the frame's line cache.
+        let whole = self.shape(window, style, self.text.clone(), self.file);
+        if whole.width <= bounds.size.width {
+            let _ = whole.paint(bounds.origin, line_height, window, cx);
+            return;
         }
+        let lines = self.cut(window, style, bounds.size.width, cx);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let mut x = bounds.left();
-            for (part, shaped) in parts {
-                if part.is_empty() {
-                    continue;
-                }
-                let width = shaped.width;
-                let _ = shaped.paint(point(x, bounds.top()), line_height, window, cx);
+            for line in lines {
+                let width = line.width;
+                let _ = line.paint(point(x, bounds.top()), line_height, window, cx);
                 x += width;
             }
         });
     }
 }
 
-fn shape(
-    window: &Window,
-    text: &TextStyle,
-    part: SharedString,
-    font_size: Pixels,
-) -> gpui::ShapedLine {
-    let run = text.to_run(part.len());
-    window
-        .text_system()
-        .shape_line(part, font_size, &[run], None)
+impl PathText {
+    /// The parts as drawn when the whole path does not fit in `width`.
+    fn cut(&self, window: &Window, style: &TextStyle, width: Pixels, cx: &App) -> Vec<ShapedLine> {
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let [directory, file, line] = self.parts().map(|range| self.text[range].to_string());
+        let shaped = |text: String, quiet: bool| {
+            let at = if quiet { text.len() } else { 0 };
+            self.shape(window, style, text.into(), at)
+        };
+        let mut parts = [shaped(directory.clone(), true), shaped(file.clone(), false)];
+        let line = shaped(line, false);
+        let ellipsis = shaped(ELLIPSIS.into(), false).width;
+        let Some(cuts) = fit(
+            [parts[0].width, parts[1].width, line.width],
+            ellipsis,
+            width,
+        ) else {
+            return parts.into_iter().chain([line]).collect();
+        };
+        let mut wrapper = cx.text_system().line_wrapper(style.font(), font_size);
+        let mut truncate = |text: &str, room: Pixels| {
+            wrapper
+                .truncate_line(text.to_string().into(), room, ELLIPSIS, &mut Vec::new())
+                .to_string()
+        };
+        if let Some(room) = cuts.0 {
+            parts[0] = match directory.strip_suffix('/') {
+                _ if room <= px(0.) => shaped(String::new(), true),
+                // keep the slash before the file name after the ellipsis.
+                Some(directory) => {
+                    let room = room - shaped("/".into(), false).width;
+                    shaped(format!("{}/", truncate(directory, room)), true)
+                }
+                None => shaped(truncate(&directory, room), true),
+            };
+        }
+        if let Some(room) = cuts.1 {
+            parts[1] = shaped(truncate(&file, room), false);
+        }
+        parts.into_iter().chain([line]).collect()
+    }
 }
 
 #[cfg(test)]
@@ -196,12 +242,8 @@ mod tests {
             ("~/notes:draft", ["~/", "notes:draft", ""]),
             ("", ["", "", ""]),
         ] {
-            let path = PathText::new(hint);
-            assert_eq!(
-                [&path.directory, &path.file, &path.line].map(SharedString::as_ref),
-                parts,
-                "{hint}"
-            );
+            let path = PathText::new(hint.to_string());
+            assert_eq!(path.parts().map(|range| &path.text[range]), parts, "{hint}");
         }
     }
 

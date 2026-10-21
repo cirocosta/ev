@@ -514,14 +514,14 @@ impl SessionView {
             .child(
                 div()
                     .min_w_0()
-                    .truncate()
+                    .flex()
                     .font_family(theme::MONO)
                     .text_xs()
                     .text_color(theme::text())
-                    .child(crate::inspector::workspace_path(
+                    .child(cards::PathText::new(crate::inspector::workspace_path(
                         &file.path,
                         &model.groups[file.group].dir,
-                    )),
+                    ))),
             )
             .child(
                 div()
@@ -749,11 +749,6 @@ fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<SessionVi
             let view = view.clone();
             let f = *f;
             let short = crate::inspector::workspace_path(&file.path, &model.groups[file.group].dir);
-            let name = short.rsplit('/').next().unwrap_or(&short).to_string();
-            let dir = short
-                .strip_suffix(name.as_str())
-                .unwrap_or_default()
-                .to_string();
             cards::clickable(ElementId::NamedInteger("file".into(), ix as u64))
                 .w_full()
                 .h(px(FILE_ROW))
@@ -765,15 +760,14 @@ fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<SessionVi
                 .when(f == selected, |b| b.bg(theme::selected()))
                 .when(f != selected, |b| b.hover(|b| b.bg(theme::hover())))
                 .on_click(move |_, _, cx| view.update(cx, |v, cx| v.pick_file(Some(f), 0, cx)))
-                .child(div().flex_1().min_w_0().truncate().child(
-                    gpui::StyledText::new(format!("{dir}{name}")).with_highlights([(
-                        0..dir.len(),
-                        gpui::HighlightStyle {
-                            color: Some(theme::faint().into()),
-                            ..Default::default()
-                        },
-                    )]),
-                ))
+                // the directory gives way first; the file name stays.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .child(cards::PathText::new(short).directory_color(theme::faint())),
+                )
                 .children((file.sources.len() > 1).then(|| {
                     div()
                         .flex_none()
