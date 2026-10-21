@@ -9,6 +9,7 @@ mod catalog;
 pub use catalog::ProjectDefinition;
 
 mod file;
+pub use file::WorkspaceFiles;
 mod follow;
 mod http;
 mod memory;

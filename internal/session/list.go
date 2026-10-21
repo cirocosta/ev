@@ -20,6 +20,15 @@ func (s *Session) ListFiles(path string, deferGit bool) (DirectoryListing, error
 	return nativefile.List(cwd, path, deferGit)
 }
 
+// AllFiles lists the workspace's files for a picker.
+func (s *Session) AllFiles() (nativefile.Paths, error) {
+	cwd, err := s.browseRoot()
+	if err != nil {
+		return nativefile.Paths{}, err
+	}
+	return nativefile.AllPaths(cwd)
+}
+
 // FileStatus reports the git status of a directory listed with deferGit.
 func (s *Session) FileStatus(path string) (DirectoryStatus, error) {
 	cwd, err := s.browseRoot()

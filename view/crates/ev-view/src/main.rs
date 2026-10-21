@@ -236,6 +236,7 @@ fn menus() -> Vec<Menu> {
             name: "Go".into(),
             items: vec![
                 MenuItem::action("Open Palette", root::TogglePalette),
+                MenuItem::action("Open File", root::OpenFilePicker),
                 MenuItem::action("Back", root::Back),
                 MenuItem::action("Focus Message Box", root::FocusComposer),
                 MenuItem::separator(),

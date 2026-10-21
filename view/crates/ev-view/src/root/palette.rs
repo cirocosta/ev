@@ -20,6 +20,8 @@ pub(super) enum Target {
     Session(super::Key),
     /// A slash command, written into the open session's box.
     Command(&'static str),
+    /// A file of the open session's workspace, by its relative path.
+    File(String),
     Action(std::rc::Rc<dyn gpui::Action>),
     Machine(String),
 }
@@ -50,8 +52,9 @@ impl Item {
 /// Whether the palette shows.
 pub(super) enum State {
     Closed,
-    /// It opens at the next frame, which has the window it needs.
-    Wanted,
+    /// It opens at the next frame, which has the window it needs: over
+    /// everything, or over the open session's files.
+    Wanted(Mode),
     /// The palette and the root's subscription to it, held while it shows.
     Open(Entity<Palette>, #[allow(dead_code)] gpui::Subscription),
 }
@@ -60,6 +63,13 @@ impl State {
     pub(super) fn is_open(&self) -> bool {
         !matches!(self, State::Closed)
     }
+}
+
+/// What the palette finds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Everything,
+    Files,
 }
 
 pub(super) enum PaletteEvent {
@@ -73,15 +83,26 @@ pub(super) struct Palette {
     shown: Vec<usize>,
     selected: usize,
     query: Entity<Editor>,
+    /// What shows instead of rows: files still loading, or why they failed.
+    note: Option<SharedString>,
     _subscriptions: [gpui::Subscription; 2],
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
-    pub(super) fn new(items: Vec<Item>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        items: Vec<Item>,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hint = match mode {
+            Mode::Everything => "Sessions, commands, machines",
+            Mode::Files => "Files of this session's workspace",
+        };
         let query = cx.new(|cx| {
-            let mut editor = Editor::new("Sessions, commands, machines", cx).single_line();
+            let mut editor = Editor::new(hint, cx).single_line();
             // up and down move the highlight instead of the cursor.
             editor.set_suggesting(true);
             editor
@@ -103,10 +124,25 @@ impl Palette {
             shown: Vec::new(),
             selected: 0,
             query,
+            note: (mode == Mode::Files).then(|| "Loading files...".into()),
             _subscriptions: [keys, typed],
         };
         palette.filter("");
         palette
+    }
+
+    /// Takes the files once they arrive, or why they did not.
+    pub(super) fn set_files(&mut self, files: Result<Vec<Item>, String>, cx: &mut Context<Self>) {
+        match files {
+            Ok(items) => {
+                self.items = items;
+                self.note = None;
+                let text = self.query.read(cx).text().to_string();
+                self.filter(&text);
+            }
+            Err(error) => self.note = Some(error.into()),
+        }
+        cx.notify();
     }
 
     fn filter(&mut self, query: &str) {
@@ -209,7 +245,7 @@ impl Render for Palette {
                 .flex()
                 .items_center()
                 .text_color(theme::muted())
-                .child("No matches")
+                .child(self.note.clone().unwrap_or_else(|| "No matches".into()))
         });
         let panel = div()
             .id("palette")
@@ -319,21 +355,63 @@ impl Root {
 
     /// Opens the palette at the next frame, which has the window it needs.
     pub(super) fn toggle_palette(&mut self, cx: &mut Context<Self>) {
+        self.toggle_mode(Mode::Everything, cx);
+    }
+
+    /// Cmd-P: the open session's files.
+    pub(super) fn toggle_file_picker(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_some() || self.palette.is_open() {
+            self.toggle_mode(Mode::Files, cx);
+        }
+    }
+
+    fn toggle_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.palette.is_open() {
             self.palette = State::Closed;
             self.focus_composer(cx);
         } else {
-            self.palette = State::Wanted;
+            self.palette = State::Wanted(mode);
             cx.notify();
         }
     }
 
-    pub(super) fn open_wanted_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.palette, State::Wanted) {
+    /// Asks the open session's server for its files, off the main thread,
+    /// and hands them to the palette.
+    fn load_files(&self, palette: &Entity<Palette>, cx: &mut Context<Self>) {
+        let Some((client, session)) = self
+            .session
+            .as_ref()
+            .map(|view| view.read(cx))
+            .map(|view| (view.client(), view.id.clone()))
+        else {
             return;
+        };
+        let palette = palette.downgrade();
+        cx.spawn(async move |_, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { client.all_files(&session) })
+                .await;
+            let items = result
+                .map_err(|e| e.to_string())
+                .map(|listed| listed.files.into_iter().map(file_item).collect());
+            let _ = palette.update(cx, |palette, cx| palette.set_files(items, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn open_wanted_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let State::Wanted(mode) = self.palette else {
+            return;
+        };
+        let items = match mode {
+            Mode::Everything => self.palette_items(cx),
+            Mode::Files => Vec::new(),
+        };
+        let palette = cx.new(|cx| Palette::new(items, mode, window, cx));
+        if mode == Mode::Files {
+            self.load_files(&palette, cx);
         }
-        let items = self.palette_items(cx);
-        let palette = cx.new(|cx| Palette::new(items, window, cx));
         let events = cx.subscribe_in(&palette, window, Self::palette_event);
         self.palette = State::Open(palette, events);
     }
@@ -362,6 +440,11 @@ impl Root {
                 self.focus_composer(cx);
             }
             PaletteEvent::Run(Target::Machine(name)) => self.show_machine(name, cx),
+            PaletteEvent::Run(Target::File(path)) => {
+                if let Some(session) = &self.session {
+                    session.update(cx, |view, cx| view.open_workspace_file(path, cx));
+                }
+            }
             PaletteEvent::Run(Target::Action(action)) => {
                 self.focus_composer(cx);
                 window.dispatch_action(action.boxed_clone(), cx);
@@ -384,9 +467,31 @@ impl Root {
     }
 }
 
+/// A file's row: its name, then the directory it is in.
+fn file_item(path: String) -> Item {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+    let (name, dir) = (name.to_string(), dir.to_string());
+    let mut item = Item::new("File", name, dir, Target::File(String::new()));
+    // the whole path matches, so `src/main` finds src/main.rs.
+    item.key = path.to_lowercase();
+    item.target = Target::File(path);
+    item
+}
+
 #[cfg(test)]
 mod tests {
-    use super::score;
+    use super::{Target, file_item, score};
+
+    #[test]
+    fn files_show_their_name_and_match_their_path() {
+        let item = file_item("view/crates/ev-view/src/main.rs".into());
+        assert_eq!(item.label.as_ref(), "main.rs");
+        assert_eq!(item.detail.as_ref(), "view/crates/ev-view/src");
+        assert_eq!(score(&item.key, "src/main"), Some(1));
+        assert!(matches!(item.target, Target::File(ref p) if p.ends_with("main.rs")));
+        let top = file_item("Makefile".into());
+        assert_eq!((top.label.as_ref(), top.detail.as_ref()), ("Makefile", ""));
+    }
 
     #[test]
     fn prefixes_beat_words_beat_inner_text_beat_letters() {

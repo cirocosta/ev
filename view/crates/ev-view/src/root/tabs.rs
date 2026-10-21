@@ -445,6 +445,7 @@ pub(super) fn window_keys(
     on::<super::Back>(root, cx, Root::back);
     on::<super::FocusComposer>(root, cx, Root::focus_composer);
     on::<super::TogglePalette>(root, cx, Root::toggle_palette);
+    on::<super::OpenFilePicker>(root, cx, Root::toggle_file_picker);
     on::<super::NextNeedingYou>(root, cx, Root::next_needing_you);
     cx.on_action(move |_: &super::Minimize, cx| {
         let _ = window.update(cx, |_, window, _| window.minimize_window());

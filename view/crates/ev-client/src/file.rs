@@ -5,6 +5,15 @@ use std::time::Duration;
 
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// A workspace's files, as `GET /v1/sessions/{id}/files/all` lists them.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct WorkspaceFiles {
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 impl Client {
     /// Bounded encoded raster bytes from the session's workspace, without control.
     pub fn image(&self, session: &str, path: &str) -> Result<Vec<u8>, Error> {
@@ -94,6 +103,20 @@ impl Client {
                     ref code,
                     ..
                 } if code.is_empty() => Error::Invalid(UNSUPPORTED.into()),
+                err => err,
+            })
+    }
+
+    /// Every file of the session's workspace, relative to it, for a picker;
+    /// at most 50,000. Older servers answer 404 without a code.
+    pub fn all_files(&self, session: &str) -> Result<WorkspaceFiles, Error> {
+        self.get_json(&format!("/v1/sessions/{}/files/all", escape(session)))
+            .map_err(|err| match err {
+                Error::Refused {
+                    status: 404,
+                    ref code,
+                    ..
+                } if code.is_empty() => Error::Invalid("Update ev to pick files".into()),
                 err => err,
             })
     }
