@@ -438,10 +438,10 @@ pub struct Extra {
 /// Line `ix` of `diff` as a row of the transcript.
 pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge, extra: Extra) -> AnyElement {
     let body = line_body(diff, ix, extra.selected);
-    // the line takes the wheel itself: its body needs no id of its own.
-    let line = div()
-        .id(ElementId::NamedChild(Box::new(id), "line".into()))
-        .on_scroll_wheel(sideways(diff));
+    // the line takes the wheel itself, under the row's own id: its body
+    // needs none, and a child id would box (and clone) a copy of it in
+    // every phase of every frame.
+    let line = div().id(id).on_scroll_wheel(sideways(diff));
     let line = match extra.on_hover {
         Some(on_hover) => line.on_hover(on_hover),
         None => line.group(crate::comments::GROUP),
