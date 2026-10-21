@@ -32,9 +32,9 @@ pub enum PaneRow {
 /// What the Changes view keeps.
 pub struct Changing {
     pub open: bool,
-    /// The changeset, built when it shows and dropped when a transcript
-    /// changes.
+    /// The changeset, built for the pane and dropped when a transcript changes.
     model: RefCell<Option<Rc<Changes>>>,
+    totals: RefCell<Option<(u64, u64)>>,
     /// The file the pane shows, by its place in the changeset.
     pub selected: usize,
     /// Whether the pane shows the steps rather than the net diff.
@@ -57,6 +57,7 @@ impl Changing {
             open: false,
             focus_pending: false,
             model: RefCell::new(None),
+            totals: RefCell::new(None),
             selected: 0,
             steps: false,
             nets: HashMap::new(),
@@ -68,9 +69,10 @@ impl Changing {
         }
     }
 
-    /// Drops the changeset, for the next frame to build it again.
+    /// Drops cached counts and the changeset when their transcripts change.
     pub fn forget(&self) {
         self.model.replace(None);
+        self.totals.replace(None);
     }
 }
 
@@ -122,6 +124,23 @@ impl SessionView {
         }
         self.relayout_pane();
         cx.notify();
+    }
+
+    /// The bar needs counts, not the pane's file paths and edit history.
+    pub(super) fn change_totals(&self) -> (u64, u64) {
+        if let Some(totals) = *self.changing.totals.borrow() {
+            return totals;
+        }
+        let totals = if let Some(model) = self.changing.model.borrow().as_ref() {
+            model.totals()
+        } else {
+            std::iter::once(&self.transcript)
+                .chain(self.children.values().map(|child| &child.transcript))
+                .map(changes::totals)
+                .fold((0, 0), |(added, removed), (a, r)| (added + a, removed + r))
+        };
+        self.changing.totals.replace(Some(totals));
+        totals
     }
 
     /// The changeset, built from the session and the children it follows.
