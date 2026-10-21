@@ -45,6 +45,13 @@ fn changes_uses_the_full_body_and_preserves_the_conversation_draft(cx: &mut gpui
         assert_eq!(v.sending, [] as [ev_protocol::Input; 0]);
         assert_eq!(v.editor.read(cx).text(), "keep this draft");
     });
+    // dictation would type into the hidden box, out of sight.
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.start_dictation_with(window, cx, || unreachable!("dictation behind Changes"));
+            assert!(v.dictation.is_none());
+        });
+    });
     cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_changes(window, cx)));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());

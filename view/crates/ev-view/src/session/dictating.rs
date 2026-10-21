@@ -84,7 +84,7 @@ impl SessionView {
         self.start_dictation_with(window, cx, dictation::Helper::start);
     }
 
-    fn start_dictation_with(
+    pub(super) fn start_dictation_with(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -93,7 +93,7 @@ impl SessionView {
         if self.dictation.is_some() {
             return;
         }
-        if self.transcript.state.closed || self.files.visible {
+        if self.transcript.state.closed || self.composer_hidden() {
             return;
         }
         if self.voice.as_ref().is_some_and(|(hub, _)| {
