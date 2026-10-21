@@ -677,17 +677,26 @@ impl SessionView {
     fn explorer_header(&self, view: &Entity<Self>) -> AnyElement {
         let refresh = view.clone();
         let root = view.clone();
-        let (machine, root_path) = match &self.exploring.origin {
-            Some(origin) => (
-                origin.machine.clone(),
-                origin.skill_dir().unwrap_or_default().to_owned(),
-            ),
+        // a skill's folder sits deep in a skills tree, so the line names
+        // the skill; the tooltip keeps the whole path.
+        let (machine, root_path, root_label) = match &self.exploring.origin {
+            Some(origin) => {
+                let dir = origin.skill_dir().unwrap_or_default();
+                let name = dir.rsplit('/').next().unwrap_or(dir);
+                (
+                    origin.machine.clone(),
+                    dir.to_owned(),
+                    Some(format!("{name} skill")),
+                )
+            }
             None => (
                 self.machine.clone(),
                 self.transcript.state.session.cwd.clone(),
+                None,
             ),
         };
         let root_hint = format!("{machine}: {root_path}");
+        let root_label = root_label.unwrap_or(root_path);
         div()
             .flex()
             .items_center()
@@ -721,7 +730,7 @@ impl SessionView {
                                 });
                             })
                             .child(icons::icon(Icon::Folder, 12., theme::faint()))
-                            .child(div().min_w_0().truncate().child(root_path)),
+                            .child(div().min_w_0().truncate().child(root_label)),
                     ),
             )
             .child(
