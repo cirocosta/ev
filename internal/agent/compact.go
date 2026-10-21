@@ -176,8 +176,14 @@ func writeMessage(out *strings.Builder, m llm.Message) {
 // ErrCompaction identifies a terminal summary failure, not a failed tool or turn replay.
 var ErrCompaction = errors.New("compaction failed")
 
+// compactAttempts bounds the summary requests of one compaction.
+const compactAttempts = 4
+
 var (
-	compactTimeout = 2 * time.Minute
+	// compactTimeout bounds one summary request: long enough for a slow
+	// model to summarize maxTranscript, as the viewer shows the time
+	// spent and each retry.
+	compactTimeout = 5 * time.Minute
 	compactBackoff = time.Second
 )
 
@@ -191,37 +197,37 @@ func reportCompaction(h Host, progress event.CompactionProgress) {
 	}
 }
 
+// summarize asks for the summary, retrying transient failures with a
+// doubling backoff; the provider's own retries are off, so the attempts
+// reported are the requests made.
 func (l *Loop) summarize(
 	ctx context.Context,
 	h Host,
 	usage *llm.Usage,
 	request llm.Request,
 ) (llm.Response, error) {
-	progress := event.CompactionProgress{Started: time.Now(), Phase: "waiting", Attempt: 1}
-	reportCompaction(h, progress)
-	for attempt := 1; attempt <= 4; attempt++ {
+	progress := event.CompactionProgress{Started: time.Now()}
+	for attempt := 1; ; attempt++ {
 		progress.Attempt, progress.Phase, progress.RetryAt = attempt, "summarizing", time.Time{}
 		reportCompaction(h, progress)
 		response, err := l.summaryAttempt(ctx, request)
 		usage.Add(response.Usage)
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			return response, ctx.Err()
-		}
-		if err == nil {
+		case err == nil:
 			return response, nil
-		}
-		if attempt == 4 || !llm.Transient(err) {
+		case attempt == compactAttempts || !llm.Transient(err):
 			return response, fmt.Errorf("%w: %w", ErrCompaction, err)
 		}
 		delay := compactBackoff << (attempt - 1)
-		progress.Phase, progress.Error, progress.RetryAt = "retrying", err.Error(), time.Now().
-			Add(delay)
+		progress.Phase, progress.Error = "retrying", err.Error()
+		progress.RetryAt = time.Now().Add(delay)
 		reportCompaction(h, progress)
 		if err := compactWait(ctx, delay); err != nil {
 			return response, err
 		}
 	}
-	panic("unreachable")
 }
 
 func compactWait(ctx context.Context, delay time.Duration) error {
