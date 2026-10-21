@@ -2,8 +2,6 @@ package browser
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -49,49 +47,26 @@ func TestRejectUnsafeAndIrrelevantArguments(t *testing.T) {
 	}
 }
 
-func TestBrowserCommandsAndEffects(t *testing.T) {
-	for _, tt := range []struct {
-		args    string
-		wire    string
-		effect  bool
-		observe bool
-	}{
-		{`{"action":"open","url":"http://127.0.0.1:3000/"}`, `{"action":"navigate","url":"http://127.0.0.1:3000/","waitUntil":"domcontentloaded"}`, true, true},
-		{`{"action":"fill","selector":"@e1","text":""}`, `{"action":"fill","selector":"@e1","value":""}`, true, false},
-		{`{"action":"select","selector":"select","text":"red","snapshot":true}`, `{"action":"select","selector":"select","values":"red"}`, true, true},
-		{`{"action":"press","text":"Enter","snapshot":false}`, `{"action":"press","key":"Enter"}`, true, false},
-		{`{"action":"snapshot","interactive":true,"selector":"main"}`, `{"action":"snapshot","interactive":true,"compact":false,"maxDepth":8,"selector":"main"}`, false, false},
-		{`{"action":"read"}`, `{"action":"gettext","selector":"body"}`, false, false},
-		{`{"action":"wait","url":"**/done"}`, `{"action":"wait","url":"**/done","timeout":10000}`, false, false},
-		{`{"action":"scroll","direction":"down"}`, `{"action":"scroll","direction":"down","amount":600}`, true, false},
-		{`{"action":"tab_switch","tab":"tab1"}`, `{"action":"tab_switch","tabId":"tab1"}`, true, true},
-		{`{"action":"tabs"}`, `{"action":"tab_list"}`, false, false},
-		{`{"action":"viewport","width":390,"height":844}`, `{"action":"viewport","width":390,"height":844,"deviceScaleFactor":1}`, true, false},
-		{`{"action":"console"}`, `{"action":"console"}`, false, false},
-		{`{"action":"errors"}`, `{"action":"errors"}`, false, false},
-		{`{"action":"close"}`, `{"action":"close"}`, true, false},
-	} {
-		t.Run(tt.args, func(t *testing.T) {
-			r, err := Parse(json.RawMessage(tt.args))
-			if err != nil {
-				t.Fatal(err)
-			}
-			data, err := json.Marshal(r.command())
-			if err != nil {
-				t.Fatal(err)
-			}
-			var want map[string]any
-			if err := json.Unmarshal([]byte(tt.wire), &want); err != nil {
-				t.Fatal(err)
-			}
-			wantData, _ := json.Marshal(want)
-			if string(data) != string(wantData) {
-				t.Fatalf("command = %s, want %s", data, wantData)
-			}
-			if (r.Effect() != "") != tt.effect || r.observe() != tt.observe {
+func TestBrowserEffectsAndObservations(t *testing.T) {
+	for name, a := range actions {
+		t.Run(name, func(t *testing.T) {
+			r := Request{Action: name}
+			if (r.Effect() != "") != a.effect || r.observe() != a.observe {
 				t.Fatalf("effect=%q observe=%v", r.Effect(), r.observe())
 			}
+			yes, no := true, false
+			r.Snapshot = &yes
+			if !r.observe() {
+				t.Fatal("explicit snapshot ignored")
+			}
+			r.Snapshot = &no
+			if r.observe() {
+				t.Fatal("snapshot opt-out ignored")
+			}
 		})
+	}
+	if len(actions) != 21 {
+		t.Fatalf("action surface changed: %d", len(actions))
 	}
 }
 
@@ -132,34 +107,22 @@ func TestBrowserIdleLifecycleHasNoIO(t *testing.T) {
 	}
 }
 
-func TestBoundedObservationAndScreenshotRead(t *testing.T) {
+func TestBoundedObservation(t *testing.T) {
 	text := bounded(strings.Repeat("界", 20000))
 	if len(text) > maxObservation || !utf8.ValidString(text) ||
 		!strings.Contains(text, "observation truncated") {
 		t.Fatalf("bad cap: %d bytes", len(text))
 	}
-	dir := t.TempDir()
-	path := filepath.Join(dir, "image.png")
-	if err := os.WriteFile(path, []byte("image"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if data, err := readImage(path); err != nil || string(data) != "image" {
-		t.Fatalf("read: %q %v", data, err)
-	}
-	link := filepath.Join(dir, "link")
-	if err := os.Symlink(path, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readImage(link); err == nil {
-		t.Fatal("followed screenshot symlink")
-	}
-	if _, err := readImage(dir); err == nil {
-		t.Fatal("accepted screenshot directory")
-	}
-	if err := os.WriteFile(path, make([]byte, maxImage+1), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readImage(path); err == nil {
-		t.Fatal("accepted oversized screenshot")
+}
+
+func TestRunRejectsInvalidDirectRequestsBeforeIO(t *testing.T) {
+	for _, r := range []Request{{Action: "eval"}, {Action: "open", URL: "file:///etc/passwd"}, {Action: "fill", Selector: "#name"}, {Action: "close", URL: "http://localhost"}} {
+		b := new(Browser)
+		if _, err := b.Run(t.Context(), "/does/not/exist", nil, r); err == nil {
+			t.Fatalf("accepted %+v", r)
+		}
+		if b.gate != nil || b.runtime != nil {
+			t.Fatal("invalid request allocated browser resources")
+		}
 	}
 }

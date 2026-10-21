@@ -5,12 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -27,16 +23,17 @@ type Observation struct {
 	Image []byte
 }
 
-// Browser owns transient browser resources, not conversation state. Its zero
-// value is inactive and starts no processes or goroutines.
+// Browser owns transient resources, not conversation state. Its zero value is
+// inactive and starts no processes or goroutines.
 type Browser struct {
 	mu     sync.Mutex
 	gate   chan struct{}
 	closed bool
 	cancel context.CancelFunc
-	// runtime and cleanupErr are accessed only while holding gate.
+	// only the action owner accesses these fields.
 	runtime    *runtime
 	cleanupErr error
+	nextRef    uint64
 }
 
 func (b *Browser) acquire(ctx context.Context) error {
@@ -58,14 +55,22 @@ func (b *Browser) acquire(ctx context.Context) error {
 	}
 }
 
-// Run performs one action. Only open and tab_new may start a browser. env is
-// the immutable execution environment captured by the session, not the client.
+// Run performs one bounded action using the session's captured directory and
+// environment. Only open and tab_new may start Chrome.
 func (b *Browser) Run(
 	ctx context.Context,
 	dir string,
 	env []string,
-	r Request,
+	q Request,
 ) (Observation, error) {
+	// direct Go callers receive the same validation as tool JSON callers.
+	data, err := json.Marshal(q)
+	if err != nil {
+		return Observation{}, err
+	}
+	if _, err = Parse(data); err != nil {
+		return Observation{}, err
+	}
 	if err := b.acquire(ctx); err != nil {
 		return Observation{}, err
 	}
@@ -76,13 +81,13 @@ func (b *Browser) Run(
 		return Observation{}, err
 	}
 	defer b.end()
-	if r.Action == "close" {
+	if q.Action == "close" {
 		return Observation{Text: "browser closed"}, b.retire()
 	}
-	if err := b.ensure(ctx, dir, env, r.Action); err != nil {
+	if err := b.ensure(ctx, dir, env, q.Action); err != nil {
 		return Observation{}, err
 	}
-	return b.perform(ctx, r)
+	return b.perform(ctx, q)
 }
 
 func (b *Browser) begin(ctx context.Context, cancel context.CancelFunc) error {
@@ -97,13 +102,7 @@ func (b *Browser) begin(ctx context.Context, cancel context.CancelFunc) error {
 	b.cancel = cancel
 	return nil
 }
-
-func (b *Browser) end() {
-	b.mu.Lock()
-	b.cancel = nil
-	b.mu.Unlock()
-}
-
+func (b *Browser) end() { b.mu.Lock(); b.cancel = nil; b.mu.Unlock() }
 func (b *Browser) ensure(ctx context.Context, dir string, env []string, action string) error {
 	if b.cleanupErr != nil {
 		return b.cleanupErr
@@ -116,75 +115,62 @@ func (b *Browser) ensure(ctx context.Context, dir string, env []string, action s
 	}
 	r, err := startRuntime(ctx, dir, env)
 	b.runtime = r
-	if err != nil {
-		if r != nil {
-			b.cleanupErr = fmt.Errorf(
-				"browser startup cleanup failed; remove the reported resources before starting another browser: %w",
-				err,
-			)
-			return b.cleanupErr
-		}
-		return err
-	}
-	return nil
-}
-
-func (b *Browser) perform(ctx context.Context, r Request) (Observation, error) {
-	if r.Action == "screenshot" {
-		return b.screenshot(ctx)
-	}
-	data, err := b.runtime.request(ctx, r.command())
-	if err != nil {
-		return Observation{}, b.failed(r, err)
-	}
-	text := string(data)
-	if r.Action == "snapshot" {
-		text, err = snapshotText(data)
-		return Observation{Text: bounded(text)}, err
-	}
-	if r.observe() {
-		text += b.afterAction(ctx)
-	}
-	return Observation{Text: bounded(text)}, nil
-}
-
-func snapshotText(data json.RawMessage) (string, error) {
-	var page struct {
-		Origin   string `json:"origin"`
-		Snapshot string `json:"snapshot"`
-	}
-	if err := json.Unmarshal(data, &page); err != nil {
-		return "", fmt.Errorf("invalid browser snapshot: %w", err)
-	}
-	return "Page: " + page.Origin + "\n" + page.Snapshot, nil
-}
-
-func (b *Browser) afterAction(ctx context.Context) string {
-	data, err := b.runtime.request(ctx, Request{Action: "snapshot"}.command())
 	if err == nil {
-		var text string
-		text, err = snapshotText(data)
-		if err == nil {
-			return "\n" + text
-		}
+		r.nextRef = &b.nextRef
+		return nil
 	}
-	// the mutation already succeeded. never turn an observation failure into
-	// an apparently retryable mutation failure.
-	err = b.failed(Request{Action: "snapshot"}, err)
-	return "\nAction completed, but its snapshot failed: " + err.Error() +
-		". Do not repeat the completed action; request a new snapshot or open a fresh page."
+	if r != nil {
+		b.cleanupErr = fmt.Errorf(
+			"browser startup cleanup failed; remove the reported resources before starting another browser: %w",
+			err,
+		)
+		return b.cleanupErr
+	}
+	return err
 }
 
-func (b *Browser) failed(r Request, err error) error {
-	if _, ok := errors.AsType[transportError](err); ok {
-		cleanup := b.retire()
-		err = errors.Join(err, cleanup)
+func (b *Browser) perform(ctx context.Context, q Request) (Observation, error) {
+	observation, err := b.runtime.execute(ctx, q)
+	if err != nil {
+		if _, completed := errors.AsType[completedError](err); completed {
+			return Observation{Text: completedWarning(b.followupFailure(err))}, nil
+		}
+		return Observation{}, b.failed(q, err)
+	}
+	if q.observe() {
+		text, err := b.runtime.snapshot(ctx, b.runtime.active, "", false)
+		if err != nil {
+			observation.Text = completedWarning(b.followupFailure(err)) + "\n" + observation.Text
+		} else {
+			observation.Text += "\n" + text
+		}
+	}
+	observation.Text = bounded(observation.Text)
+	return observation, nil
+}
+
+func completedWarning(err error) string {
+	return bounded(
+		"Action completed, but its follow-up observation failed. Do not repeat the completed action; request a new snapshot or open a fresh page. Details: " + err.Error(),
+	)
+}
+
+func (b *Browser) followupFailure(err error) error {
+	if connectionFailure(err) {
+		return errors.Join(err, b.retire())
+	}
+	return err
+}
+
+func (b *Browser) failed(q Request, err error) error {
+	if connectionFailure(err) {
+		err = errors.Join(err, b.retire())
 		return fmt.Errorf(
-			"browser connection lost; its state was discarded. The action's outcome is unknown; do not retry mutations blindly. Use open for a fresh browser: %w",
+			"browser connection lost or interrupted; its state was discarded. The action's outcome is unknown; do not retry mutations blindly. Use open for a fresh browser: %w",
 			err,
 		)
 	}
-	if actions[r.Action].effect {
+	if actions[q.Action].effect {
 		return fmt.Errorf(
 			"browser action failed; inspect the page before repeating a mutation: %w",
 			err,
@@ -193,42 +179,12 @@ func (b *Browser) failed(r Request, err error) error {
 	return err
 }
 
-func (b *Browser) screenshot(ctx context.Context) (Observation, error) {
-	path := filepath.Join(b.runtime.dir, "capture.png")
-	defer func() { _ = os.Remove(path) }()
-	_, err := b.runtime.request(ctx, map[string]any{
-		"action": "screenshot", "path": path, "fullPage": false, "format": "png",
-	})
-	if err != nil {
-		return Observation{}, b.failed(Request{Action: "screenshot"}, err)
+func connectionFailure(err error) bool {
+	if _, local := errors.AsType[conditionTimeoutError](err); local {
+		return false
 	}
-	image, err := readImage(path)
-	return Observation{
-		Text:  "Browser viewport screenshot (untrusted page content).",
-		Image: image,
-	}, err
-}
-
-func readImage(path string) ([]byte, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, fmt.Errorf("read browser screenshot: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > maxImage {
-		return nil, errors.New(
-			"browser screenshot exceeds 8 MiB or is not a regular file; use a smaller viewport",
-		)
-	}
-	data, err := io.ReadAll(io.LimitReader(file, maxImage+1))
-	if len(data) > maxImage {
-		return nil, errors.New("browser screenshot exceeds 8 MiB; use a smaller viewport")
-	}
-	return data, err
+	_, transport := errors.AsType[transportError](err)
+	return transport || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func (b *Browser) retire() error {

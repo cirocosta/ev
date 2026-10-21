@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// Request is the bounded browser action surface, not arbitrary daemon commands.
+// Request is the bounded browser action surface, not arbitrary CDP commands.
 type Request struct {
 	Action      string  `json:"action"`
 	URL         string  `json:"url,omitempty"`
@@ -27,7 +27,6 @@ type Request struct {
 }
 
 type action struct {
-	wire     string
 	fields   string
 	required string
 	effect   bool
@@ -35,27 +34,27 @@ type action struct {
 }
 
 var actions = map[string]action{
-	"open":       {"navigate", "url snapshot", "url", true, true},
-	"snapshot":   {"snapshot", "selector interactive", "", false, false},
-	"click":      {"click", "selector snapshot", "selector", true, true},
-	"fill":       {"fill", "selector text snapshot", "selector text", true, false},
-	"select":     {"select", "selector text snapshot", "selector text", true, false},
-	"press":      {"press", "text snapshot", "text", true, true},
-	"scroll":     {"scroll", "selector direction amount snapshot", "direction", true, false},
-	"wait":       {"wait", "selector text url timeout_ms snapshot", "", false, false},
-	"read":       {"gettext", "selector", "", false, false},
-	"screenshot": {"screenshot", "", "", false, false},
-	"tabs":       {"tab_list", "", "", false, false},
-	"tab_new":    {"tab_new", "url snapshot", "url", true, true},
-	"tab_switch": {"tab_switch", "tab snapshot", "tab", true, true},
-	"tab_close":  {"tab_close", "tab", "tab", true, false},
-	"viewport":   {"viewport", "width height snapshot", "width height", true, false},
-	"back":       {"back", "snapshot", "", true, true},
-	"forward":    {"forward", "snapshot", "", true, true},
-	"reload":     {"reload", "snapshot", "", true, true},
-	"console":    {"console", "", "", false, false},
-	"errors":     {"errors", "", "", false, false},
-	"close":      {"close", "", "", true, false},
+	"open":       {"url snapshot", "url", true, true},
+	"snapshot":   {"selector interactive", "", false, false},
+	"click":      {"selector snapshot", "selector", true, true},
+	"fill":       {"selector text snapshot", "selector text", true, false},
+	"select":     {"selector text snapshot", "selector text", true, false},
+	"press":      {"text snapshot", "text", true, true},
+	"scroll":     {"selector direction amount snapshot", "direction", true, false},
+	"wait":       {"selector text url timeout_ms snapshot", "", false, false},
+	"read":       {"selector", "", false, false},
+	"screenshot": {"", "", false, false},
+	"tabs":       {"", "", false, false},
+	"tab_new":    {"url snapshot", "url", true, true},
+	"tab_switch": {"tab snapshot", "tab", true, true},
+	"tab_close":  {"tab", "tab", true, false},
+	"viewport":   {"width height snapshot", "width height", true, false},
+	"back":       {"snapshot", "", true, true},
+	"forward":    {"snapshot", "", true, true},
+	"reload":     {"snapshot", "", true, true},
+	"console":    {"", "", false, false},
+	"errors":     {"", "", false, false},
+	"close":      {"", "", true, false},
 }
 
 // Parse rejects unknown or irrelevant arguments before starting a process.
@@ -198,54 +197,4 @@ func (r Request) observe() bool {
 		return *r.Snapshot
 	}
 	return actions[r.Action].observe
-}
-
-func (r Request) command() map[string]any {
-	cmd := map[string]any{"action": actions[r.Action].wire}
-	set := func(key, value string) {
-		if value != "" {
-			cmd[key] = value
-		}
-	}
-	set("url", r.URL)
-	set("selector", r.Selector)
-	set("direction", r.Direction)
-	set("tabId", r.Tab)
-	if r.Text != nil {
-		key := map[string]string{"fill": "value", "select": "values", "press": "key"}[r.Action]
-		if key == "" {
-			key = "text"
-		}
-		cmd[key] = *r.Text
-	}
-	r.commandOptions(cmd)
-	return cmd
-}
-
-func (r Request) commandOptions(cmd map[string]any) {
-	switch r.Action {
-	case "open":
-		cmd["waitUntil"] = "domcontentloaded"
-	case "snapshot":
-		// compact mode drops static page text, including test results and errors.
-		cmd["compact"], cmd["maxDepth"], cmd["interactive"] = false, 8, r.Interactive
-	case "read":
-		if r.Selector == "" {
-			cmd["selector"] = "body"
-		}
-	case "wait":
-		timeout := r.TimeoutMS
-		if timeout == 0 {
-			timeout = 10000
-		}
-		cmd["timeout"] = timeout
-	case "scroll":
-		amount := r.Amount
-		if amount == 0 {
-			amount = 600
-		}
-		cmd["amount"] = amount
-	case "viewport":
-		cmd["width"], cmd["height"], cmd["deviceScaleFactor"] = r.Width, r.Height, 1
-	}
 }

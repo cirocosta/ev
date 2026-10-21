@@ -18,13 +18,15 @@ bodies at 72.
 
 ## Browser integration
 
-The optional browser backend is the native `vercel-labs/agent-browser`
-v0.39.1 executable. Follow the README's [browser setup](README.md#browser)
-on the executing machine; installing ev does not install it or Chrome.
-The integration uses the standard library, adds no Go dependencies, and
-sends bounded actions directly over one persistent NDJSON daemon socket.
-Keep browser startup lazy and the tool surface in one schema; ordinary
-sessions must not pay for browser processes or background work.
+The optional browser backend runs inside ev and controls installed Chrome
+or Chromium through a persistent Chrome DevTools Protocol pipe. Follow the
+README's [browser setup](README.md#browser) on the executing machine;
+installing ev does not install Chrome. The integration uses only the
+standard library, adds no Go dependencies, and needs no Node.js runtime,
+separate daemon, socket, or browser download. The runtime supports macOS
+and Linux; live verification on one does not establish that the other works.
+Keep browser startup lazy and the 21-action tool surface in one schema;
+ordinary sessions must not pay for browser processes or background work.
 
 Run the browser package tests from the checkout:
 
@@ -33,13 +35,16 @@ go test -v ./internal/browser
 ```
 
 The default suite requires no installed browser and skips live browser
-tests. To opt into bounded live checks, supply an explicit absolute path
-to the pinned native executable, with Chrome or the backend's separately
-installed browser available on that machine:
+tests. To opt into live checks, supply an explicit absolute path to an
+installed Chrome or Chromium executable:
 
 ```sh
-EV_BROWSER_TEST_BIN=/absolute/path/to/agent-browser go test -v ./internal/browser
+EV_BROWSER_TEST_CHROME=/absolute/path/to/chrome go test -v ./internal/browser
 ```
+
+The live tests pass this path as `EV_BROWSER_CHROME` in the browser's
+environment and serve fixture pages on loopback. Chrome's sandbox must work;
+the backend does not add `--no-sandbox`.
 
 Use local fixture pages, not public sites or personal login profiles.
 Check isolation across sessions, state across turns, lazy startup, invalid
@@ -51,10 +56,10 @@ storage and image attribution through a real vision-model session, not
 only a backend test.
 
 Browser performance checks are opt-in, separate from the default test
-suite. When measuring transport overhead, compare warmed direct socket
-requests with equivalent native CLI actions against the same local page
-and browser version. Report the workload and measurements; do not infer a
-speedup from avoiding Node or per-action processes alone. For end-to-end
+suite. Measure warmed read, snapshot, and interaction calls against the
+same local fixture page and browser version when comparing backends.
+Report the workload, timings, and allocations; do not infer a speedup from
+avoiding Node or per-action processes alone. For end-to-end
 verification, install the changed ev binary and exercise a browser session
 locally and on another executing machine with private `EV_STATE` as
 shown in [Experiments](#experiments).
