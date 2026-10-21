@@ -1008,3 +1008,36 @@ fn fork_provenance_is_separate_from_subagent_parent_and_optional_on_old_logs() {
     assert!(state.session.parent.is_none());
     assert_eq!(state.session.cwd, "/w");
 }
+
+#[test]
+fn a_fork_hides_subagent_results_its_source_delivered() {
+    let header = |fork: &str| {
+        format!(
+            r#"{{"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{{"id":"0123456789abcdef0123456789abcdef","cwd":"/w"{fork}}}}}"#
+        )
+    };
+    let rest = [
+        r#"{"seq":2,"time":"2026-10-18T10:00:01Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+        r#"{"seq":3,"time":"2026-10-18T10:00:02Z","type":"message","message":{"role":"user","text":"Subagent c on this machine (done):\nout","delegation":"c"}}"#,
+        r#"{"seq":4,"time":"2026-10-18T10:00:03Z","type":"message","message":{"role":"user","text":"next"}}"#,
+    ];
+    let fork = header(r#","fork":{"session":"source","seq":3}"#);
+    let t = Transcript::from_events(&events(&[&[fork.as_str()][..], &rest[..]].concat()));
+    let users: Vec<_> = only_turn(&t)
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users, ["next"]);
+    assert_eq!(t.state.last_seq, 4);
+    // a session that is not a fork owns every result it holds.
+    let plain = header("");
+    let mut state = State::default();
+    let refused = events(&[&[plain.as_str()][..], &rest[..]].concat())
+        .iter()
+        .any(|e| state.apply(e).is_err());
+    assert!(refused);
+}

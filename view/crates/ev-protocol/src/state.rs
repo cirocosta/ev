@@ -324,11 +324,14 @@ impl State {
                 .delegations
                 .iter()
                 .find(|d| d.child == message.delegation);
+            // a fork keeps results its source delivered, not the children.
+            let copied = child.is_none() && self.session.fork.is_some();
             if message.role != crate::ROLE_USER
                 || !message.input.is_empty()
-                || child.is_none_or(|d| {
-                    !d.terminal() || d.delivered || !d.is_result_text(&message.text)
-                })
+                || !copied
+                    && child.is_none_or(|d| {
+                        !d.terminal() || d.delivered || !d.is_result_text(&message.text)
+                    })
             {
                 return Err("message must deliver a pending terminal delegation result".into());
             }

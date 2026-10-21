@@ -278,7 +278,10 @@ func (s *State) applyMessage(e Event) error {
 		return fmt.Errorf("message delivers input %s that is not queued", m.Input)
 	}
 	if m.Delegation != "" {
-		s.Delegation(m.Delegation).Delivered = true
+		// a fork's copied results name children it does not own.
+		if d := s.Delegation(m.Delegation); d != nil {
+			d.Delivered = true
+		}
 	}
 	s.Messages = append(s.Messages, *m)
 	if m.Voice {
@@ -412,6 +415,10 @@ func checkSession(info *Session) error {
 
 func (s *State) validDelegationMessage(m *Message) bool {
 	d := s.Delegation(m.Delegation)
+	if d == nil && s.Session.Fork != nil {
+		// a fork keeps results its source delivered, not the children.
+		return m.Role == llm.User && m.Input == ""
+	}
 	return d != nil && d.Terminal() && !d.Delivered && m.Role == llm.User && m.Input == "" &&
 		m.Text == DelegationText(*d)
 }

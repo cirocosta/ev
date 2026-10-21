@@ -2,6 +2,7 @@ package event
 
 import (
 	"testing"
+	"time"
 
 	"github.com/cirocosta/ev/internal/llm"
 )
@@ -41,7 +42,11 @@ func TestForkPrefixIdle(t *testing.T) {
 	if source[0].Session.ID != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
 		t.Fatal("source changed")
 	}
-	if _, err := ForkEvents(source, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 2); err == nil {
+	if _, err := ForkEvents(
+		source,
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		2,
+	); err == nil {
 		t.Fatal("accepted non-message")
 	}
 }
@@ -145,8 +150,76 @@ func TestForkRemovesDelegationLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(state.Delegations) != 0 || state.Approval != nil || state.Messages[0].Delegation != "" {
+	if len(state.Delegations) != 0 || state.Approval != nil {
 		t.Fatal("fork retained active delegation")
+	}
+	// the delivered result stays generated context, never the person's words.
+	if state.Messages[0].Delegation != child {
+		t.Fatalf("delivered result lost its marker: %+v", state.Messages[0])
+	}
+	// only a fork may hold results of children it does not own.
+	var plain State
+	out[0].Session.Fork = nil
+	for _, e := range out {
+		if err := plain.Apply(e); err != nil {
+			return
+		}
+	}
+	t.Fatal("a session that is not a fork accepted a result of a child it does not own")
+}
+
+func TestForkAdoptsSessionFacts(t *testing.T) {
+	source, target := NewID(), NewID()
+	fact := Fact{ID: "f1", Level: LevelSession, Scope: source, Text: "keep the cache warm"}
+	other := Fact{ID: "f2", Level: LevelProject, Scope: "project", Text: "project fact"}
+	at := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	events := []Event{
+		{Seq: 1, Time: at, Type: TypeSession, Session: &Session{ID: source, Cwd: "/tmp"}},
+		{Seq: 2, Time: at, Type: TypeMemory, Memory: &Version{Fact: fact, Change: "add"}},
+		{Seq: 3, Time: at, Type: TypeTurnStart, TurnStart: &TurnStart{ID: "turn"}},
+		{
+			Seq:  4,
+			Time: at,
+			Type: TypeMessage,
+			Message: &Message{
+				Message: llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c"}}},
+			},
+		},
+		{
+			Seq:  5,
+			Time: at,
+			Type: TypeMessage,
+			Message: &Message{
+				Message: llm.Message{Role: llm.Tool, ToolCallID: "c", Text: "ok"},
+				Facts: &Facts{
+					Memory: &MemoryFacts{Action: "add", Facts: []Fact{fact, other}},
+				},
+			},
+		},
+	}
+	out, err := ForkEvents(events, target, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state State
+	for _, e := range out {
+		if err := state.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	facts := state.SessionFacts()
+	if len(facts) != 1 || facts[0].Scope != target {
+		t.Fatalf("session facts: %+v", facts)
+	}
+	if got := out[4].Message.Facts.Memory.Facts; got[0].Scope != target ||
+		got[1].Scope != other.Scope {
+		t.Fatalf("tool facts: %+v", got)
+	}
+	if last := out[len(out)-1]; last.Type != TypeTurnEnd || !last.Time.Equal(at) {
+		t.Fatalf("the open turn must end at its last message: %+v", last)
+	}
+	if events[1].Memory.Scope != source {
+		t.Fatal("source changed")
 	}
 }
 
