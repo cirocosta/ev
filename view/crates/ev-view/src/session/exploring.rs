@@ -842,25 +842,25 @@ fn explorer_row(
                 v.explorer_activate(click.clone(), cx);
             });
         })
-        .child(
-            div()
-                .w(px(14.))
-                .flex_none()
-                .when(row.directory && !row.feedback, |d| {
-                    d.child(icons::icon(Icon::chevron(open), 11., theme::faint()))
-                }),
+        // a folder's chevron, or the room it takes, in a 14 px column.
+        .children(
+            (row.directory && !row.feedback)
+                .then(|| icons::icon(Icon::chevron(open), 11., theme::faint()).mr(px(3.))),
         )
-        .child(icons::icon(
-            if row.feedback && !row.directory {
-                Icon::CircleAlert
-            } else if row.directory {
-                Icon::Folder
-            } else {
-                Icon::FileText
-            },
-            13.,
-            theme::faint(),
-        ))
+        .child(
+            icons::icon(
+                if row.feedback && !row.directory {
+                    Icon::CircleAlert
+                } else if row.directory {
+                    Icon::Folder
+                } else {
+                    Icon::FileText
+                },
+                13.,
+                theme::faint(),
+            )
+            .when(!row.directory || row.feedback, |icon| icon.ml(px(14.))),
+        )
         .child(
             div()
                 .ml_1p5()
