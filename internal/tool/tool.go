@@ -28,17 +28,18 @@ type Tool struct {
 	// Effect describes what a call changes, for an approval prompt. It is
 	// nil for tools that only read.
 	Effect func(args json.RawMessage) string
-	// Run returns the result text and, optionally, facts for clients; a
-	// failed call may still return facts.
-	Run func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error)
+	// Run returns the model result and, optionally, facts for clients; a
+	// failed call may still return facts and attachments.
+	Run func(ctx context.Context, args json.RawMessage) (Result, error)
 }
 
-// Result is the outcome of one call: the text the model sees, whether it
-// failed, and facts that only clients see.
+// Result is the outcome of one call: the text and attachments the model
+// sees, whether it failed, and facts that only clients see.
 type Result struct {
-	Text   string
-	Failed bool
-	Facts  *event.Facts
+	Text        string
+	Failed      bool
+	Facts       *event.Facts
+	Attachments []llm.Attachment
 }
 
 // Set is the tools of one session.
@@ -62,6 +63,7 @@ func New(dir string, shells *shell.Manager, subagents Subagents) *Set {
 		f.glob(),
 		f.grep(),
 		planTool(),
+		browserTool(),
 	}
 	if subagents != nil {
 		tools = append(tools, subagentTool(subagents), machinesTool(subagents))
@@ -94,14 +96,15 @@ func (s *Set) Run(ctx context.Context, call llm.ToolCall) Result {
 	if !ok {
 		return Result{Text: fmt.Sprintf("error: unknown tool %q", call.Name), Failed: true}
 	}
-	text, facts, err := t.Run(ctx, call.Arguments)
+	result, err := t.Run(ctx, call.Arguments)
 	if f, ok := errors.AsType[failure](err); ok {
-		return Result{Text: Cap(string(f)), Failed: true, Facts: facts}
+		result.Text = string(f)
+	} else if err != nil {
+		result.Text = "error: " + err.Error()
 	}
-	if err != nil {
-		return Result{Text: Cap("error: " + err.Error()), Failed: true, Facts: facts}
-	}
-	return Result{Text: Cap(text), Facts: facts}
+	result.Failed = result.Failed || err != nil
+	result.Text = Cap(result.Text)
+	return result
 }
 
 func (s *Set) find(name string) (Tool, bool) {

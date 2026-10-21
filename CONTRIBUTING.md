@@ -16,6 +16,49 @@ make view-perf              # after changes under view/: timings and allocations
 Commit subjects are lowercase `area: summary`, at most 50 characters; wrap
 bodies at 72.
 
+## Browser integration
+
+The optional browser backend is the native `vercel-labs/agent-browser`
+v0.39.1 executable. Follow the README's [browser setup](README.md#browser)
+on the executing machine; installing ev does not install it or Chrome.
+The integration uses the standard library, adds no Go dependencies, and
+sends bounded actions directly over one persistent NDJSON daemon socket.
+Keep browser startup lazy and the tool surface in one schema; ordinary
+sessions must not pay for browser processes or background work.
+
+Run the browser package tests from the checkout:
+
+```sh
+go test -v ./internal/browser
+```
+
+The default suite requires no installed browser and skips live browser
+tests. To opt into bounded live checks, supply an explicit absolute path
+to the pinned native executable, with Chrome or the backend's separately
+installed browser available on that machine:
+
+```sh
+EV_BROWSER_TEST_BIN=/absolute/path/to/agent-browser go test -v ./internal/browser
+```
+
+Use local fixture pages, not public sites or personal login profiles.
+Check isolation across sessions, state across turns, lazy startup, invalid
+URLs and arguments, explicit viewport screenshots, and cleanup after
+close, cancellation, and session shutdown. Exercise both successful calls
+and interrupted mutations whose outcome is unknown; never retry a
+mutation just because its response was lost. Verify screenshot blob
+storage and image attribution through a real vision-model session, not
+only a backend test.
+
+Browser performance checks are opt-in, separate from the default test
+suite. When measuring transport overhead, compare warmed direct socket
+requests with equivalent native CLI actions against the same local page
+and browser version. Report the workload and measurements; do not infer a
+speedup from avoiding Node or per-action processes alone. For end-to-end
+verification, install the changed ev binary and exercise a browser session
+locally and on another executing machine with private `EV_STATE` as
+shown in [Experiments](#experiments).
+
 ## Machines
 
 The machines are in the Tailscale network and run `ev serve` in the tmux

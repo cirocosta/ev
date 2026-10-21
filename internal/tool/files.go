@@ -37,23 +37,23 @@ func (f files) read() Tool {
 			fmt.Sprintf(`{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},`+
 				`"line_count":{"type":"integer","minimum":1,"maximum":%d}}`, maxLineCount),
 			"path"),
-		Run: func(_ context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(_ context.Context, args json.RawMessage) (Result, error) {
 			var a struct {
 				Path      string `json:"path"`
 				StartLine int    `json:"start_line"`
 				LineCount int    `json:"line_count"`
 			}
 			if err := decode(args, &a); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			path := Resolve(f.dir, a.Path)
 			text, err := readText(path)
 			if err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			read := event.ReadFacts{Path: path, Start: max(a.StartLine, 1)}
 			out := numberLines(text, &read, a.LineCount)
-			return out, &event.Facts{Read: &read}, nil
+			return Result{Text: out, Facts: &event.Facts{Read: &read}}, nil
 		},
 	}
 }
@@ -91,20 +91,20 @@ func (f files) write() Tool {
 			`{"path":{"type":"string"},"content":{"type":"string"}}`,
 			"path", "content"),
 		Effect: f.pathEffect("write"),
-		Run: func(_ context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(_ context.Context, args json.RawMessage) (Result, error) {
 			var a struct {
 				Path    string `json:"path"`
 				Content string `json:"content"`
 			}
 			if err := decode(args, &a); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			path := Resolve(f.dir, a.Path)
 			// an existing file that is not text counts as empty.
 			before, err := readText(path)
 			created := errors.Is(err, fs.ErrNotExist)
 			if err := writeFile(path, a.Content); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			text := fmt.Sprintf("wrote %d bytes to %s", len(a.Content), path)
 			facts := editFacts(path, before, a.Content, created)
@@ -113,7 +113,7 @@ func (f files) write() Tool {
 				facts.Diff = nil
 				facts.Edit.BeforeHash = ""
 			}
-			return text, facts, nil
+			return Result{Text: text, Facts: facts}, nil
 		},
 	}
 }
@@ -127,16 +127,17 @@ func (f files) edit() Tool {
 				`"new_string":{"type":"string"}}`,
 			"path", "old_string", "new_string"),
 		Effect: f.editEffect,
-		Run: func(_ context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(_ context.Context, args json.RawMessage) (Result, error) {
 			var a struct {
 				Path      string `json:"path"`
 				OldString string `json:"old_string"`
 				NewString string `json:"new_string"`
 			}
 			if err := decode(args, &a); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
-			return editFile(Resolve(f.dir, a.Path), a.OldString, a.NewString)
+			text, facts, err := editFile(Resolve(f.dir, a.Path), a.OldString, a.NewString)
+			return Result{Text: text, Facts: facts}, err
 		},
 	}
 }

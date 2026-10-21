@@ -1,13 +1,17 @@
 package tool
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/shell"
 )
@@ -178,5 +182,52 @@ func TestGrepDefaultLimitAndLongLines(t *testing.T) {
 	}
 	if !utf8.ValidString(lines[0]) || !strings.HasSuffix(lines[0], "...") {
 		t.Fatalf("long line = %q", lines[0])
+	}
+}
+
+func TestResultPreservesMetadataAndCapsErrors(t *testing.T) {
+	long := strings.Repeat("x", maxOutput+100)
+	facts := &event.Facts{Plan: &event.Plan{Title: "test"}}
+	attachments := []llm.Attachment{{Ref: "image-ref", Mime: "image/png"}}
+	for _, tc := range []struct {
+		name   string
+		err    error
+		failed bool
+		want   string
+	}{
+		{name: "success", want: Cap(long)},
+		{name: "failed result", failed: true, want: Cap(long)},
+		{name: "error", err: errors.New(long), want: Cap("error: " + long)},
+		{name: "failure", err: failure(long), want: Cap(long)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Set{
+				tools: []Tool{
+					{
+						Spec: llm.ToolSpec{Name: "image"},
+						Run: func(context.Context, json.RawMessage) (Result, error) {
+							return Result{
+								Text:        long,
+								Failed:      tc.failed,
+								Facts:       facts,
+								Attachments: attachments,
+							}, tc.err
+						},
+					},
+				},
+			}
+			got := s.Run(t.Context(), llm.ToolCall{Name: "image"})
+			if got.Text != tc.want || got.Failed != (tc.failed || tc.err != nil) ||
+				got.Facts != facts ||
+				!slices.Equal(got.Attachments, attachments) {
+				t.Fatalf(
+					"result metadata or capped text changed: failed=%v facts=%p attachments=%+v text bytes=%d",
+					got.Failed,
+					got.Facts,
+					got.Attachments,
+					len(got.Text),
+				)
+			}
+		})
 	}
 }

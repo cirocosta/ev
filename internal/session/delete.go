@@ -340,14 +340,14 @@ func (s *Session) links() event.Session {
 
 // retireDeleted drains writers before releasing the journal, outside the session lock.
 func (s *Session) retireDeleted() error {
-	s.stop()
+	stopErr := s.stop()
 	s.mu.Lock()
 	s.broken = ErrClosed
 	for sub := range s.subs {
 		s.dropLocked(sub)
 	}
 	s.mu.Unlock()
-	return s.journal.close()
+	return errors.Join(stopErr, s.journal.close())
 }
 
 func (p *pendingJournal) recordDelete(workspace bool) error {

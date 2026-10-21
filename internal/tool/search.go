@@ -36,25 +36,31 @@ func (f files) glob() Tool {
 			`{"pattern":{"type":"string"},"path":{"type":"string"},`+
 				`"limit":{"type":"integer","minimum":1}}`,
 			"pattern"),
-		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (Result, error) {
 			var a struct {
 				Pattern string `json:"pattern"`
 				Path    string `json:"path"`
 				Limit   int    `json:"limit"`
 			}
 			if err := decode(args, &a); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			matcher, err := globMatcher(a.Pattern)
 			if err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
-			return collect(ctx, Resolve(f.dir, a.Path), a.Limit, func(rel, _ string) []string {
-				if matcher(rel) {
-					return []string{rel}
-				}
-				return nil
-			})
+			text, facts, err := collect(
+				ctx,
+				Resolve(f.dir, a.Path),
+				a.Limit,
+				func(rel, _ string) []string {
+					if matcher(rel) {
+						return []string{rel}
+					}
+					return nil
+				},
+			)
+			return Result{Text: text, Facts: facts}, err
 		},
 	}
 }
@@ -67,7 +73,7 @@ func (f files) grep() Tool {
 			`{"query":{"type":"string"},"path":{"type":"string"},"include":{"type":"string"},`+
 				`"limit":{"type":"integer","minimum":1}}`,
 			"query"),
-		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (Result, error) {
 			var a struct {
 				Query   string `json:"query"`
 				Path    string `json:"path"`
@@ -75,9 +81,10 @@ func (f files) grep() Tool {
 				Limit   int    `json:"limit"`
 			}
 			if err := decode(args, &a); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
-			return grep(ctx, Resolve(f.dir, a.Path), a.Query, a.Include, a.Limit)
+			text, facts, err := grep(ctx, Resolve(f.dir, a.Path), a.Query, a.Include, a.Limit)
+			return Result{Text: text, Facts: facts}, err
 		},
 	}
 }

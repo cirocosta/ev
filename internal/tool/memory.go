@@ -57,10 +57,10 @@ func memoryTool(store *memory.Store) Tool {
 				`"query":{"type":"string","description":"words to look for"},`+
 				`"reason":{"type":"string","description":"why the fact is wrong or obsolete"}}`,
 			"action"),
-		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (Result, error) {
 			var request MemoryRequest
 			if err := decode(args, &request); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			call := CallFrom(ctx)
 			m := &memoryCall{
@@ -71,11 +71,11 @@ func memoryTool(store *memory.Store) Tool {
 			}
 			text, facts, err := m.run(request)
 			if err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
-			return text, &event.Facts{Memory: &event.MemoryFacts{
+			return Result{Text: text, Facts: &event.Facts{Memory: &event.MemoryFacts{
 				Action: request.Action, Facts: facts,
-			}}, nil
+			}}}, nil
 		},
 	}
 }
