@@ -49,8 +49,6 @@ mod skills;
 mod subagent;
 mod summary;
 mod svg;
-#[cfg(feature = "perf")]
-mod svg_profile;
 mod theme;
 mod timeline;
 mod tools;
