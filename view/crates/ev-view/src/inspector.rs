@@ -537,30 +537,28 @@ fn workspace(cwd: &str) -> AnyElement {
         .into_any_element()
 }
 
-/// A UI path relative to its owning session, with home shortening outside it.
+/// A UI path relative to its owning session, with home shortening outside
+/// it. Plain string work: it runs for every labelled path of a frame.
 pub fn workspace_path(path: &str, cwd: &str) -> String {
-    use std::path::{Component, Path};
-
     if !cwd.starts_with('/') || path.is_empty() {
         return tilde(path);
     }
-    let file = Path::new(path);
-    if file.is_absolute() {
-        return file.strip_prefix(cwd).map_or_else(
-            |_| tilde(path),
-            |relative| {
-                if relative.as_os_str().is_empty() {
-                    ".".to_string()
-                } else {
-                    format!("./{}", relative.display())
-                }
-            },
-        );
+    if !path.starts_with('/') {
+        let kept =
+            matches!(path, "." | "..") || ["./", "../", "~/"].iter().any(|p| path.starts_with(p));
+        return if kept {
+            path.to_string()
+        } else {
+            format!("./{path}")
+        };
     }
-    match file.components().next() {
-        Some(Component::CurDir | Component::ParentDir) => path.to_string(),
-        _ if path.starts_with("~/") => path.to_string(),
-        _ => format!("./{path}"),
+    // a prefix counts only at a directory boundary.
+    match path.strip_prefix(cwd.trim_end_matches('/')) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => match rest.trim_matches('/') {
+            "" => ".".to_string(),
+            rest => format!("./{rest}"),
+        },
+        _ => tilde(path),
     }
 }
 
