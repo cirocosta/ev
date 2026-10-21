@@ -28,7 +28,12 @@ impl SessionView {
     /// The transcript's rows. The list lays them out apart from the rest
     /// of the tree, so they inherit no text style: each row sets the
     /// transcript's size itself.
-    pub(super) fn transcript_list(&self, view: &Entity<Self>) -> gpui::List {
+    pub(super) fn transcript_list(&self, view: &Entity<Self>, cx: &gpui::App) -> gpui::List {
+        // SVG completion can reflow a cached pane without a session event.
+        let revision = crate::svg::revision(cx);
+        if self.svg_revision.replace(revision) != revision {
+            self.keep_tail();
+        }
         let rows_view = view.clone();
         list(self.list.clone(), move |ix, _window, cx| {
             div()

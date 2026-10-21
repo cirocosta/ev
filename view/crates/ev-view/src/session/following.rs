@@ -480,3 +480,227 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod svg_reflow_tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext, px};
+    use serde_json::json;
+
+    const SOURCE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="200"><rect width="100" height="200" fill="red"/></svg>"#;
+
+    fn session(cx: &mut TestAppContext) -> (gpui::Entity<SessionView>, &mut VisualTestContext) {
+        session_with_source(cx, SOURCE)
+    }
+
+    fn session_with_source<'a>(
+        cx: &'a mut TestAppContext,
+        source: &str,
+    ) -> (gpui::Entity<SessionView>, &'a mut VisualTestContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            let client = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "test",
+            );
+            SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        let text = format!(
+            "{}\n\n```svg\n{source}\n```\n\nEnd of answer.",
+            "Earlier paragraph.\n\n".repeat(24)
+        );
+        let events = [
+            json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),
+            json!({"type":"turn.start","turn_start":{"id":"t"}}),
+            json!({"type":"message","message":{"role":"assistant","text":text}}),
+            json!({"type":"turn.end","turn_end":{"id":"t","status":"done"}}),
+            json!({"type":"live","live":{}}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(ix, mut value)| {
+            value["seq"] = (ix + 1).into();
+            value["time"] = "2026-10-20T00:00:00Z".into();
+            Followed::Signal(Signal::Event(Box::new(
+                serde_json::from_value(value).unwrap(),
+            )))
+        })
+        .collect();
+        // add_window_view drains tasks; populate afterward to keep the first draw cold.
+        view.update(cx, |view, cx| view.apply(events, cx));
+        (view, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    #[gpui::test]
+    fn cold_svg_completion_keeps_fresh_session_at_tail(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        draw(cx);
+        let before = view.read_with(cx, |view, _| {
+            assert!(view.at_tail.get());
+            view.list.logical_scroll_top()
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let after = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+        assert!(
+            after.item_ix > before.item_ix || after.offset_in_item > before.offset_in_item,
+            "SVG growth must advance the viewport to retain the tail: {before:?} -> {after:?}"
+        );
+        view.update(cx, |view, cx| {
+            view.keep_tail();
+            cx.notify();
+        });
+        draw(cx);
+        let anchored = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (anchored.item_ix, anchored.offset_in_item),
+            "completion must already match an explicit tail reveal"
+        );
+    }
+
+    #[gpui::test]
+    fn failed_svg_completion_keeps_fresh_session_at_tail(cx: &mut TestAppContext) {
+        let (view, cx) = session_with_source(cx, "<svg><script/></svg>");
+        draw(cx);
+        let before = view.read_with(cx, |view, cx| {
+            assert!(view.at_tail.get());
+            assert_eq!(crate::svg::revision(cx), 0);
+            view.list.logical_scroll_top()
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let after = view.read_with(cx, |view, cx| {
+            assert_eq!(crate::svg::revision(cx), 1);
+            view.list.logical_scroll_top()
+        });
+        assert_ne!(
+            (before.item_ix, before.offset_in_item),
+            (after.item_ix, after.offset_in_item),
+            "replacing the preparing placeholder with a failure must reflow the list"
+        );
+        view.update(cx, |view, cx| {
+            view.keep_tail();
+            cx.notify();
+        });
+        draw(cx);
+        let anchored = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (anchored.item_ix, anchored.offset_in_item),
+            "failure completion must already match an explicit tail reveal"
+        );
+    }
+
+    #[gpui::test]
+    fn successive_svg_completions_each_keep_tail(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        draw(cx);
+        cx.run_until_parked();
+        draw(cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(crate::svg::revision(cx), 1);
+            assert_eq!(view.svg_revision.get(), 1);
+        });
+
+        // admit a different visual only after the first completion was drawn.
+        view.update(cx, |view, cx| {
+            let source = SOURCE.replace("red", "blue");
+            let events = [
+                json!({"type":"turn.start","turn_start":{"id":"t2"}}),
+                json!({"type":"message","message":{"role":"assistant","text":format!("```svg\n{source}\n```\n\nSecond answer.")}}),
+                json!({"type":"turn.end","turn_end":{"id":"t2","status":"done"}}),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(ix, mut value)| {
+                value["seq"] = (view.transcript.state.last_seq + ix as u64 + 1).into();
+                value["time"] = "2026-10-20T00:00:00Z".into();
+                Followed::Signal(Signal::Event(Box::new(
+                    serde_json::from_value(value).unwrap(),
+                )))
+            })
+            .collect();
+            view.apply(events, cx);
+        });
+        draw(cx);
+        let before = view.read_with(cx, |view, cx| {
+            assert!(view.at_tail.get());
+            assert_eq!(crate::svg::revision(cx), 1);
+            view.list.logical_scroll_top()
+        });
+        cx.run_until_parked();
+        draw(cx);
+        let after = view.read_with(cx, |view, cx| {
+            assert_eq!(crate::svg::revision(cx), 2);
+            assert_eq!(view.svg_revision.get(), 2);
+            view.list.logical_scroll_top()
+        });
+        assert!(
+            after.item_ix > before.item_ix || after.offset_in_item > before.offset_in_item,
+            "the second SVG completion must also advance the viewport: {before:?} -> {after:?}"
+        );
+        view.update(cx, |view, cx| {
+            view.keep_tail();
+            cx.notify();
+        });
+        draw(cx);
+        let anchored = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (anchored.item_ix, anchored.offset_in_item)
+        );
+    }
+
+    #[gpui::test]
+    fn cold_svg_completion_preserves_scrolled_away_reader(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        draw(cx);
+        view.update(cx, |view, cx| {
+            view.list.scroll_by(px(-80.));
+            view.at_tail.set(false);
+            view.panes.redraw_transcript(cx);
+        });
+        draw(cx);
+        let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+        cx.run_until_parked();
+        draw(cx);
+        view.read_with(cx, |view, cx| {
+            assert!(!view.at_tail.get());
+            assert_eq!(crate::svg::revision(cx), 1);
+            assert_eq!(
+                view.svg_revision.get(),
+                crate::svg::revision(cx),
+                "an away reader must consume the completion without revealing the tail"
+            );
+            let after = view.list.logical_scroll_top();
+            assert_eq!(
+                (after.item_ix, after.offset_in_item),
+                (before.item_ix, before.offset_in_item)
+            );
+        });
+        view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            assert!(!view.at_tail.get());
+            let redrawn = view.list.logical_scroll_top();
+            assert_eq!(
+                (redrawn.item_ix, redrawn.offset_in_item),
+                (before.item_ix, before.offset_in_item),
+                "an ordinary redraw must preserve the away reader's offset"
+            );
+        });
+    }
+}

@@ -58,6 +58,7 @@ pub(super) struct Cache {
     bytes: usize,
     pending: usize,
     running: usize,
+    pub(super) revision: u64,
     deferred: Vec<EntityId>,
 }
 
@@ -196,6 +197,7 @@ impl Cache {
         let entry = self.entries.get_mut(&hash).expect("pending SVG retained");
         entry.state = state;
         entry.task = None;
+        self.revision = self.revision.wrapping_add(1);
         for view in entry.views.drain(..).chain(self.deferred.drain(..)) {
             cx.notify(view);
         }

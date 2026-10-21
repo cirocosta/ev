@@ -329,6 +329,8 @@ impl SessionView {
     /// again; the bar, the inspector and the box are reused.
     #[cfg(feature = "perf")]
     pub fn scroll_transcript(&mut self, by: Pixels, cx: &mut Context<Self>) {
+        // scroll_by skips the wheel handler; benchmark readers leave the tail.
+        self.at_tail.set(false);
         self.list.scroll_by(by);
         self.panes.redraw_transcript(cx);
     }

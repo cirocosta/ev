@@ -90,7 +90,7 @@ impl Panes {
                 .w_full()
                 .into_any_element()
         });
-        let transcript = pane(|view, entity, _, _| {
+        let transcript = pane(|view, entity, _, cx| {
             // a cached view's root lays out as a block: fill it, and let
             // the list fill the column.
             div()
@@ -98,7 +98,7 @@ impl Panes {
                 .flex()
                 .flex_col()
                 .child(crate::markdown::column::Probe {
-                    child: view.transcript_list(entity).into_any_element(),
+                    child: view.transcript_list(entity, cx).into_any_element(),
                     width: view.list_width.clone(),
                     shift: Some((view.list.clone(), view.shift.clone())),
                 })
