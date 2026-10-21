@@ -21,8 +21,11 @@ custom vector paths, not font glyphs. The rounded tile has transparent margins,
 a restrained highlight, and a small shadow; it remains recognizable without
 fine detail at Dock sizes.
 
-The editable source is [`ev.svg`](../packaging/macos/ev.svg). The checked-in
-`ev.icns` contains standard and Retina sizes from 16 through 1024 pixels.
+The editable source is [`ev.svg`](../packaging/macos/ev.svg);
+[`ev-small.svg`](../packaging/macos/ev-small.svg) draws the 16 and 32 pixel
+sizes with larger, heavier letters, no shadow, and a light rim that keeps the
+tile visible on dark backgrounds. The checked-in `ev.icns` contains standard
+and Retina sizes from 16 through 1024 pixels.
 The bundle identifier is `dev.ev.view`; keep it stable across releases because
 macOS uses app identity for settings and permission attribution. The bundle's
 display name is `ev`; the viewer executable remains `ev-view` for compatibility.
@@ -73,13 +76,15 @@ The launch chain is bundle-relative and does not find ev through `PATH`:
 ```text
 Finder: ev-launch
   exec: bundled ev view --exec
-  existing server startup/reuse
+  reuse any running server of the same API, else start the bundled one
   exec: bundled ev-view
 ```
 
 The server can outlive the viewer. Closing the viewer does not end coding
-sessions. The CLI's existing idle-build replacement policy still applies;
-packaging must not introduce a separate server or session store.
+sessions. Unlike a terminal `ev`, the app launch never replaces a running
+server of another build, so opening the app does not swap a server started
+from a terminal for one with Finder's environment. Packaging must not
+introduce a separate server or session store.
 
 Bundling ev does not bundle Git, Tailscale, provider CLIs, or other development
 tools. Finder does not inherit your interactive shell configuration. Test a
