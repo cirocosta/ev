@@ -229,6 +229,10 @@ mod tests {
                         Err(error) => panic!("fixture accept: {error}"),
                     }
                 };
+                // macOS hands the accepted socket the listener's
+                // non-blocking mode: reads then fail with WouldBlock
+                // whenever the request is not there yet.
+                socket.set_nonblocking(false).unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(3)))
                     .unwrap();
