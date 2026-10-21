@@ -186,7 +186,7 @@ func (s *Session) skillRoot(location string) (string, error) {
 	s.mu.Unlock()
 	if !found {
 		return "", errors.New(
-			"skill location is not in this session's catalog; open the skill from its call",
+			"this session's skill catalog does not list that skill location",
 		)
 	}
 	// discovery captured canonical paths; reject roots now redirected by links.
