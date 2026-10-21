@@ -1,4 +1,4 @@
-.PHONY: build install view-skip test test-short check fmt view view-run view-install view-check view-test view-perf view-perf-baseline
+.PHONY: build install view-skip test test-short check fmt view view-run view-install view-check view-test view-perf view-perf-baseline macos-app macos-bundle macos-icon macos-test
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
@@ -68,3 +68,17 @@ view-perf:
 # commit it with the reason the numbers changed.
 view-perf-baseline:
 	cd view && cargo build --release -p ev-view --features perf && ./target/release/ev-view perf --write-baseline
+
+# local ad-hoc signed packaging; no publication or notarization.
+MACOS_VERSION ?= 0.1.0
+MACOS_BUILD ?= 1
+macos-app: build view
+	MACOS_VERSION="$(MACOS_VERSION)" MACOS_BUILD="$(MACOS_BUILD)" packaging/macos/bundle.sh
+
+macos-bundle: macos-app
+
+macos-icon:
+	packaging/macos/render-icon.sh
+
+macos-test:
+	packaging/macos/test.sh

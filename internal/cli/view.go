@@ -15,8 +15,13 @@ const viewerName = "ev-view"
 // view starts ev-view, the native session viewer. The viewer never starts
 // a server, so view makes sure the local one runs first. The window runs
 // detached from the terminal; ev-view's printing commands, such as
-// `ev view sessions`, run in the foreground.
+// `ev view sessions`, run in the foreground. the app bundle uses --exec
+// to keep its launch process when it hands off to the viewer.
 func (a *app) view(ctx context.Context, args []string) error {
+	replace := len(args) > 0 && args[0] == "--exec"
+	if replace {
+		args = args[1:]
+	}
 	exe, _ := os.Executable()
 	path, err := findViewer(exe, exec.LookPath)
 	if err != nil {
@@ -24,6 +29,11 @@ func (a *app) view(ctx context.Context, args []string) error {
 	}
 	if _, err := a.local(ctx); err != nil {
 		return fmt.Errorf("cannot start the local server for %s: %w", viewerName, err)
+	}
+	if replace {
+		if err := syscall.Exec(path, append([]string{path}, args...), os.Environ()); err != nil {
+			return fmt.Errorf("cannot start %s: %w", viewerName, err)
+		}
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	if !opensWindow(args) {
