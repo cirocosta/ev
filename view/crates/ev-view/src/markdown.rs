@@ -24,6 +24,7 @@ use crate::{diagram, selection, theme};
 
 mod code_text;
 pub mod column;
+pub mod frontmatter;
 mod image;
 #[cfg(test)]
 mod link_tests;
@@ -36,6 +37,7 @@ pub use table::{Align, Widths, use_text_system};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
+    Frontmatter(frontmatter::Frontmatter),
     Paragraph(Inline),
     Heading(u8, Inline),
     Code {
@@ -139,13 +141,20 @@ pub fn parse(source: &str) -> Vec<Block> {
 /// Parses a Markdown document for its preview, where images are blocks
 /// of their own; in messages an image stays its alt text, in its line.
 pub fn parse_document(source: &str) -> Vec<Block> {
-    build(
-        source,
+    let (metadata, body) = frontmatter::split(source).map_or((None, source), |(yaml, body)| {
+        (Some(frontmatter::parse(yaml)), body)
+    });
+    let mut blocks = build(
+        body,
         Builder {
             images: true,
             ..Builder::default()
         },
-    )
+    );
+    if let Some(metadata) = metadata {
+        blocks.insert(0, Block::Frontmatter(metadata));
+    }
+    blocks
 }
 
 fn build(source: &str, mut builder: Builder) -> Vec<Block> {
@@ -916,6 +925,7 @@ pub fn render_parts(parts: &[&[Block]], diagrams: &Diagrams) -> AnyElement {
 /// Draws one block, as `render` draws it in its column.
 pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
     match block {
+        Block::Frontmatter(metadata) => frontmatter::render(metadata, diagrams),
         Block::Paragraph(inline) => render_inline(inline, diagrams),
         Block::Heading(level, inline) => {
             let heading = div()
@@ -995,6 +1005,11 @@ pub fn estimate(block: &Block, width: Pixels) -> Pixels {
     let width = f32::from(width);
     let text = crate::theme::TEXT;
     let height = match block {
+        Block::Frontmatter(metadata) => {
+            #[allow(clippy::cast_precision_loss)] // bounded metadata, only a height guess
+            let lines = metadata.source.lines().count() as f32;
+            64. + lines * 24.
+        }
         Block::Paragraph(inline) => lines(inline.text.len(), text, 0.5, width) * text * 1.5,
         Block::Heading(level, inline) => {
             let size = match level {
@@ -1123,11 +1138,25 @@ pub(crate) fn code_hash(language: Option<&str>, text: &str) -> u64 {
 }
 
 fn selectable_text(text: &str, diagrams: &Diagrams, language: Option<&str>) -> AnyElement {
+    selectable_text_exact(
+        text.trim_end(),
+        diagrams,
+        language.map(|language| (language, text)),
+    )
+}
+
+fn selectable_text_exact(
+    shown: &str,
+    diagrams: &Diagrams,
+    source: Option<(&str, &str)>,
+) -> AnyElement {
     // a preview keys a fence's colors by its whole text; messages have none.
-    let spans = language
-        .zip(diagrams.highlights.as_ref())
-        .and_then(|(language, highlights)| highlights.get(&code_hash(Some(language), text)));
-    let shown = text.trim_end();
+    let spans =
+        source
+            .zip(diagrams.highlights.as_ref())
+            .and_then(|((language, text), highlights)| {
+                highlights.get(&code_hash(Some(language), text))
+            });
     let text = SharedString::from(shown.to_string());
     let mut styled = StyledText::new(text.clone());
     if let Some(spans) = spans {

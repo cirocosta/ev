@@ -7,6 +7,10 @@ use crate::{
 };
 
 pub(super) enum Prepared {
+    Frontmatter(
+        crate::markdown::frontmatter::Frontmatter,
+        Vec<crate::file_editor::syntax::Span>,
+    ),
     Paragraph(Inline),
     Heading(u8, Inline),
     Code(String, String, Vec<crate::file_editor::syntax::Span>),
@@ -22,6 +26,10 @@ pub(super) enum Prepared {
 impl Prepared {
     pub(super) fn take(block: Block) -> Self {
         match block {
+            Block::Frontmatter(metadata) => {
+                let spans = super::syntax::highlight("yaml", &metadata.source);
+                Self::Frontmatter(metadata, spans)
+            }
             Block::Paragraph(text) => Self::Paragraph(text),
             Block::Heading(level, text) => Self::Heading(level, text),
             Block::Code { language, text } => {
@@ -52,6 +60,12 @@ impl Prepared {
 
     pub(super) fn highlights(&self, out: &mut super::syntax::Highlights) {
         match self {
+            Self::Frontmatter(metadata, spans) => {
+                out.insert(
+                    crate::markdown::code_hash(Some("yaml"), &metadata.source),
+                    spans.clone(),
+                );
+            }
             Self::Code(language, text, spans) => {
                 out.insert(
                     crate::markdown::code_hash(Some(language.as_str()), text),
@@ -66,6 +80,7 @@ impl Prepared {
 
     pub(super) fn restore(self) -> Block {
         match self {
+            Self::Frontmatter(metadata, _) => Block::Frontmatter(metadata),
             Self::Paragraph(text) => Block::Paragraph(text),
             Self::Heading(level, text) => Block::Heading(level, text),
             Self::Code(language, text, _) => Block::Code { language, text },
