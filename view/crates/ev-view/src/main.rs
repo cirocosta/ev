@@ -215,6 +215,16 @@ fn menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::action("Cut", editor::Cut),
+                MenuItem::action("Copy", editor::Copy),
+                MenuItem::action("Paste", editor::Paste),
+                MenuItem::separator(),
+                MenuItem::action("Select All", editor::SelectAll),
+            ],
+        },
+        Menu {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Toggle Sidebar", layout::ToggleSidebar),

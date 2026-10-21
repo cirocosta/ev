@@ -1,7 +1,7 @@
 //! An explicit executing machine and directory, without project provisioning.
 use crate::{
     cards::button,
-    editor::Editor,
+    editor::{Editor, EditorEvent},
     project_manager::{Place, faint, page},
     projects, routines, theme,
 };
@@ -25,14 +25,25 @@ pub struct DirectorySession {
     selected: Option<usize>,
     path: Entity<Editor>,
     error: Option<String>,
+    /// The path the error was about; another one clears it.
+    errant: String,
+    /// The path field takes the focus at the next frame.
+    focus: bool,
+    _edits: [gpui::Subscription; 2],
 }
 impl EventEmitter<Submit> for DirectorySession {}
 
+/// Esc: leave the form; its draft stays.
+pub struct Back;
+impl EventEmitter<Back> for DirectorySession {}
+
 /// Checks a directory path the way the form can: lexically, since the
-/// directory may be on another machine.
+/// directory may be on another machine. A leading ~ is that machine's
+/// home, which its server resolves.
 pub(crate) fn check_path(path: &str) -> Result<(), String> {
-    if path.trim().is_empty() || !std::path::Path::new(path).is_absolute() {
-        return Err("Enter an absolute directory path on the selected machine.".into());
+    let home = path == "~" || path.starts_with("~/");
+    if path.trim().is_empty() || !(home || std::path::Path::new(path).is_absolute()) {
+        return Err("Enter an absolute path, or one under ~, on the selected machine.".into());
     }
     Ok(())
 }
@@ -52,13 +63,38 @@ impl DirectorySession {
             .iter()
             .position(|p| p.local)
             .or_else(|| (!places.is_empty()).then_some(0));
+        let path = cx.new(|cx| Editor::new("~/work/repo or an absolute path", cx).single_line());
+        // a corrected path clears the old complaint as soon as it changes.
+        let edits = cx.observe(&path, |this: &mut Self, path, cx| {
+            if this.error.is_some() && path.read(cx).text() != this.errant {
+                this.error = None;
+                cx.notify();
+            }
+        });
+        // Enter and Cmd-Enter start the session; Esc leaves the form.
+        let keys = cx.subscribe(
+            &path,
+            |this: &mut Self, _, event: &EditorEvent, cx| match event {
+                EditorEvent::Send | EditorEvent::Queue => this.submit(cx),
+                EditorEvent::Interrupt => cx.emit(Back),
+                _ => {}
+            },
+        );
         Self {
             places,
             selected,
-            path: cx
-                .new(|cx| Editor::new("Absolute path on the selected machine", cx).single_line()),
+            path,
             error: None,
+            errant: String::new(),
+            focus: true,
+            _edits: [edits, keys],
         }
+    }
+
+    /// Puts the cursor in the path field at the next frame.
+    pub fn focus_path(&mut self, cx: &mut Context<Self>) {
+        self.focus = true;
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -106,6 +142,7 @@ impl DirectorySession {
             }
             Err(error) => {
                 self.error = Some(error);
+                self.errant = self.path.read(cx).text().to_string();
                 cx.notify();
             }
         }
@@ -119,7 +156,10 @@ impl DirectorySession {
 }
 
 impl Render for DirectorySession {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus) && !self.places.is_empty() {
+            window.focus(&gpui::Focusable::focus_handle(self.path.read(cx), cx));
+        }
         let body = div()
             .w_full()
             .max_w(px(theme::MEASURE))
@@ -161,8 +201,8 @@ impl Render for DirectorySession {
             .gap_4()
             .child(
                 routines::field("Directory", routines::input(&self.path, 32.)).child(faint(
-                    "The absolute path of an existing directory on the selected machine. \
-                     No Git workspace or project setup; sessions share its files.",
+                    "An existing directory on the selected machine: an absolute path, or \
+                     one under ~. No Git workspace or project setup; sessions share its files.",
                 )),
             );
         if let Some(error) = &self.error {
@@ -228,7 +268,7 @@ mod tests {
 
     #[test]
     fn directory_path_must_be_nonempty_and_absolute() {
-        for path in ["", "   ", "relative", "~/work"] {
+        for path in ["", "   ", "relative", "~work", "./~/x"] {
             assert!(request(path).is_err(), "{path:?}");
         }
     }
@@ -256,6 +296,38 @@ mod form_tests {
             client: Client::new(ev_client::Endpoint::Socket(endpoint.into()), "test"),
             local: false,
         }
+    }
+
+    #[gpui::test]
+    fn keyboard_fills_and_submits_the_form(cx: &mut TestAppContext) {
+        let (form, cx) =
+            cx.add_window_view(|_, cx| DirectorySession::new(vec![place("mac", "/s")], cx));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let seen = events.clone();
+            cx.subscribe(&form, move |_, submit: &Submit, _| {
+                seen.borrow_mut().push(submit.create.cwd.clone());
+            })
+            .detach();
+            let seen = events.clone();
+            cx.subscribe(&form, move |_, _: &Back, _| {
+                seen.borrow_mut().push("back".into());
+            })
+            .detach();
+        });
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        cx.run_until_parked();
+        // the field has the focus: typing lands in it.
+        cx.simulate_input("relative");
+        cx.simulate_keystrokes("enter");
+        form.read_with(cx, |form, _| assert!(form.error.is_some()));
+        cx.update(|_, cx| form.update(cx, |form, cx| form.write_path("~/work", cx)));
+        form.read_with(cx, |form, _| {
+            assert!(form.error.is_none(), "an edit clears it");
+        });
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(*events.borrow(), ["~/work", "back"]);
     }
 
     #[test]
@@ -370,7 +442,7 @@ mod form_tests {
                 form.submit(cx);
                 assert_eq!(
                     form.error.as_deref(),
-                    Some("Enter an absolute directory path on the selected machine.")
+                    Some("Enter an absolute path, or one under ~, on the selected machine.")
                 );
             }
             form.path.update(cx, |e, cx| e.set_text("/remote", cx));

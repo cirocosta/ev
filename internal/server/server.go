@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -449,7 +450,7 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	s, err := h.config.Sessions.Create(
 		request.ID,
-		cmp.Or(request.Cwd, h.config.Dir),
+		expandHome(cmp.Or(request.Cwd, h.config.Dir)),
 		env,
 		settings,
 		request.Parent,
@@ -901,4 +902,17 @@ func (h *handler) planning(w http.ResponseWriter, r *http.Request) {
 	if s, client, ok := h.target(w, r, &change); ok {
 		done(w, s.SetPlanning(client, change.Enabled))
 	}
+}
+
+// expandHome resolves a leading ~ against this server's home: a client on
+// another machine cannot know it, and every engineer types it.
+func expandHome(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	return filepath.Join(home, strings.TrimPrefix(path, "~"))
 }
