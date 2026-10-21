@@ -120,12 +120,13 @@ func openJournal(path string) (*journal, []event.Event, error) {
 func readEvents(r io.Reader) ([]event.Event, []int64, error) {
 	reader := bufio.NewReader(r)
 	var (
-		events []event.Event
-		ends   []int64
-		size   int64
+		events  []event.Event
+		ends    []int64
+		size    int64
+		scratch []byte
 	)
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := readEventLine(reader, &scratch)
 		if errors.Is(err, io.EOF) {
 			return events, ends, nil
 		}
@@ -143,6 +144,21 @@ func readEvents(r io.Reader) ([]event.Event, []int64, error) {
 		size += int64(len(line))
 		ends = append(ends, size)
 	}
+}
+
+// readEventLine borrows the reader's buffer for short lines and reuses
+// scratch for long ones. The caller must decode before reading again.
+func readEventLine(reader *bufio.Reader, scratch *[]byte) ([]byte, error) {
+	line, err := reader.ReadSlice('\n')
+	if !errors.Is(err, bufio.ErrBufferFull) {
+		return line, err
+	}
+	*scratch = append((*scratch)[:0], line...)
+	for errors.Is(err, bufio.ErrBufferFull) {
+		line, err = reader.ReadSlice('\n')
+		*scratch = append(*scratch, line...)
+	}
+	return *scratch, err
 }
 
 // encode returns the log line of e.
