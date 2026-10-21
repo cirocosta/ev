@@ -1632,3 +1632,31 @@ fn listing_invalidates_creation_facts_cached_behind_a_page(cx: &mut TestAppConte
         );
     });
 }
+
+#[gpui::test]
+fn palette_finds_and_opens_a_session(cx: &mut TestAppContext) {
+    let (root, cx) = window(cx, listing((5..8).map(session)), false);
+    cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+    root.update(cx, Root::toggle_palette);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(root.read_with(cx, |root, _| root.palette.is_open()));
+    // the box has the keys: a query narrows, Enter opens the match.
+    cx.simulate_input("session 6");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    root.read_with(cx, |root, _| {
+        assert!(!root.palette.is_open());
+        assert_eq!(root.selected, Some(("mac".into(), format!("{:032x}", 6))));
+    });
+    // Esc closes it without acting.
+    root.update(cx, Root::toggle_palette);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    root.read_with(cx, |root, _| {
+        assert!(!root.palette.is_open());
+        assert_eq!(root.selected, Some(("mac".into(), format!("{:032x}", 6))));
+    });
+}

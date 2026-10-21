@@ -120,6 +120,12 @@ pub const CATALOG: &[Entry] = &[
     ),
     entry!("app.minimize", "Minimize", "cmd-m", crate::root::Minimize),
     entry!(
+        "app.palette",
+        "Open Palette",
+        "cmd-k",
+        crate::root::TogglePalette
+    ),
+    entry!(
         "app.focus_composer",
         "Focus Message Box",
         "cmd-e",

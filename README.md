@@ -1414,7 +1414,7 @@ reserved bindings show an error instead of replacing the active shortcuts.
 
 | Group | Configurable actions (default keys) |
 |---|---|
-| Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Sidebar (Cmd-L), Toggle Inspector (Cmd-R), Start or End Voice (Cmd-Shift-V), New Session (Cmd-N), New Directory Session (Cmd-Shift-N), Close Tab (Cmd-W), Reopen Closed Tab (Cmd-Shift-T), Minimize (Cmd-M), Focus Message Box (Cmd-E) |
+| Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Sidebar (Cmd-L), Toggle Inspector (Cmd-R), Start or End Voice (Cmd-Shift-V), New Session (Cmd-N), New Directory Session (Cmd-Shift-N), Close Tab (Cmd-W), Reopen Closed Tab (Cmd-Shift-T), Minimize (Cmd-M), Open Palette (Cmd-K), Focus Message Box (Cmd-E) |
 | Composer | Send Message (Enter), Queue Message (Cmd-Enter), Insert Newline (Shift-Enter), Interrupt Turn (Esc) |
 
 Shortcuts accept one keystroke with optional modifiers, not multi-stroke
@@ -1445,6 +1445,7 @@ These are the default viewer keys. Change the supported actions in
 | Cmd-1 to Cmd-8, Cmd-9 | select a tab; the last tab (Go menu) |
 | Cmd-Shift-[, Cmd-Shift-] | previous and next tab, like Ctrl-Shift-Tab and Ctrl-Tab |
 | Cmd-M | minimize the window (Window menu) |
+| Cmd-K | open the palette: find a session by title, directory or id, a command, an action with its key, or a machine; Enter runs it, Esc closes (Go menu) |
 | Cmd-[ | back: close Settings, a page, the timeline, Changes or the file pane (Go menu) |
 | Cmd-E | put the cursor in the message box (Go menu) |
 | Cmd-J | open the next session that waits on you (Go menu) |

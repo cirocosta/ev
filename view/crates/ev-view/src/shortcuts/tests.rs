@@ -7,9 +7,9 @@ fn sidebar_shortcuts_have_configurable_application_defaults() {
         let entry = CATALOG.iter().find(|entry| entry.id == id).unwrap();
         assert!(!entry.composer, "{id} must work outside the composer");
         assert_eq!(model::effective(entry, &Overrides::new()), Some(key));
-        let rebound = Overrides::from([(id.into(), Some("cmd-k".into()))]);
+        let rebound = Overrides::from([(id.into(), Some("cmd-o".into()))]);
         assert!(model::validate(&rebound).is_ok());
-        assert_eq!(model::effective(entry, &rebound), Some("cmd-k"));
+        assert_eq!(model::effective(entry, &rebound), Some("cmd-o"));
         let cleared = Overrides::from([(id.into(), None)]);
         assert!(model::validate(&cleared).is_ok());
         assert_eq!(model::effective(entry, &cleared), None);
@@ -95,10 +95,10 @@ fn live_rebind_and_unbind_remove_old_composer_binding(cx: &mut TestAppContext) {
         cx.clear_key_bindings();
         cx.bind_keys(model::bindings(&Overrides::from([(
             "composer.send".into(),
-            Some("cmd-k".into()),
+            Some("cmd-o".into()),
         )])));
     });
-    cx.simulate_keystrokes("enter cmd-k");
+    cx.simulate_keystrokes("enter cmd-o");
     assert_eq!(sent.get(), 2);
     cx.update(|_, cx| {
         cx.clear_key_bindings();
@@ -107,7 +107,7 @@ fn live_rebind_and_unbind_remove_old_composer_binding(cx: &mut TestAppContext) {
             None,
         )])));
     });
-    cx.simulate_keystrokes("cmd-k enter");
+    cx.simulate_keystrokes("cmd-o enter");
     assert_eq!(sent.get(), 2);
 }
 
@@ -278,10 +278,10 @@ fn invalid_or_busy_owner_disables_recording_and_mutations(cx: &mut TestAppContex
 #[test]
 fn canonical_keys_roundtrip_through_gpui_and_preferences() {
     for (input, expected) in [
-        ("shift-cmd-k", "cmd-shift-k"),
+        ("shift-cmd-u", "cmd-shift-u"),
         ("CMD-SHIFT-K", "cmd-shift-k"),
-        ("super-k", "cmd-k"),
-        ("win-k", "cmd-k"),
+        ("super-u", "cmd-u"),
+        ("win-u", "cmd-u"),
         ("ctrl-alt-k", "ctrl-alt-k"),
         ("cmd--", "cmd--"),
         ("ESCAPE", "escape"),
@@ -483,9 +483,9 @@ fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAp
         .unwrap()
         * 3;
     keyboard_control(&panel, panel_cx, record);
-    panel_cx.simulate_keystrokes("cmd-k tab enter");
+    panel_cx.simulate_keystrokes("cmd-o tab enter");
     panel_cx.run_until_parked();
-    let bound = Overrides::from([("composer.send".into(), Some("cmd-k".into()))]);
+    let bound = Overrides::from([("composer.send".into(), Some("cmd-o".into()))]);
     assert_eq!(store::load(&path).unwrap().values, bound);
     panel.read_with(panel_cx, |this, cx| {
         assert!(this.recording.is_none());
@@ -493,7 +493,7 @@ fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAp
         assert!(this.owner.read(cx).error.is_none());
     });
     check_keys("enter", 1);
-    check_keys("cmd-k", 2);
+    check_keys("cmd-o", 2);
 
     // a concurrent disk writer must not replace the last successfully installed keymap.
     let saved = std::fs::read(&path).unwrap();
@@ -518,7 +518,7 @@ fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAp
     assert_eq!(std::fs::read(&path).unwrap(), b"{}");
     panel_cx.simulate_keystrokes("tab enter");
     check_keys("enter cmd-y", 2);
-    check_keys("cmd-k", 3);
+    check_keys("cmd-o", 3);
 
     // restore the expected bytes so Clear and Reset can exercise successful saves.
     std::fs::write(&path, saved).unwrap();
@@ -531,7 +531,7 @@ fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAp
         serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap()["composer.send"],
         serde_json::Value::Null
     );
-    check_keys("enter cmd-k", 3);
+    check_keys("enter cmd-o", 3);
     keyboard_control(&panel, panel_cx, record + 2);
     assert!(
         !store::load(&path)
@@ -539,7 +539,7 @@ fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAp
             .values
             .contains_key("composer.send")
     );
-    check_keys("cmd-k", 3);
+    check_keys("cmd-o", 3);
     check_keys("enter", 4);
     std::fs::remove_file(path).unwrap();
 }
@@ -643,7 +643,7 @@ fn owner_finish_preserves_dispatched_tab_keys_and_error_map(cx: &mut TestAppCont
     });
     for (i, values) in [
         Overrides::new(),
-        Overrides::from([("composer.send".into(), Some("cmd-k".into()))]),
+        Overrides::from([("composer.send".into(), Some("cmd-o".into()))]),
         Overrides::from([("composer.send".into(), None)]),
         Overrides::new(),
     ]
@@ -658,7 +658,7 @@ fn owner_finish_preserves_dispatched_tab_keys_and_error_map(cx: &mut TestAppCont
     cx.update(|_, cx| {
         finish_values(
             &owner,
-            Overrides::from([("composer.send".into(), Some("cmd-k".into()))]),
+            Overrides::from([("composer.send".into(), Some("cmd-o".into()))]),
             cx,
         );
     });
@@ -669,7 +669,7 @@ fn owner_finish_preserves_dispatched_tab_keys_and_error_map(cx: &mut TestAppCont
         cx.update(|_, cx| owner.update(cx, |owner, cx| owner.finish(Err(error.into()), cx)));
         cx.simulate_keystrokes("enter");
         assert_eq!(sent.get(), i);
-        cx.simulate_keystrokes("cmd-k ctrl-tab ctrl-shift-tab");
+        cx.simulate_keystrokes("cmd-o ctrl-tab ctrl-shift-tab");
     }
     assert_eq!(sent.get(), 2);
     assert_eq!(next.get(), 6);
@@ -712,18 +712,18 @@ fn owner_finish_refreshes_cached_rendered_hints(cx: &mut TestAppContext) {
         let owner = cx.global::<Shared>().0.clone();
         finish_values(
             &owner,
-            Overrides::from([("composer.send".into(), Some("cmd-k".into()))]),
+            Overrides::from([("composer.send".into(), Some("cmd-o".into()))]),
             cx,
         );
         root.update(cx, |_, cx| cx.notify());
     });
     cx.run_until_parked();
     assert!(
-        rendered.borrow().0.starts_with("Cmd-K to send"),
+        rendered.borrow().0.starts_with("Cmd-O to send"),
         "stale composer: {:?}",
         rendered.borrow().0
     );
-    assert!(rendered.borrow().1.starts_with("Cmd-K queues"));
+    assert!(rendered.borrow().1.starts_with("Cmd-O queues"));
     cx.update(|_, cx| {
         let owner = cx.global::<Shared>().0.clone();
         finish_values(
@@ -860,7 +860,7 @@ fn pane_shortcuts_dispatch_from_root_composer_and_file_editor(cx: &mut TestAppCo
             finish_values(
                 &owner,
                 Overrides::from([
-                    ("app.sidebar".into(), Some("cmd-k".into())),
+                    ("app.sidebar".into(), Some("cmd-o".into())),
                     ("app.inspector".into(), Some("cmd-u".into())),
                 ]),
                 cx,
@@ -871,12 +871,12 @@ fn pane_shortcuts_dispatch_from_root_composer_and_file_editor(cx: &mut TestAppCo
             assert_eq!(crate::layout::Panes::sidebar_width(cx), 350.);
             assert_eq!(crate::layout::Panes::inspector_width(cx), 410.);
         });
-        cx.simulate_keystrokes("cmd-k cmd-u");
+        cx.simulate_keystrokes("cmd-o cmd-u");
         cx.update(|_, cx| {
             assert_eq!(crate::layout::Panes::sidebar_width(cx), 0.);
             assert_eq!(crate::layout::Panes::inspector_width(cx), 0.);
         });
-        cx.simulate_keystrokes("cmd-k cmd-u");
+        cx.simulate_keystrokes("cmd-o cmd-u");
         cx.update(|_, cx| {
             finish_values(
                 &owner,
@@ -884,7 +884,7 @@ fn pane_shortcuts_dispatch_from_root_composer_and_file_editor(cx: &mut TestAppCo
                 cx,
             );
         });
-        cx.simulate_keystrokes("cmd-l cmd-r cmd-k cmd-u");
+        cx.simulate_keystrokes("cmd-l cmd-r cmd-o cmd-u");
         cx.update(|_, cx| {
             assert_eq!(crate::layout::Panes::sidebar_width(cx), 350.);
             assert_eq!(crate::layout::Panes::inspector_width(cx), 410.);

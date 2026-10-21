@@ -444,6 +444,7 @@ pub(super) fn window_keys(
     on::<SelectLastTab>(root, cx, |r, cx| r.select_tab_at(None, cx));
     on::<super::Back>(root, cx, Root::back);
     on::<super::FocusComposer>(root, cx, Root::focus_composer);
+    on::<super::TogglePalette>(root, cx, Root::toggle_palette);
     cx.on_action(move |_: &super::Minimize, cx| {
         let _ = window.update(cx, |_, window, _| window.minimize_window());
     });

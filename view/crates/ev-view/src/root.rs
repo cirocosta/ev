@@ -24,6 +24,7 @@ mod idle;
 mod listing;
 mod machine_card;
 mod open;
+mod palette;
 #[cfg(feature = "perf")]
 pub mod perf;
 mod place;
@@ -79,6 +80,7 @@ actions!(
         SelectLastTab,
         Back,
         FocusComposer,
+        TogglePalette,
     ]
 );
 
@@ -109,6 +111,8 @@ pub struct Root {
     tab_reveal: Option<Key>,
     /// Open conversations, the one used last at the end.
     tab_used: Vec<Key>,
+    /// The Cmd-K palette; nothing of it exists while closed.
+    palette: palette::State,
     /// Tabs the reader closed, the last one at the end, for Reopen Closed
     /// Tab; at most [`tabs::MAX_TABS`].
     closed_tabs: Vec<Key>,
@@ -337,6 +341,7 @@ impl Root {
             session_events: HashMap::new(),
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
+            palette: palette::State::Closed,
             tab_view: None,
             tab_scroll: gpui::ScrollHandle::new(),
             tab_reveal: None,

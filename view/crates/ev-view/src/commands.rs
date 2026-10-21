@@ -49,6 +49,11 @@ const COMMANDS: [(Command, &str, &str); 12] = [
     (Command::Help, "/help", "List the commands"),
 ];
 
+/// Every command's name and what it does, in list order.
+pub fn catalog() -> impl Iterator<Item = (&'static str, &'static str)> {
+    COMMANDS.iter().map(|&(_, name, detail)| (name, detail))
+}
+
 impl Command {
     pub fn name(self) -> &'static str {
         COMMANDS

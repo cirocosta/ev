@@ -21,6 +21,22 @@ struct Owner {
     error: Option<String>,
 }
 
+/// The application actions with the keys that run them now, for the
+/// palette; composer bindings stay in the box.
+pub fn actions(cx: &App) -> Vec<(&'static str, String, Box<dyn gpui::Action>)> {
+    model::CATALOG
+        .iter()
+        .filter(|entry| !entry.composer && entry.id != "app.palette")
+        .map(|entry| {
+            let key = hints::key(entry.id, cx)
+                .map(std::borrow::Cow::into_owned)
+                .unwrap_or_default();
+            let action = (entry.binding)(entry.default).action().boxed_clone();
+            (entry.name, key, action)
+        })
+        .collect()
+}
+
 pub fn init(cx: &mut App) {
     if cx.has_global::<Shared>() {
         return;
