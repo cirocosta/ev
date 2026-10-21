@@ -494,7 +494,7 @@ impl Root {
         let card = self.shows_card(&key).then(|| self.card(&key, cx)).flatten();
         let unread = mark == Mark::Unread;
         let armed = self.is_armed(&key, &card::Act::Archive);
-        let (hover, menu_key) = (Hover::Session(key.clone()), key.clone());
+        let hover = Hover::Session(key.clone());
         // hover actions are built only for the row under the pointer. a
         // subagent shown archived under its parent but still open gets
         // neither: deleting it alone would only be refused.
@@ -506,6 +506,7 @@ impl Root {
         } else {
             (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx))
         };
+        let menu_key = key;
         let stale = self.stale(&machine);
         let voice = self.voice_mark(&s.id, cx);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
