@@ -133,7 +133,22 @@ const EV: &str = "ev:";
 const REF: &str = "ev:ref/";
 
 pub fn parse(source: &str) -> Vec<Block> {
-    let mut builder = Builder::default();
+    build(source, Builder::default())
+}
+
+/// Parses a Markdown document for its preview, where images are blocks
+/// of their own; in messages an image stays its alt text, in its line.
+pub fn parse_document(source: &str) -> Vec<Block> {
+    build(
+        source,
+        Builder {
+            images: true,
+            ..Builder::default()
+        },
+    )
+}
+
+fn build(source: &str, mut builder: Builder) -> Vec<Block> {
     for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
         builder.feed(event, range.start, &source[range]);
     }
@@ -358,6 +373,10 @@ struct Builder {
     links: Vec<(Option<Span>, usize, Option<String>)>,
     /// Where the event being fed starts in the source.
     at: usize,
+    /// Whether images become blocks (documents) or stay alt text.
+    images: bool,
+    /// The image being read: its source, its alt text so far, and how
+    /// many images deep the alt text is.
     image: Option<(String, String, usize)>,
 }
 
@@ -405,7 +424,7 @@ impl Builder {
             Event::SoftBreak => self.text(" "),
             Event::HardBreak => self.text("\n"),
             Event::Html(html) | Event::InlineHtml(html) => {
-                if let Some((source, alt)) = image::tag(&html) {
+                if let Some((source, alt)) = image::tag(&html).filter(|_| self.images) {
                     self.finish_image(source, alt);
                 } else {
                     self.text(&html);
@@ -430,7 +449,7 @@ impl Builder {
             self.flush_inline();
         }
         match tag {
-            Tag::Image { dest_url, .. } => {
+            Tag::Image { dest_url, .. } if self.images => {
                 self.image = Some((dest_url.into_string(), String::new(), 1));
             }
             Tag::Heading { level, .. } => self.heading = Some(level as u8),
@@ -662,8 +681,9 @@ impl Builder {
     }
 
     fn flush_inline(&mut self) {
+        // an image block can leave its paragraph's draft empty.
         if let Some(inline) = self.take_inline()
-            && !inline.text.is_empty()
+            && (!self.images || !inline.text.is_empty())
         {
             self.push(Block::Paragraph(inline));
         }
@@ -1114,29 +1134,28 @@ pub(crate) fn code_hash(language: Option<&str>, text: &str) -> u64 {
 }
 
 fn selectable_text(text: &str, diagrams: &Diagrams, language: Option<&str>) -> AnyElement {
-    let text = SharedString::from(text.to_string());
-    let highlights = diagrams
-        .highlights
-        .as_ref()
-        .and_then(|highlights| highlights.get(&code_hash(language, &text)));
-    let styled = StyledText::new(text.clone()).with_highlights(
-        highlights
-            .into_iter()
-            .flatten()
-            .map(|span| {
+    // a preview keys a fence's colors by its whole text; messages have none.
+    let spans = language
+        .zip(diagrams.highlights.as_ref())
+        .and_then(|(language, highlights)| highlights.get(&code_hash(Some(language), text)));
+    let shown = text.trim_end();
+    let text = SharedString::from(shown.to_string());
+    let mut styled = StyledText::new(text.clone());
+    if let Some(spans) = spans {
+        styled = styled.with_highlights(spans.iter().filter_map(|span| {
+            let range = span.range.start..span.range.end.min(shown.len());
+            let color = crate::file_editor::colors::color(span.kind, theme::code().into());
+            (!range.is_empty()).then(|| {
                 (
-                    span.range.clone(),
+                    range,
                     HighlightStyle {
-                        color: Some(crate::file_editor::colors::color(
-                            span.kind,
-                            theme::code().into(),
-                        )),
+                        color: Some(color),
                         ..Default::default()
                     },
                 )
             })
-            .collect::<Vec<_>>(),
-    );
+        }));
+    }
     match &diagrams.selection {
         Some(selection) => selection.text(styled, text, selection.join()),
         None => styled.into_any_element(),

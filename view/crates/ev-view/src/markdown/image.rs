@@ -114,10 +114,10 @@ pub(super) fn render(source: &str, alt: &str, diagrams: &Diagrams) -> AnyElement
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::markdown::{Block, parse};
+    use crate::markdown::{Block, parse_document};
     #[test]
     fn markdown_images_preserve_order_alt_and_nested_containers() {
-        let blocks = parse(
+        let blocks = parse_document(
             "before ![a **bold** `alt`](pic.png) after\n\n> ![quoted](q.png)\n\n- ![listed](l.png)",
         );
         assert!(matches!(&blocks[0], Block::Paragraph(t) if t.text == "before "));
@@ -146,7 +146,7 @@ mod tests {
         ] {
             assert!(tag(html).is_none(), "{html}");
         }
-        let blocks = parse("before <img src=\"a.png\" alt=\"hello\" /> after");
+        let blocks = parse_document("before <img src=\"a.png\" alt=\"hello\" /> after");
         assert!(
             matches!(&blocks[1], Block::Image { source, alt } if source == "a.png" && alt == "hello")
         );
@@ -171,10 +171,10 @@ mod boundary_tests {
 
 #[cfg(test)]
 mod style_tests {
-    use crate::markdown::{Block, parse};
+    use crate::markdown::{Block, parse_document};
     #[test]
     fn link_crossing_image_keeps_valid_ranges_on_both_sides() {
-        let blocks = parse("[before ![alt](a.png) after](https://example.com)");
+        let blocks = parse_document("[before ![alt](a.png) after](https://example.com)");
         for block in &blocks {
             if let Block::Paragraph(text) = block {
                 for (range, _) in &text.links {
@@ -189,12 +189,12 @@ mod style_tests {
 #[cfg(test)]
 mod regression_tests {
     use super::tag;
-    use crate::markdown::{Block, parse};
+    use crate::markdown::{Block, parse, parse_document};
 
     #[test]
     fn table_images_preserve_header_and_body_text_in_order() {
         for image in ["![alt](image.png)", "<IMG SRC='image.png' ALT='alt'>"] {
-            let blocks = parse(&format!(
+            let blocks = parse_document(&format!(
                 "| before {image} after |\n|---|\n| body {image} tail |"
             ));
             assert_eq!(blocks.len(), 1, "{blocks:?}");
@@ -208,7 +208,7 @@ mod regression_tests {
 
     #[test]
     fn image_alt_keeps_cell_styles_and_links_valid() {
-        let blocks = parse(
+        let blocks = parse_document(
             "| [**before ![outer ![inner](i) tail](o) after**](https://example.com) |\n|---|",
         );
         let Block::Table { head, .. } = &blocks[0] else {
@@ -225,7 +225,7 @@ mod regression_tests {
 
     #[test]
     fn nested_image_captures_complete_outer_alt() {
-        let blocks = parse("![outer ![inner](inner.png) tail](outer.png)");
+        let blocks = parse_document("![outer ![inner](inner.png) tail](outer.png)");
         assert_eq!(blocks.len(), 1, "{blocks:?}");
         assert!(matches!(&blocks[0], Block::Image { source, alt }
             if source == "outer.png" && alt == "outer inner tail"));
@@ -242,5 +242,23 @@ mod regression_tests {
                 "\u{a0}© A 😀 &#65; **literal** \"".into()
             ))
         );
+    }
+
+    #[test]
+    fn messages_keep_an_image_as_its_alt_text_in_the_line() {
+        for source in [
+            "before ![a diagram](a.png) after",
+            "before <img src=\"a.png\" alt=\"a diagram\" /> after",
+        ] {
+            let blocks = parse(source);
+            assert!(
+                matches!(blocks.as_slice(), [Block::Paragraph(_)]),
+                "{source}: {blocks:?}"
+            );
+        }
+        let Block::Paragraph(text) = &parse("before ![a diagram](a.png) after")[0] else {
+            unreachable!()
+        };
+        assert_eq!(text.text.as_ref(), "before a diagram after");
     }
 }
