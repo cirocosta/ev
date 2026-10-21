@@ -21,6 +21,28 @@ pub(super) fn send_deletes(plan: &Confirmation) -> Outcome {
 fn failure(target: &Target, reason: impl std::fmt::Display) -> Failure {
     Failure {
         reason: format!("{} / {}: {reason}", target.key.0, target.key.1),
+        dirty: None,
+    }
+}
+
+/// A server's refusal to discard a workspace's work, with what it found
+/// there: the detail after its fixed message, such as "modified,
+/// untracked, or ignored files".
+fn dirty(target: &Target, e: &ev_client::Error) -> Failure {
+    let text = match e {
+        ev_client::Error::Refused { text, .. } => text.as_str(),
+        _ => "",
+    };
+    let detail = text.rsplit_once(": ").map_or(text, |(_, detail)| detail);
+    let name = match target.session.display_title() {
+        "" => target.key.1.as_str(),
+        title => title,
+    };
+    Failure {
+        reason: format!(
+            "{name}: its workspace has uncommitted files or unpushed commits ({detail})."
+        ),
+        dirty: Some(target.key.clone()),
     }
 }
 
@@ -44,9 +66,10 @@ fn prepare(plan: &Confirmation) -> Result<Vec<Target>, Failure> {
 fn refresh(plan: &Confirmation, closed: bool) -> Result<Vec<Target>, Failure> {
     let mut fresh = Vec::new();
     for (machine, client) in &plan.peers {
-        let sessions = client.list().map_err(|e| failure(&plan.targets[0], format!(
-            "Cannot refresh {machine}: {e}. Refresh all machines and confirm again; no sessions deleted"
-        )))?;
+        let sessions = client.list().map_err(|e| {
+            let reason = format!("Could not refresh {machine}: {e}. Refresh and confirm again");
+            failure(&plan.targets[0], reason)
+        })?;
         fresh.extend(sessions.into_iter().map(|session| Target {
             key: (machine.clone(), session.id.clone()),
             session,
@@ -145,15 +168,16 @@ fn close_targets(plan: &Confirmation, fresh: &[Target], out: &mut Outcome) -> Re
         if !open {
             continue;
         }
-        close_target(target).map_err(|e| failure(target, format!(
-            "Could not archive session: {e}. No sessions deleted; this session may have stopped or changed control, and earlier sessions may already be archived. Refresh before retrying"
-        )))?;
+        close_target(target).map_err(|e| {
+            failure(
+                target,
+                format!("Could not archive it: {e}. Refresh and try again"),
+            )
+        })?;
         out.archived.push(target.key.clone());
     }
-    refresh(plan, true).map(|_| ()).map_err(|mut e| {
-        e.reason.push_str(". Earlier close requests may already have stopped and archived sessions; refresh before retrying");
-        e
-    })
+    // the notice counts the sessions archived before a failure.
+    refresh(plan, true).map(|_| ())
 }
 
 fn close_target(target: &Target) -> Result<(), ev_client::Error> {
@@ -174,14 +198,20 @@ fn delete_targets(plan: &Confirmation, out: &mut Outcome) {
             continue;
         }
         let workspace = plan.workspace && target.session.workspace.is_some();
+        // only a workspace the server refused, after a second confirmation.
+        let force = workspace && plan.dirty.iter().any(|(key, _)| key == &target.key);
         match target
             .client
-            .delete_session(&target.key.1, workspace, workspace)
+            .delete_session(&target.key.1, workspace, force)
         {
             Ok(()) => out.removed.push(target.key.clone()),
             Err(e) => {
                 kept.push(target);
-                out.failures.push(failure(target, e));
+                out.failures.push(if e.code() == Some("workspace_dirty") {
+                    dirty(target, &e)
+                } else {
+                    failure(target, e)
+                });
             }
         }
     }
@@ -213,6 +243,7 @@ mod tests {
             targets,
             workspace: true,
             drafts: false,
+            dirty: Vec::new(),
             running: false,
         }
     }
@@ -238,9 +269,11 @@ mod tests {
             .targets
             .iter()
             .map(|t| {
+                let workspace = plan.workspace && t.session.workspace.is_some();
+                let force = workspace && plan.dirty.iter().any(|(key, _)| key == &t.key);
                 (
                     format!("POST /v1/sessions/{}/delete", t.key.1),
-                    plan.workspace && t.session.workspace.is_some(),
+                    (workspace, force),
                 )
             })
             .collect();
@@ -265,11 +298,17 @@ mod tests {
                 );
                 if expected.ends_with("/delete") {
                     let body: Value = serde_json::from_slice(&body).unwrap();
-                    let flag = flags.iter().find(|(path, _)| path == &expected).unwrap().1;
-                    assert_eq!(body, json!({"workspace":flag,"force":flag}));
+                    let (workspace, force) =
+                        flags.iter().find(|(path, _)| path == &expected).unwrap().1;
+                    assert_eq!(body, json!({"workspace": workspace, "force": force}));
                 }
                 let reply = reply.to_string();
-                write!(socket, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
             }
             assert!(steps.next().is_none(), "missing requests");
         });
@@ -446,7 +485,7 @@ mod tests {
         );
         assert_eq!(out.removed, Vec::<super::super::Key>::new());
         assert_eq!(out.archived, vec![p.targets[1].key.clone()]);
-        assert!(out.failures[0].reason.contains("may have stopped"));
+        assert!(out.failures[0].reason.contains("Could not archive it: retry later"));
     }
 
     #[test]
@@ -548,5 +587,50 @@ mod tests {
             );
             assert_eq!(out.removed.len(), 2);
         }
+    }
+
+    #[test]
+    fn dirty_workspaces_are_never_forced_until_refused_and_confirmed() {
+        let mut p = plan(vec![
+            target("child", Some("root"), "closed"),
+            target("root", None, "closed"),
+            target("clean", None, "closed"),
+        ]);
+        for t in &mut p.targets {
+            t.session.workspace = Some(ev_protocol::WorkspaceIntent::default());
+        }
+        let refused = json!({
+            "code": "workspace_dirty",
+            "error": "workspace has work: modified files"
+        });
+        let out = run(
+            p.clone(),
+            vec![
+                info(),
+                listing(&p.targets),
+                listing(&p.targets),
+                ("POST /v1/sessions/child/delete", 409, refused.clone()),
+                ("POST /v1/sessions/clean/delete", 200, Value::Null),
+            ],
+        );
+        assert_eq!(out.removed, vec![p.targets[2].key.clone()]);
+        assert_eq!(out.failures.len(), 1);
+        assert_eq!(out.failures[0].dirty, Some(p.targets[0].key.clone()));
+        assert!(out.failures[0].reason.contains("(modified files)"));
+        // the second confirmation forces the refused workspace alone.
+        p.targets.truncate(2);
+        p.dirty = vec![(p.targets[0].key.clone(), out.failures[0].reason.clone())];
+        let out = run(
+            p.clone(),
+            vec![
+                info(),
+                listing(&p.targets),
+                listing(&p.targets),
+                ("POST /v1/sessions/child/delete", 200, Value::Null),
+                ("POST /v1/sessions/root/delete", 409, refused),
+            ],
+        );
+        assert_eq!(out.removed, vec![p.targets[0].key.clone()]);
+        assert_eq!(out.failures[0].dirty, Some(p.targets[1].key.clone()));
     }
 }
