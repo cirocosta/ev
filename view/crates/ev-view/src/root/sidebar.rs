@@ -472,7 +472,7 @@ impl Root {
             ..
         }) = out.get_mut(row)
         {
-            *workspace = label.clone();
+            workspace.clone_from(label);
         }
     }
 

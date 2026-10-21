@@ -715,7 +715,7 @@ mod tests {
 
     fn assert_footer(
         cx: &mut TestAppContext,
-        control: Control,
+        control: &Control,
         has_status: bool,
     ) -> gpui::Bounds<gpui::Pixels> {
         let (_, cx) = cx.add_window_view(|_, _| FooterFixture(control.clone()));
@@ -745,9 +745,9 @@ mod tests {
 
     #[gpui::test]
     fn control_status_only_renders_for_another_controller(cx: &mut TestAppContext) {
-        let free = assert_footer(cx, Control::Free, false);
-        let mine = assert_footer(cx, Control::Mine, false);
-        let other = assert_footer(cx, Control::Other("ev-view-peer".into()), true);
+        let free = assert_footer(cx, &Control::Free, false);
+        let mine = assert_footer(cx, &Control::Mine, false);
+        let other = assert_footer(cx, &Control::Other("ev-view-peer".into()), true);
         assert_eq!(free.size.height, mine.size.height);
         assert_eq!(free.size.height, other.size.height);
     }
