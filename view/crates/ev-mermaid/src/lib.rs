@@ -1,7 +1,8 @@
 //! Mermaid diagrams, parsed and laid out natively into a plain scene of
 //! boxes, paths, and lines of text that a window paints.
 //!
-//! Flowcharts, sequence, state, ER, and class diagrams are supported;
+//! Flowcharts, sequence, state, ER, class, and event modeling diagrams
+//! are supported;
 //! other diagram types and unsupported syntax return an [`Error`] that
 //! says what is wrong.
 //! Text is measured through [`Measure`], so the layout fits the fonts the
@@ -16,6 +17,7 @@ use std::fmt;
 pub mod class;
 mod draw;
 pub mod er;
+pub mod eventmodeling;
 pub mod flowchart;
 mod label;
 pub mod layout;
@@ -74,6 +76,7 @@ pub enum Diagram {
     State(state::Diagram),
     Er(er::Diagram),
     Class(class::Diagram),
+    EventModeling(eventmodeling::Diagram),
 }
 
 /// Parses `source`. This is cheap next to laying it out, so a caller can
@@ -86,6 +89,7 @@ pub fn parse(source: &str) -> Result<Diagram, Error> {
         "sequenceDiagram" => sequence::parse(&lines).map(Diagram::Sequence),
         "stateDiagram" | "stateDiagram-v2" => state::parse(&lines).map(Diagram::State),
         "erDiagram" => er::parse(&lines).map(Diagram::Er),
+        "eventmodeling" => parse_eventmodeling(source, lines[0].num).map(Diagram::EventModeling),
         "classDiagram" | "classDiagram-v2" => {
             let config = class::Config {
                 hierarchical: source::setting(source, "hierarchicalNamespaces").unwrap_or(true),
@@ -99,6 +103,23 @@ pub fn parse(source: &str) -> Result<Diagram, Error> {
     }
 }
 
+// data blocks are literal content, so the event-modeling lexer must see
+// indentation, blank lines and comment-looking text inside them.
+fn parse_eventmodeling(source: &str, header: usize) -> Result<eventmodeling::Diagram, Error> {
+    let lines = source
+        .strip_prefix('\u{feff}')
+        .unwrap_or(source)
+        .lines()
+        .enumerate()
+        .skip(header - 1)
+        .map(|(i, text)| source::Line {
+            text: text.to_string(),
+            num: i + 1,
+        })
+        .collect::<Vec<_>>();
+    eventmodeling::parse(&lines)
+}
+
 impl Diagram {
     /// Lays the diagram out, measuring text with `measure`.
     pub fn layout(&self, measure: &dyn Measure) -> Scene {
@@ -108,6 +129,7 @@ impl Diagram {
             Diagram::State(diagram) => state::draw(diagram, measure),
             Diagram::Er(diagram) => er::draw(diagram, measure),
             Diagram::Class(diagram) => class::draw(diagram, measure),
+            Diagram::EventModeling(diagram) => eventmodeling::draw(diagram, measure),
         }
     }
 }
@@ -133,8 +155,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preserves_literal_event_modeling_data() {
+        let source = "---\ntitle: Example\n---\neventmodeling\ntf 01 evt Updated [[D]]\ndata D {\n  %% literal\n  outer:\n    nested: true\n\n  tail: value\n}\n";
+        let Diagram::EventModeling(diagram) = parse(source).expect("parses") else {
+            panic!("expected event modeling");
+        };
+        assert_eq!(
+            diagram.frames[0].data.as_deref(),
+            Some("%% literal\nouter:\n  nested: true\n\ntail: value")
+        );
+    }
+
+    #[test]
     fn names_unsupported_diagrams() {
-        let err = render("gantt\n  title A", &FixedWidth(0.6)).expect_err("unsupported");
-        assert_eq!(err.to_string(), "gantt diagrams are not supported yet");
+        let err = render("pie\n  title A", &FixedWidth(0.6)).expect_err("unsupported");
+        assert_eq!(err.to_string(), "pie diagrams are not supported yet");
     }
 }
