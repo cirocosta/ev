@@ -260,7 +260,12 @@ func workspaceClean(ctx context.Context, path string) error {
 // deletion inspection never fetches missing objects, even in a modified clone.
 func removalGit(ctx context.Context, path string, args ...string) (string, error) {
 	env := append(fixedEnvironment(), "GIT_NO_LAZY_FETCH=1")
-	args = append([]string{"-c", "protocol.allow=never"}, args...)
+	// inspect the tree we will delete, regardless of core.worktree.
+	args = append([]string{
+		"--git-dir=" + filepath.Join(path, ".git"),
+		"--work-tree=" + path,
+		"-c", "protocol.allow=never",
+	}, args...)
 	return runGit(ctx, path, env, fixedArgs(args...))
 }
 
