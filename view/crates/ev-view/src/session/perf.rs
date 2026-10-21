@@ -71,6 +71,9 @@ pub const CASES: &[Case] = &[
     Case::new("transcript.fork_hover", 8_333, transcript_fork_hover),
     // a frame lays out only the blocks of the answer in view: about 1 ms.
     Case::new("session.stream", 12_000, session_stream),
+    // a second of a compaction attempt in the running turn: the elapsed
+    // clock under its rule line ticks.
+    Case::new("session.compacting", 4_000, session_compacting),
     // the frame in which a streamed answer of some 20 KB lands as its
     // message and is laid out whole: a hitch live (17 ms in the app).
     Case::new("session.settle", 50_000, session_settle),
@@ -718,6 +721,42 @@ fn session_stream(cx: &mut App) -> Vec<Sample> {
         bench::draw(cx, window);
         frames.push(start.stop());
     }
+    bench::close(cx, window);
+    frames
+}
+
+/// Ticks of the elapsed clock of a compaction that retries in the
+/// running turn at the end of the long session.
+fn session_compacting(cx: &mut App) -> Vec<Sample> {
+    let (events, turn, last) = streaming_session();
+    let window = open(cx, &events);
+    let status: Event = serde_json::from_value(json!({
+        "time": last.to_rfc3339(),
+        "type": "status",
+        "status": {"activity": "compacting", "compaction": {
+            "turn": turn, "started": last.to_rfc3339(), "attempt": 2,
+            "phase": "retrying", "error": "provider unavailable",
+        }},
+    }))
+    .unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            view.apply(vec![Followed::Signal(Signal::Event(Box::new(status)))], cx);
+        })
+        .unwrap();
+    bench::draw(cx, window);
+    let clock = window
+        .read_with(cx, |view, _| view.compaction_clock.clone())
+        .unwrap()
+        .expect("a compaction clock");
+    let frames = (0..60)
+        .map(|_| {
+            let start = Timer::start();
+            clock.update(cx, |_, cx| cx.notify());
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
     bench::close(cx, window);
     frames
 }
@@ -1751,7 +1790,7 @@ fn changed(old: &[(Row, u64)], new: &[(Row, u64)]) -> (usize, usize) {
 /// Repeats the turns of the recorded multi-turn session, with ids made
 /// unique and each copy later than the one before, after an idle gap, so
 /// that it folds and lays out in time like one long session.
-fn long_session(repeats: usize) -> Vec<Event> {
+pub(crate) fn long_session(repeats: usize) -> Vec<Event> {
     parse_log(&long_log(repeats))
 }
 
