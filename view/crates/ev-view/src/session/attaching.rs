@@ -553,7 +553,7 @@ impl SessionView {
             key,
             text,
             &shots,
-            self.fork_button(key, view),
+            self.fork_button(ix, key, view),
             full,
             view,
         )

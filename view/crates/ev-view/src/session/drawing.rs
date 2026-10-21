@@ -256,7 +256,7 @@ impl SessionView {
                     })
                     .into_any_element()
                 };
-                let fork = self.fork_button(key, view);
+                let fork = self.fork_button(ix, key, view);
                 let card = cards::assistant(ix, text, markdown, *interrupted, fork);
                 if key.call.is_none() {
                     return card;

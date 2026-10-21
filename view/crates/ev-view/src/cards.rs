@@ -363,8 +363,8 @@ pub fn user(
     }
     // the reader's words sit on the left like the rest, set apart by a
     // light fill.
+    // a flex box lays out dearer than a block: only a fork control needs one.
     let message = div()
-        .group("message")
         .flex()
         .items_start()
         .when(!text.is_empty(), |m| m.child(bubble))
@@ -374,7 +374,7 @@ pub fn user(
                     .ml_1()
                     .mt_1()
                     .flex_none()
-                    .flex()
+                    .when(fork.is_some(), gpui::Styled::flex)
                     .when(!text.is_empty(), |controls| {
                         controls.child(copy_button(
                             ElementId::NamedInteger("copy".into(), row as u64),
@@ -385,7 +385,7 @@ pub fn user(
             )
         });
     if shots.is_empty() {
-        return message.into_any_element();
+        return message.group("message").into_any_element();
     }
     div()
         .group("message")
@@ -463,7 +463,7 @@ pub fn assistant(
                 .absolute()
                 .top(px(-22.))
                 .right_0()
-                .flex()
+                .when(fork.is_some(), gpui::Styled::flex)
                 .children(fork)
                 .child(copy_button(
                     ElementId::NamedInteger("copy".into(), row as u64),

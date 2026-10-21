@@ -15,7 +15,13 @@ use gpui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div,
 pub(super) struct Forking {
     targets: std::collections::HashMap<u64, String>,
     pending: Option<u64>,
+    /// The transcript row under the pointer: only its message builds a
+    /// fork control, so other rows pay nothing for it.
+    row: Option<usize>,
 }
+
+/// How far above its row a message's controls reach.
+const CONTROLS: f32 = 22.;
 
 const TIP: &str = "Fork from here: a new conversation through this message. Files stay shared.";
 
@@ -44,8 +50,14 @@ impl SessionView {
     }
 
     /// Puts the fork control beside a card that has no copy control.
-    pub(super) fn with_fork(&self, key: Key, card: AnyElement, view: &Entity<Self>) -> AnyElement {
-        let Some(button) = self.fork_button(key, view) else {
+    pub(super) fn with_fork(
+        &self,
+        ix: usize,
+        key: Key,
+        card: AnyElement,
+        view: &Entity<Self>,
+    ) -> AnyElement {
+        let Some(button) = self.fork_button(ix, key, view) else {
             return card;
         };
         div()
@@ -57,11 +69,20 @@ impl SessionView {
             .into_any_element()
     }
 
-    /// The fork control of a recorded top-level message: shown, like
-    /// copy, while its message is hovered, and while its fork runs.
-    pub(super) fn fork_button(&self, key: Key, view: &Entity<Self>) -> Option<AnyElement> {
+    /// The fork control of a recorded top-level message in row `ix`:
+    /// shown, like copy, while its message is hovered, and while its fork
+    /// runs.
+    pub(super) fn fork_button(
+        &self,
+        ix: usize,
+        key: Key,
+        view: &Entity<Self>,
+    ) -> Option<AnyElement> {
         let seq = self.fork_seq(key)?;
         let pending = self.forking.pending == Some(seq);
+        if !pending && self.forking.row != Some(ix) {
+            return None;
+        }
         let view = view.clone();
         Some(
             div()
@@ -86,6 +107,39 @@ impl SessionView {
                 ))
                 .into_any_element(),
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn forking_row(&self) -> Option<usize> {
+        self.forking.row
+    }
+
+    /// Notes the row under the pointer at `y`, keeping the hovered row
+    /// while the pointer moves up to its controls.
+    pub(super) fn point_fork(&mut self, y: Option<gpui::Pixels>, cx: &mut Context<Self>) {
+        let row = y.and_then(|y| self.fork_row_at(y));
+        if row != self.forking.row {
+            self.forking.row = row;
+            self.panes.redraw_transcript(cx);
+        }
+    }
+
+    fn fork_row_at(&self, y: gpui::Pixels) -> Option<usize> {
+        let reach = gpui::px(CONTROLS);
+        let kept = self.forking.row.filter(|&ix| {
+            self.list
+                .bounds_for_item(ix)
+                .is_some_and(|b| b.top() - reach <= y && y < b.bottom())
+        });
+        if kept.is_some() {
+            return kept;
+        }
+        let first = self.list.logical_scroll_top().item_ix;
+        (first..self.list.item_count())
+            .map_while(|ix| Some((ix, self.list.bounds_for_item(ix)?)))
+            .take_while(|(_, b)| b.top() <= y)
+            .find(|(_, b)| y < b.bottom())
+            .map(|(ix, _)| ix)
     }
 
     pub(crate) fn fork_from(&mut self, seq: u64, cx: &mut Context<Self>) {
@@ -248,16 +302,24 @@ mod tests {
     }
 
     #[test]
-    fn only_recorded_top_level_messages_offer_a_fork() {
+    fn only_the_hovered_recorded_top_level_message_offers_a_fork() {
         let mut cx = TestAppContext::single();
         let view = view(&mut cx, crate::bench_client());
         view.update(&mut cx, |v, _| {
             v.transcript =
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
-            assert!(v.fork_button(Key::top(0, 0), &view).is_some());
-            assert!(v.fork_button(Key::top(0, 2), &view).is_some());
-            assert!(v.fork_button(Key::top(0, 1), &view).is_none());
-            assert!(v.fork_button(Key::child((0, 1), 0, 0), &view).is_none());
+            // only the row under the pointer builds one.
+            assert!(v.fork_button(3, Key::top(0, 0), &view).is_none());
+            v.forking.row = Some(3);
+            assert!(v.fork_button(3, Key::top(0, 0), &view).is_some());
+            assert!(v.fork_button(3, Key::top(0, 2), &view).is_some());
+            assert!(v.fork_button(4, Key::top(0, 2), &view).is_none());
+            assert!(v.fork_button(3, Key::top(0, 1), &view).is_none());
+            assert!(v.fork_button(3, Key::child((0, 1), 0, 0), &view).is_none());
+            // a running fork keeps its control wherever the pointer is.
+            v.forking.row = None;
+            v.forking.pending = Some(7);
+            assert!(v.fork_button(9, Key::top(0, 2), &view).is_some());
         });
     }
 
