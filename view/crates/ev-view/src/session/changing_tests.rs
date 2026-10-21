@@ -69,3 +69,31 @@ fn changes_uses_the_full_body_and_preserves_the_conversation_draft(cx: &mut gpui
     // bounds prove the current layout; gpui retains old debug selectors.
     assert_eq!(cx.debug_bounds("session-changes").unwrap(), changes);
 }
+
+#[gpui::test]
+fn escape_closes_overlays_before_it_stops_a_turn(cx: &mut gpui::TestAppContext) {
+    let view = cx.new(|cx| {
+        let (_tx, rx) = async_channel::unbounded();
+        let client = Client::new(
+            ev_client::Endpoint::Socket("/nonexistent/overlay-test.sock".into()),
+            "test",
+        );
+        SessionView::with_feed(
+            "machine".into(),
+            "session".into(),
+            client,
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        )
+    });
+    view.update(cx, |v, cx| {
+        v.strip.open = true;
+        v.changing.open = true;
+        assert!(v.close_overlay(cx));
+        assert!(!v.strip.open && v.changing.open, "the timeline is on top");
+        assert!(v.close_overlay(cx));
+        assert!(!v.changing.open);
+        assert!(!v.close_overlay(cx), "nothing left to close");
+    });
+}

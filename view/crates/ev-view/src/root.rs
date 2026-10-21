@@ -77,6 +77,8 @@ actions!(
         SelectTab7,
         SelectTab8,
         SelectLastTab,
+        Back,
+        FocusComposer,
     ]
 );
 

@@ -45,6 +45,7 @@ impl Render for Root {
             .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
                 root.next_needing_you(cx);
             }))
+            .on_key_down(cx.listener(Self::page_escape))
             .when(!self.tabs.is_empty(), |frame| {
                 frame
                     .on_action(cx.listener(|root, _: &NextTab, _, cx| root.cycle_tab(false, cx)))
@@ -142,6 +143,20 @@ impl Root {
         #[cfg(test)]
         let view = view.or_else(|| self.probe.clone().map(cached));
         view.unwrap_or_else(|| cached(self.empty_view.clone().into()))
+    }
+
+    /// Esc on a page that does not take it itself, such as a machine or
+    /// the project catalog, closes it.
+    fn page_escape(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keys = &event.keystroke;
+        if keys.key == "escape"
+            && !keys.modifiers.modified()
+            && self.page.is_some()
+            && !self.settings.visible
+        {
+            self.back(cx);
+            cx.stop_propagation();
+        }
     }
 
     /// Focuses the box a setup asked for, if its view still shows: a

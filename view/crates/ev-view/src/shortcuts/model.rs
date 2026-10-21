@@ -119,6 +119,12 @@ pub const CATALOG: &[Entry] = &[
         crate::root::ReopenClosedTab
     ),
     entry!("app.minimize", "Minimize", "cmd-m", crate::root::Minimize),
+    entry!(
+        "app.focus_composer",
+        "Focus Message Box",
+        "cmd-e",
+        crate::root::FocusComposer
+    ),
 ];
 
 pub fn effective<'a>(entry: &'a Entry, values: &'a Overrides) -> Option<&'a str> {
@@ -141,7 +147,7 @@ pub fn canonical(key: &str) -> Result<String, String> {
     Ok(stroke.unparse())
 }
 
-fn fixed_bindings() -> [KeyBinding; 15] {
+fn fixed_bindings() -> [KeyBinding; 16] {
     use crate::root::{NextTab, PreviousTab};
     [
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -160,6 +166,7 @@ fn fixed_bindings() -> [KeyBinding; 15] {
         KeyBinding::new("cmd-7", crate::root::SelectTab7, None),
         KeyBinding::new("cmd-8", crate::root::SelectTab8, None),
         KeyBinding::new("cmd-9", crate::root::SelectLastTab, None),
+        KeyBinding::new("cmd-[", crate::root::Back, None),
     ]
 }
 

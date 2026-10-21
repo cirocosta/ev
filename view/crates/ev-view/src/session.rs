@@ -180,6 +180,9 @@ pub struct SessionView {
     replacing_title: bool,
     /// The title or description being edited.
     naming: Option<naming::Naming>,
+    /// Whether the box takes the focus back at the next frame, as after a
+    /// rename.
+    refocus: naming::Refocus,
     /// A field to edit once the replay is in, so that the editor starts
     /// from the session's own title rather than an empty log's.
     pending_naming: Option<(naming::Field, naming::Surface)>,
@@ -368,6 +371,7 @@ impl SessionView {
             refresh_hover: None,
             replacing_title: false,
             naming: None,
+            refocus: naming::Refocus::Kept,
             pending_naming: None,
             named: ev_protocol::Meta::default(),
             titles: Rc::default(),

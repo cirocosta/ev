@@ -530,6 +530,8 @@ impl Root {
                 root.hide_card(cx);
                 if let Some(client) = client.clone() {
                     root.navigate_session(machine.clone(), id.clone(), client, cx);
+                    // the reader opened it to work in it: the box takes the keys.
+                    root.focus_composer(cx);
                 }
             }))
             .child(attention::dot(mark, Some(&self.spots)))
