@@ -241,6 +241,17 @@ fn light(id: &ElementId) {
     });
 }
 
+thread_local! {
+    /// The layout of every text reserved but not placed yet. No element
+    /// lays it out, so they can share one, and reserving the texts of
+    /// blocks left unbuilt allocates nothing per frame.
+    static UNPLACED: TextLayout = TextLayout::default();
+}
+
+fn unplaced() -> TextLayout {
+    UNPLACED.with(TextLayout::clone)
+}
+
 /// Texts of a selection, each with how it joins the copy.
 pub type Texts = Rc<[(SharedString, Join)]>;
 
@@ -280,7 +291,7 @@ impl Selection {
         let leaf = LeafLayout {
             text,
             join,
-            layout: TextLayout::default(),
+            layout: unplaced(),
             placed: false,
             row_offsets: Vec::new(),
         };
@@ -305,7 +316,7 @@ impl Selection {
             .extend(texts.iter().map(|(text, join)| LeafLayout {
                 text: text.clone(),
                 join: *join,
-                layout: TextLayout::default(),
+                layout: unplaced(),
                 placed: false,
                 row_offsets: Vec::new(),
             }));
