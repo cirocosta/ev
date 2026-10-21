@@ -260,7 +260,6 @@ func (t *turn) Record(message event.Message) error {
 	if message.Role == llm.Assistant {
 		// clients get the streamed text before the message replaces it.
 		t.s.sendTextLocked()
-		t.s.resetTextLocked()
 		if t.s.deps.Annotations && len(message.ToolCalls) == 0 && message.Text != "" {
 			state := &t.s.state
 			message.Marks = mark.Find(message.Text, state.Messages[state.Compact.Start:])
@@ -274,7 +273,16 @@ func (t *turn) Record(message event.Message) error {
 		facts.Edit = &edit
 		message.Facts = &facts
 	}
-	return t.s.appendLocked(event.Event{Type: event.TypeMessage, Message: &message})
+	if err := t.s.appendLocked(
+		event.Event{Type: event.TypeMessage, Message: &message},
+	); err != nil {
+		return err
+	}
+	if message.Role == llm.Assistant {
+		// a rejected record leaves the stream for endTurnLocked to save.
+		t.s.resetTextLocked()
+	}
+	return nil
 }
 
 func (t *turn) Steer() (bool, error) {
