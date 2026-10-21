@@ -1,15 +1,17 @@
 //! An explicit executing machine and directory, without project provisioning.
 use crate::{
-    cards::{button, window_bar},
+    cards::button,
     editor::Editor,
-    project_manager::Place,
+    project_manager::{Place, faint, page},
     projects, routines, theme,
 };
 use ev_client::{Client, Create};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    Styled, Window, div, prelude::*,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, IntoElement, ParentElement, Render,
+    Styled, Window, div, prelude::*, px,
 };
+
+const NO_SERVER: &str = "No ev server is reachable";
 
 #[derive(Clone)]
 pub struct Submit {
@@ -46,9 +48,8 @@ impl DirectorySession {
         Self {
             places,
             selected,
-            path: cx.new(|cx| {
-                Editor::new("Absolute directory on the selected machine", cx).single_line()
-            }),
+            path: cx
+                .new(|cx| Editor::new("Absolute path on the selected machine", cx).single_line()),
             error: None,
         }
     }
@@ -79,7 +80,7 @@ impl DirectorySession {
     fn submit(&mut self, cx: &mut Context<Self>) {
         let Some(place) = self.selected.and_then(|index| self.places.get(index)) else {
             self.error = Some(if self.places.is_empty() {
-                "No ev server is available. Wait for a machine, then reopen this form.".into()
+                NO_SERVER.into()
             } else {
                 "Select an executing machine.".into()
             });
@@ -112,35 +113,92 @@ impl DirectorySession {
 
 impl Render for DirectorySession {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let machines =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .children(self.places.iter().enumerate().map(|(index, place)| {
-                    routines::chip(
-                        format!("directory-machine/{index}"),
-                        &place.machine,
-                        self.selected == Some(index),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(index);
-                        this.error = None;
-                        cx.notify();
-                    }))
-                }));
-        div().size_full().flex().flex_col().bg(theme::ground()).text_color(theme::text())
-            .child(window_bar("directory-bar", cx).child("New directory session"))
-            .child(div().id("directory-form").flex_1().min_h_0().overflow_y_scroll().p_8().flex().flex_col().gap_4()
-                .child(projects::heading("Executing machine", String::new()))
-                .child(machines)
-                .when(self.places.is_empty(), |body| body.child(projects::note("No ev server is available. Wait for a machine, then reopen this form.")))
-                .child(routines::field("Directory on this machine", routines::input(&self.path, 32.)))
-                .child(div().text_sm().text_color(theme::muted()).child("Use an existing absolute directory. No Git checkout or project setup. Model and permissions use this server's defaults."))
-                .children(self.error.as_ref().map(|error| div().debug_selector(|| "directory-error".into()).text_sm().text_color(theme::danger()).child(error.clone())))
-                .child(div().flex().gap_2()
-                    .child(button("start-directory", true).child("Start session").on_click(cx.listener(|this, _, _, cx| this.submit(cx))))
-                    .child(button("cancel-directory", false).child("Cancel draft").on_click(cx.listener(|this, _, _, cx| this.cancel(cx))))))
+        let body = div()
+            .w_full()
+            .max_w(px(theme::MEASURE))
+            .flex()
+            .flex_col()
+            .gap_8()
+            .text_sm()
+            .text_color(theme::text());
+        let bars = ["directory-bar", "directory-page"];
+        if self.places.is_empty() {
+            return page(
+                bars,
+                "New directory session",
+                body.child(projects::note(NO_SERVER)),
+                cx,
+            );
+        }
+        let machine = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(projects::heading("Machine", String::new()))
+            .child(self.machines(cx))
+            .child(faint(
+                "The session runs there, with that server's model and permission defaults.",
+            ));
+        let mut directory = div().flex().flex_col().gap_4().child(
+            routines::field("Directory", routines::input(&self.path, 32.)).child(faint(
+                "The absolute path of an existing directory on the selected machine. \
+                     No Git workspace or project setup; sessions share its files.",
+            )),
+        );
+        if let Some(error) = &self.error {
+            directory = directory.child(
+                div()
+                    .debug_selector(|| "directory-error".into())
+                    .text_color(theme::danger())
+                    .child(error.clone()),
+            );
+        }
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                button("start-directory", true)
+                    .child("Start session")
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+            )
+            .child(
+                button("cancel-directory", false)
+                    .child("Clear")
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+            );
+        page(
+            bars,
+            "New directory session",
+            body.child(machine).child(directory.child(actions)),
+            cx,
+        )
+    }
+}
+
+impl DirectorySession {
+    fn machines(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_1p5()
+            .children(self.places.iter().enumerate().map(|(index, place)| {
+                let label = if place.local {
+                    format!("{} (this Mac)", place.machine)
+                } else {
+                    place.machine.clone()
+                };
+                routines::chip(
+                    format!("directory-machine/{index}"),
+                    &label,
+                    self.selected == Some(index),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = Some(index);
+                    this.error = None;
+                    cx.notify();
+                }))
+            }))
     }
 }
 
@@ -277,10 +335,7 @@ mod form_tests {
         let form = cx.new(|cx| DirectorySession::new(Vec::new(), cx));
         form.update(&mut cx, |form, cx| {
             form.submit(cx);
-            assert_eq!(
-                form.error.as_deref(),
-                Some("No ev server is available. Wait for a machine, then reopen this form.")
-            );
+            assert_eq!(form.error.as_deref(), Some(NO_SERVER));
             form.places.push(Place {
                 machine: "remote".into(),
                 client: ev_client::Client::new(

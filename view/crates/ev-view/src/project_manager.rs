@@ -475,7 +475,12 @@ impl Render for ProjectManager {
             .text_sm()
             .text_color(theme::text());
         if self.places.is_empty() {
-            return page(body.child(projects::note("No ev server is reachable")), cx);
+            return page(
+                ["projects-bar", "projects-page"],
+                "Manage projects",
+                body.child(projects::note("No ev server is reachable")),
+                cx,
+            );
         }
         let mut catalog = div()
             .flex()
@@ -535,29 +540,37 @@ impl Render for ProjectManager {
                 }),
             ));
         }
-        page(body.child(list.child(actions)), cx)
+        page(
+            ["projects-bar", "projects-page"],
+            "Manage projects",
+            body.child(list.child(actions)),
+            cx,
+        )
     }
 }
 
-fn page(body: Div, cx: &App) -> Div {
+/// A settings-like page: a quiet title in the window bar over a scrolling
+/// body centered at the reading measure.
+pub(crate) fn page(
+    [bar, scroll]: [&'static str; 2],
+    title: &'static str,
+    body: Div,
+    cx: &App,
+) -> Div {
     div()
         .size_full()
         .flex()
         .flex_col()
         .bg(theme::ground())
         .child(
-            window_bar("projects-bar", cx)
+            window_bar(bar, cx)
                 .text_sm()
                 .text_color(theme::muted())
-                .child(
-                    div()
-                        .debug_selector(|| "page-title".into())
-                        .child("Manage projects"),
-                ),
+                .child(div().debug_selector(|| "page-title".into()).child(title)),
         )
         .child(
             div()
-                .id("projects-page")
+                .id(scroll)
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -573,7 +586,7 @@ fn page(body: Div, cx: &App) -> Div {
         )
 }
 
-fn faint(text: &str) -> Div {
+pub(crate) fn faint(text: &str) -> Div {
     div()
         .text_xs()
         .text_color(theme::faint())

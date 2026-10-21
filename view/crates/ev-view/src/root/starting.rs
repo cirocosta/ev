@@ -363,7 +363,10 @@ impl Root {
         let (id, title) = match &plan {
             Plan::Plain(create) => (
                 create.id.clone(),
-                format!("New session on {machine}: {}", create.cwd),
+                format!(
+                    "New session in {} on {machine}",
+                    super::project_name(&create.cwd)
+                ),
             ),
             Plan::Project { target, .. } => (
                 ev_client::new_input_id(),
@@ -838,7 +841,7 @@ mod tests {
             let setup = &root.setups[0];
             assert_eq!(setup.state, State::Failed);
             assert!(setup.title.contains("remote"));
-            assert!(setup.title.contains("/remote/work"));
+            assert_eq!(setup.title, "New session in remote/work on remote");
             assert!(setup.view.read(cx).status.contains("directory missing"));
             root.machines = Ok(Vec::new());
             root.run_setup("directory-id", cx);
