@@ -3,6 +3,7 @@ package browser
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,11 +29,12 @@ type cdpEvent struct {
 type cdpReply struct {
 	ID     uint64          `json:"id"`
 	Result json.RawMessage `json:"result"`
-	Error  *struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	} `json:"error"`
+	Error  *cdpError       `json:"error"`
 	cdpEvent
+}
+type cdpError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
 }
 type cdpConn struct {
 	input, output *os.File
@@ -76,6 +78,13 @@ func (c *cdpConn) read() {
 	reader := bufio.NewReaderSize(c.input, 64<<10)
 	for {
 		frame, err := readCDPFrame(reader)
+		if oversized, ok := errors.AsType[oversizedFrame](err); ok {
+			// a page can make Chrome send any amount; drop the frame, not the browser.
+			if oversized.id != 0 {
+				c.deliver(cdpReply{ID: oversized.id, Error: &cdpError{Message: errOversized}})
+			}
+			continue
+		}
 		if err != nil {
 			c.fail(err)
 			return
@@ -89,12 +98,24 @@ func (c *cdpConn) read() {
 	}
 }
 
+const errOversized = "browser reply exceeds 16 MiB; observe less: scope the snapshot with a selector or use a smaller viewport"
+
+// oversizedFrame names the request whose reply was dropped, if the frame
+// began like a reply; events carry no id.
+type oversizedFrame struct{ id uint64 }
+
+func (oversizedFrame) Error() string { return "CDP frame exceeds 16 MiB" }
+
 func readCDPFrame(r *bufio.Reader) ([]byte, error) {
 	var frame []byte
 	for {
 		part, err := r.ReadSlice(0)
 		if len(frame)+len(part) > maxCDPFrame {
-			return nil, errors.New("CDP frame exceeds 16 MiB")
+			id := replyID(append(frame, part...))
+			if err = discardCDPFrame(r, err); err != nil {
+				return nil, err
+			}
+			return nil, oversizedFrame{id}
 		}
 		frame = append(frame, part...)
 		if err == nil {
@@ -104,6 +125,29 @@ func readCDPFrame(r *bufio.Reader) ([]byte, error) {
 			return nil, err
 		}
 	}
+}
+
+func discardCDPFrame(r *bufio.Reader, err error) error {
+	for errors.Is(err, bufio.ErrBufferFull) {
+		_, err = r.ReadSlice(0)
+	}
+	return err
+}
+
+// replyID reads the id Chrome writes first in every reply.
+func replyID(head []byte) uint64 {
+	rest, ok := bytes.CutPrefix(head, []byte(`{"id":`))
+	if !ok {
+		return 0
+	}
+	var id uint64
+	for _, b := range rest {
+		if b < '0' || b > '9' {
+			return id
+		}
+		id = id*10 + uint64(b-'0')
+	}
+	return 0
 }
 
 func (c *cdpConn) deliver(reply cdpReply) {
@@ -136,6 +180,12 @@ func (c *cdpConn) register() (uint64, chan cdpReply, error) {
 
 func (c *cdpConn) call(ctx context.Context, sessionID, method string, params, out any) error {
 	return c.request(ctx, sessionID, method, params, out, false)
+}
+
+// abandonable sends a request whose reply may be dropped after ctx ends,
+// for calls that leave nothing to undo if they never finish.
+func (c *cdpConn) abandonable(ctx context.Context, sessionID, method string, params any) error {
+	return c.request(ctx, sessionID, method, params, nil, true)
 }
 
 // read-only predicates may outlive a local wait timeout, but cannot mutate the page.
@@ -196,7 +246,7 @@ func (c *cdpConn) request(
 func (c *cdpConn) awaitReply(ctx context.Context, ch <-chan cdpReply, out any, abandon bool) error {
 	select {
 	case <-ctx.Done():
-		// only a fully written, side-effect-checked evaluation may be abandoned.
+		// only fully written requests that cannot leave a mutation half done may be abandoned.
 		if abandon {
 			return ctx.Err()
 		}
@@ -226,6 +276,9 @@ func encodeCDPRequest(id uint64, session, method string, params any) ([]byte, er
 func (c *cdpConn) remove(id uint64) { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }
 func decodeCDPReply(reply cdpReply, out any) error {
 	if reply.Error != nil {
+		if reply.Error.Code == 0 {
+			return errors.New(reply.Error.Message)
+		}
 		return fmt.Errorf("CDP error %d: %s", reply.Error.Code, reply.Error.Message)
 	}
 	if out == nil {
