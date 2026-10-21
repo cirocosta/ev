@@ -220,7 +220,6 @@ impl Root {
         if let Some(notice) = &self.notice {
             out.push(SideRow::new(0., Side::Notice(notice.clone())));
         }
-        out.push(SideRow::new(0., Side::NewDirectory));
         let machines = match &self.machines {
             Err(why) => {
                 out.push(SideRow::new(0., Side::Message(why.clone(), true)));
@@ -266,6 +265,7 @@ impl Root {
                 .filter(|(_, s)| s.routine.is_none())
                 .collect();
             found = self.group_rows(&projects, &keys, None, find, &at, &mut out);
+            out.push(SideRow::new(INDENT, Side::NewDirectory));
             out.push(SideRow::new(INDENT, Side::ManageProjects));
         }
         self.routine_rows(&all, &at, &mut out);
@@ -567,6 +567,7 @@ pub(super) enum Side {
     NewRoutine,
     /// Opens the page that edits the machines' project catalogs.
     ManageProjects,
+    /// Opens the page that starts a session in any directory.
     NewDirectory,
     /// A routine by the index of its machine and its index there.
     Routine {
