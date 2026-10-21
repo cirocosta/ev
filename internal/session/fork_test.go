@@ -172,7 +172,7 @@ func TestForkReservationGetReleasesManager(t *testing.T) {
 	}
 	id := event.NewID()
 	a := &forkAttempt{done: make(chan struct{})}
-	if err := m.reserveFork(context.Background(), a, id); err != nil {
+	if err := m.reserveFork(context.Background(), a, event.NewID(), id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.Get(id); !errors.Is(err, ErrProvisioning) {
@@ -182,7 +182,8 @@ func TestForkReservationGetReleasesManager(t *testing.T) {
 	go func() {
 		_, _ = m.Get(event.NewID())
 		m.mu.Lock()
-		delete(m.forking, id)
+		clear(m.forking)
+		clear(m.forkSources)
 		close(a.done)
 		m.mu.Unlock()
 		_ = m.Shutdown()
@@ -400,5 +401,77 @@ func TestForkManagedDeletionBindingRestart(t *testing.T) {
 	}
 	if err := m.Shutdown(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestForkKeepsSourceUsableButNotDeletable(t *testing.T) {
+	m, err := NewManager(Deps{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := m.Create(event.NewID(), t.TempDir(), nil, event.Settings{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := source.Info().ID
+	a := &forkAttempt{done: make(chan struct{})}
+	if err := m.reserveFork(context.Background(), a, id, event.NewID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Get(id); err != nil {
+		t.Fatalf("source unusable while forked: %v", err)
+	}
+	m.mu.Lock()
+	busy := m.busyLocked(id)
+	m.mu.Unlock()
+	if busy != a.done {
+		t.Fatal("source deletable while a fork copies it")
+	}
+}
+
+func TestForkRefusesSourceBeingDeleted(t *testing.T) {
+	m, err := NewManager(Deps{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := event.NewID()
+	events := []event.Event{
+		{Seq: 1, Type: event.TypeSession, Session: &event.Session{ID: source, Cwd: t.TempDir()}},
+		{Seq: 2, Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: "turn"}},
+		{
+			Seq:     3,
+			Type:    event.TypeMessage,
+			Message: &event.Message{Message: llm.Message{Role: llm.User, Text: "hi"}},
+		},
+		{Seq: 4, Type: event.TypeTurnEnd, TurnEnd: &event.TurnEnd{ID: "turn", Status: event.Done}},
+		{Seq: 5, Type: event.TypeDelete, Delete: &event.DeleteIntent{}},
+	}
+	if err := writeForkLog(m.path(source), events); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Fork(
+		context.Background(),
+		source,
+		event.NewID(),
+		3,
+	); !errors.Is(
+		err,
+		ErrClosed,
+	) {
+		t.Fatalf("fork of a source being deleted: %v", err)
+	}
+}
+
+func TestNewManagerSweepsInterruptedForkStages(t *testing.T) {
+	dir := t.TempDir()
+	stage := filepath.Join(dir, forkStage+"123")
+	if err := os.MkdirAll(filepath.Join(stage, "blobs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewManager(Deps{Dir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stage); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stage left: %v", err)
 	}
 }

@@ -79,7 +79,9 @@ type Manager struct {
 	pending  map[string]*projectAttempt
 	deleting map[string]*deletion
 	forking  map[string]*forkAttempt
-	closed   bool
+	// forkSources keeps a source from deletion while a fork copies it.
+	forkSources map[string]*forkAttempt
+	closed      bool
 }
 
 // NewManager returns a manager for the logs in deps.Dir.
@@ -87,15 +89,17 @@ func NewManager(deps Deps) (*Manager, error) {
 	if err := os.MkdirAll(deps.Dir, 0o700); err != nil {
 		return nil, err
 	}
+	sweepForkStages(deps.Dir)
 	deps.work = &workGate{}
 	deps.listing = &atomic.Uint64{}
 	return &Manager{
-		deps:     &deps,
-		started:  time.Now(),
-		sessions: make(map[string]*Session),
-		pending:  make(map[string]*projectAttempt),
-		forking:  make(map[string]*forkAttempt),
-		deleting: make(map[string]*deletion),
+		deps:        &deps,
+		started:     time.Now(),
+		sessions:    make(map[string]*Session),
+		pending:     make(map[string]*projectAttempt),
+		forking:     make(map[string]*forkAttempt),
+		forkSources: make(map[string]*forkAttempt),
+		deleting:    make(map[string]*deletion),
 	}, nil
 }
 

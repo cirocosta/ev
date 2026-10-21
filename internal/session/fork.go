@@ -16,6 +16,10 @@ import (
 	"github.com/cirocosta/ev/internal/llm"
 )
 
+// forkStage prefixes the directories a fork stages in; NewManager removes
+// those an interrupted server left.
+const forkStage = ".fork-"
+
 type forkAttempt struct {
 	done   chan struct{}
 	cancel context.CancelFunc
@@ -36,12 +40,10 @@ func (m *Manager) Fork(
 	if err := m.reserveFork(ctx, a, sourceID, targetID); err != nil {
 		return nil, err
 	}
-	reserved := []string{sourceID, targetID}
 	defer func() {
 		m.mu.Lock()
-		for _, id := range reserved {
-			delete(m.forking, id)
-		}
+		delete(m.forking, targetID)
+		delete(m.forkSources, sourceID)
 		close(a.done)
 		m.mu.Unlock()
 	}()
@@ -49,10 +51,7 @@ func (m *Manager) Fork(
 	if found || err != nil {
 		return existing, err
 	}
-	events, owner, err := m.prepareFork(ctx, a, sourceID, targetID, seq)
-	if owner != "" {
-		reserved = append(reserved, owner)
-	}
+	events, err := m.prepareFork(sourceID, targetID, seq)
 	if err != nil {
 		return nil, err
 	}
@@ -65,18 +64,19 @@ func (m *Manager) Fork(
 	return m.forkLoad(targetID)
 }
 
-func (m *Manager) reserveFork(ctx context.Context, a *forkAttempt, ids ...string) error {
+// reserveFork hides the target until it is published and keeps the source
+// from deletion meanwhile; the source itself stays in use.
+func (m *Manager) reserveFork(ctx context.Context, a *forkAttempt, source, target string) error {
 	for {
 		m.mu.Lock()
 		if m.closed {
 			m.mu.Unlock()
 			return ErrClosed
 		}
-		wait := m.forkWaitLocked(a, ids)
+		wait := m.forkWaitLocked(source, target)
 		if wait == nil {
-			for _, id := range ids {
-				m.forking[id] = a
-			}
+			m.forking[target] = a
+			m.forkSources[source] = a
 			m.mu.Unlock()
 			return nil
 		}
@@ -146,7 +146,7 @@ func (m *Manager) publishFork(
 	source, target string,
 	events []event.Event,
 ) error {
-	dir, err := os.MkdirTemp(m.deps.Dir, ".fork-")
+	dir, err := os.MkdirTemp(m.deps.Dir, forkStage)
 	if err != nil {
 		return err
 	}
@@ -271,20 +271,20 @@ func (m *Manager) validatedForkBlob(source string, a llm.Attachment) ([]byte, er
 		return nil, fmt.Errorf("invalid attachment reference")
 	}
 	data, err := readForkBlob(filepath.Join(m.blobDir(source), a.Ref))
+	if errors.Is(err, os.ErrNotExist) {
+		// not os.ErrNotExist, which the server reports as a missing source.
+		return nil, fmt.Errorf(
+			"the source lost attachment %s; fork from an earlier message",
+			a.Ref[:12],
+		)
+	}
 	if err != nil {
 		return nil, err
 	}
+	// the content address proves the bytes; metadata was checked on upload.
 	sum := sha256.Sum256(data)
 	if hex.EncodeToString(sum[:]) != a.Ref {
 		return nil, errors.New("attachment hash mismatch")
-	}
-	description, err := describe(data)
-	if err != nil {
-		return nil, err
-	}
-	if description.Mime != a.Mime || description.Size != a.Size || description.Width != a.Width ||
-		description.Height != a.Height {
-		return nil, errors.New("attachment metadata mismatch")
 	}
 	return data, nil
 }
@@ -321,11 +321,13 @@ func readForkBlob(path string) ([]byte, error) {
 	return data, err
 }
 
-func (m *Manager) forkWaitLocked(a *forkAttempt, ids []string) <-chan struct{} {
-	for _, id := range ids {
-		if f := m.forking[id]; f != nil && f != a {
-			return f.done
-		}
+// forkWaitLocked serializes forks per source and per target, and waits
+// out the provisioning, recovery or deletion of either.
+func (m *Manager) forkWaitLocked(source, target string) <-chan struct{} {
+	if a := m.forkSources[source]; a != nil {
+		return a.done
+	}
+	for _, id := range []string{source, target} {
 		if w := m.busyLocked(id); w != nil {
 			return w
 		}
@@ -350,27 +352,20 @@ func (m *Manager) existingFork(source, target string, seq uint64) (*Session, boo
 	return s, true, err
 }
 
-func (m *Manager) prepareFork(
-	ctx context.Context,
-	a *forkAttempt,
-	sourceID, targetID string,
-	seq uint64,
-) ([]event.Event, string, error) {
+func (m *Manager) prepareFork(sourceID, targetID string, seq uint64) ([]event.Event, error) {
 	source, err := m.forkCapture(sourceID)
 	if err != nil {
-		return nil, "", err
+		return nil, err
+	}
+	// a source whose deletion began may already have lost its files.
+	if slices.ContainsFunc(source, func(e event.Event) bool { return e.Type == event.TypeDelete }) {
+		return nil, ErrClosed
 	}
 	events, err := event.ForkEvents(source, targetID, seq)
 	if err != nil {
-		return nil, "", invalid{err}
+		return nil, invalid{err}
 	}
-	if d := events[0].Session.Discovery; d != nil && d.Owner != sourceID {
-		if err := m.reserveFork(ctx, a, d.Owner); err != nil {
-			return nil, "", err
-		}
-		return events, d.Owner, nil
-	}
-	return events, "", nil
+	return events, nil
 }
 
 func validForkRequest(source, target string, seq uint64) bool {
@@ -410,4 +405,13 @@ func (m *Manager) reclaimForkBlobs(target string) error {
 	}
 	// nested symlinks are removed themselves, never their targets.
 	return os.RemoveAll(dir)
+}
+
+// sweepForkStages removes what forks interrupted by a crash staged. Only
+// this process stages forks, and it has not started any yet.
+func sweepForkStages(dir string) {
+	stages, _ := filepath.Glob(filepath.Join(dir, forkStage+"*"))
+	for _, stage := range stages {
+		_ = os.RemoveAll(stage)
+	}
 }
