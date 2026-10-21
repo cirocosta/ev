@@ -1,4 +1,4 @@
-.PHONY: build install view-skip test test-short check fmt view view-run view-install view-check view-test view-perf view-perf-baseline macos-app macos-bundle macos-icon macos-test
+.PHONY: build install view-skip test test-short check fmt view view-run view-install view-check view-test view-perf view-perf-baseline macos-app macos-icon macos-test
 
 VERSION := $(shell git describe --always --dirty 2>/dev/null || echo dev)
 GOFLAGS := -trimpath -ldflags "-X main.version=$(VERSION)"
@@ -32,7 +32,11 @@ check:
 fmt:
 	golangci-lint fmt ./...
 
-# ev-view, the native session viewer in view/ (rust).
+# ev-view, the native session viewer in view/ (rust). cargo runs in
+# view/, so a relative CARGO_TARGET_DIR is relative to it.
+VIEW_TARGET := $(if $(CARGO_TARGET_DIR),$(if $(filter /%,$(CARGO_TARGET_DIR)),,view/)$(CARGO_TARGET_DIR),view/target)
+VIEW_BIN := $(VIEW_TARGET)/dist/ev-view
+
 view:
 	cd view && cargo build --profile dist
 
@@ -42,7 +46,7 @@ view-run:
 # install ev-view beside ev, where `ev view` looks for it.
 view-install: view
 	@bin="$$(go env GOBIN)"; bin="$${bin:-$$(go env GOPATH)/bin}"; \
-	install -d "$$bin" && install -m 0755 view/target/dist/ev-view "$$bin/ev-view" && \
+	install -d "$$bin" && install -m 0755 "$(VIEW_BIN)" "$$bin/ev-view" && \
 	echo "installed $$bin/ev-view"
 
 view-check:
@@ -73,9 +77,7 @@ view-perf-baseline:
 MACOS_VERSION ?= 0.1.0
 MACOS_BUILD ?= 1
 macos-app: build view
-	MACOS_VERSION="$(MACOS_VERSION)" MACOS_BUILD="$(MACOS_BUILD)" packaging/macos/bundle.sh
-
-macos-bundle: macos-app
+	MACOS_VERSION="$(MACOS_VERSION)" MACOS_BUILD="$(MACOS_BUILD)" VIEW_BIN="$(VIEW_BIN)" packaging/macos/bundle.sh
 
 macos-icon:
 	packaging/macos/render-icon.sh
