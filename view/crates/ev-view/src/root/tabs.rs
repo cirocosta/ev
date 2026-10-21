@@ -200,7 +200,7 @@ impl Root {
                     })
                     .on_click(cx.listener(move |root, _, _, cx| {
                         cx.stop_propagation();
-                        root.close_tab(&close, cx);
+                        root.close_tab_by_reader(&close, cx);
                     }))
                     .child(icons::icon(Icon::X, 12., theme::muted())),
             )
@@ -301,6 +301,72 @@ impl Root {
         cx.notify();
     }
 
+    /// Closes a tab the reader asked to close, remembering it for Reopen
+    /// Closed Tab; tabs closed for them, such as deleted sessions, are not.
+    pub(super) fn close_tab_by_reader(&mut self, key: &Key, cx: &mut Context<Self>) {
+        if !self.tabs.contains(key) {
+            return;
+        }
+        self.closed_tabs.retain(|closed| closed != key);
+        if self.closed_tabs.len() == MAX_TABS {
+            self.closed_tabs.remove(0);
+        }
+        self.closed_tabs.push(key.clone());
+        self.close_tab(key, cx);
+    }
+
+    /// Closes the open conversation's tab.
+    pub(super) fn close_selected_tab(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.selected.clone() {
+            self.close_tab_by_reader(&key, cx);
+        }
+    }
+
+    /// Opens the tab the reader closed last that is not open again.
+    pub(super) fn reopen_closed_tab(&mut self, cx: &mut Context<Self>) {
+        while let Some(key) = self.closed_tabs.pop() {
+            if self.tabs.contains(&key) {
+                continue;
+            }
+            if self.client_for(&key.0).is_some() {
+                self.select_tab(&key, cx);
+                self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
+                return;
+            }
+        }
+    }
+
+    /// Selects the tab at `index`; past the end, nothing. `None` is the
+    /// last tab, as Cmd-9 is in browsers.
+    pub(super) fn select_tab_at(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        let Some(key) = index
+            .map_or_else(|| self.tabs.last(), |i| self.tabs.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        self.select_tab(&key, cx);
+        self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
+    }
+
+    /// Starts a session where the open one works, or where the empty pane
+    /// would; with neither, opens the directory form.
+    pub(super) fn new_session_here(&mut self, cx: &mut Context<Self>) {
+        let Ok(machines) = &self.machines else {
+            return;
+        };
+        let all = super::listing::entries(machines);
+        let keys = super::listing::Keys::new(&all);
+        let here = self.selected.as_ref().and_then(|key| {
+            let s = super::listing::listed(machines, key)?;
+            Some((keys.of(s), key.0.clone(), s.cwd.clone()))
+        });
+        match here.or_else(|| self.start_of(&all, &keys)) {
+            Some((key, machine, cwd)) => self.start_project(&key, Some(&machine), cwd, cx),
+            None => self.show_directory(cx),
+        }
+    }
+
     /// Selects the tab now at `index`, or the last one, after the
     /// selected tab went away.
     pub(super) fn select_neighbour(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -313,6 +379,45 @@ impl Root {
             None => self.sync_focus(cx),
         }
     }
+}
+
+/// The File, Window and tab keys act on the window wherever the focus is,
+/// even in a view that is not drawn, so they listen app-wide.
+pub(super) fn window_keys(
+    root: &WeakEntity<Root>,
+    window: gpui::AnyWindowHandle,
+    cx: &mut gpui::App,
+) {
+    fn on<A: gpui::Action>(
+        root: &WeakEntity<Root>,
+        cx: &mut gpui::App,
+        run: fn(&mut Root, &mut Context<Root>),
+    ) {
+        let root = root.clone();
+        cx.on_action(move |_: &A, cx| {
+            let _ = root.update(cx, run);
+        });
+    }
+    use super::{
+        CloseTab, NewDirectorySession, NewSession, ReopenClosedTab, SelectLastTab, SelectTab1,
+        SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8,
+    };
+    on::<NewSession>(root, cx, Root::new_session_here);
+    on::<NewDirectorySession>(root, cx, Root::show_directory);
+    on::<CloseTab>(root, cx, Root::close_selected_tab);
+    on::<ReopenClosedTab>(root, cx, Root::reopen_closed_tab);
+    on::<SelectTab1>(root, cx, |r, cx| r.select_tab_at(Some(0), cx));
+    on::<SelectTab2>(root, cx, |r, cx| r.select_tab_at(Some(1), cx));
+    on::<SelectTab3>(root, cx, |r, cx| r.select_tab_at(Some(2), cx));
+    on::<SelectTab4>(root, cx, |r, cx| r.select_tab_at(Some(3), cx));
+    on::<SelectTab5>(root, cx, |r, cx| r.select_tab_at(Some(4), cx));
+    on::<SelectTab6>(root, cx, |r, cx| r.select_tab_at(Some(5), cx));
+    on::<SelectTab7>(root, cx, |r, cx| r.select_tab_at(Some(6), cx));
+    on::<SelectTab8>(root, cx, |r, cx| r.select_tab_at(Some(7), cx));
+    on::<SelectLastTab>(root, cx, |r, cx| r.select_tab_at(None, cx));
+    cx.on_action(move |_: &super::Minimize, cx| {
+        let _ = window.update(cx, |_, window, _| window.minimize_window());
+    });
 }
 
 struct TabHint(String);
@@ -461,6 +566,71 @@ mod tests {
             assert!(!root.retained.contains_key(&source_key));
             assert!(!root.session_events.contains_key(&source_key));
             assert!(root.composer_focus.is_none());
+        });
+    }
+
+    #[test]
+    fn keyboard_closes_reopens_and_numbers_tabs() {
+        let mut cx = TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
+            root
+        });
+        root.update(&mut cx, |root, cx| {
+            let keys: Vec<Key> = (5..8)
+                .map(|id| ("mac".into(), format!("{id:032x}")))
+                .collect();
+            for key in &keys {
+                root.select_tab(key, cx);
+            }
+            root.select_tab_at(Some(0), cx);
+            assert_eq!(root.selected.as_ref(), Some(&keys[0]));
+            root.select_tab_at(None, cx);
+            assert_eq!(root.selected.as_ref(), Some(&keys[2]));
+            root.select_tab_at(Some(7), cx);
+            assert_eq!(
+                root.selected.as_ref(),
+                Some(&keys[2]),
+                "past the end, nothing"
+            );
+            root.close_selected_tab(cx);
+            root.close_tab_by_reader(&keys[0], cx);
+            assert_eq!(root.tabs, [keys[1].clone()]);
+            root.reopen_closed_tab(cx);
+            assert_eq!(root.selected.as_ref(), Some(&keys[0]));
+            root.reopen_closed_tab(cx);
+            assert_eq!(root.selected.as_ref(), Some(&keys[2]));
+            assert_eq!(root.tabs.len(), 3);
+            // closed for the reader, such as by a deletion: not reopened.
+            root.close_tab(&keys[1], cx);
+            root.reopen_closed_tab(cx);
+            assert_eq!(root.tabs.len(), 2);
+        });
+    }
+
+    #[test]
+    fn new_session_starts_where_the_open_one_works() {
+        let mut cx = TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root
+        });
+        root.update(&mut cx, |root, cx| {
+            let key: Key = ("mac".into(), format!("{:032x}", 6));
+            root.select_tab(&key, cx);
+            let cwd = root.listed(&key).unwrap().cwd.clone();
+            root.new_session_here(cx);
+            let setup = root.setups.last().expect("a new session starts");
+            let dir = cwd.rsplit('/').next().unwrap();
+            assert!(
+                setup.title.contains("mac") && setup.title.contains(dir),
+                "{}",
+                setup.title
+            );
         });
     }
 
