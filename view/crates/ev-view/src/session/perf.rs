@@ -171,6 +171,9 @@ pub const CASES: &[Case] = &[
     // above the box, then one that removes it.
     Case::new("images.scroll", 8_333, images_scroll),
     Case::new("images.chip", 8_333, images_chip),
+    // the same scroll through 30 browser screenshot calls, each expanded
+    // to show its thumbnail.
+    Case::new("images.tool_scroll", 8_333, images_tool_scroll),
     // a goal's audit arriving over the long session: the fold moves the
     // goal on, the turn's end shows Jev, and the goal line draws.
     Case::new("goal.audit", 8_333, goal_audit),
@@ -1978,6 +1981,39 @@ fn images_scroll(cx: &mut App) -> Vec<Sample> {
     let frames = (0..SCROLL_FRAMES)
         .map(|i| {
             // up, then back down, so that every turn passes by.
+            let step = if i < SCROLL_FRAMES / 2 {
+                -SCROLL_STEP
+            } else {
+                SCROLL_STEP
+            };
+            window
+                .update(cx, |view, _, cx| view.scroll_transcript(px(step), cx))
+                .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames as the reader scrolls 30 expanded browser screenshot calls.
+fn images_tool_scroll(cx: &mut App) -> Vec<Sample> {
+    let view = session_view(cx, &super::fixture::tool_image_session(IMAGE_TURNS));
+    view.update(cx, |view, _| {
+        for entry in view.turn_entries() {
+            view.folds.calls.insert(super::Key::top(entry, 0));
+        }
+        for t in 0..IMAGE_TURNS {
+            let (w, h) = super::fixture::image_size(t);
+            let thumb = crate::images::decode_thumb(&png(w / 4, h / 4, t)).unwrap();
+            view.attaching.seed(&super::fixture::image_ref(t), thumb);
+        }
+        view.relayout(true);
+    });
+    let window = bench::window(cx, |_, _| view);
+    bench::draw(cx, window);
+    let frames = (0..SCROLL_FRAMES)
+        .map(|i| {
             let step = if i < SCROLL_FRAMES / 2 {
                 -SCROLL_STEP
             } else {

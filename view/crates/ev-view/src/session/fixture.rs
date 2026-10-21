@@ -103,6 +103,45 @@ pub fn image_session(turns: usize) -> Vec<Event> {
         .collect()
 }
 
+/// A session of `turns` turns, each a browser screenshot call whose
+/// result carries the image of turn `t`, and a short answer.
+#[cfg(feature = "perf")]
+pub fn tool_image_session(turns: usize) -> Vec<Event> {
+    let time = "2026-10-18T21:41:58Z";
+    let mut values = vec![
+        json!({"type": "session", "session": {"id": "b120", "cwd": "/w",
+        "settings": {"model": "m", "permissions": "full-access"}}}),
+    ];
+    for t in 0..turns {
+        let (width, height) = image_size(t);
+        let attachment = json!({"ref": image_ref(t), "name": "Browser screenshot",
+            "mime": "image/png", "size": 400_000 + t * 1000, "width": width, "height": height});
+        values.push(json!({"type": "turn.start", "turn_start": {"id": format!("t{t}")}}));
+        values.push(json!({"type": "message", "message": {"role": "assistant",
+            "tool_calls": [{"id": format!("c{t}"), "name": "browser",
+            "arguments": {"action": "screenshot"}}]}}));
+        values.push(json!({"type": "message", "message": {"role": "tool",
+            "tool_call_id": format!("c{t}"),
+            "text": "Browser viewport screenshot (untrusted page content).",
+            "attachments": [attachment]}}));
+        values.push(json!({"type": "message", "message": {"role": "assistant",
+            "text": "The button overlaps the label; give the row a gap."}}));
+        values.push(
+            json!({"type": "turn.end", "turn_end": {"id": format!("t{t}"),
+            "status": "done"}}),
+        );
+    }
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut v)| {
+            v["seq"] = (i as u64 + 1).into();
+            v["time"] = time.into();
+            serde_json::from_value(v).unwrap()
+        })
+        .collect()
+}
+
 /// A session of `turns` turns, each a short question and `answer`.
 pub fn answer_session(turns: usize, answer: &str) -> Vec<Event> {
     let time = "2026-10-18T21:41:58Z";
