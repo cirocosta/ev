@@ -1,7 +1,7 @@
 //! Mermaid diagrams, parsed and laid out natively into a plain scene of
 //! boxes, paths, and lines of text that a window paints.
 //!
-//! Flowcharts, sequence, state, ER, class, event modeling, and
+//! Flowcharts, sequence, state, ER, class, event modeling, Gantt, and
 //! swimlane diagrams are supported;
 //! other diagram types and unsupported syntax return an [`Error`] that
 //! says what is wrong.
@@ -19,6 +19,7 @@ mod draw;
 pub mod er;
 pub mod eventmodeling;
 pub mod flowchart;
+pub mod gantt;
 mod label;
 pub mod layout;
 pub mod route;
@@ -78,6 +79,7 @@ pub enum Diagram {
     Er(er::Diagram),
     Class(class::Diagram),
     EventModeling(eventmodeling::Diagram),
+    Gantt(gantt::Diagram),
     Swimlane(swimlane::Diagram),
 }
 
@@ -92,6 +94,7 @@ pub fn parse(source: &str) -> Result<Diagram, Error> {
         "stateDiagram" | "stateDiagram-v2" => state::parse(&lines).map(Diagram::State),
         "erDiagram" => er::parse(&lines).map(Diagram::Er),
         "eventmodeling" => parse_eventmodeling(source, lines[0].num).map(Diagram::EventModeling),
+        "gantt" => gantt::parse(&lines).map(Diagram::Gantt),
         "swimlane-beta" => swimlane::parse(&lines).map(Diagram::Swimlane),
         "classDiagram" | "classDiagram-v2" => {
             let config = class::Config {
@@ -133,6 +136,7 @@ impl Diagram {
             Diagram::Er(diagram) => er::draw(diagram, measure),
             Diagram::Class(diagram) => class::draw(diagram, measure),
             Diagram::EventModeling(diagram) => eventmodeling::draw(diagram, measure),
+            Diagram::Gantt(diagram) => gantt::draw(diagram, measure),
             Diagram::Swimlane(diagram) => swimlane::draw(diagram, measure),
         }
     }
