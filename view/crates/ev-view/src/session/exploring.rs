@@ -807,7 +807,7 @@ impl SessionView {
                     .text_color(theme::faint())
                     .child(text.clone())
             }))
-            .child(list)
+            .child(crate::cards::layer(list))
             .into_any_element()
     }
 }
