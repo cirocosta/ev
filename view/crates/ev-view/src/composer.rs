@@ -91,6 +91,7 @@ pub struct Composer<'a> {
     pub editor: &'a Entity<Editor>,
     pub choice: Choice<'a>,
     pub chips: Chips<'a>,
+    pub planning: Option<&'a ev_protocol::PlanningState>,
     /// The images that go with the next message, as chips.
     pub attachments: Option<AnyElement>,
     /// The voice's bar, while the voice is on the session.
@@ -145,6 +146,35 @@ impl Composer<'_> {
         let chips = chips(&self.chips, self.choice.view, cx);
         let field = field(self.editor);
         let mut column = column.children(waiting);
+        if let Some(plan) = self.planning {
+            let view = self.choice.view.clone();
+            column = column.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .pb_1()
+                    .text_xs()
+                    .child(
+                        div()
+                            .text_color(if plan.enabled {
+                                theme::accent()
+                            } else {
+                                theme::faint()
+                            })
+                            .child(if plan.enabled { "Plan mode" } else { "Plan" }),
+                    )
+                    .child(
+                        clickable("planning-document")
+                            .debug_selector(|| "planning-document".into())
+                            .text_color(theme::muted())
+                            .hover(|s| s.text_color(theme::accent()))
+                            .on_click(move |_, _, cx| view.update(cx, SessionView::open_plan))
+                            .child(plan.path.clone()),
+                    ),
+            );
+        }
         if let Some(notice) = self.notice {
             column = column.child(
                 div()

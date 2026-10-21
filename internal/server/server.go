@@ -300,6 +300,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/claim", h.claim)
 	mux.HandleFunc("POST /v1/sessions/{id}/settings", h.configure)
 	mux.HandleFunc("POST /v1/sessions/{id}/goal", h.goal)
+	mux.HandleFunc("POST /v1/sessions/{id}/planning", h.planning)
 	mux.HandleFunc("POST /v1/sessions/{id}/meta", h.meta)
 	mux.HandleFunc("POST /v1/sessions/{id}/label", h.refreshLabel)
 	mux.HandleFunc("POST /v1/sessions/{id}/voice", h.voice)
@@ -893,4 +894,11 @@ func fail(w http.ResponseWriter, status int, code string, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(ErrorBody{Error: err.Error(), Code: code})
+}
+
+func (h *handler) planning(w http.ResponseWriter, r *http.Request) {
+	var change event.PlanningChange
+	if s, client, ok := h.target(w, r, &change); ok {
+		done(w, s.SetPlanning(client, change.Enabled))
+	}
 }

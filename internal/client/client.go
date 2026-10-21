@@ -294,3 +294,14 @@ func retry(ctx context.Context, request func() error) error {
 		delay = min(2*delay, 3*time.Second)
 	}
 }
+
+// SetPlanning explicitly enables or disables planning without starting a turn.
+func (c *Client) SetPlanning(ctx context.Context, id string, enabled bool) error {
+	return c.call(
+		ctx,
+		http.MethodPost,
+		"/v1/sessions/"+id+"/planning",
+		event.PlanningChange{Enabled: enabled},
+		nil,
+	)
+}

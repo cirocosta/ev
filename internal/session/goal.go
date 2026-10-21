@@ -38,6 +38,9 @@ func (s *Session) Goal(client string, change event.GoalChange) error {
 	if err := s.actionLocked(client); err != nil {
 		return err
 	}
+	if s.planningBlocksGoalLocked(change.Action) {
+		return errors.New("leave planning mode with /plan off before starting a goal")
+	}
 	if err := s.goalIDLocked(&change); err != nil {
 		return err
 	}
@@ -220,3 +223,8 @@ func (s *Session) goalLocked() *event.GoalState {
 // GoalAuditing is the status a listing gives a working goal while Jev
 // judges its last turn.
 const GoalAuditing = "auditing"
+
+func (s *Session) planningBlocksGoalLocked(action string) bool {
+	return s.state.Planning != nil && s.state.Planning.Enabled &&
+		(action == event.GoalSet || action == event.GoalResume)
+}

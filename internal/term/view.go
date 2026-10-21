@@ -78,6 +78,12 @@ func (v *View) Apply(e event.Event) error {
 	}
 	var err error
 	switch e.Type {
+	case event.TypePlanning:
+		if e.Planning.Enabled {
+			err = v.line(grey, "Plan mode on")
+		} else {
+			err = v.line(grey, "Plan mode off")
+		}
 	case event.TypeStatus:
 		err = v.compactionStatus(e.Status)
 	case event.TypeLive:
@@ -125,6 +131,8 @@ func (v *View) message(m *event.Message, at time.Time) error {
 		return v.line(grey, "loaded skill: "+m.Skill)
 	case m.Voice:
 		return v.line(grey, "voice discussion added to the context")
+	case m.Planning:
+		return v.line(grey, "planning guidance updated")
 	case m.Role == llm.User && v.spoken[m.Input] != "":
 		human := v.spoken[m.Input]
 		delete(v.spoken, m.Input)

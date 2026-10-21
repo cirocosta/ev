@@ -709,7 +709,8 @@ impl Transcript {
 
     fn add_message(&mut self, seq: u64, time: Time, mut m: Message) {
         // generated context is not a message from the person.
-        if !m.skill.is_empty()
+        if m.planning
+            || !m.skill.is_empty()
             || !m.delegation.is_empty()
             || m.voice
             || m.text.starts_with(crate::event::VOICE_HEADER)
