@@ -180,7 +180,7 @@ impl Root {
                         .child(when),
                 )
                 .child(Self::routine_actions(&key, enabled, cx))
-                .child(div().pl_1().child(chevron(open))),
+                .child(chevron(open).ml_1()),
         )
         .into_any_element()
     }
