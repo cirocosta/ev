@@ -123,6 +123,7 @@ impl Root {
         &self,
         group: &Group,
         (count, needing): (usize, usize),
+        running: bool,
         open: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -182,6 +183,8 @@ impl Root {
                 (needing > 0 && !open)
                     .then(|| div().ml_2().mr_1().child(attention::badge(needing))),
             )
+            // a folded project still says that work runs in it.
+            .children((running && needing == 0).then(|| attention::dot(Mark::Running, None)))
             .when(has_memory, |h| h.child(div().w(px(20.)).flex_none()))
             .child(chevron(open).ml_2());
         match memory {
@@ -352,7 +355,12 @@ impl Root {
             Side::Cluster { open } => Self::section_header("Cluster", *open, 0, cx, |root| {
                 root.cluster_folded = !root.cluster_folded;
             }),
-            Side::Project { group, count, open } => self.project_row(group, *count, *open, cx),
+            Side::Project {
+                group,
+                count,
+                running,
+                open,
+            } => self.project_row(group, *count, *running, *open, cx),
             Side::Archived {
                 archive,
                 label,
