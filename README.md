@@ -935,9 +935,11 @@ to three retries after transient failures (four attempts total), with a
 five-minute limit per attempt. Retrying repeats only the summary request,
 not completed tool calls.
 
-For the Codex models `gpt-6.1-sol` and `gpt-6-luna`, the default context
-window is 272,000 tokens and automatic compaction starts at an estimated
-244,800 tokens (90% of the raw window). ev uses an approximate request-size
+The Codex models `gpt-6.1-sol` and `gpt-6-luna` default to the context
+windows Codex's model catalog serves: 500,000 and 272,000 tokens.
+Automatic compaction starts at an estimated 90% of the raw window (450,000
+and 244,800 tokens), below the 95% Codex allows a request's input, which
+leaves room for the answer. ev uses an approximate request-size
 estimate, not an exact tokenizer or the provider's reported input usage.
 Other native models keep the existing policy: 80% of the usable window,
 after reserving the smaller of 8,192 tokens or one quarter of the raw window.
@@ -949,8 +951,8 @@ Override Codex model budgets in `~/.ev/models.json` (or `$EV_HOME/models.json`):
 [
   {
     "id": "gpt-6.1-sol",
-    "context_tokens": 272000,
-    "auto_compact_tokens": 220000
+    "context_tokens": 500000,
+    "auto_compact_tokens": 400000
   }
 ]
 ```
@@ -984,8 +986,8 @@ If compaction fails, the turn shows the error and pauses automatic work.
 History, queued messages, and pending child results stay preserved, including
 after a server restart. Select **Resume** to send a continuation, or send a
 new message. **Resume** keeps your draft and attachments; it does not resend
-the original prompt. Take control of the session first if another client
-controls it. The terminal shows the failure and asks you to send a message
+the original prompt. When another client controls the session, the button
+reads **Take control and resume**. The terminal shows the failure and asks you to send a message
 to continue.
 
 ### Timeline

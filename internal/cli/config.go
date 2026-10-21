@@ -216,13 +216,21 @@ func unique(models []string) []string {
 	return out
 }
 
+// codexWindows are the context windows the Codex model catalog serves
+// (models_cache.json of Codex 0.163.0, fetched 2026-10-21). Codex lets a
+// request's input use 95% of the window; compaction at 90% stays below
+// that, leaving the rest for the answer and the size estimate's error.
+var codexWindows = map[string]int{
+	"gpt-6.1-sol": 500000,
+	"gpt-6-luna":  272000,
+}
+
 // contextBudget returns the raw window and compaction threshold. A zero
 // threshold keeps the native loop's existing 80%-of-usable policy.
 func (p paths) contextBudget(model string) (int, int) {
-	known := model == "gpt-6.1-sol" || model == "gpt-6-luna"
-	window := defaultWindow
-	if known {
-		window = 272000
+	window, known := codexWindows[model]
+	if !known {
+		window = defaultWindow
 	}
 	var models []struct {
 		ID                string `json:"id"`

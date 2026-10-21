@@ -12,10 +12,10 @@ func TestContextBudgets(t *testing.T) {
 		name, model, config string
 		window, threshold   int
 	}{
-		{"sol default", "gpt-6.1-sol", "", 272000, 244800},
+		{"sol default", "gpt-6.1-sol", "", 500000, 450000},
 		{"luna default", "gpt-6-luna", "", 272000, 244800},
 		{"unknown default", "other", "", 128000, 0},
-		{"known window override", "gpt-6.1-sol", `[{"id":"gpt-6.1-sol","context_tokens":500000}]`, 500000, 450000},
+		{"known window override", "gpt-6.1-sol", `[{"id":"gpt-6.1-sol","context_tokens":272000}]`, 272000, 244800},
 		{"known threshold override", "gpt-6-luna", `[{"id":"gpt-6-luna","auto_compact_tokens":200000}]`, 272000, 200000},
 		{"known threshold capped", "gpt-6-luna", `[{"id":"gpt-6-luna","context_tokens":100000,"auto_compact_tokens":200000}]`, 100000, 90000},
 		{"unknown window override", "other", `[{"id":"other","context_tokens":500000}]`, 500000, 0},
@@ -50,7 +50,7 @@ func TestRuntimeContextBudget(t *testing.T) {
 		model             string
 		window, threshold int
 	}{
-		{"gpt-6.1-sol", 272000, 244800},
+		{"gpt-6.1-sol", 500000, 450000},
 		{"gpt-6-luna", 300000, 250000},
 	} {
 		t.Run(c.model, func(t *testing.T) {
