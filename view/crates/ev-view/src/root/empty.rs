@@ -13,7 +13,8 @@ impl Root {
     /// its key, machine and directory.
     pub(super) fn start_of(&self, all: &[Entry], keys: &Keys) -> Option<(String, String, String)> {
         all.iter()
-            .filter(|e| !archived(e.1))
+            // a subagent's workspace is not where the reader works (#323).
+            .filter(|e| !archived(e.1) && e.1.parent.is_none())
             .find_map(|e| {
                 let key = keys.of(e.1);
                 let choice = self.placements.projects.get(&key)?.auto()?;
@@ -163,9 +164,12 @@ impl Root {
                 .h(px(30.))
                 .flex()
                 .items_center()
+                .gap_1p5()
                 .text_size(px(13.))
                 .text_color(theme::muted())
                 .hover(|b| b.text_color(theme::text()))
+                // the sidebar's creation rows carry the same mark.
+                .child(icons::icon(Icon::Plus, 12., theme::faint()))
         } else {
             button("empty-directory", true)
         };
