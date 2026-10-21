@@ -46,4 +46,5 @@ trace = ["dep:profiling", "profiling/profile-with-tracing", "dep:tracing-core"]
 workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSEvent"] }
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder"] }
