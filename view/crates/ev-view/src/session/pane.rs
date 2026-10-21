@@ -180,6 +180,13 @@ impl Panes {
         }
     }
 
+    /// Draws the box again, and no other pane, for a change only the
+    /// box shows that may change its height.
+    pub(super) fn redraw_box(&self, cx: &mut App) {
+        self.size.stale.set(true);
+        self.composer.update(cx, |_, cx| cx.notify());
+    }
+
     /// Draws the transcript again, and neither the bar nor the
     /// inspector, for a change only the transcript shows.
     pub(super) fn redraw_transcript(&self, cx: &mut App) {

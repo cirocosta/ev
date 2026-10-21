@@ -189,7 +189,6 @@ impl SessionView {
         if updates.finishing && active.phase == Phase::Recording {
             active.phase = Phase::Finishing;
         }
-        let changed = active.phase != phase || updates.preview.is_some();
         if let Some(text) = updates.preview {
             self.editor.update(cx, |editor, cx| {
                 editor.preview_dictation(generation, &text, cx);
@@ -206,9 +205,10 @@ impl SessionView {
             self.dictation_result(generation, result, cx);
             return false;
         }
-        if changed {
-            self.panes.box_changed();
-            cx.notify();
+        // a preview notifies the editor, which redraws the box; a phase
+        // shows in the box's bar. neither redraws the other panes.
+        if self.dictation.as_ref().is_some_and(|a| a.phase != phase) {
+            self.panes.redraw_box(cx);
         }
         self.dictation.is_some()
     }
@@ -376,7 +376,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn only_preview_and_phase_wakes_redraw_the_session(cx: &mut TestAppContext) {
+    fn wakes_redraw_the_box_and_never_the_session(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let output = begin(&view, cx);
         view.update(cx, |view, cx| {
@@ -406,8 +406,8 @@ mod tests {
             }
             assert_eq!(
                 notifications.get(),
-                // levels move the voice's meter over the window instead.
-                if mode == "preview" { 12 } else { 0 },
+                // the editor and the meter redraw what changed instead.
+                0,
                 "{mode}"
             );
         }
