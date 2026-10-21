@@ -792,6 +792,48 @@ mod diff_preview_tests {
     }
 
     #[gpui::test]
+    fn toggling_edits_keeps_one_header_per_call(cx: &mut TestAppContext) {
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(3, 1));
+            view.folds.open.insert(0);
+            view.relayout(true);
+            view
+        });
+        view.update(cx, |view, cx| {
+            let original = view.rows.clone();
+            for _ in 0..3 {
+                for item in 1..=3 {
+                    let key = Key::top(0, item);
+                    view.toggle(key, cx);
+                    assert_eq!(view.list.item_count(), view.rows.len());
+                    assert_eq!(
+                        view.rows
+                            .iter()
+                            .filter(|(row, _)| *row == Row::Item(0, item))
+                            .count(),
+                        1,
+                    );
+                    assert!(!view.rows.iter().any(|(row, _)| matches!(row,
+                        Row::Diff(diff) if diff.item == item)));
+                    view.toggle(key, cx);
+                    assert_eq!(view.rows, original);
+                    assert_eq!(view.list.item_count(), view.rows.len());
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
     fn clicking_ellipsis_expands_the_diff(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
