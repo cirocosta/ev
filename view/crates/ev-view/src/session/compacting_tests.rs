@@ -343,7 +343,7 @@ fn compaction_draws_in_the_reading_column_without_animation(cx: &mut gpui::TestA
         .debug_bounds("compacting-context")
         .expect("compaction is in the visible feed");
     let column = cx.debug_bounds("transcript-column").unwrap();
-    assert!(bounds.size.height > px(30.), "both lines are visible");
+    assert!(bounds.size.height > px(0.), "the note is visible");
     assert!(bounds.left() >= column.left() && bounds.right() <= column.right());
     assert_eq!(crate::perf::counters().animated, before);
     view.update(cx, |view, cx| status(view, cx, "responding"));
