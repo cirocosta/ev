@@ -7,7 +7,7 @@ use ev_protocol::{
 };
 use gpui::{
     AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontWeight, IntoElement, MouseButton,
-    ParentElement, SharedString, Stateful, Styled, div, prelude::*, px, relative,
+    ParentElement, SharedString, Stateful, Styled, Svg, div, prelude::*, px, relative,
 };
 
 use crate::border;
@@ -523,28 +523,23 @@ fn titled(mut hint: String, outcome: Option<&Outcome>) -> String {
 
 /// A call's icon before its text: faint once it ran, a spinner while it
 /// runs, red when it failed.
-fn mark(status: &Status, icon: Icon) -> Div {
+fn mark(status: &Status, icon: Icon) -> Svg {
     let (icon, color) = match status {
         Status::Done | Status::Background(_) => (icon, theme::faint()),
         Status::Running => (Icon::Loader, theme::accent()),
         Status::Failed(_) => (icon, theme::danger()),
     };
-    div()
-        .w(px(MARK_WIDTH))
-        .flex_none()
-        .flex()
-        .items_center()
-        .child(icons::icon(icon, 14., color))
+    // the icon fills the mark's column itself: a wrapper would cost a
+    // layout node on every call line.
+    icons::icon(icon, MARK_ICON, color).mr(px(MARK_WIDTH - MARK_ICON))
 }
 
+/// The size of a call's mark.
+const MARK_ICON: f32 = 14.;
+
 /// A disclosure mark after a line's text, as macOS lists show it.
-pub fn disclosure(open: bool) -> Div {
-    div()
-        .ml_1p5()
-        .flex_none()
-        .flex()
-        .items_center()
-        .child(icons::icon(Icon::chevron(open), 12., theme::faint()))
+pub fn disclosure(open: bool) -> Svg {
+    icons::icon(Icon::chevron(open), 12., theme::faint()).ml_1p5()
 }
 
 /// What a call did in words: the verb, then its argument, a command in
