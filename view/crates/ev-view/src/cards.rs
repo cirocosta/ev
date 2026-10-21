@@ -1521,33 +1521,12 @@ pub fn capitalize(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// A temporary feed row while the model summarizes earlier context.
+/// The row of a compaction in progress, shaped like the note that
+/// replaces it once the summary lands.
 pub fn compacting() -> AnyElement {
-    div()
+    rule_note("Compacting earlier messages for the model")
         .id("compacting-context")
         .debug_selector(|| "compacting-context".into())
-        .flex()
-        .items_start()
-        .gap_2()
-        .py_2()
-        .text_size(px(theme::SMALL))
-        .text_color(theme::muted())
-        .child(crate::attention::dot(crate::attention::Mark::Running, None))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child("Compacting context")
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::faint())
-                        .child("Summarizing earlier messages so the conversation can continue."),
-                ),
-        )
         .into_any_element()
 }
 
@@ -1571,15 +1550,19 @@ pub fn note(note: &Note) -> AnyElement {
         Note::Voice { voice, .. } => voice_note(voice),
         Note::Error(err) => format!("Could not read {err}"),
     };
+    rule_note(text).into_any_element()
+}
+
+/// Quiet text set into a thin rule across the column.
+fn rule_note(text: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .items_center()
         .text_xs()
         .text_color(theme::faint())
         .child(div().w(px(24.)).h(px(1.)).bg(theme::border()))
-        .child(div().mx_2().child(text))
+        .child(div().mx_2().child(text.into()))
         .child(div().flex_1().h(px(1.)).bg(theme::border()))
-        .into_any_element()
 }
 
 /// A voice event in words, for the notes that bracket an attachment.
