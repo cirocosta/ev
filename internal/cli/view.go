@@ -45,6 +45,12 @@ func (a *app) view(ctx context.Context, args []string) error {
 		_, _ = fmt.Fprintf(a.io.Out, "ev session %s on local | %s\n", info.ID, info.Cwd)
 		args = []string{"open", "--local", info.ID}
 	}
+	return a.startViewer(ctx, path, args, replace)
+}
+
+// startViewer runs ev-view with args: in place of this process when
+// replace, else detached for a window or in the foreground to print.
+func (a *app) startViewer(ctx context.Context, path string, args []string, replace bool) error {
 	// the viewer and client must resolve the same socket, even when the
 	// invoking shell gave relative paths or no EV_STATE.
 	env := append(os.Environ(),
