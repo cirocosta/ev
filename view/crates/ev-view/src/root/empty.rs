@@ -1,11 +1,10 @@
-//! The main pane with no session open: what to do next, in a calm
-//! centered card.
+//! The main pane with no session open: a quiet place to start or resume.
 
 use gpui::{AnyElement, Context, Div, ParentElement, Styled, div, prelude::*, px};
 
 use super::Root;
 use super::listing::{Entry, Keys, archived, entries, project_name};
-use crate::cards::button;
+use crate::cards::{button, clickable};
 use crate::icons::{self, Icon};
 use crate::theme;
 
@@ -45,11 +44,8 @@ impl Root {
             })
     }
 
-    /// The main pane with no session open: what to do next, in a calm
-    /// centered card, with the actions that help most right now.
     pub(super) fn empty_state(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // when the sidebar listed what the pane needs, only whether any
-        // session exists is left to know.
+        // the sidebar already collected the facts when it drew first.
         let all = if self.facts.borrow().is_some() {
             Vec::new()
         } else {
@@ -65,12 +61,12 @@ impl Root {
                 "Start one with ev serve on this machine; the window finds it on its own.",
             ),
             Ok(_) if !any => (
-                "No sessions yet",
-                "Start a session in a directory or project on any machine of the cluster.",
+                "Start your first session",
+                "Choose a directory or project to work in.",
             ),
             Ok(_) => (
-                "No session open",
-                "Pick a session from the sidebar, or start a new one.",
+                "Ready when you are",
+                "Open a session from the sidebar, or start something new.",
             ),
         };
         let Facts { waiting, start } = match self.facts.borrow_mut().take() {
@@ -80,37 +76,91 @@ impl Root {
                 start: self.start_of(&all, &Keys::new(&all)),
             },
         };
-        let mut actions = div().flex().flex_wrap().items_center().gap_2().child(
-            button("empty-directory", false)
+        let actions = Self::empty_actions(start, waiting, cx);
+        empty_card(title, body, actions)
+    }
+
+    fn empty_actions(
+        start: Option<(String, String, String)>,
+        waiting: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let has_project = start.is_some();
+        let mut actions = div().w_full().flex().flex_col().items_start();
+        if let Some((key, machine, cwd)) = start {
+            let destination = format!("{} on {machine}", project_name(&key));
+            actions = actions
+                .child(
+                    button("empty-new", true)
+                        .debug_selector(|| "empty-new".into())
+                        .on_click(cx.listener(move |root, _, _, cx| {
+                            root.start_project(&key, Some(&machine), cwd.clone(), cx);
+                        }))
+                        .child(icons::icon(Icon::Plus, 13., theme::ground()))
+                        .child("New session"),
+                )
+                .child(
+                    div()
+                        .mt_2()
+                        .w_full()
+                        .text_size(px(12.))
+                        .line_height(gpui::relative(1.5))
+                        .text_color(theme::muted())
+                        .debug_selector(|| "empty-destination".into())
+                        .child(destination),
+                );
+        }
+        let directory = if has_project {
+            clickable("empty-directory")
+                .mt_3()
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .text_size(px(13.))
+                .text_color(theme::muted())
+                .hover(|b| b.text_color(theme::text()))
+        } else {
+            button("empty-directory", true)
+        };
+        actions = actions.child(
+            directory
+                .debug_selector(|| "empty-directory".into())
                 .child("New directory session")
                 .on_click(cx.listener(|root, _, _, cx| root.show_directory(cx))),
         );
-        let mut caption = None;
-        if let Some((key, machine, cwd)) = start {
-            caption = Some(format!("in {} on {machine}", project_name(&key)));
-            actions = actions.child(
-                button("empty-new", true)
-                    .on_click(cx.listener(move |root, _, _, cx| {
-                        root.start_project(&key, Some(&machine), cwd.clone(), cx);
-                    }))
-                    .child(icons::icon(Icon::Plus, 13., theme::ground()))
-                    .child("New session"),
-            );
-        }
         if waiting > 0 {
             actions = actions.child(
-                button("empty-next", false)
-                    .on_click(cx.listener(|root, _, _, cx| root.next_needing_you(cx)))
-                    .child(format!("{waiting} waiting on you"))
+                div()
+                    .mt_5()
+                    .pt_3()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(theme::border())
                     .child(
-                        div()
+                        clickable("empty-next")
+                            .w_full()
+                            .py_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .rounded_md()
                             .text_size(px(12.))
-                            .text_color(theme::faint())
-                            .child("\u{2318}J"),
+                            .text_color(theme::text())
+                            .hover(|b| b.bg(theme::hover()))
+                            .debug_selector(|| "empty-next".into())
+                            .on_click(cx.listener(|root, _, _, cx| root.next_needing_you(cx)))
+                            .child(format!("{waiting} waiting on you"))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(theme::muted())
+                                    .child("\u{2318}J"),
+                            ),
                     ),
             );
         }
-        empty_card(title, body, actions, caption)
+        actions
     }
 }
 
@@ -120,17 +170,14 @@ pub(super) struct Facts {
     pub(super) start: Option<(String, String, String)>,
 }
 
-/// The empty state's centered card: an icon tile, a title, a line of
-/// guidance, the actions, and where a new session would start.
-fn empty_card(title: &str, body: &str, actions: Div, caption: Option<String>) -> AnyElement {
-    // the cached view lays this out as a block, where flex_1 means
-    // nothing: without a full size the card hugs the pane's left edge.
+fn empty_card(title: &str, body: &str, actions: Div) -> AnyElement {
+    // the cached view is a block, so it needs an explicit full size.
     div()
         .size_full()
+        .p_6()
         .flex()
         .items_center()
         .justify_center()
-        // no bar shows here, but the window still moves from its row.
         .child(
             crate::cards::drag_region("empty-bar")
                 .absolute()
@@ -142,46 +189,30 @@ fn empty_card(title: &str, body: &str, actions: Div, caption: Option<String>) ->
         )
         .child(
             div()
-                .max_w(px(360.))
+                .w_full()
+                .max_w(px(320.))
+                .min_w_0()
                 .flex()
                 .flex_col()
-                .items_center()
-                .text_center()
-                .child(
-                    div()
-                        .size(px(40.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(10.))
-                        .bg(theme::hover())
-                        .child(icons::icon(Icon::MessageSquarePlus, 18., theme::muted())),
-                )
+                .items_start()
+                .child(icons::icon(Icon::MessageSquarePlus, 24., theme::muted()))
                 .child(
                     div()
                         .mt_4()
-                        .text_size(px(14.))
+                        .text_size(px(20.))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme::text())
                         .child(title.to_string()),
                 )
                 .child(
                     div()
-                        .mt_1p5()
+                        .mt_2()
                         .text_size(px(13.))
                         .line_height(gpui::relative(1.5))
                         .text_color(theme::muted())
                         .child(body.to_string()),
                 )
-                .child(div().mt_5().child(actions))
-                .children(caption.map(|c| {
-                    div()
-                        .mt_2()
-                        .text_size(px(12.))
-                        .text_color(theme::faint())
-                        .child(c)
-                })),
+                .child(div().mt_5().w_full().child(actions)),
         )
         .into_any_element()
 }

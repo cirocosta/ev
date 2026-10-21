@@ -555,6 +555,68 @@ fn a_breath_leaves_the_empty_pane() {
 }
 
 #[gpui::test]
+fn empty_state_separates_waiting_from_creation(cx: &mut TestAppContext) {
+    let (_, cx) = window(cx, listing((0..SESSIONS).map(session)), false);
+    for width in [1000., 700.] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.)));
+        cx.run_until_parked();
+        let directory = cx
+            .debug_bounds("empty-directory")
+            .expect("directory action");
+        let waiting = cx.debug_bounds("empty-next").expect("waiting action");
+        assert!(
+            waiting.top() > directory.bottom(),
+            "waiting has its own row"
+        );
+        assert_eq!(
+            waiting.left(),
+            directory.left(),
+            "actions share a left edge"
+        );
+        assert!(
+            waiting.size.width > directory.size.width,
+            "waiting fills the panel"
+        );
+    }
+}
+
+#[gpui::test]
+fn empty_state_keeps_the_destination_with_its_action(cx: &mut TestAppContext) {
+    let mut machines = listing(std::iter::empty());
+    machines[0].projects = Ok(vec![ev_client::ConfiguredProject {
+        alias: "fixture".into(),
+        repository: "https://host/owner/a-project-with-a-long-but-readable-name".into(),
+        base_branch: "main".into(),
+        repository_key: "host/owner/a-project-with-a-long-but-readable-name".into(),
+        endpoint_hash: "hash".into(),
+    }]);
+    let (root, cx) = window(cx, machines, false);
+    root.update(cx, |root, cx| {
+        root.replace();
+        cx.notify();
+    });
+    for width in [1000., 600.] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.)));
+        cx.run_until_parked();
+        let new = cx.debug_bounds("empty-new").expect("project action");
+        let destination = cx.debug_bounds("empty-destination").expect("destination");
+        let directory = cx
+            .debug_bounds("empty-directory")
+            .expect("directory action");
+        assert_eq!(new.left(), destination.left());
+        assert_eq!(new.left(), directory.left());
+        assert!(new.bottom() < destination.top());
+        assert!(destination.bottom() < directory.top());
+        assert!(destination.size.width <= gpui::px(320.));
+        assert!(directory.right() < gpui::px(width));
+    }
+    let directory = cx.debug_bounds("empty-directory").unwrap();
+    cx.simulate_click(directory.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(root.read_with(cx, |root, _| root.page.is_some()));
+}
+
+#[gpui::test]
 fn session_title_stays_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppContext) {
     let (root, cx) = window(cx, listing(std::iter::empty()), false);
     let (_tx, rx) = async_channel::unbounded();
