@@ -14,11 +14,14 @@ actions!(settings, [OpenSettings]);
 struct SettingsWindow(Option<WindowHandle<Settings>>);
 impl Global for SettingsWindow {}
 pub fn quit(cx: &mut App) {
+    if crate::root::keep_drafts(cx) {
+        return;
+    }
     let handle = cx.default_global::<SettingsWindow>().0;
     if let Some(handle) = handle
         && handle
             .update(cx, |this, window, cx| {
-                let allowed = this.allow_quit(cx);
+                let allowed = this.request_quit(cx);
                 if !allowed {
                     window.activate_window();
                 }
@@ -31,6 +34,9 @@ pub fn quit(cx: &mut App) {
     cx.quit();
 }
 pub fn open(cx: &mut App) {
+    if crate::root::open_settings(cx) {
+        return;
+    }
     if let Some(handle) = cx.default_global::<SettingsWindow>().0
         && handle
             .update(cx, |_, window, _| window.activate_window())
@@ -42,7 +48,7 @@ pub fn open(cx: &mut App) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(580.), px(520.)),
+                size(px(580.), px(580.)),
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
@@ -63,11 +69,30 @@ enum SettingsEvent {
     RestoreFocus,
 }
 impl gpui::EventEmitter<SettingsEvent> for Settings {}
+pub struct Closed;
+impl gpui::EventEmitter<Closed> for Settings {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    General,
+    Shortcuts,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseIntent {
+    Settings,
+    Window,
+    Quit,
+}
+
 const EFFORT_LABELS: [&str; 5] = ["Use default", "Minimal", "Low", "Medium", "High"];
 const EFFORTS: [&str; 5] = ["", "minimal", "low", "medium", "high"];
 // these independent flags describe the form, disk operation, and transient UI.
 #[allow(clippy::struct_excessive_bools)]
-struct Settings {
+pub struct Settings {
+    embedded: bool,
+    tab: Tab,
+    shortcuts: Entity<crate::shortcuts::Shortcuts>,
     scroll: gpui::ScrollHandle,
     model_scroll: gpui::ScrollHandle,
     menu_height: gpui::Pixels,
@@ -85,11 +110,18 @@ struct Settings {
     models: Vec<String>,
     effort_index: usize,
     busy: bool,
-    quit_pending: bool,
+    close_intent: CloseIntent,
+    visible: bool,
     _subscriptions: Vec<Subscription>,
 }
 impl Settings {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(false, window, cx)
+    }
+    pub fn embedded(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(true, window, cx)
+    }
+    fn build(embedded: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fields: Vec<_> = (0..4)
             .map(|_| cx.new(|cx| Editor::new("Use default", cx).single_line()))
             .collect();
@@ -108,28 +140,32 @@ impl Settings {
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::CloseSaved => {
-                    if this.quit_pending {
-                        cx.quit();
-                    } else {
-                        window.remove_window();
-                    }
+                    this.finish_close(window, cx);
                 }
                 SettingsEvent::RestoreFocus => {
-                    if let Some(handle) = this.handles(cx).first() {
+                    if this.visible
+                        && this.tab == Tab::General
+                        && let Some(handle) = this.handles(cx).first()
+                    {
                         window.focus(handle);
                     }
                 }
             },
         ));
-        let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, Settings::allow_close).unwrap_or(true)
-        });
+        if !embedded {
+            let weak = cx.weak_entity();
+            window.on_window_should_close(cx, move |_, cx| {
+                weak.update(cx, Settings::allow_close).unwrap_or(true)
+            });
+        }
         let mut this = Self {
+            embedded,
+            tab: Tab::General,
+            shortcuts: cx.new(crate::shortcuts::Shortcuts::new),
             scroll: gpui::ScrollHandle::new(),
             model_scroll: gpui::ScrollHandle::new(),
             menu_height: px(260.),
-            controls: (0..10).map(|_| cx.focus_handle()).collect(),
+            controls: (0..13).map(|_| cx.focus_handle()).collect(),
             fields,
             off: false,
             snapshot: None,
@@ -143,20 +179,41 @@ impl Settings {
             models: Vec::new(),
             effort_index: 0,
             busy: false,
-            quit_pending: false,
+            close_intent: CloseIntent::Settings,
+            visible: !embedded,
             _subscriptions: subscriptions,
         };
         window.focus(&this.controls[4]);
         this.load(cx);
         this
     }
-    fn allow_quit(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn request_quit(&mut self, cx: &mut Context<Self>) -> bool {
         let allowed = self.allow_close(cx);
-        self.quit_pending = !allowed;
+        self.close_intent = if allowed {
+            CloseIntent::Settings
+        } else {
+            CloseIntent::Quit
+        };
+        allowed
+    }
+    pub fn request_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let allowed = self.allow_close(cx);
+        self.close_intent = if allowed {
+            CloseIntent::Settings
+        } else {
+            CloseIntent::Window
+        };
         allowed
     }
     fn allow_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.busy || self.dirty(cx) {
+        self.dismiss_transients(cx);
+        if self.shortcuts.read(cx).busy(cx) {
+            self.tab = Tab::Shortcuts;
+            cx.notify();
+            return false;
+        }
+        if self.blocks_close(cx) {
+            self.tab = Tab::General;
             self.confirming = true;
             self.effort_open = false;
             self.model_open = None;
@@ -167,13 +224,58 @@ impl Settings {
             true
         }
     }
+    pub fn blocks_close(&self, cx: &App) -> bool {
+        self.busy || self.dirty(cx) || self.shortcuts.read(cx).busy(cx)
+    }
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.visible = true;
+        if self.tab == Tab::Shortcuts {
+            self.shortcuts
+                .update(cx, |panel, cx| panel.focus(window, cx));
+        } else if let Some(handle) = self.handles(cx).first() {
+            window.focus(handle);
+        }
+    }
+    pub fn deactivate(&mut self, cx: &mut Context<Self>) {
+        self.visible = false;
+        self.dismiss_transients(cx);
+    }
+    fn dismiss_transients(&mut self, cx: &mut Context<Self>) {
+        self.shortcuts
+            .update(cx, crate::shortcuts::Shortcuts::deactivate);
+        self.effort_open = false;
+        self.model_open = None;
+    }
+    fn switch_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.deactivate(cx);
+        self.tab = tab;
+        self.focus(window, cx);
+        cx.notify();
+    }
+    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.deactivate(cx);
+        let intent = std::mem::replace(&mut self.close_intent, CloseIntent::Settings);
+        if intent == CloseIntent::Quit {
+            cx.defer(quit);
+        } else if intent == CloseIntent::Window {
+            let handle = window.window_handle();
+            cx.defer(move |cx| {
+                if !crate::root::keep_drafts(cx) {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+            });
+        } else if self.embedded {
+            cx.emit(Closed);
+        } else {
+            window.remove_window();
+        }
+    }
     fn discard_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.busy {
-            if self.quit_pending {
-                cx.quit();
-            } else {
-                window.remove_window();
+            if let Some(snapshot) = self.snapshot.clone() {
+                self.finish(Ok(snapshot), cx);
             }
+            self.finish_close(window, cx);
             cx.notify();
         }
     }
@@ -220,9 +322,24 @@ impl Settings {
         if self.snapshot.is_some() && self.dirty(cx) {
             h.push(self.controls[1].clone());
         }
+        h.extend([self.controls[10].clone(), self.controls[11].clone()]);
+        if self.embedded {
+            h.push(self.controls[12].clone());
+        }
         h
     }
     fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == Tab::Shortcuts {
+            if self
+                .shortcuts
+                .update(cx, |panel, cx| panel.capture_recorded_key(event, cx))
+            {
+                cx.stop_propagation();
+                return;
+            }
+            self.header_key(event, window, cx);
+            return;
+        }
         let key = event.keystroke.key.as_str();
         if event.keystroke.modifiers.platform && key == "s" {
             self.save(cx);
@@ -286,7 +403,7 @@ impl Settings {
             self.activate_focused(window, cx);
         } else if key == "escape" {
             self.confirming = false;
-            self.quit_pending = false;
+            self.close_intent = CloseIntent::Settings;
             self.sync_enabled(cx);
             if let Some(handle) = self.handles(cx).first() {
                 window.focus(handle);
@@ -314,6 +431,10 @@ impl Settings {
         cx.stop_propagation();
     }
     fn activate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i >= 10 {
+            self.activate_header(i, window, cx);
+            return;
+        }
         if !self
             .controls
             .get(i)
@@ -327,7 +448,7 @@ impl Settings {
             2 => self.load(cx),
             3 => {
                 if self.allow_close(cx) {
-                    window.remove_window();
+                    self.finish_close(window, cx);
                 }
             }
             4 | 6 => self.open_model(if i == 4 { 0 } else { 2 }, window, cx),
@@ -341,7 +462,7 @@ impl Settings {
             }
             7 => {
                 self.confirming = false;
-                self.quit_pending = false;
+                self.close_intent = CloseIntent::Settings;
                 self.sync_enabled(cx);
                 window.focus(&self.controls[4]);
             }
@@ -476,7 +597,8 @@ impl Settings {
                 self.snapshot = Some(snapshot);
                 self.status.clear();
                 self.conflict = false;
-                self.confirming = self.quit_pending && !self.close_after_save;
+                self.confirming =
+                    self.close_intent != CloseIntent::Settings && !self.close_after_save;
             }
             Err(e) => self.status = e,
         }
@@ -495,7 +617,7 @@ impl Settings {
             self.status = e;
             self.close_after_save = false;
             self.confirming = false;
-            self.quit_pending = false;
+            self.close_intent = CloseIntent::Settings;
             self.sync_enabled(cx);
             cx.emit(SettingsEvent::RestoreFocus);
             cx.notify();
@@ -523,7 +645,7 @@ impl Settings {
                         this.close_after_save = false;
                         this.status = error;
                         this.confirming = false;
-                        this.quit_pending = false;
+                        this.close_intent = CloseIntent::Settings;
                         this.sync_enabled(cx);
                         cx.emit(SettingsEvent::RestoreFocus);
                     }
@@ -535,6 +657,86 @@ impl Settings {
     }
 }
 impl Settings {
+    fn activate_header(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match i {
+            10 => self.switch_tab(Tab::General, window, cx),
+            11 if !self.confirming => {
+                self.switch_tab(Tab::Shortcuts, window, cx);
+                window.focus(&self.controls[11]);
+            }
+            12 if self.allow_close(cx) => self.finish_close(window, cx),
+            _ => {}
+        }
+    }
+    fn header_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        if key == "tab"
+            && event.keystroke.modifiers.shift
+            && self.shortcuts.read(cx).search_focused(window, cx)
+        {
+            window.focus(&self.controls[if self.embedded { 12 } else { 11 }]);
+            cx.stop_propagation();
+            return;
+        }
+        let Some(i) = (10..13).find(|i| self.controls[*i].is_focused(window)) else {
+            return;
+        };
+        match key {
+            "enter" | "space" => self.activate_header(i, window, cx),
+            "tab" if event.keystroke.modifiers.shift => {
+                let previous = if i == 10 {
+                    if self.embedded { 12 } else { 11 }
+                } else {
+                    i - 1
+                };
+                window.focus(&self.controls[previous]);
+            }
+            "tab" if i == 10 || (i == 11 && self.embedded) => {
+                window.focus(&self.controls[i + 1]);
+            }
+            "tab" => self.focus(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex_none()
+            .px_8()
+            .py_3()
+            .when(self.embedded, |s| {
+                s.pt(px(crate::layout::Panes::chrome_inset(cx)))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(self.embedded, |s| {
+                        s.child(self.button(12, "Back", true, cx))
+                    })
+                    .child(div().text_size(px(18.)).child("Settings")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .mt_3()
+                    .child(
+                        self.button(10, "General", true, cx)
+                            .when(self.tab == Tab::General, |s| s.bg(theme::selected())),
+                    )
+                    .child(
+                        self.button(11, "Shortcuts", !self.confirming, cx)
+                            .when(self.tab == Tab::Shortcuts, |s| s.bg(theme::selected())),
+                    ),
+            )
+    }
     fn button(
         &self,
         id: usize,
@@ -713,7 +915,7 @@ impl Settings {
                 div()
                     .id(("model-options", field))
                     .min_h_0()
-                    .max_h((self.menu_height - px(88.)).max(px(24.)))
+                    .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.model_scroll)
                     .children(options.enumerate().map(|(index, label)| {
@@ -848,11 +1050,11 @@ impl Settings {
             .track_scroll(&self.scroll)
             .child(
                 div()
-                    .p_8()
-                    .pt_5()
+                    .px_8()
+                    .py_3()
                     .flex()
                     .flex_col()
-                    .gap_6()
+                    .gap_4()
                     .child(
                         div()
                             .flex()
@@ -867,7 +1069,7 @@ impl Settings {
                     )
                     .child(
                         div()
-                            .pt_6()
+                            .pt_4()
                             .border_t_1()
                             .border_color(theme::border())
                             .flex()
@@ -1015,8 +1217,46 @@ impl Render for Settings {
             .flex()
             .flex_col()
             .capture_key_down(cx.listener(Self::key))
-            .child(self.form_body(cx))
-            .child(self.footer(cx))
+            .capture_action(
+                cx.listener(|this, _: &crate::editor::Complete, window, cx| {
+                    if this.tab == Tab::General {
+                        if !this.model_menu_key("tab", window, cx) {
+                            this.focus_next(false, window, cx);
+                        }
+                    } else {
+                        cx.propagate();
+                    }
+                }),
+            )
+            .capture_action(cx.listener(|this, _: &crate::editor::Send, window, cx| {
+                if !this.model_menu_key("enter", window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .capture_action(
+                cx.listener(|this, _: &crate::editor::Interrupt, window, cx| {
+                    if !this.model_menu_key("escape", window, cx) {
+                        cx.propagate();
+                    }
+                }),
+            )
+            .capture_action(cx.listener(|this, _: &crate::editor::Up, window, cx| {
+                if !this.model_menu_key("up", window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &crate::editor::Down, window, cx| {
+                if !this.model_menu_key("down", window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .child(self.header(cx))
+            .when(self.tab == Tab::General, |s| {
+                s.child(self.form_body(cx)).child(self.footer(cx))
+            })
+            .when(self.tab == Tab::Shortcuts, |s| {
+                s.child(self.shortcuts.clone())
+            })
     }
 }
 
@@ -1046,6 +1286,128 @@ mod tests {
         (view, cx, path)
     }
     #[gpui::test]
+    fn embedded_cancel_emits_closed_without_removing_window(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(Settings::embedded);
+        cx.run_until_parked();
+        let closed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let observed = closed.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, _: &Closed, _| {
+                observed.set(observed.get() + 1);
+            })
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| this.activate(3, window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(closed.get(), 1);
+        cx.cx.update(|cx| assert_eq!(cx.windows().len(), 1));
+    }
+    #[gpui::test]
+    fn switching_tabs_preserves_general_and_guards_hidden_dirty_quit(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        cx.simulate_input("retained-model");
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.switch_tab(Tab::Shortcuts, window, cx);
+                this.deactivate(cx);
+                assert_eq!(this.form(cx).model, "retained-model");
+                assert!(this.blocks_close(cx));
+                assert!(!this.request_quit(cx));
+                assert!(this.tab == Tab::General);
+                assert!(this.confirming);
+                this.focus(window, cx);
+                assert!(this.controls[7].is_focused(window));
+                this.activate(7, window, cx);
+                this.switch_tab(Tab::Shortcuts, window, cx);
+                this.switch_tab(Tab::General, window, cx);
+                assert_eq!(this.form(cx).model, "retained-model");
+                assert!(this.controls[4].is_focused(window));
+            });
+        });
+    }
+    #[gpui::test]
+    fn window_close_discard_preserves_other_window(cx: &mut TestAppContext) {
+        window_close_preserves_other_window(cx, false);
+    }
+    #[gpui::test]
+    fn window_close_save_preserves_other_window(cx: &mut TestAppContext) {
+        window_close_preserves_other_window(cx, true);
+    }
+    fn window_close_preserves_other_window(cx: &mut TestAppContext, save: bool) {
+        let (other, _) = cx.add_window_view(Settings::new);
+        let (view, cx, path) = fixture(cx);
+        cx.simulate_input("unsaved");
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.embedded = true;
+                assert!(!this.request_window_close(cx));
+                assert!(this.close_intent == CloseIntent::Window);
+                this.activate(if save { 9 } else { 8 }, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.cx.update(|cx| {
+            assert_eq!(cx.windows().len(), 1);
+            assert!(!other.read(cx).busy);
+        });
+        if save {
+            assert_eq!(store::load(path.clone()).unwrap().form.model, "unsaved");
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn shortcuts_keyboard_traverses_header_and_returns_from_search(cx: &mut TestAppContext) {
+        let (view, cx, _) = fixture(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| this.activate_header(11, window, cx));
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[10].is_focused(window)));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[11].is_focused(window)));
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            assert!(view.read(cx).shortcuts.read(cx).search_focused(window, cx));
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| assert!(view.read(cx).controls[11].is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn hidden_save_failure_preserves_focus(cx: &mut TestAppContext) {
+        save_failure_preserves_focus(cx, false);
+    }
+    #[gpui::test]
+    fn shortcuts_save_failure_preserves_focus(cx: &mut TestAppContext) {
+        save_failure_preserves_focus(cx, true);
+    }
+    fn save_failure_preserves_focus(cx: &mut TestAppContext, shortcuts: bool) {
+        let (view, cx, path) = fixture(cx);
+        cx.simulate_input("unsaved");
+        std::fs::write(&path, "{}").unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.save(cx);
+                if shortcuts {
+                    this.activate_header(11, window, cx);
+                } else {
+                    this.deactivate(cx);
+                    window.focus(&this.controls[12]);
+                }
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let this = view.read(cx);
+            assert!(this.conflict);
+            assert!(this.controls[if shortcuts { 11 } else { 12 }].is_focused(window));
+        });
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[gpui::test]
     fn busy_closes_menus_and_rejects_stale_choices(cx: &mut TestAppContext) {
         let (view, cx, _) = fixture(cx);
         view.update(cx, |this, cx| {
@@ -1070,31 +1432,31 @@ mod tests {
         let (view, cx, _) = fixture(cx);
         cx.simulate_input("unsaved");
         view.update(cx, |this, cx| {
-            assert!(!this.allow_quit(cx));
+            assert!(!this.request_quit(cx));
             assert!(this.confirming);
-            assert!(this.quit_pending);
+            assert!(this.close_intent == CloseIntent::Quit);
         });
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.activate(7, window, cx);
-                assert!(!this.quit_pending);
+                assert!(this.close_intent == CloseIntent::Settings);
                 assert!(!this.confirming);
                 this.set_busy(true, cx);
-                assert!(!this.allow_quit(cx));
+                assert!(!this.request_quit(cx));
                 this.finish(
                     store::load(this.snapshot.as_ref().unwrap().path.clone()),
                     cx,
                 );
                 assert!(this.confirming);
                 this.activate(7, window, cx);
-                assert!(this.allow_quit(cx));
+                assert!(this.request_quit(cx));
             });
         });
     }
     #[gpui::test]
     fn default_window_fits_all_settings_without_scrolling(cx: &mut TestAppContext) {
         let (view, cx, _) = fixture(cx);
-        cx.simulate_resize(size(px(580.), px(520.)));
+        cx.simulate_resize(size(px(580.), px(580.)));
         view.update(cx, |this, cx| {
             this.model_open = None;
             cx.notify();
@@ -1213,7 +1575,8 @@ mod tests {
         let saved = store::load(path.clone()).unwrap();
         assert_eq!(saved.form.model, "keyboard-model");
         assert!(saved.form.off);
-        cx.simulate_keystrokes("shift-tab shift-tab enter");
+        // saving removes the save control; reverse past both tab headers and cancel.
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab enter");
         view.update(cx, |this, _| assert!(!this.off));
         cx.simulate_keystrokes("shift-tab");
         cx.update(|window, cx| {
@@ -1385,7 +1748,12 @@ mod tests {
             this.finish(Err("Cannot read settings".into()), cx);
             assert_eq!(
                 this.handles(cx),
-                vec![this.controls[2].clone(), this.controls[3].clone()]
+                vec![
+                    this.controls[2].clone(),
+                    this.controls[3].clone(),
+                    this.controls[10].clone(),
+                    this.controls[11].clone(),
+                ]
             );
         });
         cx.simulate_input("blocked");

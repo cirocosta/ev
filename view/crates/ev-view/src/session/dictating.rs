@@ -333,6 +333,31 @@ impl SessionView {
 }
 
 #[cfg(test)]
+impl SessionView {
+    pub(crate) fn test_start_dictation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::sync::Arc<std::sync::Mutex<dictation::Updates>> {
+        let (helper, output) = dictation::Helper::fixture();
+        self.editor
+            .update(cx, |editor, cx| editor.set_text("original", cx));
+        self.focus_box(window, cx);
+        self.start_dictation_with(window, cx, || (helper, async_channel::bounded(1).1));
+        assert!(self.dictating());
+        output
+    }
+
+    pub(crate) fn test_dictation_woke(&mut self, cx: &mut Context<Self>) -> bool {
+        self.dictation_woke(self.dictation_generation, cx)
+    }
+
+    pub(crate) fn test_dictation_text<'a>(&'a self, cx: &'a gpui::App) -> &'a str {
+        self.editor.read(cx).text()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};

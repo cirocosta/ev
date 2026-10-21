@@ -527,7 +527,7 @@ impl Root {
             .on_click(cx.listener(move |root, _, _, cx| {
                 root.hide_card(cx);
                 if let Some(client) = client.clone() {
-                    root.select(machine.clone(), id.clone(), client, cx);
+                    root.navigate_session(machine.clone(), id.clone(), client, cx);
                 }
             }))
             .child(attention::dot(mark, Some(&self.spots)))

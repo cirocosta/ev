@@ -1158,7 +1158,58 @@ own environment and defaults; automatic project placement is not used. Setup
 errors stay on the page for retry with the same machine and path. Cluster
 navigation remains available in both flows.
 
+### Settings
+
+Choose **Settings...** in the app menu (Cmd-, by default). Settings opens
+in the main pane with **General** and **Shortcuts** tabs. Switching tabs
+keeps unsaved General edits. **Back** returns to your previous page without
+dropping the session, message draft, or file-editing work; unsaved General
+changes prompt you to choose **Save**, **Discard**, or **Keep editing**
+before leaving.
+
+**General** sets the local server's model and effort defaults for new
+sessions, plus automatic background updates, their model, and runs per
+hour. **Save** writes `~/.ev/settings.json` (`$EV_HOME/settings.json` when
+set). Restart the local server to apply these settings; this does not
+configure servers on other machines.
+
+**Shortcuts** customizes the actions below. Use **Search shortcuts** to
+filter by action name, action ID, or current binding.
+
+1. Choose **Record** beside an action.
+2. Press one key combination to capture a candidate.
+3. Choose **Save** to apply it, or **Cancel** to keep the current binding.
+
+Recording alone does not change the binding. Escape can be recorded; use
+**Cancel** to abandon a candidate. Leaving the tab or Settings cancels
+recording. **Clear** immediately saves an unbound action; **Reset**
+immediately restores and saves that action's default. Conflicting or
+reserved bindings show an error instead of replacing the active shortcuts.
+
+| Group | Configurable actions (default keys) |
+|---|---|
+| Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Inspector (Cmd-Shift-I), Start or End Voice (Cmd-Shift-V) |
+| Composer | Send Message (Enter), Queue Message (Cmd-Enter), Insert Newline (Shift-Enter), Interrupt Turn (Esc) |
+
+Shortcuts accept one keystroke with optional modifiers, not multi-stroke
+sequences. They apply only inside ev-view, not as OS-wide hotkeys. Composer
+bindings apply to the session message box, not other text fields. Text
+editing shortcuts, the file editor's Vim-style commands, conversation-tab
+navigation (Ctrl-Tab and Ctrl-Shift-Tab), and hold-left-Option-Space dictation
+remain fixed. Application bindings require Command or Control; printable Composer
+bindings also require Command or Control to protect typing.
+
+Saved shortcuts take effect without a server restart and live locally in
+`$EV_STATE/view-shortcuts.json` (default
+`~/.local/state/ev/view-shortcuts.json`), separate from server settings.
+They apply to the viewer even when the session runs on another machine.
+If loading or saving fails, correct the reported problem and use
+**Retry / Reload**.
+
 ### Keys
+
+These are the default viewer keys. Change the supported actions in
+[Settings](#settings); other bindings remain fixed.
 
 | Key | Action |
 |---|---|

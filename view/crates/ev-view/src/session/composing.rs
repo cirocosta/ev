@@ -161,7 +161,7 @@ impl SessionView {
                 self.confirm = Some(Confirm::Send);
                 self.notice = Some(has_control(
                     who,
-                    "Press Enter again to take control and send.",
+                    &crate::shortcuts::hints::takeover("composer.send", "send", "Click Send", cx),
                 ));
                 cx.notify();
                 return;
@@ -362,7 +362,10 @@ impl SessionView {
                 self.pick_slash(self.slash.at, cx);
             }
             EditorEvent::Send | EditorEvent::Queue => {
-                self.notice = Some("No command matches; Esc clears the box".into());
+                self.notice = Some(format!(
+                    "No command matches; {}",
+                    crate::shortcuts::hints::clear(cx)
+                ));
             }
             _ => {}
         }
@@ -432,7 +435,7 @@ impl SessionView {
             };
             self.notice = Some(has_control(
                 who,
-                &format!("Press Enter again to take control and {what}."),
+                &crate::shortcuts::hints::takeover("composer.send", what, "Click Send", cx),
             ));
             return;
         }
@@ -596,9 +599,10 @@ impl SessionView {
             empty: empty || self.dictation.is_some(),
             dictating: self.dictation.is_some(),
         }
-        .render(Box::new(
-            cx.listener(|view, _, _, cx| view.send(false, true, cx)),
-        ))
+        .render(
+            Box::new(cx.listener(|view, _, _, cx| view.send(false, true, cx))),
+            cx,
+        )
     }
 }
 

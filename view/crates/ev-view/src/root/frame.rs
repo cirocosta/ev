@@ -15,10 +15,11 @@ impl Render for Root {
         crate::perf::frame_start();
         let _trace = crate::perf::span(c"root");
         theme::set_appearance(window.appearance());
-        self.focus_pending_composer(window, cx);
-        if crate::layout::show_tabs(!self.tabs.is_empty()) {
+        if crate::layout::show_tabs(!self.settings.visible && !self.tabs.is_empty()) {
             self.redraw_bars(cx);
         }
+        self.prepare_settings(window, cx);
+        self.focus_pending_composer(window, cx);
         let main = self.conversation_pane(window, cx);
         let width = crate::layout::Panes::sidebar_width(cx);
         let mut style = StyleRefinement::default();
@@ -34,11 +35,9 @@ impl Render for Root {
         self.show_meter(cx);
         div()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|root, _: &crate::Quit, _, cx| {
-                if !root.keep_drafts(cx) {
-                    // the settings window may hold unsaved edits too.
-                    crate::settings::quit(cx);
-                }
+            .on_action(cx.listener(|_, _: &crate::Quit, _, cx| {
+                // the centralized guard updates Root, after this listener releases it.
+                cx.defer(crate::settings::quit);
             }))
             .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
                 root.next_needing_you(cx);
@@ -51,13 +50,18 @@ impl Render for Root {
             // the session view takes it while it holds the focus.
             .on_action(
                 cx.listener(|root, _: &crate::session::ToggleChanges, window, cx| {
-                    if let Some(session) = &root.session {
+                    if let Some(session) = root.session.as_ref().filter(|_| !root.settings.visible)
+                    {
                         session.update(cx, |v, cx| v.toggle_changes(window, cx));
                     }
                 }),
             )
             .on_action(cx.listener(|root, _: &crate::voice::ToggleVoice, _, cx| {
-                if let Some(session) = root.session.as_ref().filter(|_| root.page.is_none()) {
+                if let Some(session) = root
+                    .session
+                    .as_ref()
+                    .filter(|_| root.page.is_none() && !root.settings.visible)
+                {
                     session.update(cx, crate::session::SessionView::toggle_voice);
                 }
             }))
@@ -110,6 +114,10 @@ impl Root {
     /// Draws the cached page or session again, whose top bar left room for
     /// the window's controls before the tabs took them, or the reverse.
     fn redraw_bars(&self, cx: &mut Context<Self>) {
+        if let Some(settings) = &self.settings.view {
+            let app: &mut gpui::App = cx;
+            app.notify(settings.entity_id());
+        }
         let shown = match (&self.page, &self.session) {
             (Some(page), _) => Some(page.view().entity_id()),
             (None, Some(session)) => Some(session.entity_id()),
@@ -123,7 +131,7 @@ impl Root {
 
     fn conversation_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let view = self.main_view();
-        if self.tabs.is_empty() {
+        if self.settings.visible || self.tabs.is_empty() {
             return main_pane(view).h_full().into_any_element();
         }
         div()
@@ -138,6 +146,11 @@ impl Root {
     }
 
     fn main_view(&self) -> AnyElement {
+        if self.settings.visible
+            && let Some(view) = &self.settings.view
+        {
+            return cached(view.clone().into());
+        }
         let view = match (&self.page, &self.session) {
             (Some(page), _) => Some(cached(page.view())),
             // GPUI draws every view under a cached view that draws again,
@@ -154,6 +167,9 @@ impl Root {
     /// Focuses the box a setup asked for, if its view still shows: a
     /// setup that finished out of sight takes no focus.
     pub(super) fn focus_pending_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.visible {
+            return;
+        }
         let Some(target) = self.composer_focus.take() else {
             return;
         };
@@ -174,18 +190,20 @@ impl Root {
     fn show_meter(&self, cx: &Context<Self>) {
         let Some(hub) = &self.voice else { return };
         let voice = hub.read(cx);
-        let dictating = self.page.is_none()
+        let dictating = !self.settings.visible
+            && self.page.is_none()
             && self
                 .session
                 .as_ref()
                 .is_some_and(|session| session.read(cx).dictating());
-        let shown = dictating
-            || self.page.is_none()
-                && voice.state.attached()
-                && self
-                    .selected
-                    .as_ref()
-                    .is_some_and(|(_, id)| *id == voice.state.session);
+        let shown = !self.settings.visible
+            && (dictating
+                || self.page.is_none()
+                    && voice.state.attached()
+                    && self
+                        .selected
+                        .as_ref()
+                        .is_some_and(|(_, id)| *id == voice.state.session));
         let meter = voice.meter.read(cx);
         meter.visible.set(shown);
         meter.single.set(dictating);

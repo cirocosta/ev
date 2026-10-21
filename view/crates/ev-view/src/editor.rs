@@ -86,10 +86,10 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-cmd-left", SelectLineStart, c),
         KeyBinding::new("shift-cmd-right", SelectLineEnd, c),
         KeyBinding::new("cmd-a", SelectAll, c),
-        KeyBinding::new("shift-enter", Newline, c),
-        KeyBinding::new("enter", Send, c),
-        KeyBinding::new("cmd-enter", Queue, c),
-        KeyBinding::new("escape", Interrupt, c),
+        KeyBinding::new("shift-enter", Newline, Some("Editor && !Composer")),
+        KeyBinding::new("enter", Send, Some("Editor && !Composer")),
+        KeyBinding::new("cmd-enter", Queue, Some("Editor && !Composer")),
+        KeyBinding::new("escape", Interrupt, Some("Editor && !Composer")),
         KeyBinding::new("tab", Complete, c),
         KeyBinding::new("cmd-v", Paste, c),
         KeyBinding::new("cmd-x", Cut, c),
@@ -126,6 +126,7 @@ enum Editing {
 }
 
 pub struct Editor {
+    key_context: &'static str,
     lines: Lines,
     editing: Editing,
     focus: FocusHandle,
@@ -161,6 +162,7 @@ impl Focusable for Editor {
 impl Editor {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
+            key_context: CONTEXT,
             lines: Lines::Multiple,
             editing: Editing::Enabled,
             focus: cx.focus_handle(),
@@ -179,7 +181,13 @@ impl Editor {
         }
     }
 
-    /// Rejects newlines from typing, paste, and input methods.
+    /// uses the customizable composer commands instead of legacy submit keys.
+    pub fn composer(mut self) -> Self {
+        self.key_context = "Editor Composer";
+        self
+    }
+
+    /// rejects newlines from typing, paste, and input methods.
     pub fn single_line(mut self) -> Self {
         self.lines = Lines::Single;
         self
@@ -1113,7 +1121,7 @@ impl Element for EditorElement {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .key_context(CONTEXT)
+            .key_context(self.key_context)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
