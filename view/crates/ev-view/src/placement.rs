@@ -312,22 +312,27 @@ pub fn all(machines: &[MachineSessions], preferred: &HashMap<String, String>) ->
 }
 
 /// Each project's session directory per machine, by the newest session
-/// there, preferring a live one's.
+/// there, preferring a live one's. Subagents run in workspaces of their
+/// own, often long idle, so their directories count only on machines
+/// where the reader started no session of the project.
 fn session_dirs<'a>(all: &[Entry<'a>], keys: &Keys) -> Vec<(String, Checkouts<'a>)> {
     let mut found: Vec<(String, Checkouts)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
-    for &(machine, s) in all {
-        let key = keys.of(s);
-        let i = *index.entry(key.clone()).or_insert_with(|| {
-            found.push((key, Vec::new()));
-            found.len() - 1
-        });
-        let list = &mut found[i].1;
-        let live = !archived(s);
-        match list.iter_mut().find(|c| c.0 == machine) {
-            Some(c) if live && !c.2 => *c = (machine, s.cwd.as_str(), true),
-            Some(_) => {}
-            None => list.push((machine, s.cwd.as_str(), live)),
+    for pass in 0..2 {
+        let own = pass == 0;
+        for &(machine, s) in all.iter().filter(|(_, s)| s.parent.is_none() == own) {
+            let key = keys.of(s);
+            let i = *index.entry(key.clone()).or_insert_with(|| {
+                found.push((key, Vec::new()));
+                found.len() - 1
+            });
+            let list = &mut found[i].1;
+            let live = !archived(s);
+            match list.iter_mut().find(|c| c.0 == machine) {
+                Some(c) if own && live && !c.2 => *c = (machine, s.cwd.as_str(), true),
+                Some(_) => {}
+                None => list.push((machine, s.cwd.as_str(), live)),
+            }
         }
     }
     found
@@ -437,6 +442,42 @@ mod tests {
             .iter()
             .map(|c| (c.machine.as_str(), c.why))
             .collect()
+    }
+
+    // #323: a newer, idle subagent workspace must not become the place a
+    // new session starts.
+    #[test]
+    fn subagent_workspaces_never_win_over_the_readers_directory() {
+        let session = |id: &str, cwd: &str, ended: i64, parent: bool| {
+            let mut s: ev_client::SessionInfo = serde_json::from_value(serde_json::json!({
+                "id": id, "cwd": cwd, "repo": "host/repo", "status": "idle",
+                "updated": crate::root::fixture::at(ended),
+            }))
+            .unwrap();
+            if parent {
+                s.parent =
+                    serde_json::from_value(serde_json::json!({"session": "own", "call": "c"}))
+                        .unwrap();
+            }
+            s
+        };
+        let machines = crate::root::fixture::listing(
+            [
+                session("own", "/home/me/repo", 50, false),
+                session("child", "/home/me/workspaces/review-b", 5, true),
+            ]
+            .into_iter(),
+        );
+        let p = all(&machines, &HashMap::new());
+        let choice = p.projects["host/repo"].auto().unwrap();
+        assert_eq!(choice.cwd.as_deref(), Some("/home/me/repo"));
+        // with only subagents, their directory is still better than none.
+        let machines = crate::root::fixture::listing(
+            [session("child", "/home/me/workspaces/review-b", 5, true)].into_iter(),
+        );
+        let p = all(&machines, &HashMap::new());
+        let choice = p.projects["host/repo"].auto().unwrap();
+        assert_eq!(choice.cwd.as_deref(), Some("/home/me/workspaces/review-b"));
     }
 
     #[test]
