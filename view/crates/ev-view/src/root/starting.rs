@@ -1,7 +1,7 @@
 //! New sessions while their server prepares them: a page where the
 //! reader writes the first message at once, and the request behind it,
-//! which the reader retries under one ID, or discards. Nothing here
-//! deletes what a server made.
+//! which the reader retries under one ID (a corrected directory takes a
+//! new one), or discards. Nothing here deletes what a server made.
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -56,6 +56,7 @@ pub(super) enum Plan {
 
 /// A new session on its way, under the ID the server will give it.
 pub(super) struct Setup {
+    /// The setup's key: the first request's session ID.
     pub(super) id: String,
     pub(super) title: String,
     pub(super) state: State,
@@ -82,42 +83,85 @@ impl Drop for Setup {
 /// first message.
 pub(super) struct Starting {
     pub(super) editor: Entity<Editor>,
+    /// The directory of a plain setup, which the reader may correct
+    /// while `path_open`.
+    path: Option<Entity<Editor>>,
+    /// Whether the request failed before a session existed, so a retry
+    /// may go to another directory.
+    path_open: bool,
     title: String,
     state: State,
     /// What setup does now, or why it stopped.
     status: String,
     /// The first message, sent with its id once the session exists.
     queued: Option<Input>,
-    _editor: Subscription,
+    _editors: Vec<Subscription>,
 }
 
 impl EventEmitter<Action> for Starting {}
 
 impl Starting {
-    fn new(title: String, cx: &mut Context<Self>) -> Self {
+    fn new(title: String, path: Option<&str>, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| Editor::new("Write the first message", cx));
-        let subscription = cx.subscribe(&editor, |view, _, event, cx| {
+        let mut subscriptions = vec![cx.subscribe(&editor, |view, _, event, cx| {
             if matches!(event, EditorEvent::Send | EditorEvent::Queue) {
                 view.queue(cx);
             }
+        })];
+        let path = path.map(|path| {
+            let field = cx.new(|cx| {
+                let mut field = Editor::new("Absolute path on the machine", cx).single_line();
+                field.set_text(path, cx);
+                field
+            });
+            subscriptions.push(cx.subscribe(&field, |_, _, event, cx| {
+                if matches!(event, EditorEvent::Send) {
+                    cx.emit(Action::Retry);
+                }
+            }));
+            field
         });
         Self {
             editor,
+            path,
+            path_open: false,
             title,
             state: State::Running,
             status: String::new(),
             queued: None,
-            _editor: subscription,
+            _editors: subscriptions,
         }
     }
 
+    /// Focuses the directory while the reader may correct it and has not
+    /// begun the first message; else the box.
     pub(super) fn focus(&self, window: &mut Window, cx: &App) {
-        self.editor.read(cx).focus_handle(cx).focus(window);
+        let editor = match self.path_field() {
+            Some(path) if self.editor.read(cx).text().is_empty() => path,
+            _ => &self.editor,
+        };
+        editor.read(cx).focus_handle(cx).focus(window);
     }
 
     fn set(&mut self, state: State, status: &str, cx: &mut Context<Self>) {
         self.state = state;
+        self.path_open &= state == State::Failed;
         status.clone_into(&mut self.status);
+        cx.notify();
+    }
+
+    fn path_field(&self) -> Option<&Entity<Editor>> {
+        self.path.as_ref().filter(|_| self.path_open)
+    }
+
+    /// The directory the reader left in the field, while they may
+    /// correct it.
+    fn edited_path(&self, cx: &App) -> Option<String> {
+        Some(self.path_field()?.read(cx).text().to_owned())
+    }
+
+    fn retitle(&mut self, title: &str, cx: &mut Context<Self>) {
+        title.clone_into(&mut self.title);
         cx.notify();
     }
 
@@ -261,6 +305,13 @@ impl Render for Starting {
                             .debug_selector(|| "setup-status-column".into())
                             .gap_1()
                             .child(status)
+                            .children(self.path_field().map(|path| {
+                                div()
+                                    .debug_selector(|| "setup-path".into())
+                                    .pt_2()
+                                    .pb_1()
+                                    .child(crate::routines::input(path, 32.))
+                            }))
                             .child(self.actions(cx)),
                     ),
             )
@@ -278,6 +329,11 @@ impl Render for Starting {
                     ),
             ))
     }
+}
+
+/// The title of a setup of a session in `cwd` on `machine`.
+fn plain_title(cwd: &str, machine: &str) -> String {
+    format!("New session in {} on {machine}", super::project_name(cwd))
 }
 
 /// One attempt, off the window's thread: the plan with what it pinned,
@@ -360,20 +416,19 @@ impl Root {
         plan: Plan,
         cx: &mut Context<Self>,
     ) {
-        let (id, title) = match &plan {
+        let (id, title, path) = match &plan {
             Plan::Plain(create) => (
                 create.id.clone(),
-                format!(
-                    "New session in {} on {machine}",
-                    super::project_name(&create.cwd)
-                ),
+                plain_title(&create.cwd, &machine),
+                Some(create.cwd.as_str()),
             ),
             Plan::Project { target, .. } => (
                 ev_client::new_input_id(),
                 format!("New {} session on {machine}", target.alias),
+                None,
             ),
         };
-        let view = cx.new(|cx| Starting::new(title.clone(), cx));
+        let view = cx.new(|cx| Starting::new(title.clone(), path, cx));
         self.setups.push(Setup {
             id: id.clone(),
             title,
@@ -445,6 +500,13 @@ impl Root {
             self.send_first(id, cx);
             return;
         }
+        if let Err(why) = self.take_path(id, cx) {
+            self.set_setup(id, State::Failed, &why, cx);
+            return;
+        }
+        let Some(setup) = self.setup(id) else {
+            return;
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         setup.cancel = Some(cancel.clone());
         let (client, plan) = (setup.client.clone(), setup.plan.clone());
@@ -510,8 +572,56 @@ impl Root {
                 }
                 self.send_first(id, cx);
             }
-            Err(why) => self.set_setup(id, State::Failed, &why, cx),
+            Err(why) => {
+                self.set_setup(id, State::Failed, &why, cx);
+                self.open_path(id, cx);
+            }
         }
+    }
+
+    /// Lets the reader correct the directory of a plain setup whose
+    /// request failed, in place, focused if its page shows.
+    fn open_path(&mut self, id: &str, cx: &mut Context<Self>) {
+        let shows = self.shows_setup(id);
+        let Some(setup) = self.setup(id) else {
+            return;
+        };
+        let view = setup.view.clone();
+        let opened = view.update(cx, |v, cx| {
+            v.path_open = v.path.is_some();
+            cx.notify();
+            v.path_open
+        });
+        if opened && shows {
+            self.composer_focus = Some(view.entity_id());
+        }
+    }
+
+    /// Points a plain setup at the directory the reader corrected. A new
+    /// directory takes a new session ID: a session the failed request
+    /// made after all must not answer for it.
+    fn take_path(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let shows = self.shows_setup(id);
+        let Some(setup) = self.setup(id) else {
+            return Ok(());
+        };
+        let view = setup.view.clone();
+        let (Plan::Plain(create), Some(path)) = (&mut setup.plan, view.read(cx).edited_path(cx))
+        else {
+            return Ok(());
+        };
+        if path != create.cwd {
+            crate::directory_session::check_path(&path)?;
+            create.id = ev_client::new_input_id();
+            create.cwd = path;
+            setup.title = plain_title(&create.cwd, &setup.machine);
+            view.update(cx, |v, cx| v.retitle(&setup.title, cx));
+        }
+        // the field hides while the request runs; the box takes the keys.
+        if shows {
+            self.composer_focus = Some(view.entity_id());
+        }
+        Ok(())
     }
 
     /// Sends the first message of the session setup `id` made, unless its
@@ -730,7 +840,7 @@ mod tests {
 
     #[gpui::test]
     fn setup_status_and_composer_stay_centered(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, cx| Starting::new("New session".into(), cx));
+        let (_, cx) = cx.add_window_view(|_, cx| Starting::new("New session".into(), None, cx));
         for width in [1800., 700.] {
             cx.simulate_resize(gpui::size(px(width), px(800.)));
             cx.run_until_parked();
@@ -745,7 +855,7 @@ mod tests {
     #[test]
     fn queue_keeps_one_message_and_the_next_draft() {
         let mut cx = TestAppContext::single();
-        let view = cx.new(|cx| Starting::new("New session".into(), cx));
+        let view = cx.new(|cx| Starting::new("New session".into(), None, cx));
         view.update(&mut cx, |view, cx| {
             view.editor
                 .update(cx, |e, cx| e.set_text("/plan first", cx));
@@ -856,6 +966,121 @@ mod tests {
                 serde_json::json!({"id":"directory-id", "cwd":"/remote/work"})
             );
         }
+    }
+
+    fn path_of(root: &Root, cx: &App) -> Option<String> {
+        root.setups[0].view.read(cx).edited_path(cx)
+    }
+
+    #[gpui::test]
+    fn failed_directory_is_corrected_in_place(cx: &mut TestAppContext) {
+        let (client, task) = server(3, 400, "missing is not an absolute path of a directory");
+        let (root, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.start_setup("mac".into(), client, plain("first-id"), cx);
+            assert_eq!(path_of(root, cx), None, "no field while the request runs");
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                assert_eq!(root.setups[0].state, State::Failed);
+                assert_eq!(path_of(root, cx).as_deref(), Some("/w"));
+                root.focus_pending_composer(window, cx);
+                let view = root.setups[0].view.read(cx);
+                let path = view.path.as_ref().unwrap();
+                assert!(path.read(cx).focus_handle(cx).is_focused(window));
+                path.clone().update(cx, |e, cx| e.set_text("relative", cx));
+                root.run_setup("first-id", cx);
+                assert_eq!(root.setups[0].state, State::Failed);
+                assert!(root.setups[0].view.read(cx).status.contains("absolute"));
+                let path = root.setups[0].view.read(cx).path.clone().unwrap();
+                path.update(cx, |e, cx| e.set_text("/w2/fixed", cx));
+                root.run_setup("first-id", cx);
+                assert_eq!(path_of(root, cx), None, "the field hides while it runs");
+                assert_eq!(root.setups[0].title, "New session in w2/fixed on mac");
+                root.focus_pending_composer(window, cx);
+                let editor = root.setups[0].view.read(cx).editor.clone();
+                assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+            });
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            assert_eq!(path_of(root, cx).as_deref(), Some("/w2/fixed"));
+            root.run_setup("first-id", cx);
+        });
+        cx.run_until_parked();
+        let seen = task.join().unwrap();
+        let bodies: Vec<_> = seen
+            .iter()
+            .map(|(_, b)| (b["id"].clone(), b["cwd"].clone()))
+            .collect();
+        assert_eq!(bodies[0], ("first-id".into(), "/w".into()));
+        assert_eq!(bodies[1].1, "/w2/fixed");
+        assert_ne!(bodies[1].0, "first-id", "a new directory takes a new ID");
+        assert_eq!(bodies[2], bodies[1], "an unchanged retry keeps the ID");
+    }
+
+    #[gpui::test]
+    fn failed_directory_leaves_the_first_message_focused(cx: &mut TestAppContext) {
+        let (client, task) = server(1, 400, "missing");
+        let (root, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.start_setup("mac".into(), client, plain("a"), cx);
+            let editor = root.setups[0].view.read(cx).editor.clone();
+            editor.update(cx, |e, cx| e.set_text("half a mess", cx));
+        });
+        cx.run_until_parked();
+        task.join().unwrap();
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| {
+                assert!(path_of(root, cx).is_some());
+                root.focus_pending_composer(window, cx);
+                let editor = root.setups[0].view.read(cx).editor.clone();
+                assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn failed_first_message_keeps_the_directory_fixed(cx: &mut TestAppContext) {
+        let (client, task) = server(1, 200, MADE);
+        let (root, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.start_setup("mac".into(), client, plain("made"), cx);
+            type_and_queue(root, "made", "first", "", cx);
+            root.select("mac".into(), "other".into(), nowhere(), cx);
+        });
+        cx.run_until_parked();
+        task.join().unwrap();
+        root.update(cx, |root, cx| {
+            // the server is gone when the first message goes.
+            assert_eq!(root.setups[0].state, State::Failed);
+            assert_eq!(path_of(root, cx), None);
+        });
+    }
+
+    #[gpui::test]
+    fn project_setup_has_no_directory_to_correct(cx: &mut TestAppContext) {
+        let (root, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            let target = ConfiguredProject {
+                alias: "a".into(),
+                repository: "/r".into(),
+                base_branch: "main".into(),
+                repository_key: "r".into(),
+                endpoint_hash: "h".into(),
+            };
+            let plan = Plan::Project {
+                target,
+                request: None,
+            };
+            root.start_setup("mac".into(), nowhere(), plan, cx);
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            assert_eq!(root.setups[0].state, State::Failed);
+            assert_eq!(path_of(root, cx), None);
+        });
     }
 
     #[gpui::test]
