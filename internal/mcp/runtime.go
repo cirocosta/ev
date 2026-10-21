@@ -227,22 +227,17 @@ func (m *Manager) Search(ctx context.Context, query string) ([]Match, error) {
 	if err := m.load(ctx); err != nil {
 		return nil, err
 	}
-	matches := []Match{}
-	size := 2
+	documents := []searchDocument{}
+	browse := strings.TrimSpace(query) == ""
 	for _, name := range m.names() {
 		p := m.peers[name]
 		if err := m.ready(ctx, p); err != nil {
 			p.last = err
 			continue
 		}
-		additions, used := searchPeer(name, p.tools, query, 16<<10-size)
-		matches = append(matches, additions...)
-		size += used
+		documents = append(documents, searchDocuments(name, p.tools, browse)...)
 	}
-	sort.Slice(matches, func(i, j int) bool {
-		return matches[i].Server+"\x00"+matches[i].RemoteName < matches[j].Server+"\x00"+matches[j].RemoteName
-	})
-	return matches, ctx.Err()
+	return searchMatches(documents, query), ctx.Err()
 }
 
 func (m *Manager) names() []string {
@@ -474,36 +469,4 @@ func (m *Manager) selectionSize(spec llm.ToolSpec) int {
 		size += len(encoded) + 1
 	}
 	return size
-}
-
-func searchPeer(
-	name string,
-	tools map[string]llm.ToolSpec,
-	query string,
-	budget int,
-) ([]Match, int) {
-	out := []Match{}
-	size := 0
-	names := make([]string, 0, len(tools))
-	for n := range tools {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	for _, remote := range names {
-		spec := tools[remote]
-		if !strings.Contains(
-			strings.ToLower(name+" "+remote+" "+spec.Description),
-			strings.ToLower(query),
-		) {
-			continue
-		}
-		item := Match{name, remote, spec.Description}
-		b, _ := json.Marshal(item)
-		if size+len(b)+1 > budget {
-			continue
-		}
-		size += len(b) + 1
-		out = append(out, item)
-	}
-	return out, size
 }
