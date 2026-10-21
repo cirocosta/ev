@@ -313,3 +313,99 @@ fn machine_switch_preserves_draft_and_pending_state(cx: &mut TestAppContext) {
         }
     });
 }
+
+#[gpui::test]
+fn catalog_failed_load_is_not_empty_or_unsupported(cx: &mut TestAppContext) {
+    let (place, task) = server(500, r#"{"error":"catalog unavailable"}"#);
+    let (view, cx) = cx.add_window_view(|_, cx| ProjectManager::new(vec![place], cx));
+    cx.run_until_parked();
+    task.join().unwrap();
+    assert!(cx.debug_bounds("catalog-load-failed").is_some());
+    assert!(cx.debug_bounds("catalog-empty").is_none());
+    assert!(cx.debug_bounds("catalog-unsupported").is_none());
+    assert!(cx.debug_bounds("catalog-reload").is_some());
+    view.read_with(cx, |this, _| assert!(this.error.is_some()));
+}
+
+#[gpui::test]
+fn catalog_reload_failure_labels_retained_rows(cx: &mut TestAppContext) {
+    let (place, task) = server(500, r#"{"error":"catalog unavailable"}"#);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut manager = ProjectManager::new(Vec::new(), cx);
+        manager.places.push(place);
+        manager
+            .projects
+            .push(serde_json::from_str(PROJECT).unwrap());
+        manager.load(cx);
+        manager
+    });
+    cx.run_until_parked();
+    task.join().unwrap();
+    assert!(cx.debug_bounds("catalog-previous").is_some());
+    assert!(cx.debug_bounds("catalog-unsupported").is_none());
+    view.read_with(cx, |this, _| assert_eq!(this.projects.len(), 1));
+}
+
+#[gpui::test]
+fn catalog_ready_empty_explains_workspaces_above_creation(cx: &mut TestAppContext) {
+    let (_view, cx) = cx.add_window_view(|_, cx| {
+        let mut manager = ProjectManager::new(Vec::new(), cx);
+        manager.places.push(Place {
+            machine: "mac".into(),
+            client: Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
+            local: true,
+        });
+        manager.catalog = Catalog::Ready;
+        // validation errors must not turn a ready catalog into a load failure.
+        manager.error = Some("Enter an alias".into());
+        manager
+    });
+    cx.run_until_parked();
+    let empty = cx.debug_bounds("catalog-empty").unwrap();
+    let create = cx.debug_bounds("catalog-create").unwrap();
+    assert!(empty.bottom() <= create.top());
+    assert!(cx.debug_bounds("catalog-load-failed").is_none());
+}
+
+fn catalog_state_fixture(cx: &mut TestAppContext, state: Catalog, populated: bool) {
+    let (_view, cx) = cx.add_window_view(|_, cx| {
+        let mut manager = ProjectManager::new(Vec::new(), cx);
+        manager.places.push(Place {
+            machine: "mac".into(),
+            client: Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
+            local: true,
+        });
+        manager.catalog = state;
+        if populated {
+            manager
+                .projects
+                .push(serde_json::from_str(PROJECT).unwrap());
+        }
+        manager
+    });
+    cx.run_until_parked();
+    let selector = if state == Catalog::Loading {
+        "catalog-loading"
+    } else {
+        "catalog-unsupported"
+    };
+    assert!(cx.debug_bounds(selector).is_some());
+    assert!(cx.debug_bounds("catalog-empty").is_none());
+    assert!(cx.debug_bounds("catalog-create").is_none());
+    assert_eq!(cx.debug_bounds("catalog-rows").is_some(), populated);
+}
+
+#[gpui::test]
+fn catalog_loading_is_not_empty(cx: &mut TestAppContext) {
+    catalog_state_fixture(cx, Catalog::Loading, false);
+}
+
+#[gpui::test]
+fn catalog_unsupported_empty_offers_upgrade_not_creation(cx: &mut TestAppContext) {
+    catalog_state_fixture(cx, Catalog::Unsupported, false);
+}
+
+#[gpui::test]
+fn catalog_unsupported_populated_offers_upgrade_not_creation(cx: &mut TestAppContext) {
+    catalog_state_fixture(cx, Catalog::Unsupported, true);
+}

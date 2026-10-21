@@ -30,6 +30,7 @@ pub struct ProjectChanged {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Catalog {
     Loading,
+    Failed,
     Unsupported,
     Ready,
 }
@@ -127,7 +128,6 @@ impl ProjectManager {
                 if this.generation != generation {
                     return;
                 }
-                this.catalog = Catalog::Unsupported;
                 match result {
                     Ok((supported, mut projects)) => {
                         projects.sort_by(|a, b| a.alias.cmp(&b.alias));
@@ -141,7 +141,10 @@ impl ProjectManager {
                             Catalog::Unsupported
                         };
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) => {
+                        this.catalog = Catalog::Failed;
+                        this.error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -320,17 +323,18 @@ impl ProjectManager {
 
     /// The catalog as the machine page draws its tables.
     fn table(&self, locked: bool, cx: &mut Context<Self>) -> Div {
-        if self.projects.is_empty() {
-            return projects::note("No projects on this machine yet");
-        }
         let editable = !locked && self.catalog == Catalog::Ready;
-        let mut rows = div().flex().flex_col().child(
-            projects::header_row()
-                .child(projects::cell(160., "Alias"))
-                .child(projects::cell_flex("Repository"))
-                .child(projects::cell(140., "Base branch"))
-                .child(projects::cell(40., "")),
-        );
+        let mut rows = div()
+            .debug_selector(|| "catalog-rows".into())
+            .flex()
+            .flex_col()
+            .child(
+                projects::header_row()
+                    .child(projects::cell(160., "Alias"))
+                    .child(projects::cell_flex("Repository"))
+                    .child(projects::cell(140., "Base branch"))
+                    .child(projects::cell(40., "")),
+            );
         for (index, project) in self.projects.iter().enumerate() {
             let target = project.clone();
             rows = rows.child(
@@ -359,6 +363,42 @@ impl ProjectManager {
             );
         }
         rows
+    }
+
+    fn catalog_notice(&self) -> Div {
+        match self.catalog {
+            Catalog::Loading => {
+                projects::note("Loading projects...").debug_selector(|| "catalog-loading".into())
+            }
+            Catalog::Failed => {
+                let message = if self.projects.is_empty() {
+                    "Could not load projects. Check the server connection, then reload."
+                } else {
+                    "Could not reload projects. These are previously loaded projects, not the \
+                     current catalog. Check the server connection, then reload."
+                };
+                projects::note(message)
+                    .debug_selector(|| "catalog-load-failed".into())
+                    .when(!self.projects.is_empty(), |note| {
+                        note.child(
+                            div()
+                                .debug_selector(|| "catalog-previous".into())
+                                .child("Editing is unavailable until reload succeeds."),
+                        )
+                    })
+            }
+            Catalog::Unsupported => faint(
+                "This server does not support project management. To add or edit projects, \
+                 update ev on this machine, then reload.",
+            )
+            .debug_selector(|| "catalog-unsupported".into()),
+            Catalog::Ready if self.projects.is_empty() => projects::note(
+                "No projects on this machine yet. Add a repository and base branch once; \
+                 each new session starts in a fresh workspace of that project.",
+            )
+            .debug_selector(|| "catalog-empty".into()),
+            Catalog::Ready => div(),
+        }
     }
 
     fn form(&self, cx: &mut Context<Self>) -> Div {
@@ -478,7 +518,10 @@ impl Render for ProjectManager {
             return page(
                 ["projects-bar", "projects-page"],
                 "Manage projects",
-                body.child(projects::note("No ev server is reachable")),
+                body.child(projects::note(
+                    "No ev server is reachable. Start ev serve on the machine where you want \
+                     to run sessions, then reopen Manage projects.",
+                )),
                 cx,
             );
         }
@@ -506,39 +549,35 @@ impl Render for ProjectManager {
         if self.draft {
             body = body.child(self.form(cx));
         }
-        let detail = match self.catalog {
-            Catalog::Loading => "Loading".to_string(),
-            _ => String::new(),
-        };
         let mut list = div()
             .flex()
             .flex_col()
             .gap_4()
-            .child(projects::heading("Projects", detail));
-        if self.catalog != Catalog::Loading {
+            .child(projects::heading("Projects", String::new()))
+            .child(self.catalog_notice());
+        if self.catalog != Catalog::Loading && !self.projects.is_empty() {
             list = list.child(self.table(locked, cx));
-        }
-        if self.catalog == Catalog::Unsupported {
-            list = list.child(faint(
-                "To add or edit projects here, update ev on this machine, then reload.",
-            ));
         }
         let mut actions = div().flex().items_center().gap_2();
         if self.catalog == Catalog::Ready && !locked {
             actions = actions.child(
                 button("new-project", true)
+                    .debug_selector(|| "catalog-create".into())
                     .child(icons::icon(Icon::Plus, 13., theme::ground()))
                     .child("New project")
                     .on_click(cx.listener(|this, _, _, cx| this.edit(None, cx))),
             );
         }
         if self.catalog != Catalog::Loading && !self.pending {
-            actions = actions.child(button("reload-projects", false).child("Reload").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.load(cx);
-                    cx.notify();
-                }),
-            ));
+            actions = actions.child(
+                button("reload-projects", false)
+                    .debug_selector(|| "catalog-reload".into())
+                    .child("Reload")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.load(cx);
+                        cx.notify();
+                    })),
+            );
         }
         page(
             ["projects-bar", "projects-page"],
