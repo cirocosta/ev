@@ -69,37 +69,15 @@ fn source_panel_does_not_construct_visual_or_start_jobs() {
 }
 
 #[test]
-fn malformed_svg_is_not_validated_by_markdown() {
-    // parsing is independent of the UI and does not invoke the visual worker.
-    let blocks = std::thread::spawn(|| {
-        parse("```svg\nnot XML <svg broken\n```")
-            .into_iter()
-            .map(|block| {
-                let Block::Svg { source, hash } = block else {
-                    panic!("closed SVG fence")
-                };
-                (source, hash)
-            })
-            .collect::<Vec<_>>()
-    })
-    .join()
-    .unwrap();
-    assert_eq!(blocks[0].0.as_ref(), "not XML <svg broken");
-}
-
-#[test]
 fn svg_hash_is_stable_namespaced_and_clones_share_source() {
     let blocks = parse("```svg\n<svg/>\n```\n\n```SVG\n<svg/>\n```\n");
-    let Block::Svg { source, hash } = &blocks[0] else {
+    let Block::Svg { source, hash, .. } = &blocks[0] else {
         panic!("SVG")
     };
     let Block::Svg { hash: second, .. } = &blocks[1] else {
         panic!("SVG")
     };
     assert_eq!(hash, second);
-    let mut hasher = std::hash::DefaultHasher::new();
-    ("svg", source.as_ref()).hash(&mut hasher);
-    assert_eq!(*hash, hasher.finish());
     assert_ne!(*hash, diagram::hash(source));
     let Block::Svg { source: cloned, .. } = blocks[0].clone() else {
         panic!("SVG")

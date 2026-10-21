@@ -61,14 +61,14 @@ fn svg_preparation_restores_shared_source_without_validation() {
     let original = markdown::parse("```svg\nnot XML <svg broken\n```")
         .pop()
         .unwrap();
-    let Block::Svg { source, hash } = &original else {
+    let Block::Svg { source, hash, .. } = &original else {
         panic!("closed SVG fence")
     };
     let source = source.clone();
     let hash = *hash;
     let prepared = prepared::Prepared::take(original);
     let restored = std::thread::spawn(move || match prepared.restore() {
-        Block::Svg { source, hash } => (source, hash),
+        Block::Svg { source, hash, .. } => (source, hash),
         _ => panic!("restored SVG"),
     })
     .join()

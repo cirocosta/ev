@@ -487,7 +487,8 @@ mod svg_reflow_tests {
     use gpui::{TestAppContext, VisualTestContext, px};
     use serde_json::json;
 
-    const SOURCE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="200"><rect width="100" height="200" fill="red"/></svg>"#;
+    // em sizes give no hint, so the visual grows from its placeholder.
+    const SOURCE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10em" height="20em"><rect width="100" height="200" fill="red"/></svg>"#;
 
     fn session(cx: &mut TestAppContext) -> (gpui::Entity<SessionView>, &mut VisualTestContext) {
         session_with_source(cx, SOURCE)
