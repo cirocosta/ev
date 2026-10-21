@@ -4,7 +4,7 @@
 //! view of its own, so that a notification redraws them and not the
 //! sidebar or the transcript.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use ev_client::{Client, Notification, NotifySignal};
 use gpui::{Context, EventEmitter, Rgba, Task};
@@ -21,7 +21,8 @@ pub use center::{Bell, Center};
 pub use question::has_context;
 pub use toasts::{Toasts, actions, button, done_line};
 
-/// A notification by the machine that holds it and its id there.
+/// A notification by its owning machine and id; an empty machine is
+/// window-local feedback, which never uses a server client.
 pub type Key = (String, String);
 
 /// What the inbox tells the views around it.
@@ -42,6 +43,8 @@ pub enum InboxEvent {
 /// The notifications of every machine, and the actions on their way.
 pub struct Inbox {
     feeds: Vec<Feed>,
+    /// Window-local operation feedback, never sent to a server.
+    local: VecDeque<Notification>,
     focus: Focus,
     /// Whether the notification center shows.
     pub open: bool,
@@ -143,6 +146,7 @@ impl Inbox {
     pub fn new() -> Self {
         Self {
             feeds: Vec::new(),
+            local: VecDeque::new(),
             focus: Focus {
                 active: true,
                 selected: None,
@@ -152,6 +156,39 @@ impl Inbox {
             armed: None,
             notice: None,
         }
+    }
+
+    /// Records operation feedback in this window's center and raises a toast.
+    /// An empty machine in a key denotes local ownership, not a server.
+    /// Keep at most 100 entries; navigation and feed changes preserve them.
+    pub fn report(&mut self, kind: &str, title: &str, detail: String, cx: &mut Context<Self>) {
+        let now = chrono::Utc::now().fixed_offset();
+        let id = format!("viewer/{}", ev_client::new_input_id());
+        self.local.push_front(Notification {
+            id: id.clone(),
+            kind: kind.into(),
+            level: if kind == "failed" {
+                "important"
+            } else {
+                "normal"
+            }
+            .into(),
+            title: title.into(),
+            detail,
+            target: ev_client::Target::default(),
+            actions: Vec::new(),
+            question: None,
+            state: id.clone(),
+            created: now,
+            updated: now,
+            read: false,
+            done: String::new(),
+            jev: None,
+            version: 0,
+        });
+        self.local.truncate(100);
+        cx.emit(InboxEvent::Raised((String::new(), id)));
+        cx.notify();
     }
 
     /// Follows the notifications of each listed machine, and stops
@@ -259,12 +296,16 @@ impl Inbox {
             .feeds
             .iter()
             .flat_map(|f| f.items.list.iter().map(move |n| (f.machine.as_str(), n)))
+            .chain(self.local.iter().map(|n| ("", n)))
             .collect();
         all.sort_by_key(|(_, n)| std::cmp::Reverse(n.updated));
         all.into_iter()
     }
 
     pub fn get(&self, (machine, id): &Key) -> Option<&Notification> {
+        if machine.is_empty() {
+            return self.local.iter().find(|n| n.id == *id);
+        }
         self.feeds
             .iter()
             .find(|f| f.machine == *machine)?
@@ -296,6 +337,12 @@ impl Inbox {
     pub fn read(&mut self, keys: &[Key], cx: &mut Context<Self>) {
         let mut by_machine: HashMap<String, Vec<String>> = HashMap::new();
         for (machine, id) in keys {
+            if machine.is_empty() {
+                if let Some(n) = self.local.iter_mut().find(|n| n.id == *id) {
+                    n.read = true;
+                }
+                continue;
+            }
             let Some(feed) = self.feeds.iter_mut().find(|f| f.machine == *machine) else {
                 continue;
             };
@@ -335,6 +382,11 @@ impl Inbox {
         let session = n.target.session.clone();
         let memory = (n.kind == "memory").then(|| n.target.repo.clone());
         self.read(std::slice::from_ref(key), cx);
+        if key.0.is_empty() {
+            self.open = true;
+            cx.notify();
+            return;
+        }
         self.open = false;
         if let Some(repo) = memory.filter(|_| session.is_empty()) {
             cx.emit(InboxEvent::OpenMemory {
@@ -365,6 +417,9 @@ impl Inbox {
     /// Runs an action of a notification. One that would take control
     /// from another client asks for a second click.
     pub fn act(&mut self, key: &Key, action: &str, cx: &mut Context<Self>) {
+        if key.0.is_empty() {
+            return;
+        }
         let Some(n) = self.get(key) else {
             return;
         };
@@ -469,7 +524,7 @@ pub fn look(n: &Notification) -> (Icon, Rgba) {
         ("approval", _) => (Icon::ShieldCheck, theme::attention()),
         ("question", _) => (Icon::MessageQuestion, theme::attention()),
         ("failed", _) => (Icon::CircleX, theme::danger()),
-        ("jev", "uncertain") => (Icon::CircleHelp, theme::accent()),
+        ("jev", "uncertain") | ("info", _) => (Icon::CircleHelp, theme::accent()),
         ("jev", _) => (Icon::CircleAlert, theme::attention()),
         ("finished" | "routine", "verified") => (Icon::BadgeCheck, theme::added()),
         ("finished", _) => (Icon::CircleCheck, theme::muted()),
@@ -572,6 +627,94 @@ pub(crate) mod tests {
             "updated": format!("2026-10-19T09:{minute:02}:00Z"),
         }))
         .unwrap()
+    }
+
+    #[gpui::test]
+    fn local_feedback_raises_and_reads_without_a_server(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let inbox = cx.new(|_| Inbox::new());
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&inbox, move |_, event: &InboxEvent, _| {
+                observed.borrow_mut().push(event.clone());
+            })
+        });
+        inbox.update(cx, |inbox, cx| {
+            inbox.set_focus(true, Some(("mac".into(), "a".into())), cx);
+            inbox.report(
+                "failed",
+                "Deletion blocked",
+                "Archive the parent first".into(),
+                cx,
+            );
+        });
+        let key = inbox.read_with(cx, |inbox, _| {
+            assert_eq!(inbox.unread(), 1);
+            let (machine, n) = inbox.all().next().unwrap();
+            assert_eq!(machine, "");
+            assert!(n.important());
+            assert_eq!(n.detail, "Archive the parent first");
+            assert_eq!(n.actions.len(), 0);
+            (machine.into(), n.id.clone())
+        });
+        assert_eq!(*events.borrow(), [InboxEvent::Raised(key.clone())]);
+        inbox.update(cx, |inbox, cx| {
+            assert!(!inbox.open);
+            inbox.open(&key, cx);
+            assert!(
+                inbox.open,
+                "a local toast reveals its full detail in the center"
+            );
+            assert_eq!(inbox.get(&key).unwrap().detail, "Archive the parent first");
+            assert_eq!(inbox.unread(), 0);
+            inbox.act(&key, "retry", cx);
+            assert!(inbox.sending.is_empty());
+            assert!(inbox.feeds.is_empty());
+            inbox.report("info", "Nothing needs you", String::new(), cx);
+            inbox.read_all(cx);
+            assert!(inbox.all().all(|(_, n)| n.read));
+        });
+        assert_eq!(
+            events.borrow().len(),
+            2,
+            "no navigation events for local cards"
+        );
+        assert_eq!(
+            Inbox::new().all().count(),
+            0,
+            "another window has no history"
+        );
+    }
+
+    #[gpui::test]
+    fn local_history_survives_feed_changes_and_is_bounded(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let inbox = cx.new(|_| Inbox::new());
+        inbox.update(cx, |inbox, cx| {
+            for i in 0..105 {
+                inbox.report("info", "Feedback", i.to_string(), cx);
+            }
+            assert_eq!(inbox.local.len(), 100);
+            assert_eq!(inbox.local.front().unwrap().detail, "104");
+            assert_eq!(inbox.local.back().unwrap().detail, "5");
+            inbox.insert(
+                "mac",
+                crate::bench_client(),
+                vec![note("session/a", "x", 1)],
+            );
+            inbox.apply("mac", NotifySignal::Snapshot(Vec::new()), cx);
+            assert_eq!(inbox.all().count(), 100);
+            inbox.follow(&[], cx);
+            assert!(inbox.feeds.is_empty());
+            assert_eq!(inbox.all().count(), 100);
+            let keys: Vec<_> = inbox.all().map(|(m, n)| (m.into(), n.id.clone())).collect();
+            assert!(keys.iter().all(|key| inbox.get(key).is_some()));
+            inbox.read(&keys[..1], cx);
+            assert_eq!(inbox.unread(), 99);
+            inbox.read_all(cx);
+            assert_eq!(inbox.unread(), 0);
+        });
     }
 
     #[test]

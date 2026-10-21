@@ -288,7 +288,7 @@ impl Root {
                 .await;
             if let Err(err) = ran {
                 let _ = this.update(cx, |root, cx| {
-                    root.notice = Some(format!("Could not run the routine: {err}"));
+                    root.report("failed", "Could not run routine", err.to_string(), cx);
                     cx.notify();
                 });
             }

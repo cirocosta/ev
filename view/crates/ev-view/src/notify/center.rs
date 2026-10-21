@@ -445,7 +445,7 @@ fn owned_card(
             div()
                 .text_size(px(12.5))
                 .text_color(theme::muted())
-                .when(n.actions.is_empty(), Styled::truncate)
+                .when(n.actions.is_empty() && !key.0.is_empty(), Styled::truncate)
                 .when(!n.actions.is_empty(), |d| d.line_clamp(3))
                 .child(n.detail.clone())
         }))
@@ -492,6 +492,9 @@ fn owned_card(
 
 /// Where a notification happened: its machine and project.
 fn place(machine: &str, n: &Notification) -> String {
+    if machine.is_empty() {
+        return "This window".into();
+    }
     let project = if !n.target.repo.is_empty() {
         project_name(&n.target.repo)
     } else if !n.target.cwd.is_empty() {

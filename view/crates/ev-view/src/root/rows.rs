@@ -342,13 +342,6 @@ impl Root {
             ))
         };
         let body = match &row.side {
-            Side::Notice(notice) => div()
-                .px_2()
-                .pb_2()
-                .text_xs()
-                .text_color(theme::accent())
-                .child(notice.clone())
-                .into_any_element(),
             Side::Setup { id, title, state } => self.setup_row(id, title, *state, cx),
             Side::Message(text, danger) => message(text, *danger),
             Side::Projects { open, needing } => {

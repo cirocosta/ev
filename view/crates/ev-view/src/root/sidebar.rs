@@ -217,9 +217,6 @@ impl Root {
                 },
             )
         }));
-        if let Some(notice) = &self.notice {
-            out.push(SideRow::new(0., Side::Notice(notice.clone())));
-        }
         let machines = match &self.machines {
             Err(why) => {
                 out.push(SideRow::new(0., Side::Message(why.clone(), true)));
@@ -522,7 +519,6 @@ impl SideRow {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Side {
-    Notice(String),
     /// A new session the server still prepares.
     Setup {
         id: String,

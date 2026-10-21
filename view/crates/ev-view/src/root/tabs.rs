@@ -433,7 +433,16 @@ mod tests {
         release.send(()).unwrap();
         root.update(&mut cx, |root, cx| {
             assert_eq!(root.selected.as_ref(), Some(&other));
-            assert!(root.notice.as_ref().unwrap().contains("again to retry"));
+            assert!(
+                root.inbox
+                    .read(cx)
+                    .all()
+                    .next()
+                    .unwrap()
+                    .1
+                    .detail
+                    .contains("again to retry")
+            );
             assert!(
                 root.tabs.contains(&source_key),
                 "failed source must be reachable"
