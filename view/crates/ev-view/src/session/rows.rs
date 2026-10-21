@@ -142,6 +142,14 @@ impl Folds {
         if !cwd.is_absolute() || path.as_os_str().is_empty() {
             return false;
         }
+        // ordinary paths need no owned buffers; only parent steps need resolution.
+        if !cwd
+            .components()
+            .chain(path.components())
+            .any(|part| part == Component::ParentDir)
+        {
+            return !path.is_absolute() || path.starts_with(cwd);
+        }
         let Some(root) = normalized_absolute(cwd, Path::new("/")) else {
             return false;
         };

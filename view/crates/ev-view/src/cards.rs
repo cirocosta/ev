@@ -37,7 +37,7 @@ pub fn chevron(open: bool) -> Svg {
 /// A small text button that copies `text`; it shows while the pointer is
 /// over its message or over the button itself, which may sit outside the
 /// message. Faded out rather than hidden: a hidden element takes no clicks.
-fn copy_button(id: ElementId, text: &str) -> impl IntoElement {
+fn copy_button(id: ElementId, text: &str) -> Stateful<Div> {
     let text = text.to_string();
     div()
         .id(id)
@@ -386,9 +386,10 @@ pub fn user(
                     .flex_none()
                     .when(fork.is_some(), gpui::Styled::flex)
                     .when(!text.is_empty(), |controls| {
-                        controls.child(div().debug_selector(|| "user-copy".into()).child(
-                            copy_button(ElementId::NamedInteger("copy".into(), row as u64), text),
-                        ))
+                        controls.child(
+                            copy_button(ElementId::NamedInteger("copy".into(), row as u64), text)
+                                .debug_selector(|| "user-copy".into()),
+                        )
                     })
                     .children(fork),
             )
