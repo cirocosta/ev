@@ -57,9 +57,11 @@ pub enum Block {
         problem: Option<String>,
     },
     /// A closed SVG fence; validation and rasterization belong to the worker.
+    /// `size` is what its root tag says it shows at, when it says.
     Svg {
         source: Arc<str>,
         hash: u64,
+        size: Option<(f32, f32)>,
     },
     /// A table of inline cells; every row has a cell per column.
     Table {
@@ -469,6 +471,7 @@ impl Builder {
                         let mut hasher = std::hash::DefaultHasher::new();
                         ("svg", text.as_str()).hash(&mut hasher);
                         self.push(Block::Svg {
+                            size: crate::svg::size_hint(&text),
                             source: text.into(),
                             hash: hasher.finish(),
                         });
@@ -860,9 +863,9 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             hash,
             problem: None,
         } => diagram_panel(source, *hash, diagrams),
-        Block::Svg { source, hash } => {
+        Block::Svg { source, hash, size } => {
             visual_panel(source, *hash, "svg", "svg-switch", diagrams, || {
-                crate::svg::visual(source.clone(), *hash).into_any_element()
+                crate::svg::visual(source.clone(), *hash, *size).into_any_element()
             })
         }
         Block::Table {
@@ -925,6 +928,8 @@ pub fn estimate(block: &Block, width: Pixels) -> Pixels {
             let rows = source.lines().count() as f32;
             (rows * 40.).clamp(120., 600.)
         }
+        // the panel's label row and padding, then the visual.
+        Block::Svg { size, .. } => 46. + crate::svg::shown_height(*size, width - 24.),
         Block::Table { rows, .. } => {
             #[allow(clippy::cast_precision_loss)] // a guess
             let rows = rows.len() as f32 + 1.;

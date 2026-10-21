@@ -14,7 +14,7 @@ pub(super) enum Prepared {
     Quote(Vec<Self>),
     Rule,
     Diagram(String, u64, Option<String>),
-    Svg(Arc<str>, u64),
+    Svg(Arc<str>, u64, Option<(f32, f32)>),
     Table(Vec<Align>, Vec<Inline>, Vec<Vec<Inline>>),
 }
 
@@ -33,7 +33,7 @@ impl Prepared {
             ),
             Block::Quote(blocks) => Self::Quote(blocks.into_iter().map(Self::take).collect()),
             Block::Rule => Self::Rule,
-            Block::Svg { source, hash } => Self::Svg(source, hash),
+            Block::Svg { source, hash, size } => Self::Svg(source, hash, size),
             Block::Diagram {
                 source,
                 hash,
@@ -59,7 +59,7 @@ impl Prepared {
             },
             Self::Quote(blocks) => Block::Quote(blocks.into_iter().map(Self::restore).collect()),
             Self::Rule => Block::Rule,
-            Self::Svg(source, hash) => Block::Svg { source, hash },
+            Self::Svg(source, hash, size) => Block::Svg { source, hash, size },
             Self::Diagram(source, hash, problem) => {
                 // the renderer's diagram cache is thread-local; prime the bounded
                 // source on its owning thread before the canvas looks it up.

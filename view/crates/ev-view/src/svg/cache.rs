@@ -119,7 +119,7 @@ impl Cache {
             }
             return state;
         }
-        if source.len() > 256 * 1024 {
+        if source.len() > raster::MAX_SOURCE {
             return Status::Failed("SVG exceeds the 256 KiB source limit".into());
         }
         if self.pending >= MAX_PENDING {
@@ -160,7 +160,8 @@ impl Cache {
     }
 
     fn start(&mut self, cx: &mut App) {
-        while self.running < MAX_RUNNING {
+        // every drawn visual asks; only a waiting job is worth the scan.
+        while self.running < MAX_RUNNING && self.pending > self.running {
             let next = self
                 .entries
                 .iter()

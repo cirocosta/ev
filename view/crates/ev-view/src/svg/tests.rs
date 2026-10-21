@@ -27,23 +27,23 @@ impl Panel {
         }
     }
 
-    fn identity(&self) -> (Arc<str>, u64) {
-        let Block::Svg { source, hash } = &self.blocks[0] else {
+    fn identity(&self) -> (Arc<str>, u64, Option<(f32, f32)>) {
+        let Block::Svg { source, hash, size } = &self.blocks[0] else {
             panic!("closed SVG fence")
         };
-        (source.clone(), *hash)
+        (source.clone(), *hash, *size)
     }
 }
 
 impl Render for Panel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (source, hash) = self.identity();
+        let (source, hash, size) = self.identity();
         let mut root = div().w(px(320.)).debug_selector(|| "svg-fixture".into());
         if !self.mounted {
             return root;
         }
         if !self.framed {
-            return root.child(super::visual(source, hash));
+            return root.child(super::visual(source, hash, size));
         }
         let sources = if self.source {
             HashSet::from([hash])
@@ -59,7 +59,7 @@ impl Render for Panel {
 }
 
 fn status(panel: &gpui::Entity<Panel>, window: &mut Window, cx: &mut App) -> Status {
-    let (_, hash) = panel.read(cx).identity();
+    let (_, hash, _) = panel.read(cx).identity();
     let _ = window;
     cache::tests::peek(hash, cx)
 }
@@ -70,7 +70,7 @@ fn markdown_completion_draws_image_and_reuses_it_across_frames(cx: &mut TestAppC
     cx.update(|window, cx| window.draw(cx).clear());
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
-    assert!(cx.debug_bounds("svg-fixture").unwrap().size.height > px(120.));
+    assert!(cx.debug_bounds("svg-fixture").unwrap().size.height > px(50.));
     let first = cx.update(|window, cx| {
         let Status::Ready(raster) = status(&panel, window, cx) else {
             panic!("worker must complete before the next drawn frame")
@@ -100,20 +100,49 @@ fn markdown_completion_draws_image_and_reuses_it_across_frames(cx: &mut TestAppC
     }
 }
 
-#[gpui::test]
-fn completed_visual_preserves_intrinsic_aspect_in_layout(cx: &mut TestAppContext) {
+/// The height `source` takes in the 320 px fixture: while it is prepared,
+/// then once drawn.
+fn heights(cx: &mut TestAppContext, source: &str) -> (gpui::Pixels, gpui::Pixels) {
     let (panel, cx) = cx.add_window_view(|_, _| {
-        let mut panel = Panel::new(SOURCE);
+        let mut panel = Panel::new(source);
         panel.framed = false;
+        panel.mounted = false;
         panel
     });
-    cx.update(|window, cx| window.draw(cx).clear());
+    panel.update(cx, |panel, cx| {
+        panel.mounted = true;
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear();
+        assert!(matches!(status(&panel, window, cx), Status::Pending));
+    });
+    let pending = cx.debug_bounds("svg-fixture").unwrap().size;
     cx.run_until_parked();
     panel.update(cx, |_, cx| cx.notify());
     cx.update(|window, cx| window.draw(cx).clear());
-    let bounds = cx.debug_bounds("svg-fixture").unwrap();
-    assert_eq!(bounds.size.width, px(320.));
-    assert_eq!(bounds.size.height, px(160.));
+    let drawn = cx.debug_bounds("svg-fixture").unwrap().size;
+    assert_eq!((pending.width, drawn.width), (px(320.), px(320.)));
+    (pending.height, drawn.height)
+}
+
+#[gpui::test]
+fn visuals_hold_the_place_they_take_once_drawn(cx: &mut TestAppContext) {
+    // sized: no wider than itself.
+    assert_eq!(heights(cx, SOURCE), (px(50.), px(50.)));
+    // a view box alone fills the column, as in a browser.
+    let fills = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100"><rect width="400" height="100"/></svg>"#;
+    assert_eq!(heights(cx, fills), (px(80.), px(80.)));
+    // never taller than 600 px.
+    let tall = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="4000"><rect width="100" height="4000"/></svg>"#;
+    assert_eq!(heights(cx, tall), (px(600.), px(600.)));
+}
+
+#[gpui::test]
+fn unhinted_visual_holds_a_placeholder_until_drawn(cx: &mut TestAppContext) {
+    let em = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10em" height="5em"><rect width="10" height="5"/></svg>"#;
+    // other units give no hint, and fill the column like a view box.
+    assert_eq!(heights(cx, em), (px(120.), px(160.)));
 }
 
 #[gpui::test]
@@ -136,34 +165,6 @@ fn invalid_svg_draws_source_fallback_and_keeps_failure(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn preparing_placeholder_becomes_correct_aspect_image(cx: &mut TestAppContext) {
-    let (panel, cx) = cx.add_window_view(|_, _| {
-        let mut panel = Panel::new(SOURCE);
-        panel.mounted = false;
-        panel.framed = false;
-        panel
-    });
-    panel.update(cx, |panel, cx| {
-        panel.mounted = true;
-        cx.notify();
-    });
-    cx.update(|window, cx| {
-        window.draw(cx).clear();
-        assert!(matches!(status(&panel, window, cx), Status::Pending));
-    });
-    assert_eq!(
-        cx.debug_bounds("svg-fixture").unwrap().size.height,
-        px(120.)
-    );
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
-    assert_eq!(
-        cx.debug_bounds("svg-fixture").unwrap().size.height,
-        px(160.)
-    );
-}
-
-#[gpui::test]
 fn closing_window_during_preparation_is_safe(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, _| {
         let mut panel = Panel::new(SOURCE);
@@ -180,4 +181,38 @@ fn closing_window_during_preparation_is_safe(cx: &mut TestAppContext) {
         window.remove_window();
     });
     cx.run_until_parked();
+}
+
+#[test]
+fn size_hints_follow_the_root_tag() {
+    use super::size_hint;
+    let hint = |tag: &str| size_hint(&format!("{tag}<rect/></svg>"));
+    assert_eq!(
+        hint(r#"<svg width="480" height="160">"#),
+        Some((480., 160.))
+    );
+    assert_eq!(hint("<svg width='48px' height='16px'>"), Some((48., 16.)));
+    // a stroke width is not the width.
+    assert_eq!(
+        hint(r#"<svg stroke-width="3" viewBox="0 0 400 100">"#),
+        Some((800., 200.))
+    );
+    assert_eq!(
+        hint(r#"<svg width="200" viewBox="0,0,400,100">"#),
+        Some((200., 50.))
+    );
+    assert_eq!(
+        hint(r#"<svg height="50" viewBox="0 0 400 100">"#),
+        Some((200., 50.))
+    );
+    for tag in [
+        r#"<svg width="100%" height="100%">"#,
+        r#"<svg width="10em" height="5em">"#,
+        r#"<svg width="0" height="10">"#,
+        r#"<svg width="1e38" height="1e-38">"#,
+        r#"<svg viewBox="0 0 400">"#,
+        "<svg>",
+    ] {
+        assert_eq!(hint(tag), None, "{tag}");
+    }
 }

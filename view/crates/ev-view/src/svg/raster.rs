@@ -6,7 +6,7 @@ use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use resvg::{tiny_skia, usvg};
 
-const MAX_SOURCE: usize = 256 * 1024;
+pub(super) const MAX_SOURCE: usize = 256 * 1024;
 const MAX_NODES: usize = 1024;
 const MAX_DEPTH: usize = 32;
 const MAX_PATH: usize = 8192;
@@ -14,6 +14,8 @@ const MAX_PATH_TOTAL: usize = 32768;
 const MAX_SIDE: u32 = 1600;
 const MAX_PIXELS: u32 = 2_000_000;
 const MAX_SCRATCH: f64 = 32. * 1024. * 1024.;
+const MAX_DASHES: f64 = 50_000.;
+const MAX_TEXT: usize = 4096;
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
 type Result<T> = std::result::Result<T, String>;
@@ -27,56 +29,88 @@ pub(super) struct Raster {
     pub byte_cost: usize,
 }
 
-/// Rasterize on a background worker, never on the UI owner. Intrinsic dimensions
-/// preserve the SVG aspect ratio; the texture targets 800 CSS pixels at 2x.
+/// Rasterize on a background worker, never on the UI owner. The logical size
+/// keeps the SVG's aspect ratio, and the texture targets it at 2x.
 /// Unsupported constructs return a reason suitable for a plain-source fallback.
 pub(super) fn rasterize(source: &str) -> Result<Raster> {
-    let (tree, mut pixmap) = render(source)?;
+    let ((width, height), mut pixmap) = render(source)?;
     straight_bgra(pixmap.data_mut());
     let byte_cost = pixmap.data().len();
     let rgba = RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take())
         .ok_or("SVG pixel buffer is invalid")?;
     Ok(Raster {
         image: Arc::new(RenderImage::new([Frame::new(rgba)])),
-        width: tree.size().width(),
-        height: tree.size().height(),
+        width,
+        height,
         byte_cost,
     })
 }
 
-#[allow(clippy::cast_precision_loss)] // raster sides never exceed 1600
-fn render(source: &str) -> Result<(usvg::Tree, tiny_skia::Pixmap)> {
-    let (tree, width, height, scale) = prepare(source)?;
+fn render(source: &str) -> Result<((f32, f32), tiny_skia::Pixmap)> {
+    let Prepared {
+        tree,
+        logical,
+        width,
+        height,
+        scale,
+    } = prepare(source)?;
     let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or("SVG raster allocation failed")?;
     resvg::render(
         &tree,
         tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
-    Ok((tree, pixmap))
+    Ok((logical, pixmap))
+}
+
+/// A validated tree, the size it shows at, and the raster that draws it.
+struct Prepared {
+    tree: usvg::Tree,
+    logical: (f32, f32),
+    width: u32,
+    height: u32,
+    scale: f32,
 }
 
 // preparation must reject unsafe layers before any raster allocation or rendering.
 #[allow(clippy::cast_precision_loss)] // raster sides never exceed 1600
-fn prepare(source: &str) -> Result<(usvg::Tree, u32, u32, f32)> {
+fn prepare(source: &str) -> Result<Prepared> {
     let doc = validate(source)?;
     let tree =
         usvg::Tree::from_xmltree(&doc, &options()).map_err(|e| format!("Invalid SVG: {e}"))?;
-    let (width, height) = raster_size(tree.size().width(), tree.size().height())?;
-    let scale = (width as f32 / tree.size().width()).min(height as f32 / tree.size().height());
-    let mut scratch = 0.;
-    check_group_scratch(
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let root = doc.root_element();
+    let sized = ["width", "height"]
+        .iter()
+        .any(|name| root.attribute(*name).and_then(super::length).is_some());
+    let logical = if sized { (w, h) } else { super::fill(w, h) };
+    let (width, height) = raster_size(logical.0, logical.1)?;
+    let scale = (width as f32 / w).min(height as f32 / h);
+    check_costs(
         tree.root(),
         tiny_skia::Transform::from_scale(scale, scale),
-        &mut scratch,
+        &mut Budget::default(),
     )?;
-    Ok((tree, width, height, scale))
+    Ok(Prepared {
+        tree,
+        logical,
+        width,
+        height,
+        scale,
+    })
 }
 
-fn check_group_scratch(
+/// The work a tree asks of the renderer beyond its source size.
+#[derive(Default)]
+struct Budget {
+    scratch: f64,
+    dashes: f64,
+}
+
+fn check_costs(
     group: &usvg::Group,
     transform: tiny_skia::Transform,
-    scratch: &mut f64,
+    budget: &mut Budget,
 ) -> Result<()> {
     let transform = transform.pre_concat(group.transform());
     if group.should_isolate() {
@@ -84,14 +118,37 @@ fn check_group_scratch(
             .layer_bounding_box()
             .transform(transform)
             .ok_or("SVG layer bounds are unrepresentable")?;
-        charge_layer(bbox, group.clip_path().is_some(), scratch)?;
+        charge_layer(bbox, group.clip_path().is_some(), &mut budget.scratch)?;
     }
     for node in group.children() {
         match node {
-            usvg::Node::Group(group) => check_group_scratch(group, transform, scratch)?,
-            usvg::Node::Text(text) => check_group_scratch(text.flattened(), transform, scratch)?,
-            _ => {}
+            usvg::Node::Group(group) => check_costs(group, transform, budget)?,
+            usvg::Node::Text(text) => check_costs(text.flattened(), transform, budget)?,
+            usvg::Node::Path(path) => charge_dashes(path, &mut budget.dashes)?,
+            usvg::Node::Image(_) => {}
         }
+    }
+    Ok(())
+}
+
+// a short dash along a long path is cheap to write and costly to draw: tiny
+// dashes on a thousand long lines took minutes.
+#[allow(clippy::cast_precision_loss)] // a bound, not a count
+fn charge_dashes(path: &usvg::Path, dashes: &mut f64) -> Result<()> {
+    let Some(array) = path.stroke().and_then(usvg::Stroke::dasharray) else {
+        return Ok(());
+    };
+    let interval: f64 = array.iter().map(|&d| f64::from(d)).sum();
+    // the control polygon is never shorter than the path it bounds.
+    let length: f64 = path
+        .data()
+        .points()
+        .windows(2)
+        .map(|p| f64::from(p[0].distance(p[1])))
+        .sum();
+    *dashes += length / interval * array.len() as f64 / 2.;
+    if !dashes.is_finite() || *dashes > MAX_DASHES {
+        return Err("SVG exceeds the dash limit".into());
     }
     Ok(())
 }
@@ -126,7 +183,8 @@ fn options() -> usvg::Options<'static> {
     let fontdb = FONTS.get_or_init(|| {
         let mut db = usvg::fontdb::Database::new();
         for font in crate::theme::FONTS {
-            db.load_font_data(font.to_vec());
+            // borrow the bundled bytes rather than copy them.
+            db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(font)));
         }
         db.set_sans_serif_family("IBM Plex Sans");
         db.set_serif_family("IBM Plex Sans");
@@ -188,12 +246,23 @@ fn validate(source: &str) -> Result<roxmltree::Document<'_>> {
         return Err("SVG requires an svg root element".into());
     }
     let mut paths = 0;
+    let mut text = 0;
     for (index, node) in doc.descendants().enumerate() {
         if index >= MAX_NODES || node.ancestors().count() > MAX_DEPTH {
             return Err("SVG exceeds the node or nesting limit".into());
         }
         if node.is_pi() {
             return Err("SVG processing instructions are unsupported".into());
+        }
+        // shaping and drawing glyphs is slow: a long text took half a minute.
+        let glyphs = node
+            .parent_element()
+            .is_some_and(|p| matches!(p.tag_name().name(), "text" | "tspan"));
+        if node.is_text() && glyphs {
+            text += node.text().map_or(0, str::len);
+            if text > MAX_TEXT {
+                return Err("SVG exceeds the 4 KiB text limit".into());
+            }
         }
         if node.is_element() {
             validate_element(node, root, &mut paths)?;
@@ -569,6 +638,22 @@ mod tests {
             .is_err()
         );
         assert!(rasterize(&svg(&format!("<path d='{}'/>", "M0 0 ".repeat(MAX_PATH)))).is_err());
+    }
+
+    #[test]
+    fn rejects_work_that_short_sources_ask() {
+        // these drew for nine minutes and half a minute before the limits.
+        let many =
+            svg(&"<path d='M0 0L99999 0' stroke='black' stroke-dasharray='0.1'/>".repeat(1000));
+        assert!(prepare(&many).is_err());
+        let few = svg("<path d='M0 0L4900 0' stroke='black' stroke-dasharray='1'/>");
+        assert!(prepare(&few).is_ok());
+        let text = |len: usize| svg(&format!("<text>{}</text>", "a".repeat(len)));
+        assert!(prepare(&text(MAX_TEXT)).is_ok());
+        assert!(prepare(&text(MAX_TEXT + 1)).is_err());
+        // layout whitespace between elements is not text.
+        let spaced = svg(&format!("{}<text>a</text>", " ".repeat(MAX_TEXT + 1)));
+        assert!(prepare(&spaced).is_ok());
     }
 
     #[test]

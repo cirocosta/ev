@@ -26,6 +26,7 @@ impl Render for Gallery {
                 let block = crate::markdown::Block::Svg {
                     source: source(index),
                     hash: index,
+                    size: None,
                 };
                 let diagrams = if self.sources {
                     crate::markdown::Diagrams::new(
@@ -330,7 +331,7 @@ fn failed_preview_is_cached_without_another_worker_job(cx: &mut TestAppContext) 
     struct Invalid;
     impl Render for Invalid {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            super::super::visual(Arc::from("<svg><script/></svg>"), 77)
+            super::super::visual(Arc::from("<svg><script/></svg>"), 77, None)
         }
     }
     let (view, cx) = cx.add_window_view(|_, _| Invalid);
