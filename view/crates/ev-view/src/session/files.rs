@@ -384,6 +384,9 @@ impl SessionView {
                         view.files.notice = format!(
                             "Could not open {path}: {error}. Reload to retry the displayed file."
                         );
+                        if view.transcript.state.planning.as_ref().is_some_and(|p| p.path == path) {
+                            view.files.notice.push_str(" If the draft does not exist yet, return to chat and send a prompt in Plan mode to create it.");
+                        }
                     }
                 }
                 cx.notify();
@@ -1151,6 +1154,91 @@ mod tests {
         view.read_with(&cx, |v, _| {
             assert_eq!(v.files.target.as_ref().unwrap().machine, "remote");
             assert_eq!(v.files.version, "v2");
+        });
+    }
+
+    #[gpui::test]
+    fn planning_document_chip_routes_click_to_workspace_editor(cx: &mut gpui::TestAppContext) {
+        let path = ".ev.local/plans/session.md";
+        let file = FileContent {
+            path: path.into(),
+            content: "# Draft".into(),
+            version: "v2".into(),
+        };
+        let (client, worker) = server(&file);
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed("machine".into(), "session".into(), crate::bench_client(),
+                crate::subagent::Clients::default(), rx, cx);
+            let events = [
+                serde_json::json!({"type":"session","session":{"id":"session","cwd":"/work"}}),
+                serde_json::json!({"type":"planning","planning":{"enabled":true,"client":"viewer"}}),
+            ].into_iter().enumerate().map(|(index, mut value)| {
+                value["seq"] = (index as u64 + 1).into();
+                value["time"] = "2026-10-18T12:00:00Z".into();
+                crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(serde_json::from_value(value).unwrap())))
+            }).collect();
+            view.apply(events, cx);
+            view
+        });
+        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(800.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        view.update(cx, |v, _| v.client = client);
+        let link = cx
+            .debug_bounds("planning-document")
+            .expect("Plan mode exposes its known path");
+        cx.simulate_click(link.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(worker.join().unwrap().starts_with(
+            "GET /v1/sessions/session/file?path=.ev.local%2Fplans%2Fsession.md HTTP/1.1"
+        ));
+        view.read_with(cx, |v, _| {
+            assert!(v.files.visible);
+            assert!(!v.files.preview);
+            assert!(v.files.editor.is_some());
+        });
+    }
+
+    #[test]
+    fn planning_document_opens_session_workspace_in_native_edit_mode_after_exit() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        let path = ".ev.local/plans/session.md";
+        let file = FileContent {
+            path: path.into(),
+            content: "# Draft".into(),
+            version: "v2".into(),
+        };
+        let (client, worker) = server(&file);
+        view.update(&mut cx, |v, cx| {
+            v.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |e, cx| e.saved("draft".into(), cx));
+            v.client = client;
+            v.transcript.state.planning = Some(ev_protocol::PlanningState {
+                enabled: false,
+                path: path.into(),
+            });
+            v.open_plan(cx);
+        });
+        cx.run_until_parked();
+        assert!(worker.join().unwrap().starts_with(
+            "GET /v1/sessions/session/file?path=.ev.local%2Fplans%2Fsession.md HTTP/1.1"
+        ));
+        view.read_with(&cx, |v, _| {
+            let target = v.files.target.as_ref().unwrap();
+            assert_eq!(target.session, "session");
+            assert_eq!(target.path, path);
+            assert!(target.skill.is_none());
+            assert!(v.files.visible);
+            assert!(
+                !v.files.preview,
+                "known plan is an editable workspace file, not a reference"
+            );
+            assert!(v.files.editor.is_some());
         });
     }
 

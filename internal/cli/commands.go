@@ -26,6 +26,7 @@ Commands:
                   next turn on, with its default model or MODEL
   /model NAME     switch the model from the next turn on
   /effort LEVEL   switch the reasoning effort from the next turn on
+  /plan [on|off]  focus on an editable workspace plan; off returns to normal
   /goal OBJECTIVE keep working toward it across turns until Jev
                   verifies it; /goal pause, resume, or clear
   /voice          talk to this session through the microphone; /voice
@@ -55,6 +56,8 @@ func (s *attachment) command(line string) {
 		s.resumeSession(fields[1:])
 	case "/provider", "/model", "/effort":
 		s.configure(fields[0], fields[1:])
+	case "/plan":
+		s.planning(fields[1:])
 	case "/goal":
 		s.goal(strings.TrimSpace(strings.TrimPrefix(line, "/goal")))
 	case "/voice":

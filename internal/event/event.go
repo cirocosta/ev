@@ -79,23 +79,24 @@ type Event struct {
 	Time       time.Time     `json:"time"`
 	Type       string        `json:"type"`
 
-	FileEdit  *FileEdit   `json:"file_edit,omitzero"`
-	Session   *Session    `json:"session,omitzero"`
-	Input     *Input      `json:"input,omitzero"`
-	Discard   *Discard    `json:"discard,omitzero"`
-	TurnStart *TurnStart  `json:"turn_start,omitzero"`
-	Message   *Message    `json:"message,omitzero"`
-	Approval  *Approval   `json:"approval,omitzero"`
-	Decision  *Decision   `json:"decision,omitzero"`
-	Question  *Question   `json:"question,omitzero"`
-	Answer    *Answer     `json:"answer,omitzero"`
-	TurnEnd   *TurnEnd    `json:"turn_end,omitzero"`
-	Compact   *Compact    `json:"compact,omitzero"`
-	Settings  *Change     `json:"settings,omitzero"`
-	Goal      *GoalChange `json:"goal,omitzero"`
-	Meta      *MetaChange `json:"meta,omitzero"`
-	Memory    *Version    `json:"memory,omitzero"`
-	Voice     *Voice      `json:"voice,omitzero"`
+	FileEdit  *FileEdit       `json:"file_edit,omitzero"`
+	Session   *Session        `json:"session,omitzero"`
+	Input     *Input          `json:"input,omitzero"`
+	Discard   *Discard        `json:"discard,omitzero"`
+	TurnStart *TurnStart      `json:"turn_start,omitzero"`
+	Message   *Message        `json:"message,omitzero"`
+	Approval  *Approval       `json:"approval,omitzero"`
+	Decision  *Decision       `json:"decision,omitzero"`
+	Question  *Question       `json:"question,omitzero"`
+	Answer    *Answer         `json:"answer,omitzero"`
+	TurnEnd   *TurnEnd        `json:"turn_end,omitzero"`
+	Compact   *Compact        `json:"compact,omitzero"`
+	Settings  *Change         `json:"settings,omitzero"`
+	Planning  *PlanningChange `json:"planning,omitzero"`
+	Goal      *GoalChange     `json:"goal,omitzero"`
+	Meta      *MetaChange     `json:"meta,omitzero"`
+	Memory    *Version        `json:"memory,omitzero"`
+	Voice     *Voice          `json:"voice,omitzero"`
 
 	WorkspaceBase  *WorkspaceBase  `json:"workspace_base,omitzero"`
 	WorkspaceReady *WorkspaceReady `json:"workspace_ready,omitzero"`
@@ -253,6 +254,8 @@ type Message struct {
 	Memory *Recall `json:"memory,omitzero"`
 	// Skill marks instructions ev loaded for an explicit skill mention.
 	Skill string `json:"skill,omitzero"`
+	// Planning marks built-in guidance, not a message from the user.
+	Planning bool `json:"planning,omitzero"`
 	// Voice marks a user message that ev wrote with what was said in a
 	// voice conversation that ended; its text starts with VoiceHeader.
 	Voice bool `json:"voice,omitzero"`

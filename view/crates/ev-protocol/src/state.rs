@@ -40,6 +40,7 @@ pub struct State {
     pub plan: Option<Plan>,
     /// The session's goal, `None` before one is set.
     pub goal: Option<crate::Goal>,
+    pub planning: Option<crate::PlanningState>,
     /// Changed only by `apply` and `skip`.
     pub last_seq: u64,
 
@@ -108,6 +109,7 @@ impl State {
                 Ok(())
             }
             TYPE_SETTINGS => self.apply_settings(e),
+            crate::TYPE_PLANNING => self.apply_planning(e),
             crate::TYPE_GOAL => self.apply_goal(e),
             TYPE_META => match &e.meta {
                 Some(c) if c.title.is_some() || c.description.is_some() => {
@@ -225,6 +227,41 @@ impl State {
         check_file_edit(&f.edit)?;
         // the server adds a context message for the model.
         self.messages += 1;
+        Ok(())
+    }
+
+    fn apply_planning(&mut self, e: &Event) -> Result<(), String> {
+        let change = e.planning.as_ref().ok_or("missing planning")?;
+        self.planning = Some(crate::PlanningState {
+            enabled: change.enabled,
+            path: format!(".ev.local/plans/{}.md", self.session.id),
+        });
+        Ok(())
+    }
+
+    /// A mode switch cannot race work that will start another turn.
+    pub fn planning_switch_ready(&self) -> Result<(), String> {
+        if self.closed
+            || self.turn.is_some()
+            || !self.queue.is_empty()
+            || self
+                .delegations
+                .iter()
+                .any(|d| !d.terminal() || !d.delivered)
+        {
+            return Err(
+                "Plan mode requires an idle, open session; stop or finish pending work first"
+                    .into(),
+            );
+        }
+        if self.goal.as_ref().is_some_and(|g| {
+            matches!(
+                g.status.as_str(),
+                crate::GOAL_WORKING | crate::GOAL_AUDITING
+            )
+        }) {
+            return Err("Pause or clear the goal before changing Plan mode".into());
+        }
         Ok(())
     }
 

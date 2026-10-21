@@ -415,8 +415,10 @@ impl SessionView {
         let starts_voice = command == Command::Voice
             && matches!(value.as_deref().map(str::trim), None | Some("" | "on"))
             && self.voice_here(cx) == crate::session::Here::Off;
-        let needs_control =
-            matches!(command, Command::Close | Command::Stop | Command::Goal) || starts_voice;
+        let needs_control = matches!(
+            command,
+            Command::Close | Command::Stop | Command::Goal | Command::Plan
+        ) || starts_voice;
         let takes = self.takes().filter(|_| needs_control);
         let claim = takes.is_some();
         if let Some(who) = takes
@@ -431,6 +433,7 @@ impl SessionView {
             let what = match command {
                 Command::Close => "close the session",
                 Command::Goal => "change the goal",
+                Command::Plan => "change Plan mode",
                 Command::Voice => "start voice",
                 _ => "stop the turn",
             };
@@ -454,8 +457,45 @@ impl SessionView {
             (Command::Unfold, _) => self.fold_all(false, cx),
             (Command::Timeline, _) => self.toggle_timeline(cx),
             (Command::Goal, Some(value)) => self.change_goal(&value, claim),
+            (Command::Plan, value) => self.change_planning(value.as_deref(), claim),
             (Command::Voice, value) => self.voice_command(value.as_deref(), claim, cx),
             _ => {}
+        }
+    }
+
+    fn change_planning(&mut self, value: Option<&str>, claim: bool) {
+        let enabled = match value.map(str::trim) {
+            None | Some("" | "on") => true,
+            Some("off") => false,
+            _ => {
+                self.notice = Some("Use /plan, /plan on, or /plan off".into());
+                return;
+            }
+        };
+        if let Err(notice) = self.transcript.state.planning_switch_ready() {
+            self.notice = Some(notice);
+            return;
+        }
+        if self.file_save_pending() || !self.sending.is_empty() {
+            self.notice =
+                Some("Wait for pending saves and messages before changing Plan mode".into());
+            return;
+        }
+        self.run(claim, move |client, id| client.set_planning(id, enabled), move |view, result, cx| {
+            match result {
+                Err(err) => view.failed("change Plan mode", &err),
+                Ok(()) => view.notice = Some(if enabled {
+                    "Plan mode is on. Send a prompt to create or revise the draft; entering mode does not create a file."
+                } else { "Plan mode is off. The plan remains available." }.into()),
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn open_plan(&mut self, cx: &mut Context<Self>) {
+        if let Some(plan) = &self.transcript.state.planning {
+            let path = plan.path.clone();
+            self.open_file(super::Key::top(0, 0), &path, 1, cx);
         }
     }
 
@@ -591,6 +631,7 @@ impl SessionView {
                 view,
             },
             chips,
+            planning: self.transcript.state.planning.as_ref(),
             attachments: self.attachment_row(view),
             voice,
             control: self.control(),
@@ -623,6 +664,118 @@ mod tests {
     use super::*;
     use gpui::AppContext as _;
     use serde_json::json;
+
+    #[test]
+    fn planning_command_dispatches_mode_request_instead_of_input() {
+        use std::io::{BufRead, Read, Write};
+        for (value, enabled) in [(None, true), (Some("on"), true), (Some("off"), false)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = Client::new(
+                ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+                "viewer",
+            );
+            let worker = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                (request, body)
+            });
+            let mut cx = gpui::TestAppContext::single();
+            let view = cx.new(|cx| {
+                let (_tx, rx) = async_channel::unbounded();
+                let mut view = SessionView::with_feed(
+                    "machine".into(),
+                    "session".into(),
+                    crate::bench_client(),
+                    crate::subagent::Clients::default(),
+                    rx,
+                    cx,
+                );
+                view.steering =
+                    super::super::steering::Steering::new(client.clone(), "session".into(), cx);
+                view.client = client;
+                view.command(Command::Plan, value.map(str::to_string), cx);
+                assert_eq!(view.sending, []);
+                view
+            });
+            cx.run_until_parked();
+            let (request, body) = worker.join().unwrap();
+            assert_eq!(request, "POST /v1/sessions/session/planning HTTP/1.1\r\n");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                json!({"enabled":enabled})
+            );
+            view.read_with(&cx, |v, _| {
+                assert!(v.notice.as_deref().unwrap().contains(if enabled {
+                    "Send a prompt"
+                } else {
+                    "off"
+                }));
+                assert!(v.transcript.state.turn.is_none());
+                assert_eq!(v.transcript.state.queue(), []);
+            });
+        }
+    }
+
+    #[test]
+    fn planning_commands_require_control_and_idle_without_starting_input() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "viewer",
+            );
+            let mut view = SessionView::with_feed(
+                "machine".into(),
+                "session".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.steering.controller = "terminal".into();
+            view.command(Command::Plan, None, cx);
+            assert_eq!(view.confirm, Some(Confirm::Run(Command::Plan)));
+            assert!(view.notice.as_deref().unwrap().contains("Plan mode"));
+            assert_eq!(view.editor.read(cx).text(), "/plan");
+            assert_eq!(view.sending, []);
+            assert!(view.transcript.state.planning.is_none());
+            view.steering.controller = "viewer".into();
+            view.transcript.state.turn = Some("busy".into());
+            view.command(Command::Plan, Some("on".into()), cx);
+            assert!(view.notice.as_deref().unwrap().contains("idle"));
+            view.transcript.state.turn = None;
+            view.stage_file_save();
+            view.command(Command::Plan, Some("off".into()), cx);
+            assert!(view.notice.as_deref().unwrap().contains("saves"));
+            assert_eq!(view.sending, []);
+            assert_eq!(view.transcript.state.queue(), []);
+            view
+        });
+    }
 
     #[test]
     fn initial_message_that_fails_returns_above_the_draft_with_its_id() {

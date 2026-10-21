@@ -173,6 +173,8 @@ In a session:
 Commands: `/new`, `/resume [ID]`, `/close`, `/quit`, `/help`.
 `/provider NAME [MODEL]`, `/model NAME`, and `/effort LEVEL` change
 settings from the next turn on.
+`/plan` focuses the session on an editable plan document; `/plan off`
+returns to normal work (see [Planning](#planning)).
 `/goal OBJECTIVE` keeps the session working toward an objective (see
 [Goals](#goals)). `/voice` starts a spoken conversation with the session
 through the Mac's microphone; the voice delegates work to the session and
@@ -687,6 +689,54 @@ of its own: hourly, daily, on weekdays, weekly, every N minutes (at least
 client is open. Create and edit them in ev-view (Routines, then New
 routine).
 
+## Planning
+
+Use `/plan` in the message box or terminal to focus a session on a plan
+before implementation. ev remembers the mode and the document path across
+reconnects and server restarts:
+
+```text
+.ev.local/plans/<session_id>.md
+```
+
+The path is relative to the session's working directory, on the machine
+that runs the session. `/plan` only changes the mode: it does not start a
+turn or create a file. Send a message describing what you want to plan.
+The model receives built-in planning guidance automatically, with both
+ev's native loop and Claude Code. The guidance asks it to research the
+project, ask focused questions about material decisions, and draft a
+concise Markdown plan early. It records assumptions, open questions,
+implementation steps, and verification rather than requiring a full PRD.
+The current guidance is restored after conversation compaction.
+
+In ev-view, the message box shows **Plan mode** and a clickable document
+path. Once the draft exists, click the path to open the ordinary file
+editor. Edit and save it, then say, for example, "I updated the plan.
+What do you think?" The model reads the current file before revising it.
+Saving does not start a chat turn. The file, not a chat summary or an
+imported revision, is the evolving draft. There is no file watcher,
+approval workflow, or separate execution session.
+
+Use `/plan off` to return to normal work. The document link remains
+available, and `/plan` or `/plan on` resumes planning at the same path.
+Switch modes only while the session is idle; stop or wait for running
+work first. Pause a working goal before entering Plan mode. A goal cannot
+start or resume while Plan mode is on. Native editor saves still require
+an idle session. Plan mode is model guidance, not a sandbox: tools and
+permissions do not change. It tells the model not to implement until you
+leave the mode.
+
+Forks start in normal mode. They retain historical conversation but do
+not copy plan files; entering Plan mode in a fork uses the fork's own
+session ID. The `plan` tool remains a short progress checklist, separate
+from this Markdown document. Add `.ev.local/` to your project's ignore
+rules if you want to keep drafts out of version control; ev does not
+change your ignore rules.
+
+![Plan mode with the document path and a reply after rereading a user edit](docs/images/ev-view-plan-mode.png)
+
+![The ordinary plan document open in the native file editor after leaving Plan mode](docs/images/ev-view-plan-editor.png)
+
 ## Goals
 
 A goal keeps a session working toward an objective across turns, until
@@ -911,7 +961,7 @@ its call. Flame graph adds the same time up by what ran.
   turn; when another client has control, the button reads "Take control
   and stop".
 - Type `/` for commands, shown as chips: `/new`, `/model`, `/effort`,
-  `/stop`, `/goal`, `/voice`, `/fold`, `/unfold`, `/timeline`, `/close`,
+  `/stop`, `/plan`, `/goal`, `/voice`, `/fold`, `/unfold`, `/timeline`, `/close`,
   and `/help`. Up and Down pick one, Enter or Tab runs it. The model and
   the effort also have menus under the box.
 - Paste a screenshot or drop image files (PNG, JPEG, GIF, WebP, BMP,

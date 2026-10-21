@@ -16,12 +16,13 @@ pub enum Command {
     Unfold,
     Timeline,
     Goal,
+    Plan,
     Voice,
     Help,
 }
 
 /// Every command, by name, with a line that says what it does.
-const COMMANDS: [(Command, &str, &str); 11] = [
+const COMMANDS: [(Command, &str, &str); 12] = [
     (Command::New, "/new", "Start a session in this directory"),
     (
         Command::Model,
@@ -34,6 +35,11 @@ const COMMANDS: [(Command, &str, &str); 11] = [
         Command::Goal,
         "/goal",
         "Keep working toward an objective until Jev verifies it",
+    ),
+    (
+        Command::Plan,
+        "/plan",
+        "Plan before implementing; send a prompt to draft the plan",
     ),
     (Command::Voice, "/voice", "Talk to this session"),
     (Command::Fold, "/fold", "Fold every turn"),
@@ -101,6 +107,9 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
         return Some(commands(rest, choices.voice));
     };
     let (command, ..) = COMMANDS.iter().find(|(_, n, _)| n[1..] == *name)?;
+    if *command == Command::Plan {
+        return Some(plan_suggestions(arg.trim()));
+    }
     if *command == Command::Voice {
         return Some(voice_suggestions(arg.trim(), choices.voice));
     }
@@ -129,6 +138,22 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
         })
         .collect();
     Some(suggestions)
+}
+
+fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
+    [
+        ("on", "Enter Plan mode; send a prompt to create a draft"),
+        ("off", "Leave Plan mode; keep the plan document available"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| name.starts_with(arg))
+    .map(|(name, detail)| Suggestion {
+        label: format!("/plan {name}"),
+        detail: detail.into(),
+        pick: Pick::With(Command::Plan, name.into()),
+        current: false,
+    })
+    .collect()
 }
 
 /// What `/goal` offers: the actions on the goal there is, and setting
@@ -268,6 +293,26 @@ mod tests {
         let models = ["gpt-5".to_string(), "gpt-5-mini".into(), "o3".into()];
         let efforts = ["low".to_string(), "high".into()];
         suggest(text, &choices(&models, &efforts)).map(|s| s.into_iter().map(|s| s.label).collect())
+    }
+
+    #[test]
+    fn planning_suggestions_route_entry_and_explicit_modes() {
+        let choices = choices(&[], &[]);
+        let entry = suggest("/plan", &choices).unwrap();
+        assert_eq!(entry[0].pick, Pick::Run(Command::Plan));
+        let modes = suggest("/plan ", &choices).unwrap();
+        assert_eq!(
+            modes.iter().map(|s| s.pick.clone()).collect::<Vec<_>>(),
+            [
+                Pick::With(Command::Plan, "on".into()),
+                Pick::With(Command::Plan, "off".into()),
+            ]
+        );
+        assert_eq!(
+            suggest("/plan off", &choices).unwrap()[0].pick,
+            Pick::With(Command::Plan, "off".into())
+        );
+        assert_eq!(suggest("/plan invalid", &choices).unwrap(), []);
     }
 
     #[test]

@@ -117,7 +117,7 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		Session:      info,
 		Env:          s.env,
 		Blob:         s.blobs.get,
-		Prepare:      host.loadSkills,
+		Prepare:      host.prepare,
 		Tools:        tools,
 		Instructions: s.deps.instructions(info),
 	})

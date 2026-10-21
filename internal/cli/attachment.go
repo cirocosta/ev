@@ -159,6 +159,13 @@ func (s *attachment) goLive(live *event.Live) {
 
 func (s *attachment) header() {
 	s.ui.print("\x1b[90m%s\x1b[0m\n", header(s.id, s.ui.target.host(), s.state.Session))
+	if planning := s.state.Planning; planning != nil {
+		mode := "off"
+		if planning.Enabled {
+			mode = "on"
+		}
+		s.ui.print("ev: plan document: %s (Plan mode %s)\n", planning.Path, mode)
+	}
 }
 
 // header describes a session: where it runs, the parent that started it,
@@ -207,6 +214,9 @@ func (s *attachment) refresh() {
 	editor := s.ui.editor
 	editor.SetQueued(queued)
 	prompt, notice := "> ", ""
+	if s.state.Planning != nil && s.state.Planning.Enabled {
+		prompt = "plan> "
+	}
 	switch {
 	case !s.controls():
 		notice = "another terminal controls this session; press Enter to take over"
