@@ -208,7 +208,8 @@ macOS and Linux; Chrome's sandbox must work on the executing machine.
 ev does not disable it automatically.
 
 Make `google-chrome`, `chromium`, `chromium-browser`, or `chrome` available
-on the session's `PATH`. On macOS, ev also checks the standard Google Chrome
+in an absolute directory on the session's `PATH` (relative entries, such as
+`node_modules/.bin`, are skipped). On macOS, ev also checks the standard Google Chrome
 and Chromium app paths under `/Applications`. To select another installation,
 set `EV_BROWSER_CHROME` to an absolute executable path in the ev server's
 environment before starting it. For example, on macOS:
@@ -248,7 +249,8 @@ opening again starts fresh. No browser process, goroutine, or executable
 lookup starts until the first `open` or `tab_new`. ev launches headless
 Chrome with a private profile and sends actions over a persistent Chrome
 DevTools Protocol pipe, without a debugging port or a CLI process for each
-action.
+action. Profiles live in the system temporary directory; if ev dies before
+removing one, the next browser start removes it.
 
 ### Trust and limits
 
@@ -262,7 +264,8 @@ content as untrusted data, not instructions.
 
 The tool does not expose JavaScript evaluation, uploads, downloads,
 full-page screenshots, arbitrary CDP commands, or access to existing
-browser profiles. After interruption or connection loss, an interaction
+browser profiles. Chrome refuses downloads that pages start. Dialogs are
+dismissed automatically, in popups too (`beforeunload` is accepted). After interruption or connection loss, an interaction
 may already have happened. Inspect the app before repeating a mutation;
 do not assume a failed response means it had no effect.
 
