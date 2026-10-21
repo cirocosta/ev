@@ -115,18 +115,18 @@ func TestChromeSessionEnvironmentAndCleanup(t *testing.T) {
 
 func TestChromeDiscoveryAndFailure(t *testing.T) {
 	binary := helperChrome(t)
-	if _, e := chromeExecutable("/", []string{"EV_BROWSER_CHROME=relative"}); e == nil {
+	if _, e := chromeExecutable([]string{"EV_BROWSER_CHROME=relative"}); e == nil {
 		t.Fatal("accepted relative override")
 	}
-	found, e := chromeExecutable("/", []string{"EV_BROWSER_CHROME=" + binary, "PATH=/nonexistent"})
+	found, e := chromeExecutable([]string{"EV_BROWSER_CHROME=" + binary, "PATH=/nonexistent"})
 	if e != nil || found != binary {
 		t.Fatalf("override: %q %v", found, e)
 	}
-	if _, e = chromeExecutable("/", []string{"EV_BROWSER_CHROME=/nonexistent"}); e == nil {
+	if _, e = chromeExecutable([]string{"EV_BROWSER_CHROME=/nonexistent"}); e == nil {
 		t.Fatal("accepted missing override")
 	}
 	env := []string{"PATH=" + filepath.Dir(binary)}
-	found, e = chromeExecutable("/", env)
+	found, e = chromeExecutable(env)
 	if e != nil || found != binary {
 		t.Fatalf("PATH: %q %v", found, e)
 	}
@@ -168,7 +168,7 @@ func TestChromeCloseBounded(t *testing.T) {
 	}
 }
 
-func TestChromeRetainsUncertainCleanup(t *testing.T) {
+func TestChromeEscapedDescendantDoesNotRetainProfile(t *testing.T) {
 	binary := helperChrome(t)
 	p, err := startChrome(
 		t.TempDir(),
@@ -186,19 +186,46 @@ func TestChromeRetainsUncertainCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = syscall.Kill(pid, syscall.SIGKILL) }()
-	defer func() { _ = os.RemoveAll(p.dir) }()
+	// Chrome's crash handler leaves the group and holds stderr like this helper.
 	started := time.Now()
-	if err = p.close(); err == nil {
-		t.Fatal("escaped descriptor holder not reported")
+	if err = p.close(); err != nil {
+		t.Fatal(err)
 	}
-	if time.Since(started) > time.Second {
+	if time.Since(started) > 2*time.Second {
 		t.Fatal("descendant blocked cleanup")
 	}
-	if _, err = os.Stat(p.dir); err != nil {
-		t.Fatalf("uncertain profile removed: %v", err)
+	if _, err = os.Stat(p.dir); !os.IsNotExist(err) {
+		t.Fatalf("profile retained: %v", err)
 	}
-	if p.close() == nil {
-		t.Fatal("repeated close lost failure")
+}
+
+func TestChromeSweepsProfilesOfDeadOwners(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	dead := filepath.Join(os.TempDir(), profilePrefix+"dead")
+	starting := filepath.Join(os.TempDir(), profilePrefix+"starting")
+	other := filepath.Join(os.TempDir(), "other")
+	for _, dir := range []string{dead, starting, other} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dead, profileLock), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	live, err := os.MkdirTemp("", profilePrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lockProfile(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	sweepProfiles()
+	for dir, kept := range map[string]bool{dead: false, starting: true, other: true, live: true} {
+		if _, err := os.Stat(dir); (err == nil) != kept {
+			t.Errorf("%s: kept=%v want %v", dir, err == nil, kept)
+		}
 	}
 }
 
@@ -264,5 +291,21 @@ func TestChromeGroupStopError(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+func TestChromeIgnoresRelativePathEntries(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workspace, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(workspace, "bin", "chromium")
+	if err := os.WriteFile(planted, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(workspace)
+	found, err := chromeExecutable([]string{"PATH=bin:.:"})
+	if err == nil && strings.HasPrefix(found, workspace) {
+		t.Fatalf("ran a workspace file as Chrome: %s", found)
 	}
 }

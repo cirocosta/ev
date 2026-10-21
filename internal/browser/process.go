@@ -17,6 +17,7 @@ import (
 type chromeProcess struct {
 	input, output *os.File
 	dir           string
+	lock          *os.File
 	cmd           *exec.Cmd
 	stderr        chromeDiagnostic
 	stderrRead    *os.File
@@ -60,7 +61,7 @@ func chromeEnvValue(env []string, key string) string {
 	return result
 }
 
-func chromeExecutable(dir string, env []string) (string, error) {
+func chromeExecutable(env []string) (string, error) {
 	if override := chromeEnvValue(env, "EV_BROWSER_CHROME"); override != "" {
 		if !filepath.IsAbs(override) {
 			return "", errors.New("EV_BROWSER_CHROME must be an absolute executable path")
@@ -70,13 +71,14 @@ func chromeExecutable(dir string, env []string) (string, error) {
 		}
 		return override, nil
 	}
-	return chromePathExecutable(dir, env)
+	return chromePathExecutable(env)
 }
 
-func chromePathExecutable(dir string, env []string) (string, error) {
+func chromePathExecutable(env []string) (string, error) {
 	for _, base := range filepath.SplitList(chromeEnvValue(env, "PATH")) {
+		// like exec.LookPath, never run a workspace file found through a relative entry.
 		if !filepath.IsAbs(base) {
-			base = filepath.Join(dir, base)
+			continue
 		}
 		for _, name := range []string{"google-chrome", "chromium", "chromium-browser", "chrome"} {
 			candidate := filepath.Join(base, name)
@@ -110,20 +112,62 @@ func startChrome(dir string, env []string) (*chromeProcess, error) {
 	if env == nil {
 		env = os.Environ()
 	}
-	binary, err := chromeExecutable(dir, env)
+	binary, err := chromeExecutable(env)
 	if err != nil {
 		return nil, err
 	}
-	profile, err := os.MkdirTemp("", "ev-chrome-")
+	sweepProfiles()
+	profile, err := os.MkdirTemp("", profilePrefix)
 	if err != nil {
 		return nil, err
 	}
 	p := &chromeProcess{dir: profile, done: make(chan struct{})}
-	if err = p.launch(binary, dir, env); err != nil {
+	if p.lock, err = lockProfile(profile); err == nil {
+		err = p.launch(binary, dir, env)
+	}
+	if err != nil {
 		_ = os.RemoveAll(profile)
+		if p.lock != nil {
+			_ = p.lock.Close()
+		}
 		return nil, err
 	}
 	return p, nil
+}
+
+const (
+	profilePrefix = "ev-chrome-"
+	profileLock   = ".ev-owner"
+)
+
+// lockProfile marks a profile as owned for as long as this process lives.
+// the kernel drops the lock when ev dies, even by SIGKILL.
+func lockProfile(dir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, profileLock), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// sweepProfiles removes profiles left by an ev that died before cleanup.
+// a profile without an owner file may still be starting, so it stays.
+func sweepProfiles() {
+	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), profilePrefix+"*"))
+	for _, dir := range dirs {
+		f, err := os.Open(filepath.Join(dir, profileLock))
+		if err != nil {
+			continue
+		}
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+			_ = os.RemoveAll(dir)
+		}
+		_ = f.Close()
+	}
 }
 
 func (p *chromeProcess) launch(binary, dir string, env []string) error {
@@ -146,10 +190,18 @@ func (p *chromeProcess) launch(binary, dir string, env []string) error {
 		"--user-data-dir=" + p.dir,
 		"--no-first-run",
 		"--no-default-browser-check",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-sync",
+		"--disable-extensions",
+		"--mute-audio",
 	}
-	if stdruntime.GOOS == "darwin" {
-		// disposable profiles must not read or write the user's login keychain.
+	// disposable profiles must not read or write the user's keychain or keyring.
+	switch stdruntime.GOOS {
+	case "darwin":
 		args = append(args, "--use-mock-keychain")
+	case "linux":
+		args = append(args, "--password-store=basic")
 	}
 	p.cmd = exec.Command(binary, append(args, "about:blank")...)
 	p.cmd.Dir = dir
@@ -194,7 +246,7 @@ func (p *chromeProcess) shutdown() {
 	defer close(p.done)
 	_ = p.input.Close()
 	_ = p.output.Close()
-	// allow pipe EOF to request graceful shutdown without reaping the leader.
+	// pipe EOF lets Chrome begin exiting before the group is killed.
 	time.Sleep(50 * time.Millisecond)
 	// do not reap the group leader until signaling: its unreaped PID anchors ownership.
 	pgid := p.cmd.Process.Pid
@@ -212,13 +264,18 @@ func (p *chromeProcess) shutdown() {
 		p.closeErr = fmt.Errorf("reap Chrome; profile retained at %s: %w", p.dir, waitErr)
 		return
 	}
+	// Chrome's crash handler leaves the group by design and keeps stderr open
+	// until it notices the browser is gone. it never writes into the profile.
 	select {
 	case <-p.stderrDone:
-		p.closeErr = os.RemoveAll(p.dir)
-	case <-time.After(250 * time.Millisecond):
+	case <-time.After(time.Second):
 		_ = p.stderrRead.Close()
-		p.closeErr = fmt.Errorf("chrome descendants retained stderr; profile retained at %s", p.dir)
 	}
+	if err := os.RemoveAll(p.dir); err != nil {
+		p.closeErr = fmt.Errorf("remove Chrome profile %s: %w", p.dir, err)
+	}
+	// a profile that may still be in use keeps its lock; this one is done.
+	_ = p.lock.Close()
 }
 
 func chromeGroupStopError(killErr error, reaped bool, probe func() error) error {
