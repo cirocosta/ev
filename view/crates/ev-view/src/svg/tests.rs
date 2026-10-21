@@ -133,6 +133,9 @@ fn visuals_hold_the_place_they_take_once_drawn(cx: &mut TestAppContext) {
     // a view box alone fills the column, as in a browser.
     let fills = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100"><rect width="400" height="100"/></svg>"#;
     assert_eq!(heights(cx, fills), (px(80.), px(80.)));
+    // one side: the other comes from the view box, as the renderer takes it.
+    let wide = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" viewBox="0 0 400 100"><rect width="400" height="100"/></svg>"#;
+    assert_eq!(heights(cx, wide), (px(100.), px(100.)));
     // never taller than 600 px.
     let tall = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="4000"><rect width="100" height="4000"/></svg>"#;
     assert_eq!(heights(cx, tall), (px(600.), px(600.)));
@@ -199,11 +202,11 @@ fn size_hints_follow_the_root_tag() {
     );
     assert_eq!(
         hint(r#"<svg width="200" viewBox="0,0,400,100">"#),
-        Some((200., 50.))
+        Some((200., 100.))
     );
     assert_eq!(
         hint(r#"<svg height="50" viewBox="0 0 400 100">"#),
-        Some((200., 50.))
+        Some((400., 50.))
     );
     for tag in [
         r#"<svg width="100%" height="100%">"#,

@@ -93,10 +93,14 @@ impl Cache {
     fn cached(&mut self, source: &Arc<str>, hash: u64, lease: &Arc<()>) -> Option<Status> {
         let entry = self.entries.get_mut(&hash)?;
         // identities are hashed once at Markdown parse time, not per frame.
-        if !Arc::ptr_eq(source, &entry.source) && *source != entry.source {
-            return Some(Status::Failed(
-                "SVG identity collision; select Source".into(),
-            ));
+        if !Arc::ptr_eq(source, &entry.source) {
+            if *source != entry.source {
+                return Some(Status::Failed(
+                    "SVG identity collision; select Source".into(),
+                ));
+            }
+            // keep the caller's copy, so its next frames compare pointers.
+            entry.source = source.clone();
         }
         entry.used = self.clock;
         entry.pin(lease);

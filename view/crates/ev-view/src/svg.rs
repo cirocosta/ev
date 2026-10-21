@@ -58,8 +58,9 @@ pub fn size_hint(source: &str) -> Option<(f32, f32)> {
         attribute(tag, "height").and_then(length),
     ) {
         (Some(w), Some(h)) => Some((w, h)),
-        (Some(w), None) => view_box.map(|(vw, vh)| (w, w * vh / vw)),
-        (None, Some(h)) => view_box.map(|(vw, vh)| (h * vw / vh, h)),
+        // the renderer takes a missing side from the view box, as it is.
+        (Some(w), None) => view_box.map(|(_, vh)| (w, vh)),
+        (None, Some(h)) => view_box.map(|(vw, _)| (vw, h)),
         (None, None) => view_box.map(|(w, h)| fill(w, h)),
     }
     .filter(|&(w, h)| w.is_finite() && h.is_finite() && (w / h).is_normal() && (h / w).is_normal())
