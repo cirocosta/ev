@@ -25,6 +25,9 @@ pub const CASES: &[Case] = &[
     // the open sidebar over 1000 sessions: each frame lays its rows out
     // again from the listing.
     Case::new("sidebar.thousand", 4_000, thousand),
+    // the same over 2000 sessions created in another order than they
+    // were last active in: each frame sorts them by creation.
+    Case::new("sidebar.two_thousand", 6_000, two_thousand),
     Case::new("sidebar.first_frame", 80_000, first_frame),
     Case::new("sidebar.scroll", 4_000, scroll),
     // a frame of the halos reuses the sidebar and the session view.
@@ -35,6 +38,9 @@ pub const CASES: &[Case] = &[
     // switching sessions from the open sidebar: the sidebar, the
     // inspector and the transcript of the session replayed so far.
     Case::new("window.switch", 50_000, switch),
+    // cycling through 12 open tabs over 2000 sessions, as Ctrl-Tab does:
+    // each draws the tab strip and a session view drawn before.
+    Case::new("window.tabs", 50_000, tabs),
     // dragging the inspector's edge over the long session: each frame
     // lays the transcript out at a new width.
     Case::new("window.resize", 8_333, window_resize),
@@ -70,6 +76,9 @@ pub const CASES: &[Case] = &[
     // a notification that arrives: the inbox applies it, and the bell,
     // the toasts, and the center (closed) redraw.
     Case::new("notify.arrive", 3_000, arrive),
+    // window-local feedback (Cmd-J with nothing waiting, a refused
+    // deletion) over 120 notifications and a full local history.
+    Case::new("notify.report", 3_000, report),
     // the open sidebar with 24 routines, each with its runs unfolded.
     Case::new("sidebar.routines", 4_000, routines),
     // the routine editor opening and closing over the open sidebar.
@@ -199,6 +208,65 @@ fn thousand(cx: &mut App) -> Vec<Sample> {
     let root = root_with(cx, machines_with(1000), true);
     let window = bench::window(cx, |_, _| root);
     frames(cx, window, |_, _| {})
+}
+
+/// 2000 sessions on three machines, created in an order unrelated to
+/// their last activity, as the sidebar sorts them.
+fn two_thousand_machines() -> Vec<MachineSessions> {
+    let mut machines = machines_with(2000);
+    for m in &mut machines {
+        for s in m.sessions.as_mut().unwrap() {
+            let i = i64::from_str_radix(&s.id, 16).unwrap_or(0);
+            s.created = Some(at((i * 7919) % 2000 + 1));
+        }
+    }
+    machines
+}
+
+fn two_thousand(cx: &mut App) -> Vec<Sample> {
+    let root = root_with(cx, two_thousand_machines(), true);
+    let window = bench::window(cx, |_, _| root);
+    frames(cx, window, |_, _| {})
+}
+
+/// Frames as the reader cycles through 12 tabs, each a session of some
+/// 800 events drawn once before, over 2000 sessions.
+fn tabs(cx: &mut App) -> Vec<Sample> {
+    let root = root_with(cx, two_thousand_machines(), true);
+    let picks: Vec<(String, String, ev_client::Client)> = root.read_with(cx, |root, _| {
+        let machines = root.machines.as_ref().unwrap();
+        (0..super::tabs::MAX_TABS)
+            .map(|i| {
+                let m = &machines[i % machines.len()];
+                let s = &m.sessions.as_ref().unwrap()[i];
+                (
+                    m.server.machine.clone(),
+                    s.id.clone(),
+                    m.server.client.clone(),
+                )
+            })
+            .collect()
+    });
+    let window = bench::window(cx, |_, _| root.clone());
+    let events = crate::session::perf::long_session(20);
+    for (machine, id, client) in picks {
+        let view = crate::session::perf::replayed_view(cx, &events);
+        root.update(cx, |root, cx| {
+            root.retained.insert((machine.clone(), id.clone()), view);
+            root.select(machine, id, client, cx);
+        });
+        bench::draw(cx, window);
+    }
+    let frames = (0..2 * super::tabs::MAX_TABS)
+        .map(|_| {
+            let start = Timer::start();
+            root.update(cx, |root, cx| root.cycle_tab(false, cx));
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
 }
 
 /// Frames with a hover card that opens and closes.
@@ -353,6 +421,43 @@ fn arrive(cx: &mut App) -> Vec<Sample> {
                 })
                 .unwrap();
             bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames that each follow a window-local report.
+fn report(cx: &mut App) -> Vec<Sample> {
+    let window = noticed(cx);
+    window
+        .update(cx, |root, _, cx| {
+            root.inbox.update(cx, |inbox, cx| {
+                for _ in 0..100 {
+                    inbox.report("info", "Nothing needs you", String::new(), cx);
+                }
+            });
+        })
+        .unwrap();
+    bench::draw(cx, window);
+    let frames = (0..FRAMES)
+        .map(|i| {
+            let start = Timer::start();
+            window
+                .update(cx, |root, _, cx| {
+                    root.inbox.update(cx, |inbox, cx| {
+                        let kind = if i % 2 == 0 { "info" } else { "failed" };
+                        inbox.report(
+                            kind,
+                            "Deletion blocked",
+                            "Archive the parent first".into(),
+                            cx,
+                        );
+                    });
+                })
+                .unwrap();
+            bench::draw(cx, window);
+            start.stop()
         })
         .collect();
     bench::close(cx, window);
