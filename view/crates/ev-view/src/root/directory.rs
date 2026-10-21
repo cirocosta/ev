@@ -4,13 +4,13 @@ use crate::directory_session::{DirectorySession, Submit};
 use gpui::{AppContext as _, Context};
 
 impl Root {
-    pub(super) fn show_directory(&mut self, cx: &mut Context<Self>) {
-        let places = self
-            .machines
+    fn directory_places(&self) -> Vec<crate::project_manager::Place> {
+        self.machines
             .as_ref()
             .map(|machines| {
                 machines
                     .iter()
+                    .filter(|m| m.stale.is_none() && m.sessions.is_ok())
                     .map(|m| crate::project_manager::Place {
                         machine: m.server.machine.clone(),
                         client: m.server.client.clone(),
@@ -18,7 +18,18 @@ impl Root {
                     })
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    pub(super) fn refresh_directory_places(&self, cx: &mut Context<Self>) {
+        if let Some(page) = &self.directory_session {
+            let places = self.directory_places();
+            page.update(cx, |page, cx| page.refresh_places(places, cx));
+        }
+    }
+
+    pub(super) fn show_directory(&mut self, cx: &mut Context<Self>) {
+        let places = self.directory_places();
         let page = match self
             .directory_session
             .clone()

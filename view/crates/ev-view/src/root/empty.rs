@@ -45,8 +45,19 @@ impl Root {
     }
 
     pub(super) fn empty_state(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // consume cached facts even when recovery replaces the creation actions.
+        let facts = self.facts.borrow_mut().take();
+        if let Some((title, body, detail)) = self.server_recovery() {
+            let recovery = div()
+                .debug_selector(|| "empty-recovery".into())
+                .w_full()
+                .text_xs()
+                .text_color(theme::muted())
+                .child(detail);
+            return empty_card(title, body, recovery);
+        }
         // the sidebar already collected the facts when it drew first.
-        let all = if self.facts.borrow().is_some() {
+        let all = if facts.is_some() {
             Vec::new()
         } else {
             self.machines
@@ -54,22 +65,23 @@ impl Root {
                 .map(|m| entries(m))
                 .unwrap_or_default()
         };
-        let any = self.facts.borrow().is_some() || !all.is_empty();
-        let (title, body) = match &self.machines {
-            Err(_) => (
-                "No ev server",
-                "Start one with ev serve on this machine; the window finds it on its own.",
-            ),
-            Ok(_) if !any => (
-                "Start your first session",
-                "Choose a directory or project to work in.",
-            ),
-            Ok(_) => (
+        let any = self.machines.as_ref().is_ok_and(|machines| {
+            machines
+                .iter()
+                .any(|m| m.sessions.as_ref().is_ok_and(|s| !s.is_empty()))
+        });
+        let (title, body) = if any {
+            (
                 "Ready when you are",
                 "Open a session from the sidebar, or start something new.",
-            ),
+            )
+        } else {
+            (
+                "Start your first session",
+                "Choose a directory or project to work in.",
+            )
         };
-        let Facts { waiting, start } = match self.facts.borrow_mut().take() {
+        let Facts { waiting, start } = match facts {
             Some(facts) => facts,
             None => Facts {
                 waiting: self.needing(&all),
@@ -78,6 +90,41 @@ impl Root {
         };
         let actions = Self::empty_actions(start, waiting, cx);
         empty_card(title, body, actions)
+    }
+
+    fn server_recovery(&self) -> Option<(&'static str, &'static str, String)> {
+        match &self.machines {
+            Err(why) => Some((
+                "Cannot reach ev",
+                "Start ev serve on this machine, or check the server below. This window retries automatically.",
+                why.clone(),
+            )),
+            Ok(machines) if machines.is_empty() => Some((
+                "Looking for ev servers",
+                "This window discovers servers automatically. To start one on this machine, run ev serve in a terminal.",
+                "Session creation appears when a server is reachable.".into(),
+            )),
+            Ok(machines)
+                if !machines
+                    .iter()
+                    .any(|m| m.stale.is_none() && m.sessions.is_ok()) =>
+            {
+                let details = machines
+                    .iter()
+                    .filter_map(|m| {
+                        let why = m.stale.as_ref().or_else(|| m.sessions.as_ref().err())?;
+                        Some(format!("{}: {why}", m.server.machine))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Some((
+                    "Servers are unavailable",
+                    "Check ev serve on the executing machine and its connection. This window retries automatically; previously listed sessions remain in the sidebar.",
+                    details,
+                ))
+            }
+            Ok(_) => None,
+        }
     }
 
     fn empty_actions(
@@ -202,6 +249,10 @@ fn empty_card(title: &str, body: &str, actions: Div) -> AnyElement {
                         .text_size(px(20.))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme::text())
+                        .debug_selector({
+                            let title = title.to_string();
+                            move || format!("empty-title/{title}")
+                        })
                         .child(title.to_string()),
                 )
                 .child(

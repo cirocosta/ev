@@ -1515,3 +1515,120 @@ fn assert_machine_page_fills_height(cx: &mut VisualTestContext) {
     assert_eq!(page.top(), gpui::px(0.));
     assert_eq!(page.bottom(), viewport.height);
 }
+
+#[test]
+fn unavailable_empty_states_do_not_offer_creation() {
+    let mut failed = listing(std::iter::empty());
+    failed[0].sessions = Err("connection refused".into());
+    let mut stale = listing(std::iter::once(session(5)));
+    stale[0].stale = Some("connection refused".into());
+    for machines in [
+        Ok(Vec::new()),
+        Err("discovery failed".into()),
+        Ok(failed),
+        Ok(stale),
+    ] {
+        let mut app = TestAppContext::single();
+        let (root, cx) = window(&mut app, Vec::new(), false);
+        root.update(cx, |root, cx| {
+            root.take_listing(machines, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("empty-directory").is_none(),
+            "no executing server"
+        );
+        assert!(
+            cx.debug_bounds("empty-new").is_none(),
+            "no executing server"
+        );
+    }
+}
+
+#[gpui::test]
+fn directory_form_recovers_in_place_from_feed_updates(cx: &mut TestAppContext) {
+    let (root, cx) = window(cx, Vec::new(), false);
+    root.update(cx, Root::show_directory);
+    cx.run_until_parked();
+    let page = root.read_with(cx, |root, _| root.directory_session.clone().unwrap());
+    page.update(cx, |page, cx| page.write_path("/remote/draft", cx));
+    root.update(cx, |root, cx| {
+        root.take_listing(Ok(listing(std::iter::empty())), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(
+        cx.debug_bounds("directory-path").is_some(),
+        "discovery refreshes the open form"
+    );
+    assert!(page.read_with(cx, crate::directory_session::DirectorySession::has_draft));
+    root.update(cx, |root, cx| root.take_listing(Err("offline".into()), cx));
+    assert!(page.read_with(cx, crate::directory_session::DirectorySession::has_draft));
+    root.update(cx, |root, cx| {
+        root.take_listing(Ok(listing(std::iter::empty())), cx);
+    });
+    assert_eq!(
+        root.read_with(cx, |root, _| root
+            .directory_session
+            .as_ref()
+            .unwrap()
+            .entity_id()),
+        page.entity_id()
+    );
+    assert!(page.read_with(cx, crate::directory_session::DirectorySession::has_draft));
+}
+
+#[gpui::test]
+fn reachable_empty_server_is_not_a_returning_session(cx: &mut TestAppContext) {
+    let (root, cx) = window(cx, listing(std::iter::empty()), false);
+    frame(&root, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+    assert!(
+        cx.debug_bounds("empty-title/Start your first session")
+            .is_some()
+    );
+    assert!(cx.debug_bounds("empty-directory").is_some());
+    let toggle = cx.debug_bounds("sidebar-toggle").unwrap();
+    cx.simulate_click(toggle.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(
+        cx.debug_bounds("empty-title/Start your first session")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn one_reachable_machine_still_allows_creation(cx: &mut TestAppContext) {
+    let mut machines = listing(std::iter::empty());
+    let mut offline = machines[0].clone();
+    offline.server.machine = "offline".into();
+    offline.stale = Some("connection refused".into());
+    machines.push(offline);
+    let (root, cx) = window(cx, machines, false);
+    frame(&root, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+    assert!(cx.debug_bounds("empty-directory").is_some());
+    assert!(cx.debug_bounds("empty-recovery").is_none());
+}
+
+#[gpui::test]
+fn listing_invalidates_creation_facts_cached_behind_a_page(cx: &mut TestAppContext) {
+    let (root, cx) = window(cx, listing(std::iter::once(session(5))), false);
+    root.update(cx, |root, cx| {
+        root.replace();
+        root.show_directory(cx);
+        root.side_rows(None);
+        assert!(root.facts.borrow().as_ref().unwrap().start.is_some());
+        let mut machines = listing(std::iter::once(session(5)));
+        machines[0].stale = Some("offline".into());
+        let mut online = machines[0].clone();
+        online.server.machine = "other".into();
+        online.stale = None;
+        machines.push(online);
+        root.take_listing(Ok(machines), cx);
+        assert!(
+            root.facts.borrow().is_none(),
+            "a hidden sidebar must recompute its creation destination"
+        );
+    });
+}
