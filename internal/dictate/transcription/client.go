@@ -135,7 +135,7 @@ func (c *Client) connect(ctx context.Context) (*websocket.Conn, error) {
 		return nil, safe(ctx, "dictation authentication failed; run codex login")
 	}
 	if credentials.Token == "" || credentials.AccountID == "" {
-		return nil, errors.New("dictation requires complete Codex credentials")
+		return nil, errors.New("dictation requires complete Codex credentials; run codex login")
 	}
 	cfg, err := websocket.NewConfig(address, "https://chatgpt.com")
 	if err != nil {
@@ -146,7 +146,7 @@ func (c *Client) connect(ctx context.Context) (*websocket.Conn, error) {
 	cfg.Header = subscriptionHeaders(credentials)
 	conn, err := cfg.DialContext(ctx)
 	if err != nil {
-		return nil, safe(ctx, "dictation connection failed")
+		return nil, safe(ctx, "dictation could not connect; check the network and try again")
 	}
 	conn.MaxPayloadBytes = maxMessage
 	return conn, nil

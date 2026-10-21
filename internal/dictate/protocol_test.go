@@ -153,3 +153,15 @@ func TestControlRejectsUnknownAndOversizedLines(t *testing.T) {
 		<-written
 	}
 }
+
+func TestErrorsSayWhatToDo(t *testing.T) {
+	for in, want := range map[string]string{
+		"dictation event limit exceeded":                   "dictation event limit exceeded; try again",
+		"dictation authentication failed; run codex login": "dictation authentication failed; run codex login",
+		"dictation did not finish in time; try again":      "dictation did not finish in time; try again",
+	} {
+		if got := nextStep(in); got != want {
+			t.Errorf("nextStep(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
