@@ -556,6 +556,21 @@ impl Root {
         }
     }
 
+    /// How many of `sessions` need the reader, and whether any runs: one
+    /// mark per session, as for `needing`.
+    fn tally(&self, sessions: &[Entry]) -> (usize, bool) {
+        let mut needing = 0;
+        let mut running = false;
+        for (m, s) in sessions {
+            match attention::mark(m, s, Some(&self.seen)) {
+                mark if mark.needs_you() => needing += 1,
+                attention::Mark::Running => running = true,
+                _ => {}
+            }
+        }
+        (needing, running)
+    }
+
     /// How many listed sessions need the reader.
     fn needing(&self, sessions: &[Entry]) -> usize {
         sessions

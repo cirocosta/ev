@@ -352,11 +352,14 @@ impl Root {
                 key,
             };
             let open = self.opened.contains(&group);
+            let (needing, running) = self.tally(&members);
             out.push(SideRow::new(
                 indent,
                 Side::Project {
                     group: group.clone(),
-                    count: (live_count(&members), self.needing(&members)),
+                    count: (live_count(&members), needing),
+                    // the rows' dots say it while the project is open.
+                    running: running && !open,
                     open,
                 },
             ));
@@ -592,6 +595,8 @@ pub(super) enum Side {
         group: Group,
         /// The live sessions and those that need the reader.
         count: (usize, usize),
+        /// Folded with a session that runs, needing nothing.
+        running: bool,
         open: bool,
     },
     Archived {
@@ -829,6 +834,44 @@ mod ordering_tests {
                     );
                 }
             }
+        });
+    }
+
+    #[test]
+    fn folded_project_says_a_session_runs() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut running = session("busy", "host/alpha", 10, 10);
+            running.status = "running".into();
+            root.machines = Ok(fixture::listing(
+                [running, session("calm", "host/beta", 20, 20)].into_iter(),
+            ));
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            let marks = |root: &Root| {
+                root.side_rows(None)
+                    .0
+                    .into_iter()
+                    .filter_map(|row| match row.side {
+                        Side::Project { group, running, .. } if group.machine.is_none() => {
+                            Some((group.key, running))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                marks(root),
+                [
+                    ("host/alpha".to_string(), true),
+                    ("host/beta".to_string(), false)
+                ]
+            );
+            root.opened.insert(Group::project("host/alpha".into()));
+            assert_eq!(marks(root)[0], ("host/alpha".to_string(), false));
         });
     }
 
