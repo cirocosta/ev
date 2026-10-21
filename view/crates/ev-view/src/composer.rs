@@ -100,6 +100,8 @@ pub struct Composer<'a> {
     pub notice: Option<String>,
     pub closed: bool,
     pub empty: bool,
+    /// Whether a dictation holds the box: nothing sends until it ends.
+    pub dictating: bool,
 }
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App)>;
@@ -132,6 +134,7 @@ impl Composer<'_> {
                 .get(at)
                 .map_or("Esc to clear", |s| s.detail.as_str())
                 .to_string(),
+            _ if self.dictating => "Esc to cancel".into(),
             _ if cfg!(target_os = "macos") && self.empty && self.voice.is_none() => {
                 "Hold left Option-Space to dictate".into()
             }

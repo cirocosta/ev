@@ -49,9 +49,25 @@ impl Editor {
         else {
             return;
         };
+        // words go in as words: a space joins them to a word before the
+        // cursor and to one after it.
+        let start = transaction.provisional.start;
+        let before = self.text[..start].chars().next_back();
+        let after = self.text[transaction.provisional.end..].chars().next();
+        let lead = !text.is_empty()
+            && before.is_some_and(|c| !c.is_whitespace())
+            && !text.starts_with(char::is_whitespace);
+        let trail = !text.is_empty()
+            && after.is_some_and(char::is_alphanumeric)
+            && !text.ends_with(char::is_whitespace);
+        let words = format!(
+            "{}{text}{}",
+            if lead { " " } else { "" },
+            if trail { " " } else { "" }
+        );
         self.text
-            .replace_range(transaction.provisional.clone(), text);
-        transaction.provisional.end = transaction.provisional.start + text.len();
+            .replace_range(transaction.provisional.clone(), &words);
+        transaction.provisional.end = start + words.len();
         self.selected = transaction.provisional.end..transaction.provisional.end;
         self.reversed = false;
         self.revision += 1;
@@ -105,11 +121,11 @@ mod tests {
             editor.reversed = true;
             assert!(editor.begin_dictation(1, cx));
             editor.preview_dictation(1, "世界", cx);
-            assert_eq!(editor.text(), "a世界 cafe\u{301}!");
+            assert_eq!(editor.text(), "a 世界 cafe\u{301}!");
             editor.preview_dictation(1, "bonjour", cx);
-            assert_eq!(editor.text(), "abonjour cafe\u{301}!");
+            assert_eq!(editor.text(), "a bonjour cafe\u{301}!");
             editor.move_to(0, cx);
-            assert_eq!(editor.selected, 8..8);
+            assert_eq!(editor.selected, 9..9);
             editor.cancel_dictation(cx);
             assert_eq!(editor.text(), "a\u{1f600} cafe\u{301}!");
             assert_eq!(editor.selected, 1..5);
@@ -120,6 +136,28 @@ mod tests {
             editor.finish_dictation(2, "", cx);
             assert_eq!(editor.selected, 1..5);
             assert!(editor.reversed);
+            editor
+        });
+    }
+
+    #[test]
+    fn spoken_words_are_spaced_from_the_words_around_them() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let mut editor = Editor::new("", cx);
+            editor.set_text("Keep thisand that", cx);
+            editor.selected = 9..9;
+            assert!(editor.begin_dictation(1, cx));
+            editor.preview_dictation(1, "please", cx);
+            assert_eq!(editor.text(), "Keep this please and that");
+            editor.preview_dictation(1, "please add", cx);
+            assert_eq!(editor.text(), "Keep this please add and that");
+            editor.finish_dictation(1, "Please add.", cx);
+            assert_eq!(editor.text(), "Keep this Please add. and that");
+            editor.set_text("Ends with space ", cx);
+            assert!(editor.begin_dictation(2, cx));
+            editor.preview_dictation(2, "words", cx);
+            assert_eq!(editor.text(), "Ends with space words");
             editor
         });
     }

@@ -594,6 +594,7 @@ impl SessionView {
             notice: self.notice.clone(),
             closed: self.transcript.state.closed,
             empty: empty || self.dictation.is_some(),
+            dictating: self.dictation.is_some(),
         }
         .render(Box::new(
             cx.listener(|view, _, _, cx| view.send(false, true, cx)),
