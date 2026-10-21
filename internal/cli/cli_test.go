@@ -65,3 +65,16 @@ func TestHelpProjects(t *testing.T) {
 		})
 	}
 }
+
+// #330: the flags engineers try first print the version too.
+func TestVersionFlags(t *testing.T) {
+	for _, arg := range []string{"version", "--version", "-version", "-v"} {
+		var out, stderr bytes.Buffer
+		code := Run(context.Background(), []string{arg}, IO{
+			Out: &out, Err: &stderr, Getenv: func(string) string { return "" },
+		}, "v1.2.3")
+		if code != 0 || out.String() != "ev v1.2.3\n" {
+			t.Errorf("%s: exit %d, out %q, err %q", arg, code, &out, &stderr)
+		}
+	}
+}

@@ -7,7 +7,7 @@ use gpui::{
     StyleRefinement, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 
-use super::{NextNeedingYou, NextTab, PreviousTab, Root};
+use super::{NextTab, PreviousTab, Root};
 use crate::theme;
 
 impl Render for Root {
@@ -42,9 +42,6 @@ impl Render for Root {
             .on_action(cx.listener(|_, _: &crate::Quit, _, cx| {
                 // the centralized guard updates Root, after this listener releases it.
                 cx.defer(crate::settings::quit);
-            }))
-            .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
-                root.next_needing_you(cx);
             }))
             .on_key_down(cx.listener(Self::page_escape))
             .when(!self.tabs.is_empty(), |frame| {
