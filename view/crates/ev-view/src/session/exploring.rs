@@ -382,13 +382,10 @@ fn carry_git_status(old: &DirectoryListing, list: &mut DirectoryListing) {
 }
 
 impl SessionView {
+    /// Whether the explorer shows the root `target` names a file of.
     pub(super) fn explorer_matches(&self, target: &super::files::Target) -> bool {
         match &self.exploring.origin {
-            Some(origin) => {
-                origin.machine == target.machine
-                    && origin.session == target.session
-                    && origin.skill == target.skill
-            }
+            Some(origin) => origin.same_root(target),
             None => {
                 target.machine == self.machine
                     && target.session == self.id
@@ -404,9 +401,7 @@ impl SessionView {
     ) {
         let same = match (&self.exploring.origin, &origin) {
             (None, None) => true,
-            (Some(a), Some(b)) => {
-                a.machine == b.machine && a.session == b.session && a.skill == b.skill
-            }
+            (Some(a), Some(b)) => a.same_root(b),
             _ => false,
         };
         if same {
@@ -685,12 +680,7 @@ impl SessionView {
         let (machine, root_path) = match &self.exploring.origin {
             Some(origin) => (
                 origin.machine.clone(),
-                origin
-                    .skill
-                    .as_deref()
-                    .and_then(|s| s.rsplit_once('/'))
-                    .map(|(root, _)| root.to_owned())
-                    .unwrap_or_default(),
+                origin.skill_dir().unwrap_or_default().to_owned(),
             ),
             None => (
                 self.machine.clone(),
