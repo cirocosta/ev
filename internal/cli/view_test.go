@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/cirocosta/ev/internal/client"
 )
 
 func TestFindViewer(t *testing.T) {
@@ -90,6 +92,25 @@ func TestViewExec(t *testing.T) {
 			t.Errorf("stop private server: %v\n%s", err, out)
 		}
 	})
+	// a copy is another build: the app launch must keep its server.
+	other := filepath.Join(dir, "ev-other")
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := exec.Command(other, "sessions")
+	start.Env = env
+	if out, err := start.CombinedOutput(); err != nil {
+		t.Fatalf("start a server of another build: %v\n%s", err, out)
+	}
+	socket := client.Socket(filepath.Join(dir, "state", "ev.sock"), "test")
+	before, err := socket.Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	viewer := filepath.Join(bin, viewerName)
 	script := "#!/bin/sh\nprintf '%s\\n' \"$$\" \"$EV_VIEW_PROBE\" \"$@\"\n"
 	if err := os.WriteFile(viewer, []byte(script), 0o755); err != nil {
@@ -119,6 +140,11 @@ func TestViewExec(t *testing.T) {
 				)
 			}
 		})
+	}
+	after, err := socket.Info(t.Context())
+	if err != nil || after.Build != before.Build {
+		t.Fatalf("the app launch replaced a compatible server: %v, %q, want %q",
+			err, after.Build, before.Build)
 	}
 	cmd := exec.Command(exe, "view", "sessions")
 	cmd.Env = env
