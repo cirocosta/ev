@@ -140,7 +140,11 @@ fn virtualized_center_measures_compact_finished_rows(cx: &mut TestAppContext) {
 #[gpui::test]
 fn local_feedback_wraps_in_short_and_virtualized_centers(cx: &mut TestAppContext) {
     for count in [0, WHOLE] {
-        let inbox = inbox(cx, crate::notify::fixture(count));
+        let mut notifications = crate::notify::fixture(count);
+        for n in &mut notifications {
+            n.read = false;
+        }
+        let inbox = inbox(cx, notifications);
         let key = inbox.update(cx, |inbox, cx| {
             inbox.report("failed", "Could not delete sessions",
                 "Archive every subagent before deleting this tree. Save or explicitly discard file drafts before retrying.".into(), cx);
@@ -162,6 +166,115 @@ fn local_feedback_wraps_in_short_and_virtualized_centers(cx: &mut TestAppContext
             }
         });
     }
+}
+
+#[gpui::test]
+fn read_notifications_leave_the_list_and_empty_day_groups(cx: &mut TestAppContext) {
+    let mut read = finished();
+    read.id = "read-yesterday".into();
+    read.read = true;
+    read.updated -= chrono::Duration::days(2);
+    let inbox = inbox(cx, vec![finished(), read]);
+    inbox.read_with(cx, |inbox, _| {
+        assert_eq!(
+            Center::layout(inbox),
+            vec![
+                Row::Label("Today"),
+                Row::Card(("layout-machine".into(), "finished-layout".into()))
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn marking_all_read_clears_short_and_virtualized_lists(cx: &mut TestAppContext) {
+    for count in [1, WHOLE + 8] {
+        let notifications = (0..count)
+            .map(|i| {
+                let mut n = finished();
+                n.id = format!("finished-{i}");
+                n
+            })
+            .collect();
+        let inbox = inbox(cx, notifications);
+        let (center, cx) = cx.add_window_view(|_, cx| Center::new(inbox.clone(), cx));
+        draw_center(cx);
+        let read_all = cx
+            .debug_bounds("notification-read-all")
+            .expect("mark all read rendered");
+        cx.simulate_click(read_all.center(), gpui::Modifiers::default());
+        draw_center(cx);
+        assert!(cx.debug_bounds("notifications-caught-up").is_some());
+        center.read_with(cx, |center, _| assert_eq!(center.rows, Vec::<Row>::new()));
+        inbox.read_with(cx, |inbox, _| assert_eq!(inbox.all().count(), count));
+    }
+}
+
+#[gpui::test]
+fn quiet_notifications_can_be_cleared_without_badging_the_bell(cx: &mut TestAppContext) {
+    let mut n = finished();
+    n.level = "quiet".into();
+    let inbox = inbox(cx, vec![n]);
+    inbox.read_with(cx, |inbox, _| assert_eq!(inbox.unread(), 0));
+    let (center, cx) = cx.add_window_view(|_, cx| Center::new(inbox.clone(), cx));
+    draw_center(cx);
+    let read_all = cx
+        .debug_bounds("notification-read-all")
+        .expect("quiet item can be cleared");
+    cx.simulate_click(read_all.center(), gpui::Modifiers::default());
+    draw_center(cx);
+    center.read_with(cx, |center, _| assert_eq!(center.rows, Vec::<Row>::new()));
+    assert!(cx.debug_bounds("notifications-caught-up").is_some());
+}
+
+struct FeedbackView {
+    toasts: Entity<crate::notify::Toasts>,
+    center: Entity<Center>,
+}
+
+impl Render for FeedbackView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(self.toasts.clone())
+            .child(self.center.clone())
+    }
+}
+
+#[gpui::test]
+fn clicking_local_toast_keeps_full_detail_until_marked_read(cx: &mut TestAppContext) {
+    let inbox = inbox(cx, Vec::new());
+    inbox.update(cx, |inbox, _| inbox.open = false);
+    let center = cx.new(|cx| Center::new(inbox.clone(), cx));
+    let toasts = cx.new(|cx| crate::notify::Toasts::new(inbox.clone(), cx));
+    let (_, cx) = cx.add_window_view(|_, _| FeedbackView {
+        toasts,
+        center: center.clone(),
+    });
+    inbox.update(cx, |inbox, cx| {
+        inbox.report(
+            "failed",
+            "Deletion blocked",
+            "Archive the parent first".into(),
+            cx,
+        );
+    });
+    draw_center(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    draw_center(cx);
+    let toast = cx
+        .debug_bounds("notification-toast")
+        .expect("feedback toast rendered");
+    cx.simulate_click(toast.center(), gpui::Modifiers::default());
+    draw_center(cx);
+    inbox.read_with(cx, |inbox, _| assert!(inbox.open));
+    center.read_with(cx, |center, _| {
+        assert_eq!(center.rows.len(), 2, "full local detail stays visible");
+    });
+    inbox.update(cx, Inbox::read_all);
+    draw_center(cx);
+    center.read_with(cx, |center, _| assert_eq!(center.rows, Vec::<Row>::new()));
 }
 
 #[test]

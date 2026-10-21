@@ -386,19 +386,20 @@ impl Inbox {
         self.read(&keys, cx);
     }
 
-    /// Opens a notification's target: its session, marked read.
+    /// Opens a target and marks it read, or reveals local feedback in the center.
     pub fn open(&mut self, key: &Key, cx: &mut Context<Self>) {
         let Some(n) = self.get(key) else {
             return;
         };
         let session = n.target.session.clone();
         let memory = (n.kind == "memory").then(|| n.target.repo.clone());
-        self.read(std::slice::from_ref(key), cx);
         if key.0.is_empty() {
+            // local feedback has no other destination for its full detail.
             self.open = true;
             cx.notify();
             return;
         }
+        self.read(std::slice::from_ref(key), cx);
         self.open = false;
         if let Some(repo) = memory.filter(|_| session.is_empty()) {
             cx.emit(InboxEvent::OpenMemory {
@@ -680,7 +681,7 @@ pub(crate) mod tests {
                 "a local toast reveals its full detail in the center"
             );
             assert_eq!(inbox.get(&key).unwrap().detail, "Archive the parent first");
-            assert_eq!(inbox.unread(), 0);
+            assert_eq!(inbox.unread(), 1);
             inbox.act(&key, "retry", cx);
             assert!(inbox.sending.is_empty());
             assert!(inbox.feeds.is_empty());
