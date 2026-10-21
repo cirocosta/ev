@@ -215,7 +215,19 @@ fn rank_bands(
     for (gap, ranks) in gaps.iter_mut().zip(bands.values.windows(2)) {
         *gap *= f64::from(ranks[1] - ranks[0]);
     }
+    let mut along: Vec<_> = nodes
+        .iter()
+        .map(|c| if sideways { c.w } else { c.h })
+        .collect();
     for edge in edges {
+        if edge.src == edge.dst {
+            // loop labels are centered along the flow; cubic controls can
+            // spread as far as a full node dimension on either side.
+            let node = &nodes[edge.src];
+            let size = if sideways { node.w } else { node.h };
+            let label = if sideways { edge.label_w } else { edge.label_h };
+            along[edge.src] = along[edge.src].max(label).max(2. * size);
+        }
         if edge.src != edge.dst && !gaps.is_empty() {
             gaps[bands.rank[edge.src]] += if sideways { edge.label_w } else { edge.label_h } + 20.;
         }
@@ -224,7 +236,7 @@ fn rank_bands(
     for (r, row) in bands.rows.iter().enumerate() {
         let depth = row
             .iter()
-            .map(|&i| (if sideways { nodes[i].w } else { nodes[i].h }) + 2. * bands.depth[i])
+            .map(|&i| along[i] + 2. * bands.depth[i])
             .fold(40., f64::max);
         top[r] = at;
         bottom[r] = at + depth;
