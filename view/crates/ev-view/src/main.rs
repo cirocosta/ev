@@ -29,7 +29,6 @@ mod inspector;
 mod jev;
 mod layout;
 mod machine;
-mod mark;
 mod markdown;
 mod memory;
 mod notify;
