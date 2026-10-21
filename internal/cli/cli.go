@@ -37,7 +37,7 @@ Usage:
   ev stop                       stop the local server
   ev remote add NAME --url URL [--token-stdin] [--default]
   ev remote list | remove NAME
-  ev version
+  ev version | --version | -v
 
 Flags:
   --remote NAME          use the server of a tailnet machine or a saved
@@ -152,6 +152,11 @@ var errUsage = errors.New("usage")
 func (a *app) dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return a.interactive(ctx, nil)
+	}
+	switch args[0] {
+	case "--version", "-version", "-v":
+		// every engineer tries these before reading the usage.
+		args = append([]string{"version"}, args[1:]...)
 	}
 	commands := map[string]func(context.Context, []string) error{
 		"ask":      a.ask,
