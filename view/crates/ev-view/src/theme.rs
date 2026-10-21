@@ -225,7 +225,7 @@ pub fn diagram(role: ev_mermaid::Role) -> Rgba {
     match role {
         Role::Canvas => pick(|p| p.canvas),
         Role::Text => text(),
-        Role::Muted => muted(),
+        Role::Muted | Role::TaskDone => muted(),
         Role::Line => pick(|p| p.line),
         Role::Surface => pick(|p| p.surface),
         Role::SurfaceAlt => pick(|p| p.surface_alt),
@@ -236,7 +236,6 @@ pub fn diagram(role: ev_mermaid::Role) -> Rgba {
         Role::Processor => rgb(if is_dark() { 0x00b3_9ddb } else { 0x0070_50a0 }),
         Role::Task => link(),
         Role::TaskActive => attention(),
-        Role::TaskDone => muted(),
     }
 }
 

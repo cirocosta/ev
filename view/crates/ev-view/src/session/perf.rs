@@ -96,6 +96,24 @@ pub const CASES: &[Case] = &[
     // diagrams: the examples take 5 to 70 us to lay out; one near the
     // input limits may take a frame or two, once.
     Case::new("diagram.layout", 1_000, diagram_layouts),
+    Case::new("diagram.eventmodeling", 1_000, |_| {
+        planning_layouts(&[
+            include_str!("../../../ev-mermaid/tests/examples/eventmodeling-data.mmd"),
+            include_str!("../../../ev-mermaid/tests/examples/eventmodeling-streams.mmd"),
+        ])
+    }),
+    Case::new("diagram.gantt", 1_000, |_| {
+        planning_layouts(&[
+            include_str!("../../../ev-mermaid/tests/examples/gantt-project.mmd"),
+            include_str!("../../../ev-mermaid/tests/examples/gantt-numeric.mmd"),
+        ])
+    }),
+    Case::new("diagram.swimlane", 1_000, |_| {
+        planning_layouts(&[
+            include_str!("../../../ev-mermaid/tests/examples/swimlane-support.mmd"),
+            include_str!("../../../ev-mermaid/tests/examples/swimlane-approval.mmd"),
+        ])
+    }),
     Case::new("diagram.large_flowchart", 60_000, |_| {
         large_layouts(&large_flowchart())
     }),
@@ -1306,6 +1324,23 @@ fn diagram_layouts(_: &mut App) -> Vec<Sample> {
             let diagram = ev_mermaid::parse(source).unwrap();
             best_of(20, || {
                 black_box(diagram.layout(&measure));
+            })
+        })
+        .collect()
+}
+
+/// Scheduling and lane construction happen in parsing, so these samples
+/// include parsing, layout, and native path tessellation for the new families.
+fn planning_layouts(sources: &[&str]) -> Vec<Sample> {
+    let measure = ev_mermaid::FixedWidth(0.56);
+    sources
+        .iter()
+        .flat_map(|source| {
+            (0..20).map(|_| {
+                let start = Timer::start();
+                let scene = ev_mermaid::render(source, &measure).expect("example renders");
+                black_box(crate::diagram::tessellate(&scene, 1.));
+                start.stop()
             })
         })
         .collect()
