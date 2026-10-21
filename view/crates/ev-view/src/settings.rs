@@ -401,6 +401,11 @@ impl Settings {
             || (key == "down" && self.controls[5].is_focused(window))
         {
             self.activate_focused(window, cx);
+        } else if key == "escape" && !self.confirming && self.embedded {
+            if self.allow_close(cx) {
+                self.finish_close(window, cx);
+            }
+            cx.stop_propagation();
         } else if key == "escape" {
             self.confirming = false;
             self.close_intent = CloseIntent::Settings;

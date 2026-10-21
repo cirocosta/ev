@@ -66,6 +66,15 @@ pub struct Described {
     pub edited: bool,
 }
 
+/// Where the keys go once a rename closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refocus {
+    /// Wherever they are.
+    Kept,
+    /// Back to the message box.
+    Box,
+}
+
 impl SessionView {
     /// The title a person set, else the label's, the first line of the
     /// first input, or the id.
@@ -151,11 +160,17 @@ impl SessionView {
             && std::mem::take(&mut naming.take_focus)
         {
             gpui::Focusable::focus_handle(naming.editor.read(cx), cx).focus(window);
+        } else if self.naming.is_none()
+            && std::mem::replace(&mut self.refocus, Refocus::Kept) == Refocus::Box
+        {
+            // a rename that closes hands the keys back to the box.
+            self.focus_box(window, cx);
         }
     }
 
     pub fn cancel_naming(&mut self, cx: &mut Context<Self>) {
         if self.naming.take().is_some() {
+            self.refocus = Refocus::Box;
             cx.notify();
         }
     }
@@ -225,7 +240,10 @@ impl SessionView {
                     .as_ref()
                     .is_some_and(|n| Some(n.editor.entity_id()) == editor);
                 match result {
-                    Ok(()) if open => view.naming = None,
+                    Ok(()) if open => {
+                        view.naming = None;
+                        view.refocus = Refocus::Box;
+                    }
                     Ok(()) => {}
                     Err(err) => {
                         let why = format!("Could not save the {}: {err}", field.noun());

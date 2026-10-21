@@ -105,8 +105,14 @@ impl Root {
     }
 
     fn restore_content_focus(&mut self, window: &mut Window) {
+        // the window itself held the keys: the box takes them instead.
+        let focus = self
+            .settings
+            .return_focus
+            .take()
+            .filter(|focus| *focus != self.focus);
         if self.content_id() == self.settings.return_view
-            && let Some(focus) = self.settings.return_focus.take()
+            && let Some(focus) = focus
         {
             window.focus(&focus);
         } else {

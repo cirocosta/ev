@@ -319,6 +319,8 @@ impl Root {
     pub(super) fn close_selected_tab(&mut self, cx: &mut Context<Self>) {
         if let Some(key) = self.selected.clone() {
             self.close_tab_by_reader(&key, cx);
+            // the tab that takes its place takes the keys too.
+            self.focus_composer(cx);
         }
     }
 
@@ -365,6 +367,31 @@ impl Root {
             Some((key, machine, cwd)) => self.start_project(&key, Some(&machine), cwd, cx),
             None => self.show_directory(cx),
         }
+    }
+
+    /// Closes the top page or overlay: Settings, a page such as the
+    /// directory form or a machine, then the session's timeline, Changes or
+    /// file pane; the box takes the keys.
+    pub(super) fn back(&mut self, cx: &mut Context<Self>) {
+        if self.settings.visible {
+            self.hide_settings(cx);
+        } else if self.page.is_some() {
+            self.page = None;
+            self.page_events.clear();
+            // a page replaced the conversation used last: it comes back.
+            if let Some(key) = self.tab_used.last().cloned() {
+                self.select_tab(&key, cx);
+            }
+        } else if let Some(session) = &self.session {
+            session.update(cx, crate::session::SessionView::close_overlay);
+        }
+        self.focus_composer(cx);
+    }
+
+    /// Puts the cursor in the open session's message box.
+    pub(super) fn focus_composer(&mut self, cx: &mut Context<Self>) {
+        self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
+        cx.notify();
     }
 
     /// Selects the tab now at `index`, or the last one, after the
@@ -415,6 +442,8 @@ pub(super) fn window_keys(
     on::<SelectTab7>(root, cx, |r, cx| r.select_tab_at(Some(6), cx));
     on::<SelectTab8>(root, cx, |r, cx| r.select_tab_at(Some(7), cx));
     on::<SelectLastTab>(root, cx, |r, cx| r.select_tab_at(None, cx));
+    on::<super::Back>(root, cx, Root::back);
+    on::<super::FocusComposer>(root, cx, Root::focus_composer);
     cx.on_action(move |_: &super::Minimize, cx| {
         let _ = window.update(cx, |_, window, _| window.minimize_window());
     });
@@ -607,6 +636,31 @@ mod tests {
             root.close_tab(&keys[1], cx);
             root.reopen_closed_tab(cx);
             assert_eq!(root.tabs.len(), 2);
+        });
+    }
+
+    #[test]
+    fn back_closes_the_page_and_hands_the_keys_to_the_box() {
+        let mut cx = TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..6).map(fixture::session)));
+            root
+        });
+        root.update(&mut cx, |root, cx| {
+            let key: Key = ("mac".into(), format!("{:032x}", 5));
+            root.select_tab(&key, cx);
+            root.show_directory(cx);
+            assert!(root.page.is_some());
+            root.composer_focus = None;
+            root.back(cx);
+            assert!(root.page.is_none());
+            assert_eq!(root.selected.as_ref(), Some(&key));
+            assert_eq!(
+                root.composer_focus,
+                root.session.as_ref().map(gpui::Entity::entity_id)
+            );
         });
     }
 

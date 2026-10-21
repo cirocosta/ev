@@ -235,6 +235,9 @@ fn menus() -> Vec<Menu> {
         Menu {
             name: "Go".into(),
             items: vec![
+                MenuItem::action("Back", root::Back),
+                MenuItem::action("Focus Message Box", root::FocusComposer),
+                MenuItem::separator(),
                 MenuItem::action("Next Session Needing You", root::NextNeedingYou),
                 MenuItem::action("Next Tab", root::NextTab),
                 MenuItem::action("Previous Tab", root::PreviousTab),

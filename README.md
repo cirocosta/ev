@@ -1336,14 +1336,14 @@ reserved bindings show an error instead of replacing the active shortcuts.
 
 | Group | Configurable actions (default keys) |
 |---|---|
-| Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Sidebar (Cmd-L), Toggle Inspector (Cmd-R), Start or End Voice (Cmd-Shift-V), New Session (Cmd-N), New Directory Session (Cmd-Shift-N), Close Tab (Cmd-W), Reopen Closed Tab (Cmd-Shift-T), Minimize (Cmd-M) |
+| Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Sidebar (Cmd-L), Toggle Inspector (Cmd-R), Start or End Voice (Cmd-Shift-V), New Session (Cmd-N), New Directory Session (Cmd-Shift-N), Close Tab (Cmd-W), Reopen Closed Tab (Cmd-Shift-T), Minimize (Cmd-M), Focus Message Box (Cmd-E) |
 | Composer | Send Message (Enter), Queue Message (Cmd-Enter), Insert Newline (Shift-Enter), Interrupt Turn (Esc) |
 
 Shortcuts accept one keystroke with optional modifiers, not multi-stroke
 sequences. They apply only inside ev-view, not as OS-wide hotkeys. Composer
 bindings apply to the session message box, not other text fields. Text
 editing shortcuts, the file editor's Vim-style commands, conversation-tab
-navigation (Ctrl-Tab, Ctrl-Shift-Tab, Cmd-Shift-[ and ], Cmd-1 to Cmd-9), and hold-left-Option-Space dictation
+navigation (Ctrl-Tab, Ctrl-Shift-Tab, Cmd-Shift-[ and ], Cmd-1 to Cmd-9), Back (Cmd-[), and hold-left-Option-Space dictation
 remain fixed. Application bindings require Command or Control; printable Composer
 bindings also require Command or Control to protect typing.
 
@@ -1367,6 +1367,8 @@ These are the default viewer keys. Change the supported actions in
 | Cmd-1 to Cmd-8, Cmd-9 | select a tab; the last tab (Go menu) |
 | Cmd-Shift-[, Cmd-Shift-] | previous and next tab, like Ctrl-Shift-Tab and Ctrl-Tab |
 | Cmd-M | minimize the window (Window menu) |
+| Cmd-[ | back: close Settings, a page, the timeline, Changes or the file pane (Go menu) |
+| Cmd-E | put the cursor in the message box (Go menu) |
 | Cmd-J | open the next session that waits on you (Go menu) |
 | Cmd-Shift-C | show or hide Changes |
 | Cmd-L | show or hide the sidebar (View menu) |
@@ -1376,7 +1378,7 @@ These are the default viewer keys. Change the supported actions in
 | Enter | send, or run the highlighted command |
 | Shift-Enter | new line |
 | Cmd-Enter | queue for the next turn; in a comment, add it |
-| Esc | stop the running turn; in a command, a comment, or an edit, cancel |
+| Esc | close the top page or overlay, like Cmd-[; with none open, stop the running turn; in a command, a comment, or an edit, cancel |
 | Tab | run the highlighted command, like Enter |
 | j, k | next and previous file in Changes |
 | Cmd-Q | quit |

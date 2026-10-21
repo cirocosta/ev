@@ -46,6 +46,26 @@ impl Strip {
 }
 
 impl SessionView {
+    /// Closes the topmost of the timeline, Changes and the file pane, and
+    /// reports whether one was open.
+    pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.strip.open {
+            self.toggle_timeline(cx);
+        } else if self.changing.open {
+            self.changing.open = false;
+            self.changing.forget();
+            self.sync_children(cx);
+            self.relayout_pane();
+            cx.notify();
+        } else if self.files.visible {
+            self.files.visible = false;
+            cx.notify();
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub(super) fn toggle_timeline(&mut self, cx: &mut Context<Self>) {
         self.strip.open = !self.strip.open;
         self.strip.drop_model();

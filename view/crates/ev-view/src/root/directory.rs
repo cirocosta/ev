@@ -53,10 +53,7 @@ impl Root {
                 );
             }),
             cx.subscribe(&page, |root, _, _: &crate::directory_session::Back, cx| {
-                root.page = None;
-                root.page_events.clear();
-                root.sync_focus(cx);
-                cx.notify();
+                root.back(cx);
             }),
         ];
         self.show_page(Page::Directory(page), events, cx);
