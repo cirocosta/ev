@@ -158,35 +158,47 @@ impl Inbox {
         }
     }
 
-    /// Records operation feedback in this window's center and raises a toast.
-    /// An empty machine in a key denotes local ownership, not a server.
-    /// Keep at most 100 entries; navigation and feed changes preserve them.
+    /// Records operation feedback in this window's center and raises a
+    /// toast; its key's machine is empty, as no server holds it. Only
+    /// failures count as unread: "Nothing needs you" or a deletion that
+    /// went through says so once and stays quiet. The same feedback again
+    /// moves its entry up instead of adding one. The newest 100 stay.
     pub fn report(&mut self, kind: &str, title: &str, detail: String, cx: &mut Context<Self>) {
         let now = chrono::Utc::now().fixed_offset();
-        let id = format!("viewer/{}", ev_client::new_input_id());
-        self.local.push_front(Notification {
-            id: id.clone(),
-            kind: kind.into(),
-            level: if kind == "failed" {
-                "important"
-            } else {
-                "normal"
+        let level = if kind == "failed" {
+            "important"
+        } else {
+            "quiet"
+        };
+        let id = match self.local.front_mut() {
+            Some(n) if n.kind == kind && n.title == title && n.detail == detail => {
+                n.updated = now;
+                n.read = false;
+                n.id.clone()
             }
-            .into(),
-            title: title.into(),
-            detail,
-            target: ev_client::Target::default(),
-            actions: Vec::new(),
-            question: None,
-            state: id.clone(),
-            created: now,
-            updated: now,
-            read: false,
-            done: String::new(),
-            jev: None,
-            version: 0,
-        });
-        self.local.truncate(100);
+            _ => {
+                let id = format!("viewer/{}", ev_client::new_input_id());
+                self.local.push_front(Notification {
+                    id: id.clone(),
+                    kind: kind.into(),
+                    level: level.into(),
+                    title: title.into(),
+                    detail,
+                    target: ev_client::Target::default(),
+                    actions: Vec::new(),
+                    question: None,
+                    state: id.clone(),
+                    created: now,
+                    updated: now,
+                    read: false,
+                    done: String::new(),
+                    jev: None,
+                    version: 0,
+                });
+                self.local.truncate(100);
+                id
+            }
+        };
         cx.emit(InboxEvent::Raised((String::new(), id)));
         cx.notify();
     }
@@ -524,7 +536,8 @@ pub fn look(n: &Notification) -> (Icon, Rgba) {
         ("approval", _) => (Icon::ShieldCheck, theme::attention()),
         ("question", _) => (Icon::MessageQuestion, theme::attention()),
         ("failed", _) => (Icon::CircleX, theme::danger()),
-        ("jev", "uncertain") | ("info", _) => (Icon::CircleHelp, theme::accent()),
+        ("jev", "uncertain") => (Icon::CircleHelp, theme::accent()),
+        ("info", _) => (Icon::Info, theme::muted()),
         ("jev", _) => (Icon::CircleAlert, theme::attention()),
         ("finished" | "routine", "verified") => (Icon::BadgeCheck, theme::added()),
         ("finished", _) => (Icon::CircleCheck, theme::muted()),
@@ -688,12 +701,50 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn local_news_stays_quiet_and_repeats_move_up(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+        let inbox = cx.new(|_| Inbox::new());
+        let raised = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = raised.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&inbox, move |_, event: &InboxEvent, _| {
+                if matches!(event, InboxEvent::Raised(_)) {
+                    count.set(count.get() + 1);
+                }
+            })
+        });
+        inbox.update(cx, |inbox, cx| {
+            for _ in 0..3 {
+                inbox.report("info", "Nothing needs you", String::new(), cx);
+            }
+            inbox.report(
+                "finished",
+                "Session deletion",
+                "Deleted 1 session".into(),
+                cx,
+            );
+            assert_eq!(inbox.local.len(), 2, "a repeat moves its entry up");
+            assert_eq!(inbox.unread(), 0, "only failures count as unread");
+            inbox.report("info", "Nothing needs you", String::new(), cx);
+            assert_eq!(inbox.local.len(), 3, "not after other feedback");
+            inbox.report("failed", "Quit blocked", "Save first".into(), cx);
+            inbox.report("failed", "Quit blocked", "Save first".into(), cx);
+            assert_eq!(inbox.unread(), 1);
+            let key = (String::new(), inbox.local[0].id.clone());
+            inbox.read(std::slice::from_ref(&key), cx);
+            inbox.report("failed", "Quit blocked", "Save first".into(), cx);
+            assert_eq!(inbox.unread(), 1, "a repeated failure is news again");
+        });
+        assert_eq!(raised.get(), 8, "every report raises a toast");
+    }
+
+    #[gpui::test]
     fn local_history_survives_feed_changes_and_is_bounded(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
         let inbox = cx.new(|_| Inbox::new());
         inbox.update(cx, |inbox, cx| {
             for i in 0..105 {
-                inbox.report("info", "Feedback", i.to_string(), cx);
+                inbox.report("failed", "Feedback", i.to_string(), cx);
             }
             assert_eq!(inbox.local.len(), 100);
             assert_eq!(inbox.local.front().unwrap().detail, "104");
