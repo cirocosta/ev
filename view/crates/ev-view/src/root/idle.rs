@@ -1029,32 +1029,20 @@ fn sidebar_context_drops_stale_questions() {
 }
 
 #[gpui::test]
-fn conversation_tabs_keep_native_controls_clear_and_close_without_selection_bubbling(
+fn conversation_tabs_sit_below_breadcrumbs_and_close_without_selection_bubbling(
     cx: &mut TestAppContext,
 ) {
     let (root, cx) = window(cx, listing((5..25).map(session)), false);
-    let open = |root: &mut Root, id: usize, cx: &mut Context<Root>| {
-        let key: super::Key = ("mac".into(), format!("{id:032x}"));
-        let (_, rx) = async_channel::unbounded();
-        let view = cx.new(|cx| {
-            SessionView::with_feed(
-                key.0.clone(),
-                key.1.clone(),
-                crate::bench_client(),
-                root.clients.clone(),
-                rx,
-                cx,
-            )
-        });
-        root.retained.insert(key.clone(), view);
-        root.select(key.0, key.1, crate::bench_client(), cx);
-    };
-    // the strip shows with its first tab; later ones scroll into view.
-    root.update(cx, |root, cx| open(root, 5, cx));
+    cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(800.)));
+    // mount the row before later selections need to scroll into view.
+    root.update(cx, |root, cx| {
+        open_conversation(root, 5, cx);
+        open_conversation(root, 6, cx);
+    });
     cx.update(|window, cx| window.draw(cx).clear());
     root.update(cx, |root, cx| {
-        for id in 6..25 {
-            open(root, id, cx);
+        for id in 7..25 {
+            open_conversation(root, id, cx);
         }
         crate::layout::Panes::toggle_sidebar(cx);
     });
@@ -1070,23 +1058,44 @@ fn conversation_tabs_keep_native_controls_clear_and_close_without_selection_bubb
         assert_eq!(root.tabs[0], ("mac".into(), format!("{:032x}", 13)));
         assert_eq!(root.retained.len(), super::tabs::MAX_TABS);
     });
-    // a cached strip records debug bounds only on frames that draw it.
-    let strip = root.read_with(cx, |root, _| root.tab_view.clone().unwrap());
-    for _ in 0..2 {
-        strip.update(cx, |_, cx| cx.notify());
-        cx.update(|window, cx| window.draw(cx).clear());
-    }
+    // cached paint reuses scene commands, not debug selectors. sample a fresh paint.
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
     let strip = cx.debug_bounds("conversation-tabs").unwrap();
     let toggle = cx.debug_bounds("sidebar-toggle").unwrap();
-    assert_eq!(strip.top(), gpui::px(0.));
-    let last = cx.debug_bounds("conversation-tab-11").unwrap();
-    assert!(
-        last.left() >= toggle.right(),
-        "tabs must not cover native controls"
+    let bar = cx.debug_bounds("session-bar").unwrap();
+    let crumbs = cx.debug_bounds("bar-crumbs").unwrap();
+    assert_eq!(bar.top(), gpui::px(0.));
+    assert_eq!(crumbs.center().y, toggle.center().y);
+    assert!(crumbs.left() >= toggle.right());
+    assert_eq!(strip.top(), bar.bottom());
+    assert_eq!(strip.size.height, gpui::px(28.));
+    assert_eq!(
+        strip.left(),
+        bar.left(),
+        "no native-control inset below the header"
     );
+    let last = cx.debug_bounds("conversation-tab-11").unwrap();
+    assert!(last.left() >= strip.left());
     assert!(last.right() <= strip.right(), "selection scrolls into view");
     let close = cx.debug_bounds("close-conversation-tab-11").unwrap();
-    cx.simulate_click(close.center(), Modifiers::default());
+    assert_eq!(close.size, gpui::size(gpui::px(20.), gpui::px(20.)));
+    // the centered 12px glyph starts 4px in; the full control must be clickable.
+    let edge = gpui::point(close.left() + gpui::px(2.), close.center().y);
+    cx.simulate_mouse_move(edge, None, Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    assert_eq!(
+        cx.debug_bounds("conversation-tab-11"),
+        Some(last),
+        "hover must not change tab width"
+    );
+    cx.simulate_click(edge, Modifiers::default());
     cx.run_until_parked();
     root.read_with(cx, |root, _| {
         assert_eq!(root.tabs.len(), super::tabs::MAX_TABS - 1);
@@ -1099,15 +1108,86 @@ fn conversation_tabs_keep_native_controls_clear_and_close_without_selection_bubb
 }
 
 #[gpui::test]
+fn conversation_tabs_reveal_selection_on_cold_mount(cx: &mut TestAppContext) {
+    let count = super::tabs::MAX_TABS;
+    let (root, cx) = window(cx, listing((5..5 + count).map(session)), false);
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+    root.update(cx, |root, cx| {
+        // no strip has drawn when these selections request their reveal.
+        assert!(root.tab_view.is_none());
+        for id in 5..5 + count {
+            open_conversation(root, id, cx);
+        }
+    });
+    for (phase, index) in [
+        ("cold mount", count - 1),
+        ("retained first tab", 0),
+        ("retained last tab", count - 1),
+        ("return from machine page", 0),
+    ] {
+        if phase == "return from machine page" {
+            root.update(cx, |root, cx| root.show_machine("mac", cx));
+            cx.run_until_parked();
+            cx.simulate_modifiers_change(Modifiers::default());
+        }
+        if phase != "cold mount" {
+            root.update(cx, |root, cx| {
+                let key = root.tabs[index].clone();
+                root.select_tab(&key, cx);
+            });
+        }
+        // ordinary display frames must finish the reveal without invalidating
+        // the cached strip or refreshing the window on the test's behalf.
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.simulate_modifiers_change(Modifiers::default());
+        }
+        cx.run_until_parked();
+        let settled = root.read_with(cx, |root, _| root.tab_scroll.offset());
+        // cached paint can omit debug selectors. a fresh sampling paint must
+        // not repair a scroll that failed to settle during ordinary frames.
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert_eq!(
+            root.read_with(cx, |root, _| root.tab_scroll.offset()),
+            settled,
+            "{phase}: sampling must not finish the reveal"
+        );
+        let strip = cx.debug_bounds("conversation-tabs").unwrap();
+        let selector = if index == 0 {
+            "conversation-tab-0"
+        } else {
+            "conversation-tab-11"
+        };
+        let tab = cx.debug_bounds(selector).expect("the selected tab drew");
+        assert!(strip.size.width < tab.size.width * f32::from(u16::try_from(count).unwrap()));
+        assert!(
+            tab.left() >= strip.left() + gpui::px(8.)
+                && tab.right() <= strip.right() - gpui::px(8.),
+            "{phase}: selected tab must fit inside the scroll viewport: {tab:?}, {strip:?}"
+        );
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.tabs.len(), count);
+            assert_eq!(root.selected.as_ref(), Some(&root.tabs[index]));
+            assert_eq!(
+                root.session.as_ref().unwrap().entity_id(),
+                root.retained[&root.tabs[index]].entity_id(),
+                "{phase}: selection must reuse the retained conversation"
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppContext) {
     let (root, cx) = window(cx, listing((5..7).map(session)), false);
     root.update(cx, |root, cx| {
-        root.tabs = vec![
-            ("mac".into(), format!("{:032x}", 5)),
-            ("mac".into(), format!("{:032x}", 6)),
-        ];
-        root.selected = Some(root.tabs[0].clone());
-        cx.notify();
+        open_conversation(root, 5, cx);
+        open_conversation(root, 6, cx);
+        root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
@@ -1122,13 +1202,36 @@ fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppConte
     root.read_with(cx, |root, cx| {
         assert_eq!(root.tab_view.as_ref().unwrap().read(cx).renders, renders);
     });
+    let session = root.read_with(cx, |root, _| root.session.clone().unwrap());
+    cx.update(|window, cx| session.read(cx).focus_box(window, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    let renders = root.read_with(cx, |root, cx| {
+        root.tab_view.as_ref().unwrap().read(cx).renders
+    });
+    cx.simulate_input("retained draft");
+    cx.run_until_parked();
+    assert_eq!(
+        session.read_with(cx, SessionView::box_text),
+        "retained draft"
+    );
+    root.read_with(cx, |root, cx| {
+        assert_eq!(
+            root.tab_view.as_ref().unwrap().read(cx).renders,
+            renders,
+            "typing must reuse the tab row"
+        );
+    });
     for change in 0..4 {
         let before = root.read_with(cx, |root, cx| {
             root.tab_view.as_ref().unwrap().read(cx).renders
         });
         root.update(cx, |root, cx| {
             match change {
-                0 => root.selected = Some(root.tabs[1].clone()),
+                0 => {
+                    let key = root.tabs[1].clone();
+                    root.select_tab(&key, cx);
+                }
                 1 => {
                     root.machines.as_mut().unwrap()[0]
                         .sessions
@@ -1153,4 +1256,177 @@ fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppConte
             assert!(root.tab_view.as_ref().unwrap().read(cx).renders > before);
         });
     }
+}
+
+fn open_conversation(root: &mut Root, id: usize, cx: &mut Context<Root>) {
+    let key: super::Key = ("mac".into(), format!("{id:032x}"));
+    let (_, rx) = async_channel::unbounded();
+    let view = cx.new(|cx| {
+        SessionView::with_feed(
+            key.0.clone(),
+            key.1.clone(),
+            crate::bench_client(),
+            root.clients.clone(),
+            rx,
+            cx,
+        )
+    });
+    root.retained.insert(key.clone(), view);
+    root.select(key.0, key.1, crate::bench_client(), cx);
+}
+
+#[gpui::test]
+fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestAppContext) {
+    let (root, cx) = window(cx, listing((5..7).map(session)), false);
+    root.update(cx, |root, cx| open_conversation(root, 5, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    assert_eq!(cx.debug_bounds("session-bar").unwrap().top(), gpui::px(0.));
+    assert_eq!(
+        cx.debug_bounds("session-body").unwrap().top(),
+        cx.debug_bounds("session-bar").unwrap().bottom(),
+        "one conversation needs no redundant tab row"
+    );
+    root.update(cx, |root, cx| open_conversation(root, 6, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    let bar = cx.debug_bounds("session-bar").unwrap();
+    let tabs = cx.debug_bounds("conversation-tabs").unwrap();
+    assert_eq!(tabs.top(), bar.bottom());
+    assert_eq!(tabs.size.height, gpui::px(28.));
+    let retained = root.read_with(cx, |root, _| {
+        root.retained[&("mac".into(), format!("{:032x}", 5))].entity_id()
+    });
+    for _ in 0..2 {
+        root.update(cx, |_, cx| crate::layout::Panes::toggle_sidebar(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let bar = cx.debug_bounds("session-bar").unwrap();
+        let tabs = cx.debug_bounds("conversation-tabs").unwrap();
+        let toggle = cx.debug_bounds("sidebar-toggle").unwrap();
+        let crumbs = cx.debug_bounds("bar-crumbs").unwrap();
+        assert_eq!(bar.top(), gpui::px(0.));
+        assert_eq!(crumbs.center().y, toggle.center().y);
+        assert!(crumbs.left() >= toggle.right());
+        assert_eq!(tabs.top(), bar.bottom());
+        assert_eq!(tabs.left(), bar.left());
+        assert_eq!(tabs.right(), bar.right());
+        assert_eq!(
+            cx.debug_bounds("session-body").unwrap().top(),
+            tabs.bottom()
+        );
+    }
+    root.update(cx, |root, cx| root.show_machine("mac", cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    assert_machine_page_fills_height(cx);
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.tabs.len(), 2);
+        assert_eq!(
+            root.retained[&("mac".into(), format!("{:032x}", 5))].entity_id(),
+            retained,
+            "leaving the conversation must retain its view"
+        );
+    });
+    root.update(cx, |root, cx| {
+        root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    assert_eq!(
+        cx.debug_bounds("conversation-tabs").unwrap().top(),
+        cx.debug_bounds("session-bar").unwrap().bottom()
+    );
+    root.update(cx, |root, cx| {
+        root.close_tab(&("mac".into(), format!("{:032x}", 6)), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    // debug bounds survive removal; body geometry proves the row freed its space.
+    let bar = cx.debug_bounds("session-bar").unwrap();
+    let body = cx.debug_bounds("session-body").unwrap();
+    assert_eq!(body.top(), bar.bottom());
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.tabs.len(), 1);
+        assert_eq!(
+            root.session.as_ref().unwrap().entity_id(),
+            retained,
+            "returning reuses the conversation view"
+        );
+    });
+}
+
+#[gpui::test]
+fn settings_replaces_conversation_tabs_and_retains_their_session(cx: &mut TestAppContext) {
+    let (root, cx) = window(cx, listing((5..7).map(session)), false);
+    root.update(cx, |root, cx| {
+        open_conversation(root, 5, cx);
+        open_conversation(root, 6, cx);
+    });
+    cx.run_until_parked();
+    let retained = root.read_with(cx, |root, _| root.session.as_ref().unwrap().entity_id());
+    cx.update(|_, cx| {
+        cx.set_global(super::MainWindow(root.downgrade()));
+        assert!(super::settings::open(cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    root.read_with(cx, |root, _| {
+        assert!(root.settings.visible);
+        assert!(root.settings.view.is_some());
+        assert_eq!(root.session.as_ref().unwrap().entity_id(), retained);
+    });
+    assert!(cx.debug_bounds("settings-form").is_some());
+    let pane = cx.debug_bounds("main-page").unwrap();
+    assert_eq!(pane.top(), gpui::px(0.));
+    assert_eq!(
+        pane.bottom(),
+        cx.update(|window, _| window.viewport_size().height)
+    );
+    root.update(cx, Root::hide_settings);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+    assert_eq!(
+        cx.debug_bounds("conversation-tabs").unwrap().top(),
+        cx.debug_bounds("session-bar").unwrap().bottom()
+    );
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.session.as_ref().unwrap().entity_id(), retained);
+    });
+}
+
+fn assert_machine_page_fills_height(cx: &mut VisualTestContext) {
+    assert_eq!(
+        cx.debug_bounds("machine-bar").unwrap().top(),
+        gpui::px(0.),
+        "non-conversation pages keep their header at the top"
+    );
+    let page = cx.debug_bounds("main-page").unwrap();
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert_eq!(page.top(), gpui::px(0.));
+    assert_eq!(page.bottom(), viewport.height);
 }

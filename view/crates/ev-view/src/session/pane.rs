@@ -47,6 +47,25 @@ impl Render for Pane {
     }
 }
 
+impl SessionView {
+    pub(crate) fn set_tab_strip(&mut self, strip: Option<AnyView>, cx: &mut Context<Self>) {
+        if self.tab_strip != strip {
+            self.tab_strip = strip;
+            cx.notify();
+        }
+    }
+}
+
+/// the root's navigation view, below the session's window bar.
+pub(super) fn tab_strip(view: &AnyView) -> AnyElement {
+    let mut style = StyleRefinement::default();
+    style.size.width = Some(relative(1.).into());
+    style.min_size.width = Some(px(0.).into());
+    style.size.height = Some(px(crate::theme::TABS).into());
+    style.flex_shrink = Some(0.);
+    view.clone().cached(style).into_any_element()
+}
+
 /// The panes of a session view, and what keeps them in step with it.
 pub(super) struct Panes {
     bar: Entity<Pane>,

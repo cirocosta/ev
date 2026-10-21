@@ -84,6 +84,8 @@ pub struct Root {
     tabs: Vec<Key>,
     tab_view: Option<Entity<tabs::Strip>>,
     tab_scroll: gpui::ScrollHandle,
+    /// reveal after the mounted strip has established its viewport.
+    tab_reveal: Option<Key>,
     /// Open conversations, the one used last at the end.
     tab_used: Vec<Key>,
     /// The page shown instead of a session, and what the root hears
@@ -312,6 +314,7 @@ impl Root {
             tabs: Vec::new(),
             tab_view: None,
             tab_scroll: gpui::ScrollHandle::new(),
+            tab_reveal: None,
             tab_used: Vec::new(),
             page: None,
             page_events: Vec::new(),

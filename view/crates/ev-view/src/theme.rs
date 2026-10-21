@@ -246,6 +246,9 @@ pub const MONO: &str = "IBM Plex Mono";
 /// the traffic lights.
 pub const BAR: f32 = 46.;
 
+/// the quiet conversation navigation below the window bar.
+pub const TABS: f32 = 28.;
+
 /// What the traffic lights and the sidebar toggle take at the bar's left
 /// end while the sidebar is collapsed.
 pub const CHROME: f32 = 96.;
