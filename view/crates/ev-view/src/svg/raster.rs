@@ -139,18 +139,40 @@ fn charge_dashes(path: &usvg::Path, dashes: &mut f64) -> Result<()> {
         return Ok(());
     };
     let interval: f64 = array.iter().map(|&d| f64::from(d)).sum();
-    // the control polygon is never shorter than the path it bounds.
-    let length: f64 = path
+    // the control polygon, closing segments included, is never shorter
+    // than the path it bounds.
+    let polygon: f64 = path
         .data()
         .points()
         .windows(2)
         .map(|p| f64::from(p[0].distance(p[1])))
         .sum();
+    let length = polygon + closing_length(path.data());
     *dashes += length / interval * array.len() as f64 / 2.;
     if !dashes.is_finite() || *dashes > MAX_DASHES {
         return Err("SVG exceeds the dash limit".into());
     }
     Ok(())
+}
+
+/// The length of the segments that close `path`'s contours.
+fn closing_length(path: &tiny_skia::Path) -> f64 {
+    use tiny_skia::PathSegment;
+    let (mut start, mut end) = (tiny_skia::Point::zero(), tiny_skia::Point::zero());
+    let mut length = 0.;
+    for segment in path.segments() {
+        match segment {
+            PathSegment::MoveTo(p) => (start, end) = (p, p),
+            PathSegment::LineTo(p) | PathSegment::QuadTo(_, p) | PathSegment::CubicTo(_, _, p) => {
+                end = p;
+            }
+            PathSegment::Close => {
+                length += f64::from(end.distance(start));
+                end = start;
+            }
+        }
+    }
+    length
 }
 
 fn charge_layer(bbox: tiny_skia::NonZeroRect, clipped: bool, scratch: &mut f64) -> Result<()> {
@@ -648,6 +670,9 @@ mod tests {
         assert!(prepare(&many).is_err());
         let few = svg("<path d='M0 0L4900 0' stroke='black' stroke-dasharray='1'/>");
         assert!(prepare(&few).is_ok());
+        // a closing segment counts too: twice 30,000 dashes, not once.
+        let closed = svg("<path d='M0 0L30000 0L30000 1Z' stroke='black' stroke-dasharray='0.5'/>");
+        assert!(prepare(&closed).is_err());
         let text = |len: usize| svg(&format!("<text>{}</text>", "a".repeat(len)));
         assert!(prepare(&text(MAX_TEXT)).is_ok());
         assert!(prepare(&text(MAX_TEXT + 1)).is_err());

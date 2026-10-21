@@ -305,7 +305,7 @@ impl Render for Feed {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.0.read(cx).transcript_list(&self.0))
+            .child(self.0.read(cx).transcript_list(&self.0, cx))
     }
 }
 
