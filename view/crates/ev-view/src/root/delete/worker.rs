@@ -34,14 +34,8 @@ fn dirty(target: &Target, e: &ev_client::Error) -> Failure {
         _ => "",
     };
     let detail = text.rsplit_once(": ").map_or(text, |(_, detail)| detail);
-    let name = match target.session.display_title() {
-        "" => target.key.1.as_str(),
-        title => title,
-    };
     Failure {
-        reason: format!(
-            "{name}: its workspace has uncommitted files or unpushed commits ({detail})."
-        ),
+        reason: format!("its workspace has uncommitted files or unpushed commits ({detail})"),
         dirty: Some(target.key.clone()),
     }
 }
@@ -485,7 +479,11 @@ mod tests {
         );
         assert_eq!(out.removed, Vec::<super::super::Key>::new());
         assert_eq!(out.archived, vec![p.targets[1].key.clone()]);
-        assert!(out.failures[0].reason.contains("Could not archive it: retry later"));
+        assert!(
+            out.failures[0]
+                .reason
+                .contains("Could not archive it: retry later")
+        );
     }
 
     #[test]

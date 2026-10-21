@@ -357,8 +357,12 @@ impl Root {
         } else {
             "finished"
         };
-        let notice = deletion_notice(&plan, &removed, &archived, &failures);
-        self.report(kind, "Session deletion", notice, cx);
+        // a confirmation that reopens for dirty workspaces says it all.
+        let reopens = removed.is_empty() && failures.iter().all(|f| f.dirty.is_some());
+        if failures.is_empty() || !reopens {
+            let notice = deletion_notice(&plan, &removed, &archived, &failures);
+            self.report(kind, "Session deletion", notice, cx);
+        }
         plan.dirty = failures
             .into_iter()
             .filter_map(|f| f.dirty.map(|key| (key, f.reason)))
@@ -549,12 +553,16 @@ fn workspace_warning(plan: &Confirmation) -> gpui::Div {
         .flex()
         .flex_col()
         .gap_2()
-        .child(muted(
-            "Only the directories ev created for these sessions; repository caches stay. \
-             ev keeps a workspace with uncommitted files or unpushed commits and asks \
-             again before discarding them."
-                .into(),
-        ))
+        .child(muted(format!(
+            "Only the directories ev created for {}; repository caches stay. ev keeps \
+             a workspace with uncommitted files or unpushed commits and asks again \
+             before discarding them.",
+            if plan.targets.len() == 1 {
+                "this session"
+            } else {
+                "these sessions"
+            }
+        )))
         .child(
             div()
                 .id("delete-workspaces")
@@ -593,8 +601,15 @@ fn workspace_refusals(plan: &Confirmation) -> gpui::Div {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .children(plan.dirty.iter().map(|((machine, session), reason)| {
-                    let warning = format!("{machine} / {session}: {reason}");
+                .children(plan.dirty.iter().map(|(key, reason)| {
+                    let name = plan
+                        .targets
+                        .iter()
+                        .find(|t| &t.key == key)
+                        .map(|t| t.session.display_title())
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or(&key.1);
+                    let warning = format!("{} / {name}: {reason}.", key.0);
                     div()
                         .flex_shrink_0()
                         .text_color(theme::danger())
@@ -933,6 +948,28 @@ mod tests {
                 root.deletion.as_ref().unwrap().dirty.is_empty(),
                 "keeping the files withdraws the consent to discard them"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn a_refusal_alone_reopens_without_a_toast(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            let p = plan(vec![target("mac", "blocked", None, "closed")]);
+            let key = p.targets[0].key.clone();
+            root.deleted(
+                p,
+                Outcome {
+                    failures: vec![Failure {
+                        reason: "its workspace has uncommitted files".into(),
+                        dirty: Some(key),
+                    }],
+                    ..Outcome::default()
+                },
+                cx,
+            );
+            assert!(root.deletion.is_some());
+            assert_eq!(root.inbox.read(cx).all().count(), 0);
         });
     }
 
