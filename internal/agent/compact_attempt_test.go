@@ -21,7 +21,7 @@ func shortCompactBackoff(t *testing.T) {
 func compactAttemptHistory() []llm.Message {
 	return []llm.Message{
 		{Role: llm.User, Text: strings.Repeat("old", 2000)},
-		{Role: llm.User, Text: strings.Repeat("r", 200)},
+		{Role: llm.User, Text: strings.Repeat("r", 4000)},
 	}
 }
 
@@ -45,7 +45,7 @@ func TestCompactAttemptRecordsAndAggregateTiming(t *testing.T) {
 	var usage llm.Usage
 	response, err := loop(
 		p,
-	).summarize(t.Context(), h, &usage, llm.Request{SingleAttempt: true}, started)
+	).summarize(t.Context(), h, &usage, compaction{request: llm.Request{SingleAttempt: true}}, started)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,9 @@ func TestCompactAttemptCancellationDuringRequest(t *testing.T) {
 		func(llm.Request) (llm.Response, error) { cancel(); return llm.Response{}, context.Canceled },
 	}}
 	h := &host{}
-	_, err := loop(p).summarize(ctx, h, new(llm.Usage), llm.Request{}, time.Now())
+	_, err := loop(
+		p,
+	).summarize(ctx, h, new(llm.Usage), compaction{request: llm.Request{}}, time.Now())
 	if !errors.Is(err, context.Canceled) || len(p.requests) != 1 || len(h.attempts) != 2 {
 		t.Fatalf("err=%v requests=%d records=%+v", err, len(p.requests), h.attempts)
 	}
@@ -244,7 +246,9 @@ func TestCompactAttemptBackoffCancellationKeepsScheduledRetry(t *testing.T) {
 			text("must not run"),
 		},
 	}
-	_, err := loop(p).summarize(ctx, h, new(llm.Usage), llm.Request{}, time.Now())
+	_, err := loop(
+		p,
+	).summarize(ctx, h, new(llm.Usage), compaction{request: llm.Request{}}, time.Now())
 	if !errors.Is(err, context.Canceled) || len(p.requests) != 1 || len(h.attempts) != 2 {
 		t.Fatalf("err=%v requests=%d records=%+v", err, len(p.requests), h.attempts)
 	}
@@ -306,7 +310,7 @@ func TestCompactAttemptKeepsOutputFromFailedRequest(t *testing.T) {
 	started := time.Now().Add(-100 * time.Millisecond)
 	response, err := loop(
 		p,
-	).summarize(t.Context(), h, new(llm.Usage), llm.Request{SingleAttempt: true}, started)
+	).summarize(t.Context(), h, new(llm.Usage), compaction{request: llm.Request{SingleAttempt: true}}, started)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +374,7 @@ func TestCompactAttemptFinishJournalFailureDuringInterruption(t *testing.T) {
 			}}
 			p := &interruptedNativeProvider{interrupt: interrupt}
 			l := loop(p)
-			l.Window = 1000
+			l.Window = 20000
 			err := l.compact(ctx, h, new(llm.Usage), true)
 			if !errors.Is(err, tc.cause) || !errors.Is(err, journalErr) {
 				t.Errorf(

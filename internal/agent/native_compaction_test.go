@@ -54,11 +54,11 @@ func TestCompactionUsesNativeStructuredPrefix(t *testing.T) {
 			},
 		},
 		{Role: llm.Tool, ToolCallID: "a", Text: "first result"},
-		{Role: llm.Tool, ToolCallID: "b", Text: strings.Repeat("r", 200)},
+		{Role: llm.Tool, ToolCallID: "b", Text: strings.Repeat("r", 4000)},
 	}}
 	original := append([]llm.Message(nil), h.messages...)
 	l := loop(p)
-	l.Window = 1000
+	l.Window = 20000
 	if err := l.compact(t.Context(), h, new(llm.Usage), true); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestCompactionUsesNativeStructuredPrefix(t *testing.T) {
 	// a second compaction must send only the previous checkpoint, not a prose rendering.
 	h.messages = append(
 		h.messages,
-		llm.Message{Role: llm.User, Text: strings.Repeat("recent", 100)},
+		llm.Message{Role: llm.User, Text: strings.Repeat("recent", 600)},
 	)
 	if err := l.compact(t.Context(), h, new(llm.Usage), true); err != nil {
 		t.Fatal(err)
@@ -97,26 +97,28 @@ func TestCompactionUsesNativeStructuredPrefix(t *testing.T) {
 	}
 }
 
+// a journal failure stops compaction without a summary fallback; rejected
+// checkpoints fall back, see TestCompactionNativeRejectionFallsBackToSummary.
 func TestCompactionNativeFailureDoesNotSummarizeOrCommit(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		result llm.Response
 		err    error
 	}{
-		{name: "unavailable", err: errors.New("native compaction unavailable")},
-		{name: "missing checkpoint", result: llm.Response{Message: llm.Message{Role: llm.Assistant, Text: "not a checkpoint"}}},
+		{name: "journal", err: &summaryRecordError{errors.New("disk full")}},
+		{name: "canceled", err: context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &nativeProvider{result: tc.result, err: tc.err}
 			h := &host{
 				messages: []llm.Message{
 					{Role: llm.User, Text: strings.Repeat("old", 2000)},
-					{Role: llm.User, Text: strings.Repeat("r", 200)},
+					{Role: llm.User, Text: strings.Repeat("r", 4000)},
 				},
 			}
 			original := append([]llm.Message(nil), h.messages...)
 			l := loop(p)
-			l.Window = 1000
+			l.Window = 20000
 			err := l.compact(t.Context(), h, new(llm.Usage), true)
 			if len(h.attempts) != 2 || h.attempts[1].Implementation != "native" ||
 				h.attempts[1].Phase != "finished" || h.attempts[1].Error == "" {
@@ -151,7 +153,7 @@ func TestCompactionDeadlineDuringBackoff(t *testing.T) {
 	h := &progressHost{}
 	_, err := loop(
 		p,
-	).summarize(t.Context(), h, new(llm.Usage), llm.Request{SingleAttempt: true}, time.Now())
+	).summarize(t.Context(), h, new(llm.Usage), compaction{request: llm.Request{SingleAttempt: true}}, time.Now())
 	if !errors.Is(err, ErrCompaction) || !errors.Is(err, context.DeadlineExceeded) ||
 		len(p.requests) != 1 {
 		t.Fatalf("err=%v requests=%d", err, len(p.requests))

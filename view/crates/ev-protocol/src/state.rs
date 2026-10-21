@@ -474,7 +474,10 @@ impl State {
 
     fn apply_compact(&mut self, e: &Event) -> Result<(), String> {
         match &e.compact {
-            Some(c) if c.start >= self.compact.start && c.start <= self.messages => {
+            // a native checkpoint only its provider and model can read
+            // gives way to the whole log after a switch, so the next
+            // compaction may start before the previous one.
+            Some(c) if c.start <= self.messages => {
                 self.compact = (**c).clone();
                 Ok(())
             }

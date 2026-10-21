@@ -218,6 +218,15 @@ func TestCodexCompactAliasAndReplayScope(t *testing.T) {
 			t.Fatalf("size=%d want=%d", got, test.want)
 		}
 	}
+	// reasoning ciphertext is not a checkpoint and stays out of estimates.
+	reasoning := json.RawMessage(`{"type":"reasoning","encrypted_content":"` +
+		strings.Repeat("x", 4096) + `"}`)
+	mixed := Message{Replay: &Replay{
+		Provider: "codex", Model: "gpt-test", Items: []json.RawMessage{reasoning, raw},
+	}}
+	if got := c.ReplaySize(mixed); got != len(raw) {
+		t.Fatalf("mixed size=%d want=%d", got, len(raw))
+	}
 }
 
 func TestCodexCompactRefreshesWithoutRetry(t *testing.T) {

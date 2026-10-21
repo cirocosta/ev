@@ -50,7 +50,7 @@ func TestCompactionRetryBudget(t *testing.T) {
 	h := &host{}
 	_, err := loop(
 		p,
-	).summarize(t.Context(), h, new(llm.Usage), llm.Request{SingleAttempt: true}, time.Now())
+	).summarize(t.Context(), h, new(llm.Usage), compaction{request: llm.Request{SingleAttempt: true}}, time.Now())
 	if !errors.Is(err, ErrCompaction) || len(p.requests) != 4 || len(h.compacts) != 0 {
 		t.Fatalf("error=%v requests=%d commits=%d", err, len(p.requests), len(h.compacts))
 	}
@@ -70,7 +70,9 @@ func TestCompactionPermanentAndCancellation(t *testing.T) {
 			if tc.cancel {
 				cancel()
 			}
-			_, err := loop(p).summarize(ctx, &host{}, new(llm.Usage), llm.Request{}, time.Now())
+			_, err := loop(
+				p,
+			).summarize(ctx, &host{}, new(llm.Usage), compaction{request: llm.Request{}}, time.Now())
 			if err == nil || len(p.requests) != tc.want {
 				t.Fatalf("err=%v calls=%d", err, len(p.requests))
 			}
@@ -99,7 +101,9 @@ func TestCompactionOperationTimeout(t *testing.T) {
 	t.Cleanup(func() { compactTimeout = old; compactBackoff = back })
 	p := &deadlineProvider{}
 	usage := new(llm.Usage)
-	_, err := loop(p).summarize(t.Context(), &host{}, usage, llm.Request{}, time.Now())
+	_, err := loop(
+		p,
+	).summarize(t.Context(), &host{}, usage, compaction{request: llm.Request{}}, time.Now())
 	if !errors.Is(err, ErrCompaction) || !errors.Is(err, context.DeadlineExceeded) ||
 		p.calls != 1 ||
 		usage.InputTokens != 1 {
@@ -144,7 +148,9 @@ func TestCompactionCancellationDuringBackoff(t *testing.T) {
 			text("must not run"),
 		},
 	}
-	_, err := loop(p).summarize(ctx, h, new(llm.Usage), llm.Request{}, time.Now())
+	_, err := loop(
+		p,
+	).summarize(ctx, h, new(llm.Usage), compaction{request: llm.Request{}}, time.Now())
 	if !errors.Is(err, context.Canceled) || len(p.requests) != 1 {
 		t.Fatalf("err=%v requests=%d", err, len(p.requests))
 	}

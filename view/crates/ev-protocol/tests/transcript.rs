@@ -1065,6 +1065,27 @@ fn compaction_pause_replays_and_clears_only_on_accepted_input() {
     assert!(transcript.state.seen("failed-turn"));
 }
 
+/// A compaction after a provider or model switch can start before the
+/// previous one: the native checkpoint gave way to the whole log.
+#[test]
+fn compaction_may_restart_before_a_native_checkpoint() {
+    let log = events(&[
+        r#"{"time":"2026-10-18T12:00:00Z","seq":1,"type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"time":"2026-10-18T12:00:00Z","seq":2,"type":"turn.start","turn_start":{"id":"t"}}"#,
+        r#"{"time":"2026-10-18T12:00:00Z","seq":3,"type":"message","message":{"role":"user","text":"one"}}"#,
+        r#"{"time":"2026-10-18T12:00:00Z","seq":4,"type":"message","message":{"role":"assistant","text":"two"}}"#,
+        r#"{"time":"2026-10-18T12:00:00Z","seq":5,"type":"message","message":{"role":"user","text":"three"}}"#,
+        r#"{"time":"2026-10-18T12:00:00Z","seq":6,"type":"compact","compact":{"summary":"","start":2,"replay":{"provider":"codex","model":"gpt-6.1-sol","items":[{"type":"compaction","encrypted_content":"cipher"}]}}}"#,
+        r#"{"time":"2026-10-18T12:00:00Z","seq":7,"type":"compact","compact":{"summary":"Earlier context.","start":1}}"#,
+    ]);
+    let mut state = State::default();
+    for e in &log {
+        state.apply(e).expect("fold");
+    }
+    assert_eq!(state.compact.start, 1);
+    assert_eq!(state.compact.summary, "Earlier context.");
+}
+
 /// A newer server may write event types and fields this client does not
 /// know: they decode, fold and draw nothing, and the log reads on.
 #[test]
