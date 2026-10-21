@@ -422,11 +422,13 @@ impl Root {
         at: &Located,
         out: &mut Vec<SideRow>,
     ) {
+        let labels = super::listing::workspace_labels(members);
         let live = || members.iter().copied().filter(|e| !archived(e.1));
         let mut live_count = 0;
         for entry in live() {
             live_count += 1;
-            self.session_tree(entry, children, indent, at, out);
+            let row = self.session_tree(entry, children, indent, at, out);
+            Self::set_workspace_label(row, entry, &labels, out);
         }
         let gone = members.len() - live_count;
         if gone == 0 {
@@ -447,8 +449,30 @@ impl Root {
         }
         if live_count == 0 || shown {
             for entry in members.iter().copied().filter(|e| archived(e.1)) {
-                self.session_tree(entry, children, indent, at, out);
+                let row = self.session_tree(entry, children, indent, at, out);
+                Self::set_workspace_label(row, entry, &labels, out);
             }
+        }
+    }
+
+    fn set_workspace_label(
+        row: usize,
+        entry: Entry,
+        labels: &std::collections::HashMap<(String, String), String>,
+        out: &mut [SideRow],
+    ) {
+        if labels.is_empty() {
+            return;
+        }
+        let Some(label) = labels.get(&(entry.0.to_string(), entry.1.id.clone())) else {
+            return;
+        };
+        if let Some(SideRow {
+            side: Side::Session { workspace, .. },
+            ..
+        }) = out.get_mut(row)
+        {
+            *workspace = label.clone();
         }
     }
 
@@ -460,7 +484,7 @@ impl Root {
         indent: f32,
         at: &Located,
         out: &mut Vec<SideRow>,
-    ) {
+    ) -> usize {
         let mine: Vec<Entry> = children
             .iter()
             .copied()
@@ -474,10 +498,12 @@ impl Root {
                 .iter()
                 .any(|(m, id)| m == entry.0 && *id == entry.1.id);
         self.drawn(attention::mark(entry.0, entry.1, Some(&self.seen)));
+        let row = out.len();
         out.push(SideRow::new(
             indent,
             Side::Session {
                 at: at.of(entry),
+                workspace: String::new(),
                 kids: mine.len(),
                 unfolded,
                 parent_gone: false,
@@ -492,6 +518,7 @@ impl Root {
                     indent + ROW_INSET + 14.,
                     Side::Session {
                         at: at.of(child),
+                        workspace: String::new(),
                         kids: 0,
                         unfolded: false,
                         parent_gone: gone,
@@ -499,6 +526,7 @@ impl Root {
                 ));
             }
         }
+        row
     }
 
     /// Draws the sidebar for its own view: the moving dots it draws
@@ -613,6 +641,7 @@ pub(super) enum Side {
     },
     Session {
         at: At,
+        workspace: String,
         kids: usize,
         unfolded: bool,
         parent_gone: bool,
