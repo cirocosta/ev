@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use ev_protocol::{Entry, Item, Streamed, Transcript, Turn};
@@ -134,10 +135,89 @@ impl Folds {
         failed != self.tests.contains(&(row.key(), row.file, row.case))
     }
 
-    /// Whether a call's diff shows: open until the reader folds it.
-    pub(super) fn diff_open(&self, key: Key) -> bool {
-        !self.calls.contains(&key)
+    /// Whether a file-edit diff is within the session directory.
+    pub(super) fn diff_inside(cwd: &str, path: &str) -> bool {
+        let cwd = Path::new(cwd);
+        let path = Path::new(path);
+        if !cwd.is_absolute() || path.as_os_str().is_empty() {
+            return false;
+        }
+        let Some(root) = normalized_absolute(cwd, Path::new("/")) else {
+            return false;
+        };
+        let (Some(path), Some(path_without_escape)) = (
+            normalized_absolute(path, cwd),
+            normalized_beneath(path, cwd, &root),
+        ) else {
+            return false;
+        };
+        path.starts_with(root) && path_without_escape
     }
+
+    /// Whether a file-edit diff shows unless the reader chose otherwise.
+    pub(super) fn diff_open(&self, key: Key, cwd: &str, tool: &ev_protocol::ToolCallItem) -> bool {
+        let path = tool
+            .result
+            .as_ref()
+            .and_then(|result| result.facts.as_ref())
+            .and_then(|facts| facts.edit.as_ref())
+            .map(|edit| edit.path.as_str())
+            .filter(|path| !path.is_empty())
+            .or_else(|| {
+                tool.call
+                    .arguments
+                    .get("path")
+                    .and_then(|path| path.as_str())
+            });
+        let default_open = path.is_some_and(|path| Self::diff_inside(cwd, path));
+        default_open != self.calls.contains(&key)
+    }
+}
+
+/// Resolves a path only when its components never escape `base`.
+fn normalized_beneath(path: &Path, base: &Path, root: &Path) -> Option<bool> {
+    let mut resolved = if path.is_absolute() {
+        PathBuf::from("/")
+    } else {
+        base.to_path_buf()
+    };
+    let mut escaped = false;
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                if !resolved.pop() {
+                    return None;
+                }
+                escaped |= !resolved.starts_with(root);
+            }
+            Component::Normal(part) => resolved.push(part),
+            Component::Prefix(_) => return None,
+        }
+    }
+    Some(!escaped)
+}
+
+/// Resolves components lexically without probing the filesystem.
+fn normalized_absolute(path: &Path, base: &Path) -> Option<PathBuf> {
+    let mut resolved = if path.is_absolute() {
+        PathBuf::from("/")
+    } else {
+        base.to_path_buf()
+    };
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                if !resolved.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(part) => resolved.push(part),
+            Component::Prefix(_) => return None,
+        }
+    }
+    Some(resolved)
 }
 
 /// Tool cards built once per result, and the line counts of diffs not
@@ -379,6 +459,7 @@ pub(super) fn rows_with(
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut scratch = Scratch::default();
+    let cwd = &t.state.session.cwd;
     for (entry, e) in t.entries.iter().enumerate().skip(from) {
         let turn = match e {
             Entry::Turn(turn) => turn,
@@ -418,7 +499,7 @@ pub(super) fn rows_with(
                 Step::Item(e, i) => {
                     rows.push(Row::Item(e, i));
                     test_rows(turn, folds, (e, i), false, &mut rows);
-                    diff_rows(turn, folds, views, (e, i), &mut rows);
+                    diff_rows(turn, folds, views, (e, i), cwd, &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
                         let steps = child_steps(&child.transcript, folds, (e, i));
@@ -490,13 +571,14 @@ fn diff_rows(
     folds: &Folds,
     views: &ToolCache,
     (entry, item): (usize, usize),
+    cwd: &str,
     rows: &mut Vec<Row>,
 ) {
     let Some(Item::Tool(tool)) = turn.items.get(item) else {
         return;
     };
     let key = Key::top(entry, item);
-    if !tools::has_diff(&tool.call, tool.result.as_ref()) || !folds.diff_open(key) {
+    if !tools::has_diff(&tool.call, tool.result.as_ref()) || !folds.diff_open(key, cwd, tool) {
         return;
     }
     // a diff is built when its rows draw; counting its lines is cheaper,
@@ -985,6 +1067,94 @@ mod tests {
         assert_eq!(
             lines(&rows_with(&t, &folds, &no_children(), &views, 0), item),
             []
+        );
+    }
+
+    fn edited_transcript(cwd: &str, path: &str) -> Transcript {
+        let mut transcript = Transcript::from_events(&fixture::diff_session(1, 1));
+        transcript.state.session.cwd = cwd.into();
+        let Entry::Turn(turn) = &mut transcript.entries[0] else {
+            panic!("fixture starts with a turn")
+        };
+        let Item::Tool(tool) = &mut turn.items[1] else {
+            panic!("fixture has a file edit after the prompt")
+        };
+        tool.call.arguments["path"] = path.into();
+        let facts = tool.result.as_mut().unwrap().facts.as_mut().unwrap();
+        facts.edit.as_mut().unwrap().path = path.into();
+        facts.diff.as_mut().unwrap().path = path.into();
+        transcript
+    }
+
+    #[test]
+    fn file_edit_diff_rows_follow_workspace_containment_and_overrides() {
+        for (cwd, path, open) in [
+            ("/work/app", "/work/app/src/file.rs", true),
+            ("/work/app", "src/file.rs", true),
+            ("/work/app", "/work/app/nested/", true),
+            ("/work/app/", "/work/app", true),
+            ("/work/app", "/work/app/src/../file.rs", true),
+            ("/work/app", "src/../file.rs", true),
+            ("/work/app", "/tmp/file.rs", false),
+            ("/work/app", "/work/app-other/file.rs", false),
+            ("/work/app", "../app/file.rs", false),
+            ("/work/app", "/work/app/../app/file.rs", false),
+            ("/work/app", "", false),
+            ("relative", "src/file.rs", false),
+        ] {
+            let transcript = edited_transcript(cwd, path);
+            let mut folds = Folds::default();
+            open_all(&transcript, &mut folds);
+            let shown = rows(&transcript, &folds, &no_children(), 0);
+            assert!(shown.contains(&Row::Item(0, 1)), "header for {path:?}");
+            assert_eq!(
+                shown.iter().any(|row| matches!(row, Row::Diff(_))),
+                open,
+                "diff rows for {path:?} from {cwd:?}"
+            );
+        }
+
+        let transcript = edited_transcript("/work/app", "/tmp/file.rs");
+        let mut folds = Folds::default();
+        open_all(&transcript, &mut folds);
+        let key = Key::top(0, 1);
+        assert!(
+            !rows(&transcript, &folds, &no_children(), 0)
+                .iter()
+                .any(|row| matches!(row, Row::Diff(_)))
+        );
+        folds.calls.insert(key);
+        assert!(
+            rows(&transcript, &folds, &no_children(), 0)
+                .iter()
+                .any(|row| matches!(row, Row::Diff(_)))
+        );
+        folds.calls.remove(&key);
+        assert!(
+            !rows(&transcript, &folds, &no_children(), 0)
+                .iter()
+                .any(|row| matches!(row, Row::Diff(_)))
+        );
+
+        let transcript = edited_transcript("/work/app", "/work/app/src/file.rs");
+        let mut folds = Folds::default();
+        open_all(&transcript, &mut folds);
+        assert!(
+            rows(&transcript, &folds, &no_children(), 0)
+                .iter()
+                .any(|row| matches!(row, Row::Diff(_)))
+        );
+        folds.calls.insert(key);
+        assert!(
+            !rows(&transcript, &folds, &no_children(), 0)
+                .iter()
+                .any(|row| matches!(row, Row::Diff(_)))
+        );
+        folds.calls.remove(&key);
+        assert!(
+            rows(&transcript, &folds, &no_children(), 0)
+                .iter()
+                .any(|row| matches!(row, Row::Diff(_)))
         );
     }
 
