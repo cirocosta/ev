@@ -19,6 +19,22 @@ pub enum Role {
     SurfaceAlt,
     /// Hairline outlines of nodes and groups.
     Border,
+    /// Event-modeling commands.
+    Command,
+    /// Event-modeling events.
+    Event,
+    /// Event-modeling read models.
+    ReadModel,
+    /// Event-modeling processors.
+    Processor,
+    /// Scheduled work.
+    Task,
+    /// Work in progress.
+    TaskActive,
+    /// Completed work.
+    TaskDone,
+    /// Critical work.
+    Critical,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

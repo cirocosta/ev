@@ -230,6 +230,13 @@ pub fn diagram(role: ev_mermaid::Role) -> Rgba {
         Role::Surface => pick(|p| p.surface),
         Role::SurfaceAlt => pick(|p| p.surface_alt),
         Role::Border => pick(|p| p.outline),
+        Role::Command | Role::Critical => danger(),
+        Role::Event => accent(),
+        Role::ReadModel => added(),
+        Role::Processor => rgb(if is_dark() { 0x00b3_9ddb } else { 0x0070_50a0 }),
+        Role::Task => link(),
+        Role::TaskActive => attention(),
+        Role::TaskDone => muted(),
     }
 }
 
