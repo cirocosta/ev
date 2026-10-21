@@ -212,6 +212,7 @@ func (info *Info) header(e event.Event) {
 	case e.Session != nil:
 		info.Created = e.Time
 		info.Cwd = e.Session.Cwd
+		info.General = e.Session.General
 		info.Fork = e.Session.Fork
 		info.Parent = e.Session.Parent
 		info.Routine = e.Session.Routine

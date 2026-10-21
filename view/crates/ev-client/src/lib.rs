@@ -6,6 +6,8 @@
 //! Calls block, so the viewer runs them on threads of their own.
 
 mod catalog;
+#[cfg(test)]
+mod general_tests;
 pub use catalog::ProjectDefinition;
 
 mod file;
@@ -174,6 +176,9 @@ pub const LABEL_BLOCKED: &str = "blocked";
 /// One entry of `GET /v1/sessions`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInfo {
+    /// A project-free chat with a server-allocated working directory.
+    #[serde(default)]
+    pub general: bool,
     /// The managed workspace the session runs in, from servers with
     /// projects.
     #[serde(default)]
@@ -310,6 +315,9 @@ pub struct PlanProgress {
 pub struct Create {
     pub id: String,
     pub cwd: String,
+    /// Allocate a persistent directory instead of using an explicit cwd.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub general: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub provider: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -671,7 +679,34 @@ impl Client {
 
     /// Starts a session, or answers the one with the same id.
     pub fn create(&self, request: &Create) -> Result<SessionInfo, Error> {
-        self.send(SESSIONS, request)
+        if request.general {
+            if !request.cwd.is_empty() {
+                return Err(Error::Invalid(
+                    "a General session cannot specify a directory".into(),
+                ));
+            }
+            if !self
+                .info()?
+                .capabilities
+                .iter()
+                .any(|c| c == "general-sessions")
+            {
+                return Err(Error::Invalid(
+                    "Upgrade the executing server to start a session without a project.".into(),
+                ));
+            }
+        }
+        let info: SessionInfo = self.send(SESSIONS, request)?;
+        if request.general
+            && (!info.general
+                || info.id != request.id
+                || !std::path::Path::new(&info.cwd).is_absolute())
+        {
+            return Err(Error::Decode(
+                "General session result does not match the request; retry with the same ID".into(),
+            ));
+        }
+        Ok(info)
     }
 
     /// Copies history through an exact persisted message without claiming control.

@@ -14,7 +14,8 @@ impl Root {
     pub(super) fn start_of(&self, all: &[Entry], keys: &Keys) -> Option<(String, String, String)> {
         all.iter()
             // a subagent's workspace is not where the reader works (#323).
-            .filter(|e| !archived(e.1) && e.1.parent.is_none())
+            // nor is a general chat's private folder.
+            .filter(|e| !archived(e.1) && e.1.parent.is_none() && !e.1.general)
             .find_map(|e| {
                 let key = keys.of(e.1);
                 let choice = self.placements.projects.get(&key)?.auto()?;
@@ -174,6 +175,20 @@ impl Root {
             button("empty-directory", true)
         };
         actions = actions.child(
+            clickable("empty-general")
+                .mt_3()
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_size(px(13.))
+                .text_color(theme::muted())
+                .hover(|b| b.text_color(theme::text()))
+                .child(icons::icon(Icon::Plus, 12., theme::faint()))
+                .child("Start without a project")
+                .on_click(cx.listener(|root, _, _, cx| root.start_general(None, cx))),
+        );
+        actions = actions.child(
             directory
                 .debug_selector(|| "empty-directory".into())
                 .child("New directory session")
@@ -265,7 +280,7 @@ fn empty_card(title: &str, body: &str, actions: Div) -> AnyElement {
                         .text_size(px(13.))
                         .line_height(gpui::relative(1.5))
                         .text_color(theme::muted())
-                        .child(body.to_string()),
+                        .child(body),
                 )
                 .child(div().mt_5().w_full().child(actions)),
         )

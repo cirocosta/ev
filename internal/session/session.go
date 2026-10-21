@@ -96,7 +96,8 @@ type Session struct {
 
 // Info summarizes a session for listings.
 type Info struct {
-	Fork *event.Fork `json:"fork,omitzero"`
+	General bool        `json:"general,omitzero"`
+	Fork    *event.Fork `json:"fork,omitzero"`
 	// Workspace is the immutable managed intent; Provisioning is folded progress.
 	Discovery    *event.DiscoveryContext `json:"discovery,omitzero"`
 	Workspace    *event.WorkspaceIntent  `json:"workspace,omitzero"`
@@ -251,6 +252,7 @@ func (s *Session) Info() Info {
 		ID:         s.state.Session.ID,
 		Fork:       s.state.Session.Fork,
 		Cwd:        s.state.Session.Cwd,
+		General:    s.state.Session.General,
 		Created:    s.state.Created,
 		Title:      s.state.Title,
 		Meta:       meta(s.state.Meta),

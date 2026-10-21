@@ -219,7 +219,7 @@ pub struct RoutineEditor {
     enabled: bool,
     preview: Option<Preview>,
     previewing: Option<Task<()>>,
-    /// A save on its way, or a first click on Delete that arms it.
+    /// A save on its way, or an armed or in-flight deletion.
     busy: Busy,
     error: Option<String>,
     focus: FocusHandle,
@@ -231,7 +231,7 @@ pub struct RoutineEditor {
 enum Busy {
     Idle,
     Saving,
-    /// A first click on Delete armed it.
+    /// Delete is armed; stays set while the DELETE is in flight.
     Deleting,
 }
 
@@ -255,10 +255,11 @@ impl RoutineEditor {
         models: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name = cx.new(|cx| Editor::new("Name, such as Review open pull requests", cx));
+        let name =
+            cx.new(|cx| Editor::new("Name, such as Review open pull requests", cx).single_line());
         let prompt = cx.new(|cx| Editor::new("What the session should do each time", cx));
-        let time = cx.new(|cx| Editor::new("9:00", cx));
-        let text = cx.new(|cx| Editor::new("0 9 * * 1-5", cx));
+        let time = cx.new(|cx| Editor::new("9:00", cx).single_line());
+        let text = cx.new(|cx| Editor::new("0 9 * * 1-5", cx).single_line());
         let (plan, schedule_text) = routine.map_or_else(
             || (Plan::default(), String::new()),
             |r| Plan::of(&r.schedule),
@@ -271,7 +272,7 @@ impl RoutineEditor {
             e.set_text(&format!("{}:{:02}", plan.hour, plan.minute), cx);
         });
         text.update(cx, |e, cx| e.set_text(&schedule_text, cx));
-        // Enter in the name saves; Esc in any field closes, as the editor
+        // Enter in single-line fields saves; Esc in any field closes, as the editor
         // takes Esc before the dialog would.
         let keys = |cx: &mut Context<Self>, editor: &Entity<Editor>, saves: bool| {
             cx.subscribe(
@@ -286,8 +287,8 @@ impl RoutineEditor {
         let subscriptions = vec![
             keys(cx, &name, true),
             keys(cx, &prompt, false),
-            keys(cx, &time, false),
-            keys(cx, &text, false),
+            keys(cx, &time, true),
+            keys(cx, &text, true),
             cx.observe(&time, |this, _, cx| this.schedule_edited(cx)),
             cx.observe(&text, |this, _, cx| this.schedule_edited(cx)),
         ];
@@ -421,7 +422,7 @@ impl RoutineEditor {
     /// Saves the routine on its machine; the server says what is wrong
     /// with it, if anything.
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.busy == Busy::Saving {
+        if self.busy != Busy::Idle {
             return;
         }
         let Some((place, spec)) = self.spec(cx) else {
@@ -915,6 +916,106 @@ pub fn last_session(r: &Routine) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn focus_field(view: &Entity<RoutineEditor>, index: usize, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            let this = view.read(cx);
+            let field = [&this.name, &this.time, &this.text, &this.prompt][index];
+            window.focus(&field.read(cx).focus_handle(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn enter_in_routine_single_line_fields_saves(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| RoutineEditor::new(None, vec![], vec![], cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        for (shape, index) in [
+            (Shape::Daily, 0),
+            (Shape::Hourly, 1),
+            (Shape::Daily, 1),
+            (Shape::Weekdays, 1),
+            (Shape::Weekly, 1),
+            (Shape::Cron, 2),
+            (Shape::Interval, 2),
+        ] {
+            view.update(cx, |this, cx| {
+                this.set_shape(shape, cx);
+                this.error = None;
+            });
+            focus_field(&view, index, cx);
+            cx.simulate_keystrokes("enter");
+            view.read_with(cx, |this, _| {
+                assert_eq!(
+                    this.error.as_deref(),
+                    Some("No machine has a checkout of this project to run it in"),
+                    "{shape:?} field {index}"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn routine_enter_preserves_pending_and_delete_safety(cx: &mut gpui::TestAppContext) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let place = Place {
+            machine: "test".into(),
+            cwd: "/tmp".into(),
+            client: Client::new(
+                ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+                "viewer",
+            ),
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| RoutineEditor::new(None, vec![place], vec![], cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        for busy in [Busy::Saving, Busy::Deleting] {
+            for index in 0..3 {
+                view.update(cx, |this, cx| {
+                    this.set_shape(
+                        if index == 2 {
+                            Shape::Cron
+                        } else {
+                            Shape::Daily
+                        },
+                        cx,
+                    );
+                    this.previewing = None;
+                    this.name.update(cx, |e, cx| e.set_text("Review", cx));
+                    this.prompt
+                        .update(cx, |e, cx| e.set_text("Review changes", cx));
+                    this.busy = busy;
+                    this.error = Some("Keep this error".into());
+                    assert!(this.spec(cx).is_some());
+                });
+                focus_field(&view, index, cx);
+                cx.simulate_keystrokes("enter");
+                view.read_with(cx, |this, _| {
+                    assert_eq!(this.busy, busy, "{busy:?} field {index}");
+                    assert_eq!(this.error.as_deref(), Some("Keep this error"));
+                });
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock,
+                    "Enter must not start a PUT while {busy:?}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn routine_prompt_stays_multiline_without_submitting(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| RoutineEditor::new(None, vec![], vec![], cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        focus_field(&view, 3, cx);
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |this, _| assert!(this.error.is_none()));
+        cx.simulate_keystrokes("shift-enter");
+        view.read_with(cx, |this, cx| {
+            assert_eq!(this.prompt.read(cx).text(), "\n");
+            assert!(this.error.is_none());
+        });
+    }
 
     #[test]
     fn plans_round_trip_through_schedules() {

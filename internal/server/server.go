@@ -99,6 +99,7 @@ type Info struct {
 type CreateRequest struct {
 	ID          string   `json:"id"`
 	Cwd         string   `json:"cwd,omitzero"`
+	General     bool     `json:"general,omitzero"`
 	Env         []string `json:"env,omitzero"`
 	Provider    string   `json:"provider,omitzero"`
 	Model       string   `json:"model,omitzero"`
@@ -382,7 +383,13 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 			name = *learned
 		}
 	}
-	capabilities := []string{"session-delete", "session-fork", "workspace-files", "mcp"}
+	capabilities := []string{
+		"session-delete",
+		"session-fork",
+		"workspace-files",
+		"mcp",
+		"general-sessions",
+	}
 	if h.config.Labels != nil {
 		capabilities = append(capabilities, "label-refresh")
 	}
@@ -449,13 +456,7 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 	if h.trusted && len(request.Env) > 0 {
 		env = request.Env
 	}
-	s, err := h.config.Sessions.Create(
-		request.ID,
-		expandHome(cmp.Or(request.Cwd, h.config.Dir)),
-		env,
-		settings,
-		request.Parent,
-	)
+	s, err := h.createSession(request, env, settings)
 	if err != nil {
 		status, code := classify(err)
 		if code == CodeInvalid && !errors.Is(err, session.ErrInvalid) {
@@ -467,6 +468,42 @@ func (h *handler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, s.Info())
+}
+
+func (h *handler) createSession(
+	request CreateRequest,
+	env []string,
+	settings event.Settings,
+) (*session.Session, error) {
+	if request.General {
+		if request.Cwd != "" || request.Parent != nil {
+			return nil, fmt.Errorf(
+				"%w: general sessions cannot specify cwd or parent",
+				session.ErrInvalid,
+			)
+		}
+		return h.config.Sessions.CreateGeneral(request.ID, env, settings)
+	}
+	cwd, err := executionCwd(cmp.Or(request.Cwd, h.config.Dir))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", session.ErrInvalid, err)
+	}
+	return h.config.Sessions.Create(request.ID, cwd, env, settings, request.Parent)
+}
+
+// executionCwd expands only the execution host's home, never request Env.
+func executionCwd(cwd string) (string, error) {
+	if cwd != "~" && !strings.HasPrefix(cwd, "~/") {
+		return cwd, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve execution host home: %w", err)
+	}
+	if cwd == "~" {
+		return home, nil
+	}
+	return filepath.Join(home, cwd[2:]), nil
 }
 
 func (h *handler) list(w http.ResponseWriter, r *http.Request) {
@@ -903,17 +940,4 @@ func (h *handler) planning(w http.ResponseWriter, r *http.Request) {
 	if s, client, ok := h.target(w, r, &change); ok {
 		done(w, s.SetPlanning(client, change.Enabled))
 	}
-}
-
-// expandHome resolves a leading ~ against this server's home: a client on
-// another machine cannot know it, and every engineer types it.
-func expandHome(path string) string {
-	if path != "~" && !strings.HasPrefix(path, "~/") {
-		return path
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return path
-	}
-	return filepath.Join(home, strings.TrimPrefix(path, "~"))
 }

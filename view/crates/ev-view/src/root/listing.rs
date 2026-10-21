@@ -13,6 +13,8 @@ use crate::crumbs::{Crumb, Trail};
 use crate::feed::MachineSessions;
 use crate::session::short;
 
+pub(crate) const GENERAL_KEY: &str = "\0general";
+
 /// A session and the name of the machine that lists it.
 pub(crate) type Entry<'a> = (&'a str, &'a SessionInfo);
 
@@ -243,7 +245,7 @@ impl Keys {
         // looked up, and most sessions report one.
         let wanted: HashSet<String> = entries
             .iter()
-            .filter(|(_, s)| Self::own(s).is_none())
+            .filter(|(_, s)| !s.general && Self::own(s).is_none())
             .map(|(_, s)| path_key(&s.cwd))
             .collect();
         if wanted.is_empty() {
@@ -252,7 +254,7 @@ impl Keys {
         Self(
             entries
                 .iter()
-                .filter(|(_, s)| !s.repo.is_empty())
+                .filter(|(_, s)| !s.general && !s.repo.is_empty())
                 .map(|(_, s)| (path_key(&s.cwd), s))
                 .filter(|(path, _)| wanted.contains(path))
                 .map(|(path, s)| (path, s.repo.clone()))
@@ -275,6 +277,9 @@ impl Keys {
 
     /// The project of `s`, borrowed when the session names it.
     fn key<'a>(&'a self, s: &'a SessionInfo) -> Cow<'a, str> {
+        if s.general {
+            return Cow::Borrowed(GENERAL_KEY);
+        }
         if let Some(repo) = Self::own(s) {
             return Cow::Borrowed(repo);
         }
@@ -457,6 +462,9 @@ pub(super) fn path_key(cwd: &str) -> String {
 
 /// A project by the last two parts of its key, such as `cirocosta/ev`.
 pub fn project_name(key: &str) -> String {
+    if key == GENERAL_KEY {
+        return "General".into();
+    }
     let parts: Vec<&str> = key.trim_end_matches('/').rsplit('/').take(2).collect();
     match parts.as_slice() {
         [name, parent] if !parent.is_empty() => format!("{parent}/{name}"),
@@ -471,6 +479,7 @@ mod tests {
 
     fn session(id: &str, cwd: &str, repo: &str, parent: Option<(&str, &str)>) -> SessionInfo {
         SessionInfo {
+            general: false,
             workspace: None,
             provisioning: None,
             id: id.into(),
@@ -502,6 +511,19 @@ mod tests {
             routine: None,
             goal: None,
         }
+    }
+
+    #[test]
+    fn general_marker_wins_without_leaking_repository_inference() {
+        let mut general = session("g", "/work/General", "host/accidental", None);
+        general.general = true;
+        let ordinary = session("p", "/work/General", "", None);
+        let all = [("mac", &general), ("mac", &ordinary)];
+        let keys = Keys::new(&all);
+        assert_eq!(keys.of(&general), "\0general");
+        assert_eq!(keys.of(&ordinary), "/work/General");
+        assert_eq!(project_name("\0general"), "General");
+        assert_eq!(by_project(&all, &keys).len(), 2);
     }
 
     #[test]

@@ -463,6 +463,9 @@ func checkSession(info *Session) error {
 	if info == nil || info.ID == "" {
 		return fmt.Errorf("missing session")
 	}
+	if info.General && (info.Parent != nil || info.Workspace != nil || info.Discovery != nil) {
+		return errors.New("general session cannot include a parent or managed workspace")
+	}
 	if err := info.Parent.Check(); err != nil {
 		return err
 	}
