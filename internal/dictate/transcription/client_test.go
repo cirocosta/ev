@@ -263,3 +263,32 @@ func TestPacingAndSenderFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestAudioCapturedDuringStartupDoesNotDelayFinish(t *testing.T) {
+	// audio recorded while the session starts goes out at once: pacing it
+	// from the start of sending would add the startup time to every finish.
+	client := fixture(t, func(c *websocket.Conn) {
+		time.Sleep(400 * time.Millisecond)
+		if !ready(c) {
+			return
+		}
+		drain(c)
+		closed(c, 2)
+	})
+	ch := make(chan Audio, 32)
+	released := make(chan time.Time, 1)
+	go func() {
+		for range 20 {
+			ch <- Audio{make([]byte, 320), 8000} // 20 ms
+			time.Sleep(20 * time.Millisecond)
+		}
+		released <- time.Now()
+		close(ch)
+	}()
+	if _, err := client.Stream(context.Background(), ch, nil); err != nil {
+		t.Fatal(err)
+	}
+	if lag := time.Since(<-released); lag > 200*time.Millisecond {
+		t.Fatalf("finished %v after the last audio", lag)
+	}
+}
