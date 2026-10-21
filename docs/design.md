@@ -218,6 +218,13 @@ The server applies each event before it writes it, and replays the log
 through the same function when it loads a session. Clients apply the same
 events to know the queue, the open turn, and the waiting approval.
 
+An event of a type the fold does not know, from a newer server, folds as
+nothing, and fields a reader does not know are ignored: the log still
+loads, replays and recovers, and the server replays such a line as written,
+so a client that knows the type still gets its payload. A new event type
+therefore needs no API bump; one that older servers must not accept still
+does.
+
 A few frames are live only and never written: `status` (what the turn
 does, such as "responding" or "running shell"), `text` (streamed
 assistant text), `control` (which client controls the session), `live`

@@ -1064,3 +1064,23 @@ fn compaction_pause_replays_and_clears_only_on_accepted_input() {
     assert!(transcript.state.seen("waiting"));
     assert!(transcript.state.seen("failed-turn"));
 }
+
+/// A newer server may write event types and fields this client does not
+/// know: they decode, fold and draw nothing, and the log reads on.
+#[test]
+fn unknown_event_types_and_fields_fold_as_nothing() {
+    let transcript = Transcript::from_events(&events(&[
+        r#"{"seq":1,"time":"2026-10-21T10:00:00Z","type":"session","session":{"id":"s","cwd":"/w"},"future":1}"#,
+        r#"{"seq":2,"time":"2026-10-21T10:00:00Z","type":"future.thing","future_thing":{"weight":3}}"#,
+        r#"{"seq":3,"time":"2026-10-21T10:00:01Z","type":"input","input":{"id":"i","text":"hi","mode":"steer","shade":"blue"}}"#,
+        r#"{"seq":4,"time":"2026-10-21T10:00:01Z","type":"turn.start","turn_start":{"id":"t"}}"#,
+        r#"{"seq":5,"time":"2026-10-21T10:00:01Z","type":"future.thing","future_thing":{}}"#,
+        r#"{"seq":6,"time":"2026-10-21T10:00:01Z","type":"message","message":{"role":"user","text":"hi","input":"i","tone":"warm"}}"#,
+        r#"{"seq":7,"time":"2026-10-21T10:00:02Z","type":"message","message":{"role":"assistant","text":"hello"}}"#,
+        r#"{"seq":8,"time":"2026-10-21T10:00:02Z","type":"turn.end","turn_end":{"id":"t","status":"done","why":"x"}}"#,
+    ]));
+    assert_eq!(transcript.state.last_seq, 8);
+    let turn = only_turn(&transcript);
+    assert!(turn.end.is_some());
+    assert_eq!(turn.items.len(), 2, "{:?}", turn.items);
+}

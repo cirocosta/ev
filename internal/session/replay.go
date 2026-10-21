@@ -167,7 +167,9 @@ func (l *logLines) check(
 	line []byte,
 	encode func(*event.Event) ([]byte, error),
 ) (data []byte, same bool, err error) {
-	if l.verbatim[n] == lineSame {
+	// a type this server does not know keeps its line as written, payload
+	// and all, for a client that may.
+	if l.verbatim[n] == lineSame || !event.Known(e.Type) {
 		return nil, true, nil
 	}
 	data, err = encode(e)

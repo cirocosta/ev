@@ -42,3 +42,22 @@ func TestCompactionPauseRejectsTurnStartUntilHumanInput(t *testing.T) {
 		t.Fatalf("err=%v seq=%d pause=%q turn=%q", err, s.LastSeq, s.Paused, s.Turn)
 	}
 }
+
+func TestUnknownEventTypesFoldAsNothing(t *testing.T) {
+	var s State
+	for _, e := range []Event{
+		{Seq: 1, Type: TypeSession, Session: &Session{ID: "s"}},
+		{Seq: 2, Type: "future.thing"},
+		{Seq: 3, Type: TypeTurnStart, TurnStart: &TurnStart{ID: "t"}},
+	} {
+		if err := s.Apply(e); err != nil {
+			t.Fatalf("event %d: %v", e.Seq, err)
+		}
+	}
+	if s.LastSeq != 3 || s.Turn != "t" {
+		t.Fatalf("fold after an unknown event: seq %d, turn %q", s.LastSeq, s.Turn)
+	}
+	if Known("future.thing") || !Known(TypeTurnStart) {
+		t.Fatal("Known misreports event types")
+	}
+}
