@@ -48,6 +48,9 @@ pub const CASES: &[Case] = &[
     // a key typed in the box below 4 large answers: the box changes,
     // the transcript above it does not.
     Case::new("composer.type", 8_333, composer_type),
+    // a dictation's words arriving in the box below 4 large answers:
+    // each preview replaces the provisional words, like a key.
+    Case::new("dictation.preview", 8_333, dictation_preview),
     // frames: a frame at 120 Hz is 8.3 ms, all of it for the slowest.
     Case::new("transcript.first_frame", 50_000, transcript_first_frame),
     Case::new("transcript.scroll", 8_333, transcript_scroll),
@@ -1181,6 +1184,36 @@ fn composer_type(cx: &mut App) -> Vec<Sample> {
             let start = Timer::start();
             window
                 .update(cx, |view, window, cx| view.type_key(key, window, cx))
+                .unwrap();
+            start.stop() + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames that each follow a dictation preview one word longer, below 4
+/// large answers, as the helper sends them while the reader speaks.
+fn dictation_preview(cx: &mut App) -> Vec<Sample> {
+    let window = open(cx, &answers());
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    let updates = window
+        .update(cx, super::SessionView::bench_dictation)
+        .unwrap();
+    bench::draw(cx, window);
+    let mut said = String::new();
+    let frames = (0..120)
+        .map(|i| {
+            if i % 40 == 0 {
+                said.clear();
+            }
+            said.push_str(" word");
+            updates.lock().unwrap().preview = Some(said.clone());
+            let start = Timer::start();
+            window
+                .update(cx, |view, _, cx| view.bench_dictation_woke(cx))
                 .unwrap();
             start.stop() + bench::draw(cx, window)
         })
