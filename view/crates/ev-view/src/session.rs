@@ -268,7 +268,12 @@ type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
 impl SessionView {
     /// Puts the cursor in the message box, for a session just started.
     pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
-        if !self.files.visible {
+        if self.files.visible {
+            return;
+        }
+        if self.changing.open {
+            self.changing.focus.focus(window);
+        } else {
             gpui::Focusable::focus_handle(self.editor.read(cx), cx).focus(window);
         }
     }
@@ -461,7 +466,8 @@ impl SessionView {
     ) -> impl IntoElement + use<> {
         let view: Entity<Self> = cx.entity();
         let file_open = self.files.visible;
-        if !file_open {
+        let conversation = !file_open && !self.changing.open;
+        if conversation {
             self.asking.focus_now(window);
         }
         self.focus_naming(window, cx);
@@ -469,11 +475,7 @@ impl SessionView {
             .panes
             .inspector(crate::layout::Panes::inspector_width(cx));
         let bar = self.panes.bar();
-        let strip = if file_open {
-            None
-        } else {
-            self.timeline(&view, window)
-        };
+        let strip = conversation.then(|| self.timeline(&view, window)).flatten();
         let transcript = if let Some(pane) = self.file_pane(window, cx) {
             pane
         } else if self.changing.open {
@@ -481,8 +483,8 @@ impl SessionView {
         } else {
             self.panes.transcript()
         };
-        let composer = (!file_open).then(|| self.panes.composer(window, cx));
-        let goal = (!file_open).then(|| self.goal_line(&view)).flatten();
+        let composer = conversation.then(|| self.panes.composer(window, cx));
+        let goal = conversation.then(|| self.goal_line(&view)).flatten();
         let preview = self.preview_overlay(window, &view);
         div()
             .flex()
@@ -554,6 +556,8 @@ mod asking;
 mod attaching;
 mod bar;
 mod changing;
+#[cfg(test)]
+mod changing_tests;
 #[cfg(test)]
 mod compacting_tests;
 mod compaction;

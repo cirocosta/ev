@@ -120,7 +120,7 @@ impl SessionView {
     /// one, or queued for the next turn. When another client has control,
     /// the reader confirms first, by `take` or by a second Enter.
     pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
-        if self.dictation.is_some() || self.files.visible {
+        if self.dictation.is_some() || self.files.visible || self.changing.open {
             return;
         }
         // a command runs instead; the button that takes control
