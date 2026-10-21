@@ -379,44 +379,46 @@ fn pickers(choice: &Choice) -> gpui::Div {
     let picker = |which: Picker, value: &str| {
         let open = choice.open == Some(which);
         let view = choice.view.clone();
-        let mut button = div().relative().child(
-            clickable(ElementId::Name(format!("picker-{which:?}").into()))
-                .flex()
-                .items_center()
-                .px_1p5()
-                .mx(px(-6.))
-                .rounded_md()
-                .text_color(theme::muted())
-                .when(open, |b| b.bg(theme::hover()))
-                .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
-                .on_click(move |_, _, cx| {
-                    let next = (!open).then_some(which);
-                    view.update(cx, |v, cx| v.open_picker(next, cx));
-                })
-                .child(value.to_string())
-                .child(
-                    div()
-                        .ml_1()
-                        .child(icons::icon(Icon::ChevronDown, 11., theme::faint())),
-                ),
-        );
+        let button = clickable(ElementId::Name(format!("picker-{which:?}").into()))
+            .flex()
+            .items_center()
+            .px_1p5()
+            .mx(px(-6.))
+            .rounded_md()
+            .text_color(theme::muted())
+            .when(open, |b| b.bg(theme::hover()))
+            .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+            .on_click(move |_, _, cx| {
+                let next = (!open).then_some(which);
+                view.update(cx, |v, cx| v.open_picker(next, cx));
+            })
+            .child(value.to_string())
+            .child(
+                div()
+                    .ml_1()
+                    .child(icons::icon(Icon::ChevronDown, 11., theme::faint())),
+            );
         let available = match which {
             Picker::Model if choice.models.providers.is_empty() => !choice.models.models.is_empty(),
             Picker::Model => choice.models.providers.iter().any(|p| !p.models.is_empty()),
             Picker::Effort => !choice.efforts.is_empty(),
         };
-        if open && available {
-            button = button.child(deferred(
-                anchored()
-                    .anchor(Corner::BottomLeft)
-                    .snap_to_window()
-                    .child(match which {
-                        Picker::Model => model_menu(choice),
-                        Picker::Effort => menu(which, value, choice.efforts, choice.view),
-                    }),
-            ));
-        }
-        button
+        // the menu comes first, so that its anchor is the top of the button:
+        // a long menu then ends above it instead of covering it.
+        div()
+            .relative()
+            .children((open && available).then(|| {
+                deferred(
+                    anchored()
+                        .anchor(Corner::BottomLeft)
+                        .snap_to_window()
+                        .child(match which {
+                            Picker::Model => model_menu(choice),
+                            Picker::Effort => menu(which, value, choice.efforts, choice.view),
+                        }),
+                )
+            }))
+            .child(button)
     };
     div()
         .flex()
@@ -437,7 +439,9 @@ fn provider_label(provider: &str) -> &str {
 }
 
 fn model_menu(choice: &Choice) -> gpui::Div {
-    let groups: Vec<(&str, &[String])> = if choice.models.providers.is_empty() {
+    // servers that predate providers list one provider's models: no heading.
+    let legacy = choice.models.providers.is_empty();
+    let groups: Vec<(&str, &[String])> = if legacy {
         vec![(choice.provider, &choice.models.models)]
     } else {
         choice
@@ -447,6 +451,7 @@ fn model_menu(choice: &Choice) -> gpui::Div {
             .map(|p| (p.name.as_str(), p.models.as_slice()))
             .collect()
     };
+    let mut row = 0;
     menu_surface(choice.view).child(
         div()
             .id("composer-model-menu")
@@ -465,7 +470,7 @@ fn model_menu(choice: &Choice) -> gpui::Div {
                             .flex_none()
                             .flex()
                             .flex_col()
-                            .child(
+                            .children((!legacy).then(|| {
                                 div()
                                     .px_3()
                                     .pt_2()
@@ -473,49 +478,48 @@ fn model_menu(choice: &Choice) -> gpui::Div {
                                     .text_xs()
                                     .text_color(theme::faint())
                                     .debug_selector(move || format!("model-provider-{provider}"))
-                                    .child(provider_label(provider).to_string()),
-                            )
-                            .children(
-                                models
-                                    .iter()
-                                    .map(|model| model_row(choice, provider, model)),
-                            )
+                                    .child(provider_label(provider).to_string())
+                            }))
+                            .children(models.iter().map(|model| {
+                                row += 1;
+                                model_row(choice, provider, model, row)
+                            }))
                     }),
             ),
     )
 }
 
-fn model_row(choice: &Choice, provider: &str, model: &str) -> gpui::Stateful<gpui::Div> {
+/// A model of the menu; `row` numbers the rows of the whole menu, as a
+/// model can repeat under several providers.
+fn model_row(choice: &Choice, provider: &str, model: &str, row: u64) -> gpui::Stateful<gpui::Div> {
     let view = choice.view.clone();
     let provider_name = provider.to_string();
     let value = model.to_string();
-    clickable(ElementId::Name(
-        format!("pick-Model-{provider}-{model}").into(),
-    ))
-    .debug_selector(move || format!("model-option-{provider}-{model}"))
-    .flex()
-    .items_center()
-    .h(px(28.))
-    .px_3()
-    .mx_1()
-    .rounded_md()
-    .hover(|b| b.bg(theme::hover()))
-    .on_click(move |_, _, cx| {
-        view.update(cx, |v, cx| {
-            v.pick_model(provider_name.clone(), value.clone(), cx);
-        });
-    })
-    .child(div().flex_1().child(model.to_string()))
-    .when(
-        choice.provider == provider && choice.model == model,
-        |row| {
-            row.child(
-                div()
-                    .debug_selector(move || format!("model-selected-{provider}-{model}"))
-                    .child(icons::icon(Icon::CircleCheck, 13., theme::accent())),
-            )
-        },
-    )
+    clickable(ElementId::NamedInteger("pick-model".into(), row))
+        .debug_selector(move || format!("model-option-{provider}-{model}"))
+        .flex()
+        .items_center()
+        .h(px(28.))
+        .px_3()
+        .mx_1()
+        .rounded_md()
+        .hover(|b| b.bg(theme::hover()))
+        .on_click(move |_, _, cx| {
+            view.update(cx, |v, cx| {
+                v.pick_model(provider_name.clone(), value.clone(), cx);
+            });
+        })
+        .child(div().flex_1().child(model.to_string()))
+        .when(
+            choice.provider == provider && choice.model == model,
+            |row| {
+                row.child(
+                    div()
+                        .debug_selector(move || format!("model-selected-{provider}-{model}"))
+                        .child(icons::icon(Icon::CircleCheck, 13., theme::accent())),
+                )
+            },
+        )
 }
 
 fn menu_surface(view: &Entity<SessionView>) -> gpui::Div {
