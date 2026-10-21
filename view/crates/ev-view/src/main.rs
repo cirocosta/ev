@@ -152,10 +152,7 @@ fn open_window(open: Option<root::OpenTarget>, settings_only: bool) {
             // with another window in front, Quit still keeps file drafts.
             cx.on_action(|_: &Quit, cx| settings::quit(cx));
             cx.on_action(|_: &settings::OpenSettings, cx| settings::open(cx));
-            cx.on_action(|_: &layout::ToggleInspector, cx| {
-                layout::Panes::toggle(cx);
-                layout::Panes::save(cx);
-            });
+            layout::init(cx);
             shortcuts::init(cx);
             if settings_only {
                 cx.set_menus(menus());
@@ -211,6 +208,7 @@ fn menus() -> Vec<Menu> {
         Menu {
             name: "View".into(),
             items: vec![
+                MenuItem::action("Toggle Sidebar", layout::ToggleSidebar),
                 MenuItem::action("Toggle Inspector", layout::ToggleInspector),
                 MenuItem::action("Start or End Voice", voice::ToggleVoice),
             ],
