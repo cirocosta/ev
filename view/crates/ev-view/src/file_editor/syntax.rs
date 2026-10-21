@@ -4,14 +4,19 @@ use std::{
     ops::{ControlFlow, Range},
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
+/// Bounds the viewport work of one request: captures and their spans.
 const BUDGET: Duration = Duration::from_millis(100);
+/// Bounds one parse. A first parse reads the whole file (~70 ms for 1 MiB
+/// of Rust on an M2, more on a busy machine); under BUDGET such files
+/// stayed plain text for good, as a failed parse is not retried.
+const PARSE_BUDGET: Duration = Duration::from_secs(1);
 const MAX_CAPTURES: usize = 16_384;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,21 +288,52 @@ pub struct Engine {
     dirty: bool,
     cancel: Arc<AtomicBool>,
 }
+/// A grammar's highlight query, by language and whether it is the
+/// markdown inline pass.
+type Compiled = ((Language, bool), Arc<Query>);
+
 struct Syntax {
     parser: Parser,
-    query: Query,
+    query: Arc<Query>,
     tree: Option<Tree>,
 }
 impl Syntax {
+    #[cfg(test)]
     fn new(language: &tree_sitter::Language, query: &str) -> Result<Self, String> {
+        let query = Query::new(language, query).map_err(|e| e.to_string())?;
+        Self::with(language, Arc::new(query))
+    }
+
+    fn with(language: &tree_sitter::Language, query: Arc<Query>) -> Result<Self, String> {
         let mut parser = Parser::new();
         parser.set_language(language).map_err(|e| e.to_string())?;
-        let query = Query::new(language, query).map_err(|e| e.to_string())?;
         Ok(Self {
             parser,
             query,
             tree: None,
         })
+    }
+
+    /// A syntax with the query compiled once per grammar: compiling Rust's
+    /// highlights took ~11 ms of every file open.
+    fn cached(
+        key: (Language, bool),
+        language: &tree_sitter::Language,
+        source: impl FnOnce() -> String,
+    ) -> Result<Self, String> {
+        static QUERIES: Mutex<Vec<Compiled>> = Mutex::new(Vec::new());
+        let mut queries = QUERIES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let query = if let Some((_, query)) = queries.iter().find(|(k, _)| *k == key) {
+            query.clone()
+        } else {
+            let query = Arc::new(Query::new(language, &source()).map_err(|e| e.to_string())?);
+            queries.push((key, query.clone()));
+            query
+        };
+        drop(queries);
+        Self::with(language, query)
     }
 
     fn parse(&mut self, text: &str, deadline: Instant, cancel: &AtomicBool) -> bool {
@@ -378,11 +414,12 @@ impl Engine {
         language: Language,
         cancel: Arc<AtomicBool>,
     ) -> Result<Self, String> {
-        let syntax = Syntax::new(&language.grammar(), &language.query())?;
+        let syntax = Syntax::cached((language, false), &language.grammar(), || language.query())?;
         let inline = if language == Language::Markdown {
-            Some(Syntax::new(
+            Some(Syntax::cached(
+                (language, true),
                 &tree_sitter_md::INLINE_LANGUAGE.into(),
-                tree_sitter_md::HIGHLIGHT_QUERY_INLINE,
+                || tree_sitter_md::HIGHLIGHT_QUERY_INLINE.into(),
             )?)
         } else {
             None
@@ -423,10 +460,10 @@ impl Engine {
         if range.is_empty() {
             return Outcome::Ready(Vec::new());
         }
-        let deadline = Instant::now() + BUDGET;
-        if self.dirty && !self.parse(deadline) {
+        if self.dirty && !self.parse(Instant::now() + PARSE_BUDGET) {
             return Outcome::BudgetFallback;
         }
+        let deadline = Instant::now() + BUDGET;
         let mut captures = Vec::new();
         if !self.syntax.captures(
             &self.text,
@@ -931,6 +968,28 @@ mod tests {
                 assert_eq!(actual, expected, "{language:?}: {text:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_parse_slower_than_the_viewport_budget_still_highlights() {
+        // grow a Rust file until its first parse alone outlasts BUDGET,
+        // as a 1 MiB file does on a busy machine.
+        let unit = "fn compute(value: usize) -> usize {\n    let next = value + 42;\n    next\n}\n";
+        let mut text = unit.repeat(256);
+        loop {
+            let mut probe = Engine::new(text.clone(), Language::Rust).unwrap();
+            let start = Instant::now();
+            assert!(probe.parse(Instant::now() + PARSE_BUDGET));
+            if start.elapsed() > BUDGET * 3 / 2 {
+                break;
+            }
+            text = text.repeat(2);
+        }
+        let mut engine = Engine::new(text, Language::Rust).unwrap();
+        assert!(
+            matches!(engine.highlight_outcome(0..4096), Outcome::Ready(spans) if !spans.is_empty()),
+            "a slow first parse must not leave the file plain"
+        );
     }
 
     #[test]
