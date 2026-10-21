@@ -573,9 +573,11 @@ type Query struct {
 
 // Option is one answer the model offers.
 type Option struct {
-	Recommended bool   `json:"recommended,omitzero"`
 	Title       string `json:"title"`
 	Description string `json:"description,omitzero"`
+	// Recommended marks the model's explicit suggestion; it never
+	// preselects an answer.
+	Recommended bool `json:"recommended,omitzero"`
 }
 
 // Answer answers a question. Answers holds one reply per query; an answer

@@ -31,6 +31,10 @@ func (v *View) question(q *event.Question) error {
 func (v *View) options(query event.Query) error {
 	for i, o := range query.Options {
 		text := fmt.Sprintf("  %d. %s", i+1, Sanitize(o.Title))
+		if o.Recommended {
+			// a suggestion, never a default: Enter alone picks nothing.
+			text += " " + v.style(yellow, "(suggested)")
+		}
 		if o.Description != "" {
 			text += " " + v.style(grey, Sanitize(o.Description))
 		}
