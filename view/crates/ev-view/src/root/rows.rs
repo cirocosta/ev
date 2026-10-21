@@ -526,33 +526,26 @@ impl Root {
             .child(attention::dot(mark, Some(&self.spots)))
             .child(
                 div()
-                    .flex_1()
+                    .flex_shrink()
                     .min_w_0()
-                    .flex()
-                    .items_center()
+                    .truncate()
                     .text_size(px(13.))
-                    .child(
-                        div()
-                            .flex_shrink()
-                            .min_w_0()
-                            .truncate()
-                            .when(gone || untitled, |t| t.text_color(theme::faint()))
-                            .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
-                            .child(title),
-                    )
-                    .children(voice)
-                    .child(div().flex_1())
-                    .children(kids)
-                    .child(
-                        div()
-                            .relative()
-                            .ml_2()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(theme::faint())
-                            .child(theme::ago(s.updated, now))
-                            .children(action),
-                    ),
+                    .when(gone || untitled, |t| t.text_color(theme::faint()))
+                    .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
+                    .child(title),
+            )
+            .children(voice)
+            .child(div().flex_1())
+            .children(kids)
+            .child(
+                div()
+                    .relative()
+                    .ml_2()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(theme::ago(s.updated, now))
+                    .children(action),
             )
             .children(card)
             .into_any_element()
