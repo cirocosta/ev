@@ -1877,6 +1877,21 @@ mod tests {
             if matches!(&inner[0], Block::Diagram { problem: None, .. })));
     }
 
+    #[test]
+    fn draws_planning_diagram_families_in_closed_fences() {
+        for source in [
+            "eventmodeling\ntf 01 ui CartUI\ntf 02 cmd AddItem\ntf 03 evt ItemAdded",
+            "gantt\ndateFormat YYYY-MM-DD\nBuild :2026-10-01, 3d",
+            "swimlane-beta LR\nsubgraph Customer\nA[Request]\nend\nsubgraph Support\nB[Resolve]\nend\nA --> B",
+        ] {
+            let blocks = parse(&format!("```mermaid\n{source}\n```\n"));
+            assert!(
+                matches!(blocks.as_slice(), [Block::Diagram { problem: None, .. }]),
+                "{source}: {blocks:?}"
+            );
+        }
+    }
+
     /// A fence the model has not closed yet is code; once it closes, the
     /// streamed blocks hold the diagram, as the message will.
     #[test]
