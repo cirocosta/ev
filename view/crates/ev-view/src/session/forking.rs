@@ -36,6 +36,19 @@ impl SessionView {
         self.forking.pending.is_some()
     }
 
+    /// The last message a fork can start from, for /fork.
+    pub(super) fn last_fork_seq(&self) -> Option<u64> {
+        self.transcript.entries.iter().rev().find_map(|entry| {
+            let Entry::Turn(turn) = entry else {
+                return None;
+            };
+            turn.items.iter().rev().find_map(|item| match item {
+                Item::User { seq, .. } | Item::Assistant { seq, .. } if *seq != 0 => Some(*seq),
+                _ => None,
+            })
+        })
+    }
+
     fn fork_seq(&self, key: Key) -> Option<u64> {
         if key.call.is_some() {
             return None;

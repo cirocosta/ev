@@ -160,6 +160,8 @@ impl SessionView {
             && std::mem::take(&mut naming.take_focus)
         {
             gpui::Focusable::focus_handle(naming.editor.read(cx), cx).focus(window);
+        } else if std::mem::take(&mut self.changing.focus_pending) {
+            self.changing.focus.focus(window);
         } else if self.naming.is_none()
             && std::mem::replace(&mut self.refocus, Refocus::Kept) == Refocus::Box
         {

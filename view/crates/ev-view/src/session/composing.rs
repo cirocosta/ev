@@ -459,6 +459,19 @@ impl SessionView {
             (Command::Fold, _) => self.fold_all(true, cx),
             (Command::Unfold, _) => self.fold_all(false, cx),
             (Command::Timeline, _) => self.toggle_timeline(cx),
+            (Command::Changes, _) => self.switch_changes(cx),
+            (Command::Files, _) => self.show_files_tab(cx),
+            (Command::Fork, _) => match self.last_fork_seq() {
+                Some(seq) => self.fork_from(seq, cx),
+                None => self.notice = Some("Nothing to fork from yet".into()),
+            },
+            (Command::Rename, _) => {
+                self.start_naming(
+                    crate::session::naming::Field::Title,
+                    crate::session::naming::Surface::Bar,
+                    cx,
+                );
+            }
             (Command::Goal, Some(value)) => self.change_goal(&value, claim),
             (Command::Plan, value) => self.change_planning(value.as_deref(), claim),
             (Command::Voice, value) => self.voice_command(value.as_deref(), claim, cx),
