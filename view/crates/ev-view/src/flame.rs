@@ -113,10 +113,15 @@ impl Span {
                     None => Some(t),
                 };
                 let tool = t.and_then(|t| match t.entries.get(at.0) {
-                    Some(Entry::Turn(turn)) => tool_at(turn, Some(at.1)),
+                    Some(Entry::Turn(turn)) => {
+                        tool_at(turn, Some(at.1)).map(|tool| (tool, &t.state.session.cwd))
+                    }
                     _ => None,
                 });
-                tool.map_or_else(|| self.label.to_string(), |tool| tool_detail(tool, *ms))
+                tool.map_or_else(
+                    || self.label.to_string(),
+                    |(tool, cwd)| tool_detail(tool, *ms, cwd),
+                )
             }
         }
     }
@@ -181,6 +186,7 @@ pub fn build(t: &Transcript, children: &Children, now: Time) -> Model {
 /// a new memo when the transcript starts over.
 #[derive(Default)]
 pub struct Memo {
+    cwd: String,
     turns: HashMap<usize, (u64, Rc<Laid>)>,
     /// The leading finished turns placed on the last chart.
     placed: Vec<Placed>,
@@ -243,6 +249,13 @@ pub fn build_within(
     graph: bool,
     budget: Option<std::time::Duration>,
 ) -> Model {
+    let cwd = &t.state.session.cwd;
+    if memo.cwd != *cwd {
+        *memo = Memo {
+            cwd: cwd.clone(),
+            ..Memo::default()
+        };
+    }
     let start = std::time::Instant::now();
     let stamps = stamps(children);
     let mut turns = Vec::new();
@@ -261,7 +274,7 @@ pub fn build_within(
                 continue;
             }
             _ => {
-                let mut laid = lay(turn, entry, number, children, now);
+                let mut laid = lay(turn, entry, number, children, now, cwd);
                 laid.finished = turn.end.is_some();
                 laid_any |= laid.finished;
                 let laid = Rc::new(laid);
@@ -274,7 +287,7 @@ pub fn build_within(
         if graph {
             laid.frame.get_or_init(|| {
                 let mut frame = Frame::new(&prompt(turn), Kind::Turn);
-                add_steps(&mut frame, turn, entry, Some(children), now);
+                add_steps(&mut frame, turn, entry, Some(children), now, cwd);
                 frame
             });
         }
@@ -363,7 +376,14 @@ fn stamps(children: &Children) -> HashMap<usize, u64> {
 }
 
 /// Lays a turn out from one pass over its steps.
-fn lay(turn: &Turn, entry: usize, number: usize, children: &Children, now: Time) -> Laid {
+fn lay(
+    turn: &Turn,
+    entry: usize,
+    number: usize,
+    children: &Children,
+    now: Time,
+    cwd: &str,
+) -> Laid {
     let steps = turn.steps(now);
     let busy = busy_of(
         steps
@@ -372,7 +392,15 @@ fn lay(turn: &Turn, entry: usize, number: usize, children: &Children, now: Time)
     );
     Laid {
         finished: false,
-        node: turn_node(turn, (entry, number), &steps, Some(children), None, now),
+        node: turn_node(
+            turn,
+            (entry, number),
+            &steps,
+            Some(children),
+            None,
+            now,
+            cwd,
+        ),
         frame: std::cell::OnceCell::new(),
         busy,
     }
@@ -404,7 +432,15 @@ fn turn_nodes(t: &Transcript, within: (usize, usize), now: Time) -> Vec<Node> {
         .enumerate()
         .map(|(i, (entry, turn))| {
             let steps = turn.steps(now);
-            turn_node(turn, (entry, i + 1), &steps, None, Some(within), now)
+            turn_node(
+                turn,
+                (entry, i + 1),
+                &steps,
+                None,
+                Some(within),
+                now,
+                &t.state.session.cwd,
+            )
         })
         .collect()
 }
@@ -418,6 +454,7 @@ fn turn_node(
     children: Option<&Children>,
     within: Option<(usize, usize)>,
     now: Time,
+    cwd: &str,
 ) -> Node {
     let end = turn.end_time(now);
     let status = turn
@@ -439,7 +476,7 @@ fn turn_node(
         call: None,
         children: steps
             .iter()
-            .map(|step| step_node(turn, entry, step, (children, within), now))
+            .map(|step| step_node(turn, entry, step, (children, within), now, cwd))
             .collect(),
     }
 }
@@ -468,6 +505,7 @@ fn step_node(
     step: &Step,
     (children, within): (Option<&Children>, Option<(usize, usize)>),
     now: Time,
+    cwd: &str,
 ) -> Node {
     let ms = step.ms();
     let mut node = Node {
@@ -506,7 +544,7 @@ fn step_node(
             } else {
                 &tool.call.name
             };
-            node.label = format!("{name} {}", tools::display_hint(tool)).into();
+            node.label = format!("{name} {}", tools::display_hint_in(tool, cwd)).into();
             if step.kind == StepKind::Queued {
                 node.kind = Kind::Queued;
                 node.detail = Detail::Queued { ms };
@@ -611,11 +649,11 @@ fn approval_detail(turn: &Turn, step: &Step, ms: i64) -> String {
     )
 }
 
-fn tool_detail(tool: &ToolCallItem, ms: i64) -> String {
+fn tool_detail(tool: &ToolCallItem, ms: i64, cwd: &str) -> String {
     let result = tool.result.as_ref();
     let mut parts = vec![
         tools::display_name(tool),
-        tools::display_hint(tool),
+        tools::display_hint_in(tool, cwd),
         theme::duration(ms),
         tools::status(&tool.call, result).label(),
     ];
@@ -807,10 +845,17 @@ fn graph_of(turns: &[Rc<Laid>]) -> Frame {
 }
 
 /// Adds the steps of a turn under `frame`, by kind and then by what ran.
-fn add_steps(frame: &mut Frame, turn: &Turn, entry: usize, children: Option<&Children>, now: Time) {
+fn add_steps(
+    frame: &mut Frame,
+    turn: &Turn,
+    entry: usize,
+    children: Option<&Children>,
+    now: Time,
+    cwd: &str,
+) {
     for step in &turn.steps(now) {
         let tool = tool_at(turn, step.item);
-        let (kind, group, name) = classify(step, tool);
+        let (kind, group, name) = classify(step, tool, cwd);
         let mut leaf = Frame::new(&name, kind);
         leaf.ms = step.ms();
         if let (Some(children), Some(item)) = (children, step.item)
@@ -820,7 +865,7 @@ fn add_steps(frame: &mut Frame, turn: &Turn, entry: usize, children: Option<&Chi
         {
             for (e, entry) in child.entries.iter().enumerate() {
                 if let Entry::Turn(turn) = entry {
-                    add_steps(&mut leaf, turn, e, None, now);
+                    add_steps(&mut leaf, turn, e, None, now, &child.state.session.cwd);
                 }
             }
         }
@@ -836,7 +881,7 @@ fn add_steps(frame: &mut Frame, turn: &Turn, entry: usize, children: Option<&Chi
 }
 
 /// The kind, group, and name of a step in the flame graph.
-fn classify(step: &Step, tool: Option<&ToolCallItem>) -> (Kind, &'static str, String) {
+fn classify(step: &Step, tool: Option<&ToolCallItem>, cwd: &str) -> (Kind, &'static str, String) {
     match (step.kind, tool) {
         (StepKind::Model, _) => (Kind::Model, "model", String::new()),
         (StepKind::Compact, _) => (Kind::Compact, "compaction", String::new()),
@@ -844,7 +889,7 @@ fn classify(step: &Step, tool: Option<&ToolCallItem>) -> (Kind, &'static str, St
         (StepKind::Queued, _) => (Kind::Queued, "queued", String::new()),
         (StepKind::Tool, None) => (Kind::Tool, "tools", String::new()),
         (StepKind::Tool, Some(tool)) => {
-            let hint: String = tools::display_hint(tool)
+            let hint: String = tools::display_hint_in(tool, cwd)
                 .chars()
                 .take(LABEL_CHARS)
                 .collect();
@@ -1026,6 +1071,77 @@ mod tests {
             .iter()
             .map(|&i| (chart.spans[i].kind, &*chart.spans[i].label))
             .collect()
+    }
+
+    fn file_calls(t: &mut Transcript, cwd: &str) {
+        t.state.session.cwd = cwd.to_string();
+        for entry in &mut t.entries {
+            if let Entry::Turn(turn) = entry {
+                for item in &mut turn.items {
+                    if let Item::Tool(tool) = item
+                        && tool.child.is_none()
+                    {
+                        tool.call.name = "read_file".to_string();
+                        tool.call.arguments =
+                            serde_json::json!({"path": format!("{cwd}/src/file.rs")});
+                    }
+                }
+            }
+        }
+    }
+
+    fn files(frame: &Frame) -> usize {
+        usize::from(frame.label == "./src/file.rs")
+            + frame.children.iter().map(files).sum::<usize>()
+    }
+
+    #[test]
+    fn file_labels_and_hover_use_the_owning_transcript_workspace() {
+        let mut parent = transcript("timed");
+        let mut child = transcript("timed-child");
+        file_calls(&mut parent, "/workspace/parent");
+        file_calls(&mut child, "/workspace/child");
+        let call = parent
+            .turns()
+            .next()
+            .unwrap()
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::Tool(tool) if tool.child.is_some()))
+            .unwrap();
+        let children = Children::from([((0, call), &child)]);
+        let model = build(&parent, &children, now());
+        for within in [None, Some((0, call))] {
+            let span = model
+                .chart
+                .spans
+                .iter()
+                .find(|span| {
+                    matches!(span.detail, Detail::Tool { within: owner, .. } if owner == within)
+                        && span.label.starts_with("read_file ")
+                })
+                .unwrap();
+            assert_eq!(&*span.label, "read_file ./src/file.rs");
+            let detail = span.detail(&parent, &children);
+            assert!(detail.contains("./src/file.rs"), "{detail}");
+            assert!(!detail.contains("/workspace/"), "{detail}");
+        }
+        assert!(files(&model.graph) >= 2);
+    }
+
+    #[test]
+    fn a_workspace_change_invalidates_finished_labels() {
+        let mut t = transcript("timed-child");
+        file_calls(&mut t, "/workspace/child");
+        let children = Children::new();
+        let mut memo = Memo::default();
+        let model = build_with(&t, &children, now(), &mut memo, false);
+        memo.recycle(Rc::new(model));
+        t.state.session.cwd = "/workspace".to_string();
+        assert_eq!(
+            build_with(&t, &children, now(), &mut memo, false),
+            build_with(&t, &children, now(), &mut Memo::default(), false)
+        );
     }
 
     #[test]

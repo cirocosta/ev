@@ -608,13 +608,16 @@ impl SessionView {
             Some(dir) => format!("{dir}/{}", target.path),
             None => target.path.clone(),
         };
-        let path = crate::inspector::tilde(&path);
-        let (directory, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        let cwd = if target.machine == self.machine && target.session == self.id {
+            self.transcript.state.session.cwd.as_str()
+        } else {
+            self.children
+                .values()
+                .find(|child| child.machine == target.machine && child.session == target.session)
+                .map_or("", |child| child.transcript.state.session.cwd.as_str())
+        };
+        let path = crate::inspector::workspace_path(&path, cwd);
         let location = format!("{path}\n{origin}");
-        if !directory.is_empty() {
-            origin.push_str(" / ");
-            origin.push_str(directory);
-        }
         div()
             .flex_1()
             .min_w_0()
@@ -637,7 +640,7 @@ impl SessionView {
                             .text_sm()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme::text())
-                            .child(name.to_owned()),
+                            .child(path),
                     )
                     .when(self.dirty_file(cx), |row| {
                         row.child(

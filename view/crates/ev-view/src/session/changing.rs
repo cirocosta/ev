@@ -518,7 +518,10 @@ impl SessionView {
                     .font_family(theme::MONO)
                     .text_xs()
                     .text_color(theme::text())
-                    .child(crate::inspector::tilde(&file.short)),
+                    .child(crate::inspector::workspace_path(
+                        &file.path,
+                        &model.groups[file.group].dir,
+                    )),
             )
             .child(
                 div()
@@ -725,13 +728,19 @@ fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<SessionVi
     match model.rows.get(ix) {
         Some(Row::Group(g)) => {
             let group = &model.groups[*g];
+            let session = model
+                .sources
+                .iter()
+                .find(|s| s.machine == group.machine && s.cwd == group.dir)
+                .map_or("", |s| super::short(&s.session));
             base.pt_1()
                 .text_xs()
                 .text_color(theme::faint())
                 .child(div().min_w_0().truncate().child(format!(
-                    "{}  {}",
+                    "{}  {}  {}",
                     group.machine,
-                    crate::inspector::tilde(&group.dir)
+                    session,
+                    crate::inspector::workspace_path(&group.dir, &group.dir)
                 )))
                 .into_any_element()
         }
@@ -739,7 +748,7 @@ fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<SessionVi
             let file = &model.files[*f];
             let view = view.clone();
             let f = *f;
-            let short = crate::inspector::tilde(&file.short);
+            let short = crate::inspector::workspace_path(&file.path, &model.groups[file.group].dir);
             let name = short.rsplit('/').next().unwrap_or(&short).to_string();
             let dir = short
                 .strip_suffix(name.as_str())

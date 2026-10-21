@@ -171,7 +171,7 @@ impl SessionView {
         // the approval's call in one line, as a listing's hint says it.
         let waiting = match (&state.approval, &state.question) {
             (Some(a), _) => last
-                .and_then(|turn| cards::approval_hint(turn, a))
+                .and_then(|turn| cards::approval_hint(turn, a, &state.session.cwd))
                 .filter(|h| !h.is_empty())
                 .unwrap_or_else(|| a.tool.clone()),
             (None, Some(q)) => q

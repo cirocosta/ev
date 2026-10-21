@@ -62,16 +62,20 @@ impl SessionView {
                     cards::setup(ix, entry, setup, self.folds.setup.contains(&entry), view),
                     14.,
                 ),
-                (Row::SetupDetails(_), Some(Entry::Setup(setup))) => {
-                    pad(nest(cards::setup_details(setup)), 0.)
-                }
+                (Row::SetupDetails(_), Some(Entry::Setup(setup))) => pad(
+                    nest(cards::setup_details(
+                        setup,
+                        &self.transcript.state.session.cwd,
+                    )),
+                    0.,
+                ),
                 (Row::Note(_), Some(Entry::Note(note))) => {
                     let top = if self.spoken_row(previous) && spoken(note) {
                         6.
                     } else {
                         16.
                     };
-                    pad(cards::note(note), top)
+                    pad(cards::note(note, &self.transcript.state.session.cwd), top)
                 }
                 (Row::Voice(_, line), _) => self.voice_line_row(line, previous),
                 _ => empty(),
@@ -145,7 +149,7 @@ impl SessionView {
         let body = match row.case.and_then(|c| file.cases.get(c)) {
             None => {
                 let open = self.folds.test_open(row, file.failed);
-                cards::test_file(ix, file, open, toggle)
+                cards::test_file(ix, file, &self.transcript.state.session.cwd, open, toggle)
             }
             Some(case) => {
                 let failed = case.status == tools::CaseStatus::Fail;
@@ -200,7 +204,7 @@ impl SessionView {
             .collect();
         let running = turn.end.is_none() && end == turn.items.len();
         let open = self.folds.runs.contains(&key);
-        cards::run(ix, key, &calls, open, running, view)
+        cards::run(ix, key, &calls, self.cwd_for(key), open, running, view)
     }
 
     /// The plan of a turn, at its first plan call `key`.
@@ -315,9 +319,19 @@ impl SessionView {
                     toggle.update(cx, |v, cx| v.toggle(key, cx));
                 })
             }
-            Some(Item::Note(note)) => cards::note(note),
+            Some(Item::Note(note)) => cards::note(note, self.cwd_for(key)),
             None => div().into_any_element(),
         }
+    }
+
+    fn cwd_for(&self, key: Key) -> &str {
+        key.call
+            .and_then(|call| self.children.get(&call))
+            .map_or(&self.transcript, |child| &child.transcript)
+            .state
+            .session
+            .cwd
+            .as_str()
     }
 
     fn approval_label(&self, key: Key, approval: &ev_protocol::Approval) -> Option<String> {
@@ -450,7 +464,14 @@ impl SessionView {
             .call
             .and_then(|call| self.children.get(&call))
             .map_or(self.machine.as_str(), |c| c.machine.as_str());
-        cards::tool(ix, key, tool, (status, body, outcome, shown), machine, view)
+        cards::tool(
+            ix,
+            key,
+            tool,
+            (status, body, outcome, shown),
+            (machine, self.cwd_for(key)),
+            view,
+        )
     }
 
     /// A step of a child, hung from a rule under its subagent call's mark.
@@ -603,7 +624,8 @@ impl SessionView {
                     tips.insert(
                         *at,
                         markdown::RefTip {
-                            command: path.clone().into(),
+                            command: crate::inspector::workspace_path(path, self.cwd_for(key))
+                                .into(),
                             status: "Open file in workspace".into(),
                             excerpt: Vec::new(),
                         },
