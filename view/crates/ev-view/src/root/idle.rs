@@ -106,6 +106,70 @@ fn configured_project_without_sessions_renders_and_can_start(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn project_peers_render_workspace_labels(cx: &mut TestAppContext) {
+    let repo = "github.com/x/ev";
+    let mut first = session(5);
+    first.repo = repo.into();
+    first.cwd = "/work/one/checkout".into();
+    first.title.clear();
+    let mut second = session(7);
+    second.repo = repo.into();
+    second.cwd = "/remote/checkout".into();
+    second.title.clear();
+    let mut machines = listing(std::iter::once(first));
+    let mut remote = machines[0].clone();
+    remote.server.machine = "remote".into();
+    remote.server.local = false;
+    remote.sessions = Ok(vec![second]);
+    machines.push(remote);
+
+    let (root, cx) = window(cx, machines, false);
+    root.update(cx, |root, cx| {
+        root.opened.insert(Group::project(repo.into()));
+        root.replace();
+        cx.notify();
+    });
+    let sidebar = root.read_with(cx, |root, _| root.sidebar_view.clone());
+    sidebar.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+
+    root.read_with(cx, |root, _| {
+        let workspaces: Vec<_> = root
+            .side
+            .iter()
+            .filter_map(|row| match &row.side {
+                super::sidebar::Side::Session {
+                    at: (mi, si),
+                    workspace,
+                    ..
+                } => {
+                    let session = &root.machines.as_ref().unwrap()[*mi]
+                        .sessions
+                        .as_ref()
+                        .unwrap()[*si];
+                    Some((session.id.clone(), workspace.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            workspaces.iter().any(|(_, label)| !label.is_empty()),
+            "workspace labels missing: {workspaces:?}"
+        );
+    });
+    for selector in [
+        "workspace/mac/00000000000000000000000000000005/one/checkout",
+        "workspace/remote/00000000000000000000000000000007/remote/checkout",
+    ] {
+        assert!(
+            cx.debug_bounds(selector).is_some(),
+            "workspace label {selector} must reach its sidebar row"
+        );
+    }
+}
+
+#[gpui::test]
 fn an_idle_window_draws_no_frames(cx: &mut TestAppContext) {
     let quiet = (0..SESSIONS)
         .map(session)
