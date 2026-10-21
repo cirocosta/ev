@@ -497,9 +497,11 @@ fn long_question_toasts_fit_a_short_window() {
     let after = cx
         .debug_bounds("toast/mac/long-question-0/0")
         .expect("scrolled answer");
+    // a wheel over a card scrolls the stack; layout rounding alone moves
+    // an answer by a pixel at most.
     assert!(
-        after.top() < before.top(),
-        "scrolling must expose the lower answers"
+        before.top() - after.top() > gpui::px(100.),
+        "scrolling must expose the lower answers: {before:?} then {after:?}"
     );
     assert_eq!(
         cx.debug_bounds("toasts").unwrap(),
