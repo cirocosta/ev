@@ -28,10 +28,17 @@ pub struct DirectorySession {
 }
 impl EventEmitter<Submit> for DirectorySession {}
 
-fn request(path: &str) -> Result<Create, String> {
+/// Checks a directory path the way the form can: lexically, since the
+/// directory may be on another machine.
+pub(crate) fn check_path(path: &str) -> Result<(), String> {
     if path.trim().is_empty() || !std::path::Path::new(path).is_absolute() {
         return Err("Enter an absolute directory path on the selected machine.".into());
     }
+    Ok(())
+}
+
+fn request(path: &str) -> Result<Create, String> {
+    check_path(path)?;
     Ok(Create {
         id: ev_client::new_input_id(),
         cwd: path.into(),
