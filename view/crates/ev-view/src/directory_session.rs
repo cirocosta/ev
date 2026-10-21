@@ -8,7 +8,7 @@ use crate::{
 use ev_client::{Client, Create};
 use gpui::{
     App, AppContext as _, Context, Div, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    Styled, Window, div, prelude::*, px,
+    Styled, Subscription, Window, div, prelude::*, px,
 };
 
 const NO_SERVER: &str = "No ev server is reachable";
@@ -121,6 +121,21 @@ impl DirectorySession {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
+        self.start(request(self.path.read(cx).text()), cx);
+    }
+
+    fn general(&mut self, cx: &mut Context<Self>) {
+        self.start(
+            Ok(Create {
+                id: ev_client::new_input_id(),
+                general: true,
+                ..Create::default()
+            }),
+            cx,
+        );
+    }
+
+    fn start(&mut self, request: Result<Create, String>, cx: &mut Context<Self>) {
         let Some(place) = self.selected.and_then(|index| self.places.get(index)) else {
             self.error = Some(if self.places.is_empty() {
                 NO_SERVER.into()
@@ -130,7 +145,7 @@ impl DirectorySession {
             cx.notify();
             return;
         };
-        match request(self.path.read(cx).text()) {
+        match request {
             Ok(create) => {
                 let submit = Submit {
                     machine: place.machine.clone(),
@@ -194,11 +209,19 @@ impl Render for DirectorySession {
             .child(faint(
                 "The session runs there, with that server's model and permission defaults.",
             ));
+        let general = div().flex().flex_col().gap_4()
+            .child(projects::heading("Without a project", String::new()))
+            .child(faint("Each chat gets its own persistent folder on the selected machine. No setup needed."))
+            .child(div().child(button("start-general", true)
+                .debug_selector(|| "start-general".into())
+                .child("Start without a project")
+                .on_click(cx.listener(|this, _, _, cx| this.general(cx)))));
         let mut directory = div()
             .debug_selector(|| "directory-path".into())
             .flex()
             .flex_col()
             .gap_4()
+            .child(projects::heading("Or use an existing directory", String::new()))
             .child(
                 routines::field("Directory", routines::input(&self.path, 32.)).child(faint(
                     "An existing directory on the selected machine: an absolute path, or \
@@ -218,8 +241,8 @@ impl Render for DirectorySession {
             .items_center()
             .gap_2()
             .child(
-                button("start-directory", true)
-                    .child("Start session")
+                button("start-directory", false)
+                    .child("Start in directory")
                     .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
             .child(
@@ -229,8 +252,10 @@ impl Render for DirectorySession {
             );
         page(
             bars,
-            "New directory session",
-            body.child(machine).child(directory.child(actions)),
+            "New session",
+            body.child(machine)
+                .child(general)
+                .child(directory.child(actions)),
             cx,
         )
     }
@@ -265,6 +290,13 @@ impl DirectorySession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_paths_are_sent_unexpanded_to_the_selected_server() {
+        for path in ["~", "~/work", "~/remote work"] {
+            assert_eq!(request(path).unwrap().cwd, path);
+        }
+    }
 
     #[test]
     fn directory_path_must_be_nonempty_and_absolute() {
@@ -419,6 +451,75 @@ mod form_tests {
         assert_eq!(events[0].machine, "remote");
         assert_eq!(events[0].create.cwd, "/only/on/remote");
         assert!(format!("{:?}", events[0].client).contains("/remote"));
+    }
+
+    #[gpui::test]
+    fn general_button_uses_the_selected_machine_without_a_path(cx: &mut TestAppContext) {
+        let (form, cx) = cx.add_window_view(|_, cx| {
+            DirectorySession::new(
+                vec![place("local", "/local"), place("remote", "/remote")],
+                cx,
+            )
+        });
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let captured = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&form, move |_, event: &Submit, _| {
+                captured.borrow_mut().push(event.clone());
+            })
+            .detach();
+            form.update(cx, |form, cx| {
+                form.selected = Some(1);
+                form.write_path("not a valid path", cx);
+            });
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("start-general").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let events = events.borrow();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].machine, "remote");
+        assert!(format!("{:?}", events[0].client).contains("/remote"));
+        assert!(events[0].create.general);
+        assert_eq!(events[0].create.cwd, "");
+        assert_eq!(events[0].create.id.len(), 32);
+    }
+
+    #[test]
+    fn general_requires_a_selected_machine_even_after_refresh() {
+        let mut cx = TestAppContext::single();
+        let form = cx.new(|cx| DirectorySession::new(vec![place("old", "/old")], cx));
+        form.update(&mut cx, |form, cx| {
+            form.refresh_places(vec![place("other", "/other")], cx);
+            form.general(cx);
+            assert_eq!(form.error.as_deref(), Some("Select an executing machine."));
+        });
+    }
+
+    #[gpui::test]
+    fn enter_submits_the_directory_field_once(cx: &mut TestAppContext) {
+        use gpui::Focusable as _;
+        cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
+        let (form, cx) =
+            cx.add_window_view(|_, cx| DirectorySession::new(vec![place("remote", "/remote")], cx));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let captured = events.clone();
+        cx.update(|window, cx| {
+            cx.subscribe(&form, move |_, event: &Submit, _| {
+                captured.borrow_mut().push(event.clone());
+            })
+            .detach();
+            form.read(cx).path.read(cx).focus_handle(cx).focus(window);
+        });
+        cx.simulate_input("/only/on/remote");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(events.borrow().len(), 1);
+        assert_eq!(events.borrow()[0].create.cwd, "/only/on/remote");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(events.borrow().len(), 1);
     }
 
     #[test]

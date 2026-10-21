@@ -19,8 +19,16 @@ func TestExpandHome(t *testing.T) {
 		"~other/x":  "~other/x",
 		"relative":  "relative",
 	} {
-		if got := expandHome(in); got != want {
-			t.Errorf("expandHome(%q) = %q, want %q", in, got, want)
+		if got := executionCwdOrSame(in); got != want {
+			t.Errorf("executionCwd(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func executionCwdOrSame(in string) string {
+	out, err := executionCwd(in)
+	if err != nil {
+		return in
+	}
+	return out
 }

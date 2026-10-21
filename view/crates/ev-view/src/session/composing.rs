@@ -515,14 +515,19 @@ impl SessionView {
         }
     }
 
-    /// Starts a session in this one's directory with the model and
-    /// effort picked now, and asks the window to open it.
+    /// Starts a session with the picked settings, sharing an ordinary
+    /// directory or allocating a fresh General directory.
     fn create_session(&mut self, cx: &mut Context<Self>) {
         let (model, effort) = self.picked();
         let session = &self.transcript.state.session;
         let request = ev_client::Create {
             id: ev_client::new_input_id(),
-            cwd: session.cwd.clone(),
+            general: session.general,
+            cwd: if session.general {
+                String::new()
+            } else {
+                session.cwd.clone()
+            },
             provider: self.picked_provider().to_string(),
             model,
             effort,
@@ -532,6 +537,7 @@ impl SessionView {
             repository: session
                 .workspace
                 .as_ref()
+                .filter(|_| !session.general)
                 .map(|w| w.repository.as_str())
                 .map(str::to_string),
             machine: self.machine.clone(),
@@ -708,6 +714,63 @@ mod tests {
     use super::*;
     use gpui::AppContext as _;
     use serde_json::json;
+
+    #[test]
+    fn new_general_clears_cwd_and_preserves_picked_settings() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "mac".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+            let session = &mut view.transcript.state.session;
+            session.general = true;
+            session.cwd = "/private/general/old".into();
+            session.settings.permissions = "allow".into();
+            view.choice.provider = "claude".into();
+            view.choice.model = "picked".into();
+            view.choice.effort = "high".into();
+            view
+        });
+        let requests = cx.new(|cx| {
+            cx.subscribe(
+                &view,
+                |requests: &mut Vec<ev_client::Create>, _, event: &super::super::RequestNew, _| {
+                    requests.push(event.request.clone());
+                },
+            )
+            .detach();
+            Vec::<ev_client::Create>::new()
+        });
+        view.update(&mut cx, |view, cx| view.command(Command::New, None, cx));
+        cx.run_until_parked();
+        requests.read_with(&cx, |requests, _| {
+            assert_eq!(requests.len(), 1);
+            let request = &requests[0];
+            assert!(request.general);
+            assert_eq!(request.cwd, "");
+            assert_eq!(request.provider, "claude");
+            assert_eq!(request.model, "picked");
+            assert_eq!(request.effort, "high");
+            assert_eq!(request.permissions, "allow");
+        });
+        view.update(&mut cx, |view, cx| {
+            view.transcript.state.session.general = false;
+            view.command(Command::New, None, cx);
+        });
+        cx.run_until_parked();
+        requests.read_with(&cx, |requests, _| {
+            assert!(!requests[1].general);
+            assert_eq!(requests[1].cwd, "/private/general/old");
+        });
+    }
 
     #[gpui::test]
     fn grouped_composer_menu_selects_the_current_session(cx: &mut gpui::TestAppContext) {

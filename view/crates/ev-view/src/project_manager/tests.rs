@@ -74,6 +74,64 @@ fn fixture(
 }
 
 #[gpui::test]
+fn enter_in_each_project_field_submits_validation(cx: &mut TestAppContext) {
+    let place = Place {
+        machine: "test".into(),
+        client: Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
+        local: true,
+    };
+    let (view, cx) = fixture(cx, place);
+    cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+    for index in 0..3 {
+        view.update(cx, |this, cx| {
+            this.branch.update(cx, |e, cx| e.set_text("", cx));
+            this.error = None;
+        });
+        cx.update(|window, cx| {
+            let this = view.read(cx);
+            let field = [&this.alias, &this.repository, &this.branch][index];
+            window.focus(&gpui::Focusable::focus_handle(field.read(cx), cx));
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |this, _| {
+            assert_eq!(
+                this.error.as_deref(),
+                Some("Enter an alias, repository and explicit base branch."),
+                "field {index}"
+            );
+            assert!(!this.pending);
+        });
+    }
+}
+
+#[gpui::test]
+fn enter_in_project_field_does_not_accept_removal_confirmation(cx: &mut TestAppContext) {
+    let place = Place {
+        machine: "test".into(),
+        client: Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
+        local: true,
+    };
+    let (view, cx) = fixture(cx, place);
+    view.update(cx, |this, _| {
+        this.original = Some(serde_json::from_str(PROJECT).unwrap());
+        this.removing = true;
+    });
+    cx.update(|window, cx| {
+        cx.bind_keys(crate::editor::bindings());
+        window.focus(&gpui::Focusable::focus_handle(
+            view.read(cx).branch.read(cx),
+            cx,
+        ));
+    });
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |this, _| {
+        assert!(this.removing);
+        assert!(!this.pending);
+        assert!(this.error.is_none());
+    });
+}
+
+#[gpui::test]
 fn failed_save_keeps_editor_content_and_duplicate_pending_save_is_ignored(cx: &mut TestAppContext) {
     let (place, task) = server(409, r#"{"error":"definition changed"}"#);
     let (view, cx) = fixture(cx, place);
@@ -97,7 +155,7 @@ fn failed_save_keeps_editor_content_and_duplicate_pending_save_is_ignored(cx: &m
 }
 
 #[gpui::test]
-fn successful_save_emits_origin_machine_and_finishes_draft(cx: &mut TestAppContext) {
+fn enter_saves_project_emits_origin_machine_and_finishes_draft(cx: &mut TestAppContext) {
     let (place, task) = server(200, PROJECT);
     let (view, cx) = fixture(cx, place);
     let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -108,7 +166,14 @@ fn successful_save_emits_origin_machine_and_finishes_draft(cx: &mut TestAppConte
         })
         .detach();
     });
-    view.update(cx, |this, cx| this.save(false, cx));
+    cx.update(|window, cx| {
+        cx.bind_keys(crate::editor::bindings());
+        window.focus(&gpui::Focusable::focus_handle(
+            view.read(cx).branch.read(cx),
+            cx,
+        ));
+    });
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let requests = task.join().unwrap();
     assert_eq!(

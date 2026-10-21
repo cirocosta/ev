@@ -289,6 +289,7 @@ impl Root {
                 .filter(|(_, s)| s.routine.is_none())
                 .collect();
             found = self.group_rows(&projects, &keys, None, find, &at, &mut out);
+            out.push(SideRow::new(INDENT, Side::NewGeneral));
             out.push(SideRow::new(INDENT, Side::NewDirectory));
             out.push(SideRow::new(INDENT, Side::ManageProjects));
         }
@@ -377,7 +378,7 @@ impl Root {
                 .map(|c| (c.machine.clone(), c.cwd.clone().unwrap_or_default()));
             let new = Side::New {
                 group: group.clone(),
-                at: if members.is_empty() {
+                at: if members.is_empty() || group.key == super::listing::GENERAL_KEY {
                     (usize::MAX, 0)
                 } else {
                     at.of(newest(&members))
@@ -694,6 +695,8 @@ pub(super) enum Side {
     ManageProjects,
     /// Opens the page that starts a session in any directory.
     NewDirectory,
+    /// Starts a project-free session on the local or selected machine.
+    NewGeneral,
     /// A routine by the index of its machine and its index there.
     Routine {
         mi: usize,

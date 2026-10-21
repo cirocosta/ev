@@ -218,6 +218,9 @@ impl Event {
 /// The first event of a log.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Session {
+    /// The server allocated this project-free chat's directory.
+    #[serde(default)]
+    pub general: bool,
     #[serde(default)]
     pub fork: Option<Fork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

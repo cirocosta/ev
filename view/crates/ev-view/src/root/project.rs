@@ -12,6 +12,14 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let machine = machine.filter(|m| !m.is_empty());
+        if key == super::listing::GENERAL_KEY {
+            if let Some(machine) = machine {
+                self.start_general(Some(machine), cx);
+            } else {
+                self.show_directory(cx);
+            }
+            return;
+        }
         let Some(placement) = self
             .placements
             .projects
@@ -76,7 +84,7 @@ impl Root {
         request: crate::session::RequestNew,
         cx: &mut Context<Self>,
     ) {
-        // /new preserves the edited cwd; the server restores its recorded discovery bound.
+        // /new carries its mode and picked settings without project placement.
         let Some(client) = self.client(&request.machine) else {
             return;
         };
@@ -89,6 +97,43 @@ mod tests {
     use super::*;
     use ev_client::Client;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn general_group_routes_cross_machine_to_selection_and_explicit_to_setup(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            );
+            root.machines = Ok(super::super::fixture::listing(std::iter::empty()));
+            root
+        });
+        root.update(cx, |root, cx| {
+            root.start_project(
+                super::super::listing::GENERAL_KEY,
+                None,
+                "/must/not/reuse".into(),
+                cx,
+            );
+            assert!(root.directory_session.is_some());
+            assert!(
+                root.setups.is_empty(),
+                "cross-machine General must ask, even with a local host"
+            );
+            root.start_project(
+                super::super::listing::GENERAL_KEY,
+                Some("mac"),
+                "/must/not/reuse".into(),
+                cx,
+            );
+            assert_eq!(root.setups.len(), 1);
+        });
+    }
 
     fn cwd_server(
         requests: usize,
@@ -288,6 +333,7 @@ mod tests {
                             machine: "mac".into(),
                             repository: (mode != 0).then(|| "host/repo".into()),
                             request: ev_client::Create {
+                                general: false,
                                 id: format!("same-{mode}"),
                                 cwd: "/managed/edited".into(),
                                 provider: "ai-model-router".into(),
