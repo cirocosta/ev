@@ -9,7 +9,7 @@ use gpui::{
 
 use super::card::{self, Hover};
 use super::listing::{Entry, activity, archived, project_name};
-use super::sidebar::{Archive, At, Group, ROW_HEIGHT, SIDE_PAD, Side, toggle};
+use super::sidebar::{Archive, At, Group, MINOR_ROW_HEIGHT, ROW_HEIGHT, SIDE_PAD, Side, toggle};
 use super::starting::State;
 use super::{Key, Page, Root};
 use crate::attention::{self, Mark};
@@ -137,7 +137,7 @@ impl Root {
             clickable(gpui::ElementId::Name(format!("memory/{group}").into()))
                 .absolute()
                 .right(px(28.))
-                .top(px(7.))
+                .top(px((ROW_HEIGHT - 18.) / 2.))
                 .size(px(18.))
                 .flex()
                 .items_center()
@@ -250,7 +250,7 @@ impl Root {
             .group(group.clone())
             .flex()
             .items_center()
-            .h(px(28.))
+            .h(px(MINOR_ROW_HEIGHT))
             .px_2()
             .rounded_md()
             .text_xs()
@@ -298,7 +298,7 @@ impl Root {
             .flex()
             .items_center()
             .px_2()
-            .py_1p5()
+            .py_1()
             .min_h(px(ROW_HEIGHT))
             .rounded_md()
             .when(selected, |row| row.bg(theme::selected()))
@@ -508,7 +508,7 @@ impl Root {
             .relative()
             .flex()
             .px_2()
-            .py_1p5()
+            .py_1()
             .items_center()
             .min_h(px(ROW_HEIGHT))
             .rounded_md()
@@ -663,7 +663,7 @@ pub(super) fn section_row(label: &'static str) -> gpui::Stateful<Div> {
         .mt_4()
         .flex()
         .items_center()
-        .h(px(28.))
+        .h(px(MINOR_ROW_HEIGHT))
         .px_2()
         .rounded_md()
         .text_xs()
@@ -678,7 +678,7 @@ pub(super) fn dashed_row(id: gpui::ElementId, label: &'static str) -> gpui::Stat
     clickable(id)
         .flex()
         .items_center()
-        .h(px(28.))
+        .h(px(MINOR_ROW_HEIGHT))
         .my(px(2.))
         .px_2()
         .rounded_md()

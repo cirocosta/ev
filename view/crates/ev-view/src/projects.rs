@@ -22,7 +22,7 @@ pub fn section(projects: &[Project], names: &[String]) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap_3()
+        .gap_4()
         .child(heading("Projects", detail))
         .child(table(projects, names))
 }

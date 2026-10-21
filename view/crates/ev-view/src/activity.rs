@@ -157,7 +157,7 @@ pub fn section(machine: &str, a: &Activity, cx: &mut Context<MachineView>) -> Di
     } else {
         chart(machine, a, cx)
     };
-    div().flex().flex_col().gap_3().child(heading).child(body)
+    div().flex().flex_col().gap_4().child(heading).child(body)
 }
 
 fn chart(machine: &str, a: &Activity, cx: &mut Context<MachineView>) -> Div {
