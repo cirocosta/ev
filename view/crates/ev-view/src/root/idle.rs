@@ -629,6 +629,65 @@ fn page_titles_stay_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn minimum_width_sidebar_keeps_nested_session_rows_inside_and_apart(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::layout::Panes::drag_sidebar_to(200., crate::layout::SIDEBAR, cx);
+    });
+    let parent = session(5);
+    let sessions = [parent.clone(), session(6), session(7)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut s)| {
+            s.status = "idle".into();
+            s.repo = parent.repo.clone();
+            s.cwd = parent.cwd.clone();
+            s.title =
+                "A very long session title that must truncate beside the child count and timestamp"
+                    .into();
+            s.updated = at(90 + i64::try_from(i).unwrap());
+            if i != 0 {
+                s.parent = Some(ev_protocol::Parent {
+                    machine: "mac".into(),
+                    session: parent.id.clone(),
+                    call: String::new(),
+                });
+            }
+            s
+        });
+    let (root, cx) = window(cx, listing(sessions), false);
+    root.update(cx, |root, cx| {
+        root.reveal("mac", &format!("{:032x}", 6));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // invalidate the cached sidebar after unfolding, before measuring its rows.
+    let sidebar = root.read_with(cx, |root, _| root.sidebar_view.clone());
+    sidebar.update(cx, |_, cx| cx.notify());
+    cx.update(|window, cx| window.draw(cx).clear());
+    let rows: Vec<_> = [
+        "mac/00000000000000000000000000000005",
+        "mac/00000000000000000000000000000006",
+        "mac/00000000000000000000000000000007",
+    ]
+    .into_iter()
+    .map(|selector| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("the unfolded session row {selector} drew"))
+    })
+    .collect();
+    for row in &rows {
+        assert!(row.left() >= gpui::px(0.), "row escaped the left edge");
+        assert!(row.right() <= gpui::px(200.), "row escaped the sidebar");
+        assert!(row.size.width > gpui::px(0.));
+        assert!(row.size.height > gpui::px(0.));
+    }
+    assert!(rows[1].left() > rows[0].left(), "children must be nested");
+    for pair in rows.windows(2) {
+        assert!(pair[0].bottom() <= pair[1].top(), "session rows overlap");
+    }
+}
+
+#[gpui::test]
 fn sidebar_toggle_stays_reachable_after_collapsing(cx: &mut TestAppContext) {
     let (_, cx) = window(cx, listing(std::iter::empty()), false);
     for expected in [0., crate::layout::SIDEBAR] {

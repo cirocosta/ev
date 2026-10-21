@@ -417,6 +417,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn composer_keeps_the_transcript_clear_in_compact_windows(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        cx.update(|_, cx| {
+            let mut panes = crate::layout::Panes::of(cx);
+            panes.inspector_open = false;
+            cx.set_global(panes);
+        });
+        for (width, height) in [(420., 300.), (700., 420.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            for text in ["", "First line\nSecond line\nOne more detail"] {
+                view.update(cx, |view, cx| {
+                    view.editor
+                        .update(cx, |editor, cx| editor.set_text(text, cx));
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let composer = cx.debug_bounds("session-composer").unwrap();
+                let transcript = cx.debug_bounds("transcript-column").unwrap();
+                assert!(composer.top() >= px(crate::theme::BAR));
+                assert!(composer.bottom() <= px(height));
+                assert!(composer.size.height > px(0.));
+                assert!(transcript.size.height > px(0.));
+                assert!(transcript.bottom() <= composer.top());
+                redraw_transcript(&view, cx);
+                assert_eq!(cx.debug_bounds("session-composer").unwrap(), composer);
+            }
+        }
+    }
+
+    #[gpui::test]
     fn pinned_goal_and_timeline_stay_centered_with_the_reading_column(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |view, cx| {

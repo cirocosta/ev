@@ -485,7 +485,7 @@ impl Render for ProjectManager {
         let mut catalog = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(projects::heading("Machine", String::new()))
             .child(self.machines(locked, cx))
             .child(faint(if locked {
@@ -513,7 +513,7 @@ impl Render for ProjectManager {
         let mut list = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(projects::heading("Projects", detail));
         if self.catalog != Catalog::Loading {
             list = list.child(self.table(locked, cx));

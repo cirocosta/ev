@@ -9,7 +9,7 @@ use gpui::{
 
 use super::card::{self, Hover};
 use super::listing::{Entry, activity, archived, project_name};
-use super::sidebar::{Archive, At, Group, SIDE_PAD, Side, toggle};
+use super::sidebar::{Archive, At, Group, ROW_HEIGHT, SIDE_PAD, Side, toggle};
 use super::starting::State;
 use super::{Key, Page, Root};
 use crate::attention::{self, Mark};
@@ -50,7 +50,7 @@ impl Root {
             .on_hover(cx.listener(move |root, on: &bool, _, cx| {
                 root.hovered(hover.clone(), *on, cx);
             }))
-            .h(px(28.))
+            .h(px(ROW_HEIGHT))
             .px_2()
             .flex()
             .items_center()
@@ -137,7 +137,7 @@ impl Root {
             clickable(gpui::ElementId::Name(format!("memory/{group}").into()))
                 .absolute()
                 .right(px(28.))
-                .top(px(5.))
+                .top(px(7.))
                 .size(px(18.))
                 .flex()
                 .items_center()
@@ -159,7 +159,7 @@ impl Root {
             }))
             .flex()
             .items_center()
-            .h(px(28.))
+            .h(px(ROW_HEIGHT))
             .px_2()
             .rounded_md()
             .text_sm()
@@ -250,7 +250,7 @@ impl Root {
             .group(group.clone())
             .flex()
             .items_center()
-            .h(px(24.))
+            .h(px(28.))
             .px_2()
             .rounded_md()
             .text_xs()
@@ -298,7 +298,8 @@ impl Root {
             .flex()
             .items_center()
             .px_2()
-            .py_1()
+            .py_1p5()
+            .min_h(px(ROW_HEIGHT))
             .rounded_md()
             .when(selected, |row| row.bg(theme::selected()))
             .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
@@ -507,7 +508,9 @@ impl Root {
             .relative()
             .flex()
             .px_2()
-            .py_1()
+            .py_1p5()
+            .items_center()
+            .min_h(px(ROW_HEIGHT))
             .rounded_md()
             .when(selected, |row| row.bg(theme::selected()))
             .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
@@ -657,10 +660,10 @@ fn message(text: &str, danger: bool) -> AnyElement {
 /// label.
 pub(super) fn section_row(label: &'static str) -> gpui::Stateful<Div> {
     clickable(gpui::ElementId::Name(format!("section/{label}").into()))
-        .mt_3()
+        .mt_4()
         .flex()
         .items_center()
-        .h(px(24.))
+        .h(px(28.))
         .px_2()
         .rounded_md()
         .text_xs()
@@ -675,7 +678,7 @@ pub(super) fn dashed_row(id: gpui::ElementId, label: &'static str) -> gpui::Stat
     clickable(id)
         .flex()
         .items_center()
-        .h(px(24.))
+        .h(px(28.))
         .my(px(2.))
         .px_2()
         .rounded_md()
