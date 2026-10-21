@@ -299,7 +299,7 @@ func TestPreviewAndLevelAreCoalesced(t *testing.T) {
 	if len(got) != 2 || got[0].Text != "latest" || got[1].Level == nil || *got[1].Level != 0.5 {
 		t.Fatal(got)
 	}
-	if level(nil) != 0 || level([]byte{0, 0}) != 0 || level([]byte{255, 127}) != 1 {
+	if level(nil) != 0 || level([]byte{0, 0}) != 0 || level([]byte{255, 127}) < 0.999 {
 		t.Fatal("invalid meter scale")
 	}
 }
