@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -124,26 +125,63 @@ func (a *app) localServer(ctx context.Context, upgrade bool) (*client.Client, er
 		}
 		return c, nil
 	case err == nil:
-		if err := a.stopLocal(ctx, c); err != nil {
-			return nil, err
-		}
+		err = a.restartLocal(ctx, c, info)
 	case !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ECONNREFUSED):
 		return nil, err
+	default:
+		err = a.startLocal(ctx, c)
 	}
-	if err := a.spawn(); err != nil {
+	if err != nil {
 		return nil, err
-	}
-	started := func(ctx context.Context) bool { _, err := c.Info(ctx); return err == nil }
-	if err := wait(ctx, serverTimeout, started); err != nil {
-		return nil, fmt.Errorf("the local server did not start; see %s", a.paths.log())
 	}
 	return c, nil
 }
 
+// restartLocal replaces the local server of info with this build, and says
+// so: a silent switch hides which code runs the user's sessions.
+func (a *app) restartLocal(ctx context.Context, c *client.Client, info server.Info) error {
+	if err := a.stopLocal(ctx, c); err != nil {
+		return err
+	}
+	if err := a.startLocal(ctx, c); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(a.io.Err, "ev: restarted local server: build %s -> %s\n",
+		shortBuild(info.Build), shortBuild(a.build))
+	return nil
+}
+
+// startLocal starts the local server and waits until it answers.
+func (a *app) startLocal(ctx context.Context, c *client.Client) error {
+	if err := a.spawn(); err != nil {
+		return err
+	}
+	started := func(ctx context.Context) bool { _, err := c.Info(ctx); return err == nil }
+	if err := wait(ctx, serverTimeout, started); err != nil {
+		return fmt.Errorf("the local server did not start; see %s", a.paths.log())
+	}
+	return nil
+}
+
 // keeps reports whether a running server of info serves as it is: one of
-// this build, or without upgrade any of the same API.
+// this build, or without upgrade any of the same API. A dirty build is a
+// branch under test: it never replaces a running server on its own; after
+// ev stop it starts one.
 func (a *app) keeps(info server.Info, upgrade bool) bool {
-	return info.API == server.API && (info.Build == a.build || !upgrade)
+	return info.API == server.API && (info.Build == a.build || !upgrade || dirty(a.build))
+}
+
+// dirty reports whether build comes from a checkout with local changes.
+func dirty(build string) bool { return strings.Contains(build, "-dirty") }
+
+// shortBuild is the version part of a build ID, without the binary's size
+// and modification time.
+func shortBuild(build string) string {
+	parts := strings.Split(build, "-")
+	if len(parts) < 3 {
+		return build
+	}
+	return strings.Join(parts[:len(parts)-2], "-")
 }
 
 // replaceable reports whether the local server runs no turn and no
