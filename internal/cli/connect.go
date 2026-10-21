@@ -104,10 +104,17 @@ func (a *app) socketClient() *client.Client {
 // A server of another build is replaced while it runs no turn and no
 // background command, so that an upgrade interrupts nothing.
 func (a *app) local(ctx context.Context) (*client.Client, error) {
+	return a.localServer(ctx, true)
+}
+
+// localServer is local; without upgrade it keeps a compatible server of
+// another build, so a launch from the app bundle never replaces the
+// server a terminal started.
+func (a *app) localServer(ctx context.Context, upgrade bool) (*client.Client, error) {
 	c := a.socketClient()
 	info, err := c.Info(ctx)
 	switch {
-	case err == nil && info.API == server.API && info.Build == a.build:
+	case err == nil && a.keeps(info, upgrade):
 		return c, nil
 	case err == nil && !a.replaceable(ctx, c):
 		if info.API != server.API {
@@ -131,6 +138,12 @@ func (a *app) local(ctx context.Context) (*client.Client, error) {
 		return nil, fmt.Errorf("the local server did not start; see %s", a.paths.log())
 	}
 	return c, nil
+}
+
+// keeps reports whether a running server of info serves as it is: one of
+// this build, or without upgrade any of the same API.
+func (a *app) keeps(info server.Info, upgrade bool) bool {
+	return info.API == server.API && (info.Build == a.build || !upgrade)
 }
 
 // replaceable reports whether the local server runs no turn and no

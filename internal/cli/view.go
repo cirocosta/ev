@@ -15,8 +15,10 @@ const viewerName = "ev-view"
 // view starts ev-view, the native session viewer. The viewer never starts
 // a server, so view makes sure the local one runs first. The window runs
 // detached from the terminal; ev-view's printing commands, such as
-// `ev view sessions`, run in the foreground. the app bundle uses --exec
-// to keep its launch process when it hands off to the viewer.
+// `ev view sessions`, run in the foreground. The app bundle passes
+// --exec: the viewer then replaces this process, so macOS keeps the
+// launched app's process, and a compatible server of another build is
+// kept rather than replaced by the bundle's.
 func (a *app) view(ctx context.Context, args []string) error {
 	replace := len(args) > 0 && args[0] == "--exec"
 	if replace {
@@ -27,7 +29,7 @@ func (a *app) view(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := a.local(ctx); err != nil {
+	if _, err := a.localServer(ctx, !replace); err != nil {
 		return fmt.Errorf("cannot start the local server for %s: %w", viewerName, err)
 	}
 	if replace {
