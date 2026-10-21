@@ -12,23 +12,41 @@ use crate::{
     selection, theme,
 };
 
+mod modal;
 #[cfg(feature = "perf")]
 pub mod perf;
 mod prepared;
+mod resources;
+mod syntax;
+mod web;
+pub(crate) use resources::Origin;
 #[cfg(test)]
 mod tests;
 
 pub struct FilePreview {
     blocks: Vec<Block>,
+    highlights: Rc<syntax::Highlights>,
     status: Option<String>,
     list: ListState,
     focus: FocusHandle,
+    modal_focus: FocusHandle,
+    expanded: Option<u64>,
+    width: Option<f32>,
     sources: Rc<HashSet<u64>>,
     parsing: Option<Task<()>>,
+    images:
+        Rc<std::collections::HashMap<String, Result<std::sync::Arc<gpui::RenderImage>, String>>>,
+    loading: Option<Task<()>>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FilePreview {
+    #[cfg(any(test, feature = "perf"))]
     pub fn new(content: String, cx: &mut Context<Self>) -> Self {
+        Self::with_origin(content, None, cx)
+    }
+
+    pub fn with_origin(content: String, origin: Option<Origin>, cx: &mut Context<Self>) -> Self {
         let parsing = cx.spawn(async move |this, cx| {
             let parsed = cx
                 .background_executor()
@@ -37,6 +55,10 @@ impl FilePreview {
             let _ = this.update(cx, |preview, cx| {
                 match parsed {
                     Ok(blocks) => {
+                        let highlights = Rc::make_mut(&mut preview.highlights);
+                        for block in &blocks {
+                            block.highlights(highlights);
+                        }
                         preview.blocks = blocks
                             .into_iter()
                             .map(prepared::Prepared::restore)
@@ -46,6 +68,7 @@ impl FilePreview {
                             .is_empty()
                             .then(|| "Empty Markdown document".into());
                         preview.list.reset(preview.blocks.len());
+                        preview.load_images(origin, cx);
                     }
                     Err(reason) => {
                         preview.status = Some(format!("Preview unavailable: {reason}. Use Edit."));
@@ -57,12 +80,75 @@ impl FilePreview {
         });
         Self {
             blocks: Vec::new(),
+            highlights: Rc::default(),
             status: Some("Preparing preview...".into()),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
+            modal_focus: cx.focus_handle(),
+            expanded: None,
+            width: None,
             sources: Rc::default(),
             parsing: Some(parsing),
+            images: Rc::default(),
+            loading: None,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn load_images(&mut self, origin: Option<Origin>, cx: &mut Context<Self>) {
+        let sources = resources::sources(&self.blocks);
+        for source in sources.iter().skip(resources::MAX_IMAGES) {
+            Rc::make_mut(&mut self.images)
+                .insert(source.clone(), Err("More than 8 preview images".into()));
+        }
+        let cancel = self.cancel.clone();
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            let mut total = 0;
+            for source in sources.into_iter().take(resources::MAX_IMAGES) {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let worker_source = source.clone();
+                let origin = origin.clone();
+                let cancelled = cancel.clone();
+                let (image, bytes) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let image = if total >= resources::MAX_TOTAL {
+                            Err("Preview image byte limit exceeded".into())
+                        } else {
+                            resources::load(&worker_source, origin.as_ref(), &cancelled, &mut total)
+                        };
+                        (image, total)
+                    })
+                    .await;
+                total = bytes;
+                if this
+                    .update(cx, |preview, cx| {
+                        preview.install_image(source, image);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn install_image(
+        &mut self,
+        source: String,
+        image: Result<std::sync::Arc<gpui::RenderImage>, String>,
+    ) {
+        Rc::make_mut(&mut self.images).insert(source, image);
+        self.invalidate_measurements();
+    }
+
+    fn invalidate_measurements(&self) {
+        let anchor = self.list.logical_scroll_top();
+        self.list.reset(self.blocks.len());
+        self.list.scroll_to(anchor);
     }
 
     pub fn focus(&self, window: &mut Window, _: &App) {
@@ -71,7 +157,7 @@ impl FilePreview {
 }
 
 impl Render for FilePreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity().downgrade();
         let toggle = Rc::new(move |hash, _: &mut Window, cx: &mut App| {
             let _ = me.update(cx, |preview, cx| {
@@ -80,11 +166,23 @@ impl Render for FilePreview {
                     sources.insert(hash);
                 }
                 // a source toggle can change a row's measured height.
-                preview.list.reset(preview.blocks.len());
+                preview.invalidate_measurements();
                 cx.notify();
             });
         });
-        let diagrams = Diagrams::new(self.sources.clone(), Some(toggle)).grouped(&[&self.blocks]);
+        let mut diagrams =
+            Diagrams::new(self.sources.clone(), Some(toggle)).grouped(&[&self.blocks]);
+        diagrams.preview_width = self.width.map(|width| (width - 32.).max(1.));
+        diagrams.highlights = Some(self.highlights.clone());
+        diagrams.images = Some(self.images.clone());
+        let me = cx.entity().downgrade();
+        diagrams.expand = Some(Rc::new(move |hash, window, cx| {
+            let _ = me.update(cx, |preview, cx| {
+                preview.expanded = Some(hash);
+                window.focus(&preview.modal_focus);
+                cx.notify();
+            });
+        }));
         let me = cx.entity().downgrade();
         let state = self.list.clone();
         let body = selection::scope(move |selection| {
@@ -100,7 +198,10 @@ impl Render for FilePreview {
                         .child(
                             div()
                                 .w_full()
-                                .max_w(px(theme::MEASURE))
+                                .when(
+                                    !matches!(&preview.blocks[index], Block::Table { .. }),
+                                    |el| el.max_w(px(theme::MEASURE)),
+                                )
                                 .line_height(gpui::relative(1.5))
                                 .child(markdown::render_block(&preview.blocks[index], &diagrams)),
                         )
@@ -111,8 +212,36 @@ impl Render for FilePreview {
             .size_full()
             .into_any_element()
         });
+        let measured = cx.entity().downgrade();
+        let measured_width = self.width;
+        let measure = gpui::canvas(
+            |_, _, _| {},
+            move |bounds, (), _, cx| {
+                let width = f32::from(bounds.size.width);
+                if measured_width.is_some_and(|previous| (previous - width).abs() <= 0.5) {
+                    return;
+                }
+                let measured = measured.clone();
+                cx.defer(move |cx| {
+                    let _ = measured.update(cx, |preview, cx| {
+                        if preview
+                            .width
+                            .is_none_or(|previous| (previous - width).abs() > 0.5)
+                        {
+                            preview.width = Some(width);
+                            preview.invalidate_measurements();
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .size_full();
         div()
             .id("file-preview")
+            .relative()
+            .child(measure)
             .size_full()
             .min_h_0()
             .track_focus(&self.focus)
@@ -126,6 +255,7 @@ impl Render for FilePreview {
                     .map(|status| div().p_4().text_color(theme::muted()).child(status.clone())),
             )
             .children(self.status.is_none().then_some(body))
+            .children(self.modal(window, cx))
     }
 }
 
@@ -259,10 +389,18 @@ fn complexity(block: &Block, depth: usize) -> Result<usize, &'static str> {
         Block::Code { text, .. } => text.len(),
         Block::Diagram { source, .. } => source.len(),
         Block::Svg { source, .. } => source.len(),
+        Block::Image { source, alt } => source.len() + alt.len(),
         Block::Rule => 1,
     };
     if size > 16 * 1024 {
         return Err("a Markdown block exceeds preview complexity limits");
     }
     Ok(size)
+}
+
+impl Drop for FilePreview {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }

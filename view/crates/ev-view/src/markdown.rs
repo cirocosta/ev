@@ -24,6 +24,7 @@ use crate::{diagram, selection, theme};
 
 mod code_text;
 pub mod column;
+mod image;
 #[cfg(test)]
 mod link_tests;
 #[cfg(test)]
@@ -48,6 +49,10 @@ pub enum Block {
     },
     Quote(Vec<Block>),
     Rule,
+    Image {
+        source: String,
+        alt: String,
+    },
     /// A closed ```` ```mermaid ```` fence: drawn as a diagram, or as its
     /// source with the reason it does not draw. A fence still open while
     /// the model streams is a code block until it closes.
@@ -353,6 +358,7 @@ struct Builder {
     links: Vec<(Option<Span>, usize, Option<String>)>,
     /// Where the event being fed starts in the source.
     at: usize,
+    image: Option<(String, String, usize)>,
 }
 
 impl Builder {
@@ -369,6 +375,20 @@ impl Builder {
         if self.frames.is_empty() {
             self.frames.push(Frame::default());
         }
+        if let Some((_, alt, depth)) = &mut self.image {
+            match event {
+                Event::Start(Tag::Image { .. }) => *depth += 1,
+                Event::End(TagEnd::Image) if *depth > 1 => *depth -= 1,
+                Event::End(TagEnd::Image) => {
+                    let (source, alt, _) = self.image.take().unwrap();
+                    self.finish_image(source, alt);
+                }
+                Event::Text(text) | Event::Code(text) => alt.push_str(&text),
+                Event::SoftBreak | Event::HardBreak => alt.push(' '),
+                _ => {}
+            }
+            return;
+        }
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
@@ -384,7 +404,13 @@ impl Builder {
             }
             Event::SoftBreak => self.text(" "),
             Event::HardBreak => self.text("\n"),
-            Event::Html(html) | Event::InlineHtml(html) => self.text(&html),
+            Event::Html(html) | Event::InlineHtml(html) => {
+                if let Some((source, alt)) = image::tag(&html) {
+                    self.finish_image(source, alt);
+                } else {
+                    self.text(&html);
+                }
+            }
             Event::Rule => self.push(Block::Rule),
             _ => {}
         }
@@ -404,6 +430,9 @@ impl Builder {
             self.flush_inline();
         }
         match tag {
+            Tag::Image { dest_url, .. } => {
+                self.image = Some((dest_url.into_string(), String::new(), 1));
+            }
             Tag::Heading { level, .. } => self.heading = Some(level as u8),
             Tag::CodeBlock(kind) => {
                 let language = match kind {
@@ -533,6 +562,40 @@ impl Builder {
         }
     }
 
+    fn finish_image(&mut self, source: String, alt: String) {
+        if self.table.is_some() {
+            // cells store styled text only; keep selectable alt in its original position.
+            self.text(&alt);
+        } else {
+            self.split_image();
+            self.push(Block::Image { source, alt });
+        }
+    }
+
+    fn split_image(&mut self) {
+        let styles = self.open.clone();
+        for (span, _) in &styles {
+            self.close_span(*span);
+        }
+        let end = self.inline.as_ref().map_or(0, |draft| draft.text.len());
+        let links: Vec<_> = self
+            .links
+            .iter_mut()
+            .filter_map(|(_, start, url)| {
+                let range = *start..end;
+                *start = 0;
+                url.as_ref()
+                    .filter(|_| !range.is_empty())
+                    .map(|url| (range, url.clone()))
+            })
+            .collect();
+        self.inline().links.extend(links);
+        self.flush_inline();
+        for (span, _) in styles {
+            self.open_span(span);
+        }
+    }
+
     fn inline(&mut self) -> &mut Draft {
         let spare = &mut self.spare;
         self.inline.get_or_insert_with(|| Draft {
@@ -599,7 +662,9 @@ impl Builder {
     }
 
     fn flush_inline(&mut self) {
-        if let Some(inline) = self.take_inline() {
+        if let Some(inline) = self.take_inline()
+            && !inline.text.is_empty()
+        {
             self.push(Block::Paragraph(inline));
         }
     }
@@ -662,12 +727,18 @@ impl Builder {
 /// Switches a diagram, by its hash, between drawing and source.
 pub type Toggle = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 
+pub type PreviewImages = Rc<HashMap<String, Result<Arc<gpui::RenderImage>, String>>>;
+
 /// What a reader may do with a message's diagrams: see one as source,
 /// by its hash, and switch between the two.
 #[derive(Clone, Default)]
 pub struct Diagrams {
     pub sources: Rc<HashSet<u64>>,
+    pub preview_width: Option<f32>,
+    pub images: Option<PreviewImages>,
+    pub highlights: Option<Rc<HashMap<u64, Vec<crate::file_editor::syntax::Span>>>>,
     pub toggle: Option<Toggle>,
+    pub expand: Option<Toggle>,
     /// The message's refs, which the reader can see and open; `None`
     /// while it streams.
     pub refs: Option<Rc<Refs>>,
@@ -690,7 +761,11 @@ impl Diagrams {
     pub fn new(sources: Rc<HashSet<u64>>, toggle: Option<Toggle>) -> Self {
         Self {
             sources,
+            preview_width: None,
+            images: None,
+            highlights: None,
             toggle,
+            expand: None,
             refs: None,
             group: Rc::new([]),
             selection: None,
@@ -834,10 +909,11 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             .into_any_element()
         }
         // a code block fits its text instead of spanning the column.
-        Block::Code { text, .. } => div()
+        Block::Code { text, language } => div()
             .flex()
-            .child(code_block(text, diagrams))
+            .child(code_block(text, diagrams, Some(language.as_str())))
             .into_any_element(),
+        Block::Image { source, alt } => image::render(source, alt, diagrams),
         Block::Rule => div().h(px(1.)).bg(theme::border()).into_any_element(),
         Block::List { start, items } => list(*start, items, diagrams),
         Block::Quote(blocks) => quote(blocks, diagrams),
@@ -849,7 +925,7 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().flex().child(code_block(source, diagrams)))
+            .child(div().flex().child(code_block(source, diagrams, None)))
             .child(
                 div()
                     .text_xs()
@@ -867,13 +943,21 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             visual_panel(source, *hash, "svg", "svg-switch", diagrams, || {
                 crate::svg::visual(source.clone(), *hash, *size).into_any_element()
             })
+            .into_any_element()
         }
         Block::Table {
             aligns,
             head,
             rows,
             widths,
-        } => table::render(aligns, head, rows, widths, diagrams.selection.as_ref()),
+        } => table::render(
+            aligns,
+            head,
+            rows,
+            widths,
+            diagrams.selection.as_ref(),
+            diagrams.preview_width,
+        ),
     }
 }
 
@@ -922,6 +1006,7 @@ pub fn estimate(block: &Block, width: Pixels) -> Pixels {
             .iter()
             .map(|b| f32::from(estimate(b, px(width - 14.))) + GAP_GUESS)
             .sum(),
+        Block::Image { .. } => 200.,
         Block::Rule => 1.,
         Block::Diagram { source, .. } => {
             #[allow(clippy::cast_precision_loss)] // a guess
@@ -945,9 +1030,23 @@ const GAP_GUESS: f32 = 6.;
 /// A diagram on a soft panel across the column, with a faint label and a
 /// switch to its source.
 fn diagram_panel(source: &str, hash: u64, diagrams: &Diagrams) -> AnyElement {
-    visual_panel(source, hash, "mermaid", "mermaid-switch", diagrams, || {
+    let panel = visual_panel(source, hash, "mermaid", "mermaid-switch", diagrams, || {
         diagram::canvas(hash, diagrams.group.clone()).into_any_element()
-    })
+    });
+    if let Some(expand) = diagrams
+        .expand
+        .as_ref()
+        .filter(|_| !diagrams.sources.contains(&hash))
+    {
+        let expand = expand.clone();
+        panel
+            .id(ElementId::NamedInteger("expand-diagram".into(), hash))
+            .cursor_pointer()
+            .on_click(move |_, window, cx| expand(hash, window, cx))
+            .into_any_element()
+    } else {
+        panel.into_any_element()
+    }
 }
 
 fn visual_panel(
@@ -957,10 +1056,11 @@ fn visual_panel(
     switch_id: &'static str,
     diagrams: &Diagrams,
     visual: impl FnOnce() -> AnyElement,
-) -> AnyElement {
+) -> gpui::Div {
     let showing_source = diagrams.sources.contains(&hash);
     let mut switch = div()
         .id(ElementId::NamedInteger(switch_id.into(), hash))
+        .debug_selector(move || switch_id.into())
         .px_1()
         .rounded_sm()
         .child(if showing_source { "Diagram" } else { "Source" });
@@ -968,7 +1068,11 @@ fn visual_panel(
         switch = switch
             .cursor_pointer()
             .hover(|s| s.bg(theme::hover()).text_color(theme::muted()))
-            .on_click(move |_, window, cx| toggle(hash, window, cx));
+            .on_click(move |_, window, cx| {
+                // the source switch must not also expand its enclosing panel.
+                cx.stop_propagation();
+                toggle(hash, window, cx);
+            });
     }
     let header = div()
         .flex()
@@ -983,7 +1087,7 @@ fn visual_panel(
             .text_xs()
             .line_height(gpui::relative(1.5))
             .text_color(theme::code())
-            .child(selectable_text(source.trim_end(), diagrams))
+            .child(selectable_text(source.trim_end(), diagrams, None))
             .into_any_element()
     } else {
         visual()
@@ -1000,19 +1104,46 @@ fn visual_panel(
         .bg(theme::diagram(ev_mermaid::Role::Canvas))
         .child(header)
         .child(body)
-        .into_any_element()
 }
 
-fn selectable_text(text: &str, diagrams: &Diagrams) -> AnyElement {
+pub(crate) fn code_hash(language: Option<&str>, text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (language, text).hash(&mut hash);
+    hash.finish()
+}
+
+fn selectable_text(text: &str, diagrams: &Diagrams, language: Option<&str>) -> AnyElement {
     let text = SharedString::from(text.to_string());
-    let styled = StyledText::new(text.clone());
+    let highlights = diagrams
+        .highlights
+        .as_ref()
+        .and_then(|highlights| highlights.get(&code_hash(language, &text)));
+    let styled = StyledText::new(text.clone()).with_highlights(
+        highlights
+            .into_iter()
+            .flatten()
+            .map(|span| {
+                (
+                    span.range.clone(),
+                    HighlightStyle {
+                        color: Some(crate::file_editor::colors::color(
+                            span.kind,
+                            theme::code().into(),
+                        )),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
     match &diagrams.selection {
         Some(selection) => selection.text(styled, text, selection.join()),
         None => styled.into_any_element(),
     }
 }
 
-fn code_block(text: &str, diagrams: &Diagrams) -> gpui::Div {
+fn code_block(text: &str, diagrams: &Diagrams, language: Option<&str>) -> gpui::Div {
     div()
         .max_w_full()
         .bg(theme::code_bg())
@@ -1023,7 +1154,7 @@ fn code_block(text: &str, diagrams: &Diagrams) -> gpui::Div {
         .text_xs()
         .line_height(gpui::relative(1.5))
         .text_color(theme::code())
-        .child(selectable_text(text.trim_end(), diagrams))
+        .child(selectable_text(text, diagrams, language))
 }
 
 fn list(start: Option<u64>, items: &[Vec<Block>], diagrams: &Diagrams) -> AnyElement {
@@ -1387,6 +1518,51 @@ mod tests {
                     .child(render(&self.blocks, &self.diagrams)),
             )
         }
+    }
+
+    #[gpui::test]
+    fn mermaid_source_switch_does_not_expand_the_panel(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+
+        let toggles = Rc::new(Cell::new(0));
+        let expansions = Rc::new(Cell::new(0));
+        let toggle_calls = toggles.clone();
+        let expand_calls = expansions.clone();
+        let (view, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
+            blocks: parse("```mermaid\nflowchart LR\nA --> B\n```"),
+            diagrams: Diagrams {
+                toggle: Some(Rc::new(move |_, _, _| {
+                    toggle_calls.set(toggle_calls.get() + 1);
+                })),
+                expand: Some(Rc::new(move |_, _, _| {
+                    expand_calls.set(expand_calls.get() + 1);
+                })),
+                ..Diagrams::default()
+            },
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let switch = cx.debug_bounds("mermaid-switch").unwrap();
+        cx.simulate_click(switch.center(), gpui::Modifiers::default());
+        assert_eq!(toggles.get(), 1);
+        assert_eq!(expansions.get(), 0, "Source must not expand its parent");
+
+        cx.simulate_click(point(px(100.), px(65.)), gpui::Modifiers::default());
+        assert_eq!(expansions.get(), 1, "the drawing remains expandable");
+
+        view.update(cx, |view, cx| {
+            let Block::Diagram { hash, .. } = &view.blocks[0] else {
+                panic!("expected diagram");
+            };
+            view.diagrams.sources = Rc::new(HashSet::from([*hash]));
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_click(point(px(100.), px(40.)), gpui::Modifiers::default());
+        assert_eq!(expansions.get(), 1, "source text must not expand");
+        let switch = cx.debug_bounds("mermaid-switch").unwrap();
+        cx.simulate_click(switch.center(), gpui::Modifiers::default());
+        assert_eq!(toggles.get(), 2, "Diagram still switches back");
+        assert_eq!(expansions.get(), 1);
     }
 
     fn drag_markdown(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32)) {

@@ -5,7 +5,7 @@ mod buffer;
 #[path = "file_editor/cache_tests.rs"]
 mod cache_tests;
 #[path = "file_editor/colors.rs"]
-mod colors;
+pub(crate) mod colors;
 #[path = "file_editor/footer.rs"]
 mod footer;
 mod graphemes;
@@ -23,7 +23,7 @@ mod polish_tests;
 #[path = "file_editor/rows.rs"]
 mod rows;
 #[path = "file_editor/syntax.rs"]
-mod syntax;
+pub(crate) mod syntax;
 #[cfg(test)]
 #[path = "file_editor/visual_tests.rs"]
 mod visual_tests;

@@ -146,10 +146,30 @@ pub struct Canvas {
     hash: u64,
     /// The diagrams of the same message, by hash, this one among them.
     group: Rc<[u64]>,
+    fit_height: Option<f32>,
 }
 
 pub fn canvas(hash: u64, group: Rc<[u64]>) -> Canvas {
-    Canvas { hash, group }
+    Canvas {
+        hash,
+        group,
+        fit_height: None,
+    }
+}
+
+/// The expanded preview fits this scene independently, without touching inline scroll.
+pub fn expanded(hash: u64, height: f32) -> Canvas {
+    Canvas {
+        hash,
+        group: Rc::new([hash]),
+        fit_height: Some(height.max(1.)),
+    }
+}
+
+fn fitted_scale(width: f32, height: f32, room: f32, max_height: f32) -> f32 {
+    (room.max(1.) / width.max(1.))
+        .min(max_height.max(1.) / height.max(1.))
+        .min(1.)
 }
 
 impl IntoElement for Canvas {
@@ -197,13 +217,17 @@ impl Element for Canvas {
         let shared = scale.clone();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
+        let fit_height = self.fit_height;
         let id = window.request_measured_layout(style, move |known, available, _, _| {
             let room = known.width.map(f32::from).or(match available.width {
                 AvailableSpace::Definite(room) => Some(f32::from(room)),
                 _ => None,
             });
             let room = room.unwrap_or(w);
-            let scale = shared_scale(room, &widths);
+            let scale = fit_height.map_or_else(
+                || shared_scale(room, &widths),
+                |height| fitted_scale(w, h, room, height),
+            );
             shared.set(scale);
             // a scrolling diagram leaves room under it for its scrollbar.
             let bar = if w * scale > room + 0.5 {

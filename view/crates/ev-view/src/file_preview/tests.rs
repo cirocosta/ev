@@ -109,7 +109,14 @@ fn transfers_nested_tables_and_safe_links_without_execution() {
 fn ready(source: &str, cx: &mut Context<FilePreview>) -> FilePreview {
     let mut preview = FilePreview::new(String::new(), cx);
     preview.parsing = None;
-    preview.blocks = blocks(source);
+    let prepared = prepare(source).unwrap();
+    for block in &prepared {
+        block.highlights(Rc::make_mut(&mut preview.highlights));
+    }
+    preview.blocks = prepared
+        .into_iter()
+        .map(prepared::Prepared::restore)
+        .collect();
     preview.status = None;
     preview.list.reset(preview.blocks.len());
     preview
@@ -179,4 +186,184 @@ fn selection_spans_virtualized_rows(cx: &mut TestAppContext) {
         cx.read_from_clipboard().and_then(|item| item.text()),
         Some("First paragraph.\n\nSecond paragraph.".into())
     );
+}
+
+#[test]
+fn prepared_fences_reuse_editor_syntax_and_aliases() {
+    for language in [
+        "json",
+        "JSON",
+        "javascript",
+        "js",
+        "typescript",
+        "ts",
+        "rust",
+        "rs",
+        "python",
+        "py",
+        "bash",
+        "sh",
+    ] {
+        let source = match language.to_ascii_lowercase().as_str() {
+            "json" => "{\"x\": 42}",
+            "rust" | "rs" => "fn main() { let x = 42; }",
+            "python" | "py" => "x = 42",
+            "bash" | "sh" => "# comment\necho hello",
+            _ => "const x = 42;",
+        };
+        let blocks = prepare(&format!("```{language}\n{source}\n```")).unwrap();
+        let mut highlights = std::collections::HashMap::new();
+        blocks[0].highlights(&mut highlights);
+        assert!(
+            !highlights[&crate::markdown::code_hash(Some(language), source)].is_empty(),
+            "{language}"
+        );
+    }
+}
+
+#[gpui::test]
+fn diagram_expansion_escape_and_backdrop_restore_preview(cx: &mut TestAppContext) {
+    let (preview, cx) =
+        cx.add_window_view(|_, cx| ready("```mermaid\nflowchart LR\nA --> B\n```", cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
+    let x = (width - theme::MEASURE).max(32.) / 2. + 100.;
+    cx.simulate_click(point(px(x), px(65.)), Modifiers::default());
+    preview.read_with(cx, |p, _| assert!(p.expanded.is_some()));
+    cx.update(|window, cx| assert!(preview.read(cx).modal_focus.is_focused(window)));
+    cx.simulate_keystrokes("escape");
+    preview.read_with(cx, |p, _| assert!(p.expanded.is_none()));
+    cx.update(|window, cx| assert!(preview.read(cx).focus.is_focused(window)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.simulate_click(point(px(x), px(65.)), Modifiers::default());
+    preview.read_with(cx, |p, _| assert!(p.expanded.is_some()));
+    cx.simulate_click(point(px(1.), px(1.)), Modifiers::default());
+    preview.read_with(cx, |p, _| assert!(p.expanded.is_none()));
+    cx.update(|window, cx| assert!(preview.read(cx).focus.is_focused(window)));
+}
+
+#[test]
+fn unknown_fences_fall_back_and_prepared_spans_preserve_source_bytes() {
+    assert_eq!(syntax::highlight("unknown", "anything"), []);
+    let text = "{\"unicode\": \"é\", \"n\": 42}  ";
+    let spans = syntax::highlight("json", text);
+    assert_ne!(spans, []);
+    for span in spans {
+        assert!(text.get(span.range).is_some());
+    }
+    let prepared = prepare(&format!("```json\n{text}\n```")).unwrap();
+    assert!(
+        matches!(prepared.into_iter().next().unwrap().restore(), Block::Code { text: source, .. } if source == text)
+    );
+}
+
+#[gpui::test]
+fn image_count_limit_and_drop_cancellation_are_preview_owned(cx: &mut TestAppContext) {
+    let mut source = String::new();
+    for i in 0..10 {
+        use std::fmt::Write;
+        writeln!(&mut source, "![alt{i}](data:blocked{i})\n").unwrap();
+    }
+    let preview = cx.new(|cx| FilePreview::new(source, cx));
+    cx.run_until_parked();
+    let cancel = preview.read_with(cx, |preview, _| {
+        assert_eq!(preview.images.len(), 10);
+        assert!(
+            preview.images["data:blocked8"]
+                .as_ref()
+                .unwrap_err()
+                .contains("More than 8")
+        );
+        assert!(preview.images["data:blocked0"].is_err());
+        preview.cancel.clone()
+    });
+    drop(preview);
+    cx.update(|_| {});
+    cx.run_until_parked();
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    let replacement = cx.new(|cx| FilePreview::new("# replacement".into(), cx));
+    cx.run_until_parked();
+    replacement.read_with(cx, |p, _| {
+        assert!(p.images.is_empty());
+        assert!(p.expanded.is_none());
+    });
+}
+
+#[test]
+fn identical_fence_text_keeps_language_specific_highlights() {
+    let blocks =
+        prepare("```javascript\nconst x = 42;\n```\n```unknown\nconst x = 42;\n```").unwrap();
+    let mut highlights = std::collections::HashMap::new();
+    for block in &blocks {
+        block.highlights(&mut highlights);
+    }
+    assert_eq!(highlights.len(), 2);
+}
+
+#[gpui::test]
+fn rendered_table_uses_the_pane_and_refits_on_resize(cx: &mut TestAppContext) {
+    let description = "A long description with spaces that should fill the preview pane instead of wrapping in a narrow column. ".repeat(4);
+    let source = format!("| Work | Description |\n|---|---|\n| PREVIEW-1 | {description} |\n");
+    let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
+    for width in [1400., 600., 1200.] {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        // width discovery defers one update; draw again with the fitted columns.
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let drawn = f32::from(cx.debug_bounds("table").unwrap().size.width);
+        assert!(
+            (drawn - (width - 32.)).abs() < 3.,
+            "pane {width}: table {drawn}"
+        );
+        preview.read_with(cx, |preview, _| assert_eq!(preview.width, Some(width)));
+    }
+}
+
+#[gpui::test]
+fn pane_width_change_preserves_reader_position(cx: &mut TestAppContext) {
+    let (preview, cx) = cx.add_window_view(|_, cx| ready(&"paragraph\n\n".repeat(100), cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(600.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    preview.update(cx, |preview, cx| {
+        preview.list.scroll_to(gpui::ListOffset {
+            item_ix: 40,
+            offset_in_item: px(7.),
+        });
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.simulate_resize(gpui::size(px(600.), px(600.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    preview.read_with(cx, |preview, _| {
+        assert_eq!(preview.width, Some(600.));
+        let top = preview.list.logical_scroll_top();
+        assert_eq!(top.item_ix, 40);
+        assert_eq!(top.offset_in_item, px(7.));
+    });
+}
+
+#[gpui::test]
+fn image_result_installation_preserves_reader_position(cx: &mut TestAppContext) {
+    let preview = cx.new(|cx| ready(&"paragraph\n\n".repeat(100), cx));
+    let image = std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+        image::RgbaImage::new(1, 1),
+    )]));
+    for result in [Ok(image), Err("Image unavailable".into())] {
+        preview.update(cx, |preview, _| {
+            preview.list.scroll_to(gpui::ListOffset {
+                item_ix: 40,
+                offset_in_item: px(7.),
+            });
+            preview.install_image("image.png".into(), result);
+            assert!(preview.images.contains_key("image.png"));
+            let top = preview.list.logical_scroll_top();
+            assert_eq!(top.item_ix, 40);
+            assert_eq!(top.offset_in_item, px(7.));
+        });
+    }
 }

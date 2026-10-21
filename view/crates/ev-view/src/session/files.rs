@@ -430,7 +430,17 @@ impl SessionView {
             && let Some(editor) = &self.files.editor
         {
             let text = editor.read(cx).text().to_owned();
-            self.files.rendered = Some(cx.new(|cx| FilePreview::new(text, cx)));
+            let origin = self
+                .files
+                .target
+                .as_ref()
+                .map(|target| crate::file_preview::Origin {
+                    client: target.client.clone(),
+                    session: target.session.clone(),
+                    skill: target.skill.clone(),
+                    path: target.path.clone(),
+                });
+            self.files.rendered = Some(cx.new(|cx| FilePreview::with_origin(text, origin, cx)));
         }
     }
 

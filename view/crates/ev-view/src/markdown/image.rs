@@ -1,0 +1,246 @@
+//! Only img attributes are data; no HTML is executed or interpreted as a document.
+use super::Diagrams;
+use crate::theme;
+use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, img, px};
+
+pub(super) fn tag(html: &str) -> Option<(String, String)> {
+    let html = html.trim();
+    let mut rest = html.get(1..)?.strip_suffix('>')?;
+    if rest.contains('<') {
+        return None;
+    }
+    let end = rest.find(char::is_whitespace)?;
+    if !rest[..end].eq_ignore_ascii_case("img") {
+        return None;
+    }
+    rest = &rest[end..];
+    let (mut source, mut alt) = (None, String::new());
+    while !rest.trim().is_empty() && rest.trim() != "/" {
+        let (name, value, tail) = attribute(rest)?;
+        rest = tail;
+        let Some(value) = value else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("src") {
+            if source.is_some() {
+                return None;
+            }
+            source = Some(entities(value));
+        } else if name.eq_ignore_ascii_case("alt") {
+            alt = entities(value);
+        }
+    }
+    Some((source?, alt))
+}
+
+fn entities(value: &str) -> String {
+    // parse only isolated entity candidates, never the attribute's markup or markdown.
+    // the existing parser supplies HTML's named and numeric entity rules in one pass.
+    let mut decoded = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('&') {
+        decoded.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest[1..]
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '#')
+            .map_or(rest.len(), |end| end + 1);
+        if rest.as_bytes().get(end) == Some(&b';') {
+            let candidate = &rest[..=end];
+            for event in pulldown_cmark::Parser::new(candidate) {
+                if let pulldown_cmark::Event::Text(text) = event {
+                    decoded.push_str(&text);
+                }
+            }
+            rest = &rest[end + 1..];
+        } else {
+            decoded.push('&');
+            rest = &rest[1..];
+        }
+    }
+    decoded.push_str(rest);
+    decoded
+}
+
+fn attribute(rest: &str) -> Option<(&str, Option<&str>, &str)> {
+    let rest = rest.trim_start();
+    let end = rest
+        .find(|c: char| c.is_whitespace() || c == '=')
+        .unwrap_or(rest.len());
+    let name = &rest[..end];
+    if name.is_empty() {
+        return None;
+    }
+    let rest = rest[end..].trim_start();
+    let Some(rest) = rest.strip_prefix('=') else {
+        return Some((name, None, rest));
+    };
+    let rest = rest.trim_start();
+    let first = rest.chars().next()?;
+    if matches!(first, '\'' | '"') {
+        let rest = &rest[1..];
+        let end = rest.find(first)?;
+        Some((name, Some(&rest[..end]), &rest[end + 1..]))
+    } else {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        Some((name, Some(&rest[..end]), &rest[end..]))
+    }
+}
+
+pub(super) fn render(source: &str, alt: &str, diagrams: &Diagrams) -> AnyElement {
+    let Some(images) = &diagrams.images else {
+        return super::selectable_text(alt, diagrams, None);
+    };
+    match images.get(source) {
+        Some(Ok(image)) => img(image.clone())
+            .max_w_full()
+            .max_h(px(600.))
+            .into_any_element(),
+        status => {
+            let reason = match status {
+                Some(Err(reason)) => reason.as_str(),
+                _ => "Loading image...",
+            };
+            div()
+                .p_2()
+                .rounded_md()
+                .bg(theme::code_bg())
+                .text_color(theme::muted())
+                .child(format!("{alt} ({reason})"))
+                .into_any_element()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::{Block, parse};
+    #[test]
+    fn markdown_images_preserve_order_alt_and_nested_containers() {
+        let blocks = parse(
+            "before ![a **bold** `alt`](pic.png) after\n\n> ![quoted](q.png)\n\n- ![listed](l.png)",
+        );
+        assert!(matches!(&blocks[0], Block::Paragraph(t) if t.text == "before "));
+        assert!(
+            matches!(&blocks[1], Block::Image { source, alt } if source == "pic.png" && alt == "a bold alt")
+        );
+        assert!(matches!(&blocks[2], Block::Paragraph(t) if t.text == " after"));
+        assert!(
+            matches!(&blocks[3], Block::Quote(b) if matches!(&b[0], Block::Image { source, .. } if source == "q.png"))
+        );
+        assert!(
+            matches!(&blocks[4], Block::List { items, .. } if matches!(&items[0][0], Block::Image { source, .. } if source == "l.png"))
+        );
+    }
+    #[test]
+    fn restricted_html_extracts_only_img_attributes() {
+        assert_eq!(
+            tag("<IMG width=200 src='https://example.com/a' alt=hello onerror='evil()' />"),
+            Some(("https://example.com/a".into(), "hello".into()))
+        );
+        for html in [
+            "<script><img src='x'></script>",
+            "<iframe src='x'>",
+            "<img src='a' src='b'>",
+            "<img src='unterminated>",
+        ] {
+            assert!(tag(html).is_none(), "{html}");
+        }
+        let blocks = parse("before <img src=\"a.png\" alt=\"hello\" /> after");
+        assert!(
+            matches!(&blocks[1], Block::Image { source, alt } if source == "a.png" && alt == "hello")
+        );
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    #[test]
+    fn html_img_decodes_common_attribute_entities() {
+        assert_eq!(
+            super::tag(r#"<img src="a?x=1&amp;y=2" alt="&lt;map&gt;">"#),
+            Some(("a?x=1&y=2".into(), "<map>".into()))
+        );
+    }
+
+    #[test]
+    fn html_img_does_not_swallow_adjacent_markup() {
+        assert!(super::tag("<img src='x'><script>bad</script>").is_none());
+    }
+}
+
+#[cfg(test)]
+mod style_tests {
+    use crate::markdown::{Block, parse};
+    #[test]
+    fn link_crossing_image_keeps_valid_ranges_on_both_sides() {
+        let blocks = parse("[before ![alt](a.png) after](https://example.com)");
+        for block in &blocks {
+            if let Block::Paragraph(text) = block {
+                for (range, _) in &text.links {
+                    assert!(text.text.get(range.clone()).is_some());
+                }
+                assert_eq!(text.links.len(), 1);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::tag;
+    use crate::markdown::{Block, parse};
+
+    #[test]
+    fn table_images_preserve_header_and_body_text_in_order() {
+        for image in ["![alt](image.png)", "<IMG SRC='image.png' ALT='alt'>"] {
+            let blocks = parse(&format!(
+                "| before {image} after |\n|---|\n| body {image} tail |"
+            ));
+            assert_eq!(blocks.len(), 1, "{blocks:?}");
+            let Block::Table { head, rows, .. } = &blocks[0] else {
+                panic!("expected table: {blocks:?}");
+            };
+            assert_eq!(head[0].text, "before alt after");
+            assert_eq!(rows[0][0].text, "body alt tail");
+        }
+    }
+
+    #[test]
+    fn image_alt_keeps_cell_styles_and_links_valid() {
+        let blocks = parse(
+            "| [**before ![outer ![inner](i) tail](o) after**](https://example.com) |\n|---|",
+        );
+        let Block::Table { head, .. } = &blocks[0] else {
+            panic!("expected table: {blocks:?}");
+        };
+        let cell = &head[0];
+        assert_eq!(cell.text, "before outer inner tail after");
+        assert_eq!(cell.links.len(), 1);
+        assert_eq!(cell.links[0].0, 0..cell.text.len());
+        for (range, _) in &cell.spans {
+            assert!(cell.text.get(range.clone()).is_some());
+        }
+    }
+
+    #[test]
+    fn nested_image_captures_complete_outer_alt() {
+        let blocks = parse("![outer ![inner](inner.png) tail](outer.png)");
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        assert!(matches!(&blocks[0], Block::Image { source, alt }
+            if source == "outer.png" && alt == "outer inner tail"));
+    }
+
+    #[test]
+    fn html_attributes_decode_entities_once_without_parsing_markup() {
+        assert_eq!(
+            tag(
+                r#"<ImG SrC='a&#46;png?x=&#x31;&amp;y=2' AlT="&nbsp;&copy; &#65; &#x1f600; &amp;#65; **literal** &quot;">"#
+            ),
+            Some((
+                "a.png?x=1&y=2".into(),
+                "\u{a0}© A 😀 &#65; **literal** \"".into()
+            ))
+        );
+    }
+}

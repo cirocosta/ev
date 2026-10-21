@@ -252,6 +252,7 @@ fn block_text(block: &Block, list: Option<usize>) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n"),
+        Block::Image { alt, .. } => alt.clone(),
         Block::Rule => String::new(),
     }
 }
