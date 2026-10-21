@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/nativefile"
+	"github.com/cirocosta/ev/internal/skill"
 	"github.com/cirocosta/ev/internal/tool"
 )
 
@@ -177,17 +179,14 @@ func humanEdit(path, before, after string) event.EditFacts {
 // skillRoot selects only the immutable catalog captured for this session.
 func (s *Session) skillRoot(location string) (string, error) {
 	s.mu.Lock()
-	found := false
-	for _, entry := range s.state.Session.Skills {
-		if entry.Path == location && location != "" {
-			found = true
-			break
-		}
-	}
+	found := location != "" && slices.ContainsFunc(
+		s.state.Session.Skills,
+		func(entry skill.Skill) bool { return entry.Path == location },
+	)
 	s.mu.Unlock()
 	if !found {
 		return "", errors.New(
-			"skill location is not in the catalog; copy an advertised path exactly",
+			"skill location is not in this session's catalog; open the skill from its call",
 		)
 	}
 	// discovery captured canonical paths; reject roots now redirected by links.

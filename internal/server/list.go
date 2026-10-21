@@ -1,10 +1,6 @@
 package server
 
-import (
-	"net/http"
-
-	"github.com/cirocosta/ev/internal/session"
-)
+import "net/http"
 
 // listFiles answers git=defer without git status, for a client that then
 // asks listFileStatus; older clients get the status inline.
@@ -14,13 +10,7 @@ func (h *handler) listFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	list := s.ListFiles
-	if query.Has("skill") {
-		list = func(path string, deferGit bool) (session.DirectoryListing, error) {
-			return s.ListSkillFiles(query.Get("skill"), path, deferGit)
-		}
-	}
-	listing, err := list(query.Get("path"), query.Get("git") == "defer")
+	listing, err := s.ListFiles(query.Get("path"), query.Get("git") == "defer")
 	replyOr(w, listing, err)
 }
 
@@ -29,11 +19,25 @@ func (h *handler) listFileStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	query := r.URL.Query()
-	statusFile := s.FileStatus
-	if query.Has("skill") {
-		statusFile = func(path string) (session.DirectoryStatus, error) { return s.SkillFileStatus(query.Get("skill"), path) }
+	status, err := s.FileStatus(r.URL.Query().Get("path"))
+	replyOr(w, status, err)
+}
+
+func (h *handler) listSkillFiles(w http.ResponseWriter, r *http.Request) {
+	s, _, skill, ok := h.skillTarget(w, r)
+	if !ok {
+		return
 	}
-	status, err := statusFile(query.Get("path"))
+	query := r.URL.Query()
+	listing, err := s.ListSkillFiles(skill, query.Get("path"), query.Get("git") == "defer")
+	replyOr(w, listing, err)
+}
+
+func (h *handler) listSkillFileStatus(w http.ResponseWriter, r *http.Request) {
+	s, _, skill, ok := h.skillTarget(w, r)
+	if !ok {
+		return
+	}
+	status, err := s.SkillFileStatus(skill, r.URL.Query().Get("path"))
 	replyOr(w, status, err)
 }
