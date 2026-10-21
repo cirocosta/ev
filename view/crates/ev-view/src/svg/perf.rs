@@ -22,15 +22,23 @@ const FIXTURES: [&str; 3] = [
 ];
 
 pub const CASES: &[Case] = &[
-    Case::new("svg.production.small_prepare", 50_000, |_| prepare(0)),
-    Case::new("svg.production.medium_prepare", 50_000, |_| prepare(1)),
-    Case::new("svg.production.complex_prepare", 50_000, |_| prepare(2)),
+    Case::new("svg.production.small_prepare", 50_000, |_| {
+        prepare(FIXTURES[0])
+    }),
+    Case::new("svg.production.medium_prepare", 50_000, |_| {
+        prepare(FIXTURES[1])
+    }),
+    Case::new("svg.production.complex_prepare", 50_000, |_| {
+        prepare(FIXTURES[2])
+    }),
+    Case::new("svg.production.translucent_prepare", 50_000, |_| {
+        prepare(include_str!("../../tests/svg/translucent-overlay.svg"))
+    }),
     Case::new("svg.production.cached_panel", 8_333, |cx| frames(cx, false)),
     Case::new("svg.production.source_toggle", 8_333, |cx| frames(cx, true)),
 ];
 
-fn prepare(index: usize) -> Vec<Sample> {
-    let source = FIXTURES[index];
+fn prepare(source: &str) -> Vec<Sample> {
     // explicitly initialize the shared bundled font database before timing.
     let warm = raster::rasterize(source).expect("supported production SVG fixture");
     assert!(
