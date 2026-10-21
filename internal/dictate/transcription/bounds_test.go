@@ -5,12 +5,68 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/net/websocket"
 )
 
 func TestRecordingBound(t *testing.T) {
-	s := audioSender{ctx: context.Background(), rate: 8000, samples: 8000 * 60, start: time.Now()}
-	if err := s.frame(Audio{PCM: make([]byte, 2), SampleRate: 8000}); err == nil {
-		t.Fatal("accepted more than 60 seconds")
+	for _, tc := range []struct {
+		name    string
+		samples int
+		wantErr bool
+	}{
+		{"past one minute", 8000 * 60, false},
+		{"three minutes", 8000 * 180, false},
+		{"exactly five minutes", 8000*300 - 1, false},
+		{"past five minutes", 8000 * 300, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fixture(t, drain)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			conn, err := client.connect(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeConnection(conn)
+			s := audioSender{
+				ctx:     ctx,
+				conn:    conn,
+				rate:    8000,
+				samples: tc.samples,
+				start:   time.Now().Add(-5 * time.Minute),
+			}
+			err = s.frame(Audio{PCM: make([]byte, 2), SampleRate: 8000})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("frame error = %v, want error = %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestSessionAllowsFiveMinuteRecording(t *testing.T) {
+	client := fixture(t, func(c *websocket.Conn) {
+		var msg struct {
+			Config struct {
+				SessionTTL int `json:"session_ttl_ms"`
+			} `json:"config"`
+		}
+		if err := websocket.JSON.Receive(c, &msg); err != nil {
+			t.Error(err)
+			return
+		}
+		if msg.Config.SessionTTL < 330000 {
+			t.Errorf(
+				"session TTL = %d ms, want at least five minutes plus startup and finish time",
+				msg.Config.SessionTTL,
+			)
+		}
+		sendEvent(c, 1, "session.started", "", "", 0)
+		drain(c)
+		closed(c, 2)
+	})
+	if _, err := client.Stream(context.Background(), frames(), nil); err != nil {
+		t.Fatal(err)
 	}
 }
 

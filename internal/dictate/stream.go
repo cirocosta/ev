@@ -73,7 +73,7 @@ func transcribe(ctx context.Context, capture audio.Capture,
 }
 
 func newAudioBuffer() chan transcription.Audio {
-	// retain at most one recording (about 3 MB), even while auth and startup
+	// retain at most one recording (about 15 MB), even while auth and startup
 	// consume their full deadlines. Frame aggregation makes this a time budget,
 	// independent of the native callback's 10 ms packets or partial packets.
 	const frameDuration = time.Second * time.Duration(audio.FrameSamples) / time.Duration(audio.SampleRate)
@@ -86,7 +86,7 @@ const levelFrames = 3
 
 // feed groups captured packets into 20 ms frames for the stream. It stops
 // at the recording limit: audio that native stop still delivers after it
-// would push the stream past the service's cap and fail the dictation.
+// would push the stream past the sender's cap and fail the dictation.
 // It keeps draining past the limit, so capture never overflows.
 func feed(
 	ctx context.Context,

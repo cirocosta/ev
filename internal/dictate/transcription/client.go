@@ -16,9 +16,13 @@ import (
 	"golang.org/x/net/websocket"
 )
 
+// MaxRecordingDuration bounds captured audio, excluding startup and finalization.
+const MaxRecordingDuration = 5 * time.Minute
+
 const (
-	endpoint   = "wss://chatgpt.com/backend-api/dictation/stream?dictation_surface=work"
-	maxMessage = 1 << 20
+	endpoint     = "wss://chatgpt.com/backend-api/dictation/stream?dictation_surface=work"
+	maxMessage   = 1 << 20
+	sessionLimit = MaxRecordingDuration + 30*time.Second
 )
 
 // Audio contains signed little-endian mono PCM16. Frames must retain one rate.
@@ -59,7 +63,7 @@ func (c *Client) Stream(
 	audio <-chan Audio,
 	preview func(string),
 ) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, sessionLimit)
 	defer cancel()
 	first, ok, err := nextAudio(ctx, audio)
 	if err != nil || !ok {
@@ -174,7 +178,7 @@ func startSession(ctx context.Context, conn *websocket.Conn, rate int) (event, e
 		"num_channels":              1,
 		"max_buffer_size_bytes":     4194304,
 		"max_utterance_duration_ms": 30000,
-		"session_ttl_ms":            90000,
+		"session_ttl_ms":            sessionLimit.Milliseconds(),
 		"provider_mode":             "streaming_sse",
 		"transcript_delivery_mode":  "segment",
 		"vad": map[string]any{
@@ -381,8 +385,8 @@ func (s *audioSender) frame(frame Audio) error {
 	if err := validate(frame, s.rate); err != nil {
 		return err
 	}
-	if s.samples+len(frame.PCM)/2 > s.rate*60 {
-		return errors.New("dictation recording exceeds 60 seconds")
+	if s.samples+len(frame.PCM)/2 > s.rate*int(MaxRecordingDuration/time.Second) {
+		return errors.New("dictation recording exceeds 5 minutes")
 	}
 	for offset := 0; offset < len(frame.PCM); {
 		if err := s.wait(); err != nil {
