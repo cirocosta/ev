@@ -115,12 +115,15 @@ func TestSkillFileHTTPRejectsUncapturedRoots(t *testing.T) {
 			t.Fatalf("save accepted scope %q", scope)
 		}
 	}
-	if response := get(
-		h,
-		"/v1/sessions/"+s.Info().ID+"/file?path=SKILL.md",
-		"watcher",
-	); response.Code == http.StatusOK {
-		t.Fatal("workspace route unexpectedly read outside cwd")
+	// workspace routes ignore a skill: only skill routes leave the cwd.
+	for _, query := range []string{"", "&skill=" + url.QueryEscape(location)} {
+		if response := get(
+			h,
+			"/v1/sessions/"+s.Info().ID+"/file?path=SKILL.md"+query,
+			"watcher",
+		); response.Code == http.StatusOK {
+			t.Fatalf("workspace route read outside cwd with %q", query)
+		}
 	}
 }
 
