@@ -162,6 +162,11 @@ impl Panes {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn transcript_renders(&self, cx: &App) -> usize {
+        self.transcript.read(cx).renders
+    }
+
     /// Notes a change of the box's text, which may change its height.
     pub(super) fn box_changed(&self) {
         self.size.stale.set(true);

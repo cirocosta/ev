@@ -31,15 +31,15 @@ func TestShellZeroYield(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			start := time.Now()
-			_, facts, err := shellTool(t.TempDir(), shells).Run(ctx, json.RawMessage(args))
+			result, err := shellTool(t.TempDir(), shells).Run(ctx, json.RawMessage(args))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 				t.Fatalf("zero yield waited %s", elapsed)
 			}
-			if facts == nil || !facts.Shell.Background {
-				t.Fatalf("expected running process, facts = %+v", facts)
+			if result.Facts == nil || !result.Facts.Shell.Background {
+				t.Fatalf("expected running process, facts = %+v", result.Facts)
 			}
 		})
 	}

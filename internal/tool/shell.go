@@ -54,12 +54,13 @@ func shellTool(dir string, shells *shell.Manager) Tool {
 				return ""
 			}
 		},
-		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (Result, error) {
 			var a shellArgs
 			if err := decode(args, &a); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
-			return runShell(ctx, shells, Resolve(dir, a.Cwd), a)
+			text, facts, err := runShell(ctx, shells, Resolve(dir, a.Cwd), a)
+			return Result{Text: text, Facts: facts}, err
 		},
 	}
 }

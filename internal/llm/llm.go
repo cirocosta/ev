@@ -29,14 +29,14 @@ type Message struct {
 	// Replay holds opaque provider items, such as encrypted reasoning, that
 	// are sent back verbatim with this message to the same model.
 	Replay *Replay `json:"replay,omitzero"`
-	// Attachments are images of a user message. The message names them;
+	// Attachments are images from a user or tool message. The message names them;
 	// their bytes stay in the session's blob store.
 	Attachments []Attachment `json:"attachments,omitzero"`
 }
 
-// Attachment is an image a user sent, named by Ref, the hex SHA-256 of
-// its bytes. Name is what the user called it; the server fills the
-// rest from the bytes.
+// Attachment is a user-provided image or tool screenshot, named by Ref,
+// the hex SHA-256 of its bytes. Name is the user or tool supplied name;
+// the remaining fields describe the stored bytes.
 type Attachment struct {
 	Ref    string `json:"ref"`
 	Name   string `json:"name"`

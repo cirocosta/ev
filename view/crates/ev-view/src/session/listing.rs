@@ -200,6 +200,8 @@ impl SessionView {
     /// Shows or hides a tool call's output, or a subagent's child.
     pub fn toggle(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.calls, key);
+        self.want_tool_thumbs();
+        self.load_thumbs(cx);
         // a child followed or dropped changes the rows of its call.
         let from = if self.sync_children(cx) {
             0

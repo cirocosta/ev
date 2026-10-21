@@ -192,11 +192,12 @@ func (l *Loop) request(h Host) llm.Request {
 // outcome is the result of one tool call. err is set when the call ran
 // no tool and has no result to record.
 type outcome struct {
-	text   string
-	failed bool
-	facts  *event.Facts
-	run    *event.Run
-	err    error
+	text        string
+	attachments []llm.Attachment
+	failed      bool
+	facts       *event.Facts
+	run         *event.Run
+	err         error
 }
 
 // call runs tool calls in batches and records each result in call order.
@@ -303,10 +304,15 @@ func record(ctx context.Context, h Host, calls []llm.ToolCall, outcomes []outcom
 			continue
 		}
 		err := h.Record(event.Message{
-			Message: llm.Message{Role: llm.Tool, ToolCallID: calls[i].ID, Text: o.text},
-			Failed:  o.failed,
-			Facts:   o.facts,
-			Run:     o.run,
+			Message: llm.Message{
+				Role:        llm.Tool,
+				ToolCallID:  calls[i].ID,
+				Text:        o.text,
+				Attachments: o.attachments,
+			},
+			Failed: o.failed,
+			Facts:  o.facts,
+			Run:    o.run,
 		})
 		if err != nil {
 			return err
@@ -337,10 +343,11 @@ func (l *Loop) run(ctx context.Context, h Host, call llm.ToolCall) outcome {
 	start := time.Now()
 	result := l.Tools.Run(withCall(ctx, h, call), call)
 	return outcome{
-		text:   result.Text,
-		failed: result.Failed,
-		facts:  result.Facts,
-		run:    &event.Run{Start: start, DurationMS: time.Since(start).Milliseconds()},
+		text:        result.Text,
+		attachments: result.Attachments,
+		failed:      result.Failed,
+		facts:       result.Facts,
+		run:         &event.Run{Start: start, DurationMS: time.Since(start).Milliseconds()},
 	}
 }
 

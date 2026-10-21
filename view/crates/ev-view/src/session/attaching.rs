@@ -31,7 +31,7 @@ pub struct Attaching {
     /// Thumbnails of the images of the session, by ref.
     thumbs: HashMap<String, Loaded>,
     /// Refs to fetch; the newest, last, first.
-    wanted: Vec<String>,
+    wanted: Vec<(String, Option<(ev_client::Client, String)>)>,
     loading: bool,
     pub preview: Option<Preview>,
     /// Counts previews opened.
@@ -85,7 +85,7 @@ impl Attaching {
             // a fetch that failed, as while the server was away, runs again.
             if matches!(self.thumbs.get(&a.reference), None | Some(Loaded::Failed)) {
                 self.thumbs.insert(a.reference.clone(), Loaded::Loading);
-                self.wanted.push(a.reference.clone());
+                self.wanted.push((a.reference.clone(), None));
             }
         }
     }
@@ -93,7 +93,7 @@ impl Attaching {
     /// Keeps a decoded thumbnail, as a fetch would, for perf cases.
     #[cfg(feature = "perf")]
     pub fn seed(&mut self, reference: &str, thumb: Thumb) {
-        self.wanted.retain(|r| r != reference);
+        self.wanted.retain(|(r, _)| r != reference);
         self.thumbs
             .insert(reference.to_string(), Loaded::Ready(thumb));
     }
@@ -384,8 +384,43 @@ impl SessionView {
         }
     }
 
-    /// Fetches and decodes the wanted thumbnails, one at a time, newest
-    /// first, off the UI thread.
+    /// Collapsed tool results retain metadata without fetching images.
+    pub(super) fn want_tool_thumbs(&mut self) {
+        for key in &self.folds.calls {
+            let transcript = match key.call {
+                Some(call) => {
+                    let Some(child) = self.children.get(&call) else {
+                        continue;
+                    };
+                    &child.transcript
+                }
+                None => &self.transcript,
+            };
+            let Some(ev_protocol::Entry::Turn(turn)) = transcript.entries.get(key.entry) else {
+                continue;
+            };
+            let Some(ev_protocol::Item::Tool(tool)) = turn.items.get(key.item) else {
+                continue;
+            };
+            if let Some(attachments) = tool.result.as_ref().and_then(|r| r.attachments.as_deref()) {
+                let origin = if key.call.is_some() {
+                    let Some(origin) = self.attachment_origin(key.call) else {
+                        continue;
+                    };
+                    Some(origin)
+                } else {
+                    None
+                };
+                let start = self.attaching.wanted.len();
+                self.attaching.want(attachments);
+                for (_, source) in &mut self.attaching.wanted[start..] {
+                    source.clone_from(&origin);
+                }
+            }
+        }
+    }
+
+    /// Fetches and decodes wanted thumbnails off the UI thread.
     pub(super) fn load_thumbs(&mut self, cx: &mut Context<Self>) {
         if self.attaching.loading || self.attaching.wanted.is_empty() {
             return;
@@ -395,13 +430,14 @@ impl SessionView {
         let session = self.id.clone();
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok(Some(reference)) = this.update(cx, |view, _| view.attaching.wanted.pop())
+                let Ok(Some((reference, origin))) =
+                    this.update(cx, |view, _| view.attaching.wanted.pop())
                 else {
                     let _ = this.update(cx, |view, _| view.attaching.loading = false);
                     return;
                 };
-                let (client, session, wanted) =
-                    (client.clone(), session.clone(), reference.clone());
+                let (client, session) = origin.unwrap_or_else(|| (client.clone(), session.clone()));
+                let wanted = reference.clone();
                 let thumb = cx
                     .background_executor()
                     .spawn(async move {
@@ -422,11 +458,52 @@ impl SessionView {
         .detach();
     }
 
+    /// Resolves the session that owns a transcript image, not the displaying parent.
+    fn attachment_origin(
+        &self,
+        call: Option<(usize, usize)>,
+    ) -> Option<(ev_client::Client, String)> {
+        let Some(call) = call else {
+            return Some((self.client.clone(), self.id.clone()));
+        };
+        let child = self.children.get(&call)?;
+        let client = if child.machine == self.machine {
+            self.client.clone()
+        } else {
+            self.clients.borrow().get(&child.machine)?.clone()
+        };
+        Some((client, child.session.clone()))
+    }
+
+    pub fn preview_transcript_attachment(
+        &mut self,
+        a: &Attachment,
+        key: super::Key,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((client, session)) = self.attachment_origin(key.call) else {
+            return;
+        };
+        self.preview_from(a, client, session, window, cx);
+    }
+
     /// Opens an image of the transcript in the preview; its full size
     /// comes from the server.
     pub fn preview_attachment(
         &mut self,
         a: &Attachment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview_from(a, self.client.clone(), self.id.clone(), window, cx);
+    }
+
+    fn preview_from(
+        &mut self,
+        a: &Attachment,
+        client: ev_client::Client,
+        session: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -443,8 +520,6 @@ impl SessionView {
             },
             window,
         );
-        let client = self.client.clone();
-        let session = self.id.clone();
         let reference = a.reference.clone();
         Self::decode_preview(id, cx, move || {
             client.blob(&session, &reference).map_err(|e| e.to_string())
@@ -794,6 +869,392 @@ fn chip_button(id: ElementId, icon: Icon) -> gpui::Stateful<gpui::Div> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn redraw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+    }
+
+    #[gpui::test]
+    fn tool_screenshot_expansion_and_lightbox(cx: &mut gpui::TestAppContext) {
+        use super::super::{Followed, Key};
+        use ev_client::Signal;
+        use serde_json::json;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                ev_client::Client::new(
+                    ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                    "test",
+                ),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        let values = [
+            json!({"type":"session", "session":{"id":"test", "cwd":"/tmp"}}),
+            json!({"type":"turn.start", "turn_start":{"id":"t"}}),
+            json!({"type":"message", "message":{"role":"assistant", "tool_calls":[{"id":"shot", "name":"browser", "arguments":{}}]}}),
+            json!({"type":"message", "message":{"role":"tool", "tool_call_id":"shot", "text":"Captured", "attachments":[{"ref":"first", "name":"First screenshot", "mime":"image/png", "width":80, "height":60}, {"ref":"abc", "name":"Browser screenshot", "mime":"image/png", "width":800, "height":600}]}}),
+        ];
+        let batch = values
+            .into_iter()
+            .enumerate()
+            .map(|(seq, mut v)| {
+                v["seq"] = (seq + 1).into();
+                v["time"] = "2026-10-18T10:00:00Z".into();
+                Followed::Signal(Signal::Event(Box::new(serde_json::from_value(v).unwrap())))
+            })
+            .collect();
+        let key = view.update(cx, |v, cx| {
+            v.apply(batch, cx);
+            assert!(
+                v.attaching.thumbs.is_empty(),
+                "collapsed screenshot must not decode"
+            );
+            let entry = v
+                .transcript
+                .entries
+                .iter()
+                .position(|e| matches!(e, ev_protocol::Entry::Turn(_)))
+                .unwrap();
+            v.folds.open.insert(entry);
+            v.relayout_from(false, 0);
+            Key::top(entry, 0)
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        view.update(cx, |v, cx| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgba8(8, 6)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            let thumb = images::decode_thumb(bytes.get_ref()).unwrap();
+            v.attaching
+                .thumbs
+                .insert("abc".into(), Loaded::Ready(thumb));
+            v.toggle(key, cx);
+        });
+        redraw(cx);
+        // the row number is presentation-only; find the screenshot in the small fixture.
+        let shots = [
+            "shot-0-1", "shot-1-1", "shot-2-1", "shot-3-1", "shot-4-1", "shot-5-1",
+        ];
+        let bounds = shots
+            .iter()
+            .find_map(|id| cx.debug_bounds(id))
+            .expect("expanded screenshot");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        view.update(cx, |v, _| {
+            let preview = v.attaching.preview.as_ref().expect("lightbox");
+            assert_eq!(preview.name, "Browser screenshot");
+            assert!(preview.thumb.is_some());
+            assert_eq!((preview.width, preview.height), (800, 600));
+        });
+        cx.update(|window, cx| view.update(cx, |v, cx| v.close_preview(window, cx)));
+        view.update(cx, |v, cx| v.toggle(key, cx));
+        redraw(cx);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        view.update(cx, |v, _| {
+            assert!(!v.folds.calls.contains(&key));
+            assert!(
+                v.attaching.preview.is_none(),
+                "collapsed image has no click target"
+            );
+            assert!(
+                v.attaching.thumb("abc").is_some(),
+                "folding retains the thumbnail"
+            );
+        });
+        view.update(cx, |v, cx| v.toggle(key, cx));
+        redraw(cx);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        view.update(cx, |v, _| {
+            assert_eq!(
+                v.attaching.preview.as_ref().unwrap().name,
+                "Browser screenshot"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn screenshot_completion_redraws_cached_transcript(cx: &mut gpui::TestAppContext) {
+        let (client, requests) = blob_server();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            SessionView::with_feed(
+                "local".into(),
+                "child".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        view.update(cx, |v, cx| {
+            v.apply(child_screenshot_events(), cx);
+            let entry = v
+                .transcript
+                .entries
+                .iter()
+                .position(|e| matches!(e, ev_protocol::Entry::Turn(_)))
+                .unwrap();
+            v.folds.open.insert(entry);
+            v.folds.calls.insert(super::super::Key::top(entry, 0));
+            v.relayout_from(false, 0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = view.read_with(cx, |v, cx| {
+            assert!(v.attaching.thumbs.is_empty());
+            v.panes.transcript_renders(cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |v, cx| v.panes.transcript_renders(cx)),
+            before,
+            "an unchanged frame must reuse the transcript pane"
+        );
+        view.update(cx, |v, cx| {
+            v.want_tool_thumbs();
+            v.load_thumbs(cx);
+        });
+        wait_for_image(&view, cx, false).await;
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            assert!(v.attaching.thumb("abc").is_some());
+            assert!(
+                v.panes.transcript_renders(cx) > before,
+                "thumbnail completion must invalidate the cached transcript"
+            );
+        });
+        assert_eq!(
+            requests.try_recv().unwrap(),
+            "GET /v1/sessions/child/blobs/abc HTTP/1.1\r\n"
+        );
+        assert!(requests.try_recv().is_err(), "completion must not refetch");
+    }
+
+    fn blob_server() -> (ev_client::Client, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = ev_client::Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgba8(8, 6)
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < until {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+                    .unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                if request.contains("/blobs/") && tx.send(request).is_err() {
+                    break;
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.get_ref().len()
+                )
+                .unwrap();
+                stream.write_all(bytes.get_ref()).unwrap();
+            }
+        });
+        (client, rx)
+    }
+
+    struct ChildShot {
+        view: Entity<SessionView>,
+        key: super::super::Key,
+        attachment: Attachment,
+    }
+
+    impl gpui::Render for ChildShot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            cards::thumbnail(0, 0, self.key, &(&self.attachment, None), &self.view)
+        }
+    }
+
+    async fn wait_for_image(
+        view: &Entity<SessionView>,
+        cx: &mut gpui::VisualTestContext,
+        full: bool,
+    ) {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            let ready = view.read_with(cx, |v, _| {
+                if full {
+                    v.attaching
+                        .preview
+                        .as_ref()
+                        .is_some_and(|p| p.image.is_some())
+                } else {
+                    v.attaching.thumb("abc").is_some()
+                }
+            });
+            if ready {
+                return;
+            }
+            // the test executor's virtual timers do not wait for real socket I/O.
+            cx.background_executor
+                .spawn(async {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                })
+                .await;
+        }
+        panic!("image did not load");
+    }
+
+    fn child_screenshot_events() -> Vec<super::super::Followed> {
+        use super::super::Followed;
+        use ev_client::Signal;
+        use serde_json::json;
+        let events = [
+            json!({"type":"session", "session":{"id":"child", "cwd":"/tmp"}}),
+            json!({"type":"turn.start", "turn_start":{"id":"t"}}),
+            json!({"type":"message", "message":{"role":"assistant", "tool_calls":[{"id":"shot", "name":"browser", "arguments":{}}]}}),
+            json!({"type":"message", "message":{"role":"tool", "tool_call_id":"shot", "text":"Captured", "attachments":[{"ref":"abc", "name":"Child screenshot", "mime":"image/png", "width":80, "height":60}]}}),
+        ];
+        events
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut v)| {
+                v["seq"] = (i + 1).into();
+                v["time"] = "2026-10-18T10:00:00Z".into();
+                Followed::Signal(Signal::Event(Box::new(serde_json::from_value(v).unwrap())))
+            })
+            .collect()
+    }
+
+    async fn child_screenshot_origin(cx: &mut gpui::TestAppContext, remote: bool, late: bool) {
+        use super::super::Key;
+        let (parent, parent_requests) = blob_server();
+        let (other, other_requests) = blob_server();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            let clients = crate::subagent::Clients::default();
+            clients.borrow_mut().insert("remote".into(), other);
+            SessionView::with_feed("local".into(), "parent".into(), parent, clients, rx, cx)
+        });
+        let mut batch = child_screenshot_events();
+        let mut arrival = batch.pop();
+        let key = view.update(cx, |v, cx| {
+            let mut child = crate::subagent::Child::new(
+                if remote { "remote" } else { "local" }.into(),
+                "child".into(),
+            );
+            if !late {
+                batch.push(arrival.take().unwrap());
+            }
+            child.apply(batch);
+            let entry = child
+                .transcript
+                .entries
+                .iter()
+                .position(|e| matches!(e, ev_protocol::Entry::Turn(_)))
+                .unwrap();
+            let key = Key {
+                call: Some((0, 0)),
+                entry,
+                item: 0,
+            };
+            v.children.insert((0, 0), child);
+            v.want_tool_thumbs();
+            assert!(v.attaching.wanted.is_empty());
+            assert!(v.attaching.thumbs.is_empty());
+            v.folds.calls.insert(key);
+            v.want_tool_thumbs();
+            v.load_thumbs(cx);
+            if late {
+                v.child_changed((0, 0), vec![arrival.take().unwrap()], cx);
+            }
+            key
+        });
+        wait_for_image(&view, cx, false).await;
+        let requests = if remote {
+            &other_requests
+        } else {
+            &parent_requests
+        };
+        assert_eq!(
+            requests.try_recv().expect("thumbnail request"),
+            "GET /v1/sessions/child/blobs/abc HTTP/1.1\r\n"
+        );
+        assert!(view.read_with(cx, |v, _| v.attaching.thumb("abc").is_some()));
+        cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| ChildShot {
+                view: view.clone(),
+                key,
+                attachment: Attachment {
+                    reference: "abc".into(),
+                    name: "Child screenshot".into(),
+                    mime: "image/png".into(),
+                    width: 80,
+                    height: 60,
+                    size: 0,
+                },
+            });
+        });
+        redraw(cx);
+        let bounds = cx
+            .debug_bounds("shot-0-0")
+            .expect("child screenshot click target");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        wait_for_image(&view, cx, true).await;
+        assert_eq!(
+            requests.try_recv().expect("lightbox request"),
+            "GET /v1/sessions/child/blobs/abc HTTP/1.1\r\n"
+        );
+        assert!(view.read_with(cx, |v, _| {
+            v.attaching.preview.as_ref().unwrap().image.is_some()
+        }));
+        if remote {
+            assert!(parent_requests.try_recv().is_err());
+        }
+    }
+
+    #[gpui::test]
+    async fn same_machine_child_screenshot_origin(cx: &mut gpui::TestAppContext) {
+        child_screenshot_origin(cx, false, false).await;
+    }
+
+    #[gpui::test]
+    async fn remote_child_screenshot_origin(cx: &mut gpui::TestAppContext) {
+        child_screenshot_origin(cx, true, false).await;
+    }
+
+    #[gpui::test]
+    async fn expanded_child_screenshot_arrival(cx: &mut gpui::TestAppContext) {
+        child_screenshot_origin(cx, true, true).await;
+    }
 
     #[test]
     fn previews_fit_the_window_at_two_pixels_a_point() {

@@ -72,7 +72,7 @@ func (c *Codex) body(request Request) ([]byte, error) {
 		body.Reasoning = &responseReasoning{Effort: c.effort, Summary: "auto"}
 	}
 	images := &imageBudget{blob: request.Blob, skip: countImages(request.Messages) - maxImages}
-	for _, message := range request.Messages {
+	for message := range providerMessages(request.Messages) {
 		body.Input = append(body.Input, c.inputItems(message, images)...)
 	}
 	for _, tool := range request.Tools {

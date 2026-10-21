@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cirocosta/ev/internal/browser"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/shell"
@@ -38,6 +39,8 @@ var (
 
 // Session is one live session. Its methods are safe for concurrent use.
 type Session struct {
+	// browser owns transient processes, never conversation state.
+	browser browser.Browser
 	deps    *Deps
 	journal *journal
 	shells  *shell.Manager
@@ -668,29 +671,29 @@ func (s *Session) Close(client string) error {
 		return ErrNotController
 	}
 	s.mu.Unlock()
-	s.stop()
+	stopErr := s.stop()
 	s.stopChildren()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := s.discardLocked("the session was closed")
-	return errors.Join(err, s.endLocked(event.Event{Type: event.TypeClose}))
+	return errors.Join(stopErr, err, s.endLocked(event.Event{Type: event.TypeClose}))
 }
 
 // shutdown stops the session for a server stop. The log stays open for a
 // later load, which recovers anything left unfinished.
 func (s *Session) shutdown() error {
-	s.stop()
+	stopErr := s.stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for sub := range s.subs {
 		s.dropLocked(sub)
 	}
-	return s.journal.close()
+	return errors.Join(stopErr, s.journal.close())
 }
 
 // stop refuses new turns, ends the running one, and stops the session's
 // processes.
-func (s *Session) stop() {
+func (s *Session) stop() error {
 	s.mu.Lock()
 	s.closing = true
 	s.followCancel()
@@ -705,6 +708,7 @@ func (s *Session) stop() {
 	s.turns.Wait()
 	s.followers.Wait()
 	s.shells.Close()
+	return s.browser.Close()
 }
 
 // discardLocked drops queued input.

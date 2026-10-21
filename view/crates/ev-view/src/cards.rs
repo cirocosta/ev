@@ -402,7 +402,7 @@ pub fn user(
                     shots
                         .iter()
                         .enumerate()
-                        .map(|(ix, shot)| thumbnail(row, ix, shot, view)),
+                        .map(|(ix, shot)| thumbnail(row, ix, key, shot, view)),
                 ),
         )
         .into_any_element()
@@ -410,7 +410,13 @@ pub fn user(
 
 /// A rounded thumbnail of a sent image, as tall as the transcript keeps
 /// them whether or not it is decoded yet, so the row never moves.
-fn thumbnail(row: usize, ix: usize, (a, image): &Shot, view: &Entity<SessionView>) -> AnyElement {
+pub(super) fn thumbnail(
+    row: usize,
+    ix: usize,
+    key: Key,
+    (a, image): &Shot,
+    view: &Entity<SessionView>,
+) -> AnyElement {
     let (w, h) = crate::images::thumb_size(a.width, a.height);
     let attachment = (*a).clone();
     let view = view.clone();
@@ -418,6 +424,7 @@ fn thumbnail(row: usize, ix: usize, (a, image): &Shot, view: &Entity<SessionView
         format!("shot-{ix}").into(),
         row as u64,
     ))
+    .debug_selector(move || format!("shot-{row}-{ix}"))
     .w(px(w))
     .h(px(h))
     .flex_none()
@@ -428,7 +435,9 @@ fn thumbnail(row: usize, ix: usize, (a, image): &Shot, view: &Entity<SessionView
     .bg(theme::hover())
     .hover(|b| b.opacity(0.9))
     .on_click(move |_, window, cx| {
-        view.update(cx, |v, cx| v.preview_attachment(&attachment, window, cx));
+        view.update(cx, |v, cx| {
+            v.preview_transcript_attachment(&attachment, key, window, cx);
+        });
     })
     .children(
         image
@@ -1896,6 +1905,7 @@ mod tests {
                     interrupted: false,
                     facts: None,
                     run: None,
+                    attachments: None,
                 }),
                 child: None,
                 mcp: None,

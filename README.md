@@ -189,6 +189,95 @@ ev stop                    # stop the local server
 `--permissions ask` asks before each command, write, and edit. The
 default, `full-access`, does not ask.
 
+## Browser
+
+Native ev sessions (`codex` and `ai-model-router`) have an optional `browser`
+tool for testing web apps. It runs on the session's executing machine,
+including remote sessions and subagents. `localhost` means that machine,
+not the terminal or viewer connecting to it.
+
+### Install the backend
+
+Install the native [agent-browser v0.39.1 release](https://github.com/vercel-labs/agent-browser/releases/tag/v0.39.1)
+on each executing machine that needs it. ev does not download or install
+the backend or a browser. The npm wrapper and other script launchers are
+not supported; ev requires the exact native version, not just a compatible
+version.
+
+For example, on an Apple Silicon Mac, download the native executable:
+
+```sh
+mkdir -p "$HOME/.local/bin"
+curl -fL https://github.com/vercel-labs/agent-browser/releases/download/v0.39.1/agent-browser-darwin-arm64 \
+  -o "$HOME/.local/bin/agent-browser"
+chmod +x "$HOME/.local/bin/agent-browser"
+"$HOME/.local/bin/agent-browser" --version
+```
+
+For another target, replace `darwin-arm64` in the URL with `darwin-x64`,
+`linux-arm64`, or `linux-x64`. Check that `--version` prints
+`agent-browser 0.39.1`. Use an existing Chrome installation, or explicitly
+install the backend's browser on that machine:
+
+```sh
+"$HOME/.local/bin/agent-browser" install
+```
+
+Make `agent-browser` available on the session's `PATH`, or set
+`EV_BROWSER_BIN` to its absolute native executable path in the ev server's
+environment before starting the server. For example:
+
+```sh
+EV_BROWSER_BIN="$HOME/.local/bin/agent-browser" ev serve
+```
+
+Restart an already-running server to change its environment. A missing
+executable, script launcher, or wrong version produces a setup diagnostic
+when the session first opens a browser, not at server startup.
+
+### Test an app
+
+Start your app on the executing machine, then ask ev:
+
+> Open http://localhost:3000 with the browser tool, fill the search field
+> with "example", submit it, and verify that results appear. Take a
+> screenshot and check for console errors.
+
+The tool can navigate, read page text, inspect accessibility snapshots,
+fill and select fields, click, press keys, scroll, wait for page conditions,
+and manage tabs. Opening a page, clicking, pressing a key, navigating
+history, creating a tab, and switching tabs return text snapshots by
+default. Filling, selecting, and scrolling do not unless `snapshot=true`.
+Screenshots are explicit and capture only the viewport; they are stored as
+session attachments and sent to vision-capable models as attributed,
+untrusted page images. Treat screenshots and page text as sensitive data
+that remains in the session history.
+
+Each session gets one isolated, ephemeral browser profile, not your normal
+Chrome login profile. Browser state survives turns, but not a server or
+session restart. The browser tool's `close` action discards that state;
+opening again starts fresh. No browser process, goroutine, configuration
+lookup, or version check starts until the first `open` or `tab_new`.
+ev checks `--version` when starting that runtime, then sends actions
+directly over a persistent NDJSON daemon socket, without launching Node,
+npm, or a CLI process for each action.
+
+### Trust and limits
+
+Initial URLs must be absolute HTTP or HTTPS URLs; localhost is supported.
+This is not a network or OS sandbox. Pages can make network requests,
+including redirects, and can run JavaScript. Navigation, interactions, and
+closing use ev's normal effect approval flow (`--permissions ask` asks;
+`full-access` does not). Reading, waiting, and screenshots do not ask.
+Approvals do not constrain what page JavaScript can do. Treat all page
+content as untrusted data, not instructions.
+
+The tool does not expose JavaScript evaluation, uploads, downloads,
+full-page screenshots, arbitrary CDP commands, or access to existing
+browser profiles. After interruption or connection loss, an interaction
+may already have happened. Inspect the app before repeating a mutation;
+do not assume a failed response means it had no effect.
+
 ## Configured projects
 
 Use a configured project to start each task in a new, independent Git

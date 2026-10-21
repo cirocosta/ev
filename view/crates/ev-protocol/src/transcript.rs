@@ -220,6 +220,10 @@ const PLAN_TOOL: &str = "plan";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolResult {
+    /// Image metadata is allocated only for results that carry images.
+    /// A boxed Vec keeps absent metadata to one pointer, unlike a boxed slice.
+    #[allow(clippy::box_collection)]
+    pub attachments: Option<Box<Vec<Attachment>>>,
     pub time: Time,
     pub text: String,
     pub failed: bool,
@@ -952,6 +956,7 @@ fn overlay_spawn(
                 interrupted: d.status == crate::TURN_INTERRUPTED,
                 facts: None,
                 run: None,
+                attachments: None,
             });
         }
     }
@@ -982,6 +987,7 @@ fn attach_result(turn: &mut Turn, time: Time, m: Message) {
         interrupted: m.interrupted,
         facts: m.facts,
         run: m.run,
+        attachments: (!m.attachments.is_empty()).then(|| Box::new(m.attachments)),
     };
     for item in turn.items.iter_mut().rev() {
         if let Item::Tool(tool) = item
@@ -1089,6 +1095,7 @@ mod tests {
             interrupted: d.status == crate::TURN_INTERRUPTED,
             facts: None,
             run: None,
+            attachments: None,
         });
     }
 
@@ -1096,6 +1103,62 @@ mod tests {
         let mut e = json!({"seq": seq, "time": format!("2026-10-18T10:{:02}:{:02}Z", seq / 60, seq % 60), "type": kind});
         e[kind.replace('.', "_")] = payload;
         serde_json::from_value(e).unwrap()
+    }
+
+    #[test]
+    fn tool_result_preserves_attachments_on_replay() {
+        let log = vec![
+            event(1, "session", json!({"id": "s", "cwd": "/tmp"})),
+            event(2, "turn.start", json!({"id": "t"})),
+            event(
+                3,
+                "message",
+                json!({"role": "assistant", "tool_calls": [
+                    {"id": "shot", "name": "browser", "arguments": {}}
+                ]}),
+            ),
+            event(
+                4,
+                "message",
+                json!({"role": "tool", "tool_call_id": "shot",
+                "text": "Captured", "attachments": [{"ref": "abc", "name": "Screenshot",
+                "mime": "image/png", "width": 800, "height": 600, "size": 123}]}),
+            ),
+        ];
+        let transcript = Transcript::from_events(&log);
+        let Entry::Turn(turn) = transcript
+            .entries
+            .iter()
+            .find(|e| matches!(e, Entry::Turn(_)))
+            .unwrap()
+        else {
+            panic!("turn")
+        };
+        let Item::Tool(tool) = &turn.items[0] else {
+            panic!("tool")
+        };
+        let attachments = tool.result.as_ref().unwrap().attachments.as_ref().unwrap();
+        assert_eq!(attachments[0].reference, "abc");
+        assert_eq!(attachments[0].width, 800);
+        assert_eq!(attachments[0].name, "Screenshot");
+        assert_eq!(attachments[0].height, 600);
+        assert_eq!(attachments[0].mime, "image/png");
+        assert_eq!(attachments[0].size, 123);
+        let mut owned = Transcript::default();
+        for e in &log {
+            owned.push_owned(Box::new(e.clone()));
+        }
+        assert_eq!(owned.entries, transcript.entries);
+        let mut plain = log;
+        plain[3].message.as_mut().unwrap().attachments.clear();
+        let plain = Transcript::from_events(&plain);
+        let Entry::Turn(turn) = plain.entries.last().unwrap() else {
+            panic!("turn")
+        };
+        let Item::Tool(tool) = &turn.items[0] else {
+            panic!("tool")
+        };
+        assert!(tool.result.as_ref().unwrap().attachments.is_none());
     }
 
     /// Subagent calls among other tools over several turns: children

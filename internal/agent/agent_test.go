@@ -116,7 +116,9 @@ func TestContextLimitCompactsAndRetries(t *testing.T) {
 		{Role: llm.User, Text: "question"},
 	}}}
 	l := loop(provider)
-	l.Window = 2000
+	// leave the estimated request below the proactive threshold so the
+	// provider rejection, not catalog size, triggers this compaction.
+	l.Window = estimate(l.request(h), nil)*100/(75*compactPercent/100) + 4
 	if _, err := l.Run(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +197,7 @@ func TestKeepNeverStartsWithAToolResult(t *testing.T) {
 // fakeSubagents answers the subagent and machines tools of a real tool
 // set.
 type fakeSubagents struct {
+	result   *tool.Result
 	run      func(ctx context.Context, call tool.Call) string
 	machines func(ctx context.Context) string
 }
@@ -204,6 +207,9 @@ func (f fakeSubagents) Run(
 	call tool.Call,
 	_ tool.SubagentRequest,
 ) tool.Result {
+	if f.result != nil {
+		return *f.result
+	}
 	return tool.Result{Text: f.run(ctx, call)}
 }
 
@@ -552,5 +558,32 @@ func TestImagesCountTowardCompaction(t *testing.T) {
 		"[image Screenshot 1, 2048x1152]",
 	) {
 		t.Fatalf("transcript = %q", text)
+	}
+}
+
+func TestToolAttachmentsReachConversationAndNextRequest(t *testing.T) {
+	attachments := []llm.Attachment{
+		{Ref: "image-ref", Mime: "image/png", Size: 3, Width: 1, Height: 1},
+	}
+	provider := &scripted{answers: []func(llm.Request) (llm.Response, error){
+		calls(tool.SubagentTool), text("done"),
+	}}
+	l := withFakes(
+		provider,
+		fakeSubagents{result: &tool.Result{Text: "screenshot", Attachments: attachments}},
+	)
+	h := &host{}
+	if _, err := l.Run(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	for name, message := range map[string]llm.Message{
+		"record":       h.records[1].Message,
+		"conversation": h.Conversation()[1],
+		"next request": provider.requests[1].Messages[1],
+	} {
+		if message.Role != llm.Tool || message.ToolCallID != "c0" || message.Text != "screenshot" ||
+			!slices.Equal(message.Attachments, attachments) {
+			t.Errorf("%s = %+v, want tool result with attachments %+v", name, message, attachments)
+		}
 	}
 }
