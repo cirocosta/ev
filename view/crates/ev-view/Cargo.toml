@@ -26,6 +26,8 @@ roxmltree = "0.20"
 # hashes the sidebar's per-session lookups; gpui already depends on it.
 rustc-hash = "2.1"
 serde.workspace = true
+# real YAML semantics with native parser and alias budgets; no includes or properties.
+serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 tracing-core = { version = "0.1.36", optional = true }
 unicode-segmentation.workspace = true

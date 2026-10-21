@@ -294,7 +294,8 @@ fn preflight(source: &str) -> Result<(), &'static str> {
     if source.lines().count() > MAX_LINES {
         return Err("document exceeds 4000 lines");
     }
-    for line in source.lines() {
+    let body = markdown::frontmatter::split(source).map_or(source, |(_, body)| body);
+    for line in body.lines() {
         let prefix = line.chars().take_while(|c| c.is_whitespace() || *c == '>');
         let mut indent = 0;
         let mut quotes = 0;
@@ -309,7 +310,7 @@ fn preflight(source: &str) -> Result<(), &'static str> {
             return Err("nesting exceeds preview limits");
         }
     }
-    event_limits(source)
+    event_limits(body)
 }
 
 /// Count parser events before the shared builder can parse a Mermaid fence.
@@ -370,6 +371,8 @@ fn complexity(block: &Block, depth: usize) -> Result<usize, &'static str> {
         return Err("nesting exceeds 32 levels");
     }
     let size = match block {
+        // YAML and its source excerpt have independent parser and row budgets.
+        Block::Frontmatter(_) => 0,
         Block::List { items, .. } => {
             if items.len() > 128 {
                 return Err("list exceeds 128 items");

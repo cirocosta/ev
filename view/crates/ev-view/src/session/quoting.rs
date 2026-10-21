@@ -231,6 +231,7 @@ fn relative(path: &str, cwd: &str) -> String {
 /// The words of a block, or of item `list` of a list block.
 fn block_text(block: &Block, list: Option<usize>) -> String {
     match block {
+        Block::Frontmatter(metadata) => metadata.source.clone(),
         Block::Paragraph(inline) | Block::Heading(_, inline) => inline.text.to_string(),
         Block::Code { text, .. } => text.trim_end().to_string(),
         Block::List { items, .. } => match list.and_then(|i| items.get(i)) {

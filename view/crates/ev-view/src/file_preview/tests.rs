@@ -18,6 +18,16 @@ fn empty_and_unsaved_drafts() {
 }
 
 #[test]
+fn frontmatter_is_not_a_rule_or_setext_heading() {
+    let result = blocks(
+        "---\nname: writing\ndescription: >-\n  Write verified\n  documentation.\n---\n\n# Technical writing\n\nBody text.",
+    );
+    assert_eq!(result.len(), 3, "metadata, heading, and body");
+    assert!(!matches!(&result[0], Block::Rule | Block::Heading(..)));
+    assert!(matches!(&result[1], Block::Heading(1, text) if text.text == "Technical writing"));
+}
+
+#[test]
 fn rejects_byte_line_and_nesting_limits() {
     assert!(prepare(&"x".repeat(MAX_BYTES + 1)).is_err());
     assert!(prepare(&"x\n".repeat(MAX_LINES + 1)).is_err());
@@ -366,4 +376,153 @@ fn image_result_installation_preserves_reader_position(cx: &mut TestAppContext) 
             assert_eq!(top.offset_in_item, px(7.));
         });
     }
+}
+
+const METADATA: &str = "---\nname: agi-technical-writing\ndescription: >-\n  Write verified documentation\n  with the reader in mind.\ndisable-model-invocation: false\ntags: [writing, documentation]\n---\n\n# Technical writing\n\nHelp the reader complete a task.";
+
+#[test]
+fn frontmatter_transport_and_highlights_preserve_the_document() {
+    assert_eq!(blocks(METADATA), markdown::parse_document(METADATA));
+    let prepared = prepare(METADATA).unwrap();
+    let mut highlights = std::collections::HashMap::new();
+    prepared[0].highlights(&mut highlights);
+    let Block::Frontmatter(metadata) = &blocks(METADATA)[0] else {
+        panic!("metadata");
+    };
+    assert_ne!(
+        highlights[&markdown::code_hash(Some("yaml"), &metadata.source)].len(),
+        0
+    );
+    assert_eq!(
+        markdown::parse(METADATA).len(),
+        4,
+        "message parsing is unchanged"
+    );
+}
+
+#[test]
+fn yaml_is_not_checked_as_markdown_and_fallback_keeps_body() {
+    let fake_fences = "  ```mermaid\n  flowchart LR\n  A --> B\n  ```\n".repeat(9);
+    let yaml = format!("---\ndescription: |\n{fake_fences}---\n# Body");
+    assert!(prepare(&yaml).is_ok());
+    assert!(
+        prepare(&format!(
+            "---\nvalue:\n{}deep: x\n---\n# Body",
+            " ".repeat(80)
+        ))
+        .is_ok()
+    );
+    for yaml in [
+        "broken: [unterminated".to_string(),
+        format!("value: {}", "x".repeat(20_000)),
+        format!("value: {}x", "[".repeat(100)),
+    ] {
+        let result = blocks(&format!("---\n{yaml}\n---\n# Body"));
+        assert!(matches!(&result[0], Block::Frontmatter(metadata) if metadata.fields.is_err()));
+        assert!(matches!(&result[1], Block::Heading(1, text) if text.text == "Body"));
+    }
+    assert!(
+        prepare(
+            "---\na: b\n---\n> > > > > > > > > > > > > > > > > > > > > > > > > > > > > > > > > body"
+        )
+        .is_err()
+    );
+}
+
+#[gpui::test]
+fn metadata_refits_and_source_toggle_preserves_anchor(cx: &mut TestAppContext) {
+    let source = format!("{METADATA}\n\n{}", "paragraph\n\n".repeat(100));
+    let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
+    for width in [1000., 380., 800.] {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let card = cx.debug_bounds("frontmatter").unwrap();
+        assert!(card.left() >= px(16.));
+        assert!(card.right() <= px(width - 16.));
+        let switch = cx.debug_bounds("frontmatter-source").unwrap();
+        cx.simulate_click(switch.center(), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        preview.read_with(cx, |preview, _| {
+            assert_eq!(preview.sources.len(), 1);
+            assert_eq!(preview.list.logical_scroll_top().item_ix, 0);
+            assert!(preview.expanded.is_none());
+        });
+        cx.simulate_click(switch.center(), Modifiers::default());
+        preview.read_with(cx, |preview, _| assert!(preview.sources.is_empty()));
+    }
+    preview.update(cx, |preview, _| {
+        preview.list.scroll_to(gpui::ListOffset {
+            item_ix: 40,
+            offset_in_item: px(7.),
+        });
+    });
+    let toggle = preview.read_with(cx, |preview, _| preview.toggle.clone());
+    cx.update(|window, cx| toggle(123, window, cx));
+    preview.read_with(cx, |preview, _| {
+        let top = preview.list.logical_scroll_top();
+        assert_eq!(top.item_ix, 40);
+        assert_eq!(top.offset_in_item, px(7.));
+    });
+}
+
+#[gpui::test]
+fn metadata_values_stay_plain_and_copy_as_property_rows(cx: &mut TestAppContext) {
+    assert_metadata_copy(
+        cx,
+        "---\nname: 'A **literal** name'\nenabled: false\n---\n",
+        "name\tA **literal** name\nenabled\tfalse",
+    );
+}
+
+#[gpui::test]
+fn metadata_copy_preserves_scalar_whitespace(cx: &mut TestAppContext) {
+    assert_metadata_copy(
+        cx,
+        "---\nspaces: '   '\npadded: 'value  '\nliteral: |+\n  line\n\n---\n",
+        "spaces\t   \npadded\tvalue  \nliteral\tline\n\n",
+    );
+}
+
+#[gpui::test]
+fn metadata_copy_preserves_nested_sequence_depth(cx: &mut TestAppContext) {
+    assert_metadata_copy(
+        cx,
+        "---\ngroups:\n  - [one, two]\n  - [three]\n---\n",
+        "groups\n  - one\n  - two\n  - three",
+    );
+}
+
+fn assert_metadata_copy(cx: &mut TestAppContext, source: &str, expected: &str) {
+    let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
+    cx.simulate_resize(gpui::size(px(800.), px(600.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    let bounds = cx.debug_bounds("frontmatter").unwrap();
+    let key = cx.debug_bounds("frontmatter-key-0").unwrap();
+    cx.simulate_mouse_down(
+        point(key.left() + px(0.5), key.top() + px(8.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        point(bounds.right() - px(17.), bounds.bottom() - px(17.)),
+        Some(gpui::MouseButton::Left),
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        point(bounds.right() - px(17.), bounds.bottom() - px(17.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(expected)
+    );
+    assert_eq!(cx.opened_url(), None);
 }
