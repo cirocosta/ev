@@ -507,6 +507,7 @@ fn tool_icon(name: &str) -> Icon {
         "subagent" => Icon::Users,
         "machines" => Icon::Server,
         "memory" | "skill" => Icon::Bookmark,
+        "browser" => Icon::Globe,
         other if other == "mcp_select_tool" || other.starts_with("mcp__") => Icon::Plug,
         _ => Icon::CircleCheck,
     }
