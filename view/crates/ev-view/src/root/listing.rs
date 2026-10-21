@@ -89,12 +89,12 @@ pub(super) fn activity(sessions: &[SessionInfo]) -> String {
         .filter(|s| s.status == SESSION_RUNNING)
         .count();
     let shells = open_shells(sessions);
-    [(running, "running"), (shells, shells_noun(shells))]
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, name)| format!("{n} {name}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+    match (running, shells) {
+        (0, 0) => String::new(),
+        (0, n) => format!("{n} {}", shells_noun(n)),
+        (n, 0) => format!("{n} running"),
+        (n, m) => format!("{n} running, {m} {}", shells_noun(m)),
+    }
 }
 
 /// How many shells the sessions that are still open keep.
@@ -465,10 +465,10 @@ pub fn project_name(key: &str) -> String {
     if key == GENERAL_KEY {
         return "General".into();
     }
-    let parts: Vec<&str> = key.trim_end_matches('/').rsplit('/').take(2).collect();
-    match parts.as_slice() {
-        [name, parent] if !parent.is_empty() => format!("{parent}/{name}"),
-        [name, ..] if !name.is_empty() => (*name).to_string(),
+    let mut parts = key.trim_end_matches('/').rsplit('/');
+    match (parts.next(), parts.next()) {
+        (Some(name), Some(parent)) if !parent.is_empty() => format!("{parent}/{name}"),
+        (Some(name), _) if !name.is_empty() => name.to_string(),
         _ => key.to_string(),
     }
 }
@@ -632,6 +632,52 @@ mod tests {
             &project_slots(groups, false, &configured)[0],
             Slot::Project(_, _)
         ));
+    }
+
+    #[test]
+    fn project_names_preserve_path_edges() {
+        for (key, expected) in [
+            (GENERAL_KEY, "General"),
+            ("host/repo", "host/repo"),
+            ("host/team/repo", "team/repo"),
+            ("/repo", "repo"),
+            ("/work/repo/", "work/repo"),
+            ("single", "single"),
+            ("single/", "single"),
+            ("", ""),
+            ("/", "/"),
+            ("///", "///"),
+            ("host//repo", "repo"),
+            ("//alpha///beta//", "beta"),
+            ("~/notes", "~/notes"),
+            ("host/研究/会話", "研究/会話"),
+        ] {
+            assert_eq!(project_name(key), expected, "key {key:?}");
+        }
+    }
+
+    #[test]
+    fn activity_preserves_count_wording() {
+        assert_eq!(activity(&[]), "");
+        for (running, shells, expected) in [
+            (0, 0, ""),
+            (1, 0, "1 running"),
+            (3, 0, "3 running"),
+            (0, 1, "1 shell"),
+            (0, 3, "3 shells"),
+            (1, 1, "1 running, 1 shell"),
+            (2, 3, "2 running, 3 shells"),
+        ] {
+            let mut idle = session("idle", "/w", "", None);
+            idle.shells = shells;
+            let mut sessions = vec![idle];
+            for _ in 0..running {
+                let mut active = session("active", "/w", "", None);
+                active.status = SESSION_RUNNING.into();
+                sessions.push(active);
+            }
+            assert_eq!(activity(&sessions), expected);
+        }
     }
 
     #[test]
