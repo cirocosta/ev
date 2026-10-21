@@ -76,7 +76,7 @@ impl DirectorySession {
                     .position(|place| place.machine == selected.machine)
             });
         self.places = places;
-        self.error = None;
+        // background discovery must not erase a path validation error.
         cx.notify();
     }
 
@@ -133,7 +133,15 @@ impl Render for DirectorySession {
             return page(
                 bars,
                 "New directory session",
-                body.child(projects::note(NO_SERVER)),
+                body.child(
+                    div()
+                        .debug_selector(|| "directory-unavailable".into())
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(projects::note(NO_SERVER))
+                        .child(faint("Run ev serve on the machine where you want to work. This window discovers reachable servers automatically.")),
+                ),
                 cx,
             );
         }
@@ -146,12 +154,17 @@ impl Render for DirectorySession {
             .child(faint(
                 "The session runs there, with that server's model and permission defaults.",
             ));
-        let mut directory = div().flex().flex_col().gap_4().child(
-            routines::field("Directory", routines::input(&self.path, 32.)).child(faint(
-                "The absolute path of an existing directory on the selected machine. \
+        let mut directory = div()
+            .debug_selector(|| "directory-path".into())
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                routines::field("Directory", routines::input(&self.path, 32.)).child(faint(
+                    "The absolute path of an existing directory on the selected machine. \
                      No Git workspace or project setup; sessions share its files.",
-            )),
-        );
+                )),
+            );
         if let Some(error) = &self.error {
             directory = directory.child(
                 div()

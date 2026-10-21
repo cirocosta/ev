@@ -245,6 +245,7 @@ impl Root {
         self.mark_shown(cx);
         self.sync_label(cx);
         self.refresh_machine_page(cx);
+        self.refresh_directory_places(cx);
         self.open_requested(cx);
         cx.notify();
     }
