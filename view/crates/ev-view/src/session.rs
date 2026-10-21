@@ -266,6 +266,12 @@ impl Drop for SessionView {
 type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
 
 impl SessionView {
+    /// Whether the file editor or Changes hides the message box; its draft
+    /// stays, but nothing may send, dictate or attach into it unseen.
+    pub(crate) fn composer_hidden(&self) -> bool {
+        self.files.visible || self.changing.open
+    }
+
     /// Puts the cursor in the message box, for a session just started.
     pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
         if self.files.visible {
@@ -496,7 +502,7 @@ impl SessionView {
                 view.toggle_voice(cx);
             }))
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
-                if !view.files.visible {
+                if !view.composer_hidden() {
                     view.attach_paths(paths.paths(), cx);
                 }
             }))
@@ -515,7 +521,7 @@ impl SessionView {
                     .min_w_0()
                     .h_full()
                     .bg(theme::ground())
-                    .when(!file_open, |pane| {
+                    .when(conversation, |pane| {
                         pane.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::bubble()))
                     })
                     .child(bar)
