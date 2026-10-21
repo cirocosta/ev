@@ -13,13 +13,6 @@ machines: it follows each session live, tells you which ones wait on
 you, shows the plan, the changes, and where the time went, and lets you
 steer, answer, and review without a terminal.
 
-<img src="docs/images/ev-icon.png" alt="ev app icon: ivory and amber lettering on warm charcoal" width="96" height="96">
-
-For a local `ev.app` bundle, run `make macos-app` on macOS. See
-[macOS readiness and distribution](docs/macos-readiness.md) for packaging,
-Homebrew tap preparation, and the remaining public-release gates. There is
-no published cask yet.
-
 ![ev-view: a session with its plan, tool calls, and answer, and the inspector on the right](docs/images/ev-view-transcript.png)
 
 See [docs/design.md](docs/design.md) for how it works.
@@ -1062,6 +1055,12 @@ ev view dump --live 3f2a   # print a session as text
 `ev view` starts the local server when none runs, then opens ev-view
 detached from the terminal. The local server lists the machines of your
 tailnet, and each machine's server answers for its own sessions.
+
+On macOS, `make macos-app` builds a local, ad-hoc signed `dist/ev.app`
+that bundles ev and ev-view and opens from Finder; `make install` is
+unchanged. [macOS readiness and distribution](docs/macos-readiness.md)
+covers packaging, the icon, and what a public release still needs. There
+is no published cask yet.
 
 ### Keys
 
