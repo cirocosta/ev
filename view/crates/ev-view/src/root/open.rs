@@ -79,7 +79,6 @@ impl Root {
             });
         if let Some((machine, id, client)) = found {
             self.open = None;
-            self.notice = None;
             self.navigate_session(machine, id, client, cx);
         }
     }
@@ -94,11 +93,16 @@ impl Root {
         });
         self.open_requested(cx);
         if self.open.is_some() {
-            self.notice = Some(format!(
-                "{} is not listed on {} yet",
-                short(&request.session),
-                request.machine
-            ));
+            self.report(
+                "info",
+                "Session not listed yet",
+                format!(
+                    "{} is not listed on {} yet",
+                    short(&request.session),
+                    request.machine
+                ),
+                cx,
+            );
             cx.notify();
         }
     }
@@ -148,7 +152,6 @@ impl Root {
         self.reveal(&machine, &id);
         // a newer choice replaces a request still waiting for its session.
         self.open = None;
-        self.notice = None;
         let key = (machine, id);
         let session = self.ensure_tab(key.clone(), client, cx);
         self.show_tab(&key);
@@ -193,7 +196,7 @@ impl Root {
                     if !root.tabs.contains(&key)
                         && let Some(error) = &settled.0
                     {
-                        root.notice = Some(error.clone());
+                        root.report("failed", "Could not fork session", error.clone(), cx);
                         root.tabs.push(key);
                     }
                     root.drop_hidden(None, cx);
@@ -289,7 +292,7 @@ impl Root {
             .as_ref()
             .map(|(m, id)| (m.as_str(), id.as_str()));
         let Some((machine, s)) = attention::next(&marked, current) else {
-            self.notice = Some("Nothing needs you".into());
+            self.report("info", "Nothing needs you", "", cx);
             cx.notify();
             return;
         };
@@ -400,7 +403,6 @@ impl Root {
         self.sync_focus(cx);
         self.session = None;
         self.drop_hidden(None, cx);
-        self.notice = None;
         cx.notify();
     }
 
@@ -454,6 +456,42 @@ impl Root {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn operation_feedback_stays_in_the_center_after_navigation(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            );
+            let mut session = super::super::fixture::session(0);
+            session.status = "idle".into();
+            root.machines = Ok(super::super::fixture::listing(std::iter::once(session)));
+            root
+        });
+        root.update(cx, |root, cx| {
+            let before = root.side_rows(None).0;
+            root.next_needing_you(cx);
+            assert_eq!(root.side_rows(None).0, before);
+            let (_, n) = root
+                .inbox
+                .read(cx)
+                .all()
+                .next()
+                .expect("feedback in center");
+            assert_eq!(n.title, "Nothing needs you");
+            assert!(!n.important());
+            root.show_projects(cx);
+            assert_eq!(
+                root.inbox.read(cx).all().count(),
+                1,
+                "navigation keeps history"
+            );
+        });
+    }
 
     #[gpui::test]
     fn local_startup_never_selects_a_remote_copy_or_prefix(cx: &mut TestAppContext) {

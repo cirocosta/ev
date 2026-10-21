@@ -70,8 +70,6 @@ pub struct Root {
     retained: HashMap<Key, Entity<SessionView>>,
     /// A session to open once a machine lists it.
     open: Option<Wanted>,
-    /// Why the last request to open a session failed.
-    notice: Option<String>,
     /// New sessions the servers still prepare, oldest first.
     setups: Vec<starting::Setup>,
     /// The view whose box takes the focus at the next frame.
@@ -305,7 +303,6 @@ impl Root {
                 prefix,
                 local: false,
             }),
-            notice: None,
             setups: Vec::new(),
             composer_focus: None,
             project_manager: None,
@@ -419,9 +416,15 @@ impl Root {
         } else {
             return self.settings_keep_open(close_window, cx);
         };
-        self.notice = Some(why.into());
+        self.report("failed", "Quit blocked", why, cx);
         cx.notify();
         true
+    }
+
+    /// Sends operation feedback to the notification surfaces, not the sidebar.
+    fn report(&self, kind: &str, title: &str, detail: impl Into<String>, cx: &mut Context<Self>) {
+        self.inbox
+            .update(cx, |inbox, cx| inbox.report(kind, title, detail.into(), cx));
     }
 
     pub fn has_dirty_files(&self, cx: &gpui::App) -> bool {

@@ -150,7 +150,7 @@ impl Root {
                 });
             }
             Ok(_) => (),
-            Err(e) => self.notice = Some(e),
+            Err(e) => self.report("failed", "Could not delete sessions", e, cx),
         }
         cx.notify();
     }
@@ -206,9 +206,11 @@ impl Root {
                 .is_some_and(|view| view.read(cx).file_blocks_close(cx))
         });
         if blocked {
-            self.notice = Some(
-                "Save or explicitly discard file drafts in the targeted sessions before deleting"
-                    .into(),
+            self.report(
+                "failed",
+                "Deletion blocked",
+                "Save or explicitly discard file drafts in the targeted sessions before deleting",
+                cx,
             );
         }
         blocked
@@ -273,7 +275,8 @@ impl Root {
         if let Some(failure) = failures.iter().find(|f| !f.dirty) {
             let _ = write!(notice, ". {}", failure.reason);
         }
-        self.notice = Some(notice);
+        let kind = if kept > 0 { "failed" } else { "finished" };
+        self.report(kind, "Session deletion", notice, cx);
         plan.targets.retain(|t| !removed.contains(&t.key));
         plan.dirty = failures
             .into_iter()
@@ -915,8 +918,8 @@ mod tests {
                 3
             );
             assert_eq!(
-                root.notice.as_deref(),
-                Some("Deleted 1 session; kept 3 sessions")
+                root.inbox.read(cx).all().next().unwrap().1.detail,
+                "Deleted 1 session; kept 3 sessions"
             );
             assert!(describe(retry).contains("Other sessions are still deleted"));
         });
@@ -956,9 +959,19 @@ mod tests {
             root
         });
         root.update(cx, |root, cx| {
+            let before = root.side_rows(None).0;
             root.prepare_delete(vec![("mac".into(), "child".into())], cx);
             assert!(root.deletion.is_none());
-            assert!(root.notice.as_ref().unwrap().contains("parent"));
+            let inbox = root.inbox.read(cx);
+            let (_, notice) = inbox.all().next().expect("deletion refusal in the center");
+            assert!(notice.detail.contains("parent"));
+            assert!(notice.important());
+            assert_eq!(inbox.unread(), 1);
+            assert_eq!(
+                root.side_rows(None).0,
+                before,
+                "feedback must not add a sidebar row"
+            );
         });
     }
 
@@ -996,7 +1009,16 @@ mod tests {
             root.prepare_delete(vec![key.clone()], cx);
             assert!(root.deletion.is_none());
             assert!(root.deletion.as_ref().is_none_or(|d| !d.running));
-            assert!(root.notice.as_ref().unwrap().contains("file drafts"));
+            assert!(
+                root.inbox
+                    .read(cx)
+                    .all()
+                    .next()
+                    .unwrap()
+                    .1
+                    .detail
+                    .contains("file drafts")
+            );
             root.retained.clear();
             root.prepare_delete(vec![key.clone()], cx);
             assert!(root.deletion.is_some());

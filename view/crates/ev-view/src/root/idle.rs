@@ -369,6 +369,29 @@ fn notifications_redraw_only_themselves() {
         "a waiting toast keeps drawing"
     );
     assert_eq!(toasts.read_with(cx, |t, _| t.len()), 1, "an approval stays");
+    inbox.update(cx, |inbox, cx| {
+        inbox.report(
+            "failed",
+            "Deletion blocked",
+            "Archive every subagent first".into(),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    toasts.update(cx, |_, cx| cx.notify());
+    assert_eq!(
+        toasts.read_with(cx, |t, _| t.len()),
+        2,
+        "local feedback toasts"
+    );
+    assert_eq!(
+        (
+            probe.read_with(cx, |p, _| p.0),
+            sidebar.read_with(cx, |s, _| s.renders)
+        ),
+        before,
+        "local feedback redrew the sidebar or the session"
+    );
 }
 
 /// Every choice is visible, even when the action row needs to wrap.

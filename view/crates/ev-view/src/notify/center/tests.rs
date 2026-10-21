@@ -137,6 +137,33 @@ fn virtualized_center_measures_compact_finished_rows(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn local_feedback_wraps_in_short_and_virtualized_centers(cx: &mut TestAppContext) {
+    for count in [0, WHOLE] {
+        let inbox = inbox(cx, crate::notify::fixture(count));
+        let key = inbox.update(cx, |inbox, cx| {
+            inbox.report("failed", "Could not delete sessions",
+                "Archive every subagent before deleting this tree. Save or explicitly discard file drafts before retrying.".into(), cx);
+            let (_, n) = inbox.all().next().unwrap();
+            assert_eq!(place("", n), "This window");
+            (String::new(), n.id.clone())
+        });
+        let (center, cx) = cx.add_window_view(|_, cx| Center::new(inbox.clone(), cx));
+        draw_center(cx);
+        center.update(cx, |center, _| {
+            assert!(center.rows.contains(&Row::Card(key.clone())));
+            if count > 0 {
+                assert!(center.list.item_count() > WHOLE);
+                let bounds = center
+                    .list
+                    .bounds_for_item(1)
+                    .expect("local feedback rendered");
+                assert!(bounds.size.height > px(66.), "full instructions must wrap");
+            }
+        });
+    }
+}
+
 #[test]
 fn metadata_keeps_project_and_machine() {
     assert_eq!(

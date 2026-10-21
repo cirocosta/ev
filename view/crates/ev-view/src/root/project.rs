@@ -39,8 +39,11 @@ impl Root {
             |m| placement.choices.iter().find(|c| c.machine == m),
         );
         let Some(choice) = choice.filter(|c| c.usable()).cloned() else {
-            self.notice = Some(
-                "No eligible server; refresh catalog or upgrade server (no cwd fallback)".into(),
+            self.report(
+                "failed",
+                "Could not start session",
+                "No eligible server; refresh catalog or upgrade server (no cwd fallback)",
+                cx,
             );
             cx.notify();
             return;
@@ -50,7 +53,12 @@ impl Root {
             return;
         };
         let Some(client) = self.client(&choice.machine) else {
-            self.notice = Some(format!("{} is not reachable", choice.machine));
+            self.report(
+                "failed",
+                "Could not start session",
+                format!("{} is not reachable", choice.machine),
+                cx,
+            );
             cx.notify();
             return;
         };
@@ -221,10 +229,13 @@ mod tests {
         cx.run_until_parked();
         task.join().unwrap();
         cx.run_until_parked();
-        root.update(cx, |root, _| {
+        root.update(cx, |root, cx| {
             assert_eq!(root.selected, Some(("mac".into(), id)));
             assert!(root.setups.is_empty());
-            assert!(root.notice.is_none(), "late progress says nothing");
+            assert!(
+                root.inbox.read(cx).all().next().is_none(),
+                "late progress says nothing"
+            );
         });
     }
 
@@ -259,7 +270,6 @@ mod tests {
         for mode in 0..3 {
             cx.update(|_, cx| {
                 root.update(cx, |root, cx| {
-                    root.notice = None;
                     if mode != 0 {
                         root.machines.as_mut().unwrap()[0]
                             .sessions
@@ -288,9 +298,9 @@ mod tests {
                         cx,
                     );
                     assert!(
-                        root.notice.is_none(),
+                        root.inbox.read(cx).all().next().is_none(),
                         "same-cwd new must not consult catalog: {:?}",
-                        root.notice
+                        root.inbox.read(cx).all().collect::<Vec<_>>()
                     );
                 });
             });
@@ -344,9 +354,12 @@ mod tests {
         for _ in 0..3 {
             cx.update(|_, cx| {
                 root.update(cx, |root, cx| {
-                    root.notice = None;
                     root.start_project("host/repo", Some("mac"), "/u/ws/pr-1".into(), cx);
-                    assert!(root.notice.is_none(), "{:?}", root.notice);
+                    assert!(
+                        root.inbox.read(cx).all().next().is_none(),
+                        "{:?}",
+                        root.inbox.read(cx).all().collect::<Vec<_>>()
+                    );
                 });
             });
             cx.run_until_parked();
@@ -409,7 +422,16 @@ mod tests {
                             .project = None;
                     }
                     root.start_project("host/repo", Some("xps"), String::new(), cx);
-                    assert!(root.notice.as_ref().unwrap().contains("No eligible server"));
+                    assert!(
+                        root.inbox
+                            .read(cx)
+                            .all()
+                            .next()
+                            .unwrap()
+                            .1
+                            .detail
+                            .contains("No eligible server")
+                    );
                     assert!(root.setups.is_empty());
                 }
             });

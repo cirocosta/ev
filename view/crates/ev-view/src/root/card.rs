@@ -291,7 +291,12 @@ impl Root {
                 match result {
                     Ok(()) => root.applied(&key, &act, cx),
                     Err(err) => {
-                        root.notice = Some(format!("Could not {}: {err}", verb(&act)));
+                        root.report(
+                            "failed",
+                            "Session action failed",
+                            format!("Could not {}: {err}", verb(&act)),
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
