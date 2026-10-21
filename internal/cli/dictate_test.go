@@ -17,7 +17,7 @@ func TestDictationIsExplicitLocalHelper(t *testing.T) {
 			"test",
 		)
 		if code != 1 || out.Len() != 0 ||
-			!strings.Contains(stderr.String(), "hold left Option+Space") {
+			!strings.Contains(stderr.String(), "hold left Option-Space") {
 			t.Fatalf(
 				"args %v: code %d, stdout %q, stderr %q",
 				args,

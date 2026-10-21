@@ -13,12 +13,17 @@ import (
 // dictate is a local helper, never a request to the selected session's server.
 func (a *app) dictate(ctx context.Context, args []string) error {
 	if !slices.Equal(args, []string{"--stdio"}) {
-		return errors.New("dictation is started by ev-view; hold left Option+Space in its composer")
+		return errors.New("dictation is started by ev-view; hold left Option-Space in its composer")
 	}
-	client := &transcription.Client{Auth: dictationTokens{
-		llm.NewCodexCredentials(a.paths.ConfigDir, a.paths.CodexHome),
-	}}
-	return dictate.Run(ctx, a.io.In, a.io.Out, client)
+	// EV_VOICE_INPUT plays a WAV file instead of the microphone, and
+	// EV_DICTATION_URL names a loopback fake service, as voice tests do.
+	client := &transcription.Client{
+		Auth: dictationTokens{
+			llm.NewCodexCredentials(a.paths.ConfigDir, a.paths.CodexHome),
+		},
+		Endpoint: a.io.Getenv("EV_DICTATION_URL"),
+	}
+	return dictate.Run(ctx, a.io.In, a.io.Out, client, a.io.Getenv("EV_VOICE_INPUT"))
 }
 
 type dictationTokens struct{ codex *llm.CodexCredentials }

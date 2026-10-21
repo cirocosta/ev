@@ -23,10 +23,13 @@ type event struct {
 	Text  string   `json:"text"`
 	Error string   `json:"error,omitempty"`
 	Level *float64 `json:"level,omitempty"`
+	// Source says what ready listens to: "microphone" or "file".
+	Source string `json:"source,omitempty"`
 }
 
 type dependencies struct {
 	open                          func() (audio.Capture, error)
+	source                        string
 	stream                        func(context.Context, <-chan transcription.Audio, func(string)) (string, error)
 	startup, recording, finishing time.Duration
 }
@@ -34,11 +37,23 @@ type dependencies struct {
 // Run speaks NDJSON to the viewer. A finish line drains accepted audio and
 // requests a confirmed final transcript. EOF or cancel aborts without a final.
 // The caller owns stdin; this short-lived process exits after a terminal event.
-func Run(ctx context.Context, in io.Reader, out io.Writer, client *transcription.Client) error {
-	return run(ctx, in, out, dependencies{
-		open: audio.OpenCapture, stream: client.Stream,
+// A non-empty input is a WAV file that plays as the microphone, for tests.
+func Run(
+	ctx context.Context,
+	in io.Reader,
+	out io.Writer,
+	client *transcription.Client,
+	input string,
+) error {
+	deps := dependencies{
+		open: audio.OpenCapture, source: "microphone", stream: client.Stream,
 		startup: startupLimit, recording: recordLimit, finishing: finishLimit,
-	})
+	}
+	if input != "" {
+		deps.open = func() (audio.Capture, error) { return audio.OpenCaptureFile(input) }
+		deps.source = "file"
+	}
+	return run(ctx, in, out, deps)
 }
 
 func run(ctx context.Context, in io.Reader, out io.Writer, deps dependencies) error {
@@ -52,7 +67,7 @@ func run(ctx context.Context, in io.Reader, out io.Writer, deps dependencies) er
 	}
 	stop := newStopper(capture)
 	defer stop.start()
-	if err := encode(event{Type: "ready"}); err != nil {
+	if err := encode(event{Type: "ready", Source: deps.source}); err != nil {
 		return err
 	}
 	updates := newUpdates()

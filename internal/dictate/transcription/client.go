@@ -44,8 +44,10 @@ type TokenSource interface {
 // Websocket connections do not use HTTP redirects, cookies, or RoundTripper
 // implementations.
 type Client struct {
-	Auth     TokenSource
-	endpoint string
+	Auth TokenSource
+	// Endpoint replaces the service with a loopback ws:// or wss:// URL,
+	// for tests; any other address is refused.
+	Endpoint string
 }
 
 // Stream starts on the first audio frame and finishes when audio closes and the
@@ -104,15 +106,15 @@ func nextAudio(ctx context.Context, audio <-chan Audio) (Audio, bool, error) {
 }
 
 func (c *Client) address() (string, error) {
-	if c.endpoint == "" {
+	if c.Endpoint == "" {
 		return endpoint, nil
 	}
-	u, err := url.Parse(c.endpoint)
+	u, err := url.Parse(c.Endpoint)
 	if err != nil || u.User != nil || (u.Scheme != "ws" && u.Scheme != "wss") ||
 		!loopback(u.Hostname()) {
 		return "", errors.New("invalid dictation test endpoint")
 	}
-	return c.endpoint, nil
+	return c.Endpoint, nil
 }
 
 func (c *Client) connect(ctx context.Context) (*websocket.Conn, error) {

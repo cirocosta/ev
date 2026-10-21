@@ -35,7 +35,7 @@ func fixture(t *testing.T, handler func(*websocket.Conn)) *Client {
 		}, Handler: handler},
 	)
 	t.Cleanup(server.Close)
-	return &Client{Auth: authStub{}, endpoint: "ws" + strings.TrimPrefix(server.URL, "http")}
+	return &Client{Auth: authStub{}, Endpoint: "ws" + strings.TrimPrefix(server.URL, "http")}
 }
 
 func sendEvent(c *websocket.Conn, seq int, kind, id, text string, revision int) {
@@ -198,7 +198,7 @@ func TestEmptyAndValidation(t *testing.T) {
 			t.Fatal("accepted invalid frame")
 		}
 	}
-	client := &Client{Auth: authStub{}, endpoint: "ws://example.com"}
+	client := &Client{Auth: authStub{}, Endpoint: "ws://example.com"}
 	if _, e := client.Stream(context.Background(), frames(), nil); e == nil {
 		t.Fatal("accepted credential destination")
 	}
