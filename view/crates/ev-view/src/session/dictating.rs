@@ -9,7 +9,6 @@ use gpui::{
     AnyElement, Context, Entity, Focusable, IntoElement, ParentElement, Styled, Subscription, Task,
     Window, div, prelude::*, px,
 };
-use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -22,9 +21,7 @@ pub(super) struct Active {
     generation: u64,
     helper: dictation::Helper,
     phase: Phase,
-    started: Instant,
-    level: f32,
-    _poll: Task<()>,
+    _woken: Task<()>,
     _lifecycle: [Subscription; 2],
 }
 
@@ -91,7 +88,7 @@ impl SessionView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        helper: impl FnOnce() -> dictation::Helper,
+        helper: impl FnOnce() -> (dictation::Helper, async_channel::Receiver<()>),
     ) {
         if self.dictation.is_some() {
             return;
@@ -124,26 +121,17 @@ impl SessionView {
                 }
             }),
         ];
-        let poll = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(33))
-                    .await;
-                let keep = this
-                    .update(cx, |view, cx| view.poll_dictation(generation, cx))
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
-            }
+        // the helper's threads wake this view when frames arrive; the
+        // helper itself bounds each phase, so nothing here polls.
+        let (helper, woken) = helper();
+        let woken = crate::feed::deliver(woken, cx, move |view, (), cx| {
+            view.dictation_woke(generation, cx);
         });
         self.dictation = Some(Active {
             generation,
-            helper: helper(),
+            helper,
             phase: Phase::Starting,
-            started: Instant::now(),
-            level: 0.,
-            _poll: poll,
+            _woken: woken,
             _lifecycle: lifecycle,
         });
         self.slash.items = None;
@@ -161,7 +149,6 @@ impl SessionView {
             Phase::Recording => {
                 let active = self.dictation.as_mut().unwrap();
                 active.phase = Phase::Finishing;
-                active.started = Instant::now();
                 active.helper.finish();
                 self.panes.box_changed();
                 cx.notify();
@@ -180,7 +167,9 @@ impl SessionView {
         cx.notify();
     }
 
-    fn poll_dictation(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+    /// Takes what the helper sent since the last wake; false once this
+    /// dictation is over.
+    fn dictation_woke(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
         let Some(active) = self
             .dictation
             .as_mut()
@@ -196,27 +185,27 @@ impl SessionView {
         let phase = active.phase;
         if updates.ready && active.phase == Phase::Starting {
             active.phase = Phase::Recording;
-            active.started = Instant::now();
         }
         if updates.finishing && active.phase == Phase::Recording {
             active.phase = Phase::Finishing;
-            active.started = Instant::now();
         }
-        let changed = active.phase != phase || updates.preview.is_some() || updates.level.is_some();
+        let changed = active.phase != phase || updates.preview.is_some();
         if let Some(text) = updates.preview {
             self.editor.update(cx, |editor, cx| {
                 editor.preview_dictation(generation, &text, cx);
             });
         }
-        if let Some(level) = updates.level {
-            active.level = level;
+        // the level moves the voice's meter, which draws over the window,
+        // so it redraws neither this view nor the box.
+        if let Some(level) = updates.level
+            && let Some(hub) = self.hub().cloned()
+        {
+            hub.update(cx, |voice, cx| voice.dictation_level(level, cx));
         }
         if let Some(result) = updates.terminal {
             self.dictation_result(generation, result, cx);
             return false;
         }
-        // keep watchdogs running even when the helper has no telemetry.
-        self.dictation_timeout(cx);
         if changed {
             self.panes.box_changed();
             cx.notify();
@@ -243,87 +232,79 @@ impl SessionView {
             }
             result => {
                 self.cancel_dictation(cx);
-                self.notice = Some(
-                    result
-                        .err()
-                        .unwrap_or_else(|| "Dictation ended unexpectedly. Try again.".into()),
-                );
+                self.notice = Some(result.err().map_or_else(
+                    || "Dictation ended unexpectedly. Try again.".into(),
+                    |error| crate::cards::capitalize(error.trim()),
+                ));
             }
         }
         self.panes.box_changed();
         cx.notify();
     }
 
-    fn dictation_timeout(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = &self.dictation else {
-            return;
-        };
-        let elapsed = active.started.elapsed();
-        match active.phase {
-            Phase::Starting if elapsed > Duration::from_secs(10) => {
-                self.cancel_dictation(cx);
-                self.notice =
-                    Some("Microphone did not start. Check microphone access and try again.".into());
-            }
-            Phase::Recording if elapsed > Duration::from_secs(60) => self.release_dictation(cx),
-            Phase::Finishing if elapsed > Duration::from_secs(15) => {
-                self.cancel_dictation(cx);
-                self.notice = Some("Dictation could not finish in time. Try again.".into());
-            }
-            _ => {}
-        }
+    pub(crate) fn dictating(&self) -> bool {
+        self.dictation.is_some()
     }
 
-    pub(super) fn dictation_bar(&self, view: &Entity<Self>) -> Option<AnyElement> {
+    /// The bar in place of the voice's while dictating, drawn like it:
+    /// the microphone's level on the voice's meter, what happens, Cancel.
+    pub(super) fn dictation_bar(&self, view: &Entity<Self>, cx: &gpui::App) -> Option<AnyElement> {
         if !cfg!(target_os = "macos") {
             return None;
         }
         let active = self.dictation.as_ref()?;
-        let label = match active.phase {
-            Phase::Starting => "Starting microphone...",
-            Phase::Recording => "Listening - release to finish",
-            Phase::Finishing => "Finishing dictation...",
+        let (word, hint) = match active.phase {
+            Phase::Starting => ("Starting microphone", None),
+            Phase::Recording => ("Listening", Some("release to finish")),
+            Phase::Finishing => ("Finishing", None),
         };
-        let view = view.clone();
+        let meter = self.hub().map(|hub| {
+            div()
+                .ml_2()
+                .child(crate::voice::mic_slot(&hub.read(cx).meter.read(cx).slot))
+        });
+        let cancel = {
+            let view = view.clone();
+            crate::voice::quiet_button("dictation-cancel", "Cancel", theme::text())
+                .on_click(move |_, _, cx| view.update(cx, Self::cancel_dictation))
+        };
         Some(
             div()
                 .id("dictation-status")
+                .h(px(30.))
                 .mb_1p5()
                 .px_2()
-                .py_1()
                 .flex()
                 .items_center()
-                .gap_2()
                 .rounded(px(8.))
                 .bg(theme::fade(theme::bubble(), 0.6))
-                .text_xs()
-                .child(icons::icon(Icon::Mic, 13., theme::text()))
+                .text_size(px(12.5))
+                .child(icons::icon(Icon::Mic, 13., theme::muted()))
+                .children(meter)
                 .child(
                     div()
+                        .ml_2()
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .children((0_u8..8).map(|i| {
+                        .min_w_0()
+                        .child(
                             div()
-                                .w(px(3.))
-                                .h(px(5. + f32::from(i) * 1.4))
-                                .rounded(px(2.))
-                                .bg(if active.level * 8. > f32::from(i) {
-                                    theme::text()
-                                } else {
-                                    theme::faint()
-                                })
+                                .flex_none()
+                                .text_color(theme::text())
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(word),
+                        )
+                        .children(hint.map(|hint| {
+                            div()
+                                .ml_1p5()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme::faint())
+                                .child(hint)
                         })),
                 )
-                .child(div().flex_1().text_color(theme::text()).child(label))
-                .child(
-                    div()
-                        .id("dictation-cancel")
-                        .cursor_pointer()
-                        .text_color(theme::muted())
-                        .child("Cancel (Esc)")
-                        .on_click(move |_, _, cx| view.update(cx, Self::cancel_dictation)),
-                )
+                .child(div().flex_1())
+                .child(cancel)
                 .into_any_element(),
         )
     }
@@ -365,7 +346,7 @@ mod tests {
                     .update(cx, |editor, cx| editor.set_text("original", cx));
                 window.activate_window();
                 view.focus_box(window, cx);
-                view.start_dictation_with(window, cx, || helper);
+                view.start_dictation_with(window, cx, || (helper, async_channel::bounded(1).1));
                 assert!(view.dictation.is_some());
             });
         });
@@ -373,12 +354,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn active_poll_notification_measurement(cx: &mut TestAppContext) {
+    fn only_preview_and_phase_wakes_redraw_the_session(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let output = begin(&view, cx);
         view.update(cx, |view, cx| {
             output.lock().unwrap().ready = true;
-            view.poll_dictation(view.dictation_generation, cx);
+            view.dictation_woke(view.dictation_generation, cx);
         });
         cx.run_until_parked();
         let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -396,56 +377,49 @@ mod tests {
                     }
                 }
                 view.update(cx, |view, cx| {
-                    assert!(view.poll_dictation(view.dictation_generation, cx));
+                    assert!(view.dictation_woke(view.dictation_generation, cx));
                 });
                 cx.run_until_parked();
                 cx.update(|window, cx| window.draw(cx).clear());
             }
-            eprintln!(
-                "active polls: {mode}: {} notifications / 12 polls",
-                notifications.get()
-            );
             assert_eq!(
                 notifications.get(),
-                if mode == "empty" { 0 } else { 12 },
+                // levels move the voice's meter over the window instead.
+                if mode == "preview" { 12 } else { 0 },
                 "{mode}"
             );
         }
     }
 
     #[gpui::test]
-    fn silent_helper_watchdogs_still_notify(cx: &mut TestAppContext) {
+    fn a_wake_delivers_helper_updates_without_polling(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
-        for phase in [Phase::Starting, Phase::Recording, Phase::Finishing] {
-            begin(&view, cx);
-            cx.run_until_parked();
-            let notifications = std::rc::Rc::new(std::cell::Cell::new(0));
-            let count = notifications.clone();
-            let _observe =
-                cx.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+        let (helper, output) = dictation::Helper::fixture();
+        let (wake, woken) = async_channel::bounded(1);
+        cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                let active = view.dictation.as_mut().unwrap();
-                active.phase = phase;
-                active.started = Instant::now().checked_sub(Duration::from_secs(61)).unwrap();
-                assert_eq!(
-                    view.poll_dictation(view.dictation_generation, cx),
-                    phase == Phase::Recording
-                );
-                if phase == Phase::Recording {
-                    assert!(
-                        view.dictation
-                            .as_ref()
-                            .is_some_and(|a| a.phase == Phase::Finishing)
-                    );
-                } else {
-                    assert!(view.notice.is_some());
-                    assert_eq!(view.editor.read(cx).text(), "original");
-                }
+                view.editor
+                    .update(cx, |editor, cx| editor.set_text("original", cx));
+                window.activate_window();
+                view.focus_box(window, cx);
+                view.start_dictation_with(window, cx, || (helper, woken));
             });
-            cx.run_until_parked();
-            assert!(notifications.get() > 0, "silent watchdog did not notify");
-            view.update(cx, SessionView::cancel_dictation);
+        });
+        {
+            let mut output = output.lock().unwrap();
+            output.ready = true;
+            output.preview = Some(" spoken".into());
         }
+        wake.try_send(()).unwrap();
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert!(
+                view.dictation
+                    .as_ref()
+                    .is_some_and(|a| a.phase == Phase::Recording)
+            );
+            assert_eq!(view.editor.read(cx).text(), "original spoken");
+        });
     }
 
     #[gpui::test]
@@ -457,7 +431,7 @@ mod tests {
             view.release_dictation(cx);
             output.lock().unwrap().ready = true;
             output.lock().unwrap().terminal = Some(Ok("late words".into()));
-            assert!(!view.poll_dictation(generation, cx));
+            assert!(!view.dictation_woke(generation, cx));
             assert!(view.dictation.is_none());
             assert_eq!(view.editor.read(cx).text(), "original");
         });
@@ -474,7 +448,7 @@ mod tests {
                 output.ready = true;
                 output.preview = Some(" spoken".into());
             }
-            assert!(view.poll_dictation(generation, cx));
+            assert!(view.dictation_woke(generation, cx));
             assert_eq!(view.editor.read(cx).text(), "original spoken");
             view.send(false, true, cx);
             view.send(true, true, cx);
@@ -490,7 +464,7 @@ mod tests {
                     .is_some_and(|a| a.phase == Phase::Finishing)
             );
             output.lock().unwrap().terminal = Some(Ok(" final".into()));
-            assert!(!view.poll_dictation(generation, cx));
+            assert!(!view.dictation_woke(generation, cx));
             assert_eq!(view.editor.read(cx).text(), "original final");
             assert!(view.dictation.is_none());
         });
@@ -503,10 +477,10 @@ mod tests {
         view.update(cx, |view, cx| {
             let generation = view.dictation_generation;
             output.lock().unwrap().preview = Some(" provisional".into());
-            view.poll_dictation(generation, cx);
+            view.dictation_woke(generation, cx);
             output.lock().unwrap().terminal =
                 Some(Err("Microphone disconnected. Try again.".into()));
-            assert!(!view.poll_dictation(generation, cx));
+            assert!(!view.dictation_woke(generation, cx));
             assert_eq!(view.editor.read(cx).text(), "original");
             assert!(
                 view.notice
@@ -519,7 +493,7 @@ mod tests {
         view.update(cx, |view, cx| {
             let generation = view.dictation_generation;
             output.lock().unwrap().preview = Some(" provisional".into());
-            view.poll_dictation(generation, cx);
+            view.dictation_woke(generation, cx);
             let input = ev_protocol::Input {
                 id: "failed".into(),
                 text: "failed send".into(),
@@ -529,7 +503,7 @@ mod tests {
             let restored = crate::composer::stack(&input.text, view.editor.read(cx).draft_text());
             view.set_box(&restored, cx);
             output.lock().unwrap().terminal = Some(Ok("late words".into()));
-            assert!(!view.poll_dictation(generation, cx));
+            assert!(!view.dictation_woke(generation, cx));
             assert_eq!(view.editor.read(cx).text(), "failed send\noriginal");
         });
     }
@@ -581,7 +555,7 @@ mod lifecycle_tests {
                 view.update(cx, |view, cx| {
                     view.editor
                         .update(cx, |editor, cx| editor.set_text("original", cx));
-                    view.start_dictation_with(window, cx, || helper);
+                    view.start_dictation_with(window, cx, || (helper, async_channel::bounded(1).1));
                     assert!(view.dictation.is_some());
                 });
             });
@@ -608,7 +582,7 @@ mod lifecycle_tests {
             let output = super::tests::begin(&view, cx);
             view.update(cx, |view, cx| {
                 output.lock().unwrap().ready = true;
-                view.poll_dictation(view.dictation_generation, cx);
+                view.dictation_woke(view.dictation_generation, cx);
             });
             cx.update(|window, cx| window.draw(cx).clear());
             if option_first {
@@ -654,12 +628,15 @@ mod lifecycle_tests {
         cx.update(|window, cx| window.draw(cx).clear());
         view.read_with(cx, |view, _| assert!(view.dictation.is_none()));
         for phase in [Phase::Starting, Phase::Finishing] {
-            super::tests::begin(&view, cx);
+            let output = super::tests::begin(&view, cx);
             view.update(cx, |view, cx| {
-                let active = view.dictation.as_mut().unwrap();
-                active.phase = phase;
-                active.started = Instant::now().checked_sub(Duration::from_secs(20)).unwrap();
-                assert!(!view.poll_dictation(view.dictation_generation, cx));
+                view.dictation.as_mut().unwrap().phase = phase;
+                // the helper's supervisor reports a phase that outlived its
+                // backstop as an error.
+                output.lock().unwrap().terminal = Some(Err(
+                    "Dictation timed out. Check microphone access and try again.".into(),
+                ));
+                assert!(!view.dictation_woke(view.dictation_generation, cx));
                 assert!(
                     view.notice.as_ref().unwrap().contains("try again")
                         || view.notice.as_ref().unwrap().contains("Try again")
@@ -670,7 +647,7 @@ mod lifecycle_tests {
         super::tests::begin(&view, cx);
         view.update(cx, |view, cx| {
             view.transcript.state.closed = true;
-            assert!(!view.poll_dictation(view.dictation_generation, cx));
+            assert!(!view.dictation_woke(view.dictation_generation, cx));
             assert_eq!(view.editor.read(cx).text(), "original");
         });
     }
@@ -686,7 +663,7 @@ mod lifecycle_tests {
                 output.finishing = true;
                 output.terminal = Some(Ok(" at cap".into()));
             }
-            assert!(!view.poll_dictation(view.dictation_generation, cx));
+            assert!(!view.dictation_woke(view.dictation_generation, cx));
             assert_eq!(view.editor.read(cx).text(), "original at cap");
         });
         let output = super::tests::begin(&view, cx);
@@ -696,9 +673,28 @@ mod lifecycle_tests {
                 output.ready = true;
                 output.terminal = Some(Ok("unconfirmed".into()));
             }
-            assert!(!view.poll_dictation(view.dictation_generation, cx));
+            assert!(!view.dictation_woke(view.dictation_generation, cx));
             assert_eq!(view.editor.read(cx).text(), "original");
             assert!(view.notice.as_ref().unwrap().contains("unexpectedly"));
+        });
+    }
+
+    #[gpui::test]
+    fn the_level_moves_the_voice_meter_alone(cx: &mut TestAppContext) {
+        let voice = cx.new(crate::voice::Voice::offline);
+        cx.update(|cx| cx.set_global(crate::voice::VoiceHub(voice.clone())));
+        let (view, cx) = super::tests::session(cx);
+        let output = super::tests::begin(&view, cx);
+        view.update(cx, |view, cx| {
+            output.lock().unwrap().level = Some(0.1);
+            view.dictation_woke(view.dictation_generation, cx);
+        });
+        voice.read_with(cx, |voice, _| {
+            assert!(
+                voice.levels.get().mic > 0.,
+                "speech-level RMS shows on the meter"
+            );
+            assert_eq!(voice.levels.get().out, 0.);
         });
     }
 

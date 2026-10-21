@@ -60,9 +60,18 @@ const SHAPE: [f32; 4] = [0.6, 1.0, 0.85, 0.5];
 
 /// An empty box of the meter's size that records where it is drawn.
 pub fn slot(slot: &Slot) -> impl IntoElement + use<> {
+    slot_of(slot, WIDTH)
+}
+
+/// The slot of the microphone's group alone, for dictation.
+pub fn mic_slot(slot: &Slot) -> impl IntoElement + use<> {
+    slot_of(slot, GROUP)
+}
+
+fn slot_of(slot: &Slot, width: f32) -> impl IntoElement + use<> {
     let slot = slot.clone();
     div()
-        .w(px(WIDTH))
+        .w(px(width))
         .h(px(HEIGHT))
         .flex_none()
         .child(canvas(move |bounds, _, _| slot.set(Some(bounds)), |_, (), _, _| {}).size_full())
@@ -74,6 +83,9 @@ pub struct Meter {
     /// Whether the window shows the session the voice is on, which the
     /// root sets as it draws.
     pub visible: Rc<Cell<bool>>,
+    /// Whether it draws the microphone alone, as dictation does, which
+    /// the root sets as it draws.
+    pub single: Rc<Cell<bool>>,
     animating: bool,
     muted: Rc<Cell<bool>>,
     start: Instant,
@@ -87,6 +99,7 @@ impl Meter {
             levels,
             slot: Rc::new(Cell::new(None)),
             visible: Rc::new(Cell::new(false)),
+            single: Rc::new(Cell::new(false)),
             animating: false,
             muted: Rc::new(Cell::new(false)),
             start: Instant::now(),
@@ -116,6 +129,7 @@ impl Render for Meter {
             self.muted.clone(),
             self.start,
         );
+        let single = self.single.get();
         let bars = canvas(
             |_, _, _| {},
             move |_, (), window, _| {
@@ -132,6 +146,9 @@ impl Render for Meter {
                 };
                 let left = bounds.origin.x;
                 paint_group(window, bounds, left, mic, t, mic_color);
+                if single {
+                    return;
+                }
                 paint_group(
                     window,
                     bounds,

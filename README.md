@@ -884,7 +884,7 @@ its call. Flame graph adds the same time up by what ran.
 
 ### Dictation
 
-On macOS, focus the message box and hold **left Option+Space** to dictate.
+On macOS, focus the message box and hold **left Option-Space** to dictate.
 Wait for **Listening**, then speak. Provisional words appear underlined in
 place of the current selection, or at the cursor. Release either key to
 finish; after **Finishing**, the confirmed text is an ordinary editable
@@ -1140,7 +1140,7 @@ navigation remains available in both flows.
 | Cmd-Shift-C | show or hide Changes |
 | Cmd-Shift-I | show or hide the inspector (View menu) |
 | Cmd-Shift-V | start or end voice on the open session (View menu) |
-| Hold left Option+Space | dictate into the message box on macOS; release either key to finish |
+| Hold left Option-Space | dictate into the message box on macOS; release either key to finish |
 | Enter | send, or run the highlighted command |
 | Shift-Enter | new line |
 | Cmd-Enter | queue for the next turn; in a comment, add it |

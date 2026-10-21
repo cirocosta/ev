@@ -153,7 +153,7 @@ fn problem_row(hub: &Entity<Voice>, text: &str, retry: Box<dyn Fn(&mut App)>) ->
 
 /// A small text button that fills under the pointer, its text turning
 /// `hover`.
-fn quiet_button(
+pub fn quiet_button(
     id: &'static str,
     label: &'static str,
     hover: gpui::Rgba,

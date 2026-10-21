@@ -41,7 +41,7 @@ impl SessionView {
         Some((hub, subscriptions))
     }
 
-    fn hub(&self) -> Option<&Entity<Voice>> {
+    pub(super) fn hub(&self) -> Option<&Entity<Voice>> {
         self.voice.as_ref().map(|(hub, _)| hub)
     }
 
