@@ -72,6 +72,7 @@ icons! {
     Bell => "bell",
     CircleX => "circle-x",
     CircleHelp => "circle-help",
+    Info => "info",
     WifiOff => "wifi-off",
     Wifi => "wifi",
     CheckCheck => "check-check",
