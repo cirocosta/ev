@@ -694,13 +694,12 @@ pub fn tool(
     if let Some(detail) = detail {
         line = line.child(div().ml_3().flex_none().text_xs().child(detail));
     }
-    // the card's id keeps its output's selection to this call.
-    let mut card = div()
-        .id(hashed("selection-item", key))
-        .flex()
-        .flex_col()
-        .child(line);
+    // the card's id keeps its output's selection to this call. a folded
+    // card holds only its line: a block lays that out cheaper than a
+    // flex column.
+    let mut card = div().id(hashed("selection-item", key)).child(line);
     if expanded && !shown.inline {
+        card = card.flex().flex_col();
         let more = view.clone();
         let show_all = move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
             more.update(cx, |v, cx| v.toggle_full(key, cx));
