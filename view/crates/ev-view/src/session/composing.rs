@@ -337,6 +337,11 @@ impl SessionView {
     }
 
     /// Replaces what the box holds, and suggests for it at once.
+    /// Writes `text` into the box, as the palette does for a command.
+    pub fn prefill(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.set_box(text, cx);
+    }
+
     pub(super) fn set_box(&mut self, text: &str, cx: &mut Context<Self>) {
         self.editor
             .update(cx, |editor, cx| editor.set_text(text, cx));

@@ -1,0 +1,401 @@
+//! Cmd-K: one box that finds sessions, commands, actions and machines.
+//! Nothing of it exists while it is closed; it reads the listing once
+//! when it opens and filters that copy as the reader types.
+
+use gpui::{
+    AnyElement, App, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
+    SharedString, Styled, Window, div, prelude::*, px,
+};
+
+use super::Root;
+use crate::editor::{Editor, EditorEvent};
+use crate::theme;
+
+/// How many matches show; the rest wait for a sharper query.
+const SHOWN: usize = 10;
+
+/// What a row of the palette does.
+#[derive(Clone)]
+pub(super) enum Target {
+    Session(super::Key),
+    /// A slash command, written into the open session's box.
+    Command(&'static str),
+    Action(std::rc::Rc<dyn gpui::Action>),
+    Machine(String),
+}
+
+#[derive(Clone)]
+pub(super) struct Item {
+    kind: &'static str,
+    label: SharedString,
+    detail: SharedString,
+    /// What the query matches: the label and detail, lowercased once.
+    key: String,
+    target: Target,
+}
+
+impl Item {
+    fn new(kind: &'static str, label: String, detail: String, target: Target) -> Self {
+        let key = format!("{label} {detail}").to_lowercase();
+        Self {
+            kind,
+            label: label.into(),
+            detail: detail.into(),
+            key,
+            target,
+        }
+    }
+}
+
+/// Whether the palette shows.
+pub(super) enum State {
+    Closed,
+    /// It opens at the next frame, which has the window it needs.
+    Wanted,
+    /// The palette and the root's subscription to it, held while it shows.
+    Open(Entity<Palette>, #[allow(dead_code)] gpui::Subscription),
+}
+
+impl State {
+    pub(super) fn is_open(&self) -> bool {
+        !matches!(self, State::Closed)
+    }
+}
+
+pub(super) enum PaletteEvent {
+    Run(Target),
+    Close,
+}
+
+pub(super) struct Palette {
+    items: Vec<Item>,
+    /// Indices of `items` that match the query, best first.
+    shown: Vec<usize>,
+    selected: usize,
+    query: Entity<Editor>,
+    _subscriptions: [gpui::Subscription; 2],
+}
+
+impl EventEmitter<PaletteEvent> for Palette {}
+
+impl Palette {
+    pub(super) fn new(items: Vec<Item>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let query = cx.new(|cx| {
+            let mut editor = Editor::new("Sessions, commands, machines", cx).single_line();
+            // up and down move the highlight instead of the cursor.
+            editor.set_suggesting(true);
+            editor
+        });
+        window.focus(&gpui::Focusable::focus_handle(query.read(cx), cx));
+        let keys = cx.subscribe(&query, |this: &mut Self, _, event, cx| match event {
+            EditorEvent::Send | EditorEvent::Queue | EditorEvent::Complete => this.run(cx),
+            EditorEvent::Interrupt => cx.emit(PaletteEvent::Close),
+            EditorEvent::Move(delta) => this.move_by(*delta, cx),
+            EditorEvent::Pasted => {}
+        });
+        let typed = cx.observe(&query, |this: &mut Self, query, cx| {
+            let text = query.read(cx).text().to_string();
+            this.filter(&text);
+            cx.notify();
+        });
+        let mut palette = Self {
+            items,
+            shown: Vec::new(),
+            selected: 0,
+            query,
+            _subscriptions: [keys, typed],
+        };
+        palette.filter("");
+        palette
+    }
+
+    fn filter(&mut self, query: &str) {
+        let query = query.trim().to_lowercase();
+        let mut scored: Vec<(u32, usize)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, item)| score(&item.key, &query).map(|s| (s, i)))
+            .collect();
+        // stable: equal scores keep the order sessions, commands, actions, machines.
+        scored.sort_by_key(|&(s, i)| (s, i));
+        self.shown = scored.into_iter().take(SHOWN).map(|(_, i)| i).collect();
+        self.selected = 0;
+    }
+
+    fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.shown.is_empty() {
+            return;
+        }
+        let n = self.shown.len().cast_signed();
+        self.selected = (self.selected.cast_signed() + delta)
+            .rem_euclid(n)
+            .cast_unsigned();
+        cx.notify();
+    }
+
+    fn run(&mut self, cx: &mut Context<Self>) {
+        if let Some(&i) = self.shown.get(self.selected) {
+            cx.emit(PaletteEvent::Run(self.items[i].target.clone()));
+        }
+    }
+
+    fn pick(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.selected = at;
+        self.run(cx);
+    }
+}
+
+/// How well `key` matches `query`, lower is better: a prefix, then a word
+/// start, then anywhere, then the letters in order. `None`: no match.
+fn score(key: &str, query: &str) -> Option<u32> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    if key.starts_with(query) {
+        return Some(0);
+    }
+    if let Some(at) = key.find(query) {
+        let word = key[..at].ends_with([' ', '/', '-', '_', '.']);
+        return Some(if word { 1 } else { 2 });
+    }
+    let mut rest = key.chars();
+    query
+        .chars()
+        .all(|q| q == ' ' || rest.any(|k| k == q))
+        .then_some(3)
+}
+
+impl Render for Palette {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = self.shown.iter().enumerate().map(|(row, &i)| {
+            let item = &self.items[i];
+            let selected = row == self.selected;
+            div()
+                .id(("palette-row", row))
+                .h(px(32.))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_3()
+                .rounded_md()
+                .when(selected, |r| r.bg(theme::selected()))
+                .hover(|r| r.bg(theme::hover()))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(row, cx)))
+                .child(
+                    div()
+                        .w(px(64.))
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme::faint())
+                        .child(item.kind),
+                )
+                .child(div().min_w_0().truncate().child(item.label.clone()))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(220.))
+                        .truncate()
+                        .text_xs()
+                        .text_color(theme::muted())
+                        .child(item.detail.clone()),
+                )
+        });
+        let empty = self.shown.is_empty().then(|| {
+            div()
+                .h(px(32.))
+                .px_3()
+                .flex()
+                .items_center()
+                .text_color(theme::muted())
+                .child("No matches")
+        });
+        let panel = div()
+            .id("palette")
+            .debug_selector(|| "palette".into())
+            .occlude()
+            .w(px(560.))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_lg()
+            .text_sm()
+            .text_color(theme::text())
+            .child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .font_weight(FontWeight::NORMAL)
+                    .child(crate::routines::input(&self.query, 28.)),
+            )
+            .child(
+                div()
+                    .p_1p5()
+                    .flex()
+                    .flex_col()
+                    .children(rows)
+                    .children(empty),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(88.))
+            .px_4()
+            .occlude()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Close)),
+            )
+            .child(panel.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            }))
+    }
+}
+
+impl Root {
+    /// The palette's rows: sessions newest first, then commands, actions
+    /// with their keys, and machines.
+    pub(super) fn palette_items(&self, cx: &App) -> Vec<Item> {
+        let mut items = Vec::new();
+        if let Ok(machines) = &self.machines {
+            for (machine, s) in super::listing::entries(machines) {
+                let title = s.display_title();
+                let title = if title.trim().is_empty() {
+                    crate::session::short(&s.id).to_string()
+                } else {
+                    title.to_string()
+                };
+                let dir = s.cwd.rsplit('/').next().unwrap_or_default();
+                let detail = format!("{dir} on {machine} {}", crate::session::short(&s.id));
+                let key = (machine.to_string(), s.id.clone());
+                items.push(Item::new("Session", title, detail, Target::Session(key)));
+            }
+        }
+        if self.session.is_some() {
+            for (name, detail) in crate::commands::catalog() {
+                items.push(Item::new(
+                    "Command",
+                    name.to_string(),
+                    detail.to_string(),
+                    Target::Command(name),
+                ));
+            }
+        }
+        for (name, key, action) in crate::shortcuts::actions(cx) {
+            items.push(Item::new(
+                "Action",
+                name.to_string(),
+                key,
+                Target::Action(action.into()),
+            ));
+        }
+        if let Ok(machines) = &self.machines {
+            for m in machines {
+                let state = if m.stale.is_some() || m.sessions.is_err() {
+                    "unavailable"
+                } else {
+                    "machine page"
+                };
+                items.push(Item::new(
+                    "Machine",
+                    m.server.machine.clone(),
+                    state.into(),
+                    Target::Machine(m.server.machine.clone()),
+                ));
+            }
+        }
+        items
+    }
+
+    /// Opens the palette at the next frame, which has the window it needs.
+    pub(super) fn toggle_palette(&mut self, cx: &mut Context<Self>) {
+        if self.palette.is_open() {
+            self.palette = State::Closed;
+            self.focus_composer(cx);
+        } else {
+            self.palette = State::Wanted;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn open_wanted_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.palette, State::Wanted) {
+            return;
+        }
+        let items = self.palette_items(cx);
+        let palette = cx.new(|cx| Palette::new(items, window, cx));
+        let events = cx.subscribe_in(&palette, window, Self::palette_event);
+        self.palette = State::Open(palette, events);
+    }
+
+    fn palette_event(
+        &mut self,
+        _: &Entity<Palette>,
+        event: &PaletteEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette = State::Closed;
+        match event {
+            PaletteEvent::Close => self.focus_composer(cx),
+            PaletteEvent::Run(Target::Session(key)) => {
+                if let Some(client) = self.client_for(&key.0) {
+                    self.navigate_session(key.0.clone(), key.1.clone(), client, cx);
+                    self.focus_composer(cx);
+                }
+            }
+            PaletteEvent::Run(Target::Command(name)) => {
+                if let Some(session) = &self.session {
+                    let text = format!("{name} ");
+                    session.update(cx, |view, cx| view.prefill(&text, cx));
+                }
+                self.focus_composer(cx);
+            }
+            PaletteEvent::Run(Target::Machine(name)) => self.show_machine(name, cx),
+            PaletteEvent::Run(Target::Action(action)) => {
+                self.focus_composer(cx);
+                window.dispatch_action(action.boxed_clone(), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The open palette, over everything else.
+    pub(super) fn palette_overlay(&self) -> Option<AnyElement> {
+        let State::Open(palette, _) = &self.palette else {
+            return None;
+        };
+        let palette = palette.clone();
+        Some(
+            gpui::deferred(div().absolute().inset_0().child(palette))
+                .with_priority(5)
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::score;
+
+    #[test]
+    fn prefixes_beat_words_beat_inner_text_beat_letters() {
+        let key = "fix sidebar order ev-pr-review on mac";
+        assert_eq!(score(key, "fix"), Some(0));
+        assert_eq!(score(key, "side"), Some(1));
+        assert_eq!(score(key, "debar"), Some(2));
+        assert_eq!(score(key, "fso"), Some(3));
+        assert_eq!(score(key, "zzz"), None);
+        assert_eq!(score(key, ""), Some(0));
+    }
+}

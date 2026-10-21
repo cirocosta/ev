@@ -35,6 +35,7 @@ fn label(key: &str) -> Cow<'static, str> {
         "cmd-shift-t" => "Cmd-Shift-T",
         "cmd-m" => "Cmd-M",
         "cmd-e" => "Cmd-E",
+        "cmd-k" => "Cmd-K",
         "enter" => "Enter",
         "cmd-enter" => "Cmd-Enter",
         "shift-enter" => "Shift-Enter",
