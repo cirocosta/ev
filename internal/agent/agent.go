@@ -48,6 +48,8 @@ type Host interface {
 	// conversation with the summary of compact, which the host completes
 	// with where the kept messages start.
 	Compacted(compact event.Compact, keep int) error
+	// CompactionAttempt persists request diagnostics before work continues.
+	CompactionAttempt(event.CompactAttempt) error
 }
 
 // Loop runs turns with one provider and tool set.
@@ -58,6 +60,9 @@ type Loop struct {
 	Session      string
 	// Window is the model's context size in tokens; zero never compacts.
 	Window int
+	// CompactAt overrides the automatic compaction threshold; zero uses
+	// 80% of the usable window.
+	CompactAt int
 	// Blob reads the attachments of user messages by ref.
 	Blob func(ref string) ([]byte, error)
 	// BeforeRequest restores requested context before estimation and after

@@ -216,19 +216,41 @@ func unique(models []string) []string {
 	return out
 }
 
-// window returns the context size of model from ~/.ev/models.json.
-func (p paths) window(model string) int {
+// contextBudget returns the raw window and compaction threshold. A zero
+// threshold keeps the native loop's existing 80%-of-usable policy.
+func (p paths) contextBudget(model string) (int, int) {
+	known := model == "gpt-6.1-sol" || model == "gpt-6-luna"
+	window := defaultWindow
+	if known {
+		window = 272000
+	}
 	var models []struct {
-		ID            string `json:"id"`
-		ContextTokens int    `json:"context_tokens"`
+		ID                string `json:"id"`
+		ContextTokens     int    `json:"context_tokens"`
+		AutoCompactTokens int    `json:"auto_compact_tokens"`
 	}
 	readJSON(filepath.Join(p.ConfigDir, "models.json"), &models)
+	var override int
 	for _, m := range models {
-		if m.ID == model && m.ContextTokens > 0 {
-			return m.ContextTokens
+		if m.ID != model {
+			continue
 		}
+		if m.ContextTokens > 0 {
+			window = m.ContextTokens
+		}
+		override = m.AutoCompactTokens
+		break
 	}
-	return defaultWindow
+	ceiling := (window - min(8192, window/4)) * 80 / 100
+	threshold := 0
+	if known {
+		ceiling = window * 90 / 100
+		threshold = ceiling
+	}
+	if override > 0 {
+		threshold = min(override, ceiling)
+	}
+	return window, threshold
 }
 
 // serverToken returns the token of remote clients, creating it once.

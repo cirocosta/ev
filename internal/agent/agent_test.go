@@ -53,6 +53,7 @@ type host struct {
 	records  []event.Message
 	summary  string
 	compacts []event.Compact
+	attempts []event.CompactAttempt
 }
 
 func (h *host) Text(string)                 {}
@@ -70,6 +71,11 @@ func (h *host) Record(
 }
 
 func (h *host) Approve(context.Context, llm.ToolCall, string) (bool, error) { return true, nil }
+
+func (h *host) CompactionAttempt(a event.CompactAttempt) error {
+	h.attempts = append(h.attempts, a)
+	return nil
+}
 
 func (h *host) Compacted(compact event.Compact, keep int) error {
 	h.summary = compact.Summary

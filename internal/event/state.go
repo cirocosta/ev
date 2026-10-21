@@ -82,6 +82,7 @@ var appliers = map[string]func(*State, Event) error{
 	TypeAnswer:         (*State).applyAnswer,
 	TypeTurnEnd:        (*State).applyTurnEnd,
 	TypeCompact:        (*State).applyCompact,
+	TypeCompactAttempt: (*State).applyCompactAttempt,
 	TypeClose:          (*State).applyClose,
 	TypeSettings:       (*State).applySettings,
 	TypeMeta:           (*State).applyMeta,

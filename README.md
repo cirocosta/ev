@@ -932,8 +932,53 @@ The native loop summarizes earlier messages when the conversation approaches
 its context limit. During compaction, the transcript shows the current phase,
 elapsed time, and attempt count, even when the turn is folded. ev allows up
 to three retries after transient failures (four attempts total), with a
-two-minute limit per attempt. Retrying repeats only the summary request,
+five-minute limit per attempt. Retrying repeats only the summary request,
 not completed tool calls.
+
+For the Codex models `gpt-6.1-sol` and `gpt-6-luna`, the default context
+window is 272,000 tokens and automatic compaction starts at an estimated
+244,800 tokens (90% of the raw window). ev uses an approximate request-size
+estimate, not an exact tokenizer or the provider's reported input usage.
+Other native models keep the existing policy: 80% of the usable window,
+after reserving the smaller of 8,192 tokens or one quarter of the raw window.
+Other Codex models without a configured window use 128,000 tokens.
+
+Override Codex model budgets in `~/.ev/models.json` (or `$EV_HOME/models.json`):
+
+```json
+[
+  {
+    "id": "gpt-6.1-sol",
+    "context_tokens": 272000,
+    "auto_compact_tokens": 220000
+  }
+]
+```
+
+Both fields are optional positive integers; zero or negative values leave the
+default unchanged. For the two models above, changing `context_tokens`
+recomputes the default threshold at 90% of that window. An explicit
+`auto_compact_tokens` is capped at that 90% limit; for other models it is
+capped at their existing 80%-of-usable limit. The server reads these budgets
+at the start of each turn; edits do not change a turn already running.
+These settings do not change Claude's external loop or router model budgets.
+
+New compactions write `compact.attempt` events to the session log before and
+after each summary request. Each record identifies the turn, operation start,
+attempt number, five-minute timeout, and request start. Finished attempts also
+record request timing, reported token usage, errors, and any scheduled retry.
+A scheduled retry does not prove that another request began. A start without a
+finish has an unknown outcome, for example after a server crash; recovery does
+not invent a result. These records contain no transcript or partial summary.
+
+When a summary commits, its `compact.call` totals span the whole operation:
+duration includes retries and backoffs, usage sums all reported attempts,
+`retries` counts requests after the first, and `retry_wait_ms` measures actual
+backoff time. `first_output_ms` is relative to the operation start and uses the
+first attempt that reported provider output; it does not necessarily mark
+visible summary text. Each attempt retains its own request-relative timing.
+Older logs did not capture outer compaction retries, so missing retry fields
+in those logs do not establish that only one request ran.
 
 If compaction fails, the turn shows the error and pauses automatic work.
 History, queued messages, and pending child results stay preserved, including

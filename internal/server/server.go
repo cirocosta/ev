@@ -29,7 +29,7 @@ import (
 
 // API is the version of this HTTP API. Clients refuse a server with
 // another one.
-const API = 6
+const API = 7
 
 // HeaderClient names the client that makes a request.
 const HeaderClient = "X-Ev-Client"

@@ -19,13 +19,14 @@ import (
 // transportHost is a quiet host with a fixed conversation.
 type transportHost struct{ messages []llm.Message }
 
-func (transportHost) Text(string)                        {}
-func (transportHost) Thinking()                          {}
-func (transportHost) Activity(string)                    {}
-func (transportHost) Record(event.Message) error         { return nil }
-func (h transportHost) Conversation() []llm.Message      { return h.messages }
-func (transportHost) Steer() (bool, error)               { return false, nil }
-func (transportHost) Compacted(event.Compact, int) error { return nil }
+func (transportHost) Text(string)                                  {}
+func (transportHost) Thinking()                                    {}
+func (transportHost) Activity(string)                              {}
+func (transportHost) Record(event.Message) error                   { return nil }
+func (h transportHost) Conversation() []llm.Message                { return h.messages }
+func (transportHost) Steer() (bool, error)                         { return false, nil }
+func (transportHost) Compacted(event.Compact, int) error           { return nil }
+func (transportHost) CompactionAttempt(event.CompactAttempt) error { return nil }
 
 func (transportHost) Approve(
 	context.Context,

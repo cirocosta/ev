@@ -86,8 +86,8 @@ func TestCompactionResumeIsAtomicAndIdempotent(t *testing.T) {
 }
 
 func TestCompactionProgressRestoresLiveAndClears(t *testing.T) {
-	s := newHarness(t).create(event.FullAccess)
-	h := &turn{s: s}
+	h := compactAttemptHost(t)
+	s := h.s
 	progress := event.CompactionProgress{Attempt: 2, Phase: "retrying", Error: "temporary"}
 	h.Compaction(progress)
 	sub, err := s.Subscribe(0, "")

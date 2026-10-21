@@ -796,7 +796,8 @@ func durable(kind string) bool {
 		event.TypeAnswer,
 		event.TypeMeta,
 		event.TypeMemory,
-		event.TypeDelegation:
+		event.TypeDelegation,
+		event.TypeCompactAttempt:
 		return true
 	}
 	return false

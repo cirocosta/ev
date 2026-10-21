@@ -47,7 +47,11 @@ func (l *Loop) compact(ctx context.Context, h Host, usage *llm.Usage, force bool
 	usable := l.Window - min(8192, l.Window/4)
 	replay, _ := l.Provider.(replaySizer)
 	before := estimate(request, replay)
-	if !force && before*100 < usable*compactPercent {
+	threshold := l.CompactAt
+	if threshold <= 0 {
+		threshold = (usable*compactPercent + 99) / 100
+	}
+	if !force && before < threshold {
 		return nil
 	}
 	keep := keepFrom(request.Messages, usable*keepPercent/100, replay)
@@ -63,14 +67,11 @@ func (l *Loop) compact(ctx context.Context, h Host, usage *llm.Usage, force bool
 	response, err := l.summarize(ctx, h, usage, llm.Request{
 		Session: request.Session, Instructions: summaryInstructions,
 		Messages: []llm.Message{{Role: llm.User, Text: transcript(old)}}, SingleAttempt: true,
-	})
+	}, start)
 	if err != nil {
 		return err
 	}
 	summary := strings.TrimSpace(response.Message.Text)
-	if summary == "" || len(response.Message.ToolCalls) != 0 {
-		return fmt.Errorf("%w: the model returned no complete summary", ErrCompaction)
-	}
 	after := request
 	after.Messages = append(
 		[]llm.Message{{Role: llm.Assistant, Text: summary}},
@@ -205,26 +206,37 @@ func (l *Loop) summarize(
 	h Host,
 	usage *llm.Usage,
 	request llm.Request,
+	started time.Time,
 ) (llm.Response, error) {
-	progress := event.CompactionProgress{Started: time.Now()}
+	progress := event.CompactionProgress{Started: started}
+	var totals summaryTotals
 	for attempt := 1; ; attempt++ {
 		progress.Attempt, progress.Phase, progress.RetryAt = attempt, "summarizing", time.Time{}
+		progress.Error = ""
 		reportCompaction(h, progress)
-		response, err := l.summaryAttempt(ctx, request)
+		response, err := l.recordedSummaryAttempt(ctx, h, request, progress)
 		usage.Add(response.Usage)
-		switch {
-		case ctx.Err() != nil:
-			return response, ctx.Err()
-		case err == nil:
+		totals.add(attempt, response)
+		response.Usage, response.Stats = totals.usage, totals.stats
+		if ctx.Err() != nil {
+			return response, errors.Join(ctx.Err(), err)
+		}
+		if err == nil {
 			return response, nil
-		case attempt == compactAttempts || !llm.Transient(err):
+		}
+		var recording *summaryRecordError
+		if errors.As(err, &recording) || attempt == compactAttempts || !llm.Transient(err) {
 			return response, fmt.Errorf("%w: %w", ErrCompaction, err)
 		}
 		delay := compactBackoff << (attempt - 1)
 		progress.Phase, progress.Error = "retrying", err.Error()
 		progress.RetryAt = time.Now().Add(delay)
 		reportCompaction(h, progress)
-		if err := compactWait(ctx, delay); err != nil {
+		waited := time.Now()
+		err = compactWait(ctx, delay)
+		totals.stats.RetryWait += time.Since(waited)
+		if err != nil {
+			response.Stats = totals.stats
 			return response, err
 		}
 	}
@@ -247,5 +259,13 @@ func (l *Loop) summaryAttempt(ctx context.Context, request llm.Request) (llm.Res
 	}
 	call, cancel := context.WithTimeout(ctx, compactTimeout)
 	defer cancel()
-	return l.Provider.Complete(call, request, nil)
+	response, err := l.Provider.Complete(call, request, nil)
+	if ctx.Err() != nil {
+		return response, ctx.Err()
+	}
+	if err == nil &&
+		(strings.TrimSpace(response.Message.Text) == "" || len(response.Message.ToolCalls) != 0) {
+		err = errors.New("the model returned no complete summary")
+	}
+	return response, err
 }

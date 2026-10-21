@@ -13,24 +13,25 @@ import (
 
 // Persisted event types.
 const (
-	TypeDelete     = "delete"
-	TypeFileEdit   = "file.edit"
-	TypeSession    = "session"
-	TypeInput      = "input"
-	TypeDiscard    = "discard"
-	TypeTurnStart  = "turn.start"
-	TypeMessage    = "message"
-	TypeApproval   = "approval"
-	TypeDecision   = "decision"
-	TypeQuestion   = "question"
-	TypeAnswer     = "answer"
-	TypeTurnEnd    = "turn.end"
-	TypeCompact    = "compact"
-	TypeClose      = "close"
-	TypeSettings   = "settings"
-	TypeMeta       = "meta"
-	TypeMemory     = "memory"
-	TypeDelegation = "delegation"
+	TypeDelete         = "delete"
+	TypeFileEdit       = "file.edit"
+	TypeSession        = "session"
+	TypeInput          = "input"
+	TypeDiscard        = "discard"
+	TypeTurnStart      = "turn.start"
+	TypeMessage        = "message"
+	TypeApproval       = "approval"
+	TypeDecision       = "decision"
+	TypeQuestion       = "question"
+	TypeAnswer         = "answer"
+	TypeTurnEnd        = "turn.end"
+	TypeCompact        = "compact"
+	TypeCompactAttempt = "compact.attempt"
+	TypeClose          = "close"
+	TypeSettings       = "settings"
+	TypeMeta           = "meta"
+	TypeMemory         = "memory"
+	TypeDelegation     = "delegation"
 )
 
 // Live-only frame types. They have no sequence number and are never
@@ -79,24 +80,25 @@ type Event struct {
 	Time       time.Time     `json:"time"`
 	Type       string        `json:"type"`
 
-	FileEdit  *FileEdit       `json:"file_edit,omitzero"`
-	Session   *Session        `json:"session,omitzero"`
-	Input     *Input          `json:"input,omitzero"`
-	Discard   *Discard        `json:"discard,omitzero"`
-	TurnStart *TurnStart      `json:"turn_start,omitzero"`
-	Message   *Message        `json:"message,omitzero"`
-	Approval  *Approval       `json:"approval,omitzero"`
-	Decision  *Decision       `json:"decision,omitzero"`
-	Question  *Question       `json:"question,omitzero"`
-	Answer    *Answer         `json:"answer,omitzero"`
-	TurnEnd   *TurnEnd        `json:"turn_end,omitzero"`
-	Compact   *Compact        `json:"compact,omitzero"`
-	Settings  *Change         `json:"settings,omitzero"`
-	Planning  *PlanningChange `json:"planning,omitzero"`
-	Goal      *GoalChange     `json:"goal,omitzero"`
-	Meta      *MetaChange     `json:"meta,omitzero"`
-	Memory    *Version        `json:"memory,omitzero"`
-	Voice     *Voice          `json:"voice,omitzero"`
+	FileEdit       *FileEdit       `json:"file_edit,omitzero"`
+	Session        *Session        `json:"session,omitzero"`
+	Input          *Input          `json:"input,omitzero"`
+	Discard        *Discard        `json:"discard,omitzero"`
+	TurnStart      *TurnStart      `json:"turn_start,omitzero"`
+	Message        *Message        `json:"message,omitzero"`
+	Approval       *Approval       `json:"approval,omitzero"`
+	Decision       *Decision       `json:"decision,omitzero"`
+	Question       *Question       `json:"question,omitzero"`
+	Answer         *Answer         `json:"answer,omitzero"`
+	TurnEnd        *TurnEnd        `json:"turn_end,omitzero"`
+	Compact        *Compact        `json:"compact,omitzero"`
+	CompactAttempt *CompactAttempt `json:"compact_attempt,omitzero"`
+	Settings       *Change         `json:"settings,omitzero"`
+	Planning       *PlanningChange `json:"planning,omitzero"`
+	Goal           *GoalChange     `json:"goal,omitzero"`
+	Meta           *MetaChange     `json:"meta,omitzero"`
+	Memory         *Version        `json:"memory,omitzero"`
+	Voice          *Voice          `json:"voice,omitzero"`
 
 	WorkspaceBase  *WorkspaceBase  `json:"workspace_base,omitzero"`
 	WorkspaceReady *WorkspaceReady `json:"workspace_ready,omitzero"`
@@ -616,9 +618,9 @@ type TurnEnd struct {
 }
 
 // Compact replaces the messages before Start with Summary in the model's
-// context. The messages stay in the log. Call times the summarizing model
-// call, and the token counts estimate the context before and after; older
-// logs have none of them.
+// context. The messages stay in the log. Call covers the summary operation,
+// including all attempts, reported usage, and backoffs. Token counts estimate
+// context before and after; older logs have none of these diagnostics.
 type Compact struct {
 	Summary      string     `json:"summary"`
 	Start        int        `json:"start"`

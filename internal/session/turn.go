@@ -97,7 +97,7 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 	}
 	tools, closeTools := s.turnTools(info)
 	defer closeTools()
-	host := &turn{s: s}
+	host := &turn{s: s, id: id}
 	call := tool.Call{
 		Session:       info.ID,
 		Turn:          id,
@@ -178,6 +178,7 @@ var _ agent.Host = (*turn)(nil)
 // turn is the agent host of a running turn.
 type turn struct {
 	delegation string
+	id         string
 	s          *Session
 }
 
@@ -399,7 +400,23 @@ func (t *turn) withdrawQuestion(id string, answer chan []event.Reply) error {
 func (t *turn) Compacted(compact event.Compact, keep int) error {
 	t.s.mu.Lock()
 	defer t.s.mu.Unlock()
+	if t.id != t.s.state.Turn || t.id == "" {
+		return errors.New("compaction belongs to a turn that is no longer running")
+	}
 	return t.compactedLocked(compact, keep)
+}
+
+// CompactionAttempt journals request diagnostics under the original turn's
+// identity. A stale host cannot attach its results to a later turn.
+func (t *turn) CompactionAttempt(attempt event.CompactAttempt) error {
+	s := t.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t.id != s.state.Turn || t.id == "" {
+		return errors.New("compaction attempt belongs to a turn that is no longer running")
+	}
+	attempt.Turn = t.id
+	return s.appendLocked(event.Event{Type: event.TypeCompactAttempt, CompactAttempt: &attempt})
 }
 
 func (t *turn) compactedLocked(compact event.Compact, keep int) error {
@@ -430,7 +447,10 @@ func (t *turn) Compaction(progress event.CompactionProgress) {
 	s := t.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	progress.Turn = s.state.Turn
+	if t.id == "" || t.id != s.state.Turn {
+		return
+	}
+	progress.Turn = t.id
 	s.activity, s.compaction = "compacting", &progress
 	s.broadcastLocked(event.Event{
 		Time: time.Now(), Type: event.TypeStatus,
