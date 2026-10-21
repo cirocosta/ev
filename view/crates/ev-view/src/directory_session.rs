@@ -140,7 +140,7 @@ impl Render for DirectorySession {
         let machine = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(projects::heading("Machine", String::new()))
             .child(self.machines(cx))
             .child(faint(

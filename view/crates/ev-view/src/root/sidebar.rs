@@ -492,8 +492,13 @@ impl Root {
 /// The sidebar's padding on each side of its rows.
 pub(super) const SIDE_PAD: f32 = 12.;
 
-/// keep the main navigation targets consistent across row types.
+/// The height of the sidebar's navigation rows: machines, projects,
+/// sessions, setups and routines.
 pub(super) const ROW_HEIGHT: f32 = 32.;
+
+/// The height of its quieter rows: section headers and the rows that
+/// show archived or new things.
+pub(super) const MINOR_ROW_HEIGHT: f32 = 28.;
 
 /// Where a row's text starts, past its padding.
 const ROW_INSET: f32 = 8.;
