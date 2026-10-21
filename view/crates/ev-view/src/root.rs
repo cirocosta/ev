@@ -30,7 +30,10 @@ mod place;
 mod project;
 mod routines;
 mod rows;
+mod settings;
 mod sidebar;
+
+pub use settings::open as open_settings;
 mod starting;
 mod tabs;
 
@@ -87,6 +90,7 @@ pub struct Root {
     /// from it.
     page: Option<Page>,
     page_events: Vec<Subscription>,
+    settings: settings::Surface,
     /// What the reader opened of the Routines section, and the editor
     /// of a routine, while it shows.
     routine_folds: routines::Folds,
@@ -311,6 +315,7 @@ impl Root {
             tab_used: Vec::new(),
             page: None,
             page_events: Vec::new(),
+            settings: settings::Surface::default(),
             routine_folds: routines::Folds::default(),
             editing: None,
             projects_folded: false,
@@ -383,6 +388,10 @@ impl Root {
     /// session is set up, must keep the app open; it says so in the
     /// sidebar.
     fn keep_drafts(&mut self, cx: &mut Context<Self>) -> bool {
+        self.keep_window_open(false, cx)
+    }
+
+    fn keep_window_open(&mut self, close_window: bool, cx: &mut Context<Self>) -> bool {
         if let Some(session) = &self.session {
             session.update(cx, SessionView::cancel_dictation);
         }
@@ -405,7 +414,7 @@ impl Root {
         } else if self.setups.iter().any(|s| s.view.read(cx).holds_text(cx)) {
             "A new session holds a message you wrote: open it, or cancel and discard it, before quitting"
         } else {
-            return false;
+            return self.settings_keep_open(close_window, cx);
         };
         self.notice = Some(why.into());
         cx.notify();
@@ -425,7 +434,7 @@ impl Root {
         cx.set_global(MainWindow(root.clone()));
         window.on_window_should_close(cx, move |_, cx| {
             root.upgrade()
-                .is_none_or(|root| !root.update(cx, Root::keep_drafts))
+                .is_none_or(|root| !root.update(cx, |root, cx| root.keep_window_open(true, cx)))
         });
         let activation = cx.observe_window_activation(window, |root, window, cx| {
             root.tell_focus(Some(window.is_window_active()), cx);
@@ -437,7 +446,7 @@ impl Root {
     /// Tells the inbox where the reader looks, and whether the window is
     /// active when that changed.
     fn tell_focus(&self, active: Option<bool>, cx: &mut Context<Self>) {
-        let selected = self.selected.clone();
+        let selected = self.selected.clone().filter(|_| !self.settings.visible);
         self.inbox.update(cx, |inbox, cx| {
             let active = active.unwrap_or(inbox.active());
             inbox.set_focus(active, selected, cx);
@@ -519,6 +528,9 @@ impl Root {
     /// Records that the reader saw the open session as listed, so a turn
     /// that ends while it shows is not unread.
     fn mark_shown(&mut self, cx: &mut Context<Self>) {
+        if self.settings.visible {
+            return;
+        }
         let (Some(key), Ok(machines)) = (&self.selected, &self.machines) else {
             return;
         };

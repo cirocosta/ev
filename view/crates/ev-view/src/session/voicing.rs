@@ -155,7 +155,12 @@ impl SessionView {
                 self.confirm = Some(again);
                 self.notice = Some(super::steering::has_control(
                     who,
-                    "Press Cmd-Shift-V again to take control and start voice.",
+                    &crate::shortcuts::hints::takeover(
+                        "app.voice",
+                        "start voice",
+                        "Run /voice again",
+                        cx,
+                    ),
                 ));
                 cx.notify();
             }

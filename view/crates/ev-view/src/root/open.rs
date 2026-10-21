@@ -80,7 +80,7 @@ impl Root {
         if let Some((machine, id, client)) = found {
             self.open = None;
             self.notice = None;
-            self.select(machine, id, client, cx);
+            self.navigate_session(machine, id, client, cx);
         }
     }
 
@@ -109,10 +109,24 @@ impl Root {
         let client = self.clients.borrow().get(&request.machine).cloned();
         match client {
             Some(client) => {
-                self.select(request.machine.clone(), request.session.clone(), client, cx);
+                self.navigate_session(request.machine.clone(), request.session.clone(), client, cx);
             }
             None => self.open_session(request, cx),
         }
+    }
+
+    /// User navigation leaves settings; a setup completing in the background does not.
+    pub(super) fn navigate_session(
+        &mut self,
+        machine: String,
+        id: String,
+        client: Client,
+        cx: &mut Context<Self>,
+    ) {
+        self.hide_settings(cx);
+        self.select(machine, id, client, cx);
+        self.sync_focus(cx);
+        self.mark_shown(cx);
     }
 
     pub(super) fn select(
@@ -187,11 +201,16 @@ impl Root {
                 },
             ),
             cx.subscribe(&session, |root, _, request: &OpenSession, cx| {
-                root.open_session(request, cx);
+                if !root.settings.visible {
+                    root.open_session(request, cx);
+                }
             }),
             cx.subscribe(
                 &session,
                 |root, _, request: &crate::session::RequestNew, cx| {
+                    if root.settings.visible {
+                        return;
+                    }
                     root.request_new(
                         crate::session::RequestNew {
                             repository: request.repository.clone(),
@@ -206,7 +225,9 @@ impl Root {
                 root.created_from(&view, request, cx);
             }),
             cx.subscribe(&session, |root, _, reveal: &Reveal, cx| {
-                root.reveal_place(reveal.clone(), cx);
+                if !root.settings.visible {
+                    root.reveal_place(reveal.clone(), cx);
+                }
             }),
             cx.subscribe(&session, |root, view, Named(meta), cx| {
                 let key = {
@@ -216,6 +237,9 @@ impl Root {
                 root.named(&key, meta, cx);
             }),
             cx.subscribe(&session, |root, _, request: &JevContinue, cx| {
+                if root.settings.visible {
+                    return;
+                }
                 let key = (
                     request.machine.clone(),
                     format!("session/{}", request.session),
@@ -234,7 +258,9 @@ impl Root {
         request: &OpenSession,
         cx: &mut Context<Self>,
     ) {
-        let active = self.session.as_ref().is_some_and(|view| view == source);
+        let active = !self.settings.visible
+            && self.page.is_none()
+            && self.session.as_ref().is_some_and(|view| view == source);
         if active {
             self.open_new(request, cx);
             self.composer_focus = self.session.as_ref().map(Entity::entity_id);
@@ -270,7 +296,7 @@ impl Root {
         let (machine, id) = (machine.to_string(), s.id.clone());
         if let Some(client) = self.client(&machine) {
             self.hide_card(cx);
-            self.select(machine, id, client, cx);
+            self.navigate_session(machine, id, client, cx);
         }
     }
 
@@ -363,6 +389,7 @@ impl Root {
         events: Vec<Subscription>,
         cx: &mut Context<Self>,
     ) {
+        self.hide_settings(cx);
         if let Some(session) = &self.session {
             session.update(cx, SessionView::cancel_dictation);
         }

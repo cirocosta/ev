@@ -47,6 +47,7 @@ mod routines;
 mod selection;
 mod session;
 mod settings;
+mod shortcuts;
 mod skills;
 mod subagent;
 mod summary;
@@ -57,8 +58,8 @@ mod tools;
 mod voice;
 
 use gpui::{
-    App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, point, prelude::*, px, size,
+    App, Application, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
+    actions, point, prelude::*, px, size,
 };
 
 actions!(ev_view, [Quit]);
@@ -149,28 +150,13 @@ fn open_window(open: Option<root::OpenTarget>, settings_only: bool) {
         .run(move |cx: &mut App| {
             setup(cx);
             // with another window in front, Quit still keeps file drafts.
-            cx.on_action(|_: &Quit, cx| {
-                if !root::keep_drafts(cx) {
-                    settings::quit(cx);
-                }
-            });
+            cx.on_action(|_: &Quit, cx| settings::quit(cx));
             cx.on_action(|_: &settings::OpenSettings, cx| settings::open(cx));
             cx.on_action(|_: &layout::ToggleInspector, cx| {
                 layout::Panes::toggle(cx);
                 layout::Panes::save(cx);
             });
-            cx.bind_keys([
-                KeyBinding::new("cmd-q", Quit, None),
-                KeyBinding::new("cmd-,", settings::OpenSettings, None),
-                KeyBinding::new("cmd-j", root::NextNeedingYou, None),
-                KeyBinding::new("ctrl-tab", root::NextTab, None),
-                KeyBinding::new("ctrl-shift-tab", root::PreviousTab, None),
-                KeyBinding::new("cmd-shift-c", session::ToggleChanges, None),
-                KeyBinding::new("cmd-shift-i", layout::ToggleInspector, None),
-                KeyBinding::new("cmd-shift-v", voice::ToggleVoice, None),
-            ]);
-            cx.bind_keys(editor::bindings());
-            cx.bind_keys(file_editor::bindings());
+            shortcuts::init(cx);
             if settings_only {
                 cx.set_menus(menus());
                 settings::open(cx);

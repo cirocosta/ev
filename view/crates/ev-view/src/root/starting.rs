@@ -102,7 +102,7 @@ impl EventEmitter<Action> for Starting {}
 
 impl Starting {
     fn new(title: String, path: Option<&str>, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| Editor::new("Write the first message", cx));
+        let editor = cx.new(|cx| Editor::new("Write the first message", cx).composer());
         let mut subscriptions = vec![cx.subscribe(&editor, |view, _, event, cx| {
             if matches!(event, EditorEvent::Send | EditorEvent::Queue) {
                 view.queue(cx);
@@ -269,9 +269,9 @@ impl Render for Starting {
             })
             .child(self.status.clone());
         let hint = if self.queued.is_some() {
-            "It is sent once the session is ready; the box keeps your next draft"
+            "It is sent once the session is ready; the box keeps your next draft".to_string()
         } else {
-            "Enter queues it for when the session is ready; text only"
+            crate::shortcuts::hints::starting(cx)
         };
         let column = || div().w_full().max_w(px(theme::MEASURE)).flex().flex_col();
         div()
@@ -450,6 +450,11 @@ impl Root {
 
     /// Whether the main pane shows setup `id`.
     pub(super) fn shows_setup(&self, id: &str) -> bool {
+        !self.settings.visible && self.retains_setup(id)
+    }
+
+    /// Settings can cover a setup page without discarding its return target.
+    fn retains_setup(&self, id: &str) -> bool {
         let Some(Page::Starting(page)) = &self.page else {
             return false;
         };
@@ -457,6 +462,7 @@ impl Root {
     }
 
     pub(super) fn show_setup(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.hide_settings(cx);
         let Some(setup) = self.setup(id) else {
             return;
         };
@@ -673,10 +679,11 @@ impl Root {
             self.open_setup(id, cx);
             return;
         }
+        let retained = self.retains_setup(id);
         let Some(setup) = self.setup(id) else {
             return;
         };
-        if setup.view.read(cx).holds_text(cx) {
+        if retained || setup.view.read(cx).holds_text(cx) {
             self.set_setup(id, State::Ready, "Ready; open it to continue", cx);
         } else {
             self.setups.retain(|s| s.id != id);
@@ -1201,6 +1208,60 @@ mod tests {
             let session = root.session.clone().unwrap();
             assert_eq!(session.read(cx).box_text(cx), "next");
         });
+    }
+
+    #[gpui::test]
+    fn ready_setup_sidebar_navigation_leaves_settings(cx: &mut TestAppContext) {
+        let (root, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.start_setup("mac".into(), nowhere(), plain("made"), cx);
+            let setup = &mut root.setups[0];
+            setup.cancel.take().unwrap().store(true, Ordering::Relaxed);
+            setup.session = Some("made".into());
+            type_and_queue(root, "made", "", "draft", cx);
+            root.set_setup("made", State::Ready, "Ready", cx);
+            root.settings.visible = true;
+            root.show_setup("made", cx);
+            assert!(!root.settings.visible);
+            assert!(root.setups.is_empty());
+            assert_eq!(root.selected, Some(("mac".into(), "made".into())));
+            assert_eq!(
+                root.session.as_ref().unwrap().read(cx).box_text(cx),
+                "draft"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn pending_completion_keeps_setup_under_settings(cx: &mut TestAppContext) {
+        for draft in ["draft", ""] {
+            let (client, task) = server(1, 200, MADE);
+            let (root, cx) = root(cx);
+            let page = root.update(cx, |root, cx| {
+                root.start_setup("mac".into(), client, plain("made"), cx);
+                type_and_queue(root, "made", "", draft, cx);
+                root.settings.visible = true;
+                root.setups[0].view.clone()
+            });
+            cx.run_until_parked();
+            task.join().unwrap();
+            root.update(cx, |root, cx| {
+                assert!(root.settings.visible);
+                assert!(root.selected.is_none());
+                assert!(root.session.is_none());
+                assert!(matches!(&root.page, Some(Page::Starting(view)) if *view == page));
+                assert_eq!(root.setups.len(), 1);
+                assert_eq!(root.setups[0].state, State::Ready);
+                assert_eq!(page.read(cx).editor.read(cx).text(), draft);
+                assert!(!root.shows_setup("made"));
+                root.hide_settings(cx);
+                assert!(root.shows_setup("made"));
+                assert_eq!(root.setups.len(), 1, "Back only restores the setup page");
+                root.show_setup("made", cx);
+                assert!(root.setups.is_empty());
+                assert_eq!(root.selected, Some(("mac".into(), "made".into())));
+            });
+        }
     }
 
     #[gpui::test]

@@ -237,7 +237,7 @@ impl Root {
 
     pub(super) fn select_tab(&mut self, key: &Key, cx: &mut Context<Self>) {
         if let Some(client) = self.client_for(&key.0) {
-            self.select(key.0.clone(), key.1.clone(), client, cx);
+            self.navigate_session(key.0.clone(), key.1.clone(), client, cx);
         }
     }
 

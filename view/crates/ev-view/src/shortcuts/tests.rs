@@ -1,0 +1,788 @@
+use super::*;
+use gpui::{Focusable, TestAppContext};
+
+#[test]
+fn defaults_unbind_reset_and_conflicts() {
+    assert!(model::validate(&Overrides::new()).is_ok());
+    let mut values = Overrides::new();
+    values.insert("composer.send".into(), None);
+    assert_eq!(model::effective(&CATALOG[6], &values), None);
+    values.remove("composer.send");
+    assert_eq!(model::effective(&CATALOG[6], &values), Some("enter"));
+    values.insert("composer.send".into(), Some("cmd-q".into()));
+    assert!(model::validate(&values).unwrap_err().contains("conflicts"));
+    values.insert("composer.send".into(), Some("cmd-c".into()));
+    assert!(model::validate(&values).unwrap_err().contains("reserved"));
+    values.insert("composer.send".into(), Some("a".into()));
+    assert!(model::validate(&values).is_err());
+}
+
+#[test]
+fn malformed_unknown_and_unsafe_preferences_are_rejected() {
+    for bytes in [
+        b"{".as_slice(),
+        b"null",
+        b"{\"unknown\":null}",
+        b"{\"app.quit\":\"q\"}",
+        b"{\"app.quit\":\"cmd-k cmd-q\"}",
+    ] {
+        assert!(model::decode(Some(bytes)).is_err());
+    }
+    assert_eq!(
+        model::canonical("shift-cmd-k").unwrap(),
+        model::canonical("cmd-shift-k").unwrap()
+    );
+    assert!(model::decode(None).unwrap().is_empty());
+    assert_eq!(
+        model::decode(Some(b"{\"app.quit\":null}"))
+            .unwrap()
+            .get("app.quit"),
+        Some(&None)
+    );
+}
+
+#[test]
+fn persistence_roundtrip_and_external_change_guard() {
+    let dir = std::env::temp_dir().join(format!("ev-shortcut-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shortcuts.json");
+    let _ = std::fs::remove_file(&path);
+    let initial = store::load(&path).unwrap();
+    let values = Overrides::from([("app.quit".into(), None)]);
+    let saved = store::save(&path, initial.bytes.as_deref(), values.clone()).unwrap();
+    assert_eq!(store::load(&path).unwrap().values, values);
+    std::fs::write(&path, b"{}").unwrap();
+    assert!(store::save(&path, saved.bytes.as_deref(), values).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn live_rebind_and_unbind_remove_old_composer_binding(cx: &mut TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx).composer());
+    cx.update(|window, cx| {
+        cx.bind_keys(model::bindings(&Overrides::new()));
+        window.focus(&editor.focus_handle(cx));
+    });
+    let sent = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|_, cx| {
+        let sent = sent.clone();
+        cx.subscribe(&editor, move |_, event, _| {
+            if *event == crate::editor::EditorEvent::Send {
+                sent.set(sent.get() + 1);
+            }
+        })
+        .detach();
+    });
+    cx.simulate_keystrokes("enter");
+    assert_eq!(sent.get(), 1);
+    cx.update(|_, cx| {
+        cx.clear_key_bindings();
+        cx.bind_keys(model::bindings(&Overrides::from([(
+            "composer.send".into(),
+            Some("cmd-k".into()),
+        )])));
+    });
+    cx.simulate_keystrokes("enter cmd-k");
+    assert_eq!(sent.get(), 2);
+    cx.update(|_, cx| {
+        cx.clear_key_bindings();
+        cx.bind_keys(model::bindings(&Overrides::from([(
+            "composer.send".into(),
+            None,
+        )])));
+    });
+    cx.simulate_keystrokes("cmd-k enter");
+    assert_eq!(sent.get(), 2);
+}
+
+#[gpui::test]
+fn noncomposer_retains_legacy_submit(cx: &mut TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx));
+    cx.update(|window, cx| {
+        cx.bind_keys(model::bindings(&Overrides::from([(
+            "composer.send".into(),
+            None,
+        )])));
+        window.focus(&editor.focus_handle(cx));
+    });
+    let sent = std::rc::Rc::new(std::cell::Cell::new(false));
+    cx.update(|_, cx| {
+        let sent = sent.clone();
+        cx.subscribe(&editor, move |_, event, _| {
+            if *event == crate::editor::EditorEvent::Send {
+                sent.set(true);
+            }
+        })
+        .detach();
+    });
+    cx.simulate_keystrokes("enter");
+    assert!(sent.get());
+}
+
+#[gpui::test]
+fn recorder_swallows_quit_and_typing_freezes_and_accepts_escape(cx: &mut TestAppContext) {
+    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
+    cx.run_until_parked();
+    ready(&panel, cx);
+    let quit = std::rc::Rc::new(std::cell::Cell::new(false));
+    cx.update(|window, cx| {
+        window.activate_window();
+        let quit = quit.clone();
+        cx.on_action(move |_: &crate::Quit, _| quit.set(true));
+        panel.update(cx, |this, cx| this.record("composer.send", window, cx));
+    });
+    cx.simulate_keystrokes("cmd-q a escape");
+    assert!(!quit.get());
+    panel.read_with(cx, |this, cx| {
+        assert_eq!(
+            this.recording.as_ref().unwrap().candidate.as_deref(),
+            Some("cmd-q")
+        );
+        assert_eq!(this.search.read(cx).text(), "");
+    });
+    cx.update(|window, cx| {
+        panel.update(cx, |this, cx| this.record("composer.interrupt", window, cx));
+    });
+    cx.simulate_keystrokes("escape");
+    panel.read_with(cx, |this, _| {
+        assert_eq!(
+            this.recording.as_ref().unwrap().candidate.as_deref(),
+            Some("escape")
+        );
+    });
+    panel.update(cx, Shortcuts::deactivate);
+    panel.read_with(cx, |this, _| assert!(this.recording.is_none()));
+}
+
+fn ready(panel: &Entity<Shortcuts>, cx: &mut gpui::VisualTestContext) {
+    static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    cx.update(|window, _| window.activate_window());
+    // activation is delivered asynchronously by the test platform.
+    cx.run_until_parked();
+    let path = std::env::temp_dir().join(format!(
+        "ev-shortcut-ui-{}-{}.json",
+        std::process::id(),
+        ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_file(&path);
+    panel.update(cx, |this, cx| {
+        this.owner.update(cx, |owner, cx| {
+            owner.busy = false;
+            owner.snapshot = Some(store::Snapshot {
+                path,
+                bytes: None,
+                values: Overrides::new(),
+            });
+            owner.error = None;
+            cx.notify();
+        });
+    });
+}
+
+#[gpui::test]
+fn keyboard_traversal_capture_and_cancel(cx: &mut TestAppContext) {
+    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
+    cx.run_until_parked();
+    ready(&panel, cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        panel.read(cx).focus(window, cx);
+    });
+    // search, reload, first row Record.
+    cx.simulate_keystrokes("tab tab enter");
+    panel.read_with(cx, |this, _| assert!(this.recording.is_some()));
+    // the first Tab is a candidate, not navigation.
+    cx.simulate_keystrokes("tab");
+    panel.read_with(cx, |this, _| {
+        assert_eq!(
+            this.recording.as_ref().unwrap().candidate.as_deref(),
+            Some("tab")
+        );
+    });
+    cx.simulate_keystrokes("tab tab space");
+    panel.read_with(cx, |this, _| assert!(this.recording.is_none()));
+    cx.update(|window, cx| assert!(panel.read(cx).search_focused(window, cx)));
+    cx.simulate_keystrokes("tab tab space escape tab");
+    cx.update(|window, cx| assert!(panel.read(cx).controls[1].is_focused(window)));
+    cx.simulate_keystrokes("shift-tab");
+    cx.update(|window, cx| assert!(panel.read(cx).search_focused(window, cx)));
+    cx.simulate_keystrokes("tab tab enter");
+    panel.read_with(cx, |this, _| assert!(this.recording.is_none()));
+}
+
+#[gpui::test]
+fn keyboard_save_rejects_conflict_without_releasing_quit(cx: &mut TestAppContext) {
+    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
+    cx.run_until_parked();
+    ready(&panel, cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        panel.update(cx, |this, cx| this.record("composer.send", window, cx));
+    });
+    cx.simulate_keystrokes("cmd-q cmd-q tab enter");
+    panel.read_with(cx, |this, cx| {
+        assert!(
+            this.owner
+                .read(cx)
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("conflicts")
+        );
+        assert_eq!(
+            this.recording.as_ref().unwrap().candidate.as_deref(),
+            Some("cmd-q")
+        );
+    });
+    cx.simulate_keystrokes("tab enter");
+    panel.read_with(cx, |this, _| assert!(this.recording.is_none()));
+}
+
+#[gpui::test]
+fn invalid_or_busy_owner_disables_recording_and_mutations(cx: &mut TestAppContext) {
+    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
+    cx.run_until_parked();
+    for busy in [false, true] {
+        cx.update(|window, cx| {
+            panel.update(cx, |this, cx| {
+                this.owner.update(cx, |owner, _| {
+                    owner.busy = busy;
+                    owner.snapshot = None;
+                });
+                this.record("app.quit", window, cx);
+                this.change("app.quit", Edit::Unbind, cx);
+                assert!(this.recording.is_none());
+                assert!(!this.enabled(3, cx));
+                assert!(this.owner.read(cx).active.is_empty());
+            });
+        });
+    }
+}
+
+#[test]
+fn canonical_keys_roundtrip_through_gpui_and_preferences() {
+    for (input, expected) in [
+        ("shift-cmd-k", "cmd-shift-k"),
+        ("CMD-SHIFT-K", "cmd-shift-k"),
+        ("super-k", "cmd-k"),
+        ("win-k", "cmd-k"),
+        ("ctrl-alt-k", "ctrl-alt-k"),
+        ("cmd--", "cmd--"),
+        ("ESCAPE", "escape"),
+    ] {
+        let canonical = model::canonical(input).unwrap();
+        assert_eq!(canonical, expected, "{input}");
+        assert_eq!(model::canonical(&canonical).unwrap(), canonical);
+        assert_eq!(
+            gpui::Keystroke::parse(&canonical).unwrap().unparse(),
+            canonical
+        );
+        let bytes = serde_json::to_vec(&Overrides::from([(
+            "composer.interrupt".into(),
+            Some(input.into()),
+        )]))
+        .unwrap();
+        assert_eq!(
+            model::decode(Some(&bytes)).unwrap()["composer.interrupt"],
+            Some(canonical)
+        );
+    }
+}
+
+#[test]
+fn modifier_only_keys_are_not_recordable_or_loadable() {
+    for key in [
+        "shift",
+        "ctrl",
+        "alt",
+        "cmd",
+        "super",
+        "win",
+        "fn",
+        "control",
+        "platform",
+        "function",
+        "cmd-shift",
+        "ctrl-alt",
+        "CMD-SHIFT",
+    ] {
+        assert!(model::canonical(key).is_err(), "accepted {key}");
+        let bytes = serde_json::to_vec(&Overrides::from([(
+            "composer.interrupt".into(),
+            Some(key.into()),
+        )]))
+        .unwrap();
+        assert!(model::decode(Some(&bytes)).is_err(), "loaded {key}");
+    }
+}
+
+#[test]
+fn app_cannot_take_noncomposer_submit_when_queue_is_unbound() {
+    let values = Overrides::from([
+        ("composer.queue".into(), None),
+        ("app.quit".into(), Some("cmd-enter".into())),
+    ]);
+    assert!(model::validate(&values).unwrap_err().contains("reserved"));
+}
+
+#[gpui::test]
+fn first_held_key_is_swallowed_without_becoming_a_candidate(cx: &mut TestAppContext) {
+    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
+    cx.run_until_parked();
+    ready(&panel, cx);
+    let quit = std::rc::Rc::new(std::cell::Cell::new(false));
+    cx.update(|window, cx| {
+        window.activate_window();
+        let quit = quit.clone();
+        cx.on_action(move |_: &crate::Quit, _| quit.set(true));
+        panel.update(cx, |this, cx| this.record("composer.interrupt", window, cx));
+    });
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("cmd-q").unwrap(),
+        is_held: true,
+    });
+    assert!(!quit.get());
+    panel.read_with(cx, |this, _| {
+        assert!(this.recording.as_ref().unwrap().candidate.is_none());
+    });
+    cx.simulate_keystrokes("escape");
+    panel.read_with(cx, |this, _| {
+        assert_eq!(
+            this.recording.as_ref().unwrap().candidate.as_deref(),
+            Some("escape")
+        );
+    });
+}
+
+#[gpui::test]
+fn recorder_ignores_other_windows_and_stops_on_focus_loss(cx: &mut TestAppContext) {
+    let (panel, panel_cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
+    let panel_cx = &mut panel_cx.clone();
+    panel_cx.run_until_parked();
+    ready(&panel, panel_cx);
+    let (editor, other_cx) = cx.add_window_view(|_, cx| Editor::new("", cx));
+    panel_cx.update(|window, cx| {
+        window.activate_window();
+        panel.update(cx, |this, cx| this.record("composer.interrupt", window, cx));
+    });
+    other_cx.update(|window, cx| window.focus(&editor.focus_handle(cx)));
+    other_cx.simulate_keystrokes("a");
+    editor.read_with(other_cx, |this, _| assert_eq!(this.text(), "a"));
+    panel.read_with(panel_cx, |this, _| {
+        assert!(this.recording.as_ref().unwrap().candidate.is_none());
+    });
+    panel_cx.update(|window, _| window.blur());
+    panel_cx.run_until_parked();
+    panel_cx.update(|window, cx| panel.read(cx).focus(window, cx));
+    panel_cx.simulate_keystrokes("b");
+    panel.read_with(panel_cx, |this, cx| {
+        assert!(this.recording.is_none());
+        assert_eq!(this.search.read(cx).text(), "b");
+    });
+}
+
+#[gpui::test]
+fn recorder_stops_when_its_window_deactivates(cx: &mut TestAppContext) {
+    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
+    cx.run_until_parked();
+    ready(&panel, cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        panel.update(cx, |this, cx| this.record("composer.interrupt", window, cx));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.deactivate_window();
+    panel.read_with(cx, |this, _| {
+        assert!(this.recording.is_none());
+        assert!(this.interceptor.is_none());
+    });
+}
+
+#[gpui::test]
+fn recorder_waits_for_a_nonmodifier_key(cx: &mut TestAppContext) {
+    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
+    cx.run_until_parked();
+    ready(&panel, cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        panel.update(cx, |this, cx| this.record("composer.interrupt", window, cx));
+    });
+    for key in ["shift", "control", "alt", "platform", "function"] {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: false,
+        });
+        panel.read_with(cx, |this, _| {
+            assert!(this.recording.as_ref().unwrap().candidate.is_none());
+        });
+    }
+    cx.simulate_keystrokes("escape");
+    panel.read_with(cx, |this, _| {
+        assert_eq!(
+            this.recording.as_ref().unwrap().candidate.as_deref(),
+            Some("escape")
+        );
+    });
+}
+
+fn keyboard_control(panel: &Entity<Shortcuts>, cx: &mut gpui::VisualTestContext, control: usize) {
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.focus(&panel.read(cx).controls[control]));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAppContext) {
+    let (panel, panel_cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
+    let panel_cx = &mut panel_cx.clone();
+    panel_cx.run_until_parked();
+    ready(&panel, panel_cx);
+    let path = panel.read_with(panel_cx, |this, cx| {
+        this.owner.read(cx).snapshot.as_ref().unwrap().path.clone()
+    });
+    let (editor, composer_cx) = cx.add_window_view(|_, cx| Editor::new("", cx).composer());
+    let sent = std::rc::Rc::new(std::cell::Cell::new(0));
+    composer_cx.update(|window, cx| {
+        window.focus(&editor.focus_handle(cx));
+        let sent = sent.clone();
+        cx.subscribe(&editor, move |_, event, _| {
+            if *event == crate::editor::EditorEvent::Send {
+                sent.set(sent.get() + 1);
+            }
+        })
+        .detach();
+    });
+    let mut check_keys = |keys: &str, expected| {
+        composer_cx.update(|window, _| window.activate_window());
+        composer_cx.run_until_parked();
+        composer_cx.simulate_keystrokes(keys);
+        assert_eq!(sent.get(), expected, "keys: {keys}");
+    };
+    check_keys("enter", 1);
+    let record = 3 + CATALOG
+        .iter()
+        .position(|entry| entry.id == "composer.send")
+        .unwrap()
+        * 3;
+    keyboard_control(&panel, panel_cx, record);
+    panel_cx.simulate_keystrokes("cmd-k tab enter");
+    panel_cx.run_until_parked();
+    let bound = Overrides::from([("composer.send".into(), Some("cmd-k".into()))]);
+    assert_eq!(store::load(&path).unwrap().values, bound);
+    panel.read_with(panel_cx, |this, cx| {
+        assert!(this.recording.is_none());
+        assert_eq!(this.owner.read(cx).active, bound);
+        assert!(this.owner.read(cx).error.is_none());
+    });
+    check_keys("enter", 1);
+    check_keys("cmd-k", 2);
+
+    // a concurrent disk writer must not replace the last successfully installed keymap.
+    let saved = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"{}").unwrap();
+    keyboard_control(&panel, panel_cx, record);
+    panel_cx.simulate_keystrokes("cmd-l tab enter");
+    panel_cx.run_until_parked();
+    panel.read_with(panel_cx, |this, cx| {
+        let owner = this.owner.read(cx);
+        assert!(!owner.busy);
+        assert!(owner.error.is_some());
+        assert_eq!(owner.active, bound);
+        assert_eq!(
+            owner.snapshot.as_ref().unwrap().bytes.as_deref(),
+            Some(saved.as_slice())
+        );
+        assert_eq!(
+            this.recording.as_ref().unwrap().candidate.as_deref(),
+            Some("cmd-l")
+        );
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    panel_cx.simulate_keystrokes("tab enter");
+    check_keys("enter cmd-l", 2);
+    check_keys("cmd-k", 3);
+
+    // restore the expected bytes so Clear and Reset can exercise successful saves.
+    std::fs::write(&path, saved).unwrap();
+    keyboard_control(&panel, panel_cx, record + 1);
+    assert_eq!(
+        store::load(&path).unwrap().values.get("composer.send"),
+        Some(&None)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap()["composer.send"],
+        serde_json::Value::Null
+    );
+    check_keys("enter cmd-k", 3);
+    keyboard_control(&panel, panel_cx, record + 2);
+    assert!(
+        !store::load(&path)
+            .unwrap()
+            .values
+            .contains_key("composer.send")
+    );
+    check_keys("cmd-k", 3);
+    check_keys("enter", 4);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn rebuilt_keymap_preserves_fixed_tab_navigation() {
+    use gpui::AsKeystroke as _;
+    for values in [
+        Overrides::new(),
+        Overrides::from([("composer.send".into(), Some("ctrl-enter".into()))]),
+        Overrides::from([("app.quit".into(), None)]),
+    ] {
+        let bindings = model::bindings(&values);
+        for (key, next) in [("ctrl-tab", true), ("ctrl-shift-tab", false)] {
+            let binding = bindings
+                .iter()
+                .find(|binding| binding.keystrokes()[0].as_keystroke().unparse() == key)
+                .expect("fixed tab navigation must survive every rebuild");
+            assert_eq!(binding.action().as_any().is::<crate::root::NextTab>(), next);
+            assert_eq!(
+                binding.action().as_any().is::<crate::root::PreviousTab>(),
+                !next
+            );
+        }
+    }
+}
+
+#[test]
+fn overrides_cannot_shadow_fixed_tab_navigation() {
+    for entry in CATALOG {
+        for key in ["ctrl-tab", "ctrl-shift-tab"] {
+            let values = Overrides::from([(entry.id.into(), Some(key.into()))]);
+            assert!(model::validate(&values).is_err(), "{}: {key}", entry.id);
+        }
+    }
+}
+
+#[gpui::test]
+fn recorder_swallows_fixed_tab_navigation(cx: &mut TestAppContext) {
+    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
+    cx.run_until_parked();
+    ready(&panel, cx);
+    let navigated = std::rc::Rc::new(std::cell::Cell::new(false));
+    cx.update(|window, cx| {
+        let next = navigated.clone();
+        cx.on_action(move |_: &crate::root::NextTab, _| next.set(true));
+        let previous = navigated.clone();
+        cx.on_action(move |_: &crate::root::PreviousTab, _| previous.set(true));
+        panel.update(cx, |this, cx| this.record("composer.send", window, cx));
+    });
+    cx.simulate_keystrokes("ctrl-tab ctrl-shift-tab");
+    assert!(!navigated.get());
+    panel.read_with(cx, |this, _| {
+        assert_eq!(
+            this.recording.as_ref().unwrap().candidate.as_deref(),
+            Some("ctrl-tab")
+        );
+    });
+}
+
+fn finish_values(owner: &Entity<Owner>, values: Overrides, cx: &mut App) {
+    owner.update(cx, |owner, cx| {
+        owner.finish(
+            Ok(store::Snapshot {
+                path: "unused-shortcuts-test.json".into(),
+                bytes: None,
+                values,
+            }),
+            cx,
+        );
+    });
+}
+
+#[gpui::test]
+fn owner_finish_preserves_dispatched_tab_keys_and_error_map(cx: &mut TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx).composer());
+    let owner = cx.update(|window, cx| {
+        window.focus(&editor.focus_handle(cx));
+        cx.new(|_| Owner {
+            active: Overrides::new(),
+            snapshot: None,
+            busy: true,
+            error: None,
+        })
+    });
+    let next = std::rc::Rc::new(std::cell::Cell::new(0));
+    let previous = std::rc::Rc::new(std::cell::Cell::new(0));
+    let sent = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|_, cx| {
+        let count = next.clone();
+        cx.on_action(move |_: &crate::root::NextTab, _| count.set(count.get() + 1));
+        let count = previous.clone();
+        cx.on_action(move |_: &crate::root::PreviousTab, _| count.set(count.get() + 1));
+        let count = sent.clone();
+        cx.subscribe(&editor, move |_, event, _| {
+            if *event == crate::editor::EditorEvent::Send {
+                count.set(count.get() + 1);
+            }
+        })
+        .detach();
+    });
+    for (i, values) in [
+        Overrides::new(),
+        Overrides::from([("composer.send".into(), Some("cmd-k".into()))]),
+        Overrides::from([("composer.send".into(), None)]),
+        Overrides::new(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cx.update(|_, cx| finish_values(&owner, values, cx));
+        cx.simulate_keystrokes("ctrl-tab ctrl-shift-tab");
+        assert_eq!(next.get(), i + 1);
+        assert_eq!(previous.get(), i + 1);
+    }
+    cx.update(|_, cx| {
+        finish_values(
+            &owner,
+            Overrides::from([("composer.send".into(), Some("cmd-k".into()))]),
+            cx,
+        );
+    });
+    for (i, error) in ["invalid reload", "concurrent save"]
+        .into_iter()
+        .enumerate()
+    {
+        cx.update(|_, cx| owner.update(cx, |owner, cx| owner.finish(Err(error.into()), cx)));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent.get(), i);
+        cx.simulate_keystrokes("cmd-k ctrl-tab ctrl-shift-tab");
+    }
+    assert_eq!(sent.get(), 2);
+    assert_eq!(next.get(), 6);
+    assert_eq!(previous.get(), 6);
+}
+
+struct RetainedHints(std::rc::Rc<std::cell::RefCell<(String, String)>>);
+impl Render for RetainedHints {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let composer = hints::composer(false, false, false, cx).to_string();
+        let starting = hints::starting(cx);
+        *self.0.borrow_mut() = (composer.clone(), starting.clone());
+        div().child(composer).child(starting)
+    }
+}
+struct CachedHints(Entity<RetainedHints>);
+impl Render for CachedHints {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(gpui::AnyView::from(self.0.clone()).cached(gpui::StyleRefinement::default()))
+    }
+}
+#[gpui::test]
+fn owner_finish_refreshes_cached_rendered_hints(cx: &mut TestAppContext) {
+    let rendered = std::rc::Rc::new(std::cell::RefCell::new((String::new(), String::new())));
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let owner = cx.new(|_| Owner {
+            active: Overrides::new(),
+            snapshot: None,
+            busy: false,
+            error: None,
+        });
+        cx.set_global(Shared(owner));
+        CachedHints(cx.new(|_| RetainedHints(rendered.clone())))
+    });
+    cx.run_until_parked();
+    assert!(rendered.borrow().0.starts_with("Enter to send"));
+    cx.update(|_, cx| {
+        let owner = cx.global::<Shared>().0.clone();
+        finish_values(
+            &owner,
+            Overrides::from([("composer.send".into(), Some("cmd-k".into()))]),
+            cx,
+        );
+        root.update(cx, |_, cx| cx.notify());
+    });
+    cx.run_until_parked();
+    assert!(
+        rendered.borrow().0.starts_with("Cmd-K to send"),
+        "stale composer: {:?}",
+        rendered.borrow().0
+    );
+    assert!(rendered.borrow().1.starts_with("Cmd-K queues"));
+    cx.update(|_, cx| {
+        let owner = cx.global::<Shared>().0.clone();
+        finish_values(
+            &owner,
+            Overrides::from([("composer.send".into(), None)]),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(rendered.borrow().0.starts_with("Send button to send"));
+    assert!(rendered.borrow().1.starts_with("Send shortcut unbound"));
+}
+
+#[gpui::test]
+fn recorder_captures_option_space_then_releases_it_on_cancel(cx: &mut TestAppContext) {
+    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
+    cx.run_until_parked();
+    ready(&panel, cx);
+    cx.update(|window, cx| {
+        panel.update(cx, |this, cx| this.record("composer.send", window, cx));
+    });
+    cx.simulate_keystrokes("alt-space");
+    panel.read_with(cx, |this, _| {
+        assert_eq!(
+            this.recording.as_ref().unwrap().candidate.as_deref(),
+            Some("alt-space")
+        );
+        assert!(!this.intercepted);
+    });
+    panel.update(cx, Shortcuts::deactivate);
+    panel.read_with(cx, |this, _| {
+        assert!(this.recording.is_none());
+        assert!(this.interceptor.is_none());
+    });
+}
+
+#[gpui::test]
+fn quit_waits_for_shortcut_save_and_keeps_failures_visible(cx: &mut TestAppContext) {
+    for fail in [false, true] {
+        let (settings, cx) = cx.add_window_view(crate::settings::Settings::embedded);
+        cx.run_until_parked();
+        let path = std::env::temp_dir().join(format!(
+            "ev-shortcut-quit-{}-{fail}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        cx.update(|_, cx| {
+            let owner = cx.global::<Shared>().0.clone();
+            owner.update(cx, |owner, cx| {
+                owner.finish(Ok(store::load(&path).unwrap()), cx);
+                if fail {
+                    std::fs::write(&path, b"{}").unwrap();
+                }
+                owner.save(Overrides::from([("app.quit".into(), None)]), cx);
+                assert!(owner.busy);
+            });
+            settings.update(cx, |settings, cx| {
+                assert!(
+                    !settings.request_quit(cx),
+                    "quit must wait for shortcut persistence"
+                );
+                assert!(settings.blocks_close(cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let owner = cx.global::<Shared>().0.read(cx);
+            assert!(!owner.busy);
+            assert_eq!(owner.error.is_some(), fail);
+            if !fail {
+                assert_eq!(owner.active.get("app.quit"), Some(&None));
+            }
+            settings.update(cx, |settings, cx| assert!(settings.request_quit(cx)));
+        });
+        std::fs::remove_file(path).unwrap();
+    }
+}

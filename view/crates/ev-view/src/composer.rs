@@ -107,7 +107,7 @@ pub struct Composer<'a> {
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App)>;
 
 impl Composer<'_> {
-    pub fn render(self, send: OnClick) -> AnyElement {
+    pub fn render(self, send: OnClick, cx: &gpui::App) -> AnyElement {
         let column = div()
             .debug_selector(|| "session-composer".into())
             .w_full()
@@ -132,16 +132,17 @@ impl Composer<'_> {
         let hint = match self.chips {
             Chips::Commands { items, at } => items
                 .get(at)
-                .map_or("Esc to clear", |s| s.detail.as_str())
-                .to_string(),
-            _ if self.dictating => "Esc to cancel".into(),
-            _ if cfg!(target_os = "macos") && self.empty && self.voice.is_none() => {
-                "Hold left Option-Space to dictate".into()
-            }
-            _ => "Enter to send, Cmd-Enter to queue".into(),
+                .map_or_else(|| crate::shortcuts::hints::clear(cx), |s| s.detail.clone())
+                .into(),
+            _ => crate::shortcuts::hints::composer(
+                self.empty,
+                self.voice.is_some(),
+                self.dictating,
+                cx,
+            ),
         };
         let footer = footer(&self.control, self.empty, send, pickers(&self.choice), hint);
-        let chips = chips(&self.chips, self.choice.view);
+        let chips = chips(&self.chips, self.choice.view, cx);
         let field = field(self.editor);
         let mut column = column.children(waiting);
         if let Some(notice) = self.notice {
@@ -169,7 +170,7 @@ impl Composer<'_> {
 pub const MAX_CHIPS: usize = 12;
 
 /// One row of pill chips that clips with a fade at its right edge.
-fn chips(chips: &Chips, view: &Entity<SessionView>) -> Option<gpui::Div> {
+fn chips(chips: &Chips, view: &Entity<SessionView>, cx: &gpui::App) -> Option<gpui::Div> {
     let row = div().flex().items_center().gap_1p5().overflow_hidden();
     let row = match *chips {
         Chips::None => return None,
@@ -187,7 +188,7 @@ fn chips(chips: &Chips, view: &Entity<SessionView>) -> Option<gpui::Div> {
                 div()
                     .text_xs()
                     .text_color(theme::faint())
-                    .child("Enter sends it, with what you type as its summary"),
+                    .child(crate::shortcuts::hints::review(cx)),
             )
         }
         Chips::Next(text) => {
@@ -434,7 +435,7 @@ fn footer(
     empty: bool,
     send: OnClick,
     pickers: gpui::Div,
-    hint: String,
+    hint: SharedString,
 ) -> gpui::Div {
     let status: SharedString = match control {
         Control::Mine => "You have control".into(),
