@@ -261,7 +261,7 @@ pub fn all(machines: &[MachineSessions], preferred: &HashMap<String, String>) ->
         .collect();
     configured.extend(
         all.iter()
-            .filter(|(_, s)| s.workspace.is_some())
+            .filter(|(_, s)| !s.general && s.workspace.is_some())
             .map(|(_, s)| keys.of(s)),
     );
     configured.sort();
@@ -316,7 +316,7 @@ pub fn all(machines: &[MachineSessions], preferred: &HashMap<String, String>) ->
 fn session_dirs<'a>(all: &[Entry<'a>], keys: &Keys) -> Vec<(String, Checkouts<'a>)> {
     let mut found: Vec<(String, Checkouts)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
-    for &(machine, s) in all {
+    for &(machine, s) in all.iter().filter(|(_, s)| !s.general) {
         let key = keys.of(s);
         let i = *index.entry(key.clone()).or_insert_with(|| {
             found.push((key, Vec::new()));
@@ -411,6 +411,20 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn general_sessions_never_supply_placement_or_checkouts() {
+        let mut session = crate::root::fixture::session(1);
+        session.general = true;
+        session.workspace = Some(ev_protocol::WorkspaceIntent {
+            repository: session.repo.clone(),
+            ..Default::default()
+        });
+        let machines = crate::root::fixture::listing(std::iter::once(session));
+        let placements = all(&machines, &HashMap::new());
+        assert!(placements.projects.is_empty());
+        assert!(placements.checkouts.values().all(Vec::is_empty));
+    }
 
     const GIB: u64 = 1 << 30;
 

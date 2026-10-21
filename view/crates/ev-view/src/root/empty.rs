@@ -14,7 +14,7 @@ impl Root {
     /// its key, machine and directory.
     pub(super) fn start_of(&self, all: &[Entry], keys: &Keys) -> Option<(String, String, String)> {
         all.iter()
-            .filter(|e| !archived(e.1))
+            .filter(|e| !archived(e.1) && !e.1.general)
             .find_map(|e| {
                 let key = keys.of(e.1);
                 let choice = self.placements.projects.get(&key)?.auto()?;
@@ -80,20 +80,29 @@ impl Root {
                 start: self.start_of(&all, &Keys::new(&all)),
             },
         };
-        let mut actions = div().flex().flex_wrap().items_center().gap_2().child(
-            button("empty-directory", false)
-                .child("New directory session")
-                .on_click(cx.listener(|root, _, _, cx| root.show_directory(cx))),
-        );
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                button("empty-general", true)
+                    .child("Start without a project")
+                    .on_click(cx.listener(|root, _, _, cx| root.start_general(None, cx))),
+            )
+            .child(
+                button("empty-directory", false)
+                    .child("New directory session")
+                    .on_click(cx.listener(|root, _, _, cx| root.show_directory(cx))),
+            );
         let mut caption = None;
         if let Some((key, machine, cwd)) = start {
             caption = Some(format!("in {} on {machine}", project_name(&key)));
             actions = actions.child(
-                button("empty-new", true)
+                button("empty-new", false)
                     .on_click(cx.listener(move |root, _, _, cx| {
                         root.start_project(&key, Some(&machine), cwd.clone(), cx);
                     }))
-                    .child(icons::icon(Icon::Plus, 13., theme::ground()))
                     .child("New session"),
             );
         }
@@ -122,7 +131,12 @@ pub(super) struct Facts {
 
 /// The empty state's centered card: an icon tile, a title, a line of
 /// guidance, the actions, and where a new session would start.
-fn empty_card(title: &str, body: &str, actions: Div, caption: Option<String>) -> AnyElement {
+fn empty_card(
+    title: &'static str,
+    body: &'static str,
+    actions: Div,
+    caption: Option<String>,
+) -> AnyElement {
     // the cached view lays this out as a block, where flex_1 means
     // nothing: without a full size the card hugs the pane's left edge.
     div()
@@ -164,7 +178,7 @@ fn empty_card(title: &str, body: &str, actions: Div, caption: Option<String>) ->
                         .text_size(px(14.))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme::text())
-                        .child(title.to_string()),
+                        .child(title),
                 )
                 .child(
                     div()
@@ -172,9 +186,9 @@ fn empty_card(title: &str, body: &str, actions: Div, caption: Option<String>) ->
                         .text_size(px(13.))
                         .line_height(gpui::relative(1.5))
                         .text_color(theme::muted())
-                        .child(body.to_string()),
+                        .child(body),
                 )
-                .child(div().mt_5().child(actions))
+                .child(actions.mt_5())
                 .children(caption.map(|c| {
                     div()
                         .mt_2()

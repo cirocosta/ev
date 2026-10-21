@@ -206,7 +206,8 @@ impl Root {
     ) -> AnyElement {
         let (machine, cwd) = new_target(group, entry, auto);
         let key = group.key.clone();
-        let project = group.machine.is_none().then(|| group.key.clone());
+        let project = (group.machine.is_none() && group.key != super::listing::GENERAL_KEY)
+            .then(|| group.key.clone());
         let target = project.as_ref().map(|_| machine.clone());
         let (clicked, pressed) = (project.clone(), project.clone());
         let id = format!("new/{group}");
@@ -381,6 +382,9 @@ impl Root {
             },
             Side::Routines { open, count } => Self::routines_header(*open, *count, cx),
             Side::NewRoutine => Self::new_routine_row(cx),
+            Side::NewGeneral => dashed_row("new-general".into(), "Start without a project")
+                .on_click(cx.listener(|root, _, _, cx| root.start_general(None, cx)))
+                .into_any_element(),
             Side::NewDirectory => dashed_row("new-directory".into(), "New directory session")
                 .on_click(cx.listener(|root, _, _, cx| root.show_directory(cx)))
                 .into_any_element(),
@@ -676,10 +680,9 @@ pub(super) fn dashed_row(id: gpui::ElementId, label: &'static str) -> gpui::Stat
         .text_color(theme::faint())
         .hover(|h| h.border_color(theme::border()).text_color(theme::muted()))
         .child(
-            div()
-                .w(px(14.))
-                .flex_none()
-                .child(icons::icon(Icon::Plus, 11., theme::faint())),
+            icons::icon(Icon::Plus, 11., theme::faint())
+                .mr(px(3.))
+                .flex_none(),
         )
         .child(label)
 }
@@ -689,6 +692,9 @@ fn new_target(
     entry: Option<Entry>,
     auto: Option<&(String, String)>,
 ) -> (String, String) {
+    if group.key == super::listing::GENERAL_KEY {
+        return (group.machine.clone().unwrap_or_default(), String::new());
+    }
     if let Some(machine) = &group.machine {
         return (
             machine.clone(),
@@ -703,6 +709,22 @@ fn new_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn general_group_never_uses_member_or_auto_cwd_or_machine() {
+        let member = super::super::fixture::session(1);
+        let auto = ("auto".into(), "/auto".into());
+        let mut group = Group::project(super::super::listing::GENERAL_KEY.into());
+        assert_eq!(
+            new_target(&group, Some(("newest", &member)), Some(&auto)),
+            (String::new(), String::new())
+        );
+        group.machine = Some("chosen".into());
+        assert_eq!(
+            new_target(&group, Some(("newest", &member)), Some(&auto)),
+            ("chosen".into(), String::new())
+        );
+    }
 
     #[test]
     fn empty_machine_project_keeps_selected_machine_not_auto() {

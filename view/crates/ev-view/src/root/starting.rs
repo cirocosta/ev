@@ -110,7 +110,7 @@ impl Starting {
         })];
         let path = path.map(|path| {
             let field = cx.new(|cx| {
-                let mut field = Editor::new("Absolute path on the machine", cx).single_line();
+                let mut field = Editor::new("/path/to/directory or ~/path", cx).single_line();
                 field.set_text(path, cx);
                 field
             });
@@ -419,8 +419,12 @@ impl Root {
         let (id, title, path) = match &plan {
             Plan::Plain(create) => (
                 create.id.clone(),
-                plain_title(&create.cwd, &machine),
-                Some(create.cwd.as_str()),
+                if create.general {
+                    format!("New General session on {machine}")
+                } else {
+                    plain_title(&create.cwd, &machine)
+                },
+                (!create.general).then_some(create.cwd.as_str()),
             ),
             Plan::Project { target, .. } => (
                 ev_client::new_input_id(),
@@ -881,6 +885,56 @@ mod tests {
             view.edit_queued(cx);
             assert!(view.queued.is_none());
             assert_eq!(view.editor.read(cx).text(), "/plan first\nsecond");
+        });
+    }
+
+    #[gpui::test]
+    fn general_setup_failure_keeps_queued_text_and_has_no_directory_correction(
+        cx: &mut TestAppContext,
+    ) {
+        let (client, task) = server(2, 200, r#"{"api":7,"capabilities":[]}"#);
+        let (root, cx) = root(cx);
+        root.update(cx, |root, cx| {
+            root.start_setup(
+                "remote".into(),
+                client,
+                Plan::Plain(Create {
+                    id: "general-id".into(),
+                    general: true,
+                    ..Create::default()
+                }),
+                cx,
+            );
+            assert_eq!(root.setups[0].title, "New General session on remote");
+            type_and_queue(root, "general-id", "first", "draft", cx);
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            let setup = &root.setups[0];
+            assert_eq!(setup.state, State::Failed);
+            let view = setup.view.read(cx);
+            assert!(view.path.is_none());
+            assert!(view.path_field().is_none());
+            assert!(view.status.contains("Upgrade"));
+            assert_eq!(view.queued.as_ref().unwrap().text, "first");
+            assert_eq!(view.editor.read(cx).text(), "draft");
+            root.run_setup("general-id", cx);
+        });
+        cx.run_until_parked();
+        let seen = task.join().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(
+            seen.iter()
+                .all(|(request, _)| request == "GET /v1/info HTTP/1.1")
+        );
+        root.update(cx, |root, cx| {
+            let setup = &root.setups[0];
+            assert!(matches!(&setup.plan, Plan::Plain(create) if create.general && create.id == "general-id" && create.cwd.is_empty()));
+            let view = setup.view.read(cx);
+            assert_eq!(view.queued.as_ref().unwrap().text, "first");
+            assert_eq!(view.editor.read(cx).text(), "draft");
+            assert!(view.path.is_none());
+            root.discard_setup("general-id", cx);
         });
     }
 

@@ -368,6 +368,13 @@ impl ProjectManager {
             "New project"
         };
         let mut body = div()
+            .capture_action(cx.listener(|this, _: &crate::editor::Send, _, cx| {
+                if this.removing {
+                    cx.propagate();
+                } else {
+                    this.save(false, cx);
+                }
+            }))
             .flex()
             .flex_col()
             .gap_4()

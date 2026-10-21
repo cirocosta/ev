@@ -175,7 +175,7 @@ func (m *Manager) create(
 	// creating an existing session returns it: a managed one, such as a
 	// subagent observed again after a restart, loads through its gate.
 	if s, found, err := m.existingManaged(id); found {
-		return s, err
+		return matchGeneral(s, links.General, err)
 	}
 	discovery, instructions, catalog, err := m.creationDiscovery(cwd)
 	if err != nil {
@@ -185,14 +185,30 @@ func (m *Manager) create(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if s, found, err := m.existingLocked(id); found {
-		return s, err
+		return matchGeneral(s, links.General, err)
 	}
+
 	if err := m.checkDeletingLocked(id, cwd, parent, discovery); err != nil {
 		return nil, err
 	}
 	if err := m.checkParentLocked(parent); err != nil {
 		return nil, err
 	}
+	s, err := m.initializeSession(id, cwd, env, settings, links, discovery, instructions, catalog)
+	if err != nil {
+		return nil, err
+	}
+	m.sessions[id] = s
+	m.deps.touch()
+	return s, nil
+}
+
+// initializeSession writes a new journal without publishing the session.
+func (m *Manager) initializeSession(
+	id, cwd string, env []string, settings event.Settings, links *event.Session,
+	discovery *event.DiscoveryContext, instructions string, catalog []skill.Skill,
+) (*Session, error) {
+	parent := links.Parent
 	j, err := createJournal(m.path(id))
 	if err != nil {
 		return nil, err
@@ -213,6 +229,7 @@ func (m *Manager) create(
 		Settings:     settings,
 		Parent:       parent,
 		Routine:      links.Routine,
+		General:      links.General,
 		Discovery:    discovery,
 	}})
 	if err != nil {
@@ -220,8 +237,6 @@ func (m *Manager) create(
 		_ = os.Remove(m.path(id))
 		return nil, err
 	}
-	m.sessions[id] = s
-	m.deps.touch()
 	return s, nil
 }
 

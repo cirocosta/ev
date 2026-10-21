@@ -1229,7 +1229,18 @@ impl Render for Settings {
                 }),
             )
             .capture_action(cx.listener(|this, _: &crate::editor::Send, window, cx| {
-                if !this.model_menu_key("enter", window, cx) {
+                if this.model_menu_key("enter", window, cx) {
+                    return;
+                }
+                if this.tab == Tab::General
+                    && !this.confirming
+                    && this
+                        .fields
+                        .iter()
+                        .any(|field| field.focus_handle(cx).is_focused(window))
+                {
+                    this.save(cx);
+                } else {
                     cx.propagate();
                 }
             }))
@@ -1284,6 +1295,37 @@ mod tests {
         view.update(cx, |this, _| this.model_open = Some(0));
         cx.update(|window, cx| window.focus(&view.read(cx).fields[0].focus_handle(cx)));
         (view, cx, path)
+    }
+    #[gpui::test]
+    fn enter_in_budget_field_saves_settings(cx: &mut TestAppContext) {
+        let (view, cx, path) = fixture(cx);
+        cx.update(|window, cx| {
+            cx.bind_keys(crate::editor::bindings());
+            view.update(cx, |this, cx| {
+                this.model_open = None;
+                this.fields[3].update(cx, |e, cx| e.set_text("123", cx));
+                window.focus(&this.fields[3].focus_handle(cx));
+            });
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |this, cx| assert!(!this.dirty(cx)));
+        assert_eq!(store::load(path.clone()).unwrap().form.budget, "123");
+        std::fs::remove_file(path).unwrap();
+    }
+    #[gpui::test]
+    fn enter_in_model_picker_selects_without_saving(cx: &mut TestAppContext) {
+        let (view, cx, path) = fixture(cx);
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        cx.simulate_input("custom-model");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |this, cx| {
+            assert!(this.model_open.is_none());
+            assert!(this.dirty(cx));
+            assert_eq!(this.form(cx).model, "custom-model");
+        });
+        assert!(!path.exists());
     }
     #[gpui::test]
     fn embedded_cancel_emits_closed_without_removing_window(cx: &mut TestAppContext) {
