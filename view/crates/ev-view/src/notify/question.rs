@@ -73,21 +73,12 @@ pub(super) fn question_card_owned(
     let open_id = format!("{place}-open/{}/{}", key.0, key.1);
     let (key, handle) = (key.clone(), handle.clone());
     body.child(
-        button(
-            open_id.clone(),
-            if simple {
-                "Open question / write an answer"
-            } else {
-                "Open to answer"
-            },
-            false,
-            false,
-        )
-        .debug_selector(move || open_id.clone())
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            handle.update(cx, |inbox, cx| inbox.open(&key, cx));
-        }),
+        button(open_id.clone(), "Open to answer", false, false)
+            .debug_selector(move || open_id.clone())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                handle.update(cx, |inbox, cx| inbox.open(&key, cx));
+            }),
     )
 }
 
