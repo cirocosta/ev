@@ -54,22 +54,76 @@ impl Updates {
     }
 }
 
+/// What the supervising thread waits for: the view's commands and the
+/// helper's phase changes. It never polls.
+enum Signal {
+    Finish,
+    Cancel,
+    Ready,
+    Finishing,
+    Ended,
+}
+
+/// Where the helper is, as the supervisor sees it. Each stage has a
+/// backstop past the helper's own limit (10 s to start, 60 s of
+/// recording, 15 s to finish), which reports an error of its own first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Starting,
+    Recording,
+    Finishing,
+}
+
+impl Stage {
+    fn limit(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Starting => 12,
+            Self::Recording => 62,
+            Self::Finishing => 17,
+        })
+    }
+}
+
+/// One helper process. Its threads gather frames into `Updates` and wake
+/// the view through the receiver `start` returns, at most one wake
+/// pending, so a busy helper costs the view one update per frame it draws.
 pub struct Helper {
-    command: mpsc::Sender<bool>,
+    command: mpsc::Sender<Signal>,
     updates: Arc<Mutex<Updates>>,
 }
 
+/// Where the helper's threads deliver: the shared updates and the wake.
+#[derive(Clone)]
+struct Output {
+    updates: Arc<Mutex<Updates>>,
+    wake: async_channel::Sender<()>,
+}
+
+impl Output {
+    fn push(&self, frame: Frame) {
+        self.updates.lock().unwrap().push(frame);
+        let _ = self.wake.try_send(());
+    }
+}
+
 impl Helper {
-    pub fn start() -> Self {
+    pub fn start() -> (Self, async_channel::Receiver<()>) {
         let (command, receive) = mpsc::channel();
+        let (wake, woken) = async_channel::bounded(1);
         let updates = Arc::new(Mutex::new(Updates::default()));
-        let output = updates.clone();
+        let output = Output {
+            updates: updates.clone(),
+            wake,
+        };
+        let signals = command.clone();
         std::thread::spawn(move || {
-            if let Err(error) = run(&receive, &output) {
-                output.lock().unwrap().push(Frame::Error { error });
+            let mut command = Command::new(executable());
+            command.args(["dictate", "--stdio"]);
+            if let Err(error) = run_command(&mut command, &signals, &receive, &output) {
+                output.push(Frame::Error { error });
             }
         });
-        Self { command, updates }
+        (Self { command, updates }, woken)
     }
 
     #[cfg(test)]
@@ -86,7 +140,7 @@ impl Helper {
     }
 
     pub fn finish(&self) {
-        let _ = self.command.send(true);
+        let _ = self.command.send(Signal::Finish);
     }
     pub fn take(&self) -> Updates {
         let mut updates = self.updates.lock().unwrap();
@@ -100,7 +154,7 @@ impl Helper {
 
 impl Drop for Helper {
     fn drop(&mut self) {
-        let _ = self.command.send(false);
+        let _ = self.command.send(Signal::Cancel);
     }
 }
 
@@ -119,10 +173,13 @@ fn executable() -> std::path::PathBuf {
     "ev".into()
 }
 
-fn read_frames(stdout: impl Read, updates: &Mutex<Updates>) {
+/// Reads the helper's frames until a terminal one, which end of output
+/// also is, and tells the supervisor about phase changes.
+fn read_frames(stdout: impl Read, output: &Output, signals: &mpsc::Sender<Signal>) {
     let mut reader = BufReader::new(stdout);
+    let mut line = Vec::new();
     loop {
-        let mut line = Vec::new();
+        line.clear();
         let read = reader
             .by_ref()
             .take((MAX_TEXT + 1) as u64)
@@ -135,24 +192,28 @@ fn read_frames(stdout: impl Read, updates: &Mutex<Updates>) {
             },
             _ => Frame::Error { error: "Dictation response exceeded its limit or could not be read. Try a shorter recording.".into() },
         };
-        let terminal = matches!(frame, Frame::Final { .. } | Frame::Error { .. });
-        updates.lock().unwrap().push(frame);
-        if terminal {
-            return;
+        let signal = match frame {
+            Frame::Ready => Some(Signal::Ready),
+            Frame::Finishing => Some(Signal::Finishing),
+            Frame::Final { .. } | Frame::Error { .. } => Some(Signal::Ended),
+            Frame::Preview { .. } | Frame::Level { .. } => None,
+        };
+        output.push(frame);
+        if let Some(signal) = signal {
+            let ended = matches!(signal, Signal::Ended);
+            let _ = signals.send(signal);
+            if ended {
+                return;
+            }
         }
     }
 }
 
-fn run(receive: &mpsc::Receiver<bool>, updates: &Arc<Mutex<Updates>>) -> Result<(), String> {
-    let mut command = Command::new(executable());
-    command.args(["dictate", "--stdio"]);
-    run_command(&mut command, receive, updates)
-}
-
 fn run_command(
     command: &mut Command,
-    receive: &mpsc::Receiver<bool>,
-    updates: &Arc<Mutex<Updates>>,
+    signals: &mpsc::Sender<Signal>,
+    receive: &mpsc::Receiver<Signal>,
+    output: &Output,
 ) -> Result<(), String> {
     let mut child = command
         .stdin(Stdio::piped())
@@ -164,9 +225,11 @@ fn run_command(
         })?;
     let mut stdin = child.stdin.take();
     let stdout = child.stdout.take().unwrap();
-    let output = updates.clone();
-    let reader = std::thread::spawn(move || read_frames(stdout, &output));
-    let result = supervise(&mut child, &mut stdin, receive, updates);
+    let reader = {
+        let (output, signals) = (output.clone(), signals.clone());
+        std::thread::spawn(move || read_frames(stdout, &output, &signals))
+    };
+    let result = supervise(&mut stdin, receive);
     drop(stdin);
     reap(&mut child);
     let _ = reader.join();
@@ -185,59 +248,38 @@ fn reap(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+/// Sends the view's finish to the helper and waits until the helper ends,
+/// the view cancels, or a phase outlives its backstop.
 fn supervise(
-    child: &mut std::process::Child,
     stdin: &mut Option<std::process::ChildStdin>,
-    receive: &mpsc::Receiver<bool>,
-    updates: &Mutex<Updates>,
+    receive: &mpsc::Receiver<Signal>,
 ) -> Result<(), String> {
-    let started = Instant::now();
-    let mut finishing = None;
-    let mut recording = None;
+    let mut stage = Stage::Starting;
+    let mut since = Instant::now();
     loop {
-        match receive.recv_timeout(Duration::from_millis(10)) {
-            Ok(true) if finishing.is_none() => {
+        let next = match receive.recv_timeout(stage.limit().saturating_sub(since.elapsed())) {
+            Ok(Signal::Finish) if stage != Stage::Finishing => {
                 if stdin
                     .as_mut()
                     .is_none_or(|input| input.write_all(b"finish\n").is_err())
                 {
                     return Err("Could not finish dictation. Try again.".into());
                 }
-                finishing = Some(Instant::now());
+                Stage::Finishing
             }
-            Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-            _ => {}
-        }
-        {
-            let output = updates.lock().unwrap();
-            if output.ready {
-                recording.get_or_insert_with(Instant::now);
-            }
-            if output.finishing {
-                finishing.get_or_insert_with(Instant::now);
-            }
-            if output.terminal.is_some() {
+            Ok(Signal::Ready) if stage == Stage::Starting => Stage::Recording,
+            Ok(Signal::Finishing) => Stage::Finishing,
+            Ok(Signal::Cancel | Signal::Ended) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Ok(());
             }
-        }
-        if child
-            .try_wait()
-            .map_err(|_| "Could not monitor dictation helper.".to_string())?
-            .is_some()
-        {
-            return Ok(());
-        }
-        let timed_out = finishing.map_or_else(
-            || {
-                recording.map_or_else(
-                    || started.elapsed() > Duration::from_secs(10),
-                    |time: Instant| time.elapsed() > Duration::from_secs(76),
-                )
-            },
-            |time| time.elapsed() > Duration::from_secs(15),
-        );
-        if timed_out {
-            return Err("Dictation timed out. Check microphone access and try again.".into());
+            Ok(_) => continue,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err("Dictation timed out. Check microphone access and try again.".into());
+            }
+        };
+        if next != stage {
+            stage = next;
+            since = Instant::now();
         }
     }
 }
@@ -297,11 +339,24 @@ mod tests {
         }
     }
 
+    pub(super) fn output() -> (Output, async_channel::Receiver<()>) {
+        let (wake, woken) = async_channel::bounded(1);
+        let updates = Arc::new(Mutex::new(Updates::default()));
+        (Output { updates, wake }, woken)
+    }
+
     #[test]
     fn shared_wire_finishing_precedes_final_and_terminal_wins() {
-        let updates = Mutex::new(Updates::default());
-        read_frames(WIRE_FIXTURE.as_bytes(), &updates);
-        let updates = updates.lock().unwrap();
+        let (output, woken) = output();
+        let (signals, received) = mpsc::channel();
+        read_frames(WIRE_FIXTURE.as_bytes(), &output, &signals);
+        assert_eq!(woken.len(), 1, "one wake stays pending however many frames");
+        let phases: Vec<_> = received.try_iter().collect();
+        assert!(matches!(
+            phases[..],
+            [Signal::Ready, Signal::Finishing, Signal::Ended]
+        ));
+        let updates = output.updates.lock().unwrap();
         assert!(updates.ready);
         assert!(updates.finishing);
         assert_eq!(updates.preview.as_deref(), Some("say \"hello\"\n世界"));
@@ -363,61 +418,96 @@ mod tests {
 mod process_tests {
     use super::*;
 
+    fn spawn(
+        script: &'static str,
+    ) -> (
+        mpsc::Sender<Signal>,
+        Output,
+        std::thread::JoinHandle<Result<(), String>>,
+    ) {
+        let (signals, receive) = mpsc::channel();
+        let (output, _) = super::tests::output();
+        let (worker_signals, worker_output) = (signals.clone(), output.clone());
+        let worker = std::thread::spawn(move || {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            run_command(&mut command, &worker_signals, &receive, &worker_output)
+        });
+        (signals, output, worker)
+    }
+
     #[test]
     fn protocol_rejects_oversized_malformed_and_unconfirmed_close() {
         for input in [b"{broken}\n".to_vec(), vec![b'x'; MAX_TEXT + 1], Vec::new()] {
-            let updates = Mutex::new(Updates::default());
-            read_frames(std::io::Cursor::new(input), &updates);
-            assert!(updates.lock().unwrap().terminal.as_ref().unwrap().is_err());
+            let (output, _) = super::tests::output();
+            let (signals, _received) = mpsc::channel();
+            read_frames(std::io::Cursor::new(input), &output, &signals);
+            assert!(
+                output
+                    .updates
+                    .lock()
+                    .unwrap()
+                    .terminal
+                    .as_ref()
+                    .unwrap()
+                    .is_err()
+            );
         }
     }
 
     #[test]
     fn actual_helper_process_streams_and_finalizes_only_after_finish() {
-        let (send, receive) = mpsc::channel();
-        let updates = Arc::new(Mutex::new(Updates::default()));
-        let output = updates.clone();
-        let worker = std::thread::spawn(move || {
-            let mut command = Command::new("/bin/sh");
-            command.args(["-c", "printf '%s\\n' '{\"type\":\"ready\"}' '{\"type\":\"preview\",\"text\":\"世界\"}'; IFS= read -r action; test \"$action\" = finish || exit 1; printf '%s\\n' '{\"type\":\"final\",\"text\":\"hello world\"}'"]);
-            run_command(&mut command, &receive, &output)
-        });
+        let (signals, output, worker) = spawn(
+            "printf '%s\\n' '{\"type\":\"ready\"}' '{\"type\":\"preview\",\"text\":\"世界\"}'; IFS= read -r action; test \"$action\" = finish || exit 1; printf '%s\\n' '{\"type\":\"final\",\"text\":\"hello world\"}'",
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !updates.lock().unwrap().ready {
+        while !output.updates.lock().unwrap().ready {
             assert!(Instant::now() < deadline, "fixture did not start");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(updates.lock().unwrap().terminal.is_none());
-        send.send(true).unwrap();
+        assert!(output.updates.lock().unwrap().terminal.is_none());
+        signals.send(Signal::Finish).unwrap();
         worker.join().unwrap().unwrap();
-        let output = updates.lock().unwrap();
-        assert_eq!(output.preview.as_deref(), Some("世界"));
-        assert_eq!(output.terminal, Some(Ok("hello world".into())));
+        let updates = output.updates.lock().unwrap();
+        assert_eq!(updates.preview.as_deref(), Some("世界"));
+        assert_eq!(updates.terminal, Some(Ok("hello world".into())));
+    }
+
+    #[test]
+    fn a_helper_that_exits_early_ends_the_supervisor_at_once() {
+        let started = Instant::now();
+        let (_signals, output, worker) = spawn("exit 3");
+        worker.join().unwrap().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(
+            output
+                .updates
+                .lock()
+                .unwrap()
+                .terminal
+                .as_ref()
+                .unwrap()
+                .is_err()
+        );
     }
 
     #[test]
     fn cancellation_before_ready_reaps_a_blocked_process() {
-        let (send, receive) = mpsc::channel();
-        let updates = Arc::new(Mutex::new(Updates::default()));
-        let output = updates.clone();
-        let worker = std::thread::spawn(move || {
-            let mut command = Command::new("/bin/sh");
-            command.args(["-c", "IFS= read -r action; exit 0"]);
-            run_command(&mut command, &receive, &output)
-        });
-        send.send(false).unwrap();
+        let (signals, output, worker) = spawn("IFS= read -r action; exit 0");
+        signals.send(Signal::Cancel).unwrap();
         worker.join().unwrap().unwrap();
-        assert!(!updates.lock().unwrap().ready);
+        assert!(!output.updates.lock().unwrap().ready);
     }
 
     #[test]
     fn process_launch_error_is_actionable_and_does_not_include_os_details() {
-        let (_, receive) = mpsc::channel();
-        let updates = Arc::new(Mutex::new(Updates::default()));
+        let (signals, receive) = mpsc::channel();
+        let (output, _) = super::tests::output();
         let error = run_command(
             &mut Command::new("/nonexistent/ev-dictation-fixture"),
+            &signals,
             &receive,
-            &updates,
+            &output,
         )
         .unwrap_err();
         assert!(error.contains("Install ev"));

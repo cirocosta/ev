@@ -570,7 +570,7 @@ impl SessionView {
             self.chips(empty)
         };
         let voice = if self.dictation.is_some() {
-            self.dictation_bar(view)
+            self.dictation_bar(view, cx)
         } else {
             self.voice_bar(view, cx)
         };

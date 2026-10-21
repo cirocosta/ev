@@ -19,8 +19,8 @@ mod meter;
 #[cfg(feature = "perf")]
 pub mod perf;
 
-pub use bar::{Bar, bar, delegation, inspector_line, sidebar_mark, spoken};
-pub use meter::{Levels, Meter, slot};
+pub use bar::{Bar, bar, delegation, inspector_line, quiet_button, sidebar_mark, spoken};
+pub use meter::{Levels, Meter, mic_slot, slot};
 
 gpui::actions!(ev_view, [ToggleVoice]);
 
@@ -267,6 +267,12 @@ impl Voice {
         });
         cx.emit(VoiceEvent::Changed);
         cx.notify();
+    }
+
+    /// Shows a dictation's microphone level, a raw RMS as voice level
+    /// frames carry; dictation runs only while the voice is off.
+    pub fn dictation_level(&mut self, rms: f32, cx: &mut Context<Self>) {
+        self.level(rms, 0., cx);
     }
 
     fn level(&mut self, mic: f32, out: f32, cx: &mut Context<Self>) {
