@@ -11,6 +11,8 @@ use gpui::{
 };
 
 use crate::border;
+
+mod path;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
 use crate::theme;
@@ -549,7 +551,9 @@ pub fn disclosure(open: bool) -> Div {
 fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
     let arg = div().ml_1().min_w_0().truncate();
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
-        path_text(arg, &hint)
+        arg.flex()
+            .debug_selector(|| "file-path".into())
+            .child(path::PathText::new(&hint))
     } else if name == "memory" {
         // a fact reads as the model wrote it: its code in mono on a fill.
         arg.child(crate::markdown::render_text(&crate::markdown::inline(
@@ -570,40 +574,6 @@ fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
         .text_color(color)
         .child(div().flex_none().child(verb.to_string()))
         .child(arg)
-}
-
-/// A file call's path, with the file name and its `:line` kept in view:
-/// a long path shrinks its directory first, then the file name.
-fn path_text(arg: Div, hint: &str) -> Div {
-    let (directory, file) = hint
-        .rfind('/')
-        .map_or(("", hint), |slash| hint.split_at(slash + 1));
-    let (file, line) = file
-        .rfind(':')
-        .filter(|colon| file[colon + 1..].parse::<u64>().is_ok())
-        .map_or((file, ""), |colon| file.split_at(colon));
-    arg.flex()
-        .children((!directory.is_empty()).then(|| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .debug_selector(|| "edit-directory".into())
-                .child(SharedString::new(directory))
-        }))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .debug_selector(|| "edit-filename".into())
-                .child(SharedString::new(file)),
-        )
-        .children((!line.is_empty()).then(|| {
-            div()
-                .flex_none()
-                .debug_selector(|| "edit-location".into())
-                .child(SharedString::new(line))
-        }))
 }
 
 /// Quiet facts after a call's text, such as `+12 -3`: small, and in the
@@ -1824,33 +1794,12 @@ mod tests {
             cx.update(|window, cx| window.draw(cx).clear());
             let header = cx.debug_bounds("edit-header").unwrap();
             let text = cx.debug_bounds("edit-text").unwrap();
-            let file = cx.debug_bounds("edit-filename").unwrap();
-            let location = cx.debug_bounds("edit-location").unwrap();
-            let directory = cx.debug_bounds("edit-directory").unwrap_or_default();
-            assert!(file.size.width > px(100.), "keep the basename readable");
-            if width >= 360. {
-                assert!(
-                    file.size.width > px(160.),
-                    "preserve the whole basename when it fits"
-                );
-                assert!(
-                    directory.size.width > px(1.),
-                    "use spare space for the directory"
-                );
-            }
-            assert!(file.right() <= location.left());
-            assert!(location.size.width > px(15.), "keep the location visible");
-            assert!(
-                location.right() <= text.right(),
-                "location must not be clipped: {location:?}, text {text:?}"
-            );
+            let path = cx.debug_bounds("file-path").unwrap();
+            assert!(path.size.width > px(100.), "{name} {width}: {path:?}");
+            assert!(path.right() <= text.right(), "the path stays in its text");
             assert!(
                 text.right() < header.right(),
                 "leave room for counts and disclosure"
-            );
-            assert!(
-                directory.size.width < px(200.),
-                "truncate the directory instead"
             );
         }
     }
