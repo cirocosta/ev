@@ -322,9 +322,7 @@ impl SessionView {
         let text = self.editor.read(cx).text().to_string();
         let (model, effort) = self.picked();
         let choices = commands::Choices {
-            models: self
-                .models
-                .of(&self.transcript.state.session.settings.provider),
+            models: self.models.of(self.picked_provider()),
             efforts: &self.models.efforts,
             model: &model,
             effort: &effort,
@@ -507,6 +505,7 @@ impl SessionView {
         let request = ev_client::Create {
             id: ev_client::new_input_id(),
             cwd: session.cwd.clone(),
+            provider: self.picked_provider().to_string(),
             model,
             effort,
             permissions: session.settings.permissions.clone(),
@@ -538,6 +537,28 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Stages both parts of a model choice for this session, not machine defaults.
+    pub fn pick_model(&mut self, provider: String, model: String, cx: &mut Context<Self>) {
+        self.choice.provider = provider;
+        self.pick(Picker::Model, model, cx);
+        self.suggest(cx);
+    }
+
+    fn picked_provider(&self) -> &str {
+        if !self.choice.provider.is_empty() {
+            return &self.choice.provider;
+        }
+        let current = &self.transcript.state.session.settings.provider;
+        if current.is_empty() {
+            self.models
+                .providers
+                .first()
+                .map_or("", |p| p.name.as_str())
+        } else {
+            current
+        }
+    }
+
     /// The settings the next message changes, given the picks.
     fn change(&self) -> ev_protocol::Change {
         let current = &self.transcript.state.session.settings;
@@ -548,10 +569,16 @@ impl SessionView {
                 pick.clone()
             }
         };
+        let provider = differs(&self.choice.provider, &current.provider);
+        let model = if provider.is_empty() {
+            differs(&self.choice.model, &current.model)
+        } else {
+            self.choice.model.clone()
+        };
         ev_protocol::Change {
-            model: differs(&self.choice.model, &current.model),
+            provider,
+            model,
             effort: differs(&self.choice.effort, &current.effort),
-            ..Default::default()
         }
     }
 
@@ -623,9 +650,8 @@ impl SessionView {
             choice: Choice {
                 model: &model,
                 effort: &effort,
-                models: self
-                    .models
-                    .of(&self.transcript.state.session.settings.provider),
+                provider: self.picked_provider(),
+                models: &self.models,
                 efforts: &self.models.efforts,
                 open: self.picker,
                 view,
@@ -664,6 +690,152 @@ mod tests {
     use super::*;
     use gpui::AppContext as _;
     use serde_json::json;
+
+    #[gpui::test]
+    fn grouped_composer_menu_selects_the_current_session(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+            view.transcript.state.session.settings.provider.clear();
+            view.transcript.state.session.settings.model = "shared".into();
+            view.replayed = true;
+            view.open_picker(Some(Picker::Model), cx);
+            view
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.models.providers = ["codex", "ai-model-router", "claude"]
+                .into_iter()
+                .map(|name| ev_client::Provider {
+                    name: name.into(),
+                    models: vec!["shared".into()],
+                })
+                .collect();
+            view.open_picker(Some(Picker::Model), cx);
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        for selector in [
+            "model-provider-codex",
+            "model-provider-ai-model-router",
+            "model-provider-claude",
+            "model-option-codex-shared",
+            "model-option-ai-model-router-shared",
+            "model-option-claude-shared",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+        }
+        assert!(cx.debug_bounds("model-selected-codex-shared").is_some());
+        assert!(
+            cx.debug_bounds("model-selected-ai-model-router-shared")
+                .is_none()
+        );
+        let row = cx
+            .debug_bounds("model-option-ai-model-router-shared")
+            .unwrap();
+        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        view.update(cx, |view, cx| {
+            assert_eq!(view.change().provider, "ai-model-router");
+            assert_eq!(view.change().model, "shared");
+            assert_eq!(view.transcript.state.session.id, "d1ff");
+            assert_eq!(view.transcript.state.session.settings.provider, "");
+            assert_eq!(view.picker, None);
+            view.open_picker(Some(Picker::Model), cx);
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert!(
+            cx.debug_bounds("model-selected-ai-model-router-shared")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn model_picker_refreshes_open_slash_suggestions_for_provider() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript.state.session.settings.provider = "codex".into();
+            view.transcript.state.session.settings.model = "codex-only".into();
+            view.models.providers = [("codex", "codex-only"), ("ai-model-router", "router-only")]
+                .into_iter()
+                .map(|(provider, model)| ev_client::Provider {
+                    name: provider.into(),
+                    models: vec![model.into()],
+                })
+                .collect();
+            view.set_box("/model ", cx);
+            assert_eq!(view.slash.items.as_ref().unwrap()[0].label, "codex-only");
+
+            view.pick_model("ai-model-router".into(), "router-only".into(), cx);
+            let suggestions = view.slash.items.as_ref().unwrap();
+            assert_eq!(suggestions.len(), 1);
+            assert_eq!(suggestions[0].label, "router-only");
+            view.pick_slash(0, cx);
+            assert_eq!(view.change().provider, "ai-model-router");
+            assert_eq!(view.change().model, "router-only");
+            view
+        });
+    }
+
+    #[test]
+    fn composer_selection_changes_provider_and_model_together() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let client = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+                "ev-view-test",
+            );
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                client,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript.state.session.settings.provider = "codex".into();
+            view.transcript.state.session.settings.model = "shared".into();
+            view.pick_model("ai-model-router".into(), "shared".into(), cx);
+            let change = view.change();
+            assert_eq!(change.provider, "ai-model-router");
+            assert_eq!(change.model, "shared");
+            assert_eq!(view.picked_provider(), "ai-model-router");
+            assert_eq!(view.picked().0, "shared");
+            assert_eq!(view.picker, None);
+            view.pick_model("claude".into(), "sonnet".into(), cx);
+            assert_eq!(view.change().provider, "claude");
+            assert_eq!(view.change().model, "sonnet");
+            view.pick_model("codex".into(), "shared".into(), cx);
+            assert_eq!(view.change(), ev_protocol::Change::default());
+            assert_eq!(view.transcript.state.session.settings.provider, "codex");
+            assert_eq!(view.transcript.state.session.settings.model, "shared");
+            view
+        });
+    }
 
     #[test]
     fn planning_command_dispatches_mode_request_instead_of_input() {

@@ -68,7 +68,8 @@ pub enum Picker {
 pub struct Choice<'a> {
     pub model: &'a str,
     pub effort: &'a str,
-    pub models: &'a [String],
+    pub provider: &'a str,
+    pub models: &'a ev_client::Models,
     pub efforts: &'a [String],
     pub open: Option<Picker>,
     pub view: &'a Entity<SessionView>,
@@ -375,7 +376,7 @@ impl Waiting {
 /// The model and effort pickers: quiet text that opens a small menu
 /// above it.
 fn pickers(choice: &Choice) -> gpui::Div {
-    let picker = |which: Picker, value: &str, options: &[String]| {
+    let picker = |which: Picker, value: &str| {
         let open = choice.open == Some(which);
         let view = choice.view.clone();
         let mut button = div().relative().child(
@@ -399,12 +400,20 @@ fn pickers(choice: &Choice) -> gpui::Div {
                         .child(icons::icon(Icon::ChevronDown, 11., theme::faint())),
                 ),
         );
-        if open && !options.is_empty() {
+        let available = match which {
+            Picker::Model if choice.models.providers.is_empty() => !choice.models.models.is_empty(),
+            Picker::Model => choice.models.providers.iter().any(|p| !p.models.is_empty()),
+            Picker::Effort => !choice.efforts.is_empty(),
+        };
+        if open && available {
             button = button.child(deferred(
                 anchored()
                     .anchor(Corner::BottomLeft)
                     .snap_to_window()
-                    .child(menu(which, value, options, choice.view)),
+                    .child(match which {
+                        Picker::Model => model_menu(choice),
+                        Picker::Effort => menu(which, value, choice.efforts, choice.view),
+                    }),
             ));
         }
         button
@@ -414,15 +423,102 @@ fn pickers(choice: &Choice) -> gpui::Div {
         .items_center()
         .flex_none()
         .mr_4()
-        .child(picker(Picker::Model, choice.model, choice.models))
-        .child(
-            div()
-                .ml_3()
-                .child(picker(Picker::Effort, choice.effort, choice.efforts)),
-        )
+        .child(picker(Picker::Model, choice.model))
+        .child(div().ml_3().child(picker(Picker::Effort, choice.effort)))
 }
 
-fn menu(which: Picker, current: &str, options: &[String], view: &Entity<SessionView>) -> gpui::Div {
+fn provider_label(provider: &str) -> &str {
+    match provider {
+        "codex" => "Codex",
+        "ai-model-router" => "AI Model Router",
+        "claude" => "Claude",
+        other => other,
+    }
+}
+
+fn model_menu(choice: &Choice) -> gpui::Div {
+    let groups: Vec<(&str, &[String])> = if choice.models.providers.is_empty() {
+        vec![(choice.provider, &choice.models.models)]
+    } else {
+        choice
+            .models
+            .providers
+            .iter()
+            .map(|p| (p.name.as_str(), p.models.as_slice()))
+            .collect()
+    };
+    menu_surface(choice.view).child(
+        div()
+            .id("composer-model-menu")
+            .debug_selector(|| "composer-model-menu".into())
+            .flex()
+            .flex_col()
+            .max_h(px(360.))
+            .flex_none()
+            .overflow_y_scroll()
+            .children(
+                groups
+                    .into_iter()
+                    .filter(|(_, models)| !models.is_empty())
+                    .map(|(provider, models)| {
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .px_3()
+                                    .pt_2()
+                                    .pb_1()
+                                    .text_xs()
+                                    .text_color(theme::faint())
+                                    .debug_selector(move || format!("model-provider-{provider}"))
+                                    .child(provider_label(provider).to_string()),
+                            )
+                            .children(
+                                models
+                                    .iter()
+                                    .map(|model| model_row(choice, provider, model)),
+                            )
+                    }),
+            ),
+    )
+}
+
+fn model_row(choice: &Choice, provider: &str, model: &str) -> gpui::Stateful<gpui::Div> {
+    let view = choice.view.clone();
+    let provider_name = provider.to_string();
+    let value = model.to_string();
+    clickable(ElementId::Name(
+        format!("pick-Model-{provider}-{model}").into(),
+    ))
+    .debug_selector(move || format!("model-option-{provider}-{model}"))
+    .flex()
+    .items_center()
+    .h(px(28.))
+    .px_3()
+    .mx_1()
+    .rounded_md()
+    .hover(|b| b.bg(theme::hover()))
+    .on_click(move |_, _, cx| {
+        view.update(cx, |v, cx| {
+            v.pick_model(provider_name.clone(), value.clone(), cx);
+        });
+    })
+    .child(div().flex_1().child(model.to_string()))
+    .when(
+        choice.provider == provider && choice.model == model,
+        |row| {
+            row.child(
+                div()
+                    .debug_selector(move || format!("model-selected-{provider}-{model}"))
+                    .child(icons::icon(Icon::CircleCheck, 13., theme::accent())),
+            )
+        },
+    )
+}
+
+fn menu_surface(view: &Entity<SessionView>) -> gpui::Div {
     let close = view.clone();
     div()
         .mb_1()
@@ -437,26 +533,29 @@ fn menu(which: Picker, current: &str, options: &[String], view: &Entity<SessionV
         .shadow_md()
         .text_sm()
         .on_mouse_down_out(move |_, _, cx| close.update(cx, |v, cx| v.open_picker(None, cx)))
-        .children(options.iter().map(|option| {
-            let view = view.clone();
-            let value = option.clone();
-            clickable(ElementId::Name(format!("pick-{which:?}-{option}").into()))
-                .flex()
-                .items_center()
-                .h(px(28.))
-                .px_3()
-                .mx_1()
-                .rounded_md()
-                .hover(|b| b.bg(theme::hover()))
-                .on_click(move |_, _, cx| {
-                    let value = value.clone();
-                    view.update(cx, |v, cx| v.pick(which, value, cx));
-                })
-                .child(div().flex_1().child(option.clone()))
-                .when(option == current, |row| {
-                    row.child(icons::icon(Icon::CircleCheck, 13., theme::accent()))
-                })
-        }))
+}
+
+fn menu(which: Picker, current: &str, options: &[String], view: &Entity<SessionView>) -> gpui::Div {
+    menu_surface(view).children(options.iter().map(|option| {
+        let view = view.clone();
+        let value = option.clone();
+        clickable(ElementId::Name(format!("pick-{which:?}-{option}").into()))
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .px_3()
+            .mx_1()
+            .rounded_md()
+            .hover(|b| b.bg(theme::hover()))
+            .on_click(move |_, _, cx| {
+                let value = value.clone();
+                view.update(cx, |v, cx| v.pick(which, value, cx));
+            })
+            .child(div().flex_1().child(option.clone()))
+            .when(option == current, |row| {
+                row.child(icons::icon(Icon::CircleCheck, 13., theme::accent()))
+            })
+    }))
 }
 
 /// Who has control, the keys, and the send button.

@@ -307,6 +307,8 @@ pub struct Create {
     pub id: String,
     pub cwd: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub model: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub effort: String,
@@ -1447,6 +1449,20 @@ mod tests {
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         );
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn create_preserves_provider() {
+        let request = Create {
+            id: "a".into(),
+            cwd: "/w".into(),
+            provider: "ai-model-router".into(),
+            model: "picked".into(),
+            ..Create::default()
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["provider"], "ai-model-router");
+        assert_eq!(json["model"], "picked");
     }
 
     #[test]

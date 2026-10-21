@@ -290,6 +290,7 @@ mod tests {
                             request: ev_client::Create {
                                 id: format!("same-{mode}"),
                                 cwd: "/managed/edited".into(),
+                                provider: "ai-model-router".into(),
                                 model: "picked".into(),
                                 effort: "high".into(),
                                 permissions: "allow".into(),
@@ -309,6 +310,7 @@ mod tests {
         for (path, body) in task.join().unwrap() {
             assert_eq!(path.trim(), "POST /v1/sessions HTTP/1.1");
             assert_eq!(body["cwd"], "/managed/edited");
+            assert_eq!(body["provider"], "ai-model-router");
             assert_eq!(body["model"], "picked");
             assert_eq!(body["effort"], "high");
             assert_eq!(body["permissions"], "allow");
