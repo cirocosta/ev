@@ -14,11 +14,9 @@ use super::rows::DiffRow;
 use super::{Key, SessionView};
 use crate::comments::{self, Actions};
 use crate::diff;
-use crate::mark::{self, Mark};
 use crate::markdown::column::{Lean, Shift};
 use crate::markdown::{self, Block};
 use crate::review::{Part, Placed, Spot, State};
-use crate::theme;
 
 impl SessionView {
     /// The cards of the comments at `spot`, and the composer when it is
@@ -294,19 +292,6 @@ impl SessionView {
         body: AnyElement,
         view: &Entity<Self>,
     ) -> (AnyElement, bool) {
-        let placed = self.reviewing.placement.get(spot);
-        let body = match placed.iter().find(|p| matches!(p.state, State::Draft(_))) {
-            _ if placed.is_empty() => body,
-            Some(_) => mark::underline(
-                body,
-                Mark::Light,
-                gpui::Rgba {
-                    a: 0.55,
-                    ..theme::attention()
-                },
-            ),
-            None => mark::underline(body, Mark::Strong, theme::faint()),
-        };
         let element = ElementId::NamedInteger("comment-block".into(), id as u64);
         let anchor = anchor_at(view, &self.reviewing.hovered, element, spot, body, 24.);
         let below = self.below(id, spot, view);
