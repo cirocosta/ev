@@ -265,7 +265,7 @@ const MAX_DEPTH: usize = 32;
 
 fn prepare(source: &str) -> Result<Vec<prepared::Prepared>, &'static str> {
     preflight(source)?;
-    let blocks = markdown::parse(source);
+    let blocks = markdown::parse_document(source);
     blocks
         .iter()
         .map(|block| complexity(block, 0))

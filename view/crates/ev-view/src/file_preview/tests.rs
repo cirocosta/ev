@@ -93,7 +93,7 @@ fn svg_preview_complexity_counts_source_bytes() {
 #[test]
 fn transfers_nested_tables_and_safe_links_without_execution() {
     let source = "> | [safe](https://example.com) |\n> |---|\n> | [unsafe](javascript:alert) |\n\n<script>alert('x')</script>\n\n![alt](https://example.com/image.png)";
-    assert_eq!(blocks(source), markdown::parse(source));
+    assert_eq!(blocks(source), markdown::parse_document(source));
     let result = blocks(
         "[safe](https://example.com) [bad](file:///tmp/x) [bad](javascript:alert) ![alt](https://example.com/i.png)",
     );
