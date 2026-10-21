@@ -258,11 +258,14 @@ fn block_len(s: &str, line: usize) -> Result<usize, Error> {
     if let Some(end) = s[..first].rfind('}') {
         return Ok(end + 1);
     }
-    for (at, _) in s.match_indices('}') {
-        let before = s[..at].rsplit('\n').next().unwrap_or("");
-        if before.trim().is_empty() {
-            return Ok(at + 1);
+    // inspect each line once; brace-heavy literal data must not rescan its prefix.
+    let mut offset = first;
+    for text in s[first..].split_inclusive('\n') {
+        let content = text.trim_start();
+        if content.starts_with('}') {
+            return Ok(offset + text.len() - content.len() + 1);
         }
+        offset += text.len();
     }
     Err(Error::syntax(
         line,

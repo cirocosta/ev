@@ -192,6 +192,45 @@ fn raw_lines_preserve_literal_blocks_and_quotes() {
     bounds(&d);
 }
 #[test]
+fn multiline_data_keeps_brace_heavy_literal_lines() {
+    let payload = format!("x{}", "}".repeat(32_000));
+    for newline in ["\n", "\r\n"] {
+        let source = format!(
+            "eventmodeling{newline}tf 01 evt A {{{newline}  {payload}{newline}  }}{newline}tf 02 cmd B"
+        );
+        let ev_mermaid::Diagram::EventModeling(diagram) = ev_mermaid::parse(&source).unwrap()
+        else {
+            panic!("expected event modeling");
+        };
+        assert_eq!(diagram.frames[0].data.as_deref(), Some(payload.as_str()));
+        assert_eq!(diagram.frames[1].name, "B");
+    }
+}
+
+#[test]
+fn raw_data_block_closure_rules_are_preserved() {
+    for (source, expected) in [
+        ("eventmodeling\ntf 01 evt A {first} {last}", "first} {last"),
+        ("eventmodeling\ntf 01 evt A {\nvalue\n\u{2003}}", "value"),
+    ] {
+        let lines = source
+            .split('\n')
+            .enumerate()
+            .map(|(i, text)| source::Line {
+                text: text.to_string(),
+                num: i + 1,
+            })
+            .collect::<Vec<_>>();
+        let diagram = eventmodeling::parse(&lines).unwrap();
+        assert_eq!(diagram.frames[0].data.as_deref(), Some(expected));
+    }
+    assert!(matches!(
+        eventmodeling::parse(&source::prepare("eventmodeling\ntf 01 evt A {\nx}").unwrap()),
+        Err(ev_mermaid::Error::Syntax { .. })
+    ));
+}
+
+#[test]
 fn repeated_data_and_dense_relations_are_bounded() {
     use std::fmt::Write;
     let mut source = String::from("eventmodeling\n");
