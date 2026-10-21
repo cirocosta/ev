@@ -2,6 +2,21 @@ use super::*;
 use gpui::{Focusable, TestAppContext};
 
 #[test]
+fn sidebar_shortcuts_have_configurable_application_defaults() {
+    for (id, key) in [("app.inspector", "cmd-r"), ("app.sidebar", "cmd-l")] {
+        let entry = CATALOG.iter().find(|entry| entry.id == id).unwrap();
+        assert!(!entry.composer, "{id} must work outside the composer");
+        assert_eq!(model::effective(entry, &Overrides::new()), Some(key));
+        let rebound = Overrides::from([(id.into(), Some("cmd-k".into()))]);
+        assert!(model::validate(&rebound).is_ok());
+        assert_eq!(model::effective(entry, &rebound), Some("cmd-k"));
+        let cleared = Overrides::from([(id.into(), None)]);
+        assert!(model::validate(&cleared).is_ok());
+        assert_eq!(model::effective(entry, &cleared), None);
+    }
+}
+
+#[test]
 fn defaults_unbind_reset_and_conflicts() {
     assert!(model::validate(&Overrides::new()).is_ok());
     let mut values = Overrides::new();
@@ -484,7 +499,7 @@ fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAp
     let saved = std::fs::read(&path).unwrap();
     std::fs::write(&path, b"{}").unwrap();
     keyboard_control(&panel, panel_cx, record);
-    panel_cx.simulate_keystrokes("cmd-l tab enter");
+    panel_cx.simulate_keystrokes("cmd-y tab enter");
     panel_cx.run_until_parked();
     panel.read_with(panel_cx, |this, cx| {
         let owner = this.owner.read(cx);
@@ -497,12 +512,12 @@ fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAp
         );
         assert_eq!(
             this.recording.as_ref().unwrap().candidate.as_deref(),
-            Some("cmd-l")
+            Some("cmd-y")
         );
     });
     assert_eq!(std::fs::read(&path).unwrap(), b"{}");
     panel_cx.simulate_keystrokes("tab enter");
-    check_keys("enter cmd-l", 2);
+    check_keys("enter cmd-y", 2);
     check_keys("cmd-k", 3);
 
     // restore the expected bytes so Clear and Reset can exercise successful saves.
@@ -784,5 +799,95 @@ fn quit_waits_for_shortcut_save_and_keeps_failures_visible(cx: &mut TestAppConte
             settings.update(cx, |settings, cx| assert!(settings.request_quit(cx)));
         });
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+struct PaneFocus {
+    focus: gpui::FocusHandle,
+    composer: Entity<Editor>,
+    file: Entity<crate::file_editor::FileEditor>,
+}
+
+impl Render for PaneFocus {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .track_focus(&self.focus)
+            .child(self.composer.clone())
+            .child(self.file.clone())
+    }
+}
+
+#[gpui::test]
+fn pane_shortcuts_dispatch_from_root_composer_and_file_editor(cx: &mut TestAppContext) {
+    let (root, cx) = cx.add_window_view(|_, cx| PaneFocus {
+        focus: cx.focus_handle(),
+        composer: cx.new(|cx| Editor::new("", cx).composer()),
+        file: cx.new(|cx| crate::file_editor::FileEditor::new("text".into(), 1, cx)),
+    });
+    cx.update(|_, cx| {
+        crate::layout::init(cx);
+        crate::layout::Panes::drag_sidebar_to(350., 272., cx);
+        crate::layout::Panes::drag_to(410., 1000., 280., cx);
+    });
+    let owner = cx.update(|_, cx| {
+        cx.new(|_| Owner {
+            active: Overrides::new(),
+            snapshot: None,
+            busy: false,
+            error: None,
+        })
+    });
+    for target in 0..3 {
+        cx.update(|window, cx| {
+            let root = root.read(cx);
+            let focus = match target {
+                0 => root.focus.clone(),
+                1 => root.composer.focus_handle(cx),
+                _ => root.file.focus_handle(cx),
+            };
+            window.focus(&focus);
+            finish_values(&owner, Overrides::new(), cx);
+        });
+        cx.simulate_keystrokes("cmd-l cmd-r");
+        cx.update(|_, cx| {
+            assert_eq!(crate::layout::Panes::sidebar_width(cx), 0.);
+            assert_eq!(crate::layout::Panes::inspector_width(cx), 0.);
+        });
+        cx.simulate_keystrokes("cmd-l cmd-r");
+        cx.update(|_, cx| {
+            assert_eq!(crate::layout::Panes::sidebar_width(cx), 350.);
+            assert_eq!(crate::layout::Panes::inspector_width(cx), 410.);
+            finish_values(
+                &owner,
+                Overrides::from([
+                    ("app.sidebar".into(), Some("cmd-k".into())),
+                    ("app.inspector".into(), Some("cmd-u".into())),
+                ]),
+                cx,
+            );
+        });
+        cx.simulate_keystrokes("cmd-l cmd-r");
+        cx.update(|_, cx| {
+            assert_eq!(crate::layout::Panes::sidebar_width(cx), 350.);
+            assert_eq!(crate::layout::Panes::inspector_width(cx), 410.);
+        });
+        cx.simulate_keystrokes("cmd-k cmd-u");
+        cx.update(|_, cx| {
+            assert_eq!(crate::layout::Panes::sidebar_width(cx), 0.);
+            assert_eq!(crate::layout::Panes::inspector_width(cx), 0.);
+        });
+        cx.simulate_keystrokes("cmd-k cmd-u");
+        cx.update(|_, cx| {
+            finish_values(
+                &owner,
+                Overrides::from([("app.sidebar".into(), None), ("app.inspector".into(), None)]),
+                cx,
+            );
+        });
+        cx.simulate_keystrokes("cmd-l cmd-r cmd-k cmd-u");
+        cx.update(|_, cx| {
+            assert_eq!(crate::layout::Panes::sidebar_width(cx), 350.);
+            assert_eq!(crate::layout::Panes::inspector_width(cx), 410.);
+        });
     }
 }

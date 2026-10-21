@@ -6,7 +6,19 @@ use std::path::PathBuf;
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 
-gpui::actions!(ev_view, [ToggleInspector]);
+gpui::actions!(ev_view, [ToggleInspector, ToggleSidebar]);
+
+/// Application-wide handlers also receive actions from focused text editors.
+pub fn init(cx: &mut App) {
+    cx.on_action(|_: &ToggleInspector, cx| {
+        Panes::toggle(cx);
+        Panes::save(cx);
+    });
+    cx.on_action(|_: &ToggleSidebar, cx| {
+        Panes::toggle_sidebar(cx);
+        Panes::save(cx);
+    });
+}
 
 /// The inspector's width when nothing chose another.
 pub const INSPECTOR: f32 = 280.;

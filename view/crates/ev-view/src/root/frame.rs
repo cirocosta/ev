@@ -300,3 +300,44 @@ impl Render for Part {
             .unwrap_or_else(|_| div().into_any_element())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn pane_shortcuts_dispatch_with_real_root_focus(cx: &mut gpui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let root = Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            window.focus(&root.focus);
+            root
+        });
+        cx.update(|_, cx| {
+            crate::layout::init(cx);
+            crate::shortcuts::init(cx);
+            crate::layout::Panes::drag_sidebar_to(350., 272., cx);
+            crate::layout::Panes::drag_to(410., 1000., 280., cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(root.read(cx).focus.is_focused(window)));
+        for open in [false, true, false, true] {
+            cx.simulate_keystrokes("cmd-l cmd-r");
+            cx.update(|_, cx| {
+                assert_eq!(
+                    crate::layout::Panes::sidebar_width(cx),
+                    if open { 350. } else { 0. }
+                );
+                assert_eq!(
+                    crate::layout::Panes::inspector_width(cx),
+                    if open { 410. } else { 0. }
+                );
+            });
+        }
+    }
+}

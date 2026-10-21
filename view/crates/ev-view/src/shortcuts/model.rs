@@ -56,7 +56,7 @@ pub const CATALOG: &[Entry] = &[
     entry!(
         "app.inspector",
         "Toggle Inspector",
-        "cmd-shift-i",
+        "cmd-r",
         crate::layout::ToggleInspector
     ),
     entry!(
@@ -92,6 +92,12 @@ pub const CATALOG: &[Entry] = &[
         "escape",
         editor::Interrupt,
         composer
+    ),
+    entry!(
+        "app.sidebar",
+        "Toggle Sidebar",
+        "cmd-l",
+        crate::layout::ToggleSidebar
     ),
 ];
 
