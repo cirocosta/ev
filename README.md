@@ -1010,7 +1010,11 @@ its call. Flame graph adds the same time up by what ran.
 - Type `/` for commands, shown as chips: `/new`, `/model`, `/effort`,
   `/stop`, `/plan`, `/goal`, `/voice`, `/fold`, `/unfold`, `/timeline`, `/close`,
   and `/help`. Up and Down pick one, Enter or Tab runs it. The model and
-  the effort also have menus under the box.
+  the effort also have menus under the box. The model menu groups the
+  server's models by provider (Codex, Claude, AI Model Router); picking
+  one switches this session's provider and model from the next message
+  on, and `/new` in the same directory keeps them. Machine defaults do
+  not change.
 - Paste a screenshot or drop image files (PNG, JPEG, GIF, WebP, BMP,
   TIFF) to attach them. They show as small chips; click one to preview
   it.
