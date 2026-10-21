@@ -548,39 +548,10 @@ pub fn disclosure(open: bool) -> Div {
 /// mono and other arguments in the text face.
 fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
     let arg = div().ml_1().min_w_0().truncate();
-    // a fact reads as the model wrote it: its code in mono on a fill.
-    let arg = if matches!(name, "edit_file" | "write_file") {
-        let (directory, file) = hint
-            .rfind('/')
-            .map_or(("", hint.as_str()), |slash| hint.split_at(slash + 1));
-        let (file, location) = file
-            .rfind(':')
-            .filter(|colon| file[colon + 1..].parse::<u64>().is_ok())
-            .map_or((file, ""), |colon| file.split_at(colon));
-        // shrink the directory first, then the basename; keep the line visible.
-        arg.flex()
-            .children((!directory.is_empty()).then(|| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .debug_selector(|| "edit-directory".into())
-                    .child(SharedString::new(directory))
-            }))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .debug_selector(|| "edit-filename".into())
-                    .child(SharedString::new(file)),
-            )
-            .children((!location.is_empty()).then(|| {
-                div()
-                    .flex_none()
-                    .debug_selector(|| "edit-location".into())
-                    .child(SharedString::new(location))
-            }))
+    let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
+        path_text(arg, &hint)
     } else if name == "memory" {
+        // a fact reads as the model wrote it: its code in mono on a fill.
         arg.child(crate::markdown::render_text(&crate::markdown::inline(
             &hint,
         )))
@@ -599,6 +570,40 @@ fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
         .text_color(color)
         .child(div().flex_none().child(verb.to_string()))
         .child(arg)
+}
+
+/// A file call's path, with the file name and its `:line` kept in view:
+/// a long path shrinks its directory first, then the file name.
+fn path_text(arg: Div, hint: &str) -> Div {
+    let (directory, file) = hint
+        .rfind('/')
+        .map_or(("", hint), |slash| hint.split_at(slash + 1));
+    let (file, line) = file
+        .rfind(':')
+        .filter(|colon| file[colon + 1..].parse::<u64>().is_ok())
+        .map_or((file, ""), |colon| file.split_at(colon));
+    arg.flex()
+        .children((!directory.is_empty()).then(|| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .debug_selector(|| "edit-directory".into())
+                .child(SharedString::new(directory))
+        }))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .debug_selector(|| "edit-filename".into())
+                .child(SharedString::new(file)),
+        )
+        .children((!line.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .debug_selector(|| "edit-location".into())
+                .child(SharedString::new(line))
+        }))
 }
 
 /// Quiet facts after a call's text, such as `+12 -3`: small, and in the
@@ -1779,7 +1784,7 @@ mod tests {
     use super::*;
     use gpui::{Context, Render, TestAppContext, Window};
 
-    struct EditLabel(f32, String);
+    struct EditLabel(f32, String, &'static str);
 
     impl Render for EditLabel {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -1787,7 +1792,7 @@ mod tests {
                 .w(px(self.0))
                 .debug_selector(|| "edit-header".into())
                 .child(
-                    call_text("edit_file", "Edited", self.1.clone(), theme::muted())
+                    call_text(self.2, "Edited", self.1.clone(), theme::muted())
                         .debug_selector(|| "edit-text".into()),
                 )
                 .children(details(vec![
@@ -1799,19 +1804,23 @@ mod tests {
     }
 
     #[gpui::test]
-    fn long_edit_paths_keep_the_filename_and_location_visible(cx: &mut TestAppContext) {
+    fn long_file_paths_keep_the_filename_and_location_visible(cx: &mut TestAppContext) {
         let path = format!(
             "/work/{}highlighting_tests.rs:37",
             "long-directory/".repeat(20)
         );
-        for (width, path) in [
+        for (width, path, name) in [
             (360., path.clone()),
             (480., path),
             (280., format!("/work/{}.rs:37", "long-basename".repeat(20))),
             (280., format!("{}.rs:37", "long-basename".repeat(20))),
             (280., "highlighting_tests.rs:37".into()),
-        ] {
-            let (_, cx) = cx.add_window_view(|_, _| EditLabel(width, path));
+        ]
+        .into_iter()
+        .flat_map(|case| ["edit_file", "write_file", "read_file"].map(|name| (case.clone(), name)))
+        .map(|((width, path), name)| (width, path, name))
+        {
+            let (_, cx) = cx.add_window_view(|_, _| EditLabel(width, path, name));
             cx.update(|window, cx| window.draw(cx).clear());
             let header = cx.debug_bounds("edit-header").unwrap();
             let text = cx.debug_bounds("edit-text").unwrap();
