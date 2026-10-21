@@ -109,9 +109,6 @@ pub struct Root {
     /// The lists whose archived sessions or projects the reader asked
     /// to see.
     archives: HashSet<Archive>,
-    /// The sidebar's order while the pointer is over it, by machine and
-    /// id, so rows never move under the reader; `None` otherwise.
-    frozen: Option<HashMap<(String, String), usize>>,
     /// The titles of the listed sessions by id, for the open session's
     /// links: built once per listing, not once per session opened.
     titles: Option<Rc<HashMap<String, String>>>,
@@ -324,7 +321,6 @@ impl Root {
             opened: HashSet::new(),
             unfolded: HashSet::new(),
             archives: HashSet::new(),
-            frozen: None,
             titles: None,
             side: Vec::new(),
             sidebar_list: ListState::new(0, ListAlignment::Top, px(200.)),

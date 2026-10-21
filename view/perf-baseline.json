@@ -755,7 +755,7 @@
       "p99_us": 0,
       "max_us": 8961,
       "samples": 5,
-      "allocs": 4845,
+      "allocs": 5945,
       "instructions": 67094782
     },
     "sidebar.folded": {

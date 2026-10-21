@@ -1,17 +1,18 @@
 //! The sidebar's rows: the projects across machines, the routines, and
 //! the cluster of machines, laid out as plain values that its list draws
-//! only while in view, and kept in place while the pointer is over it.
+//! only while in view, in an order that background activity cannot change.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
+use std::rc::Rc;
 
 use ev_client::SessionInfo;
 use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
 
-use super::Root;
 use super::empty::Facts;
 use super::listing::{Entry, Keys, Slot, archived, entries, is_child, live_count, nest, newest};
+use super::{Key, Root};
 use crate::attention::{self, Mark};
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
@@ -67,23 +68,6 @@ impl Root {
         }
         self.scroll_to = Some(place);
         cx.notify();
-    }
-
-    /// Freezes the sidebar's order while the pointer is over it, and lets
-    /// it catch up when the pointer leaves.
-    fn hold_order(&mut self, hovered: bool) {
-        self.frozen = None;
-        let Ok(machines) = &self.machines else {
-            return;
-        };
-        if hovered {
-            let ranks = entries(machines)
-                .iter()
-                .enumerate()
-                .map(|(i, (m, s))| ((m.to_string(), s.id.clone()), i))
-                .collect();
-            self.frozen = Some(ranks);
-        }
     }
 
     /// Opens the project and parent that hold a session, in both sections,
@@ -146,10 +130,6 @@ impl Root {
         .pb_4();
         let list = div()
             .id("sidebar")
-            .on_hover(cx.listener(|root, hovered: &bool, _, cx| {
-                root.hold_order(*hovered);
-                cx.notify();
-            }))
             .flex_1()
             .min_h_0()
             .flex()
@@ -189,7 +169,7 @@ impl Root {
             let keep = old
                 .get(top.item_ix)
                 .filter(|_| range.contains(&top.item_ix))
-                .and_then(|row| new.iter().position(|r| r == row))
+                .and_then(|row| new.iter().position(|r| r.same_place(row)))
                 .map(|at| ListOffset {
                     item_ix: prefix + at,
                     offset_in_item: top.offset_in_item,
@@ -229,17 +209,8 @@ impl Root {
             }
             Ok(machines) => machines,
         };
-        let at = locate(machines);
+        let at = locate(machines, &self.side);
         let mut all = entries(machines);
-        if let Some(frozen) = &self.frozen {
-            // sessions new since the pointer came keep their place at the
-            // top; the rest keep the order the reader saw.
-            all.sort_by_key(|(m, s)| {
-                frozen
-                    .get(&(m.to_string(), s.id.clone()))
-                    .map_or(0, |i| i + 1)
-            });
-        }
         let keys = Keys::new(&all);
         let needing = self.needing(&all);
         // the empty pane draws after the sidebar and says the same.
@@ -247,6 +218,7 @@ impl Root {
             waiting: needing,
             start: self.start_of(&all, &keys),
         });
+        super::listing::sort_created(&mut all);
         let open = !self.projects_folded;
         out.push(SideRow::new(0., Side::Projects { open, needing }));
         let mut found = None;
@@ -272,15 +244,15 @@ impl Root {
         let open = !self.cluster_folded;
         out.push(SideRow::new(0., Side::Cluster { open }));
         if !self.cluster_folded {
-            for (mi, m) in machines.iter().enumerate() {
-                self.machine_rows(mi, m, &keys, &at, &mut out);
+            for mi in 0..machines.len() {
+                self.machine_rows(mi, &all, &keys, &at, &mut out);
             }
         }
         (out, found)
     }
 
-    /// The projects of `all`, across machines or on `machine`, most
-    /// recently updated first, each a header that folds its sessions,
+    /// The projects of `all`, across machines or on `machine`, sorted
+    /// alphabetically, each a header that folds its sessions,
     /// then a row for those whose sessions all closed; and where the
     /// header of the project keyed `find` is.
     fn group_rows(
@@ -365,21 +337,22 @@ impl Root {
     fn machine_rows(
         &self,
         mi: usize,
-        m: &MachineSessions,
+        all: &[Entry],
         keys: &Keys,
         at: &Located,
         out: &mut Vec<SideRow>,
     ) {
+        let m = &self.machines.as_ref().expect("listed machines")[mi];
         out.push(SideRow::new(INDENT, Side::Machine(mi)));
         if !self.opened_machines.contains(&m.server.machine) {
             return;
         }
-        let Ok(sessions) = &m.sessions else {
+        if m.sessions.is_err() {
             out.push(SideRow::new(2. * INDENT, Side::MachineError(mi)));
             return;
-        };
+        }
         let machine = m.server.machine.as_str();
-        let mine: Vec<Entry> = sessions.iter().map(|s| (machine, s)).collect();
+        let mine: Vec<Entry> = all.iter().copied().filter(|(m, _)| *m == machine).collect();
         self.group_rows(&mine, keys, Some(machine), None, at, out);
     }
 
@@ -449,6 +422,7 @@ impl Root {
         out.push(SideRow::new(
             indent,
             Side::Session {
+                key: at.key(entry),
                 at: at.of(entry),
                 kids: mine.len(),
                 unfolded,
@@ -463,6 +437,7 @@ impl Root {
                 out.push(SideRow::new(
                     indent + ROW_INSET + 14.,
                     Side::Session {
+                        key: at.key(child),
                         at: at.of(child),
                         kids: 0,
                         unfolded: false,
@@ -515,6 +490,24 @@ impl SideRow {
     pub(super) fn new(indent: f32, side: Side) -> Self {
         Self { indent, side }
     }
+
+    /// Matches a reader's place, not mutable counts or lookup indices.
+    fn same_place(&self, other: &Self) -> bool {
+        // fixed indent levels distinguish Projects from Cluster occurrences.
+        if self.indent.to_bits() != other.indent.to_bits() {
+            return false;
+        }
+        match (&self.side, &other.side) {
+            (Side::Session { key: a, .. }, Side::Session { key: b, .. }) => a == b,
+            (Side::Project { group: a, .. }, Side::Project { group: b, .. })
+            | (Side::New { group: a, .. }, Side::New { group: b, .. }) => a == b,
+            (Side::Archived { archive: a, .. }, Side::Archived { archive: b, .. }) => a == b,
+            (Side::Projects { .. }, Side::Projects { .. })
+            | (Side::Cluster { .. }, Side::Cluster { .. })
+            | (Side::Routines { .. }, Side::Routines { .. }) => true,
+            _ => self.side == other.side,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -555,6 +548,8 @@ pub(super) enum Side {
         auto: Option<(String, String)>,
     },
     Session {
+        // the old feed is gone when the next splice resolves its scroll anchor.
+        key: Rc<Key>,
         at: At,
         kids: usize,
         unfolded: bool,
@@ -629,12 +624,22 @@ pub(super) type At = (usize, usize);
 
 /// Where each listed session is: the address range of each machine's
 /// listing, so a session's place follows from its address.
-pub(super) struct Located(Vec<std::ops::Range<*const SessionInfo>>);
+pub(super) struct Located<'a> {
+    ranges: Vec<std::ops::Range<*const SessionInfo>>,
+    keys: HashMap<(&'a str, &'a str), Rc<Key>>,
+}
 
-impl Located {
+impl Located<'_> {
+    fn key(&self, (machine, s): Entry) -> Rc<Key> {
+        self.keys
+            .get(&(machine, s.id.as_str()))
+            .cloned()
+            .unwrap_or_else(|| Rc::new((machine.to_string(), s.id.clone())))
+    }
+
     pub(super) fn of(&self, (_, s): Entry) -> At {
         let at = std::ptr::from_ref(s);
-        self.0
+        self.ranges
             .iter()
             .enumerate()
             .find(|(_, range)| range.contains(&at))
@@ -645,16 +650,25 @@ impl Located {
     }
 }
 
-fn locate(machines: &[MachineSessions]) -> Located {
-    Located(
-        machines
+fn locate<'a>(machines: &[MachineSessions], previous: &'a [SideRow]) -> Located<'a> {
+    // rows share immutable identities across redraws, without copying their strings.
+    let mut keys = HashMap::with_capacity(previous.len());
+    keys.extend(previous.iter().filter_map(|row| {
+        let Side::Session { key, .. } = &row.side else {
+            return None;
+        };
+        Some(((key.0.as_str(), key.1.as_str()), Rc::clone(key)))
+    }));
+    Located {
+        keys,
+        ranges: machines
             .iter()
             .map(|m| match &m.sessions {
                 Ok(sessions) => sessions.as_ptr_range(),
                 Err(_) => std::ptr::null()..std::ptr::null(),
             })
             .collect(),
-    )
+    }
 }
 
 pub(super) fn toggle<T: Eq + Hash>(set: &mut HashSet<T>, key: T) {
@@ -669,5 +683,366 @@ fn archived_projects(n: usize) -> String {
         "1 archived project".into()
     } else {
         format!("{n} archived projects")
+    }
+}
+
+#[cfg(test)]
+mod ordering_tests {
+    use super::super::fixture;
+    use super::*;
+    use crate::attention::Seen;
+
+    fn session(id: &str, repo: &str, created: i64, updated: i64) -> SessionInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "cwd": format!("/work/{id}"), "repo": repo,
+            "status": "idle", "created": fixture::at(created),
+            "updated": fixture::at(updated),
+        }))
+        .unwrap()
+    }
+
+    fn open(root: &mut Root) {
+        root.opened_machines.insert("mac".into());
+        for key in ["host/alpha", "host/beta", "host/empty"] {
+            for machine in [None, Some("mac".into())] {
+                let group = Group {
+                    machine,
+                    key: key.into(),
+                };
+                root.opened.insert(group.clone());
+                root.archives.insert(Archive::Sessions(group));
+            }
+        }
+        root.archives.insert(Archive::Projects(None));
+        root.archives.insert(Archive::Projects(Some("mac".into())));
+    }
+
+    fn order(root: &Root) -> Vec<String> {
+        let machines = root.machines.as_ref().unwrap();
+        root.side_rows(None)
+            .0
+            .into_iter()
+            .filter_map(|row| match row.side {
+                Side::Project { group, .. } => Some(format!("project/{group}")),
+                Side::Session { at: (mi, si), .. } => {
+                    Some(machines[mi].sessions.as_ref().unwrap()[si].id.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sidebar_order_survives_background_updates_and_feed_reordering() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(
+                [
+                    session("old", "host/alpha", 90, 10),
+                    session("new", "host/alpha", 60, 20),
+                    session("other", "host/beta", 30, 1),
+                ]
+                .into_iter(),
+            ));
+            open(&mut root);
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            let before = order(root);
+            assert_eq!(
+                before,
+                [
+                    "project/p/host/alpha",
+                    "new",
+                    "old",
+                    "project/p/host/beta",
+                    "other",
+                    "project/m/mac/host/alpha",
+                    "new",
+                    "old",
+                    "project/m/mac/host/beta",
+                    "other",
+                ]
+            );
+            let sessions = root.machines.as_mut().unwrap()[0]
+                .sessions
+                .as_mut()
+                .unwrap();
+            sessions[0].updated = fixture::at(0);
+            sessions[0].status = "running".into();
+            sessions[0].title = "A renamed conversation".into();
+            sessions.reverse();
+            assert_eq!(order(root), before);
+            let machines = root.machines.as_ref().unwrap();
+            for row in root.side_rows(None).0 {
+                if let Side::New {
+                    group,
+                    at: (mi, si),
+                    ..
+                } = row.side
+                    && group.key == "host/alpha"
+                {
+                    assert_eq!(
+                        machines[mi].sessions.as_ref().unwrap()[si].id,
+                        "old",
+                        "placement still follows recent activity"
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn sidebar_scroll_anchor_survives_feed_reordering() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(
+                [
+                    session("a", "host/alpha", 10, 10),
+                    session("b", "host/alpha", 20, 20),
+                    session("c", "host/alpha", 30, 30),
+                ]
+                .into_iter(),
+            ));
+            open(&mut root);
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            // the same session appears under Projects and under its machine.
+            for occurrence in 0..2 {
+                let rows = root.side_rows(None).0;
+                root.splice_side(rows);
+                let item_ix = root
+                    .side
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| {
+                        let Side::Session { at: (mi, si), .. } = row.side else {
+                            return None;
+                        };
+                        let machines = root.machines.as_ref().unwrap();
+                        (machines[mi].sessions.as_ref().unwrap()[si].id == "b").then_some(i)
+                    })
+                    .nth(occurrence)
+                    .unwrap();
+                root.sidebar_list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: px(7.),
+                });
+                root.machines.as_mut().unwrap()[0]
+                    .sessions
+                    .as_mut()
+                    .unwrap()
+                    .rotate_right(1);
+                let rows = root.side_rows(None).0;
+                root.splice_side(rows);
+                let top = root.sidebar_list.logical_scroll_top();
+                assert_eq!(
+                    top.item_ix, item_ix,
+                    "the same conversation stays at the top"
+                );
+                assert_eq!(top.offset_in_item, px(7.), "the partial row stays in place");
+            }
+        });
+    }
+
+    #[test]
+    fn redraw_reuses_session_identities_without_confusing_machines() {
+        let retained: Vec<_> = ["mac", "gcp"]
+            .into_iter()
+            .map(|machine| Rc::new((machine.to_string(), "same-id".to_string())))
+            .collect();
+        let previous: Vec<_> = retained
+            .iter()
+            .map(|key| {
+                SideRow::new(
+                    2. * INDENT,
+                    Side::Session {
+                        key: Rc::clone(key),
+                        at: (0, 0),
+                        kids: 0,
+                        unfolded: false,
+                        parent_gone: false,
+                    },
+                )
+            })
+            .collect();
+        let locations = locate(&[], &previous);
+        let info = session("same-id", "host/alpha", 10, 0);
+        for key in &retained {
+            assert!(Rc::ptr_eq(&locations.key((&key.0, &info)), key));
+        }
+        let first = locations.key(("new-machine", &info));
+        // an identity may be reallocated after disappearing from the visible rows.
+        let again = locate(&[], &[]).key(("new-machine", &info));
+        assert_eq!(first, again);
+        assert!(!Rc::ptr_eq(&first, &again));
+    }
+
+    #[test]
+    fn configured_project_keeps_its_slot_when_its_first_session_arrives() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut machines = fixture::listing([session("beta", "host/beta", 60, 10)].into_iter());
+            machines[0].projects = Ok(vec![ev_client::ConfiguredProject {
+                alias: "alpha".into(),
+                repository: "https://host/alpha".into(),
+                base_branch: "main".into(),
+                repository_key: "host/alpha".into(),
+                endpoint_hash: "hash".into(),
+            }]);
+            root.machines = Ok(machines);
+            open(&mut root);
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            let projects = |root: &Root| {
+                order(root)
+                    .into_iter()
+                    .filter(|s| s.starts_with("project/"))
+                    .collect::<Vec<_>>()
+            };
+            let before = projects(root);
+            assert_eq!(before[0], "project/p/host/alpha");
+            root.machines.as_mut().unwrap()[0]
+                .sessions
+                .as_mut()
+                .unwrap()
+                .push(session("first", "host/alpha", 0, 0));
+            assert_eq!(projects(root), before);
+        });
+    }
+
+    #[test]
+    fn new_sessions_enter_by_creation_without_promoting_their_project() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(
+                [
+                    session("alpha", "host/alpha", 90, 1),
+                    session("old", "host/beta", 60, 10),
+                    session("new", "host/beta", 0, 20),
+                ]
+                .into_iter(),
+            ));
+            open(&mut root);
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            assert_eq!(
+                &order(root)[..5],
+                [
+                    "project/p/host/alpha",
+                    "alpha",
+                    "project/p/host/beta",
+                    "new",
+                    "old",
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn child_and_archived_siblings_keep_creation_order() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut older = session("older-child", "host/beta", 60, 0);
+            older.parent = Some(ev_protocol::Parent {
+                session: "parent".into(),
+                machine: "mac".into(),
+                call: "c".into(),
+            });
+            let mut newer = session("newer-child", "host/beta", 30, 10);
+            newer.parent = older.parent.clone();
+            let mut archived = session("archived", "host/alpha", 1, 1);
+            archived.status = "closed".into();
+            root.machines = Ok(fixture::listing(
+                [
+                    session("parent", "host/alpha", 90, 20),
+                    older,
+                    newer,
+                    archived,
+                ]
+                .into_iter(),
+            ));
+            root.unfolded.insert(("mac".into(), "parent".into()));
+            open(&mut root);
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            let before = order(root);
+            assert_eq!(
+                &before[..5],
+                [
+                    "project/p/host/alpha",
+                    "parent",
+                    "newer-child",
+                    "older-child",
+                    "archived",
+                ]
+            );
+            let sessions = root.machines.as_mut().unwrap()[0]
+                .sessions
+                .as_mut()
+                .unwrap();
+            sessions[1].updated = fixture::at(-1);
+            sessions.reverse();
+            assert_eq!(order(root), before);
+            root.archives
+                .remove(&Archive::Sessions(Group::project("host/alpha".into())));
+            assert!(!order(root)[..4].contains(&"archived".to_string()));
+        });
+    }
+
+    #[test]
+    fn routine_run_cutoff_uses_creation_not_latest_activity() {
+        let mut cx = gpui::TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let runs = (0..10).map(|i| {
+                let mut s = session(&format!("run-{i}"), "host/alpha", i, 10 - i);
+                s.routine = Some(ev_client::RoutineRun {
+                    id: "routine".into(),
+                    name: "Task".into(),
+                });
+                s
+            });
+            let mut machines = fixture::listing(runs);
+            machines[0].routines.push(ev_client::Routine {
+                id: "routine".into(),
+                name: "Task".into(),
+                ..Default::default()
+            });
+            root.machines = Ok(machines);
+            root.routine_folds
+                .open
+                .insert(("mac".into(), "routine".into()));
+            root
+        });
+        root.update(&mut cx, |root, _| {
+            let before = order(root);
+            assert_eq!(
+                before,
+                (0..8).map(|i| format!("run-{i}")).collect::<Vec<_>>()
+            );
+            let sessions = root.machines.as_mut().unwrap()[0]
+                .sessions
+                .as_mut()
+                .unwrap();
+            sessions[9].updated = fixture::at(-1);
+            sessions.reverse();
+            assert_eq!(order(root), before);
+        });
     }
 }
