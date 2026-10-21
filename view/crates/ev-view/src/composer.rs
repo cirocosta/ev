@@ -570,10 +570,9 @@ fn footer(
     pickers: gpui::Div,
     hint: SharedString,
 ) -> gpui::Div {
-    let status: SharedString = match control {
-        Control::Mine => "You have control".into(),
-        Control::Free => "Sending takes control".into(),
-        Control::Other(client) => format!("Watching · {} has control", who(client)).into(),
+    let status: Option<SharedString> = match control {
+        Control::Other(client) => Some(format!("Watching · {} has control", who(client)).into()),
+        Control::Mine | Control::Free => None,
     };
     let taking = matches!(*control, Control::Other(_));
     let arrow = if empty {
@@ -582,6 +581,7 @@ fn footer(
         theme::accent()
     };
     let button = clickable("composer-send")
+        .debug_selector(|| "composer-send-button".into())
         .flex_none()
         .flex()
         .items_center()
@@ -608,6 +608,7 @@ fn footer(
         .when(!taking && !empty, |b| b.hover(|b| b.bg(theme::hover())))
         .when(!empty, |b| b.on_click(send));
     div()
+        .debug_selector(|| "composer-footer".into())
         .w_full()
         .mt_2()
         .flex()
@@ -618,12 +619,17 @@ fn footer(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_color(theme::faint())
-                .child(status),
+                .children(status.into_iter().map(|status| {
+                    div()
+                        .debug_selector(|| "composer-control-status".into())
+                        .truncate()
+                        .text_color(theme::faint())
+                        .child(status)
+                })),
         )
         .child(
             div()
+                .debug_selector(|| "composer-shortcut-hint".into())
                 .pl_3()
                 .flex_none()
                 .text_color(theme::faint())
@@ -689,6 +695,62 @@ pub fn center(column: gpui::Div) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window};
+
+    struct FooterFixture(Control);
+
+    impl Render for FooterFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            footer(
+                &self.0,
+                false,
+                Box::new(|_, _, _| {}),
+                div()
+                    .debug_selector(|| "composer-picker-actions".into())
+                    .child("Model"),
+                "Ctrl+Enter".into(),
+            )
+        }
+    }
+
+    fn assert_footer(
+        cx: &mut TestAppContext,
+        control: Control,
+        has_status: bool,
+    ) -> gpui::Bounds<gpui::Pixels> {
+        let (_, cx) = cx.add_window_view(|_, _| FooterFixture(control.clone()));
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(
+            cx.debug_bounds("composer-control-status").is_some(),
+            has_status,
+            "unexpected status visibility for {control:?}"
+        );
+        for selector in [
+            "composer-picker-actions",
+            "composer-shortcut-hint",
+            "composer-send-button",
+        ] {
+            assert!(
+                cx.debug_bounds(selector).is_some(),
+                "{selector} remains visible"
+            );
+        }
+        let footer = cx
+            .debug_bounds("composer-footer")
+            .expect("footer row remains visible");
+        let send = cx.debug_bounds("composer-send-button").unwrap();
+        assert_eq!(send.right(), footer.right(), "send remains right-aligned");
+        footer
+    }
+
+    #[gpui::test]
+    fn control_status_only_renders_for_another_controller(cx: &mut TestAppContext) {
+        let free = assert_footer(cx, Control::Free, false);
+        let mine = assert_footer(cx, Control::Mine, false);
+        let other = assert_footer(cx, Control::Other("ev-view-peer".into()), true);
+        assert_eq!(free.size.height, mine.size.height);
+        assert_eq!(free.size.height, other.size.height);
+    }
 
     #[test]
     fn only_accepted_input_can_be_removed_without_taking_control() {
