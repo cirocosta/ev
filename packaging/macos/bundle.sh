@@ -13,14 +13,14 @@ arch=$(uname -m)
 case "$arch" in arm64|x86_64) ;; *) fail "unsupported native architecture: $arch" ;; esac
 root=$(CDPATH= cd -- "${0%/*}/../.." && pwd)
 cd "$root"
-for binary in bin/ev view/target/dist/ev-view; do
-    [ -f "$binary" ] || fail "missing $binary; run make build view"
+viewer=${VIEW_BIN-view/target/dist/ev-view}
+for binary in bin/ev "$viewer"; do
+    [ -f "$binary" ] || fail "missing $binary; run make macos-app"
     [ "$(lipo -archs "$binary")" = "$arch" ] || fail "$binary must contain only the native $arch slice"
     # the bundled Go CLI currently sets the floor, not GPUI's older target.
     minimum=$(otool -l "$binary" | awk '/LC_BUILD_VERSION/ { build=1 } build && /minos/ { print $2; exit } /LC_VERSION_MIN_MACOSX/ { legacy=1 } legacy && /version/ { print $2; exit }')
     [ -n "$minimum" ] || fail "cannot read $binary deployment target"
     awk -v version="$minimum" 'BEGIN { split(version, v, "."); exit !(v[1] < 13 || (v[1] == 13 && v[2] == 0 && v[3] == 0)) }' || fail "$binary requires macOS $minimum; update the plist, cask, and release checks"
-    otool -L "$binary"
     if otool -L "$binary" | sed '1d' | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)' ; then
         fail "$binary links a non-system library; bundle dependencies explicitly before shipping"
     fi
@@ -31,7 +31,7 @@ work=$(mktemp -d "$root/dist/.macos.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 app=$work/ev.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp bin/ev view/target/dist/ev-view packaging/macos/ev-launch "$app/Contents/MacOS/"
+cp bin/ev "$viewer" packaging/macos/ev-launch "$app/Contents/MacOS/"
 chmod 755 "$app/Contents/MacOS/"*
 cp packaging/macos/Info.plist "$app/Contents/Info.plist"
 cp packaging/macos/ev.icns "$app/Contents/Resources/"
