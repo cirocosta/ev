@@ -311,7 +311,7 @@ fn identical_fence_text_keeps_language_specific_highlights() {
 }
 
 #[gpui::test]
-fn rendered_table_uses_the_pane_and_refits_on_resize(cx: &mut TestAppContext) {
+fn rendered_table_aligns_with_prose_and_refits_on_resize(cx: &mut TestAppContext) {
     let description = "A long description with spaces that should fill the preview pane instead of wrapping in a narrow column. ".repeat(4);
     let source = format!("| Work | Description |\n|---|---|\n| PREVIEW-1 | {description} |\n");
     let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
@@ -321,10 +321,15 @@ fn rendered_table_uses_the_pane_and_refits_on_resize(cx: &mut TestAppContext) {
         cx.update(|window, cx| window.draw(cx).clear());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
-        let drawn = f32::from(cx.debug_bounds("table").unwrap().size.width);
+        let table = cx.debug_bounds("table").unwrap();
+        let column = (width - 32.).min(theme::MEASURE);
         assert!(
-            (drawn - (width - 32.)).abs() < 3.,
-            "pane {width}: table {drawn}"
+            (f32::from(table.size.width) - column).abs() < 3.,
+            "pane {width}: table {table:?}, column {column}"
+        );
+        assert!(
+            (f32::from(table.left()) - (width - column) / 2.).abs() < 1.,
+            "table starts at the prose margin in pane {width}: {table:?}"
         );
         preview.read_with(cx, |preview, _| assert_eq!(preview.width, Some(width)));
     }

@@ -192,7 +192,9 @@ impl Render for FilePreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut diagrams =
             Diagrams::new(self.sources.clone(), Some(self.toggle.clone())).grouped(&[&self.blocks]);
-        diagrams.preview_width = self.width.map(|width| (width - 32.).max(1.));
+        diagrams.preview_width = self
+            .width
+            .map(|width| (width - 32.).clamp(1., theme::MEASURE));
         diagrams.highlights = Some(self.highlights.clone());
         diagrams.images = Some(self.images.clone());
         diagrams.expand = Some(self.expand.clone());
@@ -211,10 +213,7 @@ impl Render for FilePreview {
                         .child(
                             div()
                                 .w_full()
-                                .when(
-                                    !matches!(&preview.blocks[index], Block::Table { .. }),
-                                    |el| el.max_w(px(theme::MEASURE)),
-                                )
+                                .max_w(px(theme::MEASURE))
                                 .line_height(gpui::relative(1.5))
                                 .child(markdown::render_block(&preview.blocks[index], &diagrams)),
                         )
