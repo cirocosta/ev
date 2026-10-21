@@ -85,7 +85,8 @@ pub fn anchor(
 
 /// A block that a comment can anchor to: the body, reaching `inset`
 /// into the margin on its left, and the button over that margin. It is
-/// one element rather than a div, as every block of an answer is one.
+/// one element rather than a div, as every block of an answer is one,
+/// and without a button it lays out as its body alone.
 pub struct Anchor {
     body: AnyElement,
     button: Option<AnyElement>,
@@ -120,16 +121,18 @@ impl Element for Anchor {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
+        let body = self.body.request_layout(window, cx);
+        let Some(button) = &mut self.button else {
+            // the margin only widens the hitbox, which prepaint does.
+            return (body, ());
+        };
         let mut style = Style {
             position: Position::Relative,
             ..Style::default()
         };
         style.margin.left = (-self.inset).into();
         style.padding.left = self.inset.into();
-        let mut children = vec![self.body.request_layout(window, cx)];
-        if let Some(button) = &mut self.button {
-            children.push(button.request_layout(window, cx));
-        }
+        let children = [body, button.request_layout(window, cx)];
         (window.request_layout(style, children, cx), ())
     }
 
@@ -142,6 +145,13 @@ impl Element for Anchor {
         window: &mut Window,
         cx: &mut App,
     ) -> Hitbox {
+        let bounds = match self.button {
+            Some(_) => bounds,
+            None => Bounds::from_corners(
+                bounds.origin - gpui::point(self.inset, px(0.)),
+                bounds.bottom_right(),
+            ),
+        };
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.body.prepaint(window, cx);
         if let Some(button) = &mut self.button {
