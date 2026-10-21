@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- ev.svg for 16 and 32 px: larger, heavier letters, no shadow. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0.75" y2="1">
+      <stop stop-color="#36332f"/>
+      <stop offset="1" stop-color="#1b1a19"/>
+    </linearGradient>
+  </defs>
+  <rect x="104" y="104" width="816" height="816" rx="184" fill="url(#tile)"/>
+  <rect x="116" y="116" width="792" height="792" rx="172" fill="none" stroke="#f7f6f2" stroke-opacity="0.16" stroke-width="24"/>
+  <g transform="translate(512 517) scale(1.22) translate(-512 -517)">
+    <path d="M 278 512 H 470 C 470 450 438 410 384 410 C 321 410 278 453 278 518 C 278 583 320 624 386 624 C 416 624 442 615 464 597"
+          fill="none" stroke="#f2f0eb" stroke-width="60" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 552 414 L 644 620 Q 648 630 653 620 L 746 414"
+          fill="none" stroke="#e6b26a" stroke-width="60" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
