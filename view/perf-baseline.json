@@ -352,8 +352,8 @@
       "p99_us": 613,
       "max_us": 618,
       "samples": 200,
-      "allocs": 1065,
-      "instructions": 4559130,
+      "allocs": 984,
+      "instructions": 4296248,
       "provisional": true
     },
     "inspector.scroll": {

@@ -478,8 +478,16 @@ impl SessionView {
             .flex_col()
             .child(card)
             .child(
+                // the output's rule runs on beside its images.
                 div()
-                    .ml(px(cards::MARK_WIDTH))
+                    .ml(px(cards::MARK_CENTER))
+                    .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
+                    .border_l_1()
+                    .border_color(theme::border())
+                    .mt(px(-4.))
+                    .pt_1()
+                    .pb_1()
+                    .mb_1()
                     .flex()
                     .flex_wrap()
                     .gap_1p5()

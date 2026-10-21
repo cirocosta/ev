@@ -367,6 +367,7 @@ fn full_hint(call: &ToolCall, home: bool, cwd: &str) -> String {
         .find(|a| !a.is_empty())
         .unwrap_or_default()
         .to_string(),
+        "browser" => browser_hint(call),
         "glob_files" => in_path(argument(call, "pattern"), &path()),
         "grep_files" => in_path(argument(call, "query"), &path()),
         "subagent" => {
@@ -387,6 +388,59 @@ fn full_hint(call: &ToolCall, home: bool, cwd: &str) -> String {
             serde_json::Value::Object(map) if map.is_empty() => String::new(),
             other => other.to_string(),
         },
+    }
+}
+
+/// What a browser call acted on: its page, element, key or tab. Typed
+/// text stays in the expanded card.
+fn browser_hint(call: &ToolCall) -> String {
+    let arg = |key| argument(call, key);
+    let number = |key| call.arguments.get(key).and_then(serde_json::Value::as_u64);
+    match arg("action") {
+        "open" | "tab_new" => arg("url").to_string(),
+        "press" => arg("text").to_string(),
+        "tab_switch" | "tab_close" => arg("tab").to_string(),
+        "scroll" => format!("{} {}", arg("direction"), arg("selector")),
+        "wait" => [arg("selector"), arg("text"), arg("url")]
+            .into_iter()
+            .find(|a| !a.is_empty())
+            .unwrap_or_default()
+            .to_string(),
+        "viewport" => match (number("width"), number("height")) {
+            (Some(w), Some(h)) => format!("{w}x{h}"),
+            _ => String::new(),
+        },
+        _ => arg("selector").to_string(),
+    }
+}
+
+/// What a browser call did, by its action; reads of one element name it.
+fn browser_verb(action: &str, element: bool) -> &'static str {
+    match action {
+        "open" => "Opened",
+        "snapshot" if element => "Inspected",
+        "read" if element => "Read",
+        "snapshot" => "Inspected page",
+        "click" => "Clicked",
+        "fill" => "Filled",
+        "select" => "Selected in",
+        "press" => "Pressed",
+        "scroll" => "Scrolled",
+        "wait" => "Waited for",
+        "read" => "Read page",
+        "screenshot" => "Took screenshot",
+        "tabs" => "Listed tabs",
+        "tab_new" => "Opened tab",
+        "tab_switch" => "Switched to",
+        "tab_close" => "Closed tab",
+        "viewport" => "Resized viewport",
+        "back" => "Went back",
+        "forward" => "Went forward",
+        "reload" => "Reloaded",
+        "console" => "Read console",
+        "errors" => "Read page errors",
+        "close" => "Closed browser",
+        _ => "browser",
     }
 }
 
@@ -819,6 +873,12 @@ pub fn call_verb<'a>(call: &'a ToolCall, result: Option<&ToolResult>) -> &'a str
     if call.name == "skill" {
         return skill_verb(call, result);
     }
+    if call.name == "browser" {
+        return browser_verb(
+            argument(call, "action"),
+            !argument(call, "selector").is_empty(),
+        );
+    }
     verb(&call.name)
 }
 
@@ -895,6 +955,7 @@ pub fn tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
                 "grep_files" => ("searched", "time", "times"),
                 "subagent" => ("started", "subagent", "subagents"),
                 "memory" => ("used memory", "time", "times"),
+                "browser" => ("used the browser", "time", "times"),
                 "mcp_search" => ("searched MCP", "time", "times"),
                 "mcp_select_tool" => ("selected", "MCP tool", "MCP tools"),
                 "mcp__" => ("called", "MCP tool", "MCP tools"),
@@ -1495,6 +1556,44 @@ mod tests {
             body(&edit, Some(&result("no", true))),
             Body::Text(_)
         ));
+    }
+
+    #[test]
+    fn browser_calls_read_as_verb_lines() {
+        let line = |args: serde_json::Value| {
+            let c = call("browser", args);
+            format!("{} {}", call_verb(&c, None), hint(&c))
+                .trim()
+                .to_string()
+        };
+        assert_eq!(
+            line(json!({"action": "open", "url": "http://localhost:3000/"})),
+            "Opened http://localhost:3000/"
+        );
+        assert_eq!(line(json!({"action": "screenshot"})), "Took screenshot");
+        assert_eq!(
+            line(json!({"action": "click", "selector": "@e4"})),
+            "Clicked @e4"
+        );
+        // typed text stays out of the line, as it does out of approvals.
+        assert_eq!(
+            line(json!({"action": "fill", "selector": "#password", "text": "hunter2"})),
+            "Filled #password"
+        );
+        assert_eq!(
+            line(json!({"action": "viewport", "width": 390, "height": 844})),
+            "Resized viewport 390x844"
+        );
+        assert_eq!(
+            line(json!({"action": "wait", "text": "Saved"})),
+            "Waited for Saved"
+        );
+        assert_eq!(line(json!({"action": "read"})), "Read page");
+        assert_eq!(
+            line(json!({"action": "read", "selector": "#out"})),
+            "Read #out"
+        );
+        assert_eq!(tally(["browser", "browser"]), "used the browser 2 times");
     }
 
     #[test]

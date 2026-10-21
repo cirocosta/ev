@@ -68,6 +68,7 @@ icons! {
     MessageSquarePlus => "message-square-plus",
     Pencil => "pencil",
     Image => "image",
+    Globe => "globe",
     RotateCw => "rotate-cw",
     Bell => "bell",
     CircleX => "circle-x",
