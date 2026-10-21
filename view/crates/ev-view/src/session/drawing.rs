@@ -36,10 +36,7 @@ impl SessionView {
         }
         let rows_view = view.clone();
         list(self.list.clone(), move |ix, _window, cx| {
-            div()
-                .text_size(px(theme::TEXT))
-                .child(rows_view.read(cx).render_row(ix, &rows_view))
-                .into_any_element()
+            rows_view.read(cx).render_row(ix, &rows_view)
         })
         .flex_1()
         .pb(Pixels::from(24.))
@@ -673,18 +670,20 @@ pub(super) fn column_width(list: Pixels) -> Pixels {
 /// Space on each side of the reading column.
 const PAD: f32 = 24.;
 
-/// A row in the reading column, `top` pixels under the one before.
+/// A row in the reading column, `top` pixels under the one before, in
+/// the transcript's text size. Blocks center by auto margins, which
+/// taffy lays out cheaper than a flex row.
 fn pad(body: AnyElement, top: f32) -> AnyElement {
     div()
+        .text_size(px(theme::TEXT))
         .w_full()
-        .flex()
-        .justify_center()
         .px(px(PAD))
         .child(
             div()
                 .debug_selector(|| "transcript-column".into())
                 .w_full()
                 .max_w(px(theme::MEASURE))
+                .mx_auto()
                 .pt(px(top))
                 .child(body),
         )
