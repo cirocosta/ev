@@ -33,6 +33,7 @@ pub fn session(i: usize) -> SessionInfo {
         "repo": format!("github.com/x/project-{}", i % PROJECTS),
         "title": format!("Session {i} with a title long enough to truncate in the sidebar"),
         "status": status,
+        "created": at(ended),
         "updated": at(ended),
         "controller": if i.is_multiple_of(7) { "ev-term-1" } else { "" },
         "model": "gpt-6", "effort": "high",

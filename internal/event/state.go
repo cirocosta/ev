@@ -17,8 +17,10 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
-	Delete      *DeleteIntent
-	Session     Session
+	Delete  *DeleteIntent
+	Session Session
+	// Created is the time of the immutable session event.
+	Created     time.Time
 	Workspace   *WorkspaceState
 	Delegations []DelegationState
 	// Title is the start of the first input; Meta.Title, when set, wins.
@@ -240,6 +242,7 @@ func (s *State) applySession(e Event) error {
 	}
 
 	s.Session = *e.Session
+	s.Created = e.Time
 	if e.Session.Discovery != nil {
 		discovery := *e.Session.Discovery
 		s.Session.Discovery = &discovery

@@ -364,6 +364,7 @@ impl Root {
                 kids,
                 unfolded,
                 parent_gone,
+                ..
             } => match entry(*at) {
                 Some(entry) => {
                     let now = chrono::Utc::now().fixed_offset();

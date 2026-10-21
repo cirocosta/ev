@@ -33,6 +33,17 @@ pub(crate) fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
     all
 }
 
+/// Sidebar conversations stay newest-created first, regardless of activity.
+/// Older servers omit creation time; those entries keep a stable machine/id order.
+pub(super) fn sort_created(all: &mut [Entry]) {
+    all.sort_unstable_by(|(am, a), (bm, b)| {
+        b.created
+            .cmp(&a.created)
+            .then_with(|| am.cmp(bm))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
 /// The listed session `key` names.
 pub(super) fn listed<'a>(
     machines: &'a [MachineSessions],
@@ -149,14 +160,20 @@ pub(super) fn project_slots<'a>(
     out
 }
 
-/// Where a project's new sessions start: where its newest live session
-/// runs, or its newest one once all closed. Members come newest first.
+/// Where a project's new sessions start: where its most recently updated
+/// live session runs, or its most recently updated one once all closed.
 pub(super) fn newest<'a>(members: &[Entry<'a>]) -> Entry<'a> {
     members
         .iter()
         .copied()
-        .find(|e| !archived(e.1))
-        .unwrap_or(members[0])
+        .max_by(|(am, a), (bm, b)| {
+            (!archived(a))
+                .cmp(&!archived(b))
+                .then_with(|| a.updated.cmp(&b.updated))
+                .then_with(|| bm.cmp(am))
+                .then_with(|| b.id.cmp(&a.id))
+        })
+        .expect("a project has members")
 }
 
 /// What a project's header counts: its live sessions, or all of them
@@ -202,13 +219,13 @@ pub(super) fn configured_groups<'a>(
                 .map(|p| p.repository_key.clone())
         })
         .collect();
-    let mut missing: Vec<_> = configured
+    let missing: Vec<_> = configured
         .iter()
         .filter(|key| !groups.iter().any(|(k, _)| k == *key))
         .cloned()
         .collect();
-    missing.sort();
     groups.extend(missing.into_iter().map(|key| (key, Vec::new())));
+    groups.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     (groups, configured)
 }
 
@@ -395,6 +412,7 @@ mod tests {
             cwd: cwd.into(),
             title: String::new(),
             status: "idle".into(),
+            created: None,
             updated: chrono::Utc::now().fixed_offset(),
             controller: String::new(),
             shells: 0,
@@ -419,6 +437,77 @@ mod tests {
             routine: None,
             goal: None,
         }
+    }
+
+    #[test]
+    fn creation_order_has_stable_ties_and_missing_times() {
+        let mut known = session("z", "/w", "", None);
+        known.created = Some(known.updated);
+        let mut tied = known.clone();
+        tied.id = "a".into();
+        let mut missing = session("b", "/w", "", None);
+        let mut older = missing.clone();
+        older.id = "a".into();
+        let mut all = vec![
+            ("xps", &known),
+            ("mac", &known),
+            ("mac", &tied),
+            ("mac", &missing),
+            ("mac", &older),
+        ];
+        sort_created(&mut all);
+        let ids = |all: &[Entry]| {
+            all.iter()
+                .map(|(m, s)| (m.to_string(), s.id.clone()))
+                .collect::<Vec<_>>()
+        };
+        let before = ids(&all);
+        assert_eq!(
+            before,
+            [
+                ("mac", "a"),
+                ("mac", "z"),
+                ("xps", "z"),
+                ("mac", "a"),
+                ("mac", "b")
+            ]
+            .map(|(m, s)| (m.to_string(), s.to_string()))
+        );
+        drop(all);
+        missing.updated += chrono::Duration::days(1);
+        let mut all = vec![
+            ("mac", &older),
+            ("mac", &missing),
+            ("mac", &tied),
+            ("mac", &known),
+            ("xps", &known),
+        ];
+        sort_created(&mut all);
+        assert_eq!(ids(&all), before);
+    }
+
+    #[test]
+    fn placement_chooses_recent_live_member_independent_of_display_order() {
+        let mut closed = session("closed", "/w", "", None);
+        closed.status = "closed".into();
+        let mut recent = session("recent", "/w", "", None);
+        recent.updated = closed.updated - chrono::Duration::hours(1);
+        let mut old = session("old", "/w", "", None);
+        old.updated = recent.updated - chrono::Duration::hours(1);
+        assert_eq!(
+            newest(&[("mac", &old), ("mac", &closed), ("mac", &recent)])
+                .1
+                .id,
+            "recent"
+        );
+        recent.status = "closed".into();
+        old.status = "closed".into();
+        assert_eq!(
+            newest(&[("mac", &old), ("mac", &closed), ("mac", &recent)])
+                .1
+                .id,
+            "closed"
+        );
     }
 
     #[test]

@@ -104,6 +104,8 @@ type Info struct {
 	// a client that shows labels prefers Meta, then Label, then Title.
 	Title  string `json:"title"`
 	Status string `json:"status"`
+	// Created is the immutable session event's time.
+	Created time.Time `json:"created,omitzero"`
 	// Updated is the time of the last event, edits of Meta aside.
 	Updated    time.Time `json:"updated"`
 	Controller string    `json:"controller,omitzero"`
@@ -246,6 +248,7 @@ func (s *Session) Info() Info {
 		ID:         s.state.Session.ID,
 		Fork:       s.state.Session.Fork,
 		Cwd:        s.state.Session.Cwd,
+		Created:    s.state.Created,
 		Title:      s.state.Title,
 		Meta:       meta(s.state.Meta),
 		Status:     StatusIdle,

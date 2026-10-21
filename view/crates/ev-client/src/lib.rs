@@ -184,6 +184,9 @@ pub struct SessionInfo {
     #[serde(default)]
     pub title: String,
     pub status: String,
+    /// The immutable session event's time; absent from older servers.
+    #[serde(default)]
+    pub created: Option<Time>,
     pub updated: Time,
     #[serde(default)]
     pub controller: String,
@@ -1280,6 +1283,20 @@ mod tests {
             seen
         });
         (endpoint, server)
+    }
+
+    #[test]
+    fn listing_decodes_creation_time_and_accepts_older_servers() {
+        let raw = r#"{"id":"a","cwd":"/w","status":"idle","updated":"2026-10-21T12:00:00Z"}"#;
+        let mut value: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let older: SessionInfo = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(older.created, None);
+        value["created"] = "2026-10-20T12:00:00Z".into();
+        let current: SessionInfo = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            current.created.unwrap().to_rfc3339(),
+            "2026-10-20T12:00:00+00:00"
+        );
     }
 
     #[test]

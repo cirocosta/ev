@@ -210,6 +210,7 @@ func foldProvisioning(prefix *event.State, info *Info, e event.Event, n int) err
 func (info *Info) header(e event.Event) {
 	switch {
 	case e.Session != nil:
+		info.Created = e.Time
 		info.Cwd = e.Session.Cwd
 		info.Fork = e.Session.Fork
 		info.Parent = e.Session.Parent
