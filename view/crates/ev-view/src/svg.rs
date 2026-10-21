@@ -13,6 +13,7 @@ mod cache;
 #[cfg(feature = "perf")]
 pub mod perf;
 mod raster;
+pub(crate) use raster::straight_bgra;
 #[cfg(test)]
 mod tests;
 

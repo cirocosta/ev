@@ -849,6 +849,9 @@ pub fn window<V: Render + 'static>(
 /// Draws a frame of `window` as GPUI does for the display: render,
 /// layout, prepaint and paint, then drops the frame's elements.
 pub fn draw(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Sample {
+    // diagram layers a frame asked for are ready by the next, as workers
+    // make them while the app runs; these frames run without its loop.
+    crate::diagram::settle(cx);
     window
         .into()
         .update(cx, |_, window, cx| {

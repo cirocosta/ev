@@ -128,8 +128,13 @@ pub const CASES: &[Case] = &[
     Case::new("diagram.large_class", 60_000, |_| {
         large_layouts(&large_class())
     }),
-    // a frame of diagrams laid out only tessellates their paths.
+    // a frame of diagrams laid out only finds their scenes.
     Case::new("diagram.scroll", 1_000, diagram_scroll),
+    // a diagram's lines and shapes in a window's view, drawn once per
+    // scale on a worker at 2x before it first shows them: each example,
+    // then each large one (only its tiles in view).
+    Case::new("diagram.raster", 8_333, diagram_rasters),
+    Case::new("diagram.raster_large", 50_000, large_rasters),
     // refs: an answer with more refs than a server keeps streams like any
     // other, and finding what they name runs once per message.
     Case::new("refs.stream", 1_000, refs_stream),
@@ -1330,7 +1335,8 @@ fn diagram_layouts(_: &mut App) -> Vec<Sample> {
 }
 
 /// Scheduling and lane construction happen in parsing, so these samples
-/// include parsing, layout, and native path tessellation for the new families.
+/// include parsing and layout for the new families; their lines and shapes
+/// are drawn on a worker (`diagram.raster`).
 fn planning_layouts(sources: &[&str]) -> Vec<Sample> {
     let measure = ev_mermaid::FixedWidth(0.56);
     sources
@@ -1338,12 +1344,45 @@ fn planning_layouts(sources: &[&str]) -> Vec<Sample> {
         .flat_map(|source| {
             (0..20).map(|_| {
                 let start = Timer::start();
-                let scene = ev_mermaid::render(source, &measure).expect("example renders");
-                black_box(crate::diagram::tessellate(&scene, 1.));
+                black_box(ev_mermaid::render(source, &measure).expect("example renders"));
                 start.stop()
             })
         })
         .collect()
+}
+
+/// The worker's drawing of each example diagram's layers, the best of 5.
+fn diagram_rasters(_: &mut App) -> Vec<Sample> {
+    let measure = ev_mermaid::FixedWidth(0.56);
+    example_diagrams()
+        .iter()
+        .map(|(_, source)| {
+            let scene = ev_mermaid::render(source, &measure).unwrap();
+            best_of(5, || {
+                black_box(crate::diagram::rasterize(&scene, 1., bench::WINDOW));
+            })
+        })
+        .collect()
+}
+
+/// The same for the diagrams near the input limits.
+fn large_rasters(_: &mut App) -> Vec<Sample> {
+    let measure = ev_mermaid::FixedWidth(0.56);
+    [
+        large_flowchart(),
+        large_sequence(),
+        large_state(),
+        large_er(),
+        large_class(),
+    ]
+    .iter()
+    .map(|source| {
+        let scene = ev_mermaid::render(source, &measure).unwrap();
+        best_of(1, || {
+            black_box(crate::diagram::rasterize(&scene, 1., bench::WINDOW));
+        })
+    })
+    .collect()
 }
 
 /// Laying out a diagram near the input limits, three times.
@@ -1361,8 +1400,9 @@ fn large_layouts(source: &str) -> Vec<Sample> {
 
 /// Scrolls through an answer with every example diagram: each frame
 /// draws the two or three on screen. The first frame that shows one lays
-/// it out; after that no frame lays anything out, and a frame costs only
-/// the tessellation of the paths it paints.
+/// it out; after that no frame lays anything out, and a frame finds the
+/// scenes it paints (their lines and shapes are images made once, on a
+/// worker).
 fn diagram_scroll(_: &mut App) -> Vec<Sample> {
     let measure = ev_mermaid::FixedWidth(0.56);
     let answer = example_diagrams()
@@ -1400,8 +1440,7 @@ fn diagram_scroll(_: &mut App) -> Vec<Sample> {
             let first = (step / 4).min(sources.len() - 1);
             let start = Timer::start();
             for source in sources.iter().skip(first).take(3) {
-                let scene = crate::diagram::scene_of(source, &measure).unwrap();
-                black_box(crate::diagram::tessellate(&scene, 1.));
+                black_box(crate::diagram::scene_of(source, &measure).unwrap());
             }
             if pass > 0 {
                 times.push(start.stop());
