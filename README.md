@@ -196,44 +196,30 @@ tool for testing web apps. It runs on the session's executing machine,
 including remote sessions and subagents. `localhost` means that machine,
 not the terminal or viewer connecting to it.
 
-### Install the backend
+### Install Chrome
 
-Install the native [agent-browser v0.39.1 release](https://github.com/vercel-labs/agent-browser/releases/tag/v0.39.1)
-on each executing machine that needs it. ev does not download or install
-the backend or a browser. The npm wrapper and other script launchers are
-not supported; ev requires the exact native version, not just a compatible
-version.
+Install Chrome or Chromium on each executing machine that needs the
+browser tool. The backend runs inside ev, uses only Go's standard library,
+and requires no Node.js runtime, npm package, separate daemon, or socket.
+ev does not download or install a browser. The browser runtime supports
+macOS and Linux; Chrome's sandbox must work on the executing machine.
+ev does not disable it automatically.
 
-For example, on an Apple Silicon Mac, download the native executable:
-
-```sh
-mkdir -p "$HOME/.local/bin"
-curl -fL https://github.com/vercel-labs/agent-browser/releases/download/v0.39.1/agent-browser-darwin-arm64 \
-  -o "$HOME/.local/bin/agent-browser"
-chmod +x "$HOME/.local/bin/agent-browser"
-"$HOME/.local/bin/agent-browser" --version
-```
-
-For another target, replace `darwin-arm64` in the URL with `darwin-x64`,
-`linux-arm64`, or `linux-x64`. Check that `--version` prints
-`agent-browser 0.39.1`. Use an existing Chrome installation, or explicitly
-install the backend's browser on that machine:
+Make `google-chrome`, `chromium`, `chromium-browser`, or `chrome` available
+on the session's `PATH`. On macOS, ev also checks the standard Google Chrome
+and Chromium app paths under `/Applications`. To select another installation,
+set `EV_BROWSER_CHROME` to an absolute executable path in the ev server's
+environment before starting it. For example, on macOS:
 
 ```sh
-"$HOME/.local/bin/agent-browser" install
+EV_BROWSER_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ev serve
 ```
 
-Make `agent-browser` available on the session's `PATH`, or set
-`EV_BROWSER_BIN` to its absolute native executable path in the ev server's
-environment before starting the server. For example:
-
-```sh
-EV_BROWSER_BIN="$HOME/.local/bin/agent-browser" ev serve
-```
-
-Restart an already-running server to change its environment. A missing
-executable, script launcher, or wrong version produces a setup diagnostic
-when the session first opens a browser, not at server startup.
+Browser discovery and the Chrome process use the session's captured
+environment. Restart an already-running server after changing its
+environment, then start a new session. A missing browser or invalid override
+produces a setup diagnostic when the session first opens a browser, not at
+server startup.
 
 ### Test an app
 
@@ -256,11 +242,11 @@ that remains in the session history.
 Each session gets one isolated, ephemeral browser profile, not your normal
 Chrome login profile. Browser state survives turns, but not a server or
 session restart. The browser tool's `close` action discards that state;
-opening again starts fresh. No browser process, goroutine, configuration
-lookup, or version check starts until the first `open` or `tab_new`.
-ev checks `--version` when starting that runtime, then sends actions
-directly over a persistent NDJSON daemon socket, without launching Node,
-npm, or a CLI process for each action.
+opening again starts fresh. No browser process, goroutine, or executable
+lookup starts until the first `open` or `tab_new`. ev launches headless
+Chrome with a private profile and sends actions over a persistent Chrome
+DevTools Protocol pipe, without a debugging port or a CLI process for each
+action.
 
 ### Trust and limits
 

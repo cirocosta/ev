@@ -5,15 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 )
 
 func TestCleanupFailurePreventsNewGeneration(t *testing.T) {
-	done := make(chan struct{})
-	close(done)
-	b := &Browser{runtime: &runtime{done: done, cleanupErr: errors.New("owned resources remain")}}
+	b := &Browser{runtime: &runtime{cleanupErr: errors.New("owned resources remain")}}
 	if err := b.retire(); err == nil {
 		t.Fatal("cleanup uncertainty hidden")
 	}
@@ -24,25 +23,22 @@ func TestCleanupFailurePreventsNewGeneration(t *testing.T) {
 		"open",
 	); err == nil ||
 		!strings.Contains(err.Error(), "cleanup") {
-		t.Fatalf("new runtime allowed after uncertain retirement: %v", err)
+		t.Fatalf("new runtime allowed: %v", err)
 	}
 }
 
 func TestFailedStartupKeepsUncertainOwner(t *testing.T) {
-	done := make(chan struct{})
-	close(done)
 	cleanup := errors.New("owned resources remain")
-	r := &runtime{done: done, cleanupErr: cleanup}
+	r := &runtime{cleanupErr: cleanup}
 	owner, err := r.startupFailed(context.Canceled)
 	if owner != r || !errors.Is(err, cleanup) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("startup lost ownership: %p, %v", owner, err)
 	}
-	clean := &runtime{done: done}
-	if owner, err := clean.startupFailed(
-		context.Canceled,
-	); owner != nil ||
+	if owner, err := new(
+		runtime,
+	).startupFailed(context.Canceled); owner != nil ||
 		!errors.Is(err, context.Canceled) {
-		t.Fatalf("clean startup retained ownership: %p, %v", owner, err)
+		t.Fatalf("clean startup retained: %p, %v", owner, err)
 	}
 }
 
@@ -61,7 +57,7 @@ func TestQueuedCancellationDoesNotRetireActiveBrowser(t *testing.T) {
 		err,
 		context.Canceled,
 	) {
-		t.Fatalf("queued cancellation=%v", err)
+		t.Fatal(err)
 	}
 	if b.runtime != r {
 		t.Fatal("queued call retired active browser")
@@ -69,48 +65,133 @@ func TestQueuedCancellationDoesNotRetireActiveBrowser(t *testing.T) {
 	<-b.gate
 }
 
-func TestSuccessfulMutationSurvivesObservationFailure(t *testing.T) {
-	client, server := net.Pipe()
-	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
-	b := &Browser{runtime: &runtime{conn: client, reader: bufio.NewReader(client)}}
-	commands := make(chan string, 3)
+func scriptedRuntime(
+	t *testing.T,
+	respond func(string, json.RawMessage) (any, bool),
+) (*runtime, *[]string, *sync.Mutex) {
+	t.Helper()
+	conn, read, write := pipeCDP(t)
+	p := &page{
+		id:        "tab1",
+		targetID:  "target",
+		sessionID: "session",
+		refs:      make(map[string]nodeRef),
+		events:    newPageEvents(),
+	}
+	r := &runtime{cdp: conn, active: p, tabs: []*page{p}, nextRef: new(uint64)}
+	commands := new([]string)
+	mu := new(sync.Mutex)
 	go func() {
-		decoder := json.NewDecoder(server)
+		reader := bufio.NewReader(read)
 		for {
-			var cmd map[string]any
-			if err := decoder.Decode(&cmd); err != nil {
+			wire, err := reader.ReadBytes(0)
+			if err != nil {
 				return
 			}
-			name, _ := cmd["action"].(string)
-			commands <- name
-			response := map[string]any{
-				"id":      cmd["id"],
-				"success": true,
-				"data":    map[string]any{"clicked": true},
+			var q struct {
+				ID     uint64
+				Method string
+				Params json.RawMessage
 			}
-			if name == "snapshot" {
-				response["success"] = false
-				response["error"] = "page changed"
+			if json.Unmarshal(wire[:len(wire)-1], &q) != nil {
+				return
 			}
-			if err := json.NewEncoder(server).Encode(response); err != nil {
+			mu.Lock()
+			*commands = append(*commands, q.Method)
+			mu.Unlock()
+			result, ok := respond(q.Method, q.Params)
+			key := "result"
+			if !ok {
+				key = "error"
+			}
+			data, _ := json.Marshal(map[string]any{"id": q.ID, key: result})
+			if _, err = write.Write(append(data, 0)); err != nil {
 				return
 			}
 		}
 	}()
-	o, err := b.Run(t.Context(), t.TempDir(), nil, Request{Action: "click", Selector: "#submit"})
-	if err != nil || !strings.Contains(o.Text, "Action completed") ||
-		!strings.Contains(o.Text, "Do not repeat") {
-		t.Fatalf("mutation result=%q, %v", o.Text, err)
+	return r, commands, mu
+}
+
+func standardResponse(method string, _ json.RawMessage) (any, bool) {
+	switch method {
+	case "DOM.getDocument":
+		return map[string]any{"root": map[string]any{"nodeId": 1}}, true
+	case "DOM.querySelector":
+		return map[string]any{"nodeId": 2}, true
+	case "DOM.describeNode":
+		return map[string]any{"node": map[string]any{"backendNodeId": 3}}, true
+	case "DOM.resolveNode":
+		return map[string]any{"object": map[string]any{"objectId": "element"}}, true
+	case "Runtime.evaluate":
+		return map[string]any{"result": map[string]any{"objectId": "global"}}, true
+	case "Runtime.callFunctionOn":
+		return map[string]any{"result": map[string]any{"value": true}}, true
+	default:
+		return map[string]any{}, true
 	}
-	if _, err := b.Run(t.Context(), t.TempDir(), nil, Request{Action: "read"}); err != nil {
+}
+
+func TestSuccessfulMutationSurvivesObservationFailure(t *testing.T) {
+	r, commands, mu := scriptedRuntime(t, func(method string, params json.RawMessage) (any, bool) {
+		if method == "Accessibility.getFullAXTree" {
+			return map[string]any{"code": -1, "message": "page changed"}, false
+		}
+		if method == "Runtime.callFunctionOn" {
+			var p struct {
+				Function string `json:"functionDeclaration"`
+			}
+			_ = json.Unmarshal(params, &p)
+			if strings.Contains(p.Function, "elementFromPoint") {
+				return map[string]any{
+					"result": map[string]any{"value": map[string]any{"x": 10, "y": 20}},
+				}, true
+			}
+		}
+		return standardResponse(method, params)
+	})
+	b := &Browser{runtime: r}
+	o, err := b.Run(t.Context(), t.TempDir(), nil, Request{Action: "click", Selector: "#submit"})
+	if err != nil || !strings.HasPrefix(o.Text, "Action completed") ||
+		!strings.Contains(o.Text, "Do not repeat") {
+		t.Fatalf("result=%q, %v", o.Text, err)
+	}
+	if _, err := b.Run(t.Context(), t.TempDir(), nil, Request{Action: "console"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"click", "snapshot", "gettext"} {
-		if got := <-commands; got != want {
-			t.Fatalf("commands=%q, want %q", got, want)
+	mu.Lock()
+	defer mu.Unlock()
+	count := 0
+	for _, method := range *commands {
+		if method == "Input.dispatchMouseEvent" {
+			count++
 		}
 	}
-	if len(commands) != 0 {
-		t.Fatal("mutation was retried")
+	if count != 3 {
+		t.Fatalf("mutation repeated: %v", *commands)
+	}
+}
+
+func TestCompletedFollowupFailureKeepsOutcomeAndWarning(t *testing.T) {
+	for _, cause := range []error{context.Canceled, transportError{fmt.Errorf("lost response")}} {
+		b := &Browser{runtime: &runtime{}}
+		text := completedWarning(b.followupFailure(cause)) + strings.Repeat("x", maxObservation)
+		text = bounded(text)
+		if !strings.HasPrefix(text, "Action completed") ||
+			!strings.Contains(text, "Do not repeat") ||
+			strings.Contains(text, "outcome is unknown") {
+			t.Fatal(text)
+		}
+		if b.runtime != nil {
+			t.Fatal("interrupted runtime retained")
+		}
+	}
+}
+
+func TestCompletedWarningIsBoundedEvenForLargeErrors(t *testing.T) {
+	text := completedWarning(errors.New(strings.Repeat("large page error ", maxObservation)))
+	if len(text) > maxObservation || !strings.HasPrefix(text, "Action completed") ||
+		!strings.Contains(text, "Do not repeat") {
+		t.Fatalf("warning: %d bytes, %.150s", len(text), text)
 	}
 }
