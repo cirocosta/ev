@@ -3,6 +3,7 @@ package tool
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -260,21 +261,37 @@ func splitLines(text string) []string {
 
 // writeFile replaces path atomically, keeping the mode of an existing file.
 func writeFile(path, content string) error {
+	info, _ := os.Stat(path)
 	mode := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
+	if info != nil {
 		mode = info.Mode().Perm()
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	temp, err := os.CreateTemp(dir, ".ev-write-*")
+	var (
+		temp *os.File
+		err  error
+	)
+	// exclusive creation lets the kernel filter permissions through the umask.
+	for {
+		name := filepath.Join(dir, ".ev-write-"+rand.Text())
+		temp, err = os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, mode)
+		if !errors.Is(err, fs.ErrExist) {
+			break
+		}
+	}
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(temp.Name()) }()
 	_, err = temp.WriteString(content)
-	err = errors.Join(err, temp.Chmod(mode), temp.Close())
+	// replacements retain their original permissions even under a stricter mask.
+	if info != nil {
+		err = errors.Join(err, temp.Chmod(mode))
+	}
+	err = errors.Join(err, temp.Close())
 	if err != nil {
 		return err
 	}
