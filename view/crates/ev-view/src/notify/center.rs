@@ -162,7 +162,7 @@ impl Center {
         let now = chrono::Utc::now().fixed_offset();
         let today = theme::local(now, "%Y-%m-%d");
         let (mut fresh, mut older) = (Vec::new(), Vec::new());
-        for (machine, n) in inbox.all() {
+        for (machine, n) in inbox.all().filter(|(_, n)| !n.read) {
             let row = Row::Card((machine.to_string(), n.id.clone()));
             if theme::local(n.updated, "%Y-%m-%d") == today {
                 fresh.push(row);
@@ -279,7 +279,7 @@ impl Render for Center {
         let tall = (f32::from(window.viewport_size().height) - theme::BAR - 24.).max(240.);
         let body = self.body(tall, cx);
         let inbox = self.inbox.read(cx);
-        let unread = inbox.unread();
+        let unread = inbox.all().filter(|(_, n)| !n.read).count();
         // under the bell, wherever the sidebar's edge was dragged.
         let bell = bell_bounds(crate::layout::Panes::sidebar_width(cx));
         let handle = self.inbox.clone();
@@ -355,6 +355,7 @@ fn header(unread: usize, inbox: &Entity<Inbox>) -> Div {
         .child(div().flex_1())
         .children((unread > 0).then(|| {
             clickable("read-all")
+                .debug_selector(|| "notification-read-all".into())
                 .h(px(24.))
                 .px_2()
                 .flex()
@@ -511,23 +512,24 @@ fn place(machine: &str, n: &Notification) -> String {
 
 fn nothing() -> Div {
     div()
+        .debug_selector(|| "notifications-caught-up".into())
         .py_10()
         .flex()
         .flex_col()
         .items_center()
         .gap_1p5()
-        .child(icons::icon(Icon::Bell, 18., theme::faint()))
+        .child(icons::icon(Icon::CheckCheck, 18., theme::faint()))
         .child(
             div()
                 .text_size(px(13.))
                 .text_color(theme::muted())
-                .child("Nothing needs you"),
+                .child("All caught up"),
         )
         .child(
             div()
                 .text_size(px(12.))
                 .text_color(theme::faint())
-                .child("Approvals, questions, and finished work show here"),
+                .child("New notifications will appear here"),
         )
 }
 
@@ -565,6 +567,7 @@ mod context_regression {
     #[gpui::test]
     fn center_opens_context_without_nested_deferral(cx: &mut TestAppContext) {
         let mut n = crate::notify::fixture(1).remove(0);
+        n.read = false;
         n.question = Some(ev_protocol::Question {
             id: "context".into(),
             questions: vec![ev_protocol::Query {

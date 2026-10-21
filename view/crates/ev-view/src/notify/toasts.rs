@@ -145,7 +145,7 @@ impl Toasts {
         }
     }
 
-    /// Closes a toast for good: it stays in the center, read.
+    /// Closes a toast for good and removes it from the unread center.
     fn dismiss(&mut self, key: &Key, cx: &mut Context<Self>) {
         self.close(key, cx);
         self.inbox
@@ -222,6 +222,7 @@ fn toast(
     // a card blocks the mouse but lets the wheel through to the stack,
     // which scrolls and keeps it from the pane below.
     let mut card = clickable(gpui::ElementId::Name(format!("toast/{}", t.id).into()))
+        .debug_selector(|| "notification-toast".into())
         .block_mouse_except_scroll()
         .w_full()
         .flex_none()
