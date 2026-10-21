@@ -744,14 +744,17 @@ impl Root {
                 "",
             )));
         }
-        if self.seen.unread(&key.0, s) {
+        // a subagent's completion never shows as unread, so neither
+        // action would change its dot.
+        let own = s.parent.is_none();
+        if own && self.seen.unread(&key.0, s) {
             items.push(Some((
                 Act::Read,
                 Icon::CircleCheck,
                 "Mark as Read".into(),
                 "",
             )));
-        } else if s.ended.is_some() {
+        } else if own && s.ended.is_some() {
             items.push(Some((
                 Act::Unread,
                 Icon::CircleDot,
@@ -1147,5 +1150,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn subagent_menus_offer_no_read_toggle() {
+        let mut cx = TestAppContext::single();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(0)), cx));
+        let reads = |s: &SessionInfo, cx: &mut TestAppContext| {
+            root.update(cx, |root, _| {
+                root.menu_actions(&("mac".into(), s.id.clone()), s)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(act, ..)| matches!(act, Act::Read | Act::Unread))
+                    .count()
+            })
+        };
+        let mut s = session(5);
+        assert_eq!(reads(&s, &mut cx), 1, "a finished session toggles");
+        s.parent = Some(
+            serde_json::from_value(serde_json::json!({"session": "parent", "call": "c"})).unwrap(),
+        );
+        assert_eq!(reads(&s, &mut cx), 0, "a subagent shows no dot to toggle");
     }
 }
