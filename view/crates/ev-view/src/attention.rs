@@ -454,6 +454,10 @@ impl Seen {
         let Some(ended) = &s.ended else {
             return false;
         };
+        // turns that ended before the record started count as read.
+        if ended.time <= self.since {
+            return false;
+        }
         let last = self
             .last(machine, &s.id)
             .map_or(self.since, |t| t.max(self.since));
