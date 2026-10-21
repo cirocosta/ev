@@ -3,6 +3,7 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -32,10 +33,21 @@ func (p *page) document() uint64 {
 func (p *page) url() string { p.events.mu.Lock(); defer p.events.mu.Unlock(); return p.events.address }
 
 func (r *runtime) handleEvent(e cdpEvent) {
+	switch e.Method {
+	case "Target.attachedToTarget", "Target.detachedFromTarget":
+		r.guardEvent(e)
+		return
+	}
 	r.eventMu.Lock()
 	state := r.sessions[e.SessionID]
+	guarded := r.guards[e.SessionID]
 	r.eventMu.Unlock()
 	if state == nil {
+		// a page no tab action has attached yet, such as a popup, still
+		// must not block its opener with a dialog.
+		if guarded && e.Method == "Page.javascriptDialogOpening" {
+			r.queueControl(e)
+		}
 		return
 	}
 	state.mu.Lock()
@@ -178,41 +190,77 @@ func (s *pageEvents) exceptionThrown(data json.RawMessage) {
 
 func (r *runtime) dialogOpened(s *pageEvents, e cdpEvent) {
 	s.console = appendLog(s.console, "JavaScript dialog handled automatically")
+	r.queueControl(e)
+}
+
+func (r *runtime) queueControl(e cdpEvent) {
 	select {
-	case r.dialogs <- e:
+	case r.control <- e:
 	default:
 		r.cdp.fail(
 			fmt.Errorf(
-				"dialog control queue full; browser retired instead of dropping a blocking dialog",
+				"browser control queue full; browser retired instead of leaving a page blocked",
 			),
 		)
 	}
 }
 
-func (r *runtime) handleDialogs() {
+// guardEvent tracks every page Chrome auto-attaches, popups included, so
+// their dialogs are dismissed before any tab action selects them.
+func (r *runtime) guardEvent(e cdpEvent) {
+	var v struct {
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(e.Params, &v) != nil || v.SessionID == "" {
+		return
+	}
+	r.eventMu.Lock()
+	defer r.eventMu.Unlock()
+	if e.Method == "Target.detachedFromTarget" {
+		delete(r.guards, v.SessionID)
+		return
+	}
+	r.guards[v.SessionID] = true
+	r.queueControl(e)
+}
+
+func (r *runtime) handleControl() {
 	defer close(r.workerDone)
 	for {
 		select {
 		case <-r.stop:
 			return
-		case e := <-r.dialogs:
-			r.handleDialog(e)
+		case e := <-r.control:
+			r.runControl(e)
 		}
 	}
 }
 
-func (r *runtime) handleDialog(e cdpEvent) {
-	var dialog struct{ Type string }
-	_ = json.Unmarshal(e.Params, &dialog)
+// runControl never retires the browser: a late reply is dropped, and a page
+// that no longer exists has nothing left to dismiss.
+func (r *runtime) runControl(e cdpEvent) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	if e.Method == "Target.attachedToTarget" {
+		var v struct {
+			SessionID string `json:"sessionId"`
+			Waiting   bool   `json:"waitingForDebugger"`
+		}
+		_ = json.Unmarshal(e.Params, &v)
+		_ = r.cdp.abandonable(ctx, v.SessionID, "Page.enable", nil)
+		if v.Waiting {
+			_ = r.cdp.abandonable(ctx, v.SessionID, "Runtime.runIfWaitingForDebugger", nil)
+		}
+		return
+	}
+	var dialog struct{ Type string }
+	_ = json.Unmarshal(e.Params, &dialog)
 	// allow requested navigation to leave a page; dismiss all other dialogs.
-	_ = r.cdp.call(
+	_ = r.cdp.abandonable(
 		ctx,
 		e.SessionID,
 		"Page.handleJavaScriptDialog",
 		map[string]any{"accept": dialog.Type == "beforeunload"},
-		nil,
 	)
 }
 
@@ -242,11 +290,22 @@ func (r *runtime) awaitPage(ctx context.Context, p *page, condition func(*pageEv
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return pageTimeout(ctx)
 		case <-p.events.notify:
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// pageTimeout keeps a slow page local: no request was in flight, so the
+// browser is still in a known state.
+func pageTimeout(ctx context.Context) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return conditionTimeoutError{
+			fmt.Errorf("page is still loading; request a snapshot before acting: %w", ctx.Err()),
+		}
+	}
+	return ctx.Err()
 }
 
 func (r *runtime) navigate(ctx context.Context, p *page, address string) error {
@@ -276,6 +335,13 @@ func (r *runtime) ready(ctx context.Context, p *page) error {
 	return r.awaitPage(ctx, p, func(s *pageEvents) bool { return !s.loading })
 }
 
+// hidden pages, such as an opener behind its popup, draw no frames.
+const settleJS = `async function(){
+  const frame = () => new Promise(done => { requestAnimationFrame(done); setTimeout(done, 100); });
+  if (document.visibilityState !== 'visible') return true;
+  await frame(); await frame(); return true;
+}`
+
 func (r *runtime) settle(ctx context.Context, p *page) error {
 	// native dispatch acknowledges before handlers finish; rendering barriers
 	// let their form submission or navigation start before observing the page.
@@ -283,7 +349,7 @@ func (r *runtime) settle(ctx context.Context, p *page) error {
 	err := r.evaluate(
 		ctx,
 		p,
-		`async function(){ await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); return true; }`,
+		settleJS,
 		nil,
 		nil,
 	)

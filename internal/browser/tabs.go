@@ -29,27 +29,22 @@ func (r *runtime) syncTabs(ctx context.Context) error {
 			continue
 		}
 		live[info.TargetID] = true
-		if err := r.refreshTarget(info); err != nil {
-			return err
-		}
+		r.refreshTarget(info)
 	}
 	r.pruneTabs(live, result.Targets)
 	return nil
 }
 
-func (r *runtime) refreshTarget(info targetInfo) error {
+func (r *runtime) refreshTarget(info targetInfo) {
+	// list popups past the cap too, or tab_close could never get below it.
 	p := r.targetPage(info.TargetID)
 	if p == nil {
-		if len(r.tabs) >= 32 {
-			return errors.New("browser has too many tabs; close unused tabs before continuing")
-		}
 		p = r.addPage(info.TargetID)
 	}
 	p.title = info.Title
 	p.events.mu.Lock()
 	p.events.address = info.URL
 	p.events.mu.Unlock()
-	return nil
 }
 
 func (r *runtime) pruneTabs(live map[string]bool, targets []targetInfo) {

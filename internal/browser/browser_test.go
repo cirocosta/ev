@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestCleanupFailurePreventsNewGeneration(t *testing.T) {
@@ -193,5 +194,66 @@ func TestCompletedWarningIsBoundedEvenForLargeErrors(t *testing.T) {
 	if len(text) > maxObservation || !strings.HasPrefix(text, "Action completed") ||
 		!strings.Contains(text, "Do not repeat") {
 		t.Fatalf("warning: %d bytes, %.150s", len(text), text)
+	}
+}
+
+func TestSlowPageDoesNotRetireBrowser(t *testing.T) {
+	r, _, _ := scriptedRuntime(t, standardResponse)
+	b := &Browser{runtime: r}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	// the reload is sent, but the page never reports a new document.
+	o, err := b.perform(ctx, Request{Action: "reload"})
+	if err != nil || !strings.Contains(o.Text, "Action completed") {
+		t.Fatalf("slow page: %q %v", o.Text, err)
+	}
+	if b.runtime == nil {
+		t.Fatal("a slow page retired a healthy browser")
+	}
+}
+
+func TestPopupDialogsAreDismissedBeforeAttach(t *testing.T) {
+	r, commands, mu := scriptedRuntime(t, standardResponse)
+	r.sessions = map[string]*pageEvents{}
+	r.guards = map[string]bool{}
+	r.control = make(chan cdpEvent, 4)
+	r.handleEvent(cdpEvent{
+		Method: "Target.attachedToTarget",
+		Params: json.RawMessage(`{"sessionId":"popup","waitingForDebugger":true}`),
+	})
+	r.handleEvent(
+		cdpEvent{
+			Method:    "Page.javascriptDialogOpening",
+			SessionID: "popup",
+			Params:    json.RawMessage(`{"type":"alert"}`),
+		},
+	)
+	r.handleEvent(
+		cdpEvent{
+			Method:    "Page.javascriptDialogOpening",
+			SessionID: "unknown",
+			Params:    json.RawMessage(`{"type":"alert"}`),
+		},
+	)
+	if len(r.control) != 2 {
+		t.Fatalf("queued %d control events", len(r.control))
+	}
+	for len(r.control) > 0 {
+		r.runControl(<-r.control)
+	}
+	mu.Lock()
+	got := strings.Join(*commands, " ")
+	mu.Unlock()
+	if got != "Page.enable Runtime.runIfWaitingForDebugger Page.handleJavaScriptDialog" {
+		t.Fatalf("commands: %s", got)
+	}
+	r.handleEvent(
+		cdpEvent{
+			Method: "Target.detachedFromTarget",
+			Params: json.RawMessage(`{"sessionId":"popup"}`),
+		},
+	)
+	if len(r.guards) != 0 {
+		t.Fatal("detached page kept its guard")
 	}
 }
