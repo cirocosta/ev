@@ -385,15 +385,16 @@ pub struct Edge {
     pub last: bool,
 }
 
-/// How many rows a diff shows, and how many lines it hides behind
-/// "Show all" unless `full`.
+/// How many rows a diff shows, and how many lines it hides behind its
+/// expansion control unless `full`.
 pub fn shown(diff: &Diff, full: bool) -> (usize, usize) {
     split_shown(diff.lines.len(), full)
 }
 
-/// `shown` for a diff of `total` lines.
+/// `shown` for a diff of `total` lines. One extra line shows in place of
+/// the control, which would take its row to hide it.
 pub fn split_shown(total: usize, full: bool) -> (usize, usize) {
-    if full || total <= SHOWN {
+    if full || total <= SHOWN + 1 {
         (total, 0)
     } else {
         (SHOWN, total - SHOWN)
@@ -636,12 +637,13 @@ mod tests {
 
     #[test]
     fn previews_stop_at_ten_lines_unless_expanded() {
-        for total in [0, 1, 9, 10, 11, 20, 81, 90, 192] {
-            assert_eq!(
-                split_shown(total, false),
-                (total.min(10), total.saturating_sub(10)),
-                "preview of {total} lines"
-            );
+        for total in [0, 1, 9, 10, 11, 12, 20, 81, 90, 192] {
+            let preview = if total <= 11 {
+                (total, 0)
+            } else {
+                (10, total - 10)
+            };
+            assert_eq!(split_shown(total, false), preview, "preview of {total}");
             assert_eq!(split_shown(total, true), (total, 0));
         }
     }
