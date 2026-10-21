@@ -320,6 +320,64 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn command_brackets_select_adjacent_tabs_and_wrap(cx: &mut gpui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let keys: Vec<super::super::Key> = (5..8)
+            .map(|id| ("mac".into(), format!("{id:032x}")))
+            .collect();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            root.machines = Ok(super::super::fixture::listing(
+                (5..8).map(super::super::fixture::session),
+            ));
+            for key in &keys {
+                root.select_tab(key, cx);
+            }
+            root.select_tab(&keys[1], cx);
+            root
+        });
+        cx.update(|_, cx| crate::shortcuts::init(cx));
+        cx.run_until_parked();
+        for composer in [false, true] {
+            for (key, index) in [
+                ("cmd-shift-]", 2),
+                ("cmd-shift-]", 0),
+                ("cmd-shift-[", 2),
+                ("cmd-shift-[", 1),
+                // native macOS events carry the shifted punctuation.
+                ("cmd-}", 2),
+                ("cmd-}", 0),
+                ("cmd-{", 2),
+                ("cmd-{", 1),
+                ("ctrl-tab", 1),
+                ("ctrl-shift-tab", 1),
+            ] {
+                cx.update(|window, cx| {
+                    let root = root.read(cx);
+                    if composer {
+                        root.session
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .focus_box(window, cx);
+                    } else {
+                        window.focus(&root.focus);
+                    }
+                });
+                cx.simulate_keystrokes(key);
+                root.read_with(cx, |root, _| {
+                    assert_eq!(root.selected.as_ref(), Some(&keys[index]), "{key}");
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
     fn pane_shortcuts_dispatch_with_real_root_focus(cx: &mut gpui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
@@ -341,7 +399,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| assert!(root.read(cx).focus.is_focused(window)));
         for open in [false, true, false, true] {
-            cx.simulate_keystrokes("cmd-l cmd-r");
+            cx.simulate_keystrokes("cmd-b cmd-r");
             cx.update(|_, cx| {
                 assert_eq!(
                     crate::layout::Panes::sidebar_width(cx),

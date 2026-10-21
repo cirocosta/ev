@@ -24,7 +24,7 @@ fn label(key: &str) -> Cow<'static, str> {
         "cmd-q" => "Cmd-Q",
         "cmd-," => "Cmd-,",
         "cmd-j" => "Cmd-J",
-        "cmd-l" => "Cmd-L",
+        "cmd-b" => "Cmd-B",
         "cmd-r" => "Cmd-R",
         "cmd-shift-c" => "Cmd-Shift-C",
         "cmd-shift-i" => "Cmd-Shift-I",

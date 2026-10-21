@@ -96,7 +96,7 @@ pub const CATALOG: &[Entry] = &[
     entry!(
         "app.sidebar",
         "Toggle Sidebar",
-        "cmd-l",
+        "cmd-b",
         crate::layout::ToggleSidebar
     ),
     entry!(
@@ -159,16 +159,15 @@ pub fn canonical(key: &str) -> Result<String, String> {
     Ok(stroke.unparse())
 }
 
-fn fixed_bindings() -> [KeyBinding; 16] {
+fn fixed_bindings() -> [KeyBinding; 14] {
     use crate::root::{NextTab, PreviousTab};
     [
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        // Safari, Chrome and Zed move between tabs with Cmd-Shift-[ and ].
-        KeyBinding::new("cmd-}", NextTab, None),
-        KeyBinding::new("cmd-{", PreviousTab, None),
+        // Safari, Chrome and Zed move between tabs with Cmd-Shift-[ and ];
+        // macOS folds shift into the punctuation before dispatching.
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        KeyBinding::new("cmd-}", NextTab, None),
+        KeyBinding::new("cmd-{", PreviousTab, None),
         KeyBinding::new("cmd-1", crate::root::SelectTab1, None),
         KeyBinding::new("cmd-2", crate::root::SelectTab2, None),
         KeyBinding::new("cmd-3", crate::root::SelectTab3, None),

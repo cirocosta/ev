@@ -3,7 +3,7 @@ use gpui::{Focusable, TestAppContext};
 
 #[test]
 fn sidebar_shortcuts_have_configurable_application_defaults() {
-    for (id, key) in [("app.inspector", "cmd-r"), ("app.sidebar", "cmd-l")] {
+    for (id, key) in [("app.inspector", "cmd-r"), ("app.sidebar", "cmd-b")] {
         let entry = CATALOG.iter().find(|entry| entry.id == id).unwrap();
         assert!(!entry.composer, "{id} must work outside the composer");
         assert_eq!(model::effective(entry, &Overrides::new()), Some(key));
@@ -553,7 +553,20 @@ fn rebuilt_keymap_preserves_fixed_tab_navigation() {
         Overrides::from([("app.quit".into(), None)]),
     ] {
         let bindings = model::bindings(&values);
-        for (key, next) in [("ctrl-tab", true), ("ctrl-shift-tab", false)] {
+        for key in ["ctrl-tab", "ctrl-shift-tab"] {
+            assert!(
+                bindings
+                    .iter()
+                    .all(|binding| { binding.keystrokes()[0].as_keystroke().unparse() != key }),
+                "{key} must not switch tabs"
+            );
+        }
+        for (key, next) in [
+            ("cmd-shift-]", true),
+            ("cmd-shift-[", false),
+            ("cmd-}", true),
+            ("cmd-{", false),
+        ] {
             let binding = bindings
                 .iter()
                 .find(|binding| binding.keystrokes()[0].as_keystroke().unparse() == key)
@@ -570,7 +583,7 @@ fn rebuilt_keymap_preserves_fixed_tab_navigation() {
 #[test]
 fn overrides_cannot_shadow_fixed_tab_navigation() {
     for entry in CATALOG {
-        for key in ["ctrl-tab", "ctrl-shift-tab"] {
+        for key in ["cmd-shift-]", "cmd-shift-[", "cmd-}", "cmd-{"] {
             let values = Overrides::from([(entry.id.into(), Some(key.into()))]);
             assert!(model::validate(&values).is_err(), "{}: {key}", entry.id);
         }
@@ -583,21 +596,25 @@ fn recorder_swallows_fixed_tab_navigation(cx: &mut TestAppContext) {
     cx.run_until_parked();
     ready(&panel, cx);
     let navigated = std::rc::Rc::new(std::cell::Cell::new(false));
-    cx.update(|window, cx| {
+    cx.update(|_, cx| {
         let next = navigated.clone();
         cx.on_action(move |_: &crate::root::NextTab, _| next.set(true));
         let previous = navigated.clone();
         cx.on_action(move |_: &crate::root::PreviousTab, _| previous.set(true));
-        panel.update(cx, |this, cx| this.record("composer.send", window, cx));
     });
-    cx.simulate_keystrokes("ctrl-tab ctrl-shift-tab");
-    assert!(!navigated.get());
-    panel.read_with(cx, |this, _| {
-        assert_eq!(
-            this.recording.as_ref().unwrap().candidate.as_deref(),
-            Some("ctrl-tab")
-        );
-    });
+    for key in ["cmd-shift-]", "cmd-shift-[", "cmd-}", "cmd-{"] {
+        cx.update(|window, cx| {
+            panel.update(cx, |this, cx| this.record("composer.send", window, cx));
+        });
+        cx.simulate_keystrokes(key);
+        assert!(!navigated.get());
+        panel.read_with(cx, |this, _| {
+            assert_eq!(
+                this.recording.as_ref().unwrap().candidate.as_deref(),
+                Some(key)
+            );
+        });
+    }
 }
 
 fn finish_values(owner: &Entity<Owner>, values: Overrides, cx: &mut App) {
@@ -651,9 +668,9 @@ fn owner_finish_preserves_dispatched_tab_keys_and_error_map(cx: &mut TestAppCont
     .enumerate()
     {
         cx.update(|_, cx| finish_values(&owner, values, cx));
-        cx.simulate_keystrokes("ctrl-tab ctrl-shift-tab");
-        assert_eq!(next.get(), i + 1);
-        assert_eq!(previous.get(), i + 1);
+        cx.simulate_keystrokes("cmd-shift-] cmd-shift-[ cmd-} cmd-{");
+        assert_eq!(next.get(), (i + 1) * 2);
+        assert_eq!(previous.get(), (i + 1) * 2);
     }
     cx.update(|_, cx| {
         finish_values(
@@ -669,11 +686,11 @@ fn owner_finish_preserves_dispatched_tab_keys_and_error_map(cx: &mut TestAppCont
         cx.update(|_, cx| owner.update(cx, |owner, cx| owner.finish(Err(error.into()), cx)));
         cx.simulate_keystrokes("enter");
         assert_eq!(sent.get(), i);
-        cx.simulate_keystrokes("cmd-o ctrl-tab ctrl-shift-tab");
+        cx.simulate_keystrokes("cmd-o cmd-shift-] cmd-shift-[ cmd-} cmd-{");
     }
     assert_eq!(sent.get(), 2);
-    assert_eq!(next.get(), 6);
-    assert_eq!(previous.get(), 6);
+    assert_eq!(next.get(), 12);
+    assert_eq!(previous.get(), 12);
 }
 
 struct RetainedHints(std::rc::Rc<std::cell::RefCell<(String, String)>>);
@@ -848,12 +865,14 @@ fn pane_shortcuts_dispatch_from_root_composer_and_file_editor(cx: &mut TestAppCo
             window.focus(&focus);
             finish_values(&owner, Overrides::new(), cx);
         });
-        cx.simulate_keystrokes("cmd-l cmd-r");
+        cx.simulate_keystrokes("cmd-l");
+        cx.update(|_, cx| assert_eq!(crate::layout::Panes::sidebar_width(cx), 350.));
+        cx.simulate_keystrokes("cmd-b cmd-r");
         cx.update(|_, cx| {
             assert_eq!(crate::layout::Panes::sidebar_width(cx), 0.);
             assert_eq!(crate::layout::Panes::inspector_width(cx), 0.);
         });
-        cx.simulate_keystrokes("cmd-l cmd-r");
+        cx.simulate_keystrokes("cmd-b cmd-r");
         cx.update(|_, cx| {
             assert_eq!(crate::layout::Panes::sidebar_width(cx), 350.);
             assert_eq!(crate::layout::Panes::inspector_width(cx), 410.);
@@ -866,7 +885,7 @@ fn pane_shortcuts_dispatch_from_root_composer_and_file_editor(cx: &mut TestAppCo
                 cx,
             );
         });
-        cx.simulate_keystrokes("cmd-l cmd-r");
+        cx.simulate_keystrokes("cmd-b cmd-r");
         cx.update(|_, cx| {
             assert_eq!(crate::layout::Panes::sidebar_width(cx), 350.);
             assert_eq!(crate::layout::Panes::inspector_width(cx), 410.);
@@ -884,7 +903,7 @@ fn pane_shortcuts_dispatch_from_root_composer_and_file_editor(cx: &mut TestAppCo
                 cx,
             );
         });
-        cx.simulate_keystrokes("cmd-l cmd-r cmd-o cmd-u");
+        cx.simulate_keystrokes("cmd-b cmd-r cmd-o cmd-u");
         cx.update(|_, cx| {
             assert_eq!(crate::layout::Panes::sidebar_width(cx), 350.);
             assert_eq!(crate::layout::Panes::inspector_width(cx), 410.);
