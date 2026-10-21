@@ -65,6 +65,9 @@ func (c *Client) Stream(
 	if err != nil || !ok {
 		return "", err
 	}
+	// pace audio from its capture, not from the end of startup: what was
+	// recorded while connecting goes out at once instead of lagging.
+	began := time.Now()
 	if err = validate(first, first.SampleRate); err != nil {
 		return "", err
 	}
@@ -82,7 +85,7 @@ func (c *Client) Stream(
 		return "", err
 	}
 	_ = conn.SetDeadline(deadline)
-	return runSession(ctx, conn, first, audio, initial, preview)
+	return runSession(ctx, conn, first, began, audio, initial, preview)
 }
 
 func closeOnCancel(ctx context.Context, conn *websocket.Conn) func() bool {
@@ -212,11 +215,12 @@ func launchSender(
 	ctx context.Context,
 	conn *websocket.Conn,
 	first Audio,
+	began time.Time,
 	audio <-chan Audio,
 ) *sender {
 	s := &sender{done: make(chan struct{})}
 	go func() {
-		s.err = sendAudio(ctx, conn, first, audio, &s.closing)
+		s.err = sendAudio(ctx, conn, first, began, audio, &s.closing)
 		close(s.done)
 		if s.err != nil {
 			closeConnection(conn)
@@ -229,6 +233,7 @@ func runSession(
 	ctx context.Context,
 	conn *websocket.Conn,
 	first Audio,
+	began time.Time,
 	audio <-chan Audio,
 	initial event,
 	preview func(string),
@@ -238,7 +243,7 @@ func runSession(
 		return "", err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	s := launchSender(ctx, conn, first, audio)
+	s := launchSender(ctx, conn, first, began, audio)
 	defer func() {
 		cancel()
 		closeConnection(conn)
@@ -351,10 +356,11 @@ func sendAudio(
 	ctx context.Context,
 	conn *websocket.Conn,
 	first Audio,
+	began time.Time,
 	audio <-chan Audio,
 	closing *atomic.Bool,
 ) error {
-	s := audioSender{ctx: ctx, conn: conn, rate: first.SampleRate, start: time.Now()}
+	s := audioSender{ctx: ctx, conn: conn, rate: first.SampleRate, start: began}
 	frame := first
 	for {
 		if err := s.frame(frame); err != nil {

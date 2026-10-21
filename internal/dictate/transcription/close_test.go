@@ -126,7 +126,7 @@ func TestSenderFailureBackpressure(t *testing.T) {
 	conn, peer, _ := blockedConnection(t)
 	result := startOperation(t, peer, func() error {
 		_, err := runSession(context.Background(), conn, Audio{SampleRate: 0},
-			make(chan Audio), event{Type: "session.started", Sequence: 1}, nil)
+			time.Now(), make(chan Audio), event{Type: "session.started", Sequence: 1}, nil)
 		return err
 	})
 	// invalid audio fails before any audio write. Closing must still unblock the
@@ -138,7 +138,7 @@ func TestRunSessionCleanupBackpressure(t *testing.T) {
 	conn, peer, writes := blockedConnection(t)
 	result := startOperation(t, peer, func() error {
 		_, err := runSession(context.Background(), conn,
-			Audio{PCM: make([]byte, 160), SampleRate: 8000}, make(chan Audio),
+			Audio{PCM: make([]byte, 160), SampleRate: 8000}, time.Now(), make(chan Audio),
 			event{Type: "session.started", Sequence: 1}, nil)
 		return err
 	})
