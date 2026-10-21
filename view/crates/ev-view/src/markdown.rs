@@ -178,6 +178,43 @@ pub fn inline(source: &str) -> Inline {
     }
 }
 
+/// Parses only matched code spans in a prompt; other Markdown stays literal.
+pub fn code_spans(source: &str) -> Inline {
+    if !source.contains('`') {
+        return Inline {
+            text: source.to_string().into(),
+            spans: Vec::new(),
+            links: Vec::new(),
+        };
+    }
+    let mut spans = Vec::new();
+    for (event, range) in Parser::new_ext(source, Options::empty()).into_offset_iter() {
+        let Event::Code(code) = event else {
+            continue;
+        };
+        spans.push((range, code.into_string()));
+    }
+    let mut text = String::with_capacity(source.len());
+    let mut cursor = 0;
+    let mut styled = Vec::with_capacity(spans.len());
+    for (range, code) in spans {
+        if range.start < cursor {
+            continue;
+        }
+        text.push_str(&source[cursor..range.start]);
+        let start = text.len();
+        text.push_str(&code);
+        styled.push((start..text.len(), Span::Code));
+        cursor = range.end;
+    }
+    text.push_str(&source[cursor..]);
+    Inline {
+        text: text.into(),
+        spans: styled,
+        links: Vec::new(),
+    }
+}
+
 /// Draws inline Markdown as an answer's paragraph draws it: code in mono
 /// on a light fill, links in the link color.
 pub fn render_text(inline: &Inline) -> AnyElement {
@@ -1791,6 +1828,35 @@ mod tests {
             *opened.borrow(),
             vec![at, at],
             "a later click must still open"
+        );
+    }
+
+    #[test]
+    fn code_spans_keep_other_prompt_markdown_verbatim() {
+        let source = "**bold** # head\n- item [link](url) <b>x</b> with `inline`\n```sh\necho `literal`\n```";
+        let inline = code_spans(source);
+        assert_eq!(
+            inline.text,
+            "**bold** # head\n- item [link](url) <b>x</b> with inline\n```sh\necho `literal`\n```"
+        );
+        assert_eq!(spans_of(&inline), [("inline", Span::Code)]);
+    }
+
+    #[test]
+    fn code_spans_match_embedded_delimiters_and_fold_span_newlines() {
+        let source = "é `git ci` and ``a ` b`` then `open\nline` plus `unmatched";
+        let inline = code_spans(source);
+        assert_eq!(
+            inline.text,
+            "é git ci and a ` b then open line plus `unmatched"
+        );
+        assert_eq!(
+            spans_of(&inline),
+            [
+                ("git ci", Span::Code),
+                ("a ` b", Span::Code),
+                ("open line", Span::Code),
+            ]
         );
     }
 
