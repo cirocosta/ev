@@ -94,11 +94,23 @@ func (c *Codex) Complete(ctx context.Context, request Request, stream Stream) (R
 	if stream == nil {
 		stream = nopStream{}
 	}
+	if request.SingleAttempt {
+		return c.singleAttempt(ctx, request.Session, body, stream)
+	}
+	return c.complete(ctx, request.Session, body, stream)
+}
+
+func (c *Codex) complete(
+	ctx context.Context,
+	session string,
+	body []byte,
+	stream Stream,
+) (Response, error) {
 	var refresh, refreshed bool
 	var stats Stats
 	start := time.Now()
 	for attempt := 1; ; attempt++ {
-		response, observed, err := c.attempt(ctx, start, request.Session, body, refresh, stream)
+		response, observed, err := c.attempt(ctx, start, session, body, refresh, stream)
 		refresh = !refreshed && unauthorized(err)
 		refreshed = refreshed || refresh
 		delay, retry := retryDelay(attempt, err, refresh)
@@ -114,6 +126,24 @@ func (c *Codex) Complete(ctx context.Context, request Request, stream Stream) (R
 		stats.Retries++
 		stats.RetryWait += time.Since(waited)
 	}
+}
+
+// singleAttempt leaves completion retries to the caller, but repairs rejected
+// credentials now so the next counted attempt can use the refreshed token.
+func (c *Codex) singleAttempt(
+	ctx context.Context,
+	session string,
+	body []byte,
+	stream Stream,
+) (Response, error) {
+	response, observed, err := c.attempt(ctx, time.Now(), session, body, false, stream)
+	if observed || !unauthorized(err) {
+		return response, err
+	}
+	if _, refreshErr := c.auth.credentials(ctx, true); refreshErr != nil {
+		return response, refreshErr
+	}
+	return response, fmt.Errorf("%w: %w", errCredentialsRefreshed, err)
 }
 
 func unauthorized(err error) bool {

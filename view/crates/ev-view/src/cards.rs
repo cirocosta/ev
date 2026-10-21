@@ -291,12 +291,12 @@ pub fn turn_end(turn: &Turn) -> AnyElement {
             theme::tokens(end.usage.input_tokens),
             theme::tokens(end.usage.output_tokens)
         )));
-    if !end.error.is_empty() {
+    if !end.error.is_empty() && end.reason != "compaction" {
         line = line.child(
             div()
                 .ml_3()
                 .min_w_0()
-                .truncate()
+                .whitespace_normal()
                 .text_color(theme::danger())
                 .child(end.error.clone()),
         );
@@ -1643,14 +1643,20 @@ pub fn note(note: &Note) -> AnyElement {
 }
 
 /// Quiet text set into a thin rule across the column.
-fn rule_note(text: impl Into<SharedString>) -> Div {
+pub(crate) fn rule_note(text: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .items_center()
         .text_xs()
         .text_color(theme::faint())
-        .child(div().w(px(24.)).h(px(1.)).bg(theme::border()))
-        .child(div().mx_2().child(text.into()))
+        .child(div().flex_none().w(px(24.)).h(px(1.)).bg(theme::border()))
+        .child(
+            div()
+                .min_w_0()
+                .mx_2()
+                .whitespace_normal()
+                .child(text.into()),
+        )
         .child(div().flex_1().h(px(1.)).bg(theme::border()))
 }
 

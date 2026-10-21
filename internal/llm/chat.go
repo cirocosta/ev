@@ -82,7 +82,7 @@ func (c *Chat) Complete(ctx context.Context, request Request, stream Stream) (Re
 	for attempt := 1; ; attempt++ {
 		response, observed, err := c.attempt(ctx, start, body, key, stream)
 		delay, retry := retryDelay(attempt, err, false)
-		if observed || !retry {
+		if request.SingleAttempt || observed || !retry {
 			stats.FirstOutput = response.Stats.FirstOutput
 			response.Stats = stats
 			return response, maskChatError(err, key)

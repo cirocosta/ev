@@ -342,6 +342,8 @@ pub struct Settings {
 /// Text a client submitted, with the id the client chose for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
     pub id: String,
     pub text: String,
     pub mode: String,
@@ -976,6 +978,8 @@ pub struct Reply {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct TurnEnd {
+    #[serde(default)]
+    pub reason: String,
     pub id: String,
     pub status: String,
     #[serde(default)]
@@ -1027,7 +1031,21 @@ pub struct Compact {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Status {
     #[serde(default)]
+    pub compaction: Option<CompactionProgress>,
+    #[serde(default)]
     pub activity: String,
+}
+
+/// Transient progress restored by the authoritative live frame.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Hash)]
+#[serde(default)]
+pub struct CompactionProgress {
+    pub turn: String,
+    pub started: String,
+    pub attempt: usize,
+    pub phase: String,
+    pub retry_at: Option<String>,
+    pub error: Option<String>,
 }
 
 /// Continues the text the model streams in turn `turn`: `delta` starts

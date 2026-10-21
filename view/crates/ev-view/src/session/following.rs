@@ -81,6 +81,7 @@ impl SessionView {
                 Followed::Signal(Signal::Connected) => self.connection = Connection::Live,
                 Followed::Signal(Signal::Lost(why)) => {
                     self.activity.clear();
+                    self.compaction = None;
                     self.connection = Connection::Lost(why);
                 }
                 Followed::Signal(Signal::Reset) => {
@@ -128,6 +129,7 @@ impl SessionView {
             }
             return;
         }
+        self.sync_compaction_clock(cx);
         self.steering.settle(&self.transcript.state);
         self.sync_question(cx);
         self.sync_goal_verdicts();
@@ -167,6 +169,7 @@ impl SessionView {
     /// when that drops streamed text.
     fn forget(&mut self) -> bool {
         self.activity.clear();
+        self.compaction = None;
         self.transcript = Transcript::default();
         self.strip.forget();
         self.summary_memo = summary::Memo::default();
@@ -187,6 +190,7 @@ impl SessionView {
     /// The stream ended: nothing more will arrive to settle what waits.
     fn ended(&mut self, why: Option<String>) {
         self.activity.clear();
+        self.compaction = None;
         self.connection = Connection::Ended(why);
         self.sending.clear();
         self.steering.stopping = None;
@@ -200,10 +204,17 @@ impl SessionView {
     fn event(&mut self, e: Box<ev_protocol::Event>) {
         match e.kind.as_str() {
             TYPE_STATUS => {
-                self.activity = e.status.map(|s| s.activity).unwrap_or_default();
+                let status = e.status.unwrap_or_default();
+                self.compaction = (status.activity == "compacting")
+                    .then_some(status.compaction)
+                    .flatten();
+                self.activity = status.activity;
             }
             TYPE_LIVE => {
                 let live = e.live.unwrap_or_default();
+                self.compaction = (live.status.activity == "compacting")
+                    .then_some(live.status.compaction)
+                    .flatten();
                 self.activity = live.status.activity;
                 self.steering.set_controller(live.controller);
                 if !self.replayed {
@@ -228,6 +239,7 @@ impl SessionView {
                 let started = e.kind == TYPE_TURN_START;
                 if started || e.kind == TYPE_TURN_END {
                     self.activity.clear();
+                    self.compaction = None;
                 }
                 self.transcript.push_owned(e);
                 if started && self.replayed {

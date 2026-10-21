@@ -78,6 +78,10 @@ func (v *View) Apply(e event.Event) error {
 	}
 	var err error
 	switch e.Type {
+	case event.TypeStatus:
+		err = v.compactionStatus(e.Status)
+	case event.TypeLive:
+		err = v.compactionStatus(&e.Live.Status)
 	case event.TypeDelegation:
 		err = v.delegation(e.Delegation)
 	case event.TypeChildActivity:
@@ -284,7 +288,11 @@ func (v *View) turnEnd(end *event.TurnEnd) error {
 	case event.Interrupted:
 		return v.line(yellow, "interrupted")
 	case event.Failed:
-		return v.line(red, "error: "+end.Error)
+		text := "error: " + end.Error
+		if end.Reason == event.ReasonCompaction {
+			text += "\nHistory is preserved. Send a new message to resume from where you stopped."
+		}
+		return v.line(red, text)
 	}
 	return nil
 }
@@ -465,4 +473,21 @@ func (v *View) delegation(d *event.Delegation) error {
 		label += " on " + oneLine(d.Machine)
 	}
 	return v.line(grey, label+": "+oneLine(d.Status))
+}
+
+func (v *View) compactionStatus(status *event.Status) error {
+	if status == nil || status.Compaction == nil {
+		return nil
+	}
+	p := status.Compaction
+	text := fmt.Sprintf(
+		"compacting: %s, attempt %d/4, elapsed %s",
+		p.Phase,
+		p.Attempt,
+		time.Since(p.Started).Round(time.Second),
+	)
+	if p.Phase == "retrying" {
+		text += fmt.Sprintf(", retry %d/3: %s", p.Attempt, p.Error)
+	}
+	return v.line(grey, text)
 }

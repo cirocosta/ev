@@ -183,6 +183,7 @@ impl SessionView {
             review,
             attachments,
             voice: None,
+            resume: None,
         };
         self.sending.push(input.clone());
         self.editor.update(cx, |editor, cx| editor.set_text("", cx));

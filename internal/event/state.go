@@ -28,6 +28,8 @@ type State struct {
 	Compact  Compact
 	// Turn is the open turn, empty when the session is idle.
 	Turn string
+	// Paused is the failed compaction turn awaiting human input.
+	Paused string
 	// Approval waits for a decision, nil when none does.
 	Approval *Approval
 	// Question waits for an answer, nil when none does.
@@ -235,6 +237,7 @@ func (s *State) applyInput(e Event) error {
 	case input.Mode != Steer && input.Mode != Queue:
 		return fmt.Errorf("unknown input mode %q", input.Mode)
 	}
+	s.Paused = ""
 	s.seen[input.ID] = true
 	s.queue = append(s.queue, *input)
 	for i := range s.Delegations {
@@ -257,6 +260,9 @@ func (s *State) applyDiscard(e Event) error {
 }
 
 func (s *State) applyTurnStart(e Event) error {
+	if s.Paused != "" {
+		return errors.New("compaction recovery awaits new human input")
+	}
 	if e.TurnStart == nil || s.Turn != "" {
 		return fmt.Errorf("turn start while a turn is open")
 	}
@@ -360,6 +366,9 @@ func (s *State) applyTurnEnd(e Event) error {
 	}
 	end := *e.TurnEnd
 	s.Ended, s.EndTime = &end, e.Time
+	if end.Reason == ReasonCompaction {
+		s.Paused = end.ID
+	}
 	return nil
 }
 

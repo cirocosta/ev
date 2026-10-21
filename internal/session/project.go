@@ -466,7 +466,9 @@ func (s *Session) recoverRuntimeState() error {
 	if s.state.Turn != "" {
 		err = s.endTurnLocked(s.state.Turn, llm.Usage{}, errRestarted)
 	}
-	err = errors.Join(err, s.discardLocked("the server restarted before it ran"))
+	if s.state.Paused == "" {
+		err = errors.Join(err, s.discardLocked("the server restarted before it ran"))
+	}
 	err = errors.Join(err, s.recoverDelegationsLocked())
 	// nobody may be watching: a goal waits for its reader to resume it.
 	s.pauseGoalLocked("The server restarted")

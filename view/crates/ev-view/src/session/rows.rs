@@ -395,6 +395,13 @@ pub(super) fn rows_with(
         };
         rows.push(Row::Turn(entry));
         if !folds.open.contains(&entry) {
+            if turn
+                .end
+                .as_ref()
+                .is_some_and(|(_, end)| end.reason == "compaction")
+            {
+                rows.push(Row::TurnEnd(entry));
+            }
             continue;
         }
         let open = |start| folds.runs.contains(&Key::top(entry, start));

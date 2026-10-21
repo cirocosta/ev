@@ -166,9 +166,11 @@ impl SessionView {
             return 0;
         };
         match self.transcript.entries.get(entry) {
-            Some(Entry::Turn(turn)) => self
-                .jev
-                .shape(&turn.id, entry + 1 == self.transcript.entries.len()),
+            Some(Entry::Turn(turn)) => {
+                self.jev
+                    .shape(&turn.id, entry + 1 == self.transcript.entries.len())
+                    ^ self.compaction_failure_shape(turn)
+            }
             _ => 0,
         }
     }
@@ -180,6 +182,13 @@ impl SessionView {
         turn: &ev_protocol::Turn,
         view: &Entity<Self>,
     ) -> AnyElement {
+        if turn
+            .end
+            .as_ref()
+            .is_some_and(|(_, end)| end.reason == "compaction")
+        {
+            return self.compaction_failure(turn, view);
+        }
         let end = cards::turn_end(turn);
         let Some(v) = self.jev.get(&turn.id) else {
             return end;

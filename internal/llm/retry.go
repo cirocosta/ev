@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -10,6 +11,9 @@ import (
 )
 
 const maxAttempts = 3
+
+// errCredentialsRefreshed permits a counted retry after successful auth repair.
+var errCredentialsRefreshed = errors.New("Codex credentials refreshed; retry the request")
 
 // retryBackoff is the first retry delay; it doubles per attempt. tests
 // shorten it.
@@ -58,4 +62,24 @@ func waitRetry(ctx context.Context, delay time.Duration) error {
 	case <-timer.C:
 	}
 	return ctx.Err()
+}
+
+// Transient reports failures safe to retry for a summary-only request.
+func Transient(err error) bool {
+	if errors.Is(err, errCredentialsRefreshed) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, errStreamRead) {
+		return true
+	}
+	var fault *apiError
+	if errors.As(err, &fault) &&
+		(fault.status >= 500 || fault.status == http.StatusRequestTimeout) {
+		return true
+	}
+	var transport net.Error
+	if errors.As(err, &transport) {
+		return true
+	}
+	_, retry := retryDelay(1, err, false)
+	return retry
 }

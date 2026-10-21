@@ -1041,3 +1041,26 @@ fn a_fork_hides_subagent_results_its_source_delivered() {
         .any(|e| state.apply(e).is_err());
     assert!(refused);
 }
+
+#[test]
+fn compaction_pause_replays_and_clears_only_on_accepted_input() {
+    let log = events(&[
+        r#"{"time":"2026-10-18T12:00:00Z","seq":1,"type":"session","session":{"id":"s","cwd":"/w"}}"#,
+        r#"{"time":"2026-10-18T12:00:00Z","seq":2,"type":"turn.start","turn_start":{"id":"failed-turn"}}"#,
+        r#"{"time":"2026-10-18T12:00:00Z","seq":3,"type":"input","input":{"id":"waiting","text":"keep queued","mode":"steer"}}"#,
+        r#"{"time":"2026-10-18T12:00:00Z","seq":4,"type":"turn.end","turn_end":{"id":"failed-turn","status":"failed","reason":"compaction","error":"timeout"}}"#,
+    ]);
+    let mut transcript = Transcript::from_events(&log);
+    assert_eq!(
+        transcript.state.compaction_paused.as_deref(),
+        Some("failed-turn")
+    );
+    assert!(transcript.state.seen("waiting"));
+    let input = event(
+        r#"{"time":"2026-10-18T12:00:00Z","seq":5,"type":"input","input":{"id":"failed-turn","resume":"failed-turn","text":"Continue from where you stopped.","mode":"steer"}}"#,
+    );
+    transcript.push(&input);
+    assert!(transcript.state.compaction_paused.is_none());
+    assert!(transcript.state.seen("waiting"));
+    assert!(transcript.state.seen("failed-turn"));
+}

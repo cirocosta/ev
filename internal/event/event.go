@@ -205,6 +205,7 @@ type Settings struct {
 // conversation delegated. Attachments are images the client uploaded to
 // the session first; the server fills all but their names.
 type Input struct {
+	Resume      string           `json:"resume,omitzero"`
 	ID          string           `json:"id"`
 	Text        string           `json:"text"`
 	Mode        string           `json:"mode"`
@@ -596,12 +597,19 @@ type Reply struct {
 	Text    string `json:"text,omitzero"`
 }
 
+// TurnEndReason identifies a terminal failure that needs specific recovery.
+type TurnEndReason string
+
+// ReasonCompaction marks a failed summary with preserved history.
+const ReasonCompaction TurnEndReason = "compaction"
+
 // TurnEnd closes a turn.
 type TurnEnd struct {
-	ID     string    `json:"id"`
-	Status string    `json:"status"`
-	Error  string    `json:"error,omitzero"`
-	Usage  llm.Usage `json:"usage"`
+	Reason TurnEndReason `json:"reason,omitzero"`
+	ID     string        `json:"id"`
+	Status string        `json:"status"`
+	Error  string        `json:"error,omitzero"`
+	Usage  llm.Usage     `json:"usage"`
 }
 
 // Compact replaces the messages before Start with Summary in the model's
@@ -616,9 +624,20 @@ type Compact struct {
 	AfterTokens  int        `json:"after_tokens,omitzero"`
 }
 
+// CompactionProgress describes one transition of the summary request.
+type CompactionProgress struct {
+	Turn    string    `json:"turn"`
+	Started time.Time `json:"started"`
+	Attempt int       `json:"attempt"`
+	Phase   string    `json:"phase"`
+	RetryAt time.Time `json:"retry_at,omitzero"`
+	Error   string    `json:"error,omitzero"`
+}
+
 // Status describes what a running turn is doing.
 type Status struct {
-	Activity string `json:"activity"`
+	Compaction *CompactionProgress `json:"compaction,omitzero"`
+	Activity   string              `json:"activity"`
 }
 
 // Text continues the text that the model streams in turn Turn: Delta

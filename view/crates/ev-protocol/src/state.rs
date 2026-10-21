@@ -28,6 +28,8 @@ pub struct State {
     pub compact: Compact,
     /// The open turn, `None` while the session is idle.
     pub turn: Option<String>,
+    /// The failed compaction turn, until a human input is accepted.
+    pub compaction_paused: Option<String>,
     /// The approval that waits for a decision.
     pub approval: Option<Approval>,
     /// The question that waits for an answer.
@@ -292,6 +294,7 @@ impl State {
             self.title = title(&input.text);
         }
         self.seen.insert(input.id.clone());
+        self.compaction_paused = None;
         self.queue.push(input.into_owned());
         Ok(())
     }
@@ -413,6 +416,9 @@ impl State {
     fn apply_turn_end(&mut self, e: &Event) -> Result<(), String> {
         match &e.turn_end {
             Some(end) if self.turn.as_deref() == Some(end.id.as_str()) => {
+                if end.reason == "compaction" {
+                    self.compaction_paused = Some(end.id.clone());
+                }
                 self.turn = None;
                 if self
                     .approval
