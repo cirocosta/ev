@@ -344,8 +344,17 @@ pub fn user(
         .py_2p5()
         .rounded(px(8.))
         .text_size(px(theme::SMALL))
-        .bg(theme::bubble())
-        .child(shown);
+        .bg(theme::bubble());
+    if shown.contains('`') {
+        let inline = crate::markdown::code_spans(&shown);
+        bubble = bubble.child(
+            div()
+                .debug_selector(|| "user-code".into())
+                .child(crate::markdown::render_text(&inline)),
+        );
+    } else {
+        bubble = bubble.child(shown);
+    }
     if long {
         let view = view.clone();
         bubble = bubble.child(
@@ -377,9 +386,8 @@ pub fn user(
                     .flex_none()
                     .when(fork.is_some(), gpui::Styled::flex)
                     .when(!text.is_empty(), |controls| {
-                        controls.child(copy_button(
-                            ElementId::NamedInteger("copy".into(), row as u64),
-                            text,
+                        controls.child(div().debug_selector(|| "user-copy".into()).child(
+                            copy_button(ElementId::NamedInteger("copy".into(), row as u64), text),
                         ))
                     })
                     .children(fork),
@@ -1778,6 +1786,86 @@ pub fn recalled(
 mod tests {
     use super::*;
     use gpui::{Context, Render, TestAppContext, Window};
+
+    struct UserBubble {
+        text: String,
+        view: Entity<SessionView>,
+    }
+
+    impl Render for UserBubble {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(user(
+                    0,
+                    Key {
+                        call: None,
+                        entry: 0,
+                        item: 0,
+                    },
+                    &self.text,
+                    &[],
+                    None,
+                    false,
+                    &self.view,
+                ))
+                .debug_selector(|| "user-bubble".into())
+        }
+    }
+
+    fn user_bubble_context(cx: &mut TestAppContext, text: String) -> &mut gpui::VisualTestContext {
+        use gpui::AppContext as _;
+
+        let view = cx.update(|cx| {
+            cx.new(|cx| {
+                let (tx, rx) = async_channel::unbounded();
+                std::mem::forget(tx);
+                SessionView::with_feed(
+                    "test".into(),
+                    "session".into(),
+                    crate::bench_client(),
+                    crate::subagent::Clients::default(),
+                    rx,
+                    cx,
+                )
+            })
+        });
+        let (_, cx) = cx.add_window_view(move |_, _| UserBubble { text, view });
+        cx
+    }
+
+    #[gpui::test]
+    fn user_bubble_renders_code_spans_and_copies_the_raw_prompt(cx: &mut TestAppContext) {
+        let text = "Run `git ci`; **keep literal** and [link](https://example.com).";
+        let parsed = crate::markdown::code_spans(text);
+        assert_eq!(
+            parsed.text,
+            "Run git ci; **keep literal** and [link](https://example.com)."
+        );
+        assert_eq!(
+            parsed
+                .spans
+                .iter()
+                .map(|(range, span)| (&parsed.text[range.clone()], *span))
+                .collect::<Vec<_>>(),
+            [("git ci", crate::markdown::Span::Code)]
+        );
+        let cx = user_bubble_context(cx, text.into());
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(
+            cx.debug_bounds("user-bubble").is_some(),
+            "the user bubble renders"
+        );
+        assert!(
+            cx.debug_bounds("user-code").is_some(),
+            "inline code in the user bubble uses code styling"
+        );
+        let copy = cx.debug_bounds("user-copy").expect("copy control renders");
+        cx.simulate_click(copy.center(), gpui::Modifiers::default());
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(text.into())
+        );
+    }
 
     struct EditLabel(f32, String, &'static str);
 
