@@ -17,27 +17,15 @@ func observationTestNode(backend int64, role, name string) axNode {
 	return axNode{Backend: backend, Role: axValue{Value: roleJSON}, Name: axValue{Value: nameJSON}}
 }
 
-func TestObservationDOMScopeExcludesTransparentWrapperSiblings(t *testing.T) {
-	ids := map[int64]bool{}
-	collectObservationDOM(
-		observationDOMNode{
-			Backend:     2,
-			Children:    []observationDOMNode{{Backend: 3}},
-			ShadowRoots: []observationDOMNode{{Backend: 4}},
-		},
-		ids,
-	)
+func TestObservationSkipsLineBoxes(t *testing.T) {
 	nodes := []axNode{
-		observationTestNode(1, "RootWebArea", "outside"),
 		observationTestNode(3, "button", "inside"),
-		observationTestNode(4, "textbox", "shadow"),
-		observationTestNode(5, "button", "sibling"),
+		observationTestNode(4, "StaticText", "inside"),
+		observationTestNode(0, "InlineTextBox", "inside"),
 	}
-	text, refs, next := renderAX(nodes, ids, false, "https://example.test", nil, 1, 0)
-	if strings.Contains(text, "outside") || strings.Contains(text, "sibling") ||
-		!strings.Contains(text, "inside") ||
-		!strings.Contains(text, "shadow") {
-		t.Fatalf("scope leaked or omitted nodes: %s", text)
+	text, refs, next := renderAX(nodes, false, "https://example.test", nil, 1, 0)
+	if strings.Count(text, "inside") != 2 || strings.Contains(text, "InlineTextBox") {
+		t.Fatalf("line boxes printed: %s", text)
 	}
 	if len(refs) != 2 || next != 2 {
 		t.Fatalf("refs=%v next=%d", refs, next)
@@ -49,13 +37,13 @@ func TestObservationStableRefsAcrossFilteringAndDocuments(t *testing.T) {
 		observationTestNode(3, "button", "one"),
 		observationTestNode(4, "heading", "two"),
 	}
-	_, refs, next := renderAX(nodes, nil, false, "", nil, 1, 40)
-	_, refs, next = renderAX(nodes, nil, true, "", refs, 1, next)
-	text, refs, next := renderAX(nodes, nil, false, "", refs, 1, next)
+	_, refs, next := renderAX(nodes, false, "", nil, 1, 40)
+	_, refs, next = renderAX(nodes, true, "", refs, 1, next)
+	text, refs, next := renderAX(nodes, false, "", refs, 1, next)
 	if next != 42 || !strings.Contains(text, "[ref=e42]") {
 		t.Fatalf("refs changed after filtering: %s next=%d", text, next)
 	}
-	text, refs, next = renderAX(nodes, nil, false, "", refs, 2, next)
+	text, refs, next = renderAX(nodes, false, "", refs, 2, next)
 	if next != 44 || refs["e41"].backend != 0 || !strings.Contains(text, "[ref=e43]") {
 		t.Fatalf("document reused refs: %s %v", text, refs)
 	}
@@ -66,11 +54,11 @@ func TestObservationTruncationAllocatesOnlyPrintedRefs(t *testing.T) {
 		observationTestNode(1, "button", "ok"),
 		observationTestNode(2, "button", strings.Repeat("界", maxObservation)),
 	}
-	text, refs, next := renderAX(nodes, nil, false, "", nil, 1, 0)
+	text, refs, next := renderAX(nodes, false, "", nil, 1, 0)
 	if len(text) > maxObservation || !utf8.ValidString(text) || len(refs) != 1 || next != 1 {
 		t.Fatalf("invalid bounded output: bytes=%d refs=%v next=%d", len(text), refs, next)
 	}
-	text, _, _ = renderAX(nodes, nil, false, strings.Repeat("界", maxObservation), nil, 1, 0)
+	text, _, _ = renderAX(nodes, false, strings.Repeat("界", maxObservation), nil, 1, 0)
 	if len(text) > maxObservation || !utf8.ValidString(text) {
 		t.Fatalf("unbounded URL: %d", len(text))
 	}
@@ -88,7 +76,6 @@ func TestObservationBoundUTF8(t *testing.T) {
 func TestObservationRefExhaustionDoesNotWrap(t *testing.T) {
 	text, refs, next := renderAX(
 		[]axNode{observationTestNode(1, "button", "one")},
-		nil,
 		false,
 		"",
 		nil,

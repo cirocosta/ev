@@ -28,12 +28,6 @@ type axNode struct {
 	Backend  int64    `json:"backendDOMNodeId"`
 	Children []string `json:"childIds"`
 }
-type observationDOMNode struct {
-	Backend         int64                `json:"backendNodeId"`
-	Children        []observationDOMNode `json:"children"`
-	ShadowRoots     []observationDOMNode `json:"shadowRoots"`
-	ContentDocument *observationDOMNode  `json:"contentDocument"`
-}
 
 func (r *runtime) snapshot(
 	ctx context.Context,
@@ -42,69 +36,28 @@ func (r *runtime) snapshot(
 	interactive bool,
 ) (string, error) {
 	document, url := p.document(), p.url()
-	scope, err := r.observationScope(ctx, p, selector)
-	if err != nil {
-		return "", err
+	method, params := "Accessibility.getFullAXTree", map[string]any(nil)
+	if selector != "" {
+		// only the element's subtree crosses the pipe, not the whole page's tree.
+		backend, err := r.selectorBackend(ctx, p, selector, document)
+		if err != nil {
+			return "", err
+		}
+		method, params = "Accessibility.queryAXTree", map[string]any{"backendNodeId": backend}
 	}
 	var tree struct {
 		Nodes []axNode `json:"nodes"`
 	}
-	if err = r.call(ctx, p, "Accessibility.getFullAXTree", nil, &tree); err != nil {
+	if err := r.call(ctx, p, method, params, &tree); err != nil {
 		return "", err
 	}
-	text, refs, next := renderAX(tree.Nodes, scope, interactive, url, p.refs, document, *r.nextRef)
+	text, refs, next := renderAX(tree.Nodes, interactive, url, p.refs, document, *r.nextRef)
 	if p.document() != document || p.url() != url {
 		return "", errors.New("page navigated during snapshot; request a fresh snapshot")
 	}
 	p.refs = refs
 	*r.nextRef = next
 	return text, nil
-}
-
-func (r *runtime) observationScope(
-	ctx context.Context,
-	p *page,
-	selector string,
-) (map[int64]bool, error) {
-	if selector == "" {
-		return nil, nil
-	}
-	defer r.release(p)
-	object, err := r.resolve(ctx, p, selector)
-	if err != nil {
-		return nil, err
-	}
-	var result struct {
-		Node observationDOMNode `json:"node"`
-	}
-	err = r.call(
-		ctx,
-		p,
-		"DOM.describeNode",
-		map[string]any{"objectId": object, "depth": -1, "pierce": true},
-		&result,
-	)
-	if err != nil {
-		return nil, err
-	}
-	ids := make(map[int64]bool)
-	collectObservationDOM(result.Node, ids)
-	return ids, nil
-}
-
-func collectObservationDOM(n observationDOMNode, ids map[int64]bool) {
-	if n.Backend != 0 {
-		ids[n.Backend] = true
-	}
-	for _, child := range n.Children {
-		collectObservationDOM(child, ids)
-	}
-	for _, child := range n.ShadowRoots {
-		collectObservationDOM(child, ids)
-	}
-	if n.ContentDocument != nil {
-		collectObservationDOM(*n.ContentDocument, ids)
-	}
 }
 
 func interactiveRole(role string) bool {
@@ -147,7 +100,6 @@ func axLine(n axNode, ref string) string {
 
 func renderAX(
 	nodes []axNode,
-	scope map[int64]bool,
 	interactive bool,
 	url string,
 	old map[string]nodeRef,
@@ -157,7 +109,7 @@ func renderAX(
 	var out strings.Builder
 	out.WriteString(observationBound("Page: "+url+"\n", maxObservation-90))
 	for _, n := range nodes {
-		if !printAX(n, scope, interactive) {
+		if !printAX(n, interactive) {
 			continue
 		}
 		ref := stable[n.Backend]
@@ -219,14 +171,13 @@ func recordObservationRef(
 	return next
 }
 
-func printAX(n axNode, scope map[int64]bool, interactive bool) bool {
-	if n.Ignored || n.Role.text() == "" {
+func printAX(n axNode, interactive bool) bool {
+	role := n.Role.text()
+	// subtree queries list each line box of a text too; its StaticText says it once.
+	if n.Ignored || role == "" || role == "InlineTextBox" {
 		return false
 	}
-	if scope != nil && !scope[n.Backend] {
-		return false
-	}
-	return !interactive || interactiveRole(n.Role.text())
+	return !interactive || interactiveRole(role)
 }
 
 func observationBound(text string, limit int) string {

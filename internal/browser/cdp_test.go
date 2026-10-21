@@ -232,3 +232,61 @@ func TestCDPRejectsOversizedOutgoingFrameWithoutSending(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCDPDropsOversizedFrames(t *testing.T) {
+	events := make(chan string, 4)
+	c, r, w := pipeCDP(t, func(e cdpEvent) { events <- e.Method })
+	go func() {
+		rd := bufio.NewReader(r)
+		for {
+			frame, err := rd.ReadBytes(0)
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID     uint64 `json:"id"`
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal(frame[:len(frame)-1], &req)
+			if req.Method == "huge" {
+				// a huge event, then a huge reply, as a hostile page can cause.
+				_, _ = fmt.Fprintf(
+					w,
+					`{"method":"Runtime.consoleAPICalled","params":{"x":"%s"}}`+"\x00",
+					strings.Repeat("x", maxCDPFrame),
+				)
+				_, _ = fmt.Fprintf(
+					w,
+					`{"id":%d,"result":{"x":"%s"}}`+"\x00",
+					req.ID,
+					strings.Repeat("x", maxCDPFrame),
+				)
+				continue
+			}
+			_, _ = fmt.Fprintf(
+				w,
+				`{"method":"after"}`+"\x00"+`{"id":%d,"result":{"value":1}}`+"\x00",
+				req.ID,
+			)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := c.call(
+		ctx,
+		"",
+		"huge",
+		nil,
+		nil,
+	); err == nil ||
+		!strings.Contains(err.Error(), "exceeds 16 MiB") {
+		t.Fatalf("oversized reply: %v", err)
+	}
+	var out struct{ Value int }
+	if err := c.call(ctx, "", "small", nil, &out); err != nil || out.Value != 1 {
+		t.Fatalf("connection lost after an oversized frame: %v %v", out, err)
+	}
+	if method := <-events; method != "after" {
+		t.Fatalf("oversized event delivered: %s", method)
+	}
+}
