@@ -177,10 +177,20 @@ fn fields(
                     div()
                         .min_w_0()
                         .when(!stacked, |key| key.w(px(140.)).flex_none())
-                        .debug_selector(move || format!("frontmatter-key-{index}"))
+                        .debug_selector(move || {
+                            if depth == 0 {
+                                format!("frontmatter-key-{index}")
+                            } else {
+                                format!("frontmatter-nested-key-{depth}-{index}")
+                            }
+                        })
                         .text_size(px(11.5))
                         .text_color(theme::muted())
-                        .child(text(key, diagrams, Join::LINE)),
+                        .child(text(
+                            &format!("{}{key}", "  ".repeat(depth)),
+                            diagrams,
+                            Join::LINE,
+                        )),
                 )
                 .child(
                     div()
@@ -194,11 +204,18 @@ fn fields(
 
 fn render_value(value: &Value, diagrams: &Diagrams, depth: usize) -> AnyElement {
     match value {
+        Value::Mapping(map)
+            if map
+                .iter()
+                .any(|(_, v)| matches!(v, Value::Mapping(_) | Value::Sequence(_))) =>
+        {
+            snippet(value, diagrams, depth + 1, false)
+        }
         Value::Mapping(map) if !map.is_empty() => div()
             .pl_3()
             .border_l_1()
             .border_color(theme::border())
-            .child(fields(map, diagrams, true, depth))
+            .child(fields(map, diagrams, true, depth + 1))
             .into_any_element(),
         Value::Sequence(values) if !values.is_empty() => div()
             .flex()
@@ -212,17 +229,32 @@ fn render_value(value: &Value, diagrams: &Diagrams, depth: usize) -> AnyElement 
                     .flex()
                     .gap_2()
                     .child(div().text_color(theme::faint()).child("-"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(render_value(value, diagrams, depth + 1)),
-                    )
+                    .child(div().flex_1().min_w_0().child(
+                        if matches!(value, Value::Mapping(_) | Value::Sequence(_)) {
+                            snippet(value, diagrams, depth + 1, true)
+                        } else {
+                            render_value(value, diagrams, depth + 1)
+                        },
+                    ))
                     .id(("frontmatter-item", index))
             }))
             .into_any_element(),
         _ => scalar(value, diagrams),
     }
+}
+
+fn snippet(value: &Value, diagrams: &Diagrams, depth: usize, item: bool) -> AnyElement {
+    div()
+        .min_w_0()
+        .font_family(theme::MONO)
+        .text_size(px(11.5))
+        .text_color(theme::muted())
+        .child(text(
+            &data::snippet(value, depth, item),
+            diagrams,
+            Join::LINE,
+        ))
+        .into_any_element()
 }
 
 fn scalar(value: &Value, diagrams: &Diagrams) -> AnyElement {
