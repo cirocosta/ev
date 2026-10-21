@@ -21,6 +21,49 @@ pub const CASES: &[Case] = &[
     Case::new("editor.block_redo", 8_333, |cx| block_edit(cx, "ctrl-r")),
     // prefix traversal remains linear; this isolates it from shaping.
     Case::new("editor.long_line_map", 8_333, long_line_map),
+    // keep plain workloads comparable; syntax readiness is explicit below.
+    Case::new("editor.syntax_open", 100_000, |cx| syntax_open(cx, true)),
+    Case::new("editor.syntax_type", 8_333, |cx| {
+        syntax_type(cx, true, false)
+    }),
+    Case::new("editor.syntax_scroll", 8_333, |cx| syntax_scroll(cx, true)),
+    // readiness may span frames; the worker has a separate 100 ms budget.
+    Case::new("editor.syntax_delimiter", 100_000, |cx| {
+        syntax_delimiter(cx, true, false)
+    }),
+    // worker-thread CPU/instructions and Rust allocations, not UI-frame costs.
+    Case::new("editor.highlight_worker_type", 100_000, |cx| {
+        syntax_type(cx, true, true)
+    }),
+    Case::new("editor.highlight_worker_delimiter", 100_000, |cx| {
+        syntax_delimiter(cx, true, true)
+    }),
+    // neither immediate frames nor result paints wait for parser completion.
+    Case::new("editor.highlight_type_frame", 8_333, |cx| {
+        syntax_frame(cx, false, false)
+    }),
+    Case::new("editor.highlight_type_paint", 8_333, |cx| {
+        syntax_frame(cx, false, true)
+    }),
+    Case::new("editor.highlight_scroll_frame", 8_333, |cx| {
+        syntax_frame(cx, true, false)
+    }),
+    Case::new("editor.highlight_scroll_paint", 8_333, |cx| {
+        syntax_frame(cx, true, true)
+    }),
+    // identical source and two-frame readiness path, without grammar work.
+    Case::new("editor.reference_open", 100_000, |cx| {
+        syntax_open(cx, false)
+    }),
+    Case::new("editor.reference_type", 8_333, |cx| {
+        syntax_type(cx, false, false)
+    }),
+    Case::new("editor.reference_scroll", 8_333, |cx| {
+        syntax_scroll(cx, false)
+    }),
+    Case::new("editor.reference_delimiter", 8_333, |cx| {
+        syntax_delimiter(cx, false, false)
+    }),
 ];
 
 const FRAMES: usize = 200;
@@ -160,4 +203,204 @@ fn long_line_map(_: &mut App) -> Vec<Sample> {
             start.stop()
         })
         .collect()
+}
+
+/// Valid Rust below the highlighting size limit, without changing plain fixtures.
+fn syntax_source() -> String {
+    let mut text = String::with_capacity(1 << 20);
+    let unit =
+        "fn compute(value: usize) -> usize {\n    let next = value + 42; // step\n    next\n}\n";
+    // leave room for typing and delimiter edits without crossing the cap.
+    while text.len() + unit.len() <= (1 << 20) - 4096 {
+        text.push_str(unit);
+    }
+    text
+}
+
+fn syntax_window(
+    cx: &mut App,
+    text: String,
+    line: usize,
+    highlighted: bool,
+) -> WindowHandle<FileEditor> {
+    bench::window(cx, |_, cx| {
+        cx.new(|cx| {
+            let mut editor = FileEditor::new(text, line, cx);
+            if highlighted {
+                editor.set_path("fixture.rs", cx);
+            }
+            editor
+        })
+    })
+}
+
+/// Prepaint dispatches work; the blocked perf loop cannot poll GPUI tasks.
+/// Call inside the end-to-end timer, never add these nested draw samples.
+fn syntax_ready(cx: &mut App, window: WindowHandle<FileEditor>, highlighted: bool) {
+    bench::draw(cx, window);
+    window
+        .update(cx, |editor, _, cx| {
+            editor.settle_highlighting();
+            assert!(
+                !highlighted || editor.highlighted(),
+                "current revision must have syntax spans"
+            );
+            cx.notify();
+        })
+        .unwrap();
+    bench::draw(cx, window);
+}
+
+/// Fresh editor/worker readiness, not cold process-wide font/grammar caches.
+fn syntax_open(cx: &mut App, highlighted: bool) -> Vec<Sample> {
+    let text = syntax_source();
+    (0..20)
+        .map(|_| {
+            let text = text.clone();
+            let start = Timer::start();
+            let window = syntax_window(cx, text, 10_000, highlighted);
+            syntax_ready(cx, window, highlighted);
+            let sample = start.stop();
+            bench::close(cx, window);
+            sample
+        })
+        .collect()
+}
+
+/// Each key includes dispatch, current-revision worker completion and paint.
+fn syntax_type(cx: &mut App, highlighted: bool, worker: bool) -> Vec<Sample> {
+    let window = syntax_window(cx, syntax_source(), 10_000, highlighted);
+    window
+        .update(cx, |editor, _, cx| editor.sync_command("o", cx))
+        .unwrap();
+    syntax_ready(cx, window, highlighted);
+    let samples = (0..FRAMES)
+        .map(|i| {
+            let start = (!worker).then(Timer::start);
+            window
+                .update(cx, |editor, window, cx| {
+                    let key = if i % 40 == 39 { "\n" } else { "x" };
+                    editor.replace_text_in_range(None, key, window, cx);
+                })
+                .unwrap();
+            syntax_ready(cx, window, highlighted);
+            syntax_sample(cx, window, start)
+        })
+        .collect();
+    bench::close(cx, window);
+    samples
+}
+
+/// End-to-end viewport readiness; initial parsing is untimed and settled.
+fn syntax_scroll(cx: &mut App, highlighted: bool) -> Vec<Sample> {
+    let window = syntax_window(cx, syntax_source(), 10_000, highlighted);
+    syntax_ready(cx, window, highlighted);
+    let samples = (0..FRAMES)
+        .map(|i| {
+            let dy = if i < FRAMES / 2 { -22. } else { 22. };
+            let start = Timer::start();
+            window
+                .update(cx, |editor, _, cx| {
+                    editor.scroll(ScrollDelta::Pixels(point(px(0.), px(dy))), cx);
+                })
+                .unwrap();
+            syntax_ready(cx, window, highlighted);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    samples
+}
+
+/// Opening/removing a block comment changes lexical state through the file.
+fn syntax_delimiter(cx: &mut App, highlighted: bool, worker: bool) -> Vec<Sample> {
+    let window = syntax_window(cx, syntax_source(), 1, highlighted);
+    syntax_ready(cx, window, highlighted);
+    let samples = (0..20)
+        .map(|i| {
+            let start = (!worker).then(Timer::start);
+            window
+                .update(cx, |editor, window, cx| {
+                    let (range, text) = if i % 2 == 0 { (0..0, "/*") } else { (0..2, "") };
+                    editor.replace_text_in_range(Some(range), text, window, cx);
+                })
+                .unwrap();
+            syntax_ready(cx, window, highlighted);
+            syntax_sample(cx, window, start)
+        })
+        .collect();
+    bench::close(cx, window);
+    samples
+}
+
+// measure the synchronous frame separately from asynchronous coloring latency.
+fn syntax_frame(cx: &mut App, scrolling: bool, completion: bool) -> Vec<Sample> {
+    let window = syntax_window(cx, syntax_source(), 10_000, true);
+    if !scrolling {
+        window
+            .update(cx, |editor, _, cx| editor.sync_command("o", cx))
+            .unwrap();
+    }
+    syntax_ready(cx, window, true);
+    let samples = (0..FRAMES)
+        .map(|i| {
+            if completion {
+                syntax_frame_change(cx, window, scrolling, i);
+                bench::draw(cx, window);
+                window
+                    .update(cx, |editor, _, cx| {
+                        assert!(
+                            !editor.highlighted(),
+                            "completion paint must require a fresh syntax result"
+                        );
+                        editor.settle_highlighting();
+                        assert!(editor.highlighted(), "paint must use current syntax");
+                        cx.notify();
+                    })
+                    .unwrap();
+                bench::draw(cx, window)
+            } else {
+                let start = Timer::start();
+                syntax_frame_change(cx, window, scrolling, i);
+                let sample = start.stop() + bench::draw(cx, window);
+                syntax_ready(cx, window, true);
+                sample
+            }
+        })
+        .collect();
+    bench::close(cx, window);
+    samples
+}
+
+fn syntax_frame_change(cx: &mut App, window: WindowHandle<FileEditor>, scrolling: bool, i: usize) {
+    window
+        .update(cx, |editor, window, cx| {
+            if scrolling {
+                // exceed the eight-row syntax padding on every sample, including reversal.
+                // 100 steps of 16 rows stay near line 10,000 in the 1 MiB fixture.
+                let step = editor.line_height * 16.;
+                let dy = if i < FRAMES / 2 { -step } else { step };
+                editor.scroll(ScrollDelta::Pixels(point(px(0.), dy)), cx);
+            } else {
+                let key = if i % 40 == 39 { "\n" } else { "x" };
+                editor.replace_text_in_range(None, key, window, cx);
+            }
+        })
+        .unwrap();
+}
+
+// tree-sitter C malloc is not counted by the Rust allocator; process RSS is separate.
+// consume only the accepted worker result, never a UI-thread timer or stale revision.
+fn syntax_sample(cx: &mut App, window: WindowHandle<FileEditor>, timer: Option<Timer>) -> Sample {
+    if let Some(timer) = timer {
+        return timer.stop();
+    }
+    window
+        .update(cx, |editor, _, _| {
+            editor
+                .highlighting
+                .take_worker_sample(editor.buffer.revision())
+                .expect("current worker sample must be consumed exactly once")
+        })
+        .unwrap()
 }

@@ -120,6 +120,7 @@ struct BlockInsert {
 
 pub struct Buffer {
     text: String,
+    syntax_changes: Option<super::highlighting::Changes>,
     /// the offset each line starts at, the first always 0.
     lines: Vec<usize>,
     /// what Enter inserts: the file's own line ending.
@@ -154,6 +155,7 @@ impl Buffer {
         let crlf = text.find('\n').is_some_and(|i| text[..i].ends_with('\r'));
         Self {
             text,
+            syntax_changes: None,
             lines,
             newline: if crlf { "\r\n" } else { "\n" },
             revision: 0,
@@ -171,6 +173,17 @@ impl Buffer {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(super) fn track_syntax(&mut self, enabled: bool) {
+        self.syntax_changes = enabled.then(super::highlighting::Changes::default);
+    }
+
+    pub(super) fn take_syntax_changes(&mut self) -> super::highlighting::Changes {
+        self.syntax_changes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     pub fn visual_mode(&self) -> Option<VisualMode> {
@@ -578,6 +591,9 @@ impl Buffer {
 
     /// replaces text without recording it, keeping line starts in step.
     fn replace(&mut self, range: Range<usize>, text: &str) {
+        if let Some(changes) = &mut self.syntax_changes {
+            changes.push(range.clone(), text);
+        }
         let first = self.lines.partition_point(|&s| s <= range.start);
         let last = self.lines.partition_point(|&s| s <= range.end);
         let starts: Vec<usize> = text

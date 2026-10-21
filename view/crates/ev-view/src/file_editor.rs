@@ -1,9 +1,16 @@
 //! native file text viewport with a deliberately small vim command set.
 #[path = "file_editor/buffer.rs"]
 mod buffer;
+#[cfg(test)]
+#[path = "file_editor/cache_tests.rs"]
+mod cache_tests;
+#[path = "file_editor/colors.rs"]
+mod colors;
 #[path = "file_editor/footer.rs"]
 mod footer;
 mod graphemes;
+#[path = "file_editor/highlighting.rs"]
+mod highlighting;
 #[cfg(test)]
 #[path = "file_editor/native_regressions.rs"]
 mod native_regressions;
@@ -13,6 +20,10 @@ pub mod perf;
 #[cfg(test)]
 #[path = "file_editor/polish_tests.rs"]
 mod polish_tests;
+#[path = "file_editor/rows.rs"]
+mod rows;
+#[path = "file_editor/syntax.rs"]
+mod syntax;
 #[cfg(test)]
 #[path = "file_editor/visual_tests.rs"]
 mod visual_tests;
@@ -144,6 +155,8 @@ pub struct FileEditor {
     /// text an input method is composing.
     marked: Option<Range<usize>>,
     shaped: Option<Shaped>,
+    rows: rows::Rows,
+    highlighting: highlighting::Highlighting,
     /// where the status bar was painted last; presses there select nothing.
     footer: Bounds<Pixels>,
     selecting: bool,
@@ -185,6 +198,8 @@ impl FileEditor {
             reversed: false,
             marked: None,
             shaped: None,
+            rows: rows::Rows::default(),
+            highlighting: highlighting::Highlighting::default(),
             footer: Bounds::default(),
             selecting: false,
             goal: None,
@@ -239,6 +254,7 @@ impl FileEditor {
             cx.emit(FileEditorEvent::Changed);
         }
         self.baseline.clone_from(&content);
+        self.highlighting.reset();
         self.buffer = Buffer::new(content);
         self.buffer.goto(line);
         self.selected = self.buffer.cursor..self.buffer.cursor;
@@ -253,6 +269,7 @@ impl FileEditor {
         self.reversed = false;
         self.horizontal = 0;
         self.reveal();
+        self.request_highlighting(cx);
         cx.notify();
     }
     pub fn navigate(&mut self, line: usize, cx: &mut Context<Self>) {
@@ -294,6 +311,7 @@ impl FileEditor {
             cx.emit(FileEditorEvent::Changed);
         }
         self.reveal();
+        self.request_highlighting(cx);
         cx.notify();
     }
     fn reveal(&mut self) {
@@ -712,6 +730,7 @@ impl FileEditor {
             self.buffer.escape();
         }
         self.reversed = false;
+        self.request_highlighting(cx);
         cx.notify();
         Some(range.start..range.start + text.len())
     }
@@ -857,7 +876,7 @@ struct Line {
     layout: WrappedLine,
     /// (offset in the line, index in the layout) at each grapheme, then
     /// at the end of what shows.
-    map: Vec<(usize, usize)>,
+    map: std::rc::Rc<Vec<(usize, usize)>>,
 }
 
 /// the text as last drawn: the lines in view.
@@ -988,8 +1007,8 @@ fn scrolled(
 /// for at most 256 graphemes, and the map from offsets in `text` to
 /// offsets in what shows, which keeps hit testing on the original bytes.
 fn display_segment(text: &str, skip: usize) -> (String, Vec<(usize, usize)>) {
-    let mut display = String::new();
-    let mut map = Vec::new();
+    let mut display = String::with_capacity(text.len().min(1024));
+    let mut map = Vec::with_capacity(text.len().min(256) + 1);
     let mut graphemes = graphemes::graphemes(text);
     let mut column = 0;
     for (_, grapheme) in graphemes.by_ref().take(skip) {
@@ -1157,7 +1176,7 @@ impl Element for FileEditorElement {
                 style.font_size.to_pixels(window.rem_size()),
             )
             .unwrap_or(px(8.));
-        self.editor.update(cx, |editor, _| {
+        self.editor.update(cx, |editor, cx| {
             editor.line_height = line_height;
             editor.column_width = column_width;
             if editor.visible_rows != rows {
@@ -1167,41 +1186,11 @@ impl Element for FileEditorElement {
             editor.reveal_pending |= editor.text_width != width;
             editor.text_width = width;
             editor.reveal_horizontal(window, &style);
+            editor.request_highlighting(cx);
         });
-        let editor = self.editor.read(cx);
-        let buffer = &editor.buffer;
-        let partial = usize::from(editor.offset > px(0.));
-        let last = (editor.first_line + rows + partial).min(buffer.rows());
-        let mut lines = Vec::new();
-        let mut top = -editor.offset;
-        for row in editor.first_line.min(last)..last {
-            let start = buffer.row_start(row);
-            let original = &buffer.text()[start..buffer.row_end(row)];
-            let (display, map) = display_segment(original, editor.horizontal);
-            if let Some(layout) = shape(window, &style, display, style.color) {
-                lines.push(Line {
-                    start,
-                    next: if row + 1 < buffer.rows() {
-                        buffer.row_start(row + 1)
-                    } else {
-                        buffer.text().len() + 1
-                    },
-                    top,
-                    layout,
-                    map,
-                });
-                top += line_height;
-            }
-        }
-        let shaped = Shaped {
-            revision: buffer.revision(),
-            bounds: Bounds::new(
-                bounds.origin + point(GUTTER, px(0.)),
-                size(width, bounds.size.height),
-            ),
-            line_height,
-            lines,
-        };
+        let shaped = self.editor.update(cx, |editor, _| {
+            editor.shape_viewport(bounds, &style, window)
+        });
         self.overlays(shaped, cx)
     }
 
