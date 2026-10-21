@@ -24,6 +24,20 @@ pub(super) struct Target {
     line: usize,
 }
 
+impl Target {
+    /// Whether both name files of the same root: one session's workspace,
+    /// or one of its skills.
+    pub(super) fn same_root(&self, other: &Target) -> bool {
+        self.machine == other.machine && self.session == other.session && self.skill == other.skill
+    }
+
+    /// The folder of the skill whose files this names, if any.
+    pub(super) fn skill_dir(&self) -> Option<&str> {
+        let (dir, _) = self.skill.as_deref()?.rsplit_once('/')?;
+        Some(dir)
+    }
+}
+
 #[cfg(test)]
 impl Target {
     pub(super) fn for_explorer_test(view: &SessionView) -> Self {
@@ -233,20 +247,16 @@ impl SessionView {
         preview: bool,
         cx: &mut Context<Self>,
     ) {
-        let Target {
-            machine,
-            session,
-            client,
-            skill,
-            path,
-            line,
-        } = target;
         self.enter_file();
-        if self.files.target.as_ref().is_some_and(|t| {
-            t.machine == machine && t.session == session && t.path == path && t.skill == skill
-        }) && self.files.operation == Operation::Idle
+        if self
+            .files
+            .target
+            .as_ref()
+            .is_some_and(|t| t.same_root(&target) && t.path == target.path)
+            && self.files.operation == Operation::Idle
             && self.files.editor.is_some()
         {
+            let line = target.line;
             if matches!(from, OpenFrom::Reference) {
                 self.files.target.as_mut().unwrap().line = line;
                 self.files
@@ -268,14 +278,7 @@ impl SessionView {
             cx.notify();
             return;
         }
-        self.files.pending = Some(Target {
-            machine,
-            session,
-            client,
-            skill,
-            path,
-            line,
-        });
+        self.files.pending = Some(target);
         self.files.pending_mode = if preview { Mode::Preview } else { Mode::Edit };
         self.files.discard = None;
         self.load_file(cx);
@@ -562,8 +565,8 @@ impl SessionView {
             origin.push_str(" / ");
             origin.push_str(super::short(&target.session));
         }
-        let path = match target.skill.as_deref().and_then(|s| s.rsplit_once('/')) {
-            Some((root, _)) => format!("{root}/{}", target.path),
+        let path = match target.skill_dir() {
+            Some(dir) => format!("{dir}/{}", target.path),
             None => target.path.clone(),
         };
         let path = crate::inspector::tilde(&path);
@@ -869,6 +872,7 @@ impl SessionView {
             machine: self.machine.clone(),
             session: self.id.clone(),
             client: self.client.clone(),
+            skill: None,
             path: path.into(),
             line: 1,
         });
@@ -1029,7 +1033,7 @@ mod tests {
             v.open_skill_file(Key::child((2, 3), 0, 0), location, "docs/help.md", cx);
         });
         cx.run_until_parked();
-        assert!(worker.join().unwrap().starts_with("GET /v1/sessions/delegated/skill/file?path=docs%2Fhelp.md&skill=%2Finstalled%2Fa%20skill%2FSKILL.md HTTP/1.1"));
+        assert!(worker.join().unwrap().starts_with("GET /v1/sessions/delegated/skill/file?skill=%2Finstalled%2Fa%20skill%2FSKILL.md&path=docs%2Fhelp.md HTTP/1.1"));
         let (client, worker) = server(&file);
         view.update(&mut cx, |v, cx| {
             let target = v.files.target.clone().unwrap();
@@ -1074,7 +1078,7 @@ mod tests {
             v.open_explorer_file(origin, "resource.txt".into(), cx);
         });
         cx.run_until_parked();
-        assert!(worker.join().unwrap().starts_with("GET /v1/sessions/delegated/skill/file?path=resource.txt&skill=%2Fskills%2Ftest%2FSKILL.md HTTP/1.1"));
+        assert!(worker.join().unwrap().starts_with("GET /v1/sessions/delegated/skill/file?skill=%2Fskills%2Ftest%2FSKILL.md&path=resource.txt HTTP/1.1"));
         view.read_with(&cx, |v, _| {
             assert_eq!(v.files.target.as_ref().unwrap().machine, "remote");
             assert_eq!(v.files.version, "v2");

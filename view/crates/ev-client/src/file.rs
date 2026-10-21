@@ -3,8 +3,13 @@ use crate::{Client, Error, escape};
 use ev_protocol::{DirectoryListing, DirectoryStatus, FileContent};
 
 impl Client {
+    /// A file in the folder of a skill the session's catalog lists,
+    /// named by the skill's exact location (its SKILL.md). Skill files
+    /// have their own routes, so a server that predates them refuses
+    /// instead of reading the workspace.
     pub fn skill_file(&self, session: &str, skill: &str, path: &str) -> Result<FileContent, Error> {
-        self.get_json(&skill_path(&file_path(session, path), skill))
+        self.get_json(&skill_route(session, "file", skill, path))
+            .map_err(skill_refusal)
     }
 
     pub fn save_skill_file(
@@ -13,14 +18,12 @@ impl Client {
         skill: &str,
         file: &FileContent,
     ) -> Result<FileContent, Error> {
-        self.send(
-            &format!(
-                "/v1/sessions/{}/skill/file?skill={}",
-                escape(session),
-                escape(skill)
-            ),
-            file,
-        )
+        let route = format!(
+            "/v1/sessions/{}/skill/file?skill={}",
+            escape(session),
+            escape(skill)
+        );
+        self.send(&route, file).map_err(skill_refusal)
     }
 
     pub fn skill_files(
@@ -29,7 +32,8 @@ impl Client {
         skill: &str,
         path: &str,
     ) -> Result<DirectoryListing, Error> {
-        self.get_json(&skill_path(&files_path(session, path), skill))
+        self.get_json(&(skill_route(session, "files", skill, path) + "&git=defer"))
+            .map_err(skill_refusal)
     }
 
     pub fn skill_file_status(
@@ -38,14 +42,8 @@ impl Client {
         skill: &str,
         path: &str,
     ) -> Result<DirectoryStatus, Error> {
-        self.get_json(&skill_path(
-            &format!(
-                "/v1/sessions/{}/files/status?path={}",
-                escape(session),
-                escape(path)
-            ),
-            skill,
-        ))
+        self.get_json(&skill_route(session, "files/status", skill, path))
+            .map_err(skill_refusal)
     }
 
     /// One directory of the session's workspace, without git status when
@@ -83,6 +81,7 @@ impl Client {
 }
 
 const UNSUPPORTED: &str = "Update ev to browse files";
+const SKILLS_UNSUPPORTED: &str = "Update ev to open skill files";
 
 fn files_path(session: &str, path: &str) -> String {
     format!(
@@ -113,17 +112,13 @@ mod tests {
     #[test]
     fn skill_location_is_an_exact_encoded_query_value() {
         assert_eq!(
-            skill_path(&file_path("s", "docs/a b.md"), "/skills/a?#&é/SKILL.md"),
-            "/v1/sessions/s/skill/file?path=docs%2Fa%20b.md&skill=%2Fskills%2Fa%3F%23%26%C3%A9%2FSKILL.md"
-        );
-        assert_eq!(
-            skill_path(&files_path("s", ""), "/skills/SKILL.md"),
-            "/v1/sessions/s/skill/files?git=defer&path=&skill=%2Fskills%2FSKILL.md"
+            skill_route("s", "file", "/skills/a?#&é/SKILL.md", "docs/a b.md"),
+            "/v1/sessions/s/skill/file?skill=%2Fskills%2Fa%3F%23%26%C3%A9%2FSKILL.md&path=docs%2Fa%20b.md"
         );
     }
 
     #[test]
-    fn skill_routes_fail_on_old_servers_without_workspace_fallback() {
+    fn skill_routes_ask_to_update_old_servers() {
         use std::io::{BufRead, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(
@@ -132,43 +127,32 @@ mod tests {
         );
         let server = std::thread::spawn(move || {
             for expected in [
-                "GET /v1/sessions/s/skill/file?path=SKILL.md&skill=%2Fskills%2FSKILL.md ",
-                "POST /v1/sessions/s/skill/file?skill=%2Fskills%2FSKILL.md ",
-                "GET /v1/sessions/s/skill/files?git=defer&path=&skill=%2Fskills%2FSKILL.md ",
-                "GET /v1/sessions/s/skill/files/status?path=&skill=%2Fskills%2FSKILL.md ",
-                "GET /v1/sessions/s/file?path=SKILL.md ",
-                "POST /v1/sessions/s/file ",
-                "GET /v1/sessions/s/files?git=defer&path= ",
-                "GET /v1/sessions/s/files/status?path= ",
+                "GET /v1/sessions/s/skill/file?skill=%2Fs%2FSKILL.md&path=SKILL.md ",
+                "POST /v1/sessions/s/skill/file?skill=%2Fs%2FSKILL.md ",
+                "GET /v1/sessions/s/skill/files?skill=%2Fs%2FSKILL.md&path=&git=defer ",
+                "GET /v1/sessions/s/skill/files/status?skill=%2Fs%2FSKILL.md&path= ",
             ] {
                 let (mut socket, _) = listener.accept().unwrap();
-                socket
-                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                    .unwrap();
                 let mut input = std::io::BufReader::new(socket.try_clone().unwrap());
                 let mut line = String::new();
                 input.read_line(&mut line).unwrap();
-                assert!(
-                    line.starts_with(expected),
-                    "expected {expected}, got {line}"
-                );
+                assert!(line.starts_with(expected), "{expected} != {line}");
                 let mut length = 0;
-                loop {
+                while {
                     line.clear();
                     input.read_line(&mut line).unwrap();
-                    if line == "\r\n" {
-                        break;
-                    }
+                    line != "\r\n"
+                } {
                     if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                         length = value.trim().parse::<usize>().unwrap();
                     }
                 }
                 input.read_exact(&mut vec![0; length]).unwrap();
-                write!(
-                    socket,
-                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-                .unwrap();
+                socket
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
             }
         });
         let file = FileContent {
@@ -176,27 +160,15 @@ mod tests {
             content: String::new(),
             version: String::new(),
         };
+        let skill = "/s/SKILL.md";
         for error in [
-            client
-                .skill_file("s", "/skills/SKILL.md", "SKILL.md")
-                .unwrap_err(),
-            client
-                .save_skill_file("s", "/skills/SKILL.md", &file)
-                .unwrap_err(),
-            client.skill_files("s", "/skills/SKILL.md", "").unwrap_err(),
-            client
-                .skill_file_status("s", "/skills/SKILL.md", "")
-                .unwrap_err(),
+            client.skill_file("s", skill, "SKILL.md").unwrap_err(),
+            client.save_skill_file("s", skill, &file).unwrap_err(),
+            client.skill_files("s", skill, "").unwrap_err(),
+            client.skill_file_status("s", skill, "").unwrap_err(),
         ] {
-            assert!(
-                matches!(error, Error::Refused { status: 404, .. }),
-                "{error}"
-            );
+            assert_eq!(error.to_string(), SKILLS_UNSUPPORTED);
         }
-        assert!(client.file("s", "SKILL.md").is_err());
-        assert!(client.save_file("s", &file).is_err());
-        assert!(client.files("s", "").is_err());
-        assert!(client.file_status("s", "").is_err());
         server.join().unwrap();
     }
 
@@ -262,13 +234,24 @@ mod directory_tests {
     }
 }
 
-fn skill_path(path: &str, skill: &str) -> String {
-    let (session, route) = path
-        .strip_prefix("/v1/sessions/")
-        .and_then(|path| path.split_once('/'))
-        .expect("session file route");
+fn skill_route(session: &str, route: &str, skill: &str, path: &str) -> String {
     format!(
-        "/v1/sessions/{session}/skill/{route}&skill={}",
-        escape(skill)
+        "/v1/sessions/{}/skill/{route}?skill={}&path={}",
+        escape(session),
+        escape(skill),
+        escape(path)
     )
+}
+
+/// A server without skill routes answers 404 without a code (an unknown
+/// session has one).
+fn skill_refusal(err: Error) -> Error {
+    match err {
+        Error::Refused {
+            status: 404,
+            ref code,
+            ..
+        } if code.is_empty() => Error::Invalid(SKILLS_UNSUPPORTED.into()),
+        err => err,
+    }
 }
