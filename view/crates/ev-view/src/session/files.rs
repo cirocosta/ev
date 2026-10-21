@@ -618,6 +618,12 @@ impl SessionView {
         };
         let path = crate::inspector::workspace_path(&path, cwd);
         let location = format!("{path}\n{origin}");
+        // the name leads; its directory follows the origin.
+        let (directory, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        if !directory.is_empty() {
+            origin.push_str(" / ");
+            origin.push_str(directory);
+        }
         div()
             .flex_1()
             .min_w_0()
@@ -640,7 +646,7 @@ impl SessionView {
                             .text_sm()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme::text())
-                            .child(path),
+                            .child(name.to_owned()),
                     )
                     .when(self.dirty_file(cx), |row| {
                         row.child(

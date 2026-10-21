@@ -533,7 +533,7 @@ fn workspace(cwd: &str) -> AnyElement {
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
         })
-        .child(fact(Icon::Folder, workspace_path(cwd, cwd)))
+        .child(fact(Icon::Folder, tilde(cwd)))
         .into_any_element()
 }
 

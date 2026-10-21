@@ -740,7 +740,7 @@ fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<SessionVi
                     "{}  {}  {}",
                     group.machine,
                     session,
-                    crate::inspector::workspace_path(&group.dir, &group.dir)
+                    crate::inspector::tilde(&group.dir)
                 )))
                 .into_any_element()
         }

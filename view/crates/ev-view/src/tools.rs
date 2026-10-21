@@ -1354,6 +1354,10 @@ mod tests {
                     }}),
                 ));
                 assert_eq!(display_hint(&item), format!("{path}:{expected}"));
+                assert_eq!(
+                    display_hint_in(&item, "/work/project"),
+                    format!("./view/highlighting_tests.rs:{expected}")
+                );
                 assert_eq!(exact_hint(&item.call), path);
                 item.result.as_mut().unwrap().failed = true;
                 assert_eq!(display_hint(&item), path);
