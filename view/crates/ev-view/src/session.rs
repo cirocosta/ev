@@ -119,6 +119,8 @@ pub struct SessionView {
     /// The last observed SVG completion, for async transcript reflow.
     svg_revision: Cell<u64>,
     activity: String,
+    compaction: Option<ev_protocol::CompactionProgress>,
+    compaction_clock: Option<Entity<compaction::Elapsed>>,
     connection: Connection,
     folds: Folds,
     /// Inspector sections the reader closed.
@@ -319,6 +321,8 @@ impl SessionView {
             shift: Rc::default(),
             svg_revision: Cell::new(0),
             activity: String::new(),
+            compaction: None,
+            compaction_clock: None,
             connection: Connection::Connecting,
             folds: Folds::default(),
             closed_sections: inspector::FOLDED.into_iter().collect(),
@@ -552,6 +556,7 @@ mod bar;
 mod changing;
 #[cfg(test)]
 mod compacting_tests;
+mod compaction;
 mod composing;
 mod dictating;
 mod drawing;

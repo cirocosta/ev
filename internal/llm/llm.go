@@ -71,6 +71,8 @@ type ToolSpec struct {
 
 // Request is one model call.
 type Request struct {
+	// SingleAttempt disables provider retries for caller-owned retry budgets.
+	SingleAttempt bool
 	// Session identifies the conversation to the provider, for caching.
 	Session      string
 	Instructions string

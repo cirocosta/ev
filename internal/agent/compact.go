@@ -53,25 +53,23 @@ func (l *Loop) compact(ctx context.Context, h Host, usage *llm.Usage, force bool
 	keep := keepFrom(request.Messages, usable*keepPercent/100, replay)
 	if keep >= len(request.Messages) {
 		if force {
-			return errors.New("the conversation is too long to compact further")
+			return fmt.Errorf("%w: the conversation is too long to compact further", ErrCompaction)
 		}
 		return nil
 	}
 	h.Activity("compacting")
 	old := request.Messages[:len(request.Messages)-keep]
 	start := time.Now()
-	response, err := l.Provider.Complete(ctx, llm.Request{
-		Session:      request.Session,
-		Instructions: summaryInstructions,
-		Messages:     []llm.Message{{Role: llm.User, Text: transcript(old)}},
-	}, nil)
-	usage.Add(response.Usage)
+	response, err := l.summarize(ctx, h, usage, llm.Request{
+		Session: request.Session, Instructions: summaryInstructions,
+		Messages: []llm.Message{{Role: llm.User, Text: transcript(old)}}, SingleAttempt: true,
+	})
 	if err != nil {
-		return fmt.Errorf("compact: %w", err)
+		return err
 	}
 	summary := strings.TrimSpace(response.Message.Text)
 	if summary == "" || len(response.Message.ToolCalls) != 0 {
-		return errors.New("compact: the model returned no summary")
+		return fmt.Errorf("%w: the model returned no complete summary", ErrCompaction)
 	}
 	after := request
 	after.Messages = append(
@@ -173,4 +171,75 @@ func writeMessage(out *strings.Builder, m llm.Message) {
 	for _, call := range m.ToolCalls {
 		fmt.Fprintf(out, "[call %s] %s\n", call.Name, tool.CapAt(string(call.Arguments), maxQuoted))
 	}
+}
+
+// ErrCompaction identifies a terminal summary failure, not a failed tool or turn replay.
+var ErrCompaction = errors.New("compaction failed")
+
+var (
+	compactTimeout = 2 * time.Minute
+	compactBackoff = time.Second
+)
+
+type compactionReporter interface {
+	Compaction(event.CompactionProgress)
+}
+
+func reportCompaction(h Host, progress event.CompactionProgress) {
+	if reporter, ok := h.(compactionReporter); ok {
+		reporter.Compaction(progress)
+	}
+}
+
+func (l *Loop) summarize(
+	ctx context.Context,
+	h Host,
+	usage *llm.Usage,
+	request llm.Request,
+) (llm.Response, error) {
+	progress := event.CompactionProgress{Started: time.Now(), Phase: "waiting", Attempt: 1}
+	reportCompaction(h, progress)
+	for attempt := 1; attempt <= 4; attempt++ {
+		progress.Attempt, progress.Phase, progress.RetryAt = attempt, "summarizing", time.Time{}
+		reportCompaction(h, progress)
+		response, err := l.summaryAttempt(ctx, request)
+		usage.Add(response.Usage)
+		if ctx.Err() != nil {
+			return response, ctx.Err()
+		}
+		if err == nil {
+			return response, nil
+		}
+		if attempt == 4 || !llm.Transient(err) {
+			return response, fmt.Errorf("%w: %w", ErrCompaction, err)
+		}
+		delay := compactBackoff << (attempt - 1)
+		progress.Phase, progress.Error, progress.RetryAt = "retrying", err.Error(), time.Now().
+			Add(delay)
+		reportCompaction(h, progress)
+		if err := compactWait(ctx, delay); err != nil {
+			return response, err
+		}
+	}
+	panic("unreachable")
+}
+
+func compactWait(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (l *Loop) summaryAttempt(ctx context.Context, request llm.Request) (llm.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return llm.Response{}, err
+	}
+	call, cancel := context.WithTimeout(ctx, compactTimeout)
+	defer cancel()
+	return l.Provider.Complete(call, request, nil)
 }

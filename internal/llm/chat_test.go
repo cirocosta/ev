@@ -405,3 +405,16 @@ func TestChatImageBudgetPreservesLatestAndMissingNotes(t *testing.T) {
 		t.Fatal("request projection changed history")
 	}
 }
+
+func TestChatSingleAttemptDisablesNestedRetries(t *testing.T) {
+	count := 0
+	c := newChat(t, func(w http.ResponseWriter, _ *http.Request) {
+		count++
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	_, err := c.Complete(t.Context(), Request{SingleAttempt: true}, nil)
+	if err == nil || count != 1 || !Transient(err) {
+		t.Fatalf("err=%v requests=%d", err, count)
+	}
+}

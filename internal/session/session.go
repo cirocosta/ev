@@ -71,6 +71,7 @@ type Session struct {
 	subs       map[*Subscription]struct{}
 	controller string
 	activity   string
+	compaction *event.CompactionProgress
 	// partial is the text the current model call streamed; clients were
 	// sent its first sent bytes, and flushing is set while a send waits.
 	partial  strings.Builder
@@ -376,6 +377,12 @@ func (s *Session) Blob(ref string) ([]byte, error) {
 // since. Input with a review gets the review's text. An idle session
 // starts a turn.
 func (s *Session) Submit(client string, input event.Input) error {
+	s.mu.Lock()
+	known := s.state.Seen(input.ID)
+	s.mu.Unlock()
+	if known {
+		return nil
+	}
 	if err := s.verifyWorkspace(); err != nil {
 		return err
 	}
@@ -391,11 +398,10 @@ func (s *Session) Submit(client string, input event.Input) error {
 	if err := s.actionLocked(client); err != nil {
 		return err
 	}
-	if !event.ValidID(input.ID) || (input.Mode != event.Steer && input.Mode != event.Queue) {
-		return errors.New(
-			"input needs an id of 32 lowercase hex characters and a mode of steer or queue",
-		)
+	if err := s.validateInputLocked(&input); err != nil {
+		return err
 	}
+
 	if err := s.appendLocked(event.Event{Type: event.TypeInput, Input: &input}); err != nil {
 		return err
 	}
@@ -819,7 +825,7 @@ func (s *Session) Subscribe(after uint64, claim string) (*Subscription, error) {
 		// events in the log never change, so the replay shares them.
 		Replay: slices.Clip(s.events[after:]),
 		Live: event.Live{
-			Status:     event.Status{Activity: s.activity},
+			Status:     event.Status{Activity: s.activity, Compaction: s.compaction},
 			Controller: s.controller,
 			Text:       s.partial.String(),
 		},
@@ -864,4 +870,25 @@ func (s *Session) broadcastLocked(e event.Event) {
 			}
 		}
 	}
+}
+
+func (s *Session) validateInputLocked(input *event.Input) error {
+	if !event.ValidID(input.ID) || (input.Mode != event.Steer && input.Mode != event.Queue) {
+		return errors.New(
+			"input needs an id of 32 lowercase hex characters and a mode of steer or queue",
+		)
+	}
+	if input.Resume == "" {
+		return nil
+	}
+	if input.ID != input.Resume || s.state.Paused != input.Resume || input.Mode != event.Steer {
+		return errors.New(
+			"compaction recovery is stale; refresh the session and send a new message",
+		)
+	}
+	if input.Review != nil || input.Voice != nil || len(input.Attachments) != 0 {
+		return errors.New("compaction recovery cannot carry attachments, review or voice input")
+	}
+	input.Text = "Continue from where you stopped."
+	return nil
 }

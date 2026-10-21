@@ -65,7 +65,10 @@ impl SessionView {
             &mut self.stream_markdown,
         ));
         if let Some(row) = self.compacting_row() {
-            rows.push((row, 0));
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            self.compaction.hash(&mut hash);
+            rows.push((row, hash.finish()));
         }
         rows.extend(voice_rows(&self.transcript, &self.voice_lines));
         if reset {
@@ -103,7 +106,7 @@ impl SessionView {
         }
         let entry = self.transcript.entries.len().checked_sub(1)?;
         let running = matches!(self.transcript.entries.get(entry), Some(Entry::Turn(turn)) if turn.end.is_none());
-        (running && self.folds.open.contains(&entry)).then_some(Row::Compacting(entry))
+        running.then_some(Row::Compacting(entry))
     }
 
     /// Has the list measure the rows in `range` again, now `new`. The

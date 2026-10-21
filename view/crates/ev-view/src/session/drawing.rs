@@ -116,7 +116,7 @@ impl SessionView {
                 self.item_card(ix, Key::top(entry, item), turn.items.get(item), view)
             }
             Row::Stream(_, part) => self.stream_card(ix, part, view),
-            Row::Compacting(_) => cards::compacting(),
+            Row::Compacting(_) => self.compaction_card(),
             Row::Setup(_) | Row::SetupDetails(_) | Row::Note(_) | Row::Voice(..) => empty(),
         };
         let top = self.spacing(row, previous);

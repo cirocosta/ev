@@ -149,13 +149,13 @@ fn reconnect_restores_compaction_from_live_without_another_status() {
 }
 
 #[test]
-fn folding_hides_compaction_and_live_preserves_manual_fold() {
+fn folding_keeps_compaction_and_live_preserves_manual_fold() {
     with_session(|view, cx| {
         let entry = *view.turn_entries().last().unwrap();
         status(view, cx, "compacting");
         assert_indicator(view);
         view.toggle_turn(entry, cx);
-        assert_eq!(indicators(view), [] as [usize; 0]);
+        assert_indicator(view);
         status(view, cx, "compacting");
         event(
             view,
@@ -163,7 +163,7 @@ fn folding_hides_compaction_and_live_preserves_manual_fold() {
             json!({"type":"live","live":{"status":{"activity":"compacting"}}}),
         );
         assert!(!view.folds.open.contains(&entry));
-        assert_eq!(indicators(view), [] as [usize; 0]);
+        assert_indicator(view);
         view.toggle_turn(entry, cx);
         assert_indicator(view);
     });
@@ -403,5 +403,180 @@ fn a_batched_turn_boundary_keeps_only_the_new_turns_activity() {
             view.rows[row].0,
             Row::Compacting(view.transcript.entries.len() - 1)
         );
+    });
+}
+
+#[test]
+fn structured_progress_is_authoritative_and_clears_on_disconnect() {
+    with_session(|view, cx| {
+        let progress = json!({"turn":"t","started":"2026-10-18T12:00:00Z","attempt":2,"phase":"retrying","error":"provider unavailable"});
+        event(
+            view,
+            cx,
+            json!({"type":"status","status":{"activity":"compacting","compaction":progress}}),
+        );
+        assert_eq!(view.compaction.as_ref().unwrap().attempt, 2);
+        let shape = view.rows[assert_indicator(view)].1;
+        view.apply(vec![Followed::Signal(Signal::Lost("offline".into()))], cx);
+        assert!(view.compaction.is_none());
+        assert!(view.compaction_clock.is_none());
+        view.apply(vec![Followed::Signal(Signal::Connected)], cx);
+        event(
+            view,
+            cx,
+            json!({"type":"live","live":{"status":{"activity":"compacting","compaction":progress}}}),
+        );
+        assert_eq!(view.rows[assert_indicator(view)].1, shape);
+        status(view, cx, "responding");
+        assert!(view.compaction.is_none());
+        assert!(view.compaction_clock.is_none());
+    });
+}
+
+fn pause(view: &mut SessionView, cx: &mut Context<SessionView>) {
+    event(
+        view,
+        cx,
+        json!({"type":"turn.end","turn_end":{"id":"t","status":"failed","reason":"compaction","error":"The provider could not summarize earlier messages."}}),
+    );
+}
+
+#[test]
+fn resume_is_stable_deduplicated_and_preserves_the_draft() {
+    with_session(|view, cx| {
+        pause(view, cx);
+        view.set_box("Keep this draft", cx);
+        let attachment = ev_protocol::Attachment {
+            name: "draft.png".into(),
+            ..Default::default()
+        };
+        view.restore_attachments(std::slice::from_ref(&attachment));
+        assert!(view.can_resume_compaction("t"));
+        view.resume_compaction(cx);
+        assert_eq!(view.sending.len(), 1);
+        let input = &view.sending[0];
+        assert_eq!(input.id, "t");
+        assert_eq!(input.resume.as_deref(), Some("t"));
+        assert_eq!(input.mode, ev_protocol::STEER);
+        assert_eq!(input.text, "Continue from where you stopped.");
+        assert_eq!(view.editor.read(cx).text(), "Keep this draft");
+        assert_eq!(view.attaching.ready().unwrap(), vec![attachment]);
+        view.resume_compaction(cx);
+        assert_eq!(view.sending.len(), 1);
+    });
+}
+
+#[test]
+fn resume_respects_connection_control_and_new_human_input() {
+    with_session(|view, cx| {
+        pause(view, cx);
+        view.steering.set_controller("other-client".into());
+        view.resume_compaction(cx);
+        assert_eq!(view.sending, [] as [Input; 0]);
+        view.steering.set_controller(String::new());
+        view.apply(vec![Followed::Signal(Signal::Lost("offline".into()))], cx);
+        view.resume_compaction(cx);
+        assert_eq!(view.sending, [] as [Input; 0]);
+        view.apply(vec![Followed::Signal(Signal::Connected)], cx);
+        event(
+            view,
+            cx,
+            json!({"type":"input","input":{"id":"new","text":"New direction","mode":"steer"}}),
+        );
+        assert!(view.transcript.state.compaction_paused.is_none());
+        view.resume_compaction(cx);
+        assert_eq!(view.sending, [] as [Input; 0]);
+    });
+}
+
+#[test]
+fn folded_compaction_failure_keeps_wrapped_recovery_row() {
+    with_session(|view, cx| {
+        pause(view, cx);
+        let entry = *view.turn_entries().last().unwrap();
+        view.toggle_turn(entry, cx);
+        assert!(view.rows.iter().any(|(row, _)| *row == Row::TurnEnd(entry)));
+    });
+}
+
+#[gpui::test]
+fn recovery_error_wraps_in_a_narrow_column(cx: &mut gpui::TestAppContext) {
+    let view = cx.new(|cx| {
+        let (_tx, rx) = async_channel::unbounded();
+        let mut view = SessionView::with_feed("test".into(), "s".into(), crate::bench_client(), crate::subagent::Clients::default(), rx, cx);
+        event(&mut view, cx, json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}));
+        event(&mut view, cx, json!({"type":"turn.start","turn_start":{"id":"t"}}));
+        view.apply(vec![Followed::Signal(Signal::Connected)], cx);
+        event(&mut view, cx, json!({"type":"live","live":{}}));
+        event(&mut view, cx, json!({"type":"turn.end","turn_end":{"id":"t","status":"failed","reason":"compaction","error":"The summary request timed out while waiting for the provider. Your earlier messages and tool results remain intact. Check your connection and try again when the service is available."}}));
+        view
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Feed(view.clone()));
+    cx.simulate_resize(gpui::size(px(380.), px(700.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let error = cx
+        .debug_bounds("compaction-error")
+        .expect("readable failure detail");
+    assert!(
+        error.size.height > px(30.),
+        "the error must wrap instead of truncating: {error:?}"
+    );
+    let column = cx.debug_bounds("transcript-column").unwrap();
+    assert!(error.right() <= column.right());
+    assert!(cx.debug_bounds("compaction-resume").is_some());
+}
+
+#[test]
+fn failed_recovery_leaves_draft_and_attachments_untouched() {
+    let mut cx = gpui::TestAppContext::single();
+    let attachment = ev_protocol::Attachment {
+        name: "draft.png".into(),
+        ..Default::default()
+    };
+    let view = cx.new(|cx| {
+        let (_tx, rx) = async_channel::unbounded();
+        let client = Client::new(
+            Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+            "test",
+        );
+        let mut view = SessionView::with_feed(
+            "test".into(),
+            "s".into(),
+            client,
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        );
+        event(
+            &mut view,
+            cx,
+            json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),
+        );
+        event(
+            &mut view,
+            cx,
+            json!({"type":"turn.start","turn_start":{"id":"t"}}),
+        );
+        view.apply(vec![Followed::Signal(Signal::Connected)], cx);
+        event(&mut view, cx, json!({"type":"live","live":{}}));
+        pause(&mut view, cx);
+        view.set_box("Unsent draft", cx);
+        view.restore_attachments(std::slice::from_ref(&attachment));
+        view.resume_compaction(cx);
+        view
+    });
+    cx.run_until_parked();
+    view.update(&mut cx, |view, cx| {
+        assert_eq!(view.sending, [] as [Input; 0]);
+        assert_eq!(view.editor.read(cx).text(), "Unsent draft");
+        assert_eq!(view.attaching.ready().unwrap(), vec![attachment]);
+        assert!(
+            view.notice
+                .as_deref()
+                .unwrap()
+                .starts_with("Could not resume compaction:")
+        );
+        assert!(view.can_resume_compaction("t"));
+        assert!(view.unsent.is_none());
     });
 }

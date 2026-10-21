@@ -4,10 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 )
 
 const maxEventBytes = 8 << 20
+
+// errStreamRead marks transport reads, not invalid provider events.
+var errStreamRead = errors.New("read provider stream")
 
 // readSSE passes the data of each server-sent event to consume until it
 // reports done. codex only uses data fields, so other fields are ignored.
@@ -31,10 +35,17 @@ func readSSE(reader io.Reader, consume func([]byte) (bool, error)) error {
 		}
 		data = nil
 	}
-	if err := scanner.Err(); err != nil {
+	return streamEnd(scanner.Err())
+}
+
+func streamEnd(err error) error {
+	if err == nil {
+		return io.ErrUnexpectedEOF
+	}
+	if errors.Is(err, bufio.ErrTooLong) {
 		return err
 	}
-	return io.ErrUnexpectedEOF
+	return fmt.Errorf("%w: %w", errStreamRead, err)
 }
 
 // appendData adds the value of a data line, prefixed by a newline that

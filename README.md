@@ -874,6 +874,23 @@ bytes): `question` 500, `hint` 4,000, option `title` 100, option
 transcript or a file, reference the file path when applicable, and keep
 `question` to a compact decision prompt with supporting context in `hint`.
 
+### Context compaction
+
+The native loop summarizes earlier messages when the conversation approaches
+its context limit. During compaction, the transcript shows the current phase,
+elapsed time, and attempt count, even when the turn is folded. ev allows up
+to three retries after transient failures (four attempts total), with a
+two-minute limit per attempt. Retrying repeats only the summary request,
+not completed tool calls.
+
+If compaction fails, the turn shows the error and pauses automatic work.
+History, queued messages, and pending child results stay preserved, including
+after a server restart. Select **Resume** to send a continuation, or send a
+new message. **Resume** keeps your draft and attachments; it does not resend
+the original prompt. Take control of the session first if another client
+controls it. The terminal shows the failure and asks you to send a message
+to continue.
+
 ### Timeline
 
 ![The timeline over a session that delegated work to three subagents](docs/images/ev-view-timeline.png)

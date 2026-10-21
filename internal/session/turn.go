@@ -20,7 +20,7 @@ var errRestarted = errors.New("the server restarted during this turn")
 // turn runs on its own goroutine.
 func (s *Session) startTurnLocked() {
 	queue := s.state.Queue()
-	if s.closing || s.broken != nil || s.saving ||
+	if s.state.Paused != "" || s.closing || s.broken != nil || s.saving ||
 		(len(queue) == 0 && !s.state.DelegationPending()) {
 		return
 	}
@@ -164,6 +164,10 @@ func (s *Session) endTurnLocked(id string, usage llm.Usage, cause error) error {
 	case cause != nil:
 		end.Status, end.Error = event.Failed, cause.Error()
 	}
+	if errors.Is(cause, agent.ErrCompaction) && end.Status == event.Failed {
+		end.Reason = event.ReasonCompaction
+	}
+	s.compaction = nil
 	s.activity = ""
 	s.deps.touch()
 	return errors.Join(err, s.endLocked(event.Event{Type: event.TypeTurnEnd, TurnEnd: &end}))
@@ -233,6 +237,7 @@ func (t *turn) Activity(text string) {
 	t.s.mu.Lock()
 	defer t.s.mu.Unlock()
 	t.s.activity = text
+	t.s.compaction = nil
 	t.s.broadcastLocked(event.Event{
 		Time: time.Now(), Type: event.TypeStatus, Status: &event.Status{Activity: text},
 	})
@@ -419,4 +424,16 @@ func (s *Session) childReporter(ctx context.Context, id string) func(event.Event
 		}
 		s.broadcastLocked(e)
 	}
+}
+
+func (t *turn) Compaction(progress event.CompactionProgress) {
+	s := t.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	progress.Turn = s.state.Turn
+	s.activity, s.compaction = "compacting", &progress
+	s.broadcastLocked(event.Event{
+		Time: time.Now(), Type: event.TypeStatus,
+		Status: &event.Status{Activity: "compacting", Compaction: &progress},
+	})
 }
