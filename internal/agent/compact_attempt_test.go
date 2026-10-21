@@ -58,12 +58,16 @@ func TestCompactAttemptRecordsAndAggregateTiming(t *testing.T) {
 			phase = "finished"
 		}
 		if a.Attempt != i/2+1 || a.Phase != phase || !a.Started.Equal(started) ||
-			a.TimeoutMS != compactTimeout.Milliseconds() {
+			a.TimeoutMS <= 0 || a.TimeoutMS > compactTimeout.Milliseconds() ||
+			a.Implementation != "summary" {
 			t.Fatalf("record %d: %+v", i, a)
 		}
 		if !p.requests[i/2].SingleAttempt {
 			t.Fatal("summary request allowed provider retries")
 		}
+	}
+	if h.attempts[2].TimeoutMS >= h.attempts[0].TimeoutMS {
+		t.Fatalf("request budget did not shrink after backoff: %+v", h.attempts)
 	}
 	failed, succeeded := h.attempts[1], h.attempts[3]
 	if failed.Error != context.DeadlineExceeded.Error() || failed.RetryAt.IsZero() ||
@@ -314,5 +318,91 @@ func TestCompactAttemptKeepsOutputFromFailedRequest(t *testing.T) {
 			response.Stats.FirstOutput,
 			want,
 		)
+	}
+}
+
+type interruptedNativeProvider struct {
+	scripted
+	interrupt func(context.Context)
+	calls     int
+}
+
+func (p *interruptedNativeProvider) Compact(
+	ctx context.Context,
+	_ llm.Request,
+) (llm.Response, error) {
+	p.calls++
+	p.interrupt(ctx)
+	return llm.Response{}, ctx.Err()
+}
+
+type compactJournalProgressHost struct {
+	compactJournalFailureHost
+	progress []event.CompactionProgress
+}
+
+func (h *compactJournalProgressHost) Compaction(p event.CompactionProgress) {
+	h.progress = append(h.progress, p)
+}
+
+func TestCompactAttemptFinishJournalFailureDuringInterruption(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		phase string
+	}{
+		{name: "cancellation", cause: context.Canceled, phase: "canceled"},
+		{name: "operation deadline", cause: context.DeadlineExceeded, phase: "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			interrupt := func(context.Context) { cancel() }
+			if tc.cause == context.DeadlineExceeded {
+				old := compactTimeout
+				compactTimeout = 20 * time.Millisecond
+				t.Cleanup(func() { compactTimeout = old })
+				interrupt = func(ctx context.Context) { <-ctx.Done() }
+			}
+			journalErr := errors.New("finish journal disk failure")
+			h := &compactJournalProgressHost{compactJournalFailureHost: compactJournalFailureHost{
+				host: host{messages: compactAttemptHistory()}, phase: "finished", err: journalErr,
+			}}
+			p := &interruptedNativeProvider{interrupt: interrupt}
+			l := loop(p)
+			l.Window = 1000
+			err := l.compact(ctx, h, new(llm.Usage), true)
+			if !errors.Is(err, tc.cause) || !errors.Is(err, journalErr) {
+				t.Errorf(
+					"err=%v; want context cause %v and journal error %v",
+					err,
+					tc.cause,
+					journalErr,
+				)
+			}
+			if got, want := errors.Is(
+				err,
+				ErrCompaction,
+			), tc.cause == context.DeadlineExceeded; got != want {
+				t.Errorf("ErrCompaction classification=%v, want %v: %v", got, want, err)
+			}
+			if p.calls != 1 || len(h.compacts) != 0 || len(h.messages) != 2 {
+				t.Errorf(
+					"calls=%d commits=%d messages=%d",
+					p.calls,
+					len(h.compacts),
+					len(h.messages),
+				)
+			}
+			if len(h.progress) == 0 {
+				t.Fatal("missing compaction progress")
+			}
+			final := h.progress[len(h.progress)-1]
+			if final.Phase != tc.phase || final.Implementation != "native" ||
+				!final.RetryAt.IsZero() || !strings.Contains(final.Error, tc.cause.Error()) ||
+				!strings.Contains(final.Error, journalErr.Error()) {
+				t.Errorf("terminal progress=%+v", final)
+			}
+		})
 	}
 }

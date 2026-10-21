@@ -5,18 +5,19 @@ import (
 	"time"
 )
 
-// CompactAttempt records a summary request without its transcript or partial
+// CompactAttempt records a compaction request without its input or partial
 // output. Started identifies the compaction operation within Turn. A started
 // record without a finished record has an unknown outcome, including on replay.
 type CompactAttempt struct {
-	Turn      string    `json:"turn"`
-	Started   time.Time `json:"started"`
-	Attempt   int       `json:"attempt"`
-	Phase     string    `json:"phase"`
-	TimeoutMS int64     `json:"timeout_ms"`
-	Call      ModelCall `json:"call"`
-	Error     string    `json:"error,omitzero"`
-	RetryAt   time.Time `json:"retry_at,omitzero"`
+	Implementation string    `json:"implementation,omitzero"`
+	Turn           string    `json:"turn"`
+	Started        time.Time `json:"started"`
+	Attempt        int       `json:"attempt"`
+	Phase          string    `json:"phase"`
+	TimeoutMS      int64     `json:"timeout_ms"`
+	Call           ModelCall `json:"call"`
+	Error          string    `json:"error,omitzero"`
+	RetryAt        time.Time `json:"retry_at,omitzero"`
 }
 
 // applyCompactAttempt validates diagnostics but leaves the conversation and

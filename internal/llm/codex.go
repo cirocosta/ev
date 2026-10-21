@@ -136,7 +136,17 @@ func (c *Codex) singleAttempt(
 	body []byte,
 	stream Stream,
 ) (Response, error) {
-	response, observed, err := c.attempt(ctx, time.Now(), session, body, false, stream)
+	return c.singleAttemptMode(ctx, session, body, stream, false)
+}
+
+func (c *Codex) singleAttemptMode(
+	ctx context.Context,
+	session string,
+	body []byte,
+	stream Stream,
+	compact bool,
+) (Response, error) {
+	response, observed, err := c.attemptMode(ctx, time.Now(), session, body, false, stream, compact)
 	if observed || !unauthorized(err) {
 		return response, err
 	}
@@ -167,6 +177,18 @@ func (c *Codex) attempt(
 	refresh bool,
 	stream Stream,
 ) (Response, bool, error) {
+	return c.attemptMode(ctx, start, session, body, refresh, stream, false)
+}
+
+func (c *Codex) attemptMode(
+	ctx context.Context,
+	start time.Time,
+	session string,
+	body []byte,
+	refresh bool,
+	stream Stream,
+	compact bool,
+) (Response, bool, error) {
 	creds, err := c.auth.credentials(ctx, refresh)
 	if err != nil {
 		return Response{}, false, err
@@ -185,6 +207,9 @@ func (c *Codex) attempt(
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("User-Agent", c.agent)
 	request.Header.Set("OpenAI-Beta", "responses=experimental")
+	if compact {
+		request.Header.Set("x-codex-beta-features", "remote_compaction_v2")
+	}
 	request.Header.Set("originator", "ev")
 	request.Header.Set("chatgpt-account-id", creds.account)
 	request.Header.Set("session-id", session)
@@ -202,6 +227,9 @@ func (c *Codex) attempt(
 			"codex did not return an event stream (%q)",
 			contentType,
 		)
+	}
+	if compact {
+		return c.readCompaction(response.Body)
 	}
 	state := codexStream{
 		model:  c.model,

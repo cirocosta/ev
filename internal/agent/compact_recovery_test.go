@@ -92,7 +92,7 @@ func (p *deadlineProvider) Complete(
 	return llm.Response{Usage: llm.Usage{InputTokens: 1}}, ctx.Err()
 }
 
-func TestCompactionAttemptTimeout(t *testing.T) {
+func TestCompactionOperationTimeout(t *testing.T) {
 	old, back := compactTimeout, compactBackoff
 	compactTimeout = time.Millisecond
 	compactBackoff = time.Millisecond
@@ -100,7 +100,9 @@ func TestCompactionAttemptTimeout(t *testing.T) {
 	p := &deadlineProvider{}
 	usage := new(llm.Usage)
 	_, err := loop(p).summarize(t.Context(), &host{}, usage, llm.Request{}, time.Now())
-	if !errors.Is(err, ErrCompaction) || p.calls != 4 || usage.InputTokens != 4 {
+	if !errors.Is(err, ErrCompaction) || !errors.Is(err, context.DeadlineExceeded) ||
+		p.calls != 1 ||
+		usage.InputTokens != 1 {
 		t.Fatalf("err=%v calls=%d usage=%+v", err, p.calls, usage)
 	}
 }

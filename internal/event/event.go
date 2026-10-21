@@ -605,7 +605,7 @@ type Reply struct {
 // TurnEndReason identifies a terminal failure that needs specific recovery.
 type TurnEndReason string
 
-// ReasonCompaction marks a failed summary with preserved history.
+// ReasonCompaction marks failed compaction with preserved history.
 const ReasonCompaction TurnEndReason = "compaction"
 
 // TurnEnd closes a turn.
@@ -617,26 +617,28 @@ type TurnEnd struct {
 	Usage  llm.Usage     `json:"usage"`
 }
 
-// Compact replaces the messages before Start with Summary in the model's
-// context. The messages stay in the log. Call covers the summary operation,
+// Compact replaces the messages before Start with Summary or Replay in the model's
+// context. The messages stay in the log. Call covers the compaction operation,
 // including all attempts, reported usage, and backoffs. Token counts estimate
 // context before and after; older logs have none of these diagnostics.
 type Compact struct {
-	Summary      string     `json:"summary"`
-	Start        int        `json:"start"`
-	Call         *ModelCall `json:"call,omitzero"`
-	BeforeTokens int        `json:"before_tokens,omitzero"`
-	AfterTokens  int        `json:"after_tokens,omitzero"`
+	Replay       *llm.Replay `json:"replay,omitzero"`
+	Summary      string      `json:"summary"`
+	Start        int         `json:"start"`
+	Call         *ModelCall  `json:"call,omitzero"`
+	BeforeTokens int         `json:"before_tokens,omitzero"`
+	AfterTokens  int         `json:"after_tokens,omitzero"`
 }
 
-// CompactionProgress describes one transition of the summary request.
+// CompactionProgress describes one transition of the compaction request.
 type CompactionProgress struct {
-	Turn    string    `json:"turn"`
-	Started time.Time `json:"started"`
-	Attempt int       `json:"attempt"`
-	Phase   string    `json:"phase"`
-	RetryAt time.Time `json:"retry_at,omitzero"`
-	Error   string    `json:"error,omitzero"`
+	Implementation string    `json:"implementation,omitzero"`
+	Turn           string    `json:"turn"`
+	Started        time.Time `json:"started"`
+	Attempt        int       `json:"attempt"`
+	Phase          string    `json:"phase"`
+	RetryAt        time.Time `json:"retry_at,omitzero"`
+	Error          string    `json:"error,omitzero"`
 }
 
 // Status describes what a running turn is doing.

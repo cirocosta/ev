@@ -116,7 +116,8 @@ Each event has a sequence number, a time, a type, and one payload.
 | `message` | one conversation message: user, assistant, or tool result |
 | `approval`, `decision` | a tool call waits for a decision, and the decision |
 | `question`, `answer` | an `ask` call waits for the reader's answers, and the answers |
-| `compact` | older messages are summarized for the model; the log keeps them |
+| `compact` | a native checkpoint or portable summary replaces older messages for the model; the log keeps them |
+| `compact.attempt` | a compaction request started or finished; diagnostics do not alter conversation state |
 | `settings` | the model or the reasoning effort changes from the next turn on |
 | `goal` | the session's goal is set, edited, paused, resumed, cleared, or audited |
 | `meta` | a person sets or clears the session's title or description |
@@ -124,6 +125,14 @@ Each event has a sequence number, a time, a type, and one payload.
 | `file.edit` | a person explicitly saved an existing file, outside an agent turn |
 | `close` | the session ended |
 | `delete` | permanent cleanup began for an archived session, with its workspace-removal choice |
+
+A `compact` carries either a portable `summary` or a provider-native `replay`,
+followed in model context by messages from its `start` boundary. A Codex replay
+keeps the encrypted checkpoint unchanged and names its provider and exact model.
+The fold projects full original history when that identity differs from the
+runtime's captured settings. Settings changes apply to the next runtime, not
+one already running. The server syncs a checkpoint before reusing it; no
+snapshot replaces the original log.
 
 A tool result message may carry `facts`: what the call did, for clients
 to show without parsing the result text. The model never sees them, and
@@ -332,8 +341,10 @@ as `input_image` parts with a data URL, after their message text; older
 images, and an image whose file is gone, become notes in their place, so
 requests stay small and the session can go on. Compaction
 counts an image as the provider bills it (170 tokens per 512-pixel tile
-after scaling, plus 85) and summarizes it as its name and size; a
-summarized image leaves the context. Clients download images with
+after scaling, plus 85). Native Codex compaction sends available images with
+the structured prefix; portable text summarization includes only their names
+and sizes. The retained context uses the resulting checkpoint or summary
+instead of those older image messages. Clients download images with
 `GET /v1/sessions/{id}/blobs/{ref}`; the bytes never change.
 
 The server takes PNG, JPEG, and GIF, at most 8 MiB and 8192 pixels a
@@ -949,8 +960,8 @@ with the turn's input, then the newest, within 6 KB for the first
 message (3 KB in a subagent's session) and 2 KB later, when only pinned
 facts and facts that share words with the input are new to show. It
 ends with how many more facts the model could search. Facts the model
-wrote or found with the tool count as seen. A compaction's summary
-leaves memory messages out, and the session adds a fresh one right
+wrote or found with the tool count as seen. Compaction
+leaves memory messages out of its request, and the session adds a fresh one right
 after it. Choosing the facts reads only memory, under a millisecond for
 a full store, so turns do not wait on it.
 

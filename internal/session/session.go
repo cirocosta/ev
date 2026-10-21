@@ -782,7 +782,8 @@ func notable(kind string) bool {
 
 func durable(kind string) bool {
 	switch kind {
-	case event.TypePlanning,
+	case event.TypeCompact,
+		event.TypePlanning,
 		event.TypeFileEdit,
 		event.TypeSession,
 		event.TypeInput,

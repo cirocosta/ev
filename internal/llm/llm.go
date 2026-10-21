@@ -128,6 +128,11 @@ type Stream interface {
 	Thinking()
 }
 
+// Compactor optionally produces an opaque provider-native context checkpoint.
+type Compactor interface {
+	Compact(context.Context, Request) (Response, error)
+}
+
 // Provider runs model calls.
 type Provider interface {
 	// Model returns the model identifier, for example "gpt-6.1-sol".
