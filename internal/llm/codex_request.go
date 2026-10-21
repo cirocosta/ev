@@ -56,6 +56,10 @@ type responsePart struct {
 }
 
 func (c *Codex) body(request Request) ([]byte, error) {
+	return json.Marshal(c.structuredBody(request))
+}
+
+func (c *Codex) structuredBody(request Request) responseRequest {
 	body := responseRequest{
 		Model:             c.model,
 		Instructions:      request.Instructions,
@@ -83,7 +87,7 @@ func (c *Codex) body(request Request) ([]byte, error) {
 			Parameters:  tool.Parameters,
 		})
 	}
-	return json.Marshal(body)
+	return body
 }
 
 // inputItems maps one message to replay items, then text and images,

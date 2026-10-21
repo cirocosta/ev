@@ -81,7 +81,7 @@ func (h *host) Compacted(compact event.Compact, keep int) error {
 	h.summary = compact.Summary
 	h.compacts = append(h.compacts, compact)
 	h.messages = append(
-		[]llm.Message{{Role: llm.Assistant, Text: compact.Summary}},
+		[]llm.Message{{Role: llm.Assistant, Text: compact.Summary, Replay: compact.Replay}},
 		h.messages[len(h.messages)-keep:]...)
 	return nil
 }

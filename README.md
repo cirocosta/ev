@@ -928,12 +928,22 @@ transcript or a file, reference the file path when applicable, and keep
 
 ### Context compaction
 
-The native loop summarizes earlier messages when the conversation approaches
-its context limit. During compaction, the transcript shows the current phase,
-elapsed time, and attempt count, even when the turn is folded. ev allows up
-to three retries after transient failures (four attempts total), with a
-five-minute limit per attempt. Retrying repeats only the summary request,
-not completed tool calls.
+The native loop compacts earlier messages when the conversation approaches
+its context limit. Codex produces an encrypted checkpoint from structured
+history, including tool calls, results, and available images. Providers
+without native compaction receive a text transcript and return a portable
+summary instead. A failed native request does not fall back to a text summary.
+
+The original messages stay in the log. A native checkpoint belongs to its
+provider and exact model. Switching either makes the next turn use the
+original history; switching back can reuse the checkpoint until another
+compaction replaces it. Settings changes do not alter a turn already running.
+
+During compaction, the transcript shows the current phase, elapsed time, and
+attempt count, even when the turn is folded. ev allows up to three retries
+after transient failures (four attempts total), within one five-minute budget
+that includes requests and backoff. Retrying repeats only the compaction
+request, not completed tool calls.
 
 The Codex models `gpt-6.1-sol` and `gpt-6-luna` default to the context
 windows Codex's model catalog serves: 500,000 and 272,000 tokens.
@@ -966,19 +976,22 @@ at the start of each turn; edits do not change a turn already running.
 These settings do not change Claude's external loop or router model budgets.
 
 New compactions write `compact.attempt` events to the session log before and
-after each summary request. Each record identifies the turn, operation start,
-attempt number, five-minute timeout, and request start. Finished attempts also
-record request timing, reported token usage, errors, and any scheduled retry.
-A scheduled retry does not prove that another request began. A start without a
-finish has an unknown outcome, for example after a server crash; recovery does
-not invent a result. These records contain no transcript or partial summary.
+after each request. Each record identifies the native or summary implementation,
+turn, operation start, attempt number, remaining request budget, and request
+start. Finished attempts also record request timing, reported token usage,
+errors, and any scheduled retry. A scheduled retry does not prove that another
+request began. A start without a finish has an unknown outcome, for example
+after a server crash; recovery does not invent a result. These records contain
+no transcript, partial output, or checkpoint contents.
 
-When a summary commits, its `compact.call` totals span the whole operation:
+A checkpoint is synced to disk before the model uses it. When a checkpoint or
+summary commits, its `compact.call` totals span the whole operation:
 duration includes retries and backoffs, usage sums all reported attempts,
 `retries` counts requests after the first, and `retry_wait_ms` measures actual
 backoff time. `first_output_ms` is relative to the operation start and uses the
 first attempt that reported provider output; it does not necessarily mark
-visible summary text. Each attempt retains its own request-relative timing.
+visible text or a completed checkpoint. Each attempt retains its own
+request-relative timing.
 Older logs did not capture outer compaction retries, so missing retry fields
 in those logs do not establish that only one request ran.
 

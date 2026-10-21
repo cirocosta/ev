@@ -35,10 +35,8 @@ type replaySizer interface {
 	ReplaySize(llm.Message) int
 }
 
-// compact summarizes all but the recent messages when the estimated size
-// of the next request reaches the threshold, or whenever force is set. A
-// loop without a Window never compacts. The summary's tokens count toward
-// usage.
+// compact replaces the older prefix with a native checkpoint or a portable
+// summary. A loop without a Window never compacts; compaction counts as usage.
 func (l *Loop) compact(ctx context.Context, h Host, usage *llm.Usage, force bool) error {
 	if l.Window == 0 {
 		return nil
@@ -64,24 +62,41 @@ func (l *Loop) compact(ctx context.Context, h Host, usage *llm.Usage, force bool
 	h.Activity("compacting")
 	old := request.Messages[:len(request.Messages)-keep]
 	start := time.Now()
-	response, err := l.summarize(ctx, h, usage, llm.Request{
-		Session: request.Session, Instructions: summaryInstructions,
-		Messages: []llm.Message{{Role: llm.User, Text: transcript(old)}}, SingleAttempt: true,
-	}, start)
+	response, err := l.summarize(ctx, h, usage, l.compactionRequest(request, old), start)
 	if err != nil {
 		return err
 	}
-	summary := strings.TrimSpace(response.Message.Text)
+	checkpoint := response.Message
+	checkpoint.Text = strings.TrimSpace(checkpoint.Text)
 	after := request
 	after.Messages = append(
-		[]llm.Message{{Role: llm.Assistant, Text: summary}},
-		request.Messages[len(request.Messages)-keep:]...)
+		[]llm.Message{checkpoint}, request.Messages[len(request.Messages)-keep:]...)
 	return h.Compacted(event.Compact{
-		Summary:      summary,
+		Summary:      checkpoint.Text,
+		Replay:       checkpoint.Replay,
 		Call:         event.NewModelCall(start, response),
 		BeforeTokens: before,
 		AfterTokens:  estimate(after, replay),
 	}, keep)
+}
+
+func (l *Loop) compactionRequest(request llm.Request, old []llm.Message) llm.Request {
+	if _, native := l.Provider.(llm.Compactor); !native {
+		return llm.Request{
+			Session: request.Session, Instructions: summaryInstructions,
+			Messages: []llm.Message{{Role: llm.User, Text: transcript(old)}}, SingleAttempt: true,
+		}
+	}
+	request.SingleAttempt = true
+	request.Messages = nil
+	for _, message := range old {
+		// recalled facts are refreshed after installation, not embedded again.
+		if message.Role == llm.User && event.IsMemory(message.Text) {
+			continue
+		}
+		request.Messages = append(request.Messages, message)
+	}
+	return request
 }
 
 // estimate approximates the tokens of a request at four bytes per token.
@@ -174,16 +189,15 @@ func writeMessage(out *strings.Builder, m llm.Message) {
 	}
 }
 
-// ErrCompaction identifies a terminal summary failure, not a failed tool or turn replay.
+// ErrCompaction identifies a terminal compaction failure with preserved history.
 var ErrCompaction = errors.New("compaction failed")
 
-// compactAttempts bounds the summary requests of one compaction.
+// compactAttempts bounds the provider requests of one compaction.
 const compactAttempts = 4
 
 var (
-	// compactTimeout bounds one summary request: long enough for a slow
-	// model to summarize maxTranscript, as the viewer shows the time
-	// spent and each retry.
+	// compactTimeout bounds the whole operation, including requests and backoff.
+	// a response can compact proactively and once more after a context rejection.
 	compactTimeout = 5 * time.Minute
 	compactBackoff = time.Second
 )
@@ -198,9 +212,8 @@ func reportCompaction(h Host, progress event.CompactionProgress) {
 	}
 }
 
-// summarize asks for the summary, retrying transient failures with a
-// doubling backoff; the provider's own retries are off, so the attempts
-// reported are the requests made.
+// summarize asks for a checkpoint, retrying transient failures within one
+// shared deadline. Provider retries are off so reported attempts count requests.
 func (l *Loop) summarize(
 	ctx context.Context,
 	h Host,
@@ -208,38 +221,87 @@ func (l *Loop) summarize(
 	request llm.Request,
 	started time.Time,
 ) (llm.Response, error) {
-	progress := event.CompactionProgress{Started: started}
+	budget, cancel := context.WithTimeout(ctx, compactTimeout)
+	defer cancel()
+	progress := event.CompactionProgress{Started: started, Implementation: "summary"}
+	if _, native := l.Provider.(llm.Compactor); native {
+		progress.Implementation = "native"
+	}
 	var totals summaryTotals
 	for attempt := 1; ; attempt++ {
 		progress.Attempt, progress.Phase, progress.RetryAt = attempt, "summarizing", time.Time{}
 		progress.Error = ""
 		reportCompaction(h, progress)
-		response, err := l.recordedSummaryAttempt(ctx, h, request, progress)
+		response, err := l.recordedSummaryAttempt(budget, h, request, progress)
 		usage.Add(response.Usage)
 		totals.add(attempt, response)
 		response.Usage, response.Stats = totals.usage, totals.stats
-		if ctx.Err() != nil {
-			return response, errors.Join(ctx.Err(), err)
-		}
-		if err == nil {
-			return response, nil
-		}
 		var recording *summaryRecordError
-		if errors.As(err, &recording) || attempt == compactAttempts || !llm.Transient(err) {
-			return response, fmt.Errorf("%w: %w", ErrCompaction, err)
+		if err == nil || ctx.Err() != nil || budget.Err() != nil ||
+			errors.As(err, &recording) || attempt == compactAttempts || !llm.Transient(err) {
+			return response, finishCompaction(ctx, budget, h, progress, err)
 		}
 		delay := compactBackoff << (attempt - 1)
 		progress.Phase, progress.Error = "retrying", err.Error()
 		progress.RetryAt = time.Now().Add(delay)
 		reportCompaction(h, progress)
 		waited := time.Now()
-		err = compactWait(ctx, delay)
+		err = compactWait(budget, delay)
 		totals.stats.RetryWait += time.Since(waited)
 		if err != nil {
 			response.Stats = totals.stats
-			return response, err
+			return response, finishCompaction(ctx, budget, h, progress, err)
 		}
 	}
+}
+
+func (l *Loop) validateCheckpoint(message llm.Message) error {
+	if _, native := l.Provider.(llm.Compactor); native {
+		if message.Replay == nil || len(message.Replay.Items) == 0 || message.Text != "" ||
+			len(message.ToolCalls) != 0 {
+			return errors.New("the provider returned no complete native checkpoint")
+		}
+		return nil
+	}
+	if strings.TrimSpace(message.Text) == "" || len(message.ToolCalls) != 0 ||
+		message.Replay != nil {
+		return errors.New("the model returned no complete summary")
+	}
+	return nil
+}
+
+func finishCompaction(
+	ctx, budget context.Context,
+	h Host,
+	progress event.CompactionProgress,
+	err error,
+) error {
+	progress.RetryAt = time.Time{}
+	switch {
+	case ctx.Err() != nil:
+		err, progress.Phase = errors.Join(ctx.Err(), err), "canceled"
+	case budget.Err() != nil:
+		err, progress.Phase = fmt.Errorf(
+			"%w: %w",
+			ErrCompaction,
+			errors.Join(budget.Err(), err),
+		), "failed"
+	case err != nil:
+		err, progress.Phase = fmt.Errorf("%w: %w", ErrCompaction, err), "failed"
+	default:
+		progress.Phase = "completed"
+	}
+	if progress.Implementation == "native" && progress.Phase == "failed" {
+		err = fmt.Errorf(
+			"%w; history is preserved; retry or switch provider/model to rebuild context",
+			err,
+		)
+	}
+	if err != nil {
+		progress.Error = err.Error()
+	}
+	reportCompaction(h, progress)
+	return err
 }
 
 func compactWait(ctx context.Context, delay time.Duration) error {
@@ -257,15 +319,18 @@ func (l *Loop) summaryAttempt(ctx context.Context, request llm.Request) (llm.Res
 	if err := ctx.Err(); err != nil {
 		return llm.Response{}, err
 	}
-	call, cancel := context.WithTimeout(ctx, compactTimeout)
-	defer cancel()
-	response, err := l.Provider.Complete(call, request, nil)
+	var response llm.Response
+	var err error
+	if native, ok := l.Provider.(llm.Compactor); ok {
+		response, err = native.Compact(ctx, request)
+	} else {
+		response, err = l.Provider.Complete(ctx, request, nil)
+	}
 	if ctx.Err() != nil {
 		return response, ctx.Err()
 	}
-	if err == nil &&
-		(strings.TrimSpace(response.Message.Text) == "" || len(response.Message.ToolCalls) != 0) {
-		err = errors.New("the model returned no complete summary")
+	if err == nil {
+		err = l.validateCheckpoint(response.Message)
 	}
 	return response, err
 }

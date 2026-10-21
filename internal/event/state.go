@@ -2,6 +2,7 @@ package event
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -135,17 +136,32 @@ func (s *State) Seen(id string) bool {
 	return s.seen[id]
 }
 
-// Conversation returns the messages the model sees: the compaction summary,
-// then the messages after it.
+// Conversation projects a compatible checkpoint and its suffix, or the full
+// original history when a native checkpoint belongs to another provider/model.
 func (s *State) Conversation() []llm.Message {
-	messages := make([]llm.Message, 0, len(s.Messages)-s.Compact.Start+1)
+	return s.ConversationFor(s.Session.Settings.Provider, s.Session.Settings.Model)
+}
+
+// ConversationFor projects history for a runtime's captured provider and model.
+// Settings changes affect the next turn, not the runtime that is still running.
+func (s *State) ConversationFor(provider, model string) []llm.Message {
+	start := s.Compact.Start
+	replay := s.Compact.Replay
+	if replay != nil &&
+		(cmp.Or(provider, "codex") != replay.Provider || model != replay.Model) {
+		start, replay = 0, nil
+	}
+	messages := make([]llm.Message, 0, len(s.Messages)-start+1)
+	if replay != nil {
+		messages = append(messages, llm.Message{Role: llm.Assistant, Replay: replay})
+	}
 	if s.Compact.Summary != "" {
 		messages = append(messages, llm.Message{
 			Role: llm.Assistant,
 			Text: "Summary of the earlier conversation:\n" + s.Compact.Summary,
 		})
 	}
-	for _, m := range s.Messages[s.Compact.Start:] {
+	for _, m := range s.Messages[start:] {
 		messages = append(messages, m.Message)
 	}
 	return messages
@@ -382,10 +398,38 @@ func (s *State) applyTurnEnd(e Event) error {
 }
 
 func (s *State) applyCompact(e Event) error {
-	if e.Compact == nil || e.Compact.Start < s.Compact.Start || e.Compact.Start > len(s.Messages) {
+	if e.Compact == nil || e.Compact.Start < 0 || e.Compact.Start > len(s.Messages) {
 		return fmt.Errorf("compaction outside the conversation")
 	}
+	if e.Compact.Replay != nil {
+		if e.Compact.Summary != "" {
+			return errors.New("compaction cannot contain both summary and replay")
+		}
+		if err := checkCompactReplay(e.Compact.Replay); err != nil {
+			return err
+		}
+	}
+	// reexpanding a native checkpoint can produce an earlier retained boundary.
 	s.Compact = *e.Compact
+	return nil
+}
+
+func checkCompactReplay(replay *llm.Replay) error {
+	if replay.Provider != "codex" || strings.TrimSpace(replay.Model) == "" ||
+		len(replay.Items) != 1 {
+		return errors.New("compaction replay needs a Codex model and one encrypted checkpoint")
+	}
+	var item struct {
+		Type      string `json:"type"`
+		Encrypted string `json:"encrypted_content"`
+	}
+	if err := json.Unmarshal(replay.Items[0], &item); err != nil {
+		return fmt.Errorf("invalid compaction replay: %w", err)
+	}
+	if (item.Type != "compaction" && item.Type != "compaction_summary") ||
+		strings.TrimSpace(item.Encrypted) == "" {
+		return errors.New("compaction replay needs a nonempty encrypted compaction item")
+	}
 	return nil
 }
 

@@ -40,9 +40,14 @@ func (l *Loop) recordedSummaryAttempt(
 	if err := ctx.Err(); err != nil {
 		return llm.Response{}, err
 	}
+	// each request receives the remaining operation budget, including prior
+	// requests and backoff; round sub-millisecond budgets up for diagnostics.
+	deadline, _ := ctx.Deadline()
+	timeoutMS := max(int64(1), time.Until(deadline).Milliseconds())
 	a := event.CompactAttempt{
 		Started: progress.Started, Attempt: progress.Attempt, Phase: "started",
-		TimeoutMS: compactTimeout.Milliseconds(), Call: event.ModelCall{Start: time.Now()},
+		TimeoutMS: timeoutMS, Implementation: progress.Implementation,
+		Call: event.ModelCall{Start: time.Now()},
 	}
 	if err := h.CompactionAttempt(a); err != nil {
 		return llm.Response{}, &summaryRecordError{fmt.Errorf("record compaction start: %w", err)}

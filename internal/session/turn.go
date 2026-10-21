@@ -97,7 +97,7 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 	}
 	tools, closeTools := s.turnTools(info)
 	defer closeTools()
-	host := &turn{s: s, id: id}
+	host := &turn{s: s, id: id, settings: &settings}
 	call := tool.Call{
 		Session:       info.ID,
 		Turn:          id,
@@ -180,6 +180,7 @@ type turn struct {
 	delegation string
 	id         string
 	s          *Session
+	settings   *event.Settings // captured with the runtime; nil for direct test hosts
 }
 
 // textInterval is the most often a session sends streamed text, so
@@ -247,7 +248,10 @@ func (t *turn) Activity(text string) {
 func (t *turn) Conversation() []llm.Message {
 	t.s.mu.Lock()
 	defer t.s.mu.Unlock()
-	return t.s.state.Conversation()
+	if t.settings == nil {
+		return t.s.state.Conversation()
+	}
+	return t.s.state.ConversationFor(t.settings.Provider, t.settings.Model)
 }
 
 func (t *turn) Record(message event.Message) error {
@@ -426,7 +430,7 @@ func (t *turn) compactedLocked(compact event.Compact, keep int) error {
 	); err != nil {
 		return err
 	}
-	// the summary leaves memory out, so the model sees it again now.
+	// compaction leaves memory out, so the model sees it again now.
 	_ = t.s.recallLocked(t.s.lastInputLocked(), true)
 	return nil
 }
