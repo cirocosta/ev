@@ -2,17 +2,16 @@
 //! the cluster of machines, laid out as plain values that its list draws
 //! only while in view, in an order that background activity cannot change.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::hash::Hash;
-use std::rc::Rc;
 
 use ev_client::SessionInfo;
 use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
 
+use super::Root;
 use super::empty::Facts;
 use super::listing::{Entry, Keys, Slot, archived, entries, is_child, live_count, nest, newest};
-use super::{Key, Root};
 use crate::attention::{self, Mark};
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
@@ -149,9 +148,58 @@ impl Root {
             .into_any_element()
     }
 
+    /// Replaces the listing. Rows address conversations by their place in
+    /// it, so the conversation at the top is noted first, by identity; the
+    /// earliest note stands until the rows are rebuilt.
+    pub(super) fn replace_listing(&mut self, update: Result<Vec<MachineSessions>, String>) {
+        if self.side_anchor.is_none() {
+            self.side_anchor = self.top_conversation();
+        }
+        self.machines = update;
+    }
+
+    fn top_conversation(&self) -> Option<SideAnchor> {
+        let row = self
+            .side
+            .get(self.sidebar_list.logical_scroll_top().item_ix)?;
+        let Side::Session { at: (mi, si), .. } = row.side else {
+            return None;
+        };
+        let m = self.machines.as_ref().ok()?.get(mi)?;
+        let s = m.sessions.as_ref().ok()?.get(si)?;
+        Some(SideAnchor {
+            indent: row.indent.to_bits(),
+            machine: m.server.machine.clone(),
+            id: s.id.clone(),
+        })
+    }
+
+    /// Whether `row` shows the noted conversation, at the same depth, so
+    /// Projects and Cluster occurrences stay apart.
+    fn shows(&self, row: &SideRow, anchor: &SideAnchor) -> bool {
+        let Side::Session { at: (mi, si), .. } = row.side else {
+            return false;
+        };
+        row.indent.to_bits() == anchor.indent
+            && self
+                .machines
+                .as_ref()
+                .ok()
+                .and_then(|ms| ms.get(mi))
+                .is_some_and(|m| {
+                    m.server.machine == anchor.machine
+                        && m.sessions
+                            .as_ref()
+                            .ok()
+                            .and_then(|ss| ss.get(si))
+                            .is_some_and(|s| s.id == anchor.id)
+                })
+    }
+
     /// Has the list measure only the rows that changed. A reader whose
     /// top row stays keeps it in place, wherever it moved.
     fn splice_side(&mut self, rows: Vec<SideRow>) {
+        let anchor = self.side_anchor.take();
         let old = &self.side;
         let prefix = old.iter().zip(&rows).take_while(|(a, b)| a == b).count();
         let room = old.len().min(rows.len()) - prefix;
@@ -169,7 +217,11 @@ impl Root {
             let keep = old
                 .get(top.item_ix)
                 .filter(|_| range.contains(&top.item_ix))
-                .and_then(|row| new.iter().position(|r| r.same_place(row)))
+                .and_then(|row| match &anchor {
+                    // the old addresses name the old listing; follow identity.
+                    Some(anchor) => new.iter().position(|r| self.shows(r, anchor)),
+                    None => new.iter().position(|r| r.same_place(row)),
+                })
                 .map(|at| ListOffset {
                     item_ix: prefix + at,
                     offset_in_item: top.offset_in_item,
@@ -209,7 +261,7 @@ impl Root {
             }
             Ok(machines) => machines,
         };
-        let at = locate(machines, &self.side);
+        let at = locate(machines);
         let mut all = entries(machines);
         let keys = Keys::new(&all);
         let needing = self.needing(&all);
@@ -422,7 +474,6 @@ impl Root {
         out.push(SideRow::new(
             indent,
             Side::Session {
-                key: at.key(entry),
                 at: at.of(entry),
                 kids: mine.len(),
                 unfolded,
@@ -437,7 +488,6 @@ impl Root {
                 out.push(SideRow::new(
                     indent + ROW_INSET + 14.,
                     Side::Session {
-                        key: at.key(child),
                         at: at.of(child),
                         kids: 0,
                         unfolded: false,
@@ -480,6 +530,14 @@ pub(super) const INDENT: f32 = 16.;
 
 /// A row of the sidebar's list. The list draws only the rows in view, so
 /// a row holds what draws it, not elements.
+/// The conversation a reader had at the top of the sidebar, by machine and
+/// id, and the depth of its row.
+pub(super) struct SideAnchor {
+    indent: u32,
+    machine: String,
+    id: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct SideRow {
     pub(super) indent: f32,
@@ -498,7 +556,8 @@ impl SideRow {
             return false;
         }
         match (&self.side, &other.side) {
-            (Side::Session { key: a, .. }, Side::Session { key: b, .. }) => a == b,
+            // within one feed, an address names one conversation.
+            (Side::Session { at: a, .. }, Side::Session { at: b, .. }) => a == b,
             (Side::Project { group: a, .. }, Side::Project { group: b, .. })
             | (Side::New { group: a, .. }, Side::New { group: b, .. }) => a == b,
             (Side::Archived { archive: a, .. }, Side::Archived { archive: b, .. }) => a == b,
@@ -548,8 +607,6 @@ pub(super) enum Side {
         auto: Option<(String, String)>,
     },
     Session {
-        // the old feed is gone when the next splice resolves its scroll anchor.
-        key: Rc<Key>,
         at: At,
         kids: usize,
         unfolded: bool,
@@ -624,22 +681,12 @@ pub(super) type At = (usize, usize);
 
 /// Where each listed session is: the address range of each machine's
 /// listing, so a session's place follows from its address.
-pub(super) struct Located<'a> {
-    ranges: Vec<std::ops::Range<*const SessionInfo>>,
-    keys: HashMap<(&'a str, &'a str), Rc<Key>>,
-}
+pub(super) struct Located(Vec<std::ops::Range<*const SessionInfo>>);
 
-impl Located<'_> {
-    fn key(&self, (machine, s): Entry) -> Rc<Key> {
-        self.keys
-            .get(&(machine, s.id.as_str()))
-            .cloned()
-            .unwrap_or_else(|| Rc::new((machine.to_string(), s.id.clone())))
-    }
-
+impl Located {
     pub(super) fn of(&self, (_, s): Entry) -> At {
         let at = std::ptr::from_ref(s);
-        self.ranges
+        self.0
             .iter()
             .enumerate()
             .find(|(_, range)| range.contains(&at))
@@ -650,25 +697,16 @@ impl Located<'_> {
     }
 }
 
-fn locate<'a>(machines: &[MachineSessions], previous: &'a [SideRow]) -> Located<'a> {
-    // rows share immutable identities across redraws, without copying their strings.
-    let mut keys = HashMap::with_capacity(previous.len());
-    keys.extend(previous.iter().filter_map(|row| {
-        let Side::Session { key, .. } = &row.side else {
-            return None;
-        };
-        Some(((key.0.as_str(), key.1.as_str()), Rc::clone(key)))
-    }));
-    Located {
-        keys,
-        ranges: machines
+fn locate(machines: &[MachineSessions]) -> Located {
+    Located(
+        machines
             .iter()
             .map(|m| match &m.sessions {
                 Ok(sessions) => sessions.as_ptr_range(),
                 Err(_) => std::ptr::null()..std::ptr::null(),
             })
             .collect(),
-    }
+    )
 }
 
 pub(super) fn toggle<T: Eq + Hash>(set: &mut HashSet<T>, key: T) {
@@ -833,11 +871,14 @@ mod ordering_tests {
                     item_ix,
                     offset_in_item: px(7.),
                 });
-                root.machines.as_mut().unwrap()[0]
+                // a new listing, in another order, replaces the old one.
+                let mut machines = root.machines.clone();
+                machines.as_mut().unwrap()[0]
                     .sessions
                     .as_mut()
                     .unwrap()
                     .rotate_right(1);
+                root.replace_listing(machines);
                 let rows = root.side_rows(None).0;
                 root.splice_side(rows);
                 let top = root.sidebar_list.logical_scroll_top();
@@ -848,39 +889,6 @@ mod ordering_tests {
                 assert_eq!(top.offset_in_item, px(7.), "the partial row stays in place");
             }
         });
-    }
-
-    #[test]
-    fn redraw_reuses_session_identities_without_confusing_machines() {
-        let retained: Vec<_> = ["mac", "gcp"]
-            .into_iter()
-            .map(|machine| Rc::new((machine.to_string(), "same-id".to_string())))
-            .collect();
-        let previous: Vec<_> = retained
-            .iter()
-            .map(|key| {
-                SideRow::new(
-                    2. * INDENT,
-                    Side::Session {
-                        key: Rc::clone(key),
-                        at: (0, 0),
-                        kids: 0,
-                        unfolded: false,
-                        parent_gone: false,
-                    },
-                )
-            })
-            .collect();
-        let locations = locate(&[], &previous);
-        let info = session("same-id", "host/alpha", 10, 0);
-        for key in &retained {
-            assert!(Rc::ptr_eq(&locations.key((&key.0, &info)), key));
-        }
-        let first = locations.key(("new-machine", &info));
-        // an identity may be reallocated after disappearing from the visible rows.
-        let again = locate(&[], &[]).key(("new-machine", &info));
-        assert_eq!(first, again);
-        assert!(!Rc::ptr_eq(&first, &again));
     }
 
     #[test]

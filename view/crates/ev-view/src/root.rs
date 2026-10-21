@@ -109,6 +109,9 @@ pub struct Root {
     /// The lists whose archived sessions or projects the reader asked
     /// to see.
     archives: HashSet<Archive>,
+    /// The conversation at the top of the sidebar when a listing replaced
+    /// the one its rows address, for the next splice to find again.
+    side_anchor: Option<sidebar::SideAnchor>,
     /// The titles of the listed sessions by id, for the open session's
     /// links: built once per listing, not once per session opened.
     titles: Option<Rc<HashMap<String, String>>>,
@@ -234,7 +237,7 @@ impl Root {
                 crate::perf::startup_frame("sessions drawn");
             }
         }
-        self.machines = update;
+        self.replace_listing(update);
         self.titles = None;
         self.tell_voice(cx);
         self.follow_notifications(cx);
@@ -322,6 +325,7 @@ impl Root {
             unfolded: HashSet::new(),
             archives: HashSet::new(),
             titles: None,
+            side_anchor: None,
             side: Vec::new(),
             sidebar_list: ListState::new(0, ListAlignment::Top, px(200.)),
             scroll_to: None,
