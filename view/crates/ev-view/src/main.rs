@@ -163,6 +163,8 @@ fn open_window(open: Option<root::OpenTarget>, settings_only: bool) {
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-,", settings::OpenSettings, None),
                 KeyBinding::new("cmd-j", root::NextNeedingYou, None),
+                KeyBinding::new("ctrl-tab", root::NextTab, None),
+                KeyBinding::new("ctrl-shift-tab", root::PreviousTab, None),
                 KeyBinding::new("cmd-shift-c", session::ToggleChanges, None),
                 KeyBinding::new("cmd-shift-i", layout::ToggleInspector, None),
                 KeyBinding::new("cmd-shift-v", voice::ToggleVoice, None),
@@ -229,10 +231,11 @@ fn menus() -> Vec<Menu> {
         },
         Menu {
             name: "Go".into(),
-            items: vec![MenuItem::action(
-                "Next Session Needing You",
-                root::NextNeedingYou,
-            )],
+            items: vec![
+                MenuItem::action("Next Session Needing You", root::NextNeedingYou),
+                MenuItem::action("Next Tab", root::NextTab),
+                MenuItem::action("Previous Tab", root::PreviousTab),
+            ],
         },
     ]
 }

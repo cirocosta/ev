@@ -25,14 +25,11 @@ impl SessionView {
         let all_folded = self.folds.open.is_empty() && self.transcript.turns().next().is_some();
         cards::window_bar("session-bar", cx)
             .child(crumbs.debug_selector(|| "bar-crumbs".into()))
-            .children(self.transcript.state.session.fork.as_ref().map(|fork| {
-                let source = fork.session.clone();
-                cards::clickable("fork-source").ml_2().text_xs().text_color(theme::muted())
-                    .child("Fork; shared files")
-                    .tooltip(|_, cx| cx.new(|_| cards::Tip("Open source conversation. Both sessions use the same directory and files.")).into())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        cx.emit(super::OpenSession { machine: view.machine.clone(), session: source.clone() });
-                    }))
+            .children(self.transcript.state.session.fork.is_some().then(|| {
+                div().ml_1().flex_none().child(
+                    bar_button("fork-source", false, Icon::GitFork, FORKED)
+                        .on_click(cx.listener(|view, _, _, cx| view.open_fork_source(cx))),
+                )
             }))
             .children(running.then(|| self.stop_button(cx)))
             .children(self.has_file().then(|| {
@@ -216,7 +213,19 @@ impl SessionView {
             (true, Some(_)) => TAKE_OVER + 16.,
         };
         let inspector = if inspector_open { 0. } else { BUTTON + 4. };
-        3. * BUTTON + 24. + stop + inspector + if self.has_file() { BUTTON + 4. } else { 0. }
+        let button = |shown: bool| if shown { BUTTON + 4. } else { 0. };
+        let fork = self.transcript.state.session.fork.is_some();
+        3. * BUTTON + 24. + stop + inspector + button(self.has_file()) + button(fork)
+    }
+
+    /// Opens the conversation this one was forked from.
+    fn open_fork_source(&mut self, cx: &mut Context<Self>) {
+        if let Some(fork) = &self.transcript.state.session.fork {
+            cx.emit(super::OpenSession {
+                machine: self.machine.clone(),
+                session: fork.session.clone(),
+            });
+        }
     }
 
     /// Stops the running turn; it names the take-over when another client
@@ -282,6 +291,9 @@ fn named(button: Stateful<Div>, id: &'static str, label: &'static str) -> Statef
         .debug_selector(move || id.into())
         .tooltip(move |_, cx| cx.new(|_| cards::Tip(label)).into())
 }
+
+/// The fork marker's tooltip: forking copies history, never files.
+const FORKED: &str = "Forked conversation: open the original. Both use the same files.";
 
 /// About how wide a bar button is: its 13 px icon and padding.
 const BUTTON: f32 = 29.;

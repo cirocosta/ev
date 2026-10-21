@@ -137,7 +137,7 @@ impl Root {
         self.notice = None;
         let key = (machine, id);
         let session = self.ensure_tab(key.clone(), client, cx);
-        self.tab_reveal = Some(key);
+        self.show_tab(&key);
         self.session = Some(session);
         self.mark_shown(cx);
         self.sync_label(cx);
@@ -155,6 +155,7 @@ impl Root {
     ) -> Entity<SessionView> {
         if !self.tabs.contains(&key) {
             self.tabs.push(key.clone());
+            self.trim_tabs(&key, cx);
         }
         let (machine, id) = key.clone();
         let session = self
@@ -237,10 +238,7 @@ impl Root {
         if active {
             self.open_new(request, cx);
             self.composer_focus = self.session.as_ref().map(Entity::entity_id);
-        } else if let Some(client) = self
-            .client(&request.machine)
-            .or_else(|| self.clients.borrow().get(&request.machine).cloned())
-        {
+        } else if let Some(client) = self.client_for(&request.machine) {
             self.ensure_tab(
                 (request.machine.clone(), request.session.clone()),
                 client,

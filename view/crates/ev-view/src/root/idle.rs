@@ -972,46 +972,63 @@ fn conversation_tabs_keep_native_controls_clear_and_close_without_selection_bubb
     cx: &mut TestAppContext,
 ) {
     let (root, cx) = window(cx, listing((5..25).map(session)), false);
+    let open = |root: &mut Root, id: usize, cx: &mut Context<Root>| {
+        let key: super::Key = ("mac".into(), format!("{id:032x}"));
+        let (_, rx) = async_channel::unbounded();
+        let view = cx.new(|cx| {
+            SessionView::with_feed(
+                key.0.clone(),
+                key.1.clone(),
+                crate::bench_client(),
+                root.clients.clone(),
+                rx,
+                cx,
+            )
+        });
+        root.retained.insert(key.clone(), view);
+        root.select(key.0, key.1, crate::bench_client(), cx);
+    };
+    // the strip shows with its first tab; later ones scroll into view.
+    root.update(cx, |root, cx| open(root, 5, cx));
+    cx.update(|window, cx| window.draw(cx).clear());
     root.update(cx, |root, cx| {
-        for id in 5..25 {
-            let key: super::Key = ("mac".into(), format!("{id:032x}"));
-            let (_, rx) = async_channel::unbounded();
-            let view = cx.new(|cx| {
-                SessionView::with_feed(
-                    key.0.clone(),
-                    key.1.clone(),
-                    crate::bench_client(),
-                    root.clients.clone(),
-                    rx,
-                    cx,
-                )
-            });
-            root.retained.insert(key.clone(), view);
-            root.select(key.0, key.1, crate::bench_client(), cx);
+        for id in 6..25 {
+            open(root, id, cx);
         }
         crate::layout::Panes::toggle_sidebar(cx);
     });
     cx.run_until_parked();
-    // scrolling a new strip waits for its first laid-out viewport.
     for _ in 0..3 {
         cx.executor().advance_clock(Duration::from_millis(16));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
     }
+    // opening more than the cap closes the tabs used longest ago.
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.tabs.len(), super::tabs::MAX_TABS);
+        assert_eq!(root.tabs[0], ("mac".into(), format!("{:032x}", 13)));
+        assert_eq!(root.retained.len(), super::tabs::MAX_TABS);
+    });
+    // a cached strip records debug bounds only on frames that draw it.
+    let strip = root.read_with(cx, |root, _| root.tab_view.clone().unwrap());
+    for _ in 0..2 {
+        strip.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
     let strip = cx.debug_bounds("conversation-tabs").unwrap();
     let toggle = cx.debug_bounds("sidebar-toggle").unwrap();
     assert_eq!(strip.top(), gpui::px(0.));
-    let last = cx.debug_bounds("conversation-tab-19").unwrap();
+    let last = cx.debug_bounds("conversation-tab-11").unwrap();
     assert!(
         last.left() >= toggle.right(),
         "tabs must not cover native controls"
     );
     assert!(last.right() <= strip.right(), "selection scrolls into view");
-    let close = cx.debug_bounds("close-conversation-tab-19").unwrap();
+    let close = cx.debug_bounds("close-conversation-tab-11").unwrap();
     cx.simulate_click(close.center(), Modifiers::default());
     cx.run_until_parked();
     root.read_with(cx, |root, _| {
-        assert_eq!(root.tabs.len(), 19);
+        assert_eq!(root.tabs.len(), super::tabs::MAX_TABS - 1);
         assert_eq!(root.selected, Some(("mac".into(), format!("{:032x}", 23))));
         assert!(
             root.listed(&("mac".into(), format!("{:032x}", 24)))

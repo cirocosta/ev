@@ -54,7 +54,7 @@ use sidebar::{Archive, Group, SideRow};
 /// A session by machine name and id.
 type Key = (String, String);
 
-actions!(ev_view, [NextNeedingYou]);
+actions!(ev_view, [NextNeedingYou, NextTab, PreviousTab]);
 
 pub struct Root {
     pub focus: FocusHandle,
@@ -81,7 +81,8 @@ pub struct Root {
     tabs: Vec<Key>,
     tab_view: Option<Entity<tabs::Strip>>,
     tab_scroll: gpui::ScrollHandle,
-    tab_reveal: Option<Key>,
+    /// Open conversations, the one used last at the end.
+    tab_used: Vec<Key>,
     /// The page shown instead of a session, and what the root hears
     /// from it.
     page: Option<Page>,
@@ -307,7 +308,7 @@ impl Root {
             tabs: Vec::new(),
             tab_view: None,
             tab_scroll: gpui::ScrollHandle::new(),
-            tab_reveal: None,
+            tab_used: Vec::new(),
             page: None,
             page_events: Vec::new(),
             routine_folds: routines::Folds::default(),

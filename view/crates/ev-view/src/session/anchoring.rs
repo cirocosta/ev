@@ -396,7 +396,7 @@ impl SessionView {
         view: &Entity<Self>,
     ) -> AnyElement {
         let full = self.folds.full.contains(&key);
-        self.fork_card(
+        self.with_fork(
             key,
             comments::review_prompt(ix, key, review, text, full, view),
             view,

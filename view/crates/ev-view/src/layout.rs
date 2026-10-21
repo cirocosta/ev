@@ -21,6 +21,17 @@ pub const SIDEBAR: f32 = 272.;
 const SIDEBAR_NARROWEST: f32 = 200.;
 const SIDEBAR_WIDEST: f32 = 480.;
 
+thread_local! {
+    /// Whether the conversation tabs hold the window's top left, so the
+    /// bars below them leave no room for its controls.
+    static TABS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Notes whether the conversation tabs show, and whether that changed.
+pub fn show_tabs(shown: bool) -> bool {
+    TABS.replace(shown) != shown
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Panes {
@@ -97,7 +108,7 @@ impl Panes {
     /// lights and the sidebar toggle: room only while the sidebar is
     /// hidden, since the sidebar holds them otherwise.
     pub fn chrome_inset(cx: &App) -> f32 {
-        if Self::of(cx).sidebar_open {
+        if Self::of(cx).sidebar_open || TABS.get() {
             0.
         } else {
             crate::theme::CHROME
