@@ -342,8 +342,10 @@ pub struct Settings {
 /// Text a client submitted, with the id the client chose for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
+    /// The compaction-paused turn this input resumes; only this viewer's
+    /// own inputs carry it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resume: Option<String>,
+    pub resume: Option<Box<str>>,
     pub id: String,
     pub text: String,
     pub mode: String,
@@ -979,13 +981,27 @@ pub struct Reply {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct TurnEnd {
     #[serde(default)]
-    pub reason: String,
+    pub reason: EndReason,
     pub id: String,
     pub status: String,
     #[serde(default)]
     pub error: String,
     #[serde(default)]
     pub usage: Usage,
+}
+
+/// Why a turn ended in a way that needs its own recovery; reasons from
+/// newer servers read as `Other`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EndReason {
+    #[default]
+    None,
+    /// The summary of earlier messages failed; history is kept and the
+    /// session waits for a person.
+    Compaction,
+    #[serde(other)]
+    Other,
 }
 
 /// Tokens of one model call or of several; the cached input and the
@@ -1030,8 +1046,9 @@ pub struct Compact {
 /// What a running turn is doing, such as "responding".
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Status {
+    /// Boxed: rare, and live frames would otherwise grow every event.
     #[serde(default)]
-    pub compaction: Option<CompactionProgress>,
+    pub compaction: Option<Box<CompactionProgress>>,
     #[serde(default)]
     pub activity: String,
 }

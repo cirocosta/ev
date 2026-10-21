@@ -2,7 +2,8 @@
 
 use ev_protocol::{CompactionProgress, Input};
 use gpui::{
-    Context, Entity, IntoElement, ParentElement, Render, Styled, Task, Window, div, prelude::*, px,
+    Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Task, Window, div,
+    prelude::*, px,
 };
 
 use super::{Connection, SessionView};
@@ -48,7 +49,6 @@ impl Render for Elapsed {
 fn phase(progress: &CompactionProgress) -> String {
     let attempt = progress.attempt.clamp(1, 4);
     let phase = match progress.phase.as_str() {
-        "waiting" => "Waiting for the model",
         "retrying" => "Waiting to retry",
         _ => "Summarizing earlier messages",
     };
@@ -124,7 +124,6 @@ impl SessionView {
             && state.turn.is_none()
             && state.approval.is_none()
             && state.question.is_none()
-            && self.takes().is_none()
             && self.sending.is_empty()
     }
 
@@ -132,7 +131,7 @@ impl SessionView {
         if turn
             .end
             .as_ref()
-            .is_none_or(|(_, end)| end.reason != "compaction")
+            .is_none_or(|(_, end)| end.reason != ev_protocol::EndReason::Compaction)
         {
             return 0;
         }
@@ -155,15 +154,17 @@ impl SessionView {
         }
         let input = Input {
             id: turn.clone(),
-            resume: Some(turn),
+            resume: Some(turn.into()),
             text: "Continue from where you stopped.".into(),
             mode: ev_protocol::STEER.into(),
             ..Input::default()
         };
         self.sending.push(input.clone());
         let sent = input.clone();
+        // the button says when it takes control.
+        let claim = self.takes().is_some();
         self.run(
-            false,
+            claim,
             move |client, session| client.submit(session, &sent),
             move |view, result, cx| {
                 if let Err(err) = result {
@@ -185,64 +186,72 @@ impl SessionView {
         turn: &ev_protocol::Turn,
         view: &Entity<Self>,
     ) -> gpui::AnyElement {
-        let error = turn
-            .end
-            .as_ref()
-            .map(|(_, end)| end.error.clone())
-            .unwrap_or_default();
+        let error = turn.end.as_ref().map_or("", |(_, end)| end.error.as_str());
+        // the title says what failed; the detail is why.
+        let detail = error.strip_prefix("compaction failed: ").unwrap_or(error);
+        let paused = self.transcript.state.compaction_paused.as_deref() == Some(turn.id.as_str());
         let mut block = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1p5()
             .min_w_0()
             .max_w(px(theme::MEASURE))
             .text_sm()
-            .child(div().text_color(theme::danger()).child(
-                if self.transcript.state.compaction_paused.as_deref() == Some(turn.id.as_str()) {
-                    "Compaction paused"
-                } else {
-                    "Compaction failed"
-                },
-            ))
+            .child(
+                div()
+                    .text_color(theme::danger())
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(if paused {
+                        "Compaction paused"
+                    } else {
+                        "Compaction failed"
+                    }),
+            )
             .child(
                 div()
                     .id("compaction-error")
                     .debug_selector(|| "compaction-error".into())
                     .whitespace_normal()
-                    .text_color(theme::danger())
-                    .child(error),
+                    .text_color(theme::muted())
+                    .child(SharedString::from(detail.to_string())),
             )
-            .child(div().whitespace_normal().text_color(theme::muted()).child(
-                if self.transcript.state.compaction_paused.as_deref() == Some(turn.id.as_str()) {
-                    "Your history is preserved. Resume to try again, or send a new message."
-                } else {
-                    "Earlier messages and tool results remain in this conversation."
-                },
-            ));
-        if self.transcript.state.compaction_paused.as_deref() == Some(turn.id.as_str()) {
-            let enabled = self.can_resume_compaction(&turn.id);
-            let pending = self
-                .sending
-                .iter()
-                .any(|input| input.resume.as_deref() == Some(turn.id.as_str()));
-            let view = view.clone();
-            block = block.child(
-                div().child(
-                    crate::notify::button(
-                        "compaction-resume".into(),
-                        if pending { "Resuming..." } else { "Resume" },
-                        false,
-                        false,
-                    )
-                    .debug_selector(|| "compaction-resume".into())
-                    .when(!enabled, |button| button.opacity(0.5).cursor_default())
-                    .when(enabled, |button| {
-                        button.on_click(move |_, _, cx| view.update(cx, Self::resume_compaction))
+            .child(
+                div()
+                    .whitespace_normal()
+                    .text_color(theme::muted())
+                    .child(if paused {
+                        "Your history is preserved. Resume to try again, or send a new message."
+                    } else {
+                        "Earlier messages and tool results remain in this conversation."
                     }),
-                ),
             );
+        if paused {
+            block = block.child(self.resume_button(&turn.id, view));
         }
         block.child(cards::turn_end(turn)).into_any_element()
+    }
+
+    /// Resume, spelled out as a take-over when another client has control.
+    fn resume_button(&self, turn: &str, view: &Entity<Self>) -> gpui::Div {
+        let enabled = self.can_resume_compaction(turn);
+        let pending = self
+            .sending
+            .iter()
+            .any(|input| input.resume.as_deref() == Some(turn));
+        let label = match (pending, self.takes()) {
+            (true, _) => "Resuming...",
+            (false, Some(_)) => "Take control and resume",
+            (false, None) => "Resume",
+        };
+        let view = view.clone();
+        div().mt_1().flex().child(
+            crate::notify::button("compaction-resume".into(), label, true, false)
+                .debug_selector(|| "compaction-resume".into())
+                .when(!enabled, |button| button.opacity(0.5).cursor_default())
+                .when(enabled, |button| {
+                    button.on_click(move |_, _, cx| view.update(cx, Self::resume_compaction))
+                }),
+        )
     }
 }
 

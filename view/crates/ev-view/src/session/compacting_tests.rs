@@ -467,12 +467,13 @@ fn resume_is_stable_deduplicated_and_preserves_the_draft() {
 }
 
 #[test]
-fn resume_respects_connection_control_and_new_human_input() {
+fn resume_respects_connection_and_new_human_input() {
     with_session(|view, cx| {
         pause(view, cx);
+        // another client's control is taken by the click, as Stop does.
         view.steering.set_controller("other-client".into());
-        view.resume_compaction(cx);
-        assert_eq!(view.sending, [] as [Input; 0]);
+        assert!(view.takes().is_some());
+        assert!(view.can_resume_compaction("t"));
         view.steering.set_controller(String::new());
         view.apply(vec![Followed::Signal(Signal::Lost("offline".into()))], cx);
         view.resume_compaction(cx);

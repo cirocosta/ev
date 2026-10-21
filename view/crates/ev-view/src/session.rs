@@ -119,7 +119,7 @@ pub struct SessionView {
     /// The last observed SVG completion, for async transcript reflow.
     svg_revision: Cell<u64>,
     activity: String,
-    compaction: Option<ev_protocol::CompactionProgress>,
+    compaction: Option<Box<ev_protocol::CompactionProgress>>,
     compaction_clock: Option<Entity<compaction::Elapsed>>,
     connection: Connection,
     folds: Folds,
