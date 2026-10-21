@@ -1,34 +1,32 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally; editor.type, editor.scroll, editor.visual_block, editor.block_delete, editor.block_undo and editor.block_redo re-recorded at load 2.53 after 13/20 px editor type (29% more rows in view; at the old metrics the frame allocates as before); model.update.open re-recorded at load 1.93 after diff line counts are cached across layouts (PR #232; f6b0545 counted every unbuilt diff again on each layout); mcp cases added provisionally (load 2.3); instructions (median per sample on the drawing thread, fewest of 3 runs at loads 2.5-13) recorded for every case at 7a3e897 when the instruction gate came in (counts hardly move with load); explorer.file_type added provisionally (load 20) when file edits stopped redrawing every pane; session.settle added provisionally (load 6-20): the frame in which a streamed answer lands lays it out whole; window.resize_answers added provisionally (load 6-20): an answer in view is laid out whole at each width; explorer.scroll and explorer.badges re-recorded provisionally (load 4-6) after the explorer reuses its flattened rows until the tree changes; transcript.scroll, markdown.scroll, window.scroll, diff.scroll and images.scroll re-recorded quiet (load 2.9) after their wheel step redraws only the transcript's pane, as a real wheel does (the bar, inspector and box were drawn again on every step, ~30% of those frames); session.settle_25k, session.settle_300k, session.open_300k and window.resize_300k added provisionally (load 3-5), and session.settle and window.resize_answers re-recorded provisionally, after answers are laid out over frames at guessed heights; session.settle_300k, window.resize_300k and window.resize_answers re-recorded provisionally (load 1.9), and markdown.scroll's counts, after frames build only the answer blocks they lay out; notify.question.maximum and sidebar.question.context added provisionally (load 36) with question context disclosures; svg.production cases added provisionally (load 23) with static SVG visuals; sidebar counts re-recorded when Projects gained its New directory session row (+32 allocations per sidebar frame); window.switch counts re-recorded (+4% allocations, +3-7% instructions) when a switch also draws the conversation tabs, and transcript.fork_hover added provisionally (load 10), with conversation tabs and forks; counts of the transcript, scroll, resize, stream, settle, session.first_frame and comment.toggle cases re-recorded when each transcript row lost a wrapper div (round 11); counts of session.settle_300k, session.open_300k, window.resize_300k, window.resize_answers and markdown.scroll re-recorded when texts reserved for unbuilt answer blocks stopped allocating a layout each, and again when they share one builder; counts of the sidebar cases with session rows and window.switch re-recorded when a sidebar session row lost its inner flex row; counts of mcp.collapsed, mcp.pending, transcript.scroll, transcript.toggle and window.scroll re-recorded when a folded call card became a block, and with goal.audit and the mcp cases again when call lines lost the wrappers around their mark and disclosure icons; counts of diff.scroll, the changes cases and comment.toggle re-recorded when diff lines took their row id instead of a boxed child id; counts of the settle, scroll, resize, markdown.scroll and mcp.collapsed/pending cases re-recorded when comment anchors without a button stopped taking a layout node; counts of sidebar.folded and the processes cases re-recorded when chevrons lost their wrapper divs, and explorer.scroll and explorer.badges when explorer rows lost their chevron column div",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally; editor.type, editor.scroll, editor.visual_block, editor.block_delete, editor.block_undo and editor.block_redo re-recorded at load 2.53 after 13/20 px editor type (29% more rows in view; at the old metrics the frame allocates as before); model.update.open re-recorded at load 1.93 after diff line counts are cached across layouts (PR #232; f6b0545 counted every unbuilt diff again on each layout); mcp cases added provisionally (load 2.3); instructions (median per sample on the drawing thread, fewest of 3 runs at loads 2.5-13) recorded for every case at 7a3e897 when the instruction gate came in (counts hardly move with load); explorer.file_type added provisionally (load 20) when file edits stopped redrawing every pane; session.settle added provisionally (load 6-20): the frame in which a streamed answer lands lays it out whole; window.resize_answers added provisionally (load 6-20): an answer in view is laid out whole at each width; explorer.scroll and explorer.badges re-recorded provisionally (load 4-6) after the explorer reuses its flattened rows until the tree changes; transcript.scroll, markdown.scroll, window.scroll, diff.scroll and images.scroll re-recorded quiet (load 2.9) after their wheel step redraws only the transcript's pane, as a real wheel does (the bar, inspector and box were drawn again on every step, ~30% of those frames); session.settle_25k, session.settle_300k, session.open_300k and window.resize_300k added provisionally (load 3-5), and session.settle and window.resize_answers re-recorded provisionally, after answers are laid out over frames at guessed heights; session.settle_300k, window.resize_300k and window.resize_answers re-recorded provisionally (load 1.9), and markdown.scroll's counts, after frames build only the answer blocks they lay out; notify.question.maximum and sidebar.question.context added provisionally (load 36) with question context disclosures; svg.production cases added provisionally (load 23) with static SVG visuals; sidebar counts re-recorded when Projects gained its New directory session row (+32 allocations per sidebar frame); window.switch counts re-recorded (+4% allocations, +3-7% instructions) when a switch also draws the conversation tabs, and transcript.fork_hover added provisionally (load 10), with conversation tabs and forks; counts of the transcript, scroll, resize, stream, settle, session.first_frame and comment.toggle cases re-recorded when each transcript row lost a wrapper div (round 11); counts of session.settle_300k, session.open_300k, window.resize_300k, window.resize_answers and markdown.scroll re-recorded when texts reserved for unbuilt answer blocks stopped allocating a layout each, and again when they share one builder; counts of the sidebar cases with session rows and window.switch re-recorded when a sidebar session row lost its inner flex row; counts of mcp.collapsed, mcp.pending, transcript.scroll, transcript.toggle and window.scroll re-recorded when a folded call card became a block, and with goal.audit and the mcp cases again when call lines lost the wrappers around their mark and disclosure icons; counts of diff.scroll, the changes cases and comment.toggle re-recorded when diff lines took their row id instead of a boxed child id; counts of the settle, scroll, resize, markdown.scroll and mcp.collapsed/pending cases re-recorded when comment anchors without a button stopped taking a layout node; counts of sidebar.folded and the processes cases re-recorded when chevrons lost their wrapper divs, and explorer.scroll and explorer.badges when explorer rows lost their chevron column div; transcript.scroll, transcript.toggle, window.scroll, window.switch, the window.resize cases, markdown.scroll, diff.scroll, images.scroll, session.stream, the session.settle cases, session.open_300k, comment.toggle, the changes and mcp cases, sidebar.thousand, sidebar.scroll, sidebar.folded, sidebar.open, sidebar.card, sidebar.placing, sidebar.routines, explorer.scroll, explorer.badges, the processes cases with rows and goal.audit re-recorded quiet (load 1.5) at the end of round 11",
   "cases": {
     "changes.open": {
-      "p50_us": 2731,
-      "p95_us": 4779,
-      "p99_us": 0,
-      "max_us": 4779,
+      "p50_us": 1438,
+      "p95_us": 2845,
+      "p99_us": 2845,
+      "max_us": 2845,
       "samples": 5,
       "allocs": 4054,
-      "instructions": 15977471,
-      "provisional": true
+      "instructions": 16045659
     },
     "changes.step": {
-      "p50_us": 2810,
-      "p95_us": 3268,
-      "p99_us": 0,
-      "max_us": 4683,
+      "p50_us": 1720,
+      "p95_us": 2149,
+      "p99_us": 2371,
+      "max_us": 2999,
       "samples": 120,
       "allocs": 4664,
-      "instructions": 19979674,
-      "provisional": true
+      "instructions": 20051812
     },
     "comment.toggle": {
-      "p50_us": 2400,
-      "p95_us": 2523,
-      "p99_us": 0,
-      "max_us": 2826,
+      "p50_us": 1458,
+      "p95_us": 1491,
+      "p99_us": 1531,
+      "max_us": 1973,
       "samples": 120,
-      "allocs": 2806,
-      "instructions": 19439172
+      "allocs": 2792,
+      "instructions": 19256414
     },
     "composer.type": {
       "p50_us": 395,
@@ -148,13 +146,13 @@
       "instructions": 1597037
     },
     "diff.scroll": {
-      "p50_us": 938,
-      "p95_us": 973,
-      "p99_us": 1096,
-      "max_us": 1116,
+      "p50_us": 788,
+      "p95_us": 818,
+      "p99_us": 843,
+      "max_us": 890,
       "samples": 200,
-      "allocs": 1328,
-      "instructions": 8860853
+      "allocs": 1314,
+      "instructions": 8815990
     },
     "editor.block_change": {
       "p50_us": 4447,
@@ -229,14 +227,13 @@
       "instructions": 4815742
     },
     "explorer.badges": {
-      "p50_us": 1074,
-      "p95_us": 1111,
-      "p99_us": 1179,
-      "max_us": 1181,
+      "p50_us": 1035,
+      "p95_us": 1069,
+      "p99_us": 1101,
+      "max_us": 1174,
       "samples": 200,
       "allocs": 2869,
-      "instructions": 13157030,
-      "provisional": true
+      "instructions": 13190772
     },
     "explorer.file_type": {
       "p50_us": 606,
@@ -259,24 +256,22 @@
       "provisional": true
     },
     "explorer.scroll": {
-      "p50_us": 899,
-      "p95_us": 931,
-      "p99_us": 974,
-      "max_us": 1012,
+      "p50_us": 873,
+      "p95_us": 902,
+      "p99_us": 937,
+      "max_us": 1013,
       "samples": 200,
       "allocs": 2481,
-      "instructions": 11294650,
-      "provisional": true
+      "instructions": 11322465
     },
     "goal.audit": {
-      "p50_us": 1615,
-      "p95_us": 1876,
-      "p99_us": 0,
-      "max_us": 4165,
+      "p50_us": 1207,
+      "p95_us": 1366,
+      "p99_us": 3514,
+      "max_us": 3514,
       "samples": 40,
-      "allocs": 3178,
-      "instructions": 13540292,
-      "provisional": true
+      "allocs": 3037,
+      "instructions": 13437379
     },
     "images.chip": {
       "p50_us": 658,
@@ -289,13 +284,13 @@
       "provisional": true
     },
     "images.scroll": {
-      "p50_us": 399,
-      "p95_us": 508,
-      "p99_us": 563,
-      "max_us": 570,
+      "p50_us": 306,
+      "p95_us": 400,
+      "p99_us": 434,
+      "max_us": 441,
       "samples": 200,
-      "allocs": 953,
-      "instructions": 3852720
+      "allocs": 921,
+      "instructions": 3772373
     },
     "inspector.scroll": {
       "p50_us": 6946,
@@ -318,13 +313,13 @@
       "provisional": true
     },
     "markdown.scroll": {
-      "p50_us": 956,
-      "p95_us": 1896,
-      "p99_us": 3227,
-      "max_us": 4518,
+      "p50_us": 554,
+      "p95_us": 1651,
+      "p99_us": 2850,
+      "max_us": 4443,
       "samples": 200,
-      "allocs": 1625,
-      "instructions": 7160167
+      "allocs": 1617,
+      "instructions": 7125244
     },
     "markdown.stream": {
       "p50_us": 0,
@@ -336,34 +331,31 @@
       "instructions": 22335
     },
     "mcp.collapsed": {
-      "p50_us": 733,
-      "p95_us": 757,
-      "p99_us": 794,
-      "max_us": 794,
+      "p50_us": 333,
+      "p95_us": 346,
+      "p99_us": 378,
+      "max_us": 378,
       "samples": 61,
-      "allocs": 905,
-      "instructions": 4128720,
-      "provisional": true
+      "allocs": 897,
+      "instructions": 4111988
     },
     "mcp.expanded": {
-      "p50_us": 978,
-      "p95_us": 1012,
-      "p99_us": 1043,
-      "max_us": 1043,
+      "p50_us": 624,
+      "p95_us": 668,
+      "p99_us": 673,
+      "max_us": 673,
       "samples": 61,
-      "allocs": 1198,
-      "instructions": 8661485,
-      "provisional": true
+      "allocs": 1189,
+      "instructions": 8619997
     },
     "mcp.pending": {
-      "p50_us": 848,
-      "p95_us": 878,
-      "p99_us": 925,
-      "max_us": 925,
+      "p50_us": 411,
+      "p95_us": 425,
+      "p99_us": 471,
+      "max_us": 471,
       "samples": 61,
-      "allocs": 1106,
-      "instructions": 5026249,
-      "provisional": true
+      "allocs": 1098,
+      "instructions": 4996617
     },
     "memory.first_frame": {
       "p50_us": 11949,
@@ -510,14 +502,13 @@
       "provisional": true
     },
     "processes.collapsed": {
-      "p50_us": 171,
-      "p95_us": 178,
-      "p99_us": 189,
-      "max_us": 189,
+      "p50_us": 165,
+      "p95_us": 172,
+      "p99_us": 185,
+      "max_us": 185,
       "samples": 60,
       "allocs": 473,
-      "instructions": 2072032,
-      "provisional": true
+      "instructions": 2075250
     },
     "processes.empty": {
       "p50_us": 19,
@@ -530,44 +521,40 @@
       "provisional": true
     },
     "processes.expanded": {
-      "p50_us": 373,
-      "p95_us": 392,
-      "p99_us": 414,
-      "max_us": 414,
+      "p50_us": 368,
+      "p95_us": 388,
+      "p99_us": 391,
+      "max_us": 391,
       "samples": 60,
       "allocs": 939,
-      "instructions": 4440827,
-      "provisional": true
+      "instructions": 4414647
     },
     "processes.narrow": {
-      "p50_us": 135,
-      "p95_us": 142,
-      "p99_us": 154,
-      "max_us": 154,
+      "p50_us": 128,
+      "p95_us": 132,
+      "p99_us": 147,
+      "max_us": 147,
       "samples": 60,
       "allocs": 473,
-      "instructions": 1703579,
-      "provisional": true
+      "instructions": 1699654
     },
     "processes.narrow_empty": {
       "p50_us": 19,
-      "p95_us": 19,
-      "p99_us": 21,
-      "max_us": 21,
+      "p95_us": 20,
+      "p99_us": 22,
+      "max_us": 22,
       "samples": 60,
       "allocs": 52,
-      "instructions": 247296,
-      "provisional": true
+      "instructions": 247085
     },
     "processes.narrow_expanded": {
-      "p50_us": 293,
-      "p95_us": 310,
-      "p99_us": 319,
-      "max_us": 319,
+      "p50_us": 290,
+      "p95_us": 303,
+      "p99_us": 309,
+      "max_us": 309,
       "samples": 60,
       "allocs": 939,
-      "instructions": 3656804,
-      "provisional": true
+      "instructions": 3659192
     },
     "refs.stream": {
       "p50_us": 1,
@@ -627,14 +614,13 @@
       "instructions": 91766882
     },
     "session.open_300k": {
-      "p50_us": 25918,
-      "p95_us": 26924,
-      "p99_us": 26924,
-      "max_us": 26924,
+      "p50_us": 23900,
+      "p95_us": 25128,
+      "p99_us": 25128,
+      "max_us": 25128,
       "samples": 5,
-      "allocs": 64177,
-      "instructions": 236030609,
-      "provisional": true
+      "allocs": 64152,
+      "instructions": 234811701
     },
     "session.rename": {
       "p50_us": 1244,
@@ -656,52 +642,49 @@
       "instructions": 124540503
     },
     "session.settle": {
-      "p50_us": 2570,
-      "p95_us": 2630,
-      "p99_us": 2630,
-      "max_us": 2630,
+      "p50_us": 1722,
+      "p95_us": 1889,
+      "p99_us": 1889,
+      "max_us": 1889,
       "samples": 12,
-      "allocs": 7204,
-      "instructions": 20484095,
-      "provisional": true
+      "allocs": 7203,
+      "instructions": 20525014
     },
     "session.settle_25k": {
-      "p50_us": 4582,
-      "p95_us": 6710,
-      "p99_us": 6742,
-      "max_us": 6742,
+      "p50_us": 4410,
+      "p95_us": 6419,
+      "p99_us": 6466,
+      "max_us": 6466,
       "samples": 48,
-      "allocs": 3613,
-      "instructions": 69966775,
-      "provisional": true
+      "allocs": 3612,
+      "instructions": 69959312
     },
     "session.settle_300k": {
-      "p50_us": 6359,
-      "p95_us": 6821,
-      "p99_us": 15080,
-      "max_us": 15151,
+      "p50_us": 5293,
+      "p95_us": 5632,
+      "p99_us": 12567,
+      "max_us": 12741,
       "samples": 188,
-      "allocs": 7725,
-      "instructions": 75028734,
-      "provisional": true
+      "allocs": 7724,
+      "instructions": 74991954
     },
     "session.stream": {
-      "p50_us": 965,
-      "p95_us": 1022,
-      "p99_us": 0,
-      "max_us": 2824,
+      "p50_us": 604,
+      "p95_us": 698,
+      "p99_us": 750,
+      "max_us": 2567,
       "samples": 416,
-      "allocs": 1515,
-      "instructions": 7254307
+      "allocs": 1494,
+      "instructions": 7232683
     },
     "sidebar.card": {
-      "p50_us": 1235,
-      "p95_us": 1276,
-      "p99_us": 0,
-      "max_us": 1868,
+      "p50_us": 1036,
+      "p95_us": 1077,
+      "p99_us": 1696,
+      "max_us": 1696,
       "samples": 60,
-      "allocs": 3392,
-      "instructions": 13363479
+      "allocs": 3357,
+      "instructions": 13259963
     },
     "sidebar.first_frame": {
       "p50_us": 8236,
@@ -713,13 +696,13 @@
       "instructions": 67094782
     },
     "sidebar.folded": {
-      "p50_us": 811,
-      "p95_us": 847,
-      "p99_us": 0,
-      "max_us": 899,
+      "p50_us": 718,
+      "p95_us": 748,
+      "p99_us": 812,
+      "max_us": 812,
       "samples": 60,
       "allocs": 2387,
-      "instructions": 9044557
+      "instructions": 9094821
     },
     "sidebar.halo": {
       "p50_us": 149,
@@ -731,23 +714,22 @@
       "instructions": 1923652
     },
     "sidebar.open": {
-      "p50_us": 956,
-      "p95_us": 999,
-      "p99_us": 0,
-      "max_us": 1041,
+      "p50_us": 679,
+      "p95_us": 699,
+      "p99_us": 760,
+      "max_us": 760,
       "samples": 60,
-      "allocs": 2758,
-      "instructions": 8898816
+      "allocs": 2723,
+      "instructions": 8768496
     },
     "sidebar.placing": {
-      "p50_us": 1177,
-      "p95_us": 1238,
-      "p99_us": 0,
-      "max_us": 1577,
+      "p50_us": 909,
+      "p95_us": 950,
+      "p99_us": 1273,
+      "max_us": 1273,
       "samples": 60,
-      "allocs": 3176,
-      "instructions": 11868388,
-      "provisional": true
+      "allocs": 3141,
+      "instructions": 11740751
     },
     "sidebar.question.context": {
       "p50_us": 2553,
@@ -770,33 +752,31 @@
       "provisional": true
     },
     "sidebar.routines": {
-      "p50_us": 1099,
-      "p95_us": 1152,
-      "p99_us": 0,
-      "max_us": 1185,
+      "p50_us": 702,
+      "p95_us": 735,
+      "p99_us": 796,
+      "max_us": 796,
       "samples": 60,
-      "allocs": 2806,
-      "instructions": 9128862,
-      "provisional": true
+      "allocs": 2771,
+      "instructions": 9004319
     },
     "sidebar.scroll": {
-      "p50_us": 1072,
-      "p95_us": 1162,
-      "p99_us": 0,
-      "max_us": 1221,
+      "p50_us": 706,
+      "p95_us": 748,
+      "p99_us": 777,
+      "max_us": 777,
       "samples": 100,
-      "allocs": 2735,
-      "instructions": 9154815
+      "allocs": 2712,
+      "instructions": 9079095
     },
     "sidebar.thousand": {
-      "p50_us": 1564,
-      "p95_us": 1738,
-      "p99_us": 0,
-      "max_us": 2004,
+      "p50_us": 800,
+      "p95_us": 829,
+      "p99_us": 896,
+      "max_us": 896,
       "samples": 60,
-      "allocs": 2861,
-      "instructions": 10438511,
-      "provisional": true
+      "allocs": 2835,
+      "instructions": 10318177
     },
     "svg.production.cached_panel": {
       "p50_us": 56,
@@ -926,22 +906,22 @@
       "provisional": true
     },
     "transcript.scroll": {
-      "p50_us": 709,
-      "p95_us": 736,
-      "p99_us": 767,
-      "max_us": 816,
+      "p50_us": 532,
+      "p95_us": 554,
+      "p99_us": 573,
+      "max_us": 629,
       "samples": 200,
-      "allocs": 1342,
-      "instructions": 6311536
+      "allocs": 1326,
+      "instructions": 6259067
     },
     "transcript.toggle": {
-      "p50_us": 1166,
-      "p95_us": 1217,
-      "p99_us": 0,
-      "max_us": 1524,
+      "p50_us": 897,
+      "p95_us": 928,
+      "p99_us": 1061,
+      "max_us": 1061,
       "samples": 100,
-      "allocs": 2798,
-      "instructions": 10735385
+      "allocs": 2717,
+      "instructions": 10530477
     },
     "voice.level": {
       "p50_us": 166,
@@ -984,52 +964,49 @@
       "provisional": true
     },
     "window.resize": {
-      "p50_us": 2582,
-      "p95_us": 2829,
-      "p99_us": 0,
-      "max_us": 3115,
+      "p50_us": 2018,
+      "p95_us": 2095,
+      "p99_us": 2559,
+      "max_us": 2559,
       "samples": 100,
-      "allocs": 6714,
-      "instructions": 26712150,
-      "provisional": true
+      "allocs": 6693,
+      "instructions": 26775024
     },
     "window.resize_300k": {
-      "p50_us": 2339,
-      "p95_us": 2557,
-      "p99_us": 3487,
-      "max_us": 3487,
+      "p50_us": 1278,
+      "p95_us": 1354,
+      "p99_us": 1608,
+      "max_us": 1608,
       "samples": 100,
-      "allocs": 2229,
-      "instructions": 16534021,
-      "provisional": true
+      "allocs": 2224,
+      "instructions": 16535753
     },
     "window.resize_answers": {
-      "p50_us": 1435,
-      "p95_us": 1480,
-      "p99_us": 1575,
-      "max_us": 1575,
+      "p50_us": 1037,
+      "p95_us": 1089,
+      "p99_us": 1187,
+      "max_us": 1187,
       "samples": 100,
-      "allocs": 2956,
-      "instructions": 12551421,
-      "provisional": true
+      "allocs": 2950,
+      "instructions": 12589113
     },
     "window.scroll": {
-      "p50_us": 919,
-      "p95_us": 946,
-      "p99_us": 1034,
-      "max_us": 1034,
+      "p50_us": 700,
+      "p95_us": 725,
+      "p99_us": 818,
+      "max_us": 818,
       "samples": 100,
-      "allocs": 1473,
-      "instructions": 8093947
+      "allocs": 1457,
+      "instructions": 8050394
     },
     "window.switch": {
-      "p50_us": 4276,
-      "p95_us": 7708,
-      "p99_us": 0,
-      "max_us": 7708,
+      "p50_us": 3832,
+      "p95_us": 6333,
+      "p99_us": 6333,
+      "max_us": 6333,
       "samples": 10,
-      "allocs": 7404,
-      "instructions": 29196564
+      "allocs": 7073,
+      "instructions": 28036621
     },
     "window.type": {
       "p50_us": 653,
