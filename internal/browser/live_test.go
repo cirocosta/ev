@@ -9,9 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"regexp"
-	"slices"
+	stdruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -26,9 +25,9 @@ const fixturePage = `<!doctype html><title>ev browser fixture</title>
 
 func liveBrowser(t *testing.T) (*Browser, []string, *httptest.Server) {
 	t.Helper()
-	binary := os.Getenv("EV_BROWSER_TEST_BIN")
+	binary := os.Getenv("EV_BROWSER_TEST_CHROME")
 	if binary == "" {
-		t.Skip("set EV_BROWSER_TEST_BIN to the pinned native executable for live browser tests")
+		t.Skip("set EV_BROWSER_TEST_CHROME to an installed Chrome executable for live tests")
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -41,7 +40,7 @@ func liveBrowser(t *testing.T) (*Browser, []string, *httptest.Server) {
 			t.Error(err)
 		}
 	})
-	return b, append(os.Environ(), "EV_BROWSER_BIN="+binary), server
+	return b, append(os.Environ(), "EV_BROWSER_CHROME="+binary), server
 }
 
 func liveAction(t *testing.T, b *Browser, env []string, args string) Observation {
@@ -156,6 +155,34 @@ func TestBrowserLiveWorkflow(t *testing.T) {
 	}
 }
 
+func TestBrowserLiveMacPrivateHome(t *testing.T) {
+	if stdruntime.GOOS != "darwin" {
+		t.Skip("macOS keychain isolation")
+	}
+	b, _, server := liveBrowser(t)
+	env := []string{
+		"EV_BROWSER_CHROME=" + os.Getenv("EV_BROWSER_TEST_CHROME"),
+		"PATH=/usr/bin:/bin",
+		"HOME=" + t.TempDir(),
+		"TMPDIR=" + t.TempDir(),
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	for _, r := range []Request{
+		{Action: "open", URL: server.URL},
+		{Action: "click", Selector: "#save"},
+		{Action: "reload"},
+	} {
+		o, err := b.Run(ctx, t.TempDir(), env, r)
+		if err != nil {
+			t.Fatalf("%s with an empty private HOME: %v", r.Action, err)
+		}
+		if !strings.Contains(o.Text, "Frontend fixture") {
+			t.Fatalf("%s snapshot: %s", r.Action, o.Text)
+		}
+	}
+}
+
 func liveTabIDs(t *testing.T, b *Browser, env []string) []string {
 	t.Helper()
 	var data struct {
@@ -172,97 +199,4 @@ func liveTabIDs(t *testing.T, b *Browser, env []string) []string {
 		ids = append(ids, tab.TabID)
 	}
 	return ids
-}
-
-func TestBrowserLiveTransportPerformance(t *testing.T) {
-	if testing.Short() {
-		t.Skip("transport measurements are opt-in, non-short checks")
-	}
-	b, env, server := liveBrowser(t)
-	liveAction(t, b, env, fmt.Sprintf(`{"action":"open","url":%q,"snapshot":false}`, server.URL))
-	// the CLI may restart a daemon when its launch settings differ. measure
-	// an independent warm browser, never let it take over ev's owned daemon.
-	cliDir, err := os.MkdirTemp("/tmp", "ev-cli-perf-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cliEnv := runtimeEnv(env, cliDir)
-	cliEnv = slices.DeleteFunc(
-		cliEnv,
-		func(s string) bool { return strings.HasPrefix(s, "AGENT_BROWSER_DAEMON=") },
-	)
-	binary := os.Getenv("EV_BROWSER_TEST_BIN")
-	workdir := t.TempDir()
-	runCLI := func(ctx context.Context, args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, binary, args...)
-		cmd.Env, cmd.Dir = cliEnv, workdir
-		return cmd.CombinedOutput()
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if out, err := runCLI(ctx, "--json", "close"); err != nil {
-			t.Errorf("close independent CLI browser: %v: %s (retained %s)", err, out, cliDir)
-			return
-		}
-		// close acknowledges browser cleanup before the daemon's final exit.
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if _, err := os.Stat(cliDir + "/browser.pid"); os.IsNotExist(err) {
-				if err := os.RemoveAll(cliDir); err != nil {
-					t.Error(err)
-				}
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		t.Errorf("CLI daemon did not exit; retained %s", cliDir)
-	})
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	out, err := runCLI(ctx, "--json", "open", server.URL)
-	cancel()
-	if err != nil {
-		t.Fatalf("warm independent CLI: %v: %s", err, out)
-	}
-	for _, work := range []struct {
-		name    string
-		command map[string]any
-		args    []string
-	}{
-		{"read", map[string]any{"action": "gettext", "selector": "#result"}, []string{"--json", "get", "text", "#result"}},
-		{"snapshot", Request{Action: "snapshot"}.command(), []string{"--json", "snapshot", "-d", "8"}},
-	} {
-		t.Run(work.name, func(t *testing.T) {
-			var direct, cli []time.Duration
-			for range 30 {
-				start := time.Now()
-				if _, err := b.runtime.request(t.Context(), work.command); err != nil {
-					t.Fatal(err)
-				}
-				direct = append(direct, time.Since(start))
-				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-				start = time.Now()
-				out, err := runCLI(ctx, work.args...)
-				cancel()
-				if err != nil {
-					t.Fatalf("CLI: %v: %s", err, out)
-				}
-				cli = append(cli, time.Since(start))
-			}
-			slices.Sort(direct)
-			slices.Sort(cli)
-			t.Logf(
-				"30 interleaved warm calls, direct p50=%s p95=%s; native CLI p50=%s p95=%s",
-				direct[15],
-				direct[28],
-				cli[15],
-				cli[28],
-			)
-			if direct[28] >= cli[28] {
-				t.Fatalf(
-					"direct transport did not beat per-action CLI p95; investigate before delivery",
-				)
-			}
-		})
-	}
 }
