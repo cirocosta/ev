@@ -339,8 +339,8 @@ pub fn user(
     };
     let mut bubble = div()
         .max_w(relative(0.9))
-        .px(px(10.))
-        .py(px(5.))
+        .px_3p5()
+        .py_2p5()
         .rounded(px(8.))
         .text_size(px(theme::SMALL))
         .bg(theme::bubble())

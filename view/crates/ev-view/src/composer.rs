@@ -475,7 +475,7 @@ fn footer(
         .when(!empty, |b| b.on_click(send));
     div()
         .w_full()
-        .mt_1p5()
+        .mt_2()
         .flex()
         .items_center()
         .text_xs()
@@ -520,7 +520,7 @@ pub fn field(editor: &Entity<Editor>) -> gpui::Div {
             div()
                 .flex()
                 .items_start()
-                .py_2()
+                .py_3()
                 .child(div().h(px(22.)).flex().items_center().child(icons::icon(
                     Icon::ChevronRight,
                     14.,
@@ -546,7 +546,7 @@ pub fn center(column: gpui::Div) -> AnyElement {
         .flex()
         .justify_center()
         .px_6()
-        .pt_2()
+        .pt_3()
         .pb_4()
         .child(column)
         .into_any_element()

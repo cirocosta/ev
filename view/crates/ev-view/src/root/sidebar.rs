@@ -490,7 +490,10 @@ impl Root {
 }
 
 /// The sidebar's padding on each side of its rows.
-pub(super) const SIDE_PAD: f32 = 8.;
+pub(super) const SIDE_PAD: f32 = 12.;
+
+/// keep the main navigation targets consistent across row types.
+pub(super) const ROW_HEIGHT: f32 = 32.;
 
 /// Where a row's text starts, past its padding.
 const ROW_INSET: f32 = 8.;

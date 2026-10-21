@@ -76,10 +76,10 @@ impl Section<'_> {
         if open {
             section.child(
                 div()
-                    .pt_0p5()
+                    .pt_1p5()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap_1p5()
                     .text_size(px(13.))
                     .children(rows()),
             )
@@ -201,10 +201,10 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
     let summary = d.summary;
     let mut body = div()
         .px_5()
-        .pb_6()
+        .pb_8()
         .flex()
         .flex_col()
-        .gap_4()
+        .gap_5()
         .child(section.make("Title", None, || {
             metadata(Field::Title, Some(&d.title), d.naming, view)
         }))

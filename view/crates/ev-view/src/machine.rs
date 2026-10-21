@@ -507,7 +507,7 @@ impl Render for MachineView {
             div()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap_4()
                 .child(projects::heading("Memory", String::new()))
                 .child(div().text_sm().child(self.memory.clone())),
         );

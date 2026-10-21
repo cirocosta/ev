@@ -97,7 +97,7 @@ pub fn section(
     cx: &mut Context<MachineView>,
 ) -> Div {
     let total = count(sessions);
-    let body = div().min_w_0().flex().flex_col().gap_3().child(heading(
+    let body = div().min_w_0().flex().flex_col().gap_4().child(heading(
         "Running commands",
         if total == 0 {
             String::new()

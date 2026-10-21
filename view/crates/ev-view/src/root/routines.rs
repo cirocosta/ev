@@ -130,7 +130,8 @@ impl Root {
         .flex()
         .items_start()
         .px_2()
-        .py_1()
+        .py_1p5()
+        .min_h(px(super::sidebar::ROW_HEIGHT))
         .rounded_md()
         .hover(|row| row.bg(theme::hover()))
         .on_click(cx.listener(move |root, _, _, cx| {
