@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -228,14 +227,13 @@ func (m *Manager) Search(ctx context.Context, query string) ([]Match, error) {
 		return nil, err
 	}
 	documents := []searchDocument{}
-	browse := strings.TrimSpace(query) == ""
 	for _, name := range m.names() {
 		p := m.peers[name]
 		if err := m.ready(ctx, p); err != nil {
 			p.last = err
 			continue
 		}
-		documents = append(documents, searchDocuments(name, p.tools, browse)...)
+		documents = append(documents, searchDocuments(name, p.tools)...)
 	}
 	return searchMatches(documents, query), ctx.Err()
 }

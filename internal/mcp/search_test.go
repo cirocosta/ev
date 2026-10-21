@@ -228,8 +228,8 @@ func TestSearchLengthNormalization(t *testing.T) {
 
 func TestSearchRepeatedQueryTerms(t *testing.T) {
 	documents := []searchDocument{
-		{match: Match{RemoteName: "a"}, terms: map[string]int{"target": 2}, length: 2},
-		{match: Match{RemoteName: "b"}, terms: map[string]int{"target": 1}, length: 1},
+		{match: Match{RemoteName: "a", Description: "target target"}},
+		{match: Match{RemoteName: "b", Description: "target"}},
 	}
 	once := rankDocuments(append([]searchDocument(nil), documents...), "target")
 	twice := rankDocuments(append([]searchDocument(nil), documents...), "target target")
@@ -252,8 +252,8 @@ func TestSearchPropertyShapes(t *testing.T) {
 	for _, properties := range []string{"null", "[]", `"ignored"`, `{}`} {
 		t.Run(properties, func(t *testing.T) {
 			raw := json.RawMessage(`{"type":"object","properties":` + properties + `}`)
-			if got := searchProperties(raw); got != "" {
-				t.Fatalf("properties = %q", got)
+			if got := searchProperties(raw); len(got) != 0 {
+				t.Fatalf("properties = %v", got)
 			}
 		})
 	}
@@ -319,7 +319,7 @@ func BenchmarkSearchCatalogs(b *testing.B) {
 			for b.Loop() {
 				documents := []searchDocument{}
 				for _, server := range []string{"aaa", "bbb", "ccc", "ddd"} {
-					documents = append(documents, searchDocuments(server, tools, query == "")...)
+					documents = append(documents, searchDocuments(server, tools)...)
 				}
 				if got := searchMatches(documents, query); len(got) == 0 {
 					b.Fatal("no matches")
