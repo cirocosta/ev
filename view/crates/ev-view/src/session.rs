@@ -7,7 +7,7 @@ use std::rc::Rc;
 use ev_client::Client;
 use ev_protocol::{Input, Streamed, Transcript};
 use gpui::{
-    AnyElement, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths, IntoElement,
+    AnyElement, AnyView, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths, IntoElement,
     ListAlignment, ListState, ParentElement, Pixels, Render, Styled, Subscription, Task, Window,
     div, prelude::*, px,
 };
@@ -109,6 +109,8 @@ pub struct SessionView {
     /// The bar, the transcript and the inspector, drawn as views of
     /// their own.
     panes: pane::Panes,
+    /// the window owns navigation; this view only places its strip.
+    tab_strip: Option<AnyView>,
     /// Whether the last row is in view, so that new rows keep it there.
     at_tail: Rc<Cell<bool>>,
     /// The move answer columns ask of the list, to keep the reader's
@@ -312,6 +314,7 @@ impl SessionView {
             rows: Vec::new(),
             list,
             panes,
+            tab_strip: None,
             at_tail,
             shift: Rc::default(),
             svg_revision: Cell::new(0),
@@ -510,8 +513,10 @@ impl SessionView {
                         pane.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::bubble()))
                     })
                     .child(bar)
+                    .children(self.tab_strip.as_ref().map(pane::tab_strip))
                     .child(
                         div()
+                            .debug_selector(|| "session-body".into())
                             .flex()
                             .flex_col()
                             .flex_1()

@@ -15,9 +15,6 @@ impl Render for Root {
         crate::perf::frame_start();
         let _trace = crate::perf::span(c"root");
         theme::set_appearance(window.appearance());
-        if crate::layout::show_tabs(!self.settings.visible && !self.tabs.is_empty()) {
-            self.redraw_bars(cx);
-        }
         self.prepare_settings(window, cx);
         self.focus_pending_composer(window, cx);
         let main = self.conversation_pane(window, cx);
@@ -111,38 +108,15 @@ impl Render for Root {
 }
 
 impl Root {
-    /// Draws the cached page or session again, whose top bar left room for
-    /// the window's controls before the tabs took them, or the reverse.
-    fn redraw_bars(&self, cx: &mut Context<Self>) {
-        if let Some(settings) = &self.settings.view {
-            let app: &mut gpui::App = cx;
-            app.notify(settings.entity_id());
-        }
-        let shown = match (&self.page, &self.session) {
-            (Some(page), _) => Some(page.view().entity_id()),
-            (None, Some(session)) => Some(session.entity_id()),
-            (None, None) => None,
-        };
-        if let Some(id) = shown {
-            let app: &mut gpui::App = cx;
-            app.notify(id);
-        }
-    }
-
     fn conversation_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let view = self.main_view();
-        if self.settings.visible || self.tabs.is_empty() {
-            return main_pane(view).h_full().into_any_element();
+        if !self.settings.visible
+            && self.page.is_none()
+            && let Some(session) = self.session.clone()
+        {
+            let tabs = (self.tabs.len() > 1).then(|| self.tab_strip_view(window, cx));
+            session.update(cx, |view, cx| view.set_tab_strip(tabs, cx));
         }
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(self.cached_tab_strip(window, cx))
-            .child(main_pane(view))
-            .into_any_element()
+        main_pane(self.main_view()).h_full().into_any_element()
     }
 
     fn main_view(&self) -> AnyElement {

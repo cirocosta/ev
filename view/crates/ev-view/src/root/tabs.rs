@@ -8,8 +8,8 @@ use crate::{
     theme,
 };
 use gpui::{
-    AnyView, Context, IntoElement, ParentElement, Render, StyleRefinement, Styled, WeakEntity,
-    Window, div, prelude::*, px,
+    AnyView, Context, IntoElement, ParentElement, Render, Styled, WeakEntity, Window, div,
+    prelude::*, px,
 };
 
 /// How many conversations stay open: opening another closes the one used
@@ -42,12 +42,8 @@ impl Render for Strip {
 }
 
 impl Root {
-    pub(super) fn cached_tab_strip(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let shown = self.tabs_shown(window, cx);
+    pub(super) fn tab_strip_view(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyView {
+        let shown = self.tabs_shown(window);
         let view = self
             .tab_view
             .get_or_insert_with(|| {
@@ -66,23 +62,14 @@ impl Root {
                 cx.notify();
             });
         }
-        let mut style = StyleRefinement::default();
-        style.size.width = Some(gpui::relative(1.).into());
-        style.min_size.width = Some(px(0.).into());
-        style.size.height = Some(px(theme::BAR).into());
-        style.flex_shrink = Some(0.);
-        AnyView::from(view).cached(style).into_any_element()
+        AnyView::from(view)
     }
 
     /// A digest of everything the strip draws, so that other root frames
     /// leave it cached without keeping a copy.
-    fn tabs_shown(&self, window: &Window, cx: &Context<Self>) -> u64 {
+    fn tabs_shown(&self, window: &Window) -> u64 {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
-        crate::layout::Panes::sidebar_width(cx)
-            .to_bits()
-            .hash(&mut hash);
         (window.appearance() as u8).hash(&mut hash);
-        self.many_machines().hash(&mut hash);
         self.selected.hash(&mut hash);
         for key in &self.tabs {
             key.hash(&mut hash);
@@ -90,10 +77,6 @@ impl Root {
             self.tab_mark(key).hash(&mut hash);
         }
         hash.finish()
-    }
-
-    fn many_machines(&self) -> bool {
-        self.machines.as_ref().is_ok_and(|m| m.len() > 1)
     }
 
     fn tab_title<'a>(&'a self, key: &'a Key) -> &'a str {
@@ -111,24 +94,23 @@ impl Root {
     }
 
     pub(super) fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let machines = self.many_machines();
+        let root = cx.entity().downgrade();
         crate::cards::drag_region("conversation-tabs")
             .debug_selector(|| "conversation-tabs".into())
             .flex()
             .items_center()
-            .h(px(theme::BAR))
+            .h(px(theme::TABS))
             .w_full()
             .flex_shrink_0()
             .min_w_0()
-            .px_3()
-            .border_b_1()
-            .border_color(theme::border())
-            // the traffic lights and the sidebar toggle sit at its left.
-            .when(crate::layout::Panes::sidebar_width(cx) == 0., |strip| {
-                strip.pl(px(theme::CHROME + 16.))
-            })
+            .bg(theme::ground())
+            .px_2()
             .child(
                 div()
+                    .on_children_prepainted(move |_, _, cx| {
+                        // wait for the viewport, then invalidate outside this draw.
+                        let _ = root.update(cx, Root::reveal_tab);
+                    })
                     .id("conversation-tabs-scroll")
                     .flex()
                     .items_center()
@@ -142,7 +124,7 @@ impl Root {
                         self.tabs
                             .iter()
                             .enumerate()
-                            .map(|(index, key)| self.conversation_tab(index, key, machines, cx)),
+                            .map(|(index, key)| self.conversation_tab(index, key, cx)),
                     ),
             )
     }
@@ -151,11 +133,13 @@ impl Root {
         &self,
         index: usize,
         key: &Key,
-        machines: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let selected = self.selected.as_ref() == Some(key);
         let (select, close) = (key.clone(), key.clone());
+        let title = self.tab_title(key).to_owned();
+        let hint = format!("{} ({})", title, key.0);
+        let mark = self.tab_mark(key);
         div()
             .id(crate::cards::hashed("conversation-tab", key))
             .debug_selector(move || format!("conversation-tab-{index}"))
@@ -163,44 +147,35 @@ impl Root {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(28.))
+            .h_full()
             // a fixed width: text measured before flexing would lose its ellipsis.
             .w(px(TAB))
-            .pl_1()
-            .pr_0p5()
-            .rounded_md()
-            .text_size(px(theme::SMALL))
+            .px_2()
+            .gap_1()
+            .border_b_1()
+            .border_color(if selected {
+                theme::muted()
+            } else {
+                gpui::transparent_black().into()
+            })
+            .text_size(px(12.))
             .text_color(if selected {
                 theme::text()
             } else {
                 theme::muted()
             })
-            .when(selected, |tab| tab.bg(theme::selected()))
-            .when(!selected, |tab| tab.hover(|tab| tab.bg(theme::hover())))
+            .hover(|tab| tab.bg(theme::hover()))
             .cursor_pointer()
             .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
             })
             .on_click(cx.listener(move |root, _, _, cx| root.select_tab(&select, cx)))
-            .child(crate::attention::dot(self.tab_mark(key), None))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(self.tab_title(key).to_owned()),
-            )
-            .when(machines, |tab| {
-                tab.child(
-                    div()
-                        .flex_none()
-                        .ml_1p5()
-                        .text_xs()
-                        .text_color(theme::faint())
-                        .child(key.0.clone()),
-                )
+            .tooltip(move |_, cx| cx.new(|_| TabHint(hint.clone())).into())
+            .when(mark != crate::attention::Mark::Quiet, |tab| {
+                tab.child(crate::attention::dot(mark, None))
             })
+            .child(div().flex_1().min_w_0().truncate().child(title))
             .child(
                 div()
                     .id(crate::cards::hashed("close-conversation-tab", key))
@@ -212,11 +187,8 @@ impl Root {
                     .ml_1()
                     .size(px(20.))
                     .rounded_sm()
-                    .when(!selected, |button| {
-                        button
-                            .opacity(0.)
-                            .group_hover("conversation-tab", |button| button.opacity(1.))
-                    })
+                    .opacity(0.)
+                    .group_hover("conversation-tab", |button| button.opacity(1.))
                     .hover(|button| button.opacity(1.).bg(theme::hover()))
                     .tooltip(|_, cx| {
                         cx.new(|_| crate::cards::Tip("Close tab (keeps the conversation)"))
@@ -252,8 +224,22 @@ impl Root {
     pub(super) fn show_tab(&mut self, key: &Key) {
         self.tab_used.retain(|used| used != key);
         self.tab_used.push(key.clone());
-        if let Some(index) = self.tabs.iter().position(|tab| tab == key) {
+        self.tab_reveal = Some(key.clone());
+    }
+
+    fn reveal_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.tab_reveal.take() else {
+            return;
+        };
+        if self.selected.as_ref() == Some(&key)
+            && let Some(index) = self.tabs.iter().position(|tab| tab == &key)
+            && let Some(strip) = self.tab_view.as_ref().map(gpui::Entity::downgrade)
+        {
             self.tab_scroll.scroll_to_item(index);
+            // notifying during prepaint cannot schedule the next display frame.
+            cx.defer(move |cx| {
+                let _ = strip.update(cx, |_, cx| cx.notify());
+            });
         }
     }
 
@@ -326,6 +312,21 @@ impl Root {
             Some(next) => self.select_tab(&next, cx),
             None => self.sync_focus(cx),
         }
+    }
+}
+
+struct TabHint(String);
+
+impl Render for TabHint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(theme::raised())
+            .text_xs()
+            .text_color(theme::text())
+            .child(self.0.clone())
     }
 }
 
