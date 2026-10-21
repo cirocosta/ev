@@ -51,6 +51,8 @@ Parsing and rasterization run on background workers only when a visual enters
 layout. Source mode starts no SVG work. Prepared images retain their identity
 across frames and resize without rerasterization. The image fits the transcript
 width and a maximum height of 600 logical pixels, preserving its aspect ratio.
+When a prepared image replaces its placeholder, a transcript following the tail
+stays at the bottom. Completion does not move a reader who has scrolled away.
 It is not an animated or interactive vector canvas.
 
 The renderer targets up to 2x intrinsic size, capped at 1600 pixels per side and
@@ -104,8 +106,10 @@ counts.
 
 ### Measured choice
 
-On an Apple M2 running macOS 15.6.1, a release build produced these p95 CPU
-times in milliseconds across five measured rounds on October 20, 2026.
+On an Apple M4 Pro running macOS 26.7, a release build produced these CPU
+times in milliseconds on October 20, 2026. Each result is the best round's p95
+from five measured rounds of 100 samples, after warm-up. The M2/macOS 15.6.1
+note printed by the harness identifies the saved baseline, not the test host.
 Alternative raster sizes were 640 x 240, 960 x 560, and 1120 x 720 pixels.
 
 | Operation | Small diagram | Medium chart | Complex illustration |
@@ -117,16 +121,47 @@ Alternative raster sizes were 640 x 240, 960 x 560, and 1120 x 720 pixels.
 | PNG encode and decode | 0.446 | 1.792 | 5.647 |
 | Reused-tree raster and BGRA frame | 0.418 | 1.343 | 13.491 |
 | Cached-image frame | 0.001 | 0.001 | 0.001 |
-| Production preparation at capped 2x size | 1.461 | 4.103 | 26.328 |
 
 These measurements favor rasterizing once on a worker, converting directly to
 BGRA, and retaining the image. Keeping a parsed tree saves some preparation
 work but still leaves a 13.491 ms complex frame if rasterization repeats.
-The production cache keeps no parsed tree or encoded PNG. A warm frame drawing
-all three production Markdown panels measured 0.032 ms p95; alternating between
-the visual and Source panels measured 1.603 ms p95.
+The production cache keeps no parsed tree or encoded PNG.
 
-Production preparation includes the security checks and uses larger rasters
-than the alternatives. Fonts are warm in these measurements. Queue wait,
-first-use font initialization, GPU upload, and presentation are not measured
-by the preparation times, so they are not end-to-end first-display latency.
+### Production conversion
+
+The production converter skips arithmetic for opaque and empty pixels. For
+partial alpha, a generated 1 KiB fixed-point table replaces division while
+preserving every output byte. An exhaustive test compares all 65,536
+channel/alpha pairs against the original division, including zero alpha,
+channel order, and saturation.
+
+A same-host A/B/B/A comparison used identical benchmark sources and fixtures,
+changing only the conversion function. Each variant ran twice; the table gives
+the range of their best-round p95s in milliseconds. Production preparation
+includes validation and uses the larger raster sizes shown here.
+
+| Fixture | Raster pixels | Original preparation | Optimized preparation |
+| --- | --- | ---: | ---: |
+| Small diagram | 1280 x 480 | 1.485-1.526 | 0.770-0.787 |
+| Medium chart | 1600 x 933 | 4.177-4.268 | 2.449-2.482 |
+| Complex illustration | 1600 x 1028 | 27.009-27.655 | 24.951-25.351 |
+| Translucent overlay | 1600 x 800 | 13.167-13.352 | 12.100-12.252 |
+
+Allocation counts and allocated bytes were unchanged. The small and medium
+cases retired about 35% and 31% fewer instructions. Complex preparation retired
+about 4% fewer; the translucent case retired about 2% more despite its lower
+CPU time. High host load limits timing confidence. These results are CPU costs,
+not first-display latency guarantees. Cached-panel p95 remained 0.032 ms;
+alternating between visual and Source panels measured 1.577-1.594 ms.
+
+Separate same-size diagnostics found about 24 ms in complex rasterization and
+0.2 ms parsing. Bundled-font database initialization took 0.17-1.35 ms in fresh
+processes, depending on page-cache warmth. Those diagnostics exclude application
+font registration. Neither font preloading nor retaining parsed trees addresses
+the dominant complex raster cost. Lower resolution would trade away sharpness;
+a GPU vector backend would require a separate implementation and measurements.
+
+Fonts are warm in the preparation comparisons. Queue wait, first-use font
+initialization, GPU upload, and presentation are not measured by these times.
+The fixed-panel frame cases do not measure virtual-list scrolling or cache
+misses while scrolling. Those end-to-end costs remain separate validation work.

@@ -353,16 +353,35 @@ fn allowed_attribute(name: &str) -> bool {
     )
 }
 
+// rounding the 16-bit factor up preserves floor(channel * 255 / alpha)
+// for every 8-bit pair, without per-channel division. zero stays zero.
+#[allow(clippy::cast_possible_truncation)] // the index is below 256
+const CHANNEL_FACTORS: [u32; 256] = {
+    let mut factors = [0; 256];
+    let mut alpha = 1;
+    while alpha < 256 {
+        factors[alpha] = (255_u32 << 16).div_ceil(alpha as u32);
+        alpha += 1;
+    }
+    factors
+};
+
 #[allow(clippy::cast_possible_truncation)]
 fn straight_bgra(bytes: &mut [u8]) {
     for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
-        let alpha = u32::from(pixel[3]);
+        // opaque and empty pixels need only a channel swap or clear.
+        match pixel[3] {
+            255 => continue,
+            0 => {
+                pixel.fill(0);
+                continue;
+            }
+            _ => {}
+        }
+        let factor = CHANNEL_FACTORS[usize::from(pixel[3])];
         for channel in &mut pixel[..3] {
-            *channel = (u32::from(*channel) * 255)
-                .checked_div(alpha)
-                .unwrap_or(0)
-                .min(255) as u8;
+            *channel = ((u32::from(*channel) * factor) >> 16).min(255) as u8;
         }
     }
 }
@@ -432,6 +451,32 @@ mod tests {
         ] {
             assert!(prepare(source).is_ok());
         }
+    }
+
+    #[test]
+    fn conversion_preserves_every_channel_and_alpha_pair() {
+        let mut pixels = Vec::new();
+        for alpha in 0..=u8::MAX {
+            for channel in 0..=u8::MAX {
+                pixels.extend_from_slice(&[channel, u8::MAX - channel, channel ^ alpha, alpha]);
+            }
+        }
+        let mut expected = pixels.clone();
+        for pixel in expected.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+            let alpha = u32::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = u8::try_from(
+                    (u32::from(*channel) * 255)
+                        .checked_div(alpha)
+                        .unwrap_or(0)
+                        .min(255),
+                )
+                .unwrap();
+            }
+        }
+        straight_bgra(&mut pixels);
+        assert_eq!(pixels, expected);
     }
 
     #[test]
