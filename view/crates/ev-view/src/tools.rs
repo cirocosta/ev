@@ -170,8 +170,41 @@ pub fn display_hint(item: &ToolCallItem) -> String {
             }
             label
         }
+        "edit_file" | "write_file" => {
+            let label = hint(&item.call);
+            if let Some(line) = item
+                .result
+                .as_ref()
+                .filter(|result| !result.failed && !result.interrupted)
+                .and_then(facts)
+                .and_then(|facts| facts.diff.as_ref())
+                .and_then(first_change)
+            {
+                return format!("{label}:{line}");
+            }
+            label
+        }
         _ => hint(&item.call),
     }
+}
+
+// use the changed line, not the context at the start of a hunk.
+fn first_change(diff: &ev_protocol::DiffFacts) -> Option<u64> {
+    diff.hunks.iter().find_map(|hunk| {
+        let (mut old, mut new) = (hunk.old_start, hunk.new_start);
+        for line in &hunk.lines {
+            match line.as_bytes().first() {
+                Some(b'-') => return (old > 0).then_some(old),
+                Some(b'+') => return (new > 0).then_some(new),
+                Some(b' ') => {
+                    old = old.saturating_add(1);
+                    new = new.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        None
+    })
 }
 
 /// What a session's activity says, with a remote tool named as its calls
@@ -1278,6 +1311,48 @@ mod tests {
             }
         );
         assert_eq!(hint(&call("memory", json!({"text": path}))), path);
+    }
+
+    #[test]
+    fn edit_labels_distinguish_changes_to_the_same_file() {
+        let path = "/work/project/view/highlighting_tests.rs";
+        let mut item = mcp_item("", json!({"path": path}));
+        item.mcp = None;
+        for name in ["edit_file", "write_file"] {
+            item.call.name = name.into();
+            assert_eq!(display_hint(&item), path);
+            for (start, marker, expected) in [(34, '-', 37), (54, '-', 57), (0, '+', 1)] {
+                let lines = if start == 0 {
+                    vec!["+new".to_string()]
+                } else {
+                    vec![
+                        " context".into(),
+                        " context".into(),
+                        " context".into(),
+                        format!("{marker}changed"),
+                    ]
+                };
+                item.result = Some(with_facts(
+                    "edited",
+                    json!({"diff": {
+                        "path": path,
+                        "hunks": [{"old_start": start, "new_start": if start == 0 { 1 } else { start }, "lines": lines}]
+                    }}),
+                ));
+                assert_eq!(display_hint(&item), format!("{path}:{expected}"));
+                assert_eq!(exact_hint(&item.call), path);
+                item.result.as_mut().unwrap().failed = true;
+                assert_eq!(display_hint(&item), path);
+                item.result.as_mut().unwrap().failed = false;
+                item.result.as_mut().unwrap().interrupted = true;
+                assert_eq!(display_hint(&item), path);
+            }
+            item.result = Some(with_facts("edited", json!({"diff": {"hunks": []}})));
+            assert_eq!(display_hint(&item), path);
+            item.result = Some(result("legacy result without facts", false));
+            assert_eq!(display_hint(&item), path);
+            item.result = None;
+        }
     }
 
     #[test]

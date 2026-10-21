@@ -549,7 +549,38 @@ pub fn disclosure(open: bool) -> Div {
 fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
     let arg = div().ml_1().min_w_0().truncate();
     // a fact reads as the model wrote it: its code in mono on a fill.
-    let arg = if name == "memory" {
+    let arg = if matches!(name, "edit_file" | "write_file") {
+        let (directory, file) = hint
+            .rfind('/')
+            .map_or(("", hint.as_str()), |slash| hint.split_at(slash + 1));
+        let (file, location) = file
+            .rfind(':')
+            .filter(|colon| file[colon + 1..].parse::<u64>().is_ok())
+            .map_or((file, ""), |colon| file.split_at(colon));
+        // shrink the directory first, then the basename; keep the line visible.
+        arg.flex()
+            .children((!directory.is_empty()).then(|| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .debug_selector(|| "edit-directory".into())
+                    .child(SharedString::new(directory))
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .debug_selector(|| "edit-filename".into())
+                    .child(SharedString::new(file)),
+            )
+            .children((!location.is_empty()).then(|| {
+                div()
+                    .flex_none()
+                    .debug_selector(|| "edit-location".into())
+                    .child(SharedString::new(location))
+            }))
+    } else if name == "memory" {
         arg.child(crate::markdown::render_text(&crate::markdown::inline(
             &hint,
         )))
@@ -1746,6 +1777,74 @@ pub fn recalled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Context, Render, TestAppContext, Window};
+
+    struct EditLabel(f32, String);
+
+    impl Render for EditLabel {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            call_line("edit-label".into())
+                .w(px(self.0))
+                .debug_selector(|| "edit-header".into())
+                .child(
+                    call_text("edit_file", "Edited", self.1.clone(), theme::muted())
+                        .debug_selector(|| "edit-text".into()),
+                )
+                .children(details(vec![
+                    ("+3".into(), Tone::Added),
+                    ("-1".into(), Tone::Removed),
+                ]))
+                .child(disclosure(true))
+        }
+    }
+
+    #[gpui::test]
+    fn long_edit_paths_keep_the_filename_and_location_visible(cx: &mut TestAppContext) {
+        let path = format!(
+            "/work/{}highlighting_tests.rs:37",
+            "long-directory/".repeat(20)
+        );
+        for (width, path) in [
+            (360., path.clone()),
+            (480., path),
+            (280., format!("/work/{}.rs:37", "long-basename".repeat(20))),
+            (280., format!("{}.rs:37", "long-basename".repeat(20))),
+            (280., "highlighting_tests.rs:37".into()),
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| EditLabel(width, path));
+            cx.update(|window, cx| window.draw(cx).clear());
+            let header = cx.debug_bounds("edit-header").unwrap();
+            let text = cx.debug_bounds("edit-text").unwrap();
+            let file = cx.debug_bounds("edit-filename").unwrap();
+            let location = cx.debug_bounds("edit-location").unwrap();
+            let directory = cx.debug_bounds("edit-directory").unwrap_or_default();
+            assert!(file.size.width > px(100.), "keep the basename readable");
+            if width >= 360. {
+                assert!(
+                    file.size.width > px(160.),
+                    "preserve the whole basename when it fits"
+                );
+                assert!(
+                    directory.size.width > px(1.),
+                    "use spare space for the directory"
+                );
+            }
+            assert!(file.right() <= location.left());
+            assert!(location.size.width > px(15.), "keep the location visible");
+            assert!(
+                location.right() <= text.right(),
+                "location must not be clipped: {location:?}, text {text:?}"
+            );
+            assert!(
+                text.right() < header.right(),
+                "leave room for counts and disclosure"
+            );
+            assert!(
+                directory.size.width < px(200.),
+                "truncate the directory instead"
+            );
+        }
+    }
 
     #[test]
     fn a_long_effect_folds_to_its_first_lines() {
