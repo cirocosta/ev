@@ -100,6 +100,39 @@ func TestRemoveSafety(t *testing.T) {
 	}
 }
 
+func TestRemoveRejectsRedirectedWorktree(t *testing.T) {
+	for _, name := range []string{"file", "untracked"} {
+		t.Run(name, func(t *testing.T) {
+			p, w, commit := fixture(t)
+			ctx := t.Context()
+			recipe := RecipeKey(w, commit)
+			if _, err := p.Select(ctx, w); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Checkout(ctx, w, commit, recipe); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(w.Path, name)
+			const content = "irreplaceable edits"
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// the source has the baseline files, but none of the workspace edits.
+			fixtureGit(t, w.Path, "config", "core.worktree", w.Endpoint)
+			if err := p.PreflightRemove(ctx, w, recipe, false); !errors.Is(err, ErrWorkspaceDirty) {
+				t.Errorf("preflight = %v, want dirty workspace", err)
+			}
+			if err := p.Remove(ctx, w, recipe, false); !errors.Is(err, ErrWorkspaceDirty) {
+				t.Fatalf("remove = %v, want dirty workspace", err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != content {
+				t.Fatalf("workspace data = %q, %v; want %q", data, err, content)
+			}
+		})
+	}
+}
+
 func TestRemoveMissingBinding(t *testing.T) {
 	p, w, commit := fixture(t)
 	ctx := context.Background()
