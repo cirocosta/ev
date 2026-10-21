@@ -9,7 +9,7 @@ mod parse;
 
 use std::collections::HashMap;
 
-pub use parse::{End, Graph, Stroke as LinkStroke};
+pub use parse::{End, Graph, Group, Stroke as LinkStroke};
 
 use crate::draw::{self, room, text_items};
 use crate::label::{self, Label};
@@ -47,6 +47,16 @@ struct View {
 
 /// Lays out and draws a parsed flowchart.
 pub fn draw(graph: &Graph, measure: &dyn Measure) -> Scene {
+    draw_with(graph, measure, compound::layout, draw::group)
+}
+
+/// Shares flowchart shapes, labels, loops and routes with alternate layouts.
+pub(crate) fn draw_with(
+    graph: &Graph,
+    measure: &dyn Measure,
+    layout: impl FnOnce(&mut [CNode], &mut [CEdge], Dir, &Options) -> crate::layout::layered::Size,
+    group: impl Fn(&CNode, &Label, &HashMap<i64, Vec<f64>>) -> (Item, Vec<Item>),
+) -> Scene {
     let groups = graph.groups.len();
     let (views, mut cnodes) = views(graph, measure);
     let sideways: Vec<bool> = (0..cnodes.len())
@@ -67,14 +77,14 @@ pub fn draw(graph: &Graph, measure: &dyn Measure) -> Scene {
         head_room: Marker::Arrow.trim(),
         ..Options::default()
     };
-    let size = compound::layout(&mut cnodes, &mut cedges, graph.dir, &options);
+    let size = layout(&mut cnodes, &mut cedges, graph.dir, &options);
     compound::shift(&mut cnodes, &mut cedges, PAD, PAD);
     let mut scene = Scene {
         width: f32_of((size.width + 2. * PAD).ceil()),
         height: f32_of((size.height + 2. * PAD).ceil()),
         items: Vec::new(),
     };
-    let titles = draw_groups(&cnodes[..groups], &views, &cedges, &mut scene);
+    let titles = draw_groups(&cnodes[..groups], &views, &cedges, &mut scene, group);
     draw_edges(
         graph, &cnodes, &cedges, &views, &sideways, &labels, &mut scene,
     );
@@ -170,7 +180,13 @@ fn edges(
 
 /// Draws the groups' boxes and returns their titles, which go over the
 /// edges.
-fn draw_groups(groups: &[CNode], views: &[View], cedges: &[CEdge], scene: &mut Scene) -> Vec<Item> {
+fn draw_groups(
+    groups: &[CNode],
+    views: &[View],
+    cedges: &[CEdge],
+    scene: &mut Scene,
+    group: impl Fn(&CNode, &Label, &HashMap<i64, Vec<f64>>) -> (Item, Vec<Item>),
+) -> Vec<Item> {
     let crossings = if groups.is_empty() {
         HashMap::new()
     } else {
@@ -181,7 +197,7 @@ fn draw_groups(groups: &[CNode], views: &[View], cedges: &[CEdge], scene: &mut S
         if c.w <= 0. {
             continue;
         }
-        let (frame, title) = draw::group(c, &view.label, &crossings);
+        let (frame, title) = group(c, &view.label, &crossings);
         scene.items.push(frame);
         titles.extend(title);
     }
