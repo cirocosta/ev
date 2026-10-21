@@ -108,15 +108,21 @@ func (s *State) Apply(e Event) error {
 	if s.Delete != nil {
 		return errors.New("session deletion is in progress")
 	}
-	apply, ok := appliers[e.Type]
-	if !ok {
-		return fmt.Errorf("unknown event type %q", e.Type)
-	}
-	if err := apply(s, e); err != nil {
-		return fmt.Errorf("event %d (%s): %w", e.Seq, e.Type, err)
+	// a newer server's event type carries nothing this fold knows: the log
+	// still reads, so a new event needs no API bump.
+	if apply, ok := appliers[e.Type]; ok {
+		if err := apply(s, e); err != nil {
+			return fmt.Errorf("event %d (%s): %w", e.Seq, e.Type, err)
+		}
 	}
 	s.LastSeq = e.Seq
 	return nil
+}
+
+// Known reports whether this fold understands events of type t.
+func Known(t string) bool {
+	_, ok := appliers[t]
+	return ok
 }
 
 // Queue returns the input that is accepted but not yet delivered.
