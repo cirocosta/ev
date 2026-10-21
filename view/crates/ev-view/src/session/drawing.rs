@@ -176,7 +176,8 @@ impl SessionView {
         let body = match row.line {
             DiffLine::Line(line) => {
                 let extra = self.line_extra(ix, row, line, view);
-                diff::row(diff, id, line, row.edge, extra)
+                // one layer per line: its fills and frame skip the bounds tree.
+                cards::layer(diff::row(diff, id, line, row.edge, extra)).into_any_element()
             }
             DiffLine::ShowAll(hidden) => {
                 let view = view.clone();
