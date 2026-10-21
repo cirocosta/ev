@@ -12,11 +12,17 @@ fn color(role: Role) -> &'static str {
     match role {
         Role::Canvas => "#161514",
         Role::Text => "#e8e6e1",
-        Role::Muted => "#9d9990",
+        Role::Muted | Role::TaskDone => "#9d9990",
         Role::Line => "#b4b0a8",
         Role::Surface => "#242321",
         Role::SurfaceAlt => "#2f2d2a",
         Role::Border => "#45423e",
+        Role::Command | Role::Critical => "#ee8f86",
+        Role::Event => "#dca55c",
+        Role::ReadModel => "#86c79a",
+        Role::Processor => "#b39ddb",
+        Role::Task => "#8ab4f8",
+        Role::TaskActive => "#4c8dff",
     }
 }
 
