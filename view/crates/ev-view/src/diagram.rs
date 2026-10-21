@@ -1,22 +1,26 @@
 //! Mermaid diagrams in the transcript. A message's blocks learn whether a
 //! diagram draws when they are parsed; the diagram is laid out once, with
 //! the window's fonts, the first time it is drawn, and every frame after
-//! only paints the cached scene, scaled down to fit the column.
+//! only paints the cached scene, scaled down to fit the column. Its boxes
+//! and text are GPUI's; its lines and shapes are images made on a worker
+//! (`raster`), never GPUI paths.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use ev_mermaid::{Anchor, Diagram, Font, Item, Measure, Paint, Role, Scene, Seg, Stroke, Weight};
+use ev_mermaid::{Anchor, Diagram, Font, Item, Measure, Paint, Role, Scene, Stroke, Weight};
 use gpui::{
-    App, AvailableSpace, BorderStyle, Bounds, DispatchPhase, Element, ElementId, FontWeight,
-    GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, PathBuilder, Pixels, Point,
+    App, AvailableSpace, BorderStyle, Bounds, Corners, DispatchPhase, Element, ElementId,
+    FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Point,
     ScrollWheelEvent, SharedString, Style, TextRun, Window, WindowTextSystem, point, px, quad,
     relative, size,
 };
 
 use crate::theme;
+
+mod raster;
 
 /// Diagrams kept, by their source's hash; past this many the cache starts
 /// over, which costs only a layout per diagram on screen.
@@ -306,9 +310,27 @@ impl Element for Canvas {
             y: f32::from(bounds.origin.y),
             scale,
         };
+        let visible = window.content_mask().bounds.intersect(&bounds);
+        let origin = point(px(at.x), px(at.y));
+        let made = raster::request(hash, scene, scale, origin, visible, window, cx);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            // each run of consecutive paths draws its tiles in its place.
+            let mut tiles = made.tiles.iter().peekable();
+            let (mut run, mut in_run) = (0, false);
             for item in &scene.items {
-                paint_item(item, at, window, cx);
+                if !matches!(item, Item::Path { .. }) {
+                    in_run = false;
+                    paint_item(item, at, window, cx);
+                    continue;
+                }
+                if in_run {
+                    continue;
+                }
+                in_run = true;
+                while let Some((_, tile)) = tiles.next_if(|(r, _)| *r <= run) {
+                    paint_tile(tile, made.per_unit, at, window);
+                }
+                run += 1;
             }
         });
         if overflow > 0. {
@@ -422,18 +444,8 @@ fn paint_item(item: &Item, at: Place, window: &mut Window, cx: &mut App) {
                 style,
             ));
         }
-        Item::Path { segs, fill, stroke } => {
-            if let Some(fill) = fill {
-                paint_path(segs, PathBuilder::fill(), at, paint_color(*fill), window);
-            }
-            if let Some(s) = stroke {
-                let mut builder = PathBuilder::stroke(at.width(*s));
-                if let Some((dash, gap)) = s.dash {
-                    builder = builder.dash_array(&[px(dash * at.scale), px(gap * at.scale)]);
-                }
-                paint_path(segs, builder, at, color(s.role), window);
-            }
-        }
+        // paths are drawn as their run's layer.
+        Item::Path { .. } => {}
         Item::Text {
             x,
             y,
@@ -463,23 +475,32 @@ fn paint_item(item: &Item, at: Place, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn paint_path(segs: &[Seg], builder: PathBuilder, at: Place, color: Hsla, window: &mut Window) {
-    if let Some(path) = build_path(segs, builder, at) {
-        window.paint_path(path, color);
-    }
-}
-
-/// Tessellates a path of a scene where it is painted.
-fn build_path(segs: &[Seg], mut builder: PathBuilder, at: Place) -> Option<gpui::Path<Pixels>> {
-    for seg in segs {
-        match *seg {
-            Seg::Move(p) => builder.move_to(at.point(p)),
-            Seg::Line(p) => builder.line_to(at.point(p)),
-            Seg::Cubic(a, b, p) => builder.cubic_bezier_to(at.point(p), at.point(a), at.point(b)),
-            Seg::Close => builder.close(),
-        }
-    }
-    builder.build().ok()
+/// A tile of a scene drawn at `at`: on whole device pixels when it was
+/// made for this scale, else scaled from the scale it was made for.
+fn paint_tile(layer: &raster::Tile, per_unit: f32, at: Place, window: &mut Window) {
+    let factor = window.scale_factor();
+    // device pixels of the layer per device pixel drawn.
+    let ratio = at.scale * factor / per_unit;
+    #[allow(clippy::cast_precision_loss)]
+    let (x, y, w, h) = (
+        layer.x as f32,
+        layer.y as f32,
+        layer.width as f32,
+        layer.height as f32,
+    );
+    let origin = if (ratio - 1.).abs() < 1. / 256. {
+        point(
+            px(((at.x * factor).round() + x) / factor),
+            px(((at.y * factor).round() + y) / factor),
+        )
+    } else {
+        point(px(at.x + x * ratio / factor), px(at.y + y * ratio / factor))
+    };
+    let bounds = Bounds {
+        origin,
+        size: size(px(w * ratio / factor), px(h * ratio / factor)),
+    };
+    let _ = window.paint_image(bounds, Corners::default(), layer.image.clone(), 0, false);
 }
 
 /// How many diagrams have been laid out, so that a test can tell that
@@ -498,32 +519,17 @@ pub fn scene_of(source: &str, measure: &dyn Measure) -> Option<Rc<Scene>> {
     scene(hash, measure)
 }
 
-/// Tessellates every path of a scene at `scale`, as painting does, and
-/// returns how many it built.
+/// Draws the tiles of a scene at `scale` on a 2x display within a window
+/// of `size`, as a worker does, and returns how many hold pixels.
 #[cfg(feature = "perf")]
-pub fn tessellate(scene: &Scene, scale: f32) -> usize {
-    let at = Place {
-        x: 0.,
-        y: 0.,
-        scale,
-    };
-    let mut built = 0;
-    for item in &scene.items {
-        let Item::Path { segs, fill, stroke } = item else {
-            continue;
-        };
-        if fill.is_some() {
-            built += usize::from(build_path(segs, PathBuilder::fill(), at).is_some());
-        }
-        if let Some(s) = stroke {
-            let mut builder = PathBuilder::stroke(at.width(*s));
-            if let Some((dash, gap)) = s.dash {
-                builder = builder.dash_array(&[px(dash * at.scale), px(gap * at.scale)]);
-            }
-            built += usize::from(build_path(segs, builder, at).is_some());
-        }
-    }
-    built
+pub fn rasterize(scene: &Scene, scale: f32, size: (f32, f32)) -> usize {
+    raster::draw_now(scene, scale, 2., size)
+}
+
+/// Waits for the tiles being made, for perf cases.
+#[cfg(feature = "perf")]
+pub fn settle(cx: &mut App) {
+    raster::settle(cx);
 }
 
 #[cfg(test)]

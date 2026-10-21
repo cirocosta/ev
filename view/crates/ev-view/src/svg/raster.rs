@@ -457,8 +457,10 @@ const CHANNEL_FACTORS: [u32; 256] = {
     factors
 };
 
+/// tiny-skia's premultiplied RGBA, in place, as the straight-alpha BGRA
+/// that GPUI's images take.
 #[allow(clippy::cast_possible_truncation)]
-fn straight_bgra(bytes: &mut [u8]) {
+pub(crate) fn straight_bgra(bytes: &mut [u8]) {
     for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         // opaque and empty pixels need only a channel swap or clear.
