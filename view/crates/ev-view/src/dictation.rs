@@ -65,7 +65,7 @@ enum Signal {
 }
 
 /// Where the helper is, as the supervisor sees it. Each stage has a
-/// backstop past the helper's own limit (10 s to start, 60 s of
+/// backstop past the helper's own limit (10 s to start, 5 min of
 /// recording, 15 s to finish), which reports an error of its own first.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -78,7 +78,7 @@ impl Stage {
     fn limit(self) -> Duration {
         Duration::from_secs(match self {
             Self::Starting => 12,
-            Self::Recording => 62,
+            Self::Recording => 302,
             Self::Finishing => 17,
         })
     }
@@ -399,6 +399,11 @@ mod tests {
         assert_eq!(updates.level, Some(0.));
         assert_eq!(updates.terminal, Some(Ok("final".into())));
     }
+    #[test]
+    fn recording_watchdog_allows_five_minutes() {
+        assert!(Stage::Recording.limit() > Duration::from_secs(300));
+    }
+
     #[test]
     fn shortcut_rejects_repeat_right_option_and_extra_modifiers() {
         let alt = gpui::Modifiers {

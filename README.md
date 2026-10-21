@@ -938,7 +938,7 @@ selection. Leaving the session, moving focus out of the box, or switching
 away from the window also cancels it. Typing and sending are disabled while
 the transcript is changing. A capture or transcription failure restores the
 original draft instead of accepting an incomplete result. Each recording
-is limited to 60 seconds.
+is limited to 5 minutes.
 
 Dictation uses this Mac's microphone and Codex subscription login, even for
 a session on another machine. Run `codex login` if needed, and allow

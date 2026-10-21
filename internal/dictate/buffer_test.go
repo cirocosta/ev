@@ -42,11 +42,11 @@ func TestStartupBufferRetainsAllowedDelayAndPartialTail(t *testing.T) {
 }
 
 func TestFeedStopsAtTheRecordingLimit(t *testing.T) {
-	// audio that native stop delivers after the limit must not push the
-	// stream past the service's 60 s cap, which fails the whole dictation.
+	// retain a full five-minute recording, but not audio delivered during
+	// native shutdown beyond that limit.
 	input := make(chan audio.Packet, 64)
 	go func() {
-		for range int(recordLimit/(10*time.Millisecond)) + 100 {
+		for range 30100 {
 			input <- audio.Packet{Size: 480, SampleRate: 24000, NumChannels: 1, SamplesPerChannel: 240}
 		}
 		close(input)
@@ -57,7 +57,7 @@ func TestFeedStopsAtTheRecordingLimit(t *testing.T) {
 	for chunk := range out {
 		bytes += len(chunk.PCM)
 	}
-	if want := int(recordLimit/time.Second) * int(audio.SampleRate) * 2; bytes != want {
+	if want := 300 * int(audio.SampleRate) * 2; bytes != want {
 		t.Fatalf("fed %d bytes, want the limit's %d", bytes, want)
 	}
 }

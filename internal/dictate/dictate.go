@@ -15,7 +15,7 @@ import (
 
 const (
 	startupLimit = 10 * time.Second
-	recordLimit  = 60 * time.Second
+	recordLimit  = transcription.MaxRecordingDuration
 	finishLimit  = 15 * time.Second
 )
 
