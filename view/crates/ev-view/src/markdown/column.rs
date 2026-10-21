@@ -134,19 +134,24 @@ impl Column {
         self.blocks.slots.push(slots);
     }
 
-    /// Adds a block that `build` makes only if a frame lays it out; its
-    /// texts hold the selection's `slots` already, and take them then.
-    pub fn later(&mut self, build: Box<dyn FnOnce() -> AnyElement>, slots: Range<usize>) {
+    /// Adds a block that `build` makes from its index only if a frame
+    /// lays it out; its texts hold the selection's `slots` already, and
+    /// take them then. Blocks share one `build`, so that leaving a block
+    /// for later allocates nothing.
+    pub fn later(&mut self, build: &Build, slots: Range<usize>) {
         self.blocks.built.push(None);
-        self.blocks.later.push(Some(build));
+        self.blocks.later.push(Some(Rc::clone(build)));
         self.blocks.slots.push(slots);
     }
 }
 
+/// Builds the block at an index of a column.
+pub type Build = Rc<dyn Fn(usize) -> AnyElement>;
+
 /// The blocks' elements, each built when a frame first needs it.
 struct Blocks {
     built: Vec<Option<AnyElement>>,
-    later: Vec<Option<Box<dyn FnOnce() -> AnyElement>>>,
+    later: Vec<Option<Build>>,
     /// The selection texts each block holds, so that blocks out of view
     /// take no part in hit tests.
     slots: Vec<Range<usize>>,
@@ -164,8 +169,8 @@ impl Blocks {
             && let Some(build) = self.later[ix].take()
         {
             let child = match &self.selection {
-                Some(selection) => selection.refill(self.slots[ix].clone(), build),
-                None => build(),
+                Some(selection) => selection.refill(self.slots[ix].clone(), || build(ix)),
+                None => build(ix),
             };
             self.built[ix] = Some(child);
         }

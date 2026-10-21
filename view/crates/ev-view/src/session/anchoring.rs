@@ -177,14 +177,11 @@ impl SessionView {
                 .flatten();
             // with none known yet, every block builds now, and tells its own.
             let mut learned = (lazy && known.is_none()).then(|| Vec::with_capacity(blocks.len()));
-            let mut shared: Option<Rc<PlainBlocks>> = None;
+            let mut shared: Option<markdown::column::Build> = None;
             let mut n = 0;
             for (b, block) in blocks.iter().enumerate() {
                 let first = n;
-                n += match block {
-                    Block::List { items, .. } => items.len(),
-                    _ => 1,
-                };
+                n += anchors(block);
                 let from = selection.len();
                 // a join left waiting crosses blocks: those build now.
                 let joined = selection.joining();
@@ -192,11 +189,11 @@ impl SessionView {
                     Some(range) if !joined => {
                         let known = known.as_ref().expect("known texts");
                         selection.reserve_all(&known.texts[range]);
-                        let plain = Rc::clone(shared.get_or_insert_with(|| Rc::new(plain.clone())));
-                        out.later(
-                            Box::new(move || plain.block(b, first)),
-                            from..selection.len(),
-                        );
+                        let build = shared.get_or_insert_with(|| {
+                            let plain = plain.clone();
+                            Rc::new(move |b| plain.block(b, plain.first(b)))
+                        });
+                        out.later(build, from..selection.len());
                     }
                     _ => {
                         let child = plain.block(b, first);
@@ -509,6 +506,11 @@ struct PlainBlocks {
 }
 
 impl PlainBlocks {
+    /// How many anchors the blocks before block `b` hold.
+    fn first(&self, b: usize) -> usize {
+        self.blocks[..b].iter().map(anchors).sum()
+    }
+
     /// Block `b` as an anchor, or a list of anchors, one per item, the
     /// first of them anchor `first + 1`.
     fn block(&self, b: usize, first: usize) -> AnyElement {
@@ -543,6 +545,14 @@ impl PlainBlocks {
                 markdown::render_block(block, &self.diagrams),
             ),
         }
+    }
+}
+
+/// How many anchors a block holds: one per item of a list, else one.
+fn anchors(block: &Block) -> usize {
+    match block {
+        Block::List { items, .. } => items.len(),
+        _ => 1,
     }
 }
 
