@@ -891,3 +891,51 @@ fn pane_shortcuts_dispatch_from_root_composer_and_file_editor(cx: &mut TestAppCo
         });
     }
 }
+
+#[gpui::test]
+fn window_keys_reach_the_window_from_the_composer(cx: &mut TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("draft", cx).composer());
+    let owner = cx.update(|window, cx| {
+        window.focus(&editor.focus_handle(cx));
+        cx.new(|_| Owner {
+            active: Overrides::new(),
+            snapshot: None,
+            busy: true,
+            error: None,
+        })
+    });
+    cx.update(|_, cx| finish_values(&owner, Overrides::new(), cx));
+    let fired = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        macro_rules! note {
+            ($action:path, $name:literal) => {{
+                let fired = fired.clone();
+                cx.on_action(move |_: &$action, _| fired.borrow_mut().push($name));
+            }};
+        }
+        note!(crate::root::NewSession, "new");
+        note!(crate::root::NewDirectorySession, "directory");
+        note!(crate::root::CloseTab, "close");
+        note!(crate::root::ReopenClosedTab, "reopen");
+        note!(crate::root::SelectTab1, "1");
+        note!(crate::root::SelectLastTab, "9");
+        note!(crate::root::NextTab, "next");
+        note!(crate::root::PreviousTab, "previous");
+    });
+    cx.simulate_keystrokes(
+        "cmd-n cmd-shift-n cmd-w cmd-shift-t cmd-1 cmd-9 cmd-shift-] cmd-shift-[",
+    );
+    assert_eq!(
+        *fired.borrow(),
+        [
+            "new",
+            "directory",
+            "close",
+            "reopen",
+            "1",
+            "9",
+            "next",
+            "previous"
+        ]
+    );
+}

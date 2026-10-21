@@ -99,6 +99,26 @@ pub const CATALOG: &[Entry] = &[
         "cmd-l",
         crate::layout::ToggleSidebar
     ),
+    entry!(
+        "app.new_session",
+        "New Session",
+        "cmd-n",
+        crate::root::NewSession
+    ),
+    entry!(
+        "app.new_directory",
+        "New Directory Session",
+        "cmd-shift-n",
+        crate::root::NewDirectorySession
+    ),
+    entry!("app.close_tab", "Close Tab", "cmd-w", crate::root::CloseTab),
+    entry!(
+        "app.reopen_tab",
+        "Reopen Closed Tab",
+        "cmd-shift-t",
+        crate::root::ReopenClosedTab
+    ),
+    entry!("app.minimize", "Minimize", "cmd-m", crate::root::Minimize),
 ];
 
 pub fn effective<'a>(entry: &'a Entry, values: &'a Overrides) -> Option<&'a str> {
@@ -121,10 +141,25 @@ pub fn canonical(key: &str) -> Result<String, String> {
     Ok(stroke.unparse())
 }
 
-fn fixed_bindings() -> [KeyBinding; 2] {
+fn fixed_bindings() -> [KeyBinding; 15] {
+    use crate::root::{NextTab, PreviousTab};
     [
-        KeyBinding::new("ctrl-tab", crate::root::NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", crate::root::PreviousTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        // Safari, Chrome and Zed move between tabs with Cmd-Shift-[ and ].
+        KeyBinding::new("cmd-}", NextTab, None),
+        KeyBinding::new("cmd-{", PreviousTab, None),
+        KeyBinding::new("cmd-shift-]", NextTab, None),
+        KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        KeyBinding::new("cmd-1", crate::root::SelectTab1, None),
+        KeyBinding::new("cmd-2", crate::root::SelectTab2, None),
+        KeyBinding::new("cmd-3", crate::root::SelectTab3, None),
+        KeyBinding::new("cmd-4", crate::root::SelectTab4, None),
+        KeyBinding::new("cmd-5", crate::root::SelectTab5, None),
+        KeyBinding::new("cmd-6", crate::root::SelectTab6, None),
+        KeyBinding::new("cmd-7", crate::root::SelectTab7, None),
+        KeyBinding::new("cmd-8", crate::root::SelectTab8, None),
+        KeyBinding::new("cmd-9", crate::root::SelectLastTab, None),
     ]
 }
 

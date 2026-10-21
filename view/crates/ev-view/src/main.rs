@@ -205,6 +205,16 @@ fn menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("New Session", root::NewSession),
+                MenuItem::action("New Directory Session", root::NewDirectorySession),
+                MenuItem::separator(),
+                MenuItem::action("Close Tab", root::CloseTab),
+                MenuItem::action("Reopen Closed Tab", root::ReopenClosedTab),
+            ],
+        },
+        Menu {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Toggle Sidebar", layout::ToggleSidebar),
@@ -218,7 +228,21 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Next Session Needing You", root::NextNeedingYou),
                 MenuItem::action("Next Tab", root::NextTab),
                 MenuItem::action("Previous Tab", root::PreviousTab),
+                MenuItem::separator(),
+                MenuItem::action("Tab 1", root::SelectTab1),
+                MenuItem::action("Tab 2", root::SelectTab2),
+                MenuItem::action("Tab 3", root::SelectTab3),
+                MenuItem::action("Tab 4", root::SelectTab4),
+                MenuItem::action("Tab 5", root::SelectTab5),
+                MenuItem::action("Tab 6", root::SelectTab6),
+                MenuItem::action("Tab 7", root::SelectTab7),
+                MenuItem::action("Tab 8", root::SelectTab8),
+                MenuItem::action("Last Tab", root::SelectLastTab),
             ],
+        },
+        Menu {
+            name: "Window".into(),
+            items: vec![MenuItem::action("Minimize", root::Minimize)],
         },
     ]
 }

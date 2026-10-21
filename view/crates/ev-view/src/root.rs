@@ -57,7 +57,28 @@ use sidebar::{Archive, Group, SideRow};
 /// A session by machine name and id.
 type Key = (String, String);
 
-actions!(ev_view, [NextNeedingYou, NextTab, PreviousTab]);
+actions!(
+    ev_view,
+    [
+        NextNeedingYou,
+        NextTab,
+        PreviousTab,
+        NewSession,
+        NewDirectorySession,
+        CloseTab,
+        ReopenClosedTab,
+        Minimize,
+        SelectTab1,
+        SelectTab2,
+        SelectTab3,
+        SelectTab4,
+        SelectTab5,
+        SelectTab6,
+        SelectTab7,
+        SelectTab8,
+        SelectLastTab,
+    ]
+);
 
 pub struct Root {
     pub focus: FocusHandle,
@@ -86,6 +107,9 @@ pub struct Root {
     tab_reveal: Option<Key>,
     /// Open conversations, the one used last at the end.
     tab_used: Vec<Key>,
+    /// Tabs the reader closed, the last one at the end, for Reopen Closed
+    /// Tab; at most [`tabs::MAX_TABS`].
+    closed_tabs: Vec<Key>,
     /// The page shown instead of a session, and what the root hears
     /// from it.
     page: Option<Page>,
@@ -310,6 +334,7 @@ impl Root {
             directory_session: None,
             session_events: HashMap::new(),
             tabs: Vec::new(),
+            closed_tabs: Vec::new(),
             tab_view: None,
             tab_scroll: gpui::ScrollHandle::new(),
             tab_reveal: None,
@@ -448,6 +473,7 @@ impl Root {
         });
         self.subscriptions.push(activation);
         self.tell_focus(Some(window.is_window_active()), cx);
+        tabs::window_keys(&cx.entity().downgrade(), window.window_handle(), cx);
     }
 
     /// Tells the inbox where the reader looks, and whether the window is

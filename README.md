@@ -862,7 +862,9 @@ part in them. It follows the system's light or dark appearance; set
 Each conversation you open gets a tab above the transcript. Select a tab to
 return to its draft, scroll position, and folded turns. Opening the same
 conversation again selects its existing tab. Use Ctrl-Tab or Ctrl-Shift-Tab
-to switch tabs. Close a tab to remove it from this window; the conversation
+(or Cmd-Shift-] and Cmd-Shift-[) to switch tabs, Cmd-1 to Cmd-8 to select
+one, and Cmd-9 for the last. Cmd-W closes the open tab and Cmd-Shift-T
+reopens the last one you closed. Close a tab to remove it from this window; the conversation
 keeps running and remains in the sidebar. The window keeps 12 tabs open:
 opening another closes the tab used longest ago, unless it holds a draft.
 
@@ -1332,14 +1334,14 @@ reserved bindings show an error instead of replacing the active shortcuts.
 
 | Group | Configurable actions (default keys) |
 |---|---|
-| Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Sidebar (Cmd-L), Toggle Inspector (Cmd-R), Start or End Voice (Cmd-Shift-V) |
+| Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Sidebar (Cmd-L), Toggle Inspector (Cmd-R), Start or End Voice (Cmd-Shift-V), New Session (Cmd-N), New Directory Session (Cmd-Shift-N), Close Tab (Cmd-W), Reopen Closed Tab (Cmd-Shift-T), Minimize (Cmd-M) |
 | Composer | Send Message (Enter), Queue Message (Cmd-Enter), Insert Newline (Shift-Enter), Interrupt Turn (Esc) |
 
 Shortcuts accept one keystroke with optional modifiers, not multi-stroke
 sequences. They apply only inside ev-view, not as OS-wide hotkeys. Composer
 bindings apply to the session message box, not other text fields. Text
 editing shortcuts, the file editor's Vim-style commands, conversation-tab
-navigation (Ctrl-Tab and Ctrl-Shift-Tab), and hold-left-Option-Space dictation
+navigation (Ctrl-Tab, Ctrl-Shift-Tab, Cmd-Shift-[ and ], Cmd-1 to Cmd-9), and hold-left-Option-Space dictation
 remain fixed. Application bindings require Command or Control; printable Composer
 bindings also require Command or Control to protect typing.
 
@@ -1357,6 +1359,12 @@ These are the default viewer keys. Change the supported actions in
 
 | Key | Action |
 |---|---|
+| Cmd-N | start a session where the open one works, or where the empty pane suggests (File menu) |
+| Cmd-Shift-N | start a session in a directory you choose (File menu) |
+| Cmd-W, Cmd-Shift-T | close the open tab; reopen the last closed one (File menu) |
+| Cmd-1 to Cmd-8, Cmd-9 | select a tab; the last tab (Go menu) |
+| Cmd-Shift-[, Cmd-Shift-] | previous and next tab, like Ctrl-Shift-Tab and Ctrl-Tab |
+| Cmd-M | minimize the window (Window menu) |
 | Cmd-J | open the next session that waits on you (Go menu) |
 | Cmd-Shift-C | show or hide Changes |
 | Cmd-L | show or hide the sidebar (View menu) |
