@@ -65,7 +65,7 @@ func (c *Chat) body(request Request) ([]byte, error) {
 		)
 	}
 	images := &imageBudget{blob: request.Blob, skip: countImages(request.Messages) - maxImages}
-	for _, message := range request.Messages {
+	for message := range providerMessages(request.Messages) {
 		projected, err := c.message(message, images)
 		if err != nil {
 			return nil, err

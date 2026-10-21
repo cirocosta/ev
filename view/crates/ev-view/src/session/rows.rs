@@ -182,6 +182,7 @@ const TIMELINE_CHILDREN: usize = 32;
 /// questions, and a test run that failed shows its failures.
 fn joins_runs(item: &Item) -> bool {
     matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
+        && tool.result.as_ref().is_none_or(|r| r.attachments.is_none())
         && !tools::has_diff(&tool.call, tool.result.as_ref())
         && !tools::writes_memory(&tool.call, tool.result.as_ref()))
         && test_facts(Some(item)).is_none_or(|t| t.totals.failed == 0)

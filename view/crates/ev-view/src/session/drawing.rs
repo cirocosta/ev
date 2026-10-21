@@ -461,14 +461,43 @@ impl SessionView {
             .call
             .and_then(|call| self.children.get(&call))
             .map_or(self.machine.as_str(), |c| c.machine.as_str());
-        cards::tool(
+        let card = cards::tool(
             ix,
             key,
             tool,
             (status, body, outcome, shown),
             (machine, self.cwd_for(key)),
             view,
-        )
+        );
+        let attachments = tool.result.as_ref().and_then(|r| r.attachments.as_deref());
+        if !expanded || attachments.is_none() {
+            return card;
+        }
+        div()
+            .flex()
+            .flex_col()
+            .child(card)
+            .child(
+                div()
+                    .ml(px(cards::MARK_WIDTH))
+                    .flex()
+                    .flex_wrap()
+                    .gap_1p5()
+                    .children(
+                        attachments
+                            .into_iter()
+                            .flatten()
+                            .enumerate()
+                            .map(|(index, a)| {
+                                let shot = (
+                                    a,
+                                    self.attaching.thumb(&a.reference).map(|t| t.image.clone()),
+                                );
+                                cards::thumbnail(ix, index, key, &shot, view)
+                            }),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// A step of a child, hung from a rule under its subagent call's mark.

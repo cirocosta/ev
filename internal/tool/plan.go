@@ -34,15 +34,15 @@ func planTool() Tool {
 				`"status":{"type":"string","enum":["pending","in_progress","done"]}},`+
 				`"required":["text","status"],"additionalProperties":false}}}`,
 			"title", "steps"),
-		Run: func(_ context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(_ context.Context, args json.RawMessage) (Result, error) {
 			var plan event.Plan
 			if err := decode(args, &plan); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			if err := checkPlan(&plan); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
-			return planSummary(&plan), &event.Facts{Plan: &plan}, nil
+			return Result{Text: planSummary(&plan), Facts: &event.Facts{Plan: &plan}}, nil
 		},
 	}
 }

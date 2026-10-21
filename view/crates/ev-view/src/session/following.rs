@@ -233,15 +233,24 @@ impl SessionView {
                 {
                     self.sending.retain(|s| s.id != input.id);
                 }
-                if let Some(m) = &e.message {
+                if let Some(m) = &e.message
+                    && m.role != ev_protocol::ROLE_TOOL
+                {
                     self.attaching.want(&m.attachments);
                 }
+                let tool_images = e
+                    .message
+                    .as_ref()
+                    .is_some_and(|m| m.role == ev_protocol::ROLE_TOOL && !m.attachments.is_empty());
                 let started = e.kind == TYPE_TURN_START;
                 if started || e.kind == TYPE_TURN_END {
                     self.activity.clear();
                     self.compaction = None;
                 }
                 self.transcript.push_owned(e);
+                if tool_images {
+                    self.want_tool_thumbs();
+                }
                 if started && self.replayed {
                     let last = self.transcript.entries.len().saturating_sub(1);
                     self.folds.open.insert(last);
@@ -319,6 +328,10 @@ impl SessionView {
             let theirs = |key: &Key| key.call == Some(call);
             self.markdown.borrow_mut().retain(|key, _| !theirs(key));
             self.tool_views.retain(|key| !theirs(key));
+        }
+        if self.folds.calls.iter().any(|key| key.call == Some(call)) {
+            self.want_tool_thumbs();
+            self.load_thumbs(cx);
         }
         self.relayout(false);
         self.keep_tail();

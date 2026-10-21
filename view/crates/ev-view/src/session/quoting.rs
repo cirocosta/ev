@@ -300,6 +300,7 @@ mod tests {
             interrupted: false,
             facts: None,
             run: None,
+            attachments: None,
         });
         tool
     }

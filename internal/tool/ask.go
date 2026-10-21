@@ -55,30 +55,30 @@ func askTool() Tool {
 			`{"questions":{"type":"array","minItems":1,"maxItems":`+strconv.Itoa(maxQueries)+
 				`,"items":`+query+`}}`,
 			"questions"),
-		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (Result, error) {
 			var request struct {
 				Questions []event.Query `json:"questions"`
 			}
 			if err := decode(args, &request); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			if err := CheckQueries(request.Questions); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			call := CallFrom(ctx)
 			if call.Ask == nil {
-				return "", nil, failure(
+				return Result{}, failure(
 					"no one can answer questions in this session; decide on your own",
 				)
 			}
 			replies, err := call.Ask(ctx, call.ID, request.Questions)
 			if ctx.Err() != nil {
-				return "", nil, failure("the turn ended before the user answered")
+				return Result{}, failure("the turn ended before the user answered")
 			}
 			if err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
-			return AnswerText(request.Questions, replies), nil, nil
+			return Result{Text: AnswerText(request.Questions, replies)}, nil
 		},
 	}
 }

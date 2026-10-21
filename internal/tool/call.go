@@ -3,7 +3,9 @@ package tool
 import (
 	"context"
 
+	"github.com/cirocosta/ev/internal/browser"
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
 )
 
 // SubagentTool and MachinesTool name the tools that start subagents and
@@ -18,6 +20,10 @@ const (
 // SessionFacts, and Project on its turn's context; the agent loop adds ID
 // and Approve for each call.
 type Call struct {
+	// Browser is the session-owned, initially inactive browser.
+	Browser *browser.Browser
+	// PutBlob stores image bytes in the session blob store; nil when unavailable.
+	PutBlob       func([]byte) (llm.Attachment, error)
 	ChildStarted  func(event.SubagentFacts) error
 	ID            string
 	Session       string

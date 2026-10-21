@@ -104,6 +104,8 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		Dir:           info.Cwd,
 		Permissions:   settings.Permissions,
 		Env:           s.env,
+		PutBlob:       s.PutBlob,
+		Browser:       &s.browser,
 		ChildActivity: s.childReporter(ctx, id),
 	}
 	if info.Parent == nil {

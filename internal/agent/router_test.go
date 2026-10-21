@@ -145,7 +145,9 @@ func TestRouterContextRejectionCompactsThroughChat(t *testing.T) {
 		{Role: llm.User, Text: "question"},
 	}}
 	l := loop(provider)
-	l.Window = 2000
+	// use the catalog estimate to keep provider rejection as the trigger.
+	replay, _ := l.Provider.(replaySizer)
+	l.Window = estimate(l.request(h), replay)*100/(75*compactPercent/100) + 4
 	if _, err := l.Run(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}

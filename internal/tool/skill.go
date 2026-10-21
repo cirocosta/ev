@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/skill"
 )
 
@@ -22,16 +21,16 @@ func (s *Set) WithSkills(catalog []skill.Skill) *Set {
 			`{"location":{"type":"string"},"resource":{"type":"string"}}`,
 			"location",
 		),
-		Run: func(_ context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(_ context.Context, args json.RawMessage) (Result, error) {
 			var a struct {
 				Location string `json:"location"`
 				Resource string `json:"resource"`
 			}
 			if err := decode(args, &a); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			text, err := skill.Read(catalog, a.Location, a.Resource)
-			return text, nil, err
+			return Result{Text: text}, err
 		},
 	})
 	out := *s

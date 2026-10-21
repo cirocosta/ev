@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-
-	"github.com/cirocosta/ev/internal/event"
 )
 
 // maxTask bounds the task text of one subagent call.
@@ -64,19 +62,19 @@ func subagentTool(subagents Subagents) Tool {
 				`"cwd":{"type":"string","description":"absolute on another machine; default: that server's directory"},`+
 				`"session":{"type":"string","description":"id of an earlier child of this session to wait on"}}`,
 		),
-		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (Result, error) {
 			var request SubagentRequest
 			if err := decode(args, &request); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			if err := checkRequest(request); err != nil {
-				return "", nil, err
+				return Result{}, err
 			}
 			result := subagents.Run(ctx, CallFrom(ctx), request)
 			if result.Failed {
-				return "", result.Facts, failure(result.Text)
+				return result, failure(result.Text)
 			}
-			return result.Text, result.Facts, nil
+			return result, nil
 		},
 	}
 }
@@ -101,15 +99,15 @@ func machinesTool(subagents Subagents) Tool {
 			"List the tailnet machines that can run subagents, with their OS, CPUs, "+
 				"load, free memory, running sessions, and directory.",
 			`{}`),
-		Run: func(ctx context.Context, args json.RawMessage) (string, *event.Facts, error) {
+		Run: func(ctx context.Context, args json.RawMessage) (Result, error) {
 			if len(args) > 0 {
 				var none struct{}
 				if err := decode(args, &none); err != nil {
-					return "", nil, err
+					return Result{}, err
 				}
 			}
 			text, err := subagents.Machines(ctx, CallFrom(ctx))
-			return text, nil, err
+			return Result{Text: text}, err
 		},
 	}
 }
