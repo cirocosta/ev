@@ -696,7 +696,8 @@ impl SessionView {
             ),
         };
         let root_hint = format!("{machine}: {root_path}");
-        let root_label = root_label.unwrap_or(root_path);
+        let root_label =
+            root_label.unwrap_or_else(|| inspector::workspace_path(&root_path, &root_path));
         div()
             .flex()
             .items_center()

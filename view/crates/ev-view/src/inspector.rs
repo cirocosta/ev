@@ -533,8 +533,35 @@ fn workspace(cwd: &str) -> AnyElement {
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
         })
-        .child(fact(Icon::Folder, tilde(cwd)))
+        .child(fact(Icon::Folder, workspace_path(cwd, cwd)))
         .into_any_element()
+}
+
+/// A UI path relative to its owning session, with home shortening outside it.
+pub fn workspace_path(path: &str, cwd: &str) -> String {
+    use std::path::{Component, Path};
+
+    if !cwd.starts_with('/') || path.is_empty() {
+        return tilde(path);
+    }
+    let file = Path::new(path);
+    if file.is_absolute() {
+        return file.strip_prefix(cwd).map_or_else(
+            |_| tilde(path),
+            |relative| {
+                if relative.as_os_str().is_empty() {
+                    ".".to_string()
+                } else {
+                    format!("./{}", relative.display())
+                }
+            },
+        );
+    }
+    match file.components().next() {
+        Some(Component::CurDir | Component::ParentDir) => path.to_string(),
+        _ if path.starts_with("~/") => path.to_string(),
+        _ => format!("./{path}"),
+    }
 }
 
 /// A path under the home directory, written from `~`.
@@ -728,7 +755,10 @@ fn calls(d: &Details, view: &Entity<SessionView>, name: &str) -> AnyElement {
                             } else {
                                 theme::muted()
                             })
-                            .child(crate::tools::display_hint(tool)),
+                            .child(crate::tools::display_hint_in(
+                                tool,
+                                &d.transcript.state.session.cwd,
+                            )),
                     )
                     .child(
                         div()
@@ -750,7 +780,7 @@ fn files(summary: &Summary, cwd: &str) -> Vec<AnyElement> {
         .files
         .iter()
         .map(|(path, touch)| {
-            let path = relative_path(path, cwd);
+            let path = workspace_path(path, cwd);
             let (dir, name) = match path.rsplit_once('/') {
                 Some((dir, name)) => (format!("{dir}/"), name.to_string()),
                 None => (String::new(), path.clone()),
@@ -853,13 +883,6 @@ fn skill(id: ElementId, skill: &ev_protocol::Skill) -> AnyElement {
         })
         .child(gpui::StyledText::new(line).with_highlights([name]))
         .into_any_element()
-}
-
-fn relative_path(path: &str, cwd: &str) -> String {
-    match path.strip_prefix(cwd) {
-        Some(rest) if !cwd.is_empty() => rest.trim_start_matches('/').to_string(),
-        _ => tilde(path),
-    }
 }
 
 #[cfg(test)]
@@ -1003,6 +1026,46 @@ mod tests {
                 .line_height(px(20.))
                 .child(workspace(&self.0))
         }
+    }
+
+    #[test]
+    fn workspace_paths_use_directory_boundaries_and_keep_external_paths() {
+        let cwd = "/work/project";
+        for (path, expected) in [
+            ("/work/project/go.sum", "./go.sum"),
+            ("/work/project/space dir/東京.rs", "./space dir/東京.rs"),
+            ("/work/project", "."),
+            ("/work/project/", "."),
+            ("/work/project-other/a", "/work/project-other/a"),
+            ("/elsewhere/a", "/elsewhere/a"),
+            ("go.sum", "./go.sum"),
+            ("./go.sum", "./go.sum"),
+            ("../other/a", "../other/a"),
+            ("", ""),
+        ] {
+            assert_eq!(workspace_path(path, cwd), expected, "{path}");
+            assert_eq!(
+                workspace_path(path, "/work/project/"),
+                expected,
+                "trailing slash: {path}"
+            );
+        }
+        assert_eq!(workspace_path("/etc/hosts", "/"), "./etc/hosts");
+        assert_eq!(workspace_path("/", "/"), ".");
+        assert_eq!(workspace_path("relative/file", ""), "relative/file");
+        assert_eq!(
+            workspace_path("/work/project/a", "relative"),
+            "/work/project/a"
+        );
+        let home = std::env::var("HOME").expect("test has a home directory");
+        assert_eq!(
+            workspace_path(&format!("{home}/outside/a"), cwd),
+            "~/outside/a"
+        );
+        assert_eq!(
+            workspace_path(&format!("{home}/project/a"), &format!("{home}/project")),
+            "./a"
+        );
     }
 
     #[test]

@@ -632,7 +632,7 @@ pub fn tool(
     key: Key,
     tool: &ToolCallItem,
     (status, body, outcome, shown): (&Status, &Body, Option<&Outcome>, Shown),
-    machine: &str,
+    (machine, cwd): (&str, &str),
     view: &Entity<SessionView>,
 ) -> AnyElement {
     if tool.call.name == "skill"
@@ -654,7 +654,7 @@ pub fn tool(
         .child(call_text(
             &tool.call.name,
             tools::call_verb(&tool.call, result),
-            titled(tools::display_hint(tool), outcome),
+            titled(tools::display_hint_in(tool, cwd), outcome),
             color,
         ))
         .children(details(match outcome {
@@ -924,6 +924,7 @@ fn test_mark(icon: Icon, color: gpui::Rgba) -> Div {
 pub fn test_file(
     row: usize,
     file: &TestFile,
+    cwd: &str,
     open: bool,
     toggle: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
@@ -939,12 +940,26 @@ pub fn test_file(
     )
     .text_color(color)
     .child(test_mark(Icon::FileCode, color))
-    .child(div().min_w_0().truncate().child(file.name.clone()))
+    .child(
+        div()
+            .min_w_0()
+            .truncate()
+            .child(test_file_label(&file.name, file.is_path, cwd)),
+    )
     .child(div().flex_none().child(format!(", {}", file.summary)));
     if opens {
         line = line.child(disclosure(open));
     }
     line.into_any_element()
+}
+
+// test headings can also be Go import paths or test binary names.
+fn test_file_label(name: &str, is_path: bool, cwd: &str) -> String {
+    if is_path {
+        crate::inspector::workspace_path(name, cwd)
+    } else {
+        name.to_string()
+    }
 }
 
 /// A case of a test run: a faint check when it passed, a red cross when
@@ -1122,6 +1137,7 @@ pub fn run(
     row: usize,
     key: Key,
     calls: &[&ToolCallItem],
+    cwd: &str,
     open: bool,
     running: bool,
     view: &Entity<SessionView>,
@@ -1142,7 +1158,7 @@ pub fn run(
         line.child(div().ml_2().min_w_0().child(call_text(
             &call.call.name,
             tools::call_verb(&call.call, call.result.as_ref()),
-            tools::display_hint(call),
+            tools::display_hint_in(call, cwd),
             theme::faint(),
         )))
     } else {
@@ -1436,12 +1452,12 @@ fn effect_shown(effect: &str, full: bool) -> (String, usize) {
 }
 
 /// The approval bar retains ordinary tool hints as well as MCP identity.
-pub fn approval_hint(turn: &Turn, approval: &Approval) -> Option<String> {
+pub fn approval_hint(turn: &Turn, approval: &Approval, cwd: &str) -> Option<String> {
     turn.items.iter().find_map(|item| match item {
         ev_protocol::Item::Tool(tool)
             if tool.call.id == approval.call_id && tool.call.name == approval.tool =>
         {
-            Some(tools::display_hint(tool))
+            Some(tools::display_hint_in(tool, cwd))
         }
         _ => None,
     })
@@ -1619,7 +1635,7 @@ pub fn compacting() -> AnyElement {
         .into_any_element()
 }
 
-pub fn note(note: &Note) -> AnyElement {
+pub fn note(note: &Note, cwd: &str) -> AnyElement {
     if let Note::Voice { voice, .. } = note
         && voice.action == ev_protocol::VOICE_UTTERANCE
     {
@@ -1631,7 +1647,7 @@ pub fn note(note: &Note) -> AnyElement {
         Note::FileEdit { edit, .. } => format!(
             "Human edit by {}: {} (+{}, -{})",
             edit.client,
-            crate::inspector::tilde(&edit.edit.path),
+            crate::inspector::workspace_path(&edit.edit.path, cwd),
             edit.edit.added,
             edit.edit.removed
         ),
@@ -1811,6 +1827,25 @@ mod tests {
     }
 
     #[test]
+    fn test_file_headings_shorten_paths_but_not_package_names() {
+        assert_eq!(
+            test_file_label("/work/project/tests/main.rs", true, "/work/project"),
+            "./tests/main.rs"
+        );
+        assert_eq!(
+            test_file_label("tests/main.rs", true, "/work/project"),
+            "./tests/main.rs"
+        );
+        for name in ["github.com/org/project/pkg", "test-binary"] {
+            assert_eq!(test_file_label(name, false, "/work/project"), name);
+        }
+        assert_eq!(
+            test_file_label("/other/tests/main.rs", true, "/work/project"),
+            "/other/tests/main.rs"
+        );
+    }
+
+    #[test]
     fn a_long_effect_folds_to_its_first_lines() {
         let short = "run make test\nin /w";
         assert_eq!(effect_shown(short, false), (short.to_string(), 0));
@@ -1893,7 +1928,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_approval_bar_keeps_exact_hint_without_changing_timeline_label() {
+    fn approval_bar_scopes_paths_without_changing_commands_or_identity() {
         for (name, arguments) in [
             ("shell", json!({"command": "printf hello"})),
             ("read_file", json!({"path": "/tmp/readme"})),
@@ -1916,13 +1951,22 @@ mod tests {
                 items: vec![ev_protocol::Item::Tool(tool)],
                 calls: vec![],
             };
-            assert_eq!(approval_hint(&turn, &approval), Some(expected));
+            assert_eq!(approval_hint(&turn, &approval, ""), Some(expected.clone()));
+            let scoped = if name == "read_file" {
+                "./readme"
+            } else {
+                &expected
+            };
+            assert_eq!(
+                approval_hint(&turn, &approval, "/tmp"),
+                Some(scoped.to_string())
+            );
             assert_eq!(approval_label(&turn, &approval), None);
             approval.tool = "wrong".into();
-            assert_eq!(approval_hint(&turn, &approval), None);
+            assert_eq!(approval_hint(&turn, &approval, ""), None);
             approval.tool = name.into();
             approval.call_id = "wrong".into();
-            assert_eq!(approval_hint(&turn, &approval), None);
+            assert_eq!(approval_hint(&turn, &approval, ""), None);
         }
     }
 
@@ -2118,7 +2162,7 @@ fn setup_detail(label: &'static str, value: &str) -> Option<Div> {
     })
 }
 
-fn setup_step(setup: &ev_protocol::Setup, index: usize, step: String) -> Div {
+fn setup_step(setup: &ev_protocol::Setup, index: usize, step: String, cwd: &str) -> Div {
     let confirmed = if index == 0 {
         !setup.commit.is_empty()
     } else {
@@ -2150,14 +2194,14 @@ fn setup_step(setup: &ev_protocol::Setup, index: usize, step: String) -> Div {
                 .when(index == 1, |s| {
                     s.children(setup_detail(
                         "Location",
-                        &crate::inspector::tilde(&setup.path),
+                        &crate::inspector::workspace_path(&setup.path, cwd),
                     ))
                     .children(setup_detail("Branch", &setup.branch))
                 }),
         )
 }
 
-pub fn setup_details(setup: &ev_protocol::Setup) -> AnyElement {
+pub fn setup_details(setup: &ev_protocol::Setup, cwd: &str) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -2167,7 +2211,7 @@ pub fn setup_details(setup: &ev_protocol::Setup) -> AnyElement {
             setup_steps(setup)
                 .into_iter()
                 .enumerate()
-                .map(|(index, step)| setup_step(setup, index, step)),
+                .map(|(index, step)| setup_step(setup, index, step, cwd)),
         )
         .children(setup.error.as_ref().map(|error| {
             div()

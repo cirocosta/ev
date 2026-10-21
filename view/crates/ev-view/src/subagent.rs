@@ -132,7 +132,7 @@ impl Child {
         if let Some(call) = running_call(&self.transcript) {
             return Some((
                 tools::verb(&call.call.name).to_string(),
-                tools::display_hint(call),
+                tools::display_hint_in(call, &self.transcript.state.session.cwd),
             ));
         }
         (!self.activity.is_empty()).then(|| (self.activity.clone(), String::new()))

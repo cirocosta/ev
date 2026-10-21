@@ -156,6 +156,11 @@ pub fn display_name(item: &ToolCallItem) -> String {
 /// arguments, which only the expanded card shows; a presenter may add a
 /// few safe words, such as an issue key.
 pub fn display_hint(item: &ToolCallItem) -> String {
+    display_hint_in(item, "")
+}
+
+/// A call's visible hint, scoped to the session that owns it.
+pub fn display_hint_in(item: &ToolCallItem, cwd: &str) -> String {
     match item.call.name.as_str() {
         "mcp_search" => display_atom(argument(&item.call, "query")),
         "mcp_select_tool" => {
@@ -171,7 +176,7 @@ pub fn display_hint(item: &ToolCallItem) -> String {
             label
         }
         "edit_file" | "write_file" => {
-            let label = hint(&item.call);
+            let label = hint_in(&item.call, cwd);
             if let Some(line) = item
                 .result
                 .as_ref()
@@ -184,7 +189,7 @@ pub fn display_hint(item: &ToolCallItem) -> String {
             }
             label
         }
-        _ => hint(&item.call),
+        _ => hint_in(&item.call, cwd),
     }
 }
 
@@ -305,12 +310,17 @@ fn result_preview(text: &str) -> String {
 /// The arguments of a call in one line: a command of many lines shows
 /// its first, and paths under the viewer's home read as `~`.
 pub fn hint(call: &ToolCall) -> String {
-    one_line(&full_hint(call, true))
+    hint_in(call, "")
+}
+
+/// A UI hint relative to the session that owns the call.
+pub fn hint_in(call: &ToolCall, cwd: &str) -> String {
+    one_line(&full_hint(call, true, cwd))
 }
 
 /// The hint with paths as the call wrote them, for text the agent reads.
 pub fn exact_hint(call: &ToolCall) -> String {
-    one_line(&full_hint(call, false))
+    one_line(&full_hint(call, false, ""))
 }
 
 fn one_line(hint: &str) -> String {
@@ -320,12 +330,12 @@ fn one_line(hint: &str) -> String {
     }
 }
 
-fn full_hint(call: &ToolCall, home: bool) -> String {
+fn full_hint(call: &ToolCall, home: bool, cwd: &str) -> String {
     // only file calls pay for the path.
     let path = || {
         let raw = argument(call, "path");
         if home {
-            crate::inspector::tilde(raw)
+            crate::inspector::workspace_path(raw, cwd)
         } else {
             raw.to_string()
         }
@@ -465,7 +475,7 @@ pub fn body(call: &ToolCall, result: Option<&ToolResult>) -> Body {
         "shell" => {
             let output = result.and_then(observation).map_or(text, |o| o.output);
             Body::Command {
-                command: full_hint(call, false),
+                command: full_hint(call, false, ""),
                 output,
             }
         }
@@ -526,6 +536,8 @@ pub struct Tests {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TestFile {
     pub name: String,
+    /// The runner names a file, not a package or test binary.
+    pub is_path: bool,
     pub failed: bool,
     /// Its count, such as `2 tests, 1 failed`.
     pub summary: String,
@@ -575,6 +587,8 @@ fn test_view(facts: &TestFacts) -> Tests {
             let failed = file.failed() as u64;
             TestFile {
                 name: file.file.clone(),
+                is_path: file.file.starts_with('/')
+                    || matches!(facts.runner.as_str(), "pytest" | "jest" | "vitest"),
                 failed: failed > 0,
                 summary: count_tests(file.tests.max(file.cases.len() as u64), failed),
                 cases: file
@@ -1353,6 +1367,61 @@ mod tests {
             assert_eq!(display_hint(&item), path);
             item.result = None;
         }
+    }
+
+    #[test]
+    fn test_runner_identifies_file_headings_without_rewriting_names() {
+        for (runner, name, is_path) in [
+            ("pytest", "tests/test_main.py", true),
+            ("jest", "tests/main.test.js", true),
+            ("vitest", "tests/main.test.ts", true),
+            ("go", "github.com/org/project/pkg", false),
+            ("cargo", "test-binary", false),
+            ("cargo", "/work/project/tests/main.rs", true),
+        ] {
+            let facts: TestFacts = serde_json::from_value(json!({
+                "runner": runner,
+                "files": [{"file": name, "tests": 1}],
+                "totals": {"tests": 1, "passed": 1}
+            }))
+            .unwrap();
+            let file = &test_view(&facts).files[0];
+            assert_eq!(file.is_path, is_path, "{runner}: {name}");
+            assert_eq!(file.name, name);
+        }
+    }
+
+    #[test]
+    fn workspace_file_hints_keep_original_arguments_and_content() {
+        let cwd = "/work/managed/workspaces/session";
+        let path = format!("{cwd}/internal/東京/file.rs");
+        for (name, expected) in [
+            ("read_file", "./internal/東京/file.rs:12"),
+            ("write_file", "./internal/東京/file.rs"),
+            ("edit_file", "./internal/東京/file.rs"),
+            ("glob_files", "*.rs in ./internal/東京/file.rs"),
+            ("grep_files", "TODO in ./internal/東京/file.rs"),
+        ] {
+            let call = call(
+                name,
+                json!({"path": path, "start_line": 12,
+                "pattern": "*.rs", "query": "TODO"}),
+            );
+            assert_eq!(hint_in(&call, cwd), expected, "{name}");
+            assert_eq!(argument(&call, "path"), path);
+            assert!(exact_hint(&call).contains(&path));
+        }
+        let command = format!("cat '{path}'");
+        let shell = call("shell", json!({"command": command}));
+        assert_eq!(hint_in(&shell, cwd), command);
+        assert_eq!(
+            body(&shell, Some(&result(&path, false))),
+            Body::Command {
+                command,
+                output: path.clone(),
+            }
+        );
+        assert_eq!(hint_in(&call("memory", json!({"text": path})), cwd), path);
     }
 
     #[test]
