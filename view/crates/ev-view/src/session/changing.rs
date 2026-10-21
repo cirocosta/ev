@@ -479,7 +479,7 @@ impl SessionView {
                     .text_color(theme::accent())
                     .child(note)
             }))
-            .child(pane)
+            .child(crate::cards::layer(pane))
             .into_any_element()
     }
 
