@@ -16,6 +16,11 @@ mod raster;
 #[cfg(test)]
 mod tests;
 
+pub(crate) fn revision(cx: &App) -> u64 {
+    cx.try_global::<cache::Cache>()
+        .map_or(0, |cache| cache.revision)
+}
+
 /// Constructing Markdown elements does not start work; layout requests only the
 /// visuals reached by the transcript's virtual list.
 pub fn visual(source: Arc<str>, hash: u64) -> impl IntoElement {

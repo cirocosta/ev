@@ -536,6 +536,8 @@ mod tests {
             offset_in_item: gpui::px(900.),
         };
         view.update(cx, |v, cx| {
+            // programmatic scrolling skips the wheel handler that leaves the tail.
+            v.at_tail.set(false);
             v.list.scroll_to(at);
             cx.notify();
         });

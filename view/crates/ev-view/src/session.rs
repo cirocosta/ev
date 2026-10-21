@@ -111,6 +111,8 @@ pub struct SessionView {
     /// The move answer columns ask of the list, to keep the reader's
     /// place as they measure blocks above the view.
     shift: crate::markdown::column::Pending,
+    /// The last observed SVG completion, for async transcript reflow.
+    svg_revision: Cell<u64>,
     activity: String,
     connection: Connection,
     folds: Folds,
@@ -305,6 +307,7 @@ impl SessionView {
             panes,
             at_tail,
             shift: Rc::default(),
+            svg_revision: Cell::new(0),
             activity: String::new(),
             connection: Connection::Connecting,
             folds: Folds::default(),
