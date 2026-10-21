@@ -28,7 +28,8 @@ pub const CASES: &[Case] = &[
     Case::new("svg.production.medium_prepare", 50_000, |_| {
         prepare(FIXTURES[1])
     }),
-    Case::new("svg.production.complex_prepare", 50_000, |_| {
+    // a worker prepares it; no frame waits on it.
+    Case::new("svg.production.complex_prepare", 100_000, |_| {
         prepare(FIXTURES[2])
     }),
     Case::new("svg.production.translucent_prepare", 50_000, |_| {
@@ -88,7 +89,7 @@ fn frames(cx: &mut App, toggle: bool) -> Vec<Sample> {
     for fixture in FIXTURES {
         let parsed = markdown::parse(&format!("```svg\n{fixture}\n```"));
         for block in &parsed {
-            let Block::Svg { source, hash } = block else {
+            let Block::Svg { source, hash, .. } = block else {
                 panic!("SVG benchmark fence must parse as a visual")
             };
             let raster = raster::rasterize(source).expect("supported production fixture");
