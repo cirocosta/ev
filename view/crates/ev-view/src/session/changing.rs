@@ -85,6 +85,8 @@ impl SessionView {
         if self.changing.open {
             self.fetch_nets(cx);
             self.changing.focus.focus(window);
+        } else {
+            self.focus_box(window, cx);
         }
         self.relayout_pane();
         cx.notify();
@@ -387,6 +389,7 @@ impl SessionView {
         let key_view = view.clone();
         div()
             .id("changes")
+            .debug_selector(|| "session-changes".into())
             .track_focus(&self.changing.focus)
             .on_key_down(move |e, window, cx| {
                 key_view.update(cx, |v, cx| v.changes_key(e, window, cx));

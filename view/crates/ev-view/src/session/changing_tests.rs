@@ -1,0 +1,64 @@
+use super::*;
+
+struct ChangesSession(Entity<SessionView>);
+
+impl Render for ChangesSession {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+#[gpui::test]
+fn changes_uses_the_full_body_and_preserves_the_conversation_draft(cx: &mut gpui::TestAppContext) {
+    let view = cx.new(|cx| {
+        let (_tx, rx) = async_channel::unbounded();
+        let client = Client::new(
+            ev_client::Endpoint::Socket("/nonexistent/changes-test.sock".into()),
+            "test",
+        );
+        let mut view = SessionView::with_feed(
+            "machine".into(),
+            "session".into(),
+            client,
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        );
+        view.editor
+            .update(cx, |e, cx| e.set_text("keep this draft", cx));
+        view.changing.open = true;
+        view
+    });
+    let (_, cx) = cx.add_window_view(|_, _| ChangesSession(view.clone()));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(cx.debug_bounds("session-composer").is_none());
+    let body = cx.debug_bounds("session-body").unwrap();
+    let changes = cx.debug_bounds("session-changes").unwrap();
+    assert_eq!(changes.origin.y, body.origin.y + px(1.));
+    assert_eq!(changes.bottom(), body.bottom());
+    assert_eq!(changes.size.width, body.size.width);
+    view.update(cx, |v, cx| {
+        for (queue, take) in [(false, false), (true, false), (false, true)] {
+            v.send(queue, take, cx);
+        }
+        assert_eq!(v.sending, [] as [ev_protocol::Input; 0]);
+        assert_eq!(v.editor.read(cx).text(), "keep this draft");
+    });
+    cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_changes(window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(cx.debug_bounds("session-composer").is_some());
+    view.read_with(cx, |v, cx| {
+        assert!(!v.changing.open);
+        assert_eq!(v.editor.read(cx).text(), "keep this draft");
+    });
+    cx.update(|window, cx| {
+        view.read_with(cx, |v, cx| assert!(v.box_focused(window, cx)));
+    });
+    cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_changes(window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    // bounds prove the current layout; gpui retains old debug selectors.
+    assert_eq!(cx.debug_bounds("session-changes").unwrap(), changes);
+}
