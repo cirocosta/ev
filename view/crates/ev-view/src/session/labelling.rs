@@ -9,7 +9,7 @@ use crate::{cards, icons::Icon, theme};
 
 /// The side of a refresh button, which the title bar keeps room for.
 pub(super) const REFRESH: f32 = 24.;
-/// The refresh controls beside the title and on the Plan header.
+/// The refresh controls beside the title and on the Plan or Summary header.
 pub(crate) const TITLE: &str = "refresh-title";
 pub(crate) const SUMMARY: &str = "refresh-summary";
 
@@ -520,14 +520,14 @@ mod tests {
             assert!(v.naming.is_none(), "refresh must not open title editing");
             v.refreshing_label = true;
         });
-        // a running refresh shows on both controls; a click on the Plan
-        // one leaves the section as it was.
+        // a running refresh shows on both controls; a click on the one of
+        // the Summary section (a label without a plan) leaves it as it was.
         for folded in [false, true] {
             view.update(cx, |v, cx| {
                 if folded {
-                    v.closed_sections.insert("Plan");
+                    v.closed_sections.insert("Summary");
                 } else {
-                    v.closed_sections.remove("Plan");
+                    v.closed_sections.remove("Summary");
                 }
                 cx.notify();
             });
@@ -535,7 +535,7 @@ mod tests {
             let button = cx.debug_bounds(SUMMARY).unwrap();
             cx.simulate_click(button.center(), gpui::Modifiers::default());
             view.read_with(cx, |v, _| {
-                assert_eq!(v.closed_sections.contains("Plan"), folded);
+                assert_eq!(v.closed_sections.contains("Summary"), folded);
             });
         }
     }

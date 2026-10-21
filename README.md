@@ -1065,8 +1065,10 @@ bottom:
   rename the session.
 - **Session**: the state first (such as "Idle since 12:32"), then the
   machine, the directory, the model, the effort, and the permissions.
-- **Plan**, **Summary** (with the next step), and **Memory** (the facts
-  this session used or added; Remember something adds one).
+- **Plan**: the generated summary of progress (with the next step), then
+  the plan and its steps; titled **Summary** while there is no plan.
+- **Memory**: the facts this session used or added; Remember something
+  adds one.
 - **Activity** (time split between the model and tools), **Linked
   sessions**, **Tools**, and **Files**. The last three start folded;
   click a heading to fold or open any section.

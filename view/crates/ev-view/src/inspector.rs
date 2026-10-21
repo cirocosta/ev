@@ -29,7 +29,7 @@ const SKILLS_SHOWN: usize = 50;
 struct Section<'a> {
     closed: &'a HashSet<&'static str>,
     view: &'a Entity<SessionView>,
-    /// Whether the Plan header shows its refresh control, and whether
+    /// Whether the Plan (or Summary) header shows its refresh control, and whether
     /// a refresh runs.
     summary_refresh: Option<bool>,
     /// Whether a person set the title, which a Summary refresh keeps.
@@ -58,7 +58,7 @@ impl Section<'_> {
                     .child(n.to_string())
             }))
             .child(div().flex_1())
-            .when(title == "Plan", |header| {
+            .when(title == "Plan" || title == "Summary", |header| {
                 header
                     .on_hover(SessionView::hover_refresh(SUMMARY, self.view))
                     .children(self.summary_refresh.map(|pending| {
@@ -217,8 +217,10 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
             let label = d
                 .label
                 .filter(|l| !l.summary.is_empty() || !l.next.is_empty());
+            // a summary alone is not a plan.
+            let title = if plan.is_some() { "Plan" } else { "Summary" };
             (plan.is_some() || label.is_some())
-                .then(|| section.make("Plan", None, || progress(plan, label)))
+                .then(|| section.make(title, None, || progress(plan, label)))
         });
     if let Some(memory) = d.memory {
         let count = Some(d.transcript.memory.len()).filter(|n| *n > 0);
@@ -276,16 +278,18 @@ impl Render for Resizing {
 fn progress(plan: Option<&ev_protocol::Plan>, label: Option<&ev_client::Label>) -> Vec<AnyElement> {
     let mut rows = label.map(about).unwrap_or_default();
     if let Some(plan) = plan {
-        rows.extend(plan_rows(plan));
+        let after_summary = !rows.is_empty();
+        rows.extend(plan_rows(plan, after_summary));
     }
     rows
 }
 
 /// The session's latest plan: its title, progress, goal, and steps.
-fn plan_rows(plan: &ev_protocol::Plan) -> Vec<AnyElement> {
+fn plan_rows(plan: &ev_protocol::Plan, after_summary: bool) -> Vec<AnyElement> {
     let mut rows = vec![
         div()
             .debug_selector(|| "plan-title".into())
+            .when(after_summary, gpui::Styled::mt_2)
             .flex()
             .items_baseline()
             .child(
