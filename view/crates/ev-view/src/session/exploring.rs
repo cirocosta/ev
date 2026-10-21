@@ -592,6 +592,20 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Shows the inspector's Files tab at the workspace root, as /files does.
+    pub(super) fn show_files_tab(&mut self, cx: &mut Context<Self>) {
+        if !crate::layout::Panes::of(cx).inspector_open {
+            crate::layout::Panes::toggle(cx);
+        }
+        let scoped = self.exploring.origin.is_some();
+        self.exploring.files = true;
+        self.set_explorer_origin(None, cx);
+        if !scoped {
+            self.refresh_explorer(cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn inspector_shell(
         &self,
         body: AnyElement,

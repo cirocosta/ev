@@ -47,12 +47,15 @@ pub struct Changing {
     pub pane_rows: Vec<(PaneRow, u64)>,
     pub scroll: UniformListScrollHandle,
     pub focus: FocusHandle,
+    /// The pane takes the keys at the next frame, as when /changes opens it.
+    pub focus_pending: bool,
 }
 
 impl Changing {
     pub fn new(cx: &mut Context<SessionView>) -> Self {
         Self {
             open: false,
+            focus_pending: false,
             model: RefCell::new(None),
             selected: 0,
             steps: false,
@@ -75,6 +78,35 @@ impl Changing {
 const FILE_ROW: f32 = 26.;
 
 impl SessionView {
+    /// Shows or hides Changes without a window, as a command does; the pane
+    /// takes the keys at the next frame.
+    pub(super) fn switch_changes(&mut self, cx: &mut Context<Self>) {
+        if self.close_overlay_changes(cx) {
+            return;
+        }
+        self.files.visible = false;
+        self.changing.open = true;
+        self.changing.forget();
+        self.sync_children(cx);
+        self.fetch_nets(cx);
+        self.changing.focus_pending = true;
+        self.relayout_pane();
+        cx.notify();
+    }
+
+    fn close_overlay_changes(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.changing.open {
+            return false;
+        }
+        self.changing.open = false;
+        self.changing.forget();
+        self.sync_children(cx);
+        self.relayout_pane();
+        self.refocus = super::naming::Refocus::Box;
+        cx.notify();
+        true
+    }
+
     /// Shows or hides the Changes view; showing it asks every session's
     /// server for its net changes.
     pub fn toggle_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -97,3 +97,33 @@ fn escape_closes_overlays_before_it_stops_a_turn(cx: &mut gpui::TestAppContext) 
         assert!(!v.close_overlay(cx), "nothing left to close");
     });
 }
+
+#[gpui::test]
+fn slash_commands_open_changes_and_refuse_an_empty_fork(cx: &mut gpui::TestAppContext) {
+    let view = cx.new(|cx| {
+        let (_tx, rx) = async_channel::unbounded();
+        let client = Client::new(
+            ev_client::Endpoint::Socket("/nonexistent/slash-test.sock".into()),
+            "test",
+        );
+        SessionView::with_feed(
+            "machine".into(),
+            "session".into(),
+            client,
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        )
+    });
+    view.update(cx, |v, cx| {
+        v.command(crate::commands::Command::Changes, None, cx);
+        assert!(v.changing.open && v.changing.focus_pending);
+        v.command(crate::commands::Command::Changes, None, cx);
+        assert!(!v.changing.open);
+        v.command(crate::commands::Command::Fork, None, cx);
+        assert_eq!(v.notice.as_deref(), Some("Nothing to fork from yet"));
+        v.command(crate::commands::Command::Rename, None, cx);
+        // before the log replays, the editor opens once it has.
+        assert!(v.naming.is_some() || v.pending_naming.is_some());
+    });
+}

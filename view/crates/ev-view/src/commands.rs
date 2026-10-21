@@ -19,10 +19,14 @@ pub enum Command {
     Plan,
     Voice,
     Help,
+    Fork,
+    Rename,
+    Changes,
+    Files,
 }
 
 /// Every command, by name, with a line that says what it does.
-const COMMANDS: [(Command, &str, &str); 12] = [
+const COMMANDS: [(Command, &str, &str); 16] = [
     (Command::New, "/new", "Start a session in this directory"),
     (
         Command::Model,
@@ -45,6 +49,14 @@ const COMMANDS: [(Command, &str, &str); 12] = [
     (Command::Fold, "/fold", "Fold every turn"),
     (Command::Unfold, "/unfold", "Unfold every turn"),
     (Command::Timeline, "/timeline", "Show or hide the timeline"),
+    (Command::Changes, "/changes", "Show or hide Changes"),
+    (Command::Files, "/files", "Browse the workspace files"),
+    (
+        Command::Fork,
+        "/fork",
+        "Fork a new session from the last message",
+    ),
+    (Command::Rename, "/rename", "Rename this session"),
     (Command::Close, "/close", "End this session"),
     (Command::Help, "/help", "List the commands"),
 ];
@@ -109,7 +121,7 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
         return None;
     }
     let Some((name, arg)) = rest.split_once(' ') else {
-        return Some(commands(rest, choices.voice));
+        return Some(commands(rest, choices));
     };
     let (command, ..) = COMMANDS.iter().find(|(_, n, _)| n[1..] == *name)?;
     if *command == Command::Plan {
@@ -235,12 +247,13 @@ fn voice_suggestions(arg: &str, here: Here) -> Vec<Suggestion> {
         .collect()
 }
 
-fn commands(typed: &str, voice: Here) -> Vec<Suggestion> {
+fn commands(typed: &str, choices: &Choices) -> Vec<Suggestion> {
+    let voice = choices.voice;
     let mut out: Vec<Suggestion> = ranked(COMMANDS.iter(), typed, |(_, name, _)| &name[1..])
         .into_iter()
         .map(|&(command, name, detail)| Suggestion {
             label: name.to_string(),
-            detail: detail.to_string(),
+            detail: with_values(command, detail, choices),
             pick: if command.takes_choice() {
                 Pick::Choose(command)
             } else {
@@ -256,6 +269,21 @@ fn commands(typed: &str, voice: Here) -> Vec<Suggestion> {
         out.splice(at..=at, voice_suggestions("", voice));
     }
     out
+}
+
+/// A command's line, with the values it takes when they are few enough to
+/// read at a glance, such as the efforts.
+fn with_values(command: Command, detail: &str, choices: &Choices) -> String {
+    let values = match command {
+        Command::Effort => choices.efforts,
+        Command::Model => choices.models,
+        _ => return detail.to_string(),
+    };
+    match values.len() {
+        0 => detail.to_string(),
+        1..=6 => format!("{detail}: {}", values.join(", ")),
+        n => format!("{detail}: {n} models, type to filter"),
+    }
 }
 
 /// The items whose key starts with `typed`, then those that hold it,
@@ -329,8 +357,24 @@ mod tests {
     }
 
     #[test]
+    fn effort_and_model_list_their_values() {
+        let models = ["gpt-6".to_string(), "gpt-6-luna".to_string()];
+        let efforts = ["low".to_string(), "high".to_string()];
+        let suggestions = suggest("/eff", &choices(&models, &efforts)).unwrap();
+        assert_eq!(
+            suggestions[0].detail,
+            "Switch the reasoning effort: low, high"
+        );
+        let suggestions = suggest("/mod", &choices(&models, &efforts)).unwrap();
+        assert!(suggestions[0].detail.ends_with(": gpt-6, gpt-6-luna"));
+    }
+
+    #[test]
     fn prefixes_come_before_substrings() {
-        assert_eq!(labels("/fo").unwrap(), ["/fold", "/effort", "/unfold"]);
+        assert_eq!(
+            labels("/fo").unwrap(),
+            ["/fold", "/fork", "/effort", "/unfold"]
+        );
         assert_eq!(labels("/fold").unwrap(), ["/fold", "/unfold"]);
         assert_eq!(labels("/old").unwrap(), ["/fold", "/unfold"]);
         assert_eq!(
@@ -341,6 +385,9 @@ mod tests {
                 "/model",
                 "/voice",
                 "/timeline",
+                "/changes",
+                "/files",
+                "/rename",
                 "/close",
                 "/help"
             ]
