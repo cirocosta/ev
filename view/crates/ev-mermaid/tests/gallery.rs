@@ -101,9 +101,15 @@ fn svg(scene: &Scene) -> String {
                     Anchor::Middle => "middle",
                 };
                 let text = text.replace('&', "&amp;").replace('<', "&lt;");
+                let family = if font.mono {
+                    "IBM Plex Mono"
+                } else {
+                    "IBM Plex Sans"
+                };
+                let style = if font.italic { "italic" } else { "normal" };
                 let _ = write!(
                     out,
-                    r#"<text x="{x}" y="{y}" dominant-baseline="central" text-anchor="{anchor}" font-size="{}" font-weight="{weight}" fill="{}">{text}</text>"#,
+                    r#"<text x="{x}" y="{y}" dominant-baseline="central" text-anchor="{anchor}" font-family="{family}" font-style="{style}" font-size="{}" font-weight="{weight}" fill="{}">{text}</text>"#,
                     font.size,
                     color(*role)
                 );
@@ -125,9 +131,8 @@ fn gallery() {
             continue;
         }
         let source = std::fs::read_to_string(&path).expect("reads a diagram");
-        match ev_mermaid::render(&source, &FixedWidth(0.56)) {
-            Ok(scene) => std::fs::write(path.with_extension("svg"), svg(&scene)).expect("writes"),
-            Err(err) => eprintln!("{}: {err}", path.display()),
-        }
+        let scene = ev_mermaid::render(&source, &FixedWidth(0.56))
+            .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+        std::fs::write(path.with_extension("svg"), svg(&scene)).expect("writes");
     }
 }
