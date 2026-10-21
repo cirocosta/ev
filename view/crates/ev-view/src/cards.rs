@@ -18,6 +18,7 @@ use crate::session::{Key, SessionView};
 use crate::theme;
 use crate::tools::present::Outcome;
 use crate::tools::{self, Body, CaseStatus, Status, TestCase, TestFile, Tests, Tone};
+pub use path::PathText;
 
 /// The most text an expanded call lays out, so one huge result cannot
 /// stall the window.
@@ -553,7 +554,7 @@ fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
         arg.flex()
             .debug_selector(|| "file-path".into())
-            .child(path::PathText::new(&hint))
+            .child(path::PathText::new(hint))
     } else if name == "memory" {
         // a fact reads as the model wrote it: its code in mono on a fill.
         arg.child(crate::markdown::render_text(&crate::markdown::inline(
