@@ -37,7 +37,7 @@ pub use routines::{LastRun, Preview, Routine, RoutineRun, RoutineSpec, Schedule}
 pub use voice::*;
 
 /// The API versions whose read endpoints this client understands.
-const APIS: [u32; 4] = [3, 4, 5, 6];
+const APIS: [u32; 5] = [3, 4, 5, 6, 7];
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 // a refresh waits for a model call, maybe behind a scheduled one; the
@@ -1039,6 +1039,22 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discover_accepts_the_compaction_attempt_api() {
+        let answer = |body: &str| {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let (endpoint, server) = serve(vec![answer(r#"{"api":7,"name":"fixture"}"#), answer("[]")]);
+        let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert!(servers[0].local);
+        assert_eq!(servers[0].machine, "fixture");
+        server.join().unwrap();
+    }
 
     #[test]
     fn label_refresh_tells_an_old_server_from_an_unknown_session() {

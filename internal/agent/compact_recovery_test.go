@@ -48,7 +48,9 @@ func TestCompactionRetryBudget(t *testing.T) {
 		},
 	}
 	h := &host{}
-	_, err := loop(p).summarize(t.Context(), h, new(llm.Usage), llm.Request{SingleAttempt: true})
+	_, err := loop(
+		p,
+	).summarize(t.Context(), h, new(llm.Usage), llm.Request{SingleAttempt: true}, time.Now())
 	if !errors.Is(err, ErrCompaction) || len(p.requests) != 4 || len(h.compacts) != 0 {
 		t.Fatalf("error=%v requests=%d commits=%d", err, len(p.requests), len(h.compacts))
 	}
@@ -68,7 +70,7 @@ func TestCompactionPermanentAndCancellation(t *testing.T) {
 			if tc.cancel {
 				cancel()
 			}
-			_, err := loop(p).summarize(ctx, &host{}, new(llm.Usage), llm.Request{})
+			_, err := loop(p).summarize(ctx, &host{}, new(llm.Usage), llm.Request{}, time.Now())
 			if err == nil || len(p.requests) != tc.want {
 				t.Fatalf("err=%v calls=%d", err, len(p.requests))
 			}
@@ -97,7 +99,7 @@ func TestCompactionAttemptTimeout(t *testing.T) {
 	t.Cleanup(func() { compactTimeout = old; compactBackoff = back })
 	p := &deadlineProvider{}
 	usage := new(llm.Usage)
-	_, err := loop(p).summarize(t.Context(), &host{}, usage, llm.Request{})
+	_, err := loop(p).summarize(t.Context(), &host{}, usage, llm.Request{}, time.Now())
 	if !errors.Is(err, ErrCompaction) || p.calls != 4 || usage.InputTokens != 4 {
 		t.Fatalf("err=%v calls=%d usage=%+v", err, p.calls, usage)
 	}
@@ -140,8 +142,41 @@ func TestCompactionCancellationDuringBackoff(t *testing.T) {
 			text("must not run"),
 		},
 	}
-	_, err := loop(p).summarize(ctx, h, new(llm.Usage), llm.Request{})
+	_, err := loop(p).summarize(ctx, h, new(llm.Usage), llm.Request{}, time.Now())
 	if !errors.Is(err, context.Canceled) || len(p.requests) != 1 {
 		t.Fatalf("err=%v requests=%d", err, len(p.requests))
+	}
+}
+
+func TestCompactionCallIncludesOuterRetries(t *testing.T) {
+	old := compactBackoff
+	compactBackoff = time.Millisecond
+	t.Cleanup(func() { compactBackoff = old })
+	p := &scripted{answers: []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{
+				Usage: llm.Usage{InputTokens: 7, OutputTokens: 2},
+			}, context.DeadlineExceeded
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{
+				Message: llm.Message{Role: llm.Assistant, Text: "summary"},
+				Usage:   llm.Usage{InputTokens: 11, OutputTokens: 3},
+			}, nil
+		},
+	}}
+	h := &host{messages: []llm.Message{
+		{Role: llm.User, Text: strings.Repeat("old", 2000)},
+		{Role: llm.User, Text: strings.Repeat("r", 200)},
+	}}
+	l := loop(p)
+	l.Window = 1000
+	var usage llm.Usage
+	if err := l.compact(t.Context(), h, &usage, true); err != nil {
+		t.Fatal(err)
+	}
+	call := h.compacts[0].Call
+	if call.Retries != 1 || call.RetryWaitMS < 1 || call.Usage != usage || usage.InputTokens != 18 {
+		t.Fatalf("call=%+v turn usage=%+v", call, usage)
 	}
 }

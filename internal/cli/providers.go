@@ -44,7 +44,8 @@ func (a *app) providers(
 				if err != nil {
 					return nil, err
 				}
-				return agent.Native{Provider: p, Window: a.paths.window(s.Model)}, nil
+				window, compactAt := a.paths.contextBudget(s.Model)
+				return agent.Native{Provider: p, Window: window, CompactAt: compactAt}, nil
 			},
 		},
 		{

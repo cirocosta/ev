@@ -42,6 +42,9 @@ type Native struct {
 	Provider llm.Provider
 	// Window is the model's context size in tokens; zero never compacts.
 	Window int
+	// CompactAt overrides the automatic compaction threshold; zero uses
+	// 80% of the usable window.
+	CompactAt int
 }
 
 // Run runs one turn with Loop.
@@ -52,6 +55,7 @@ func (n Native) Run(ctx context.Context, t Turn) (llm.Usage, error) {
 		Instructions:  t.Instructions,
 		Session:       t.Session.ID,
 		Window:        n.Window,
+		CompactAt:     n.CompactAt,
 		Blob:          t.Blob,
 		BeforeRequest: t.Prepare,
 	}
