@@ -13,6 +13,13 @@ machines: it follows each session live, tells you which ones wait on
 you, shows the plan, the changes, and where the time went, and lets you
 steer, answer, and review without a terminal.
 
+<img src="docs/images/ev-icon.png" alt="ev app icon: ivory and amber lettering on warm charcoal" width="96" height="96">
+
+For a local `ev.app` bundle, run `make macos-app` on macOS. See
+[macOS readiness and distribution](docs/macos-readiness.md) for packaging,
+Homebrew tap preparation, and the remaining public-release gates. There is
+no published cask yet.
+
 ![ev-view: a session with its plan, tool calls, and answer, and the inspector on the right](docs/images/ev-view-transcript.png)
 
 See [docs/design.md](docs/design.md) for how it works.

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0.75" y2="1">
+      <stop stop-color="#36332f"/>
+      <stop offset="1" stop-color="#1b1a19"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#f7f6f2" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#f7f6f2" stop-opacity="0.03"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#edc58b"/>
+      <stop offset="1" stop-color="#dca55c"/>
+    </linearGradient>
+  </defs>
+  <rect x="110" y="123" width="804" height="804" rx="180" fill="#000" opacity="0.08"/>
+  <rect x="106" y="115" width="812" height="812" rx="184" fill="#000" opacity="0.08"/>
+  <rect x="104" y="104" width="816" height="816" rx="184" fill="url(#tile)"/>
+  <rect x="105" y="105" width="814" height="814" rx="183" fill="none" stroke="url(#rim)" stroke-width="2"/>
+  <path d="M 278 512 H 470 C 470 450 438 410 384 410 C 321 410 278 453 278 518 C 278 583 320 624 386 624 C 416 624 442 615 464 597"
+        fill="none" stroke="#e8e6e1" stroke-width="54" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 552 414 L 644 620 Q 648 630 653 620 L 746 414"
+        fill="none" stroke="url(#amber)" stroke-width="54" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

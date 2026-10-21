@@ -59,6 +59,26 @@ the system build prerequisites listed in the README's
 [Install and run](README.md#install-and-run) section before running any
 viewer build or test targets.
 
+## Local macOS bundle
+
+`make install` keeps installing the raw CLI and viewer beside each other.
+To build a Finder-launchable app without changing your installed copies:
+
+```sh
+make macos-app MACOS_VERSION=0.1.0 MACOS_BUILD=1
+make macos-test
+open dist/ev.app
+```
+
+This produces an ad-hoc signed `dist/ev.app` and a native-architecture ZIP.
+It does not sign with Developer ID, notarize, publish a release, or update a
+Homebrew tap. The checked-in icon needs no extra build tool; to edit its SVG
+and regenerate the ICNS, install librsvg and run `make macos-icon`.
+
+See [macOS readiness and distribution](docs/macos-readiness.md) for the
+release inventory and local cask generator. Keep packaging checks separate
+from signed-download testing on a clean Mac.
+
 ## ev-view performance
 
 Speed is the viewer's first feature. Every change under `view/` runs
