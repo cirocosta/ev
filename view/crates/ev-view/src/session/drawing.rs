@@ -434,7 +434,7 @@ impl SessionView {
         // this session's diffs show in the rows under the call.
         let rows = key.call.is_none() && matches!(body, tools::Body::Diff(_));
         let expanded = if rows {
-            self.folds.diff_open(key)
+            self.folds.diff_open(key, self.cwd_for(key), tool)
         } else {
             self.folds.calls.contains(&key)
         };
@@ -844,7 +844,7 @@ mod diff_preview_tests {
                 view.rows
                     .iter()
                     .enumerate()
-                    .filter(|(_, (row, _))| matches!(row, Row::Diff(_)))
+                    .filter(|(_, (row, _))| matches!(row, Row::Item(_, 1) | Row::Diff(_)))
                     .map(|(ix, _)| view.render_row(ix, &self.0)),
             )
         }
@@ -889,6 +889,55 @@ mod diff_preview_tests {
                     assert_eq!(view.list.item_count(), view.rows.len());
                 }
             }
+        });
+    }
+
+    #[gpui::test]
+    fn outside_file_edit_starts_folded_and_card_click_opens_it(cx: &mut TestAppContext) {
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+            view.transcript.state.session.cwd = "/work/app".into();
+            let ev_protocol::Entry::Turn(turn) = &mut view.transcript.entries[0] else {
+                panic!("fixture starts with a turn")
+            };
+            let ev_protocol::Item::Tool(tool) = &mut turn.items[1] else {
+                panic!("fixture has a file edit after the prompt")
+            };
+            tool.call.arguments["path"] = "/tmp/scratch.rs".into();
+            let facts = tool.result.as_mut().unwrap().facts.as_mut().unwrap();
+            facts.edit.as_mut().unwrap().path = "/tmp/scratch.rs".into();
+            facts.diff.as_mut().unwrap().path = "/tmp/scratch.rs".into();
+            view.folds.open.insert(0);
+            view.relayout(true);
+            view
+        });
+        let diff_rows = |view: &SessionView| {
+            view.rows
+                .iter()
+                .filter(|(row, _)| matches!(row, Row::Diff(_)))
+                .count()
+        };
+        view.update(cx, |view, _| {
+            assert!(view.rows.iter().any(|(row, _)| *row == Row::Item(0, 1)));
+            assert_eq!(diff_rows(view), 0);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| DiffPreview(view.clone()));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let header = cx.debug_bounds("file-path").expect("visible edit header");
+        cx.simulate_click(header.center(), gpui::Modifiers::default());
+        view.update(cx, |view, _| {
+            assert_eq!(diff_rows(view), 11);
+            assert!(view.folds.calls.contains(&Key::top(0, 1)));
         });
     }
 
