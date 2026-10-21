@@ -7,8 +7,11 @@ use crate::cards::clickable;
 use crate::theme;
 use ev_client::{Client, SessionInfo};
 use gpui::{AnyElement, Context, FontWeight, ParentElement, Styled, div, prelude::*, px};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write;
+
+mod worker;
+use worker::send_deletes;
 
 #[derive(Clone)]
 struct Target {
@@ -21,29 +24,26 @@ struct Target {
 pub(super) struct Confirmation {
     targets: Vec<Target>,
     workspace: bool,
-    /// The workspaces servers refused to remove, and why; only these
-    /// workspaces may have their work discarded on the next attempt.
-    dirty: Vec<(Key, String)>,
+    peers: Vec<(String, Client)>,
+    drafts: bool,
     running: bool,
 }
 
 impl Confirmation {
     fn toggle_workspace(&mut self) {
         self.workspace = !self.workspace;
-        self.dirty.clear();
     }
 }
 
 #[derive(Default)]
 struct Outcome {
     removed: Vec<Key>,
+    archived: Vec<Key>,
     failures: Vec<Failure>,
 }
 
 struct Failure {
-    key: Key,
     reason: String,
-    dirty: bool,
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -72,9 +72,6 @@ fn visit(
         .iter()
         .find(|t| &t.key == key)
         .ok_or("Session is no longer listed")?;
-    if !archived(&target.session) {
-        return Err("Archive every subagent before deleting this tree".into());
-    }
     for child in all
         .iter()
         .filter(|t| is_child((&t.key.0, &t.session), (&target.key.0, &target.session)))
@@ -88,6 +85,19 @@ fn visit(
 }
 
 impl Root {
+    pub(super) fn delete_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        _: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "escape" && self.deletion.as_ref().is_some_and(|p| !p.running) {
+            self.deletion = None;
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+
     pub(super) fn delete_group(&mut self, archive: &Archive, cx: &mut Context<Self>) {
         let Ok(machines) = &self.machines else {
             return;
@@ -137,15 +147,20 @@ impl Root {
         }
         match self.capture_delete(roots) {
             Ok(targets) if !targets.is_empty() => {
-                if self.delete_blocked_by_drafts(&targets, cx) {
-                    cx.notify();
-                    return;
-                }
+                let drafts = self.delete_has_drafts(&targets, cx);
+                let peers = self
+                    .machines
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .map(|m| (m.server.machine.clone(), m.server.client.clone()))
+                    .collect();
                 let workspace = targets.iter().any(|t| t.session.workspace.is_some());
                 self.deletion = Some(Confirmation {
                     targets,
                     workspace,
-                    dirty: Vec::new(),
+                    peers,
+                    drafts,
                     running: false,
                 });
             }
@@ -181,6 +196,13 @@ impl Root {
         let mut out = Vec::new();
         let (mut active, mut done) = (HashSet::new(), HashSet::new());
         for key in roots {
+            let root = all
+                .iter()
+                .find(|t| t.key == key)
+                .ok_or("Session is no longer listed")?;
+            if !archived(&root.session) {
+                return Err("Archive the session before deleting it".into());
+            }
             visit(&key, &all, &mut active, &mut done, &mut out)?;
         }
         // a live parent may follow its delegation again and start the
@@ -199,21 +221,57 @@ impl Root {
         Ok(out)
     }
 
-    fn delete_blocked_by_drafts(&mut self, targets: &[Target], cx: &mut Context<Self>) -> bool {
-        let blocked = targets.iter().any(|target| {
+    fn delete_has_drafts(&self, targets: &[Target], cx: &gpui::App) -> bool {
+        targets.iter().any(|target| {
             self.retained
                 .get(&target.key)
-                .is_some_and(|view| view.read(cx).file_blocks_close(cx))
-        });
-        if blocked {
-            self.report(
-                "failed",
-                "Deletion blocked",
-                "Save or explicitly discard file drafts in the targeted sessions before deleting",
-                cx,
-            );
+                .is_some_and(|view| view.read(cx).dirty_file(cx))
+        })
+    }
+
+    fn delete_save_pending(&self, targets: &[Target], cx: &gpui::App) -> bool {
+        targets.iter().any(|target| {
+            self.retained
+                .get(&target.key)
+                .is_some_and(|view| view.read(cx).file_save_pending())
+        })
+    }
+
+    fn deleting_files(&self, targets: &[Target], deleting: bool, cx: &mut Context<Self>) {
+        for target in targets {
+            if let Some(view) = self.retained.get(&target.key) {
+                view.update(cx, |view, cx| view.set_file_deleting(deleting, cx));
+            }
         }
-        blocked
+    }
+
+    fn recheck_delete(&self, plan: &Confirmation) -> Result<(), String> {
+        let machines = self.machines.as_ref().map_err(Clone::clone)?;
+        let unchanged = |(machine, client): &(String, Client)| {
+            machines.iter().any(|m| {
+                &m.server.machine == machine
+                    && m.server.client.endpoint() == client.endpoint()
+                    && m.server.client.id() == client.id()
+            })
+        };
+        if machines.len() != plan.peers.len() || !plan.peers.iter().all(unchanged) {
+            return Err("Known machines changed; refresh and confirm again".into());
+        }
+        let roots = plan
+            .targets
+            .iter()
+            .filter(|t| archived(&t.session))
+            .map(|t| t.key.clone())
+            .collect();
+        let current = self.capture_delete(roots)?;
+        if current.len() != plan.targets.len()
+            || current
+                .iter()
+                .any(|now| !plan.targets.iter().any(|t| t.key == now.key))
+        {
+            return Err("Session tree changed; refresh and confirm again".into());
+        }
+        worker::validate(plan, &current, false).map_err(|f| f.reason)
     }
 
     fn execute_delete(&mut self, cx: &mut Context<Self>) {
@@ -221,11 +279,24 @@ impl Root {
             return;
         };
         let plan = plan.clone();
-        // drafts can change while the confirmation is open.
-        if self.delete_blocked_by_drafts(&plan.targets, cx) {
+        if let Err(reason) = self.recheck_delete(&plan) {
+            self.deletion = None;
+            self.report("failed", "Could not delete sessions", reason, cx);
             cx.notify();
             return;
         }
+        // a new draft needs explicit consent, not a trip back to the editor.
+        if !plan.drafts && self.delete_has_drafts(&plan.targets, cx) {
+            self.deletion.as_mut().unwrap().drafts = true;
+            cx.notify();
+            return;
+        }
+        // the dialog says to wait.
+        if self.delete_save_pending(&plan.targets, cx) {
+            cx.notify();
+            return;
+        }
+        self.deleting_files(&plan.targets, true, cx);
         if let Some(open) = &mut self.deletion {
             open.running = true;
         }
@@ -235,21 +306,25 @@ impl Root {
         });
         cx.spawn(async move |this, cx| {
             let (plan, outcome) = task.await;
-            let _ = this.update(cx, |root, cx| root.deleted(plan, outcome, cx));
+            let _ = this.update(cx, |root, cx| root.deleted(&plan, outcome, cx));
         })
         .detach();
         cx.notify();
     }
 
-    /// Drops what the deletion removed from the window, and reopens the
-    /// confirmation for the sessions kept after dirty workspace refusals.
+    /// Discard local drafts only for confirmed deletions; failures keep them.
     fn deleted(
         &mut self,
-        mut plan: Confirmation,
-        Outcome { removed, failures }: Outcome,
+        plan: &Confirmation,
+        Outcome {
+            removed,
+            archived,
+            failures,
+        }: Outcome,
         cx: &mut Context<Self>,
     ) {
         self.deletion = None;
+        self.deleting_files(&plan.targets, false, cx);
         for key in &removed {
             self.retained.remove(key);
             self.session_events.remove(key);
@@ -267,26 +342,13 @@ impl Root {
                 }
             }
         }
-        let kept = plan.targets.len() - removed.len();
-        let mut notice = format!("Deleted {}", count(removed.len(), "session", "sessions"));
-        if kept > 0 {
-            let _ = write!(notice, "; kept {}", count(kept, "session", "sessions"));
-        }
-        if let Some(failure) = failures.iter().find(|f| !f.dirty) {
-            let _ = write!(notice, ". {}", failure.reason);
-        }
-        let kind = if kept > 0 { "failed" } else { "finished" };
+        let kind = if removed.len() < plan.targets.len() {
+            "failed"
+        } else {
+            "finished"
+        };
+        let notice = deletion_notice(plan, &removed, &archived, &failures);
         self.report(kind, "Session deletion", notice, cx);
-        plan.targets.retain(|t| !removed.contains(&t.key));
-        plan.dirty = failures
-            .into_iter()
-            .filter(|f| f.dirty)
-            .map(|f| (f.key, f.reason))
-            .collect();
-        if !plan.dirty.is_empty() {
-            plan.running = false;
-            self.deletion = Some(plan);
-        }
         cx.notify();
     }
 
@@ -299,7 +361,7 @@ impl Root {
             .count();
         let title = match plan.targets.len() {
             1 => "Delete this archived session?".to_string(),
-            n => format!("Delete {n} archived sessions?"),
+            n => format!("Delete {n} sessions?"),
         };
         let body = div()
             .px_6()
@@ -315,8 +377,13 @@ impl Root {
                     .child(title),
             )
             .child(muted(describe(plan)))
-            .children((managed > 0).then(|| Self::workspace_choice(plan, managed, cx)))
-            .children((!plan.dirty.is_empty()).then(|| workspace_refusals(plan)));
+            .children(self.delete_save_pending(&plan.targets, cx).then(|| {
+                muted("Wait for file saves to finish, then click Delete permanently again.".into())
+            }))
+            .children(plan.drafts.then(|| {
+                muted("Unsaved file drafts in these sessions will also be discarded.".into())
+            }))
+            .children((managed > 0).then(|| Self::workspace_choice(plan, managed, cx)));
         let dialog = div()
             .id("delete-dialog")
             .occlude()
@@ -349,10 +416,10 @@ impl Root {
     }
 
     fn dialog_footer(plan: &Confirmation, cx: &mut Context<Self>) -> gpui::Div {
-        let label = match (plan.running, !plan.dirty.is_empty()) {
-            (true, _) => "Deleting...",
-            (false, true) => "Discard and delete",
-            (false, false) => "Delete",
+        let label = if plan.running {
+            "Deleting..."
+        } else {
+            "Delete permanently"
         };
         div()
             .px_6()
@@ -407,6 +474,7 @@ impl Root {
             .gap_1()
             .child(
                 clickable("delete-workspace")
+                    .debug_selector(|| "delete-workspace".into())
                     .flex()
                     .items_center()
                     .gap_2()
@@ -425,118 +493,47 @@ impl Root {
                         count(managed, "managed workspace", "managed workspaces")
                     )),
             )
-            .child(muted(
-                "Only directories ev created for these sessions; repository caches stay. \
-                 ev refuses a workspace another session still uses."
-                    .into(),
-            ))
+            .children(plan.workspace.then(|| workspace_warning(plan)))
             .into_any_element()
     }
 }
 
-/// Checks every server first, then deletes children before parents.
-/// A refusal keeps that session and its ancestors, not unrelated targets.
-fn send_deletes(plan: &Confirmation) -> Outcome {
-    let mut servers = HashMap::new();
-    for t in &plan.targets {
-        servers.entry(&t.key.0).or_insert_with(|| {
-            let info = t.client.info().map_err(|e| format!("{}: {e}", t.key.0))?;
-            if info.capabilities.iter().any(|c| c == "session-delete") {
-                Ok(())
-            } else {
-                Err(format!(
-                    "Upgrade ev on {} to delete sessions there",
-                    t.key.0
-                ))
-            }
-        });
+fn deletion_notice(
+    plan: &Confirmation,
+    removed: &[Key],
+    archived: &[Key],
+    failures: &[Failure],
+) -> String {
+    let kept = plan.targets.len() - removed.len();
+    let mut notice = format!("Deleted {}", count(removed.len(), "session", "sessions"));
+    if kept > 0 {
+        let _ = write!(notice, "; kept {}", count(kept, "session", "sessions"));
     }
-    let mut outcome = Outcome::default();
-    let mut kept: Vec<&Target> = Vec::new();
-    for t in &plan.targets {
-        if kept
-            .iter()
-            .any(|child| is_child((&child.key.0, &child.session), (&t.key.0, &t.session)))
-        {
-            kept.push(t);
-            continue;
-        }
-        let result = match &servers[&t.key.0] {
-            Ok(()) => delete_target(plan, t),
-            Err(reason) => Err(Failure {
-                key: t.key.clone(),
-                reason: reason.clone(),
-                dirty: false,
-            }),
-        };
-        match result {
-            Ok(()) => outcome.removed.push(t.key.clone()),
-            Err(failure) => {
-                kept.push(t);
-                outcome.failures.push(failure);
-            }
-        }
+    let stopped = archived.iter().filter(|key| !removed.contains(key)).count();
+    if stopped > 0 {
+        let _ = write!(
+            notice,
+            "; archived {}",
+            count(stopped, "kept session", "kept sessions")
+        );
     }
-    outcome
+    if let Some(failure) = failures.first() {
+        let _ = write!(notice, ". {}", failure.reason);
+    }
+    notice
 }
 
-fn delete_target(plan: &Confirmation, target: &Target) -> Result<(), Failure> {
-    let workspace = plan.workspace && target.session.workspace.is_some();
-    let force = plan.dirty.iter().any(|(key, _)| key == &target.key);
-    target
-        .client
-        .delete_session(&target.key.1, workspace, force)
-        .map_err(|e| {
-            let name = match target.session.display_title() {
-                "" => target.key.1.as_str(),
-                title => title,
-            };
-            let dirty = e.code() == Some("workspace_dirty");
-            Failure {
-                key: target.key.clone(),
-                reason: if dirty {
-                    dirty_reason(name, &e)
-                } else {
-                    format!("{name}: {e}")
-                },
-                dirty,
-            }
-        })
-}
-
-fn workspace_refusals(plan: &Confirmation) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .text_size(px(12.5))
-        .child(
-            div()
-                .id("delete-refusals")
-                .max_h(px(200.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .children(plan.dirty.iter().map(|((machine, session), reason)| {
-                    let warning = format!("{machine} / {session}: {reason}");
-                    div()
-                        .flex_shrink_0()
-                        .text_color(theme::danger())
-                        .debug_selector(|| warning.clone())
-                        .child(warning)
-                })),
-        )
-        .child(muted(format!(
-            "Delete again to discard work in {} refused {}, or turn off \
-             workspace removal to keep the files.",
-            plan.dirty.len(),
-            if plan.dirty.len() == 1 {
-                "workspace"
-            } else {
-                "workspaces"
-            }
-        )))
+fn workspace_warning(plan: &Confirmation) -> gpui::Div {
+    div().flex().flex_col().gap_2()
+        .child(muted("All files in these workspaces will be deleted, including uncommitted changes and unpushed commits. Repository caches stay.".into()))
+        .child(div().id("delete-workspaces").max_h(px(100.)).overflow_y_scroll()
+            .flex().flex_col().gap_1()
+            .children(plan.targets.iter().filter_map(|t| {
+                let w = t.session.workspace.as_ref()?;
+                let label = format!("{}: {}", t.key.0, w.path);
+                Some(div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted())
+                    .debug_selector(|| label.clone()).child(label))
+            })))
 }
 
 /// What the deletion removes, in a sentence or two.
@@ -552,38 +549,17 @@ fn describe(plan: &Confirmation) -> String {
         .iter()
         .filter(|t| t.session.parent.is_some())
         .count();
-    if children == 0 {
-        return about;
+    if children > 0 {
+        let _ = write!(
+            about,
+            " Includes {}.",
+            count(children, "subagent", "subagents")
+        );
     }
-    let machines = plan
-        .targets
-        .iter()
-        .map(|t| &t.key.0)
-        .collect::<HashSet<_>>()
-        .len();
-    let _ = write!(
-        about,
-        " This includes {}, deleted first",
-        count(children, "subagent", "subagents")
-    );
-    if machines > 1 {
-        let _ = write!(about, ", on {machines} machines");
+    if plan.targets.iter().any(|t| !archived(&t.session)) {
+        about.push_str(" Open subagents will be stopped and archived, taking control if needed and discarding queued input. If deletion fails, they stay archived.");
     }
     about
-        .push_str("; if one fails, it and its parents are kept. Other sessions are still deleted.");
-    about
-}
-
-/// Says what a server found in a workspace it refused to remove: the
-/// detail after its fixed message, such as "modified, untracked, or
-/// ignored files".
-fn dirty_reason(name: &str, e: &ev_client::Error) -> String {
-    let text = match e {
-        ev_client::Error::Refused { text, .. } => text.as_str(),
-        _ => "",
-    };
-    let detail = text.rsplit_once(": ").map_or(text, |(_, detail)| detail);
-    format!("{name}: its workspace has uncommitted files or unpushed commits ({detail}).")
 }
 
 fn muted(text: String) -> gpui::Div {
@@ -630,314 +606,14 @@ mod tests {
         Confirmation {
             targets,
             workspace: true,
-            dirty: Vec::new(),
+            peers: Vec::new(),
+            drafts: false,
             running: false,
         }
     }
 
-    fn read_request(socket: &std::net::TcpStream) -> (String, serde_json::Value) {
-        use std::io::{BufRead, Read};
-        socket.set_nonblocking(false).unwrap();
-        socket
-            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-            .unwrap();
-        let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
-        let mut path = String::new();
-        reader.read_line(&mut path).unwrap();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse().unwrap();
-            }
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        (path, serde_json::from_slice(&body).unwrap_or_default())
-    }
-
-    fn delete_batch(
-        mut plan: Confirmation,
-        code: &str,
-    ) -> (Outcome, Vec<(String, serde_json::Value)>) {
-        use std::io::Write;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let client = Client::new(
-            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
-            "test",
-        );
-        let code = code.to_string();
-        let (stop, stopped) = std::sync::mpsc::channel();
-        let server = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            while matches!(
-                stopped.try_recv(),
-                Err(std::sync::mpsc::TryRecvError::Empty)
-            ) {
-                let Ok((mut socket, _)) = listener.accept() else {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                    continue;
-                };
-                let (path, body) = read_request(&socket);
-                let (status, reply) = if path.starts_with("GET ") {
-                    (
-                        "200 OK",
-                        serde_json::json!({"api": 4, "capabilities": ["session-delete"]}),
-                    )
-                } else {
-                    let refused = path.contains("/blocked")
-                        && body["workspace"] == true
-                        && body["force"] != true;
-                    requests.push((path, body));
-                    if refused {
-                        (
-                            "409 Conflict",
-                            serde_json::json!({"code": code, "error": "workspace refused: modified files"}),
-                        )
-                    } else {
-                        ("200 OK", serde_json::Value::Null)
-                    }
-                };
-                let reply = reply.to_string();
-                write!(
-                    socket,
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                    reply.len()
-                )
-                .unwrap();
-            }
-            requests
-        });
-        for t in &mut plan.targets {
-            if t.key.0 != "offline" {
-                t.client = client.clone();
-            }
-            t.session.workspace = Some(ev_protocol::WorkspaceIntent::default());
-        }
-        let outcome = send_deletes(&plan);
-        stop.send(()).unwrap();
-        (outcome, server.join().unwrap())
-    }
-
-    #[test]
-    fn refusals_keep_ancestors_but_not_siblings_or_other_trees() {
-        for code in ["workspace_dirty", "workspace_in_use"] {
-            let (outcome, requests) = delete_batch(
-                plan(vec![
-                    target("a", "blocked", Some("parent"), "closed"),
-                    target("b", "sibling", Some("parent"), "closed"),
-                    target("b", "parent", Some("grandparent"), "closed"),
-                    target("c", "grandparent", None, "closed"),
-                    target("a", "independent", None, "closed"),
-                ]),
-                code,
-            );
-            assert_eq!(
-                outcome.removed,
-                [
-                    ("b".into(), "sibling".into()),
-                    ("a".into(), "independent".into())
-                ]
-            );
-            assert_eq!(
-                requests
-                    .iter()
-                    .map(|(path, _)| path.as_str())
-                    .collect::<Vec<_>>(),
-                [
-                    "POST /v1/sessions/blocked/delete HTTP/1.1\r\n",
-                    "POST /v1/sessions/sibling/delete HTTP/1.1\r\n",
-                    "POST /v1/sessions/independent/delete HTTP/1.1\r\n",
-                ]
-            );
-            assert_eq!(outcome.failures.len(), 1);
-            assert_eq!(outcome.failures[0].dirty, code == "workspace_dirty");
-            assert!(
-                requests.iter().all(
-                    |(_, body)| body == &serde_json::json!({"workspace": true, "force": false})
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn unavailable_server_keeps_ancestors_but_not_other_trees() {
-        let mut child = target("offline", "child", Some("parent"), "closed");
-        child.client = Client::new(
-            ev_client::Endpoint::Socket("/nonexistent/ev-delete-test.sock".into()),
-            "test",
-        );
-        let (outcome, requests) = delete_batch(
-            plan(vec![
-                child,
-                target("a", "parent", None, "closed"),
-                target("a", "independent", None, "closed"),
-            ]),
-            "workspace_dirty",
-        );
-        assert_eq!(outcome.removed, [("a".into(), "independent".into())]);
-        assert_eq!(requests.len(), 1);
-        assert_eq!(outcome.failures.len(), 1);
-        assert!(!outcome.failures[0].dirty);
-    }
-
-    #[test]
-    fn retry_only_forces_previously_refused_workspaces() {
-        let mut plan = plan(vec![
-            target("a", "blocked-child", Some("blocked-parent"), "closed"),
-            target("b", "blocked-parent", None, "closed"),
-            target("a", "blocked-other", None, "closed"),
-            target("a", "safe", None, "closed"),
-        ]);
-        let (outcome, _) = delete_batch(plan.clone(), "workspace_dirty");
-        assert_eq!(outcome.removed, [("a".into(), "safe".into())]);
-        assert_eq!(outcome.failures.len(), 2);
-        plan.targets.retain(|t| !outcome.removed.contains(&t.key));
-        plan.dirty = outcome
-            .failures
-            .into_iter()
-            .map(|f| (f.key, f.reason))
-            .collect();
-        let (outcome, requests) = delete_batch(plan.clone(), "workspace_dirty");
-        assert_eq!(outcome.removed.len(), 2);
-        assert_eq!(outcome.failures.len(), 1);
-        assert_eq!(outcome.failures[0].key.1, "blocked-parent");
-        assert_eq!(
-            requests
-                .iter()
-                .map(|(_, body)| body["force"].as_bool().unwrap())
-                .collect::<Vec<_>>(),
-            [true, false, true]
-        );
-        plan.toggle_workspace();
-        let (outcome, requests) = delete_batch(plan, "workspace_dirty");
-        assert_eq!(outcome.removed.len(), 3);
-        assert_eq!(outcome.failures.len(), 0);
-        assert!(
-            requests
-                .iter()
-                .all(|(_, body)| body == &serde_json::json!({"workspace": false, "force": false}))
-        );
-    }
-
-    #[gpui::test]
-    fn discard_dialog_identifies_every_refused_workspace(cx: &mut gpui::TestAppContext) {
-        use gpui::{AppContext, Entity, Render, Window};
-
-        struct Dialog(Entity<Root>);
-        impl Render for Dialog {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let dialog = self.0.update(cx, |root, cx| root.delete_dialog(cx));
-                div()
-                    .size_full()
-                    .font_family(theme::SANS)
-                    .line_height(px(20.))
-                    .children(dialog)
-            }
-        }
-
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
-                crate::root::Seen::new(super::super::fixture::at(150)),
-                cx,
-            );
-            let mut plan = plan(vec![
-                target("mac", "blocked-one", None, "closed"),
-                target("linux", "blocked-two", None, "closed"),
-            ]);
-            plan.dirty = vec![
-                (plan.targets[0].key.clone(), "modified files".into()),
-                (plan.targets[1].key.clone(), "unpushed commits".into()),
-            ];
-            root.deletion = Some(plan);
-            root
-        });
-        let (_, cx) = cx.add_window_view(|_, _| Dialog(root));
-        cx.update(|window, cx| window.draw(cx).clear());
-        for warning in [
-            "mac / blocked-one: modified files",
-            "linux / blocked-two: unpushed commits",
-        ] {
-            let bounds = cx.debug_bounds(warning).expect(warning);
-            assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
-        }
-    }
-
-    #[gpui::test]
-    fn partial_completion_only_retries_kept_sessions(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-        let plan = plan(vec![
-            target("mac", "blocked-one", Some("parent"), "closed"),
-            target("mac", "parent", None, "closed"),
-            target("mac", "blocked-two", None, "closed"),
-            target("mac", "safe", None, "closed"),
-        ]);
-        let (outcome, _) = delete_batch(plan.clone(), "workspace_dirty");
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
-                crate::root::Seen::new(super::super::fixture::at(150)),
-                cx,
-            );
-            root.machines = Ok(super::super::fixture::listing(
-                plan.targets.iter().map(|t| t.session.clone()),
-            ));
-            root.selected = Some(("mac".into(), "safe".into()));
-            root
-        });
-        root.update(cx, |root, cx| {
-            root.deleted(plan, outcome, cx);
-            let retry = root.deletion.as_ref().unwrap();
-            assert_eq!(
-                retry
-                    .targets
-                    .iter()
-                    .map(|t| t.key.1.as_str())
-                    .collect::<Vec<_>>(),
-                ["blocked-one", "parent", "blocked-two"]
-            );
-            assert_eq!(retry.dirty.len(), 2);
-            assert!(!retry.running);
-            assert!(root.selected.is_none());
-            assert_eq!(
-                root.machines.as_ref().unwrap()[0]
-                    .sessions
-                    .as_ref()
-                    .unwrap()
-                    .len(),
-                3
-            );
-            assert_eq!(
-                root.inbox.read(cx).all().next().unwrap().1.detail,
-                "Deleted 1 session; kept 3 sessions"
-            );
-            assert!(describe(retry).contains("Other sessions are still deleted"));
-        });
-    }
-
-    #[test]
-    fn dirty_refusal_allows_workspace_choice_without_force() {
-        for workspace in [false, true] {
-            let mut plan = Confirmation {
-                targets: Vec::new(),
-                workspace,
-                dirty: vec![(("mac".into(), "a".into()), "dirty".into())],
-                running: false,
-            };
-            plan.toggle_workspace();
-            assert_eq!(plan.workspace, !workspace);
-            assert_eq!(plan.dirty, Vec::new());
-        }
+    fn last_report(root: &Root, cx: &gpui::App) -> String {
+        root.inbox.read(cx).all().next().unwrap().1.detail.clone()
     }
 
     #[gpui::test]
@@ -975,22 +651,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn targeted_retained_draft_blocks_prepare_and_execute(cx: &mut gpui::TestAppContext) {
+    fn draft_view(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::session::SessionView> {
         use gpui::AppContext;
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
-                crate::root::Seen::new(super::super::fixture::at(150)),
-                cx,
-            );
-            root.machines = Ok(super::super::fixture::listing(std::iter::once(
-                target("mac", "parent", None, "closed").session,
-            )));
-            root
-        });
         let (_, rx) = async_channel::unbounded();
         let view = cx.new(|cx| {
             crate::session::SessionView::with_feed(
@@ -1003,45 +665,175 @@ mod tests {
             )
         });
         view.update(cx, crate::session::SessionView::stage_file_draft);
+        view
+    }
+
+    fn root(cx: &mut gpui::TestAppContext) -> gpui::Entity<Root> {
+        use gpui::AppContext;
+        let (_, rx) = async_channel::bounded(1);
+        cx.new(|cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::root::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            root.machines = Ok(super::super::fixture::listing(std::iter::once(
+                target("mac", "parent", None, "closed").session,
+            )));
+            root
+        })
+    }
+
+    #[gpui::test]
+    fn targeted_drafts_are_confirmed_and_kept_until_success(cx: &mut gpui::TestAppContext) {
+        let view = draft_view(cx);
+        let unrelated = draft_view(cx);
+        let root = root(cx);
         let key = ("mac".into(), "parent".into());
+        let other = ("mac".into(), "unrelated".into());
         root.update(cx, |root, cx| {
             root.retained.insert(key.clone(), view.clone());
+            root.retained.insert(other.clone(), unrelated.clone());
             root.prepare_delete(vec![key.clone()], cx);
-            assert!(root.deletion.is_none());
-            assert!(root.deletion.as_ref().is_none_or(|d| !d.running));
-            assert!(
-                root.inbox
-                    .read(cx)
-                    .all()
-                    .next()
-                    .unwrap()
-                    .1
-                    .detail
-                    .contains("file drafts")
+            assert!(root.deletion.as_ref().unwrap().drafts);
+            assert!(view.read(cx).dirty_file(cx));
+            // cancel does not discard text.
+            root.deletion = None;
+            assert!(view.read(cx).dirty_file(cx));
+            root.prepare_delete(vec![key.clone()], cx);
+            let plan = root.deletion.clone().unwrap();
+            root.deleting_files(&plan.targets, true, cx);
+            root.deleted(&plan, Outcome::default(), cx);
+            assert!(root.retained.contains_key(&key));
+            assert!(view.read(cx).dirty_file(cx));
+            root.deleted(
+                &plan,
+                Outcome {
+                    removed: vec![key.clone()],
+                    ..Outcome::default()
+                },
+                cx,
             );
-            root.retained.clear();
+            assert!(!root.retained.contains_key(&key));
+            assert!(root.retained.contains_key(&other));
+            assert!(unrelated.read(cx).dirty_file(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn late_draft_requires_renewed_consent(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        let view = draft_view(cx);
+        let key = ("mac".into(), "parent".into());
+        root.update(cx, |root, cx| {
             root.prepare_delete(vec![key.clone()], cx);
-            assert!(root.deletion.is_some());
-            // a draft appeared after confirmation opened.
+            assert!(!root.deletion.as_ref().unwrap().drafts);
             root.retained.insert(key.clone(), view.clone());
             root.execute_delete(cx);
-            assert!(root.deletion.as_ref().is_none_or(|d| !d.running));
-            assert!(root.deletion.is_some());
-            assert!(root.retained.contains_key(&key));
-            assert_eq!(
-                root.machines.as_ref().unwrap()[0]
-                    .sessions
-                    .as_ref()
-                    .unwrap()
-                    .len(),
-                1
-            );
-            // drafts in unrelated retained sessions must not veto this target.
+            let plan = root.deletion.as_ref().unwrap();
+            assert!(plan.drafts);
+            assert!(!plan.running);
+            assert!(view.read(cx).dirty_file(cx));
             root.retained.clear();
             root.retained
                 .insert(("mac".into(), "unrelated".into()), view);
-            let targets = root.deletion.as_ref().unwrap().targets.clone();
-            assert!(!root.delete_blocked_by_drafts(&targets, cx));
+            assert!(!root.delete_has_drafts(&plan.targets, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn new_ui_peer_invalidates_confirmation_before_execution(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            root.prepare_delete(vec![("mac".into(), "parent".into())], cx);
+            let machines = root.machines.as_mut().unwrap();
+            let mut peer = machines[0].clone();
+            peer.server.machine = "new-peer".into();
+            machines.push(peer);
+            root.execute_delete(cx);
+            assert!(root.deletion.is_none());
+            assert!(last_report(root, cx).contains("confirm again"));
+        });
+    }
+
+    #[gpui::test]
+    fn ui_scope_and_bindings_must_still_match_confirmation(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            let key = ("mac".into(), "parent".into());
+            root.prepare_delete(vec![key.clone()], cx);
+            let plan = root.deletion.clone().unwrap();
+            assert!(root.recheck_delete(&plan).is_ok());
+            let original = root.machines.clone();
+            root.machines.as_mut().unwrap()[0].server.client =
+                Client::new(ev_client::Endpoint::Tcp("localhost:2".into()), "test");
+            assert!(root.recheck_delete(&plan).is_err());
+            root.machines = original.clone();
+            root.machines.as_mut().unwrap()[0].stale = Some("offline".into());
+            assert!(root.recheck_delete(&plan).is_err());
+            root.machines = original.clone();
+            root.machines.as_mut().unwrap()[0]
+                .sessions
+                .as_mut()
+                .unwrap()[0]
+                .workspace = Some(ev_protocol::WorkspaceIntent::default());
+            assert!(root.recheck_delete(&plan).is_err());
+            root.machines = original.clone();
+            root.machines.as_mut().unwrap()[0]
+                .sessions
+                .as_mut()
+                .unwrap()
+                .push(target("mac", "new-child", Some("parent"), "idle").session);
+            assert!(root.recheck_delete(&plan).is_err());
+            root.machines = original;
+            root.machines.as_mut().unwrap()[0]
+                .sessions
+                .as_mut()
+                .unwrap()[0]
+                .status = "idle".into();
+            assert!(root.recheck_delete(&plan).is_err());
+            root.deletion = None;
+            root.prepare_delete(vec![key], cx);
+            assert!(root.deletion.is_none(), "roots must remain archived");
+        });
+    }
+
+    #[gpui::test]
+    fn in_flight_save_waits_without_deleting_or_discarding(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        let view = draft_view(cx);
+        view.update(cx, |v, _| v.stage_file_save());
+        root.update(cx, |root, cx| {
+            let key = ("mac".into(), "parent".into());
+            root.retained.insert(key.clone(), view.clone());
+            root.prepare_delete(vec![key], cx);
+            root.execute_delete(cx);
+            assert!(!root.deletion.as_ref().unwrap().running);
+            assert!(root.delete_save_pending(&root.deletion.as_ref().unwrap().targets, cx));
+            assert!(view.read(cx).file_save_pending());
+            assert!(view.read(cx).dirty_file(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn archived_side_effects_are_reported_when_deletion_fails(cx: &mut gpui::TestAppContext) {
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            root.deleted(
+                &plan(vec![target("mac", "child", None, "idle")]),
+                Outcome {
+                    archived: vec![("mac".into(), "child".into())],
+                    failures: vec![Failure {
+                        reason: "Refresh failed; deletion stopped".into(),
+                    }],
+                    ..Outcome::default()
+                },
+                cx,
+            );
+            let notice = last_report(root, cx);
+            assert!(notice.contains("Deleted 0 sessions; kept 1 session; archived 1 kept session"));
+            assert!(notice.contains("Refresh failed"));
         });
     }
 
@@ -1124,14 +916,16 @@ mod tests {
         );
     }
     #[test]
-    fn running_child_blocks_tree() {
-        assert!(
-            ordered(&[
+    fn open_descendants_are_captured_for_confirmation() {
+        for status in ["idle", "running", "approval", "question"] {
+            let targets = ordered(&[
                 target("a", "parent", None, "closed"),
-                target("b", "child", Some("parent"), "running")
+                target("b", "child", Some("parent"), status),
             ])
-            .is_err()
-        );
+            .expect("deletion should offer to archive descendants after confirmation");
+            assert_eq!(targets.len(), 2);
+            assert_eq!(targets[0].session.status, status);
+        }
     }
     #[test]
     fn cycle_blocks_tree() {
@@ -1235,6 +1029,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn workspace_paths_toggle_and_escape_cancel_in_one_dialog(cx: &mut gpui::TestAppContext) {
+        use gpui::{Entity, Modifiers, Render, Window};
+        struct Screen(Entity<Root>);
+        impl Render for Screen {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        let root = root(cx);
+        root.update(cx, |root, cx| {
+            root.machines.as_mut().unwrap()[0]
+                .sessions
+                .as_mut()
+                .unwrap()[0]
+                .workspace = Some(ev_protocol::WorkspaceIntent {
+                path: "/tmp/delete-workspace".into(),
+                ..Default::default()
+            });
+            root.prepare_delete(vec![("mac".into(), "parent".into())], cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Screen(root.clone()));
+        cx.update(|window, cx| {
+            root.read(cx).focus.focus(window);
+            window.draw(cx).clear();
+        });
+        assert!(cx.debug_bounds("mac: /tmp/delete-workspace").is_some());
+        let toggle = cx.debug_bounds("delete-workspace").unwrap();
+        cx.simulate_click(toggle.center(), Modifiers::default());
+        root.read_with(cx, |r, _| assert!(!r.deletion.as_ref().unwrap().workspace));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        cx.simulate_keystrokes("escape");
+        root.read_with(cx, |r, _| assert!(r.deletion.is_none()));
+    }
+
+    #[gpui::test]
     fn confirmation_captures_targets_without_sending(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
         let (_, rx) = async_channel::bounded(1);
@@ -1255,7 +1087,7 @@ mod tests {
             let plan = root.deletion.as_ref().unwrap();
             assert_eq!(plan.targets.len(), 1);
             assert!(!plan.workspace);
-            assert_eq!(plan.dirty, Vec::new());
+            assert!(!plan.drafts);
             assert!(root.deletion.as_ref().is_none_or(|d| !d.running));
             assert_eq!(
                 root.machines.as_ref().unwrap()[0]
@@ -1290,7 +1122,7 @@ mod tests {
             let plan = root.deletion.as_ref().unwrap();
             assert_eq!(plan.targets.len(), 1);
             assert!(plan.workspace);
-            assert_eq!(plan.dirty, Vec::new());
+            assert!(!plan.drafts);
             assert!(root.deletion.as_ref().is_none_or(|d| !d.running));
             assert_eq!(
                 root.machines.as_ref().unwrap()[0]

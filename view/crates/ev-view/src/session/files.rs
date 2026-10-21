@@ -67,6 +67,13 @@ enum Operation {
     Claim,
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Access {
+    #[default]
+    Editable,
+    Deleting,
+}
+
 #[derive(Clone, Copy, Default)]
 enum Mode {
     #[default]
@@ -101,6 +108,7 @@ pub(super) struct Files {
     version: String,
     generation: u64,
     operation: Operation,
+    access: Access,
     focus: bool,
     notice: String,
     discard: Option<Discard>,
@@ -139,6 +147,25 @@ impl SessionView {
 
     pub fn file_blocks_close(&self, cx: &gpui::App) -> bool {
         self.dirty_file(cx) || self.files.operation == Operation::Save
+    }
+
+    pub(crate) fn file_save_pending(&self) -> bool {
+        self.files.operation == Operation::Save
+    }
+
+    pub(crate) fn set_file_deleting(&mut self, deleting: bool, cx: &mut Context<Self>) {
+        self.files.access = if deleting {
+            Access::Deleting
+        } else {
+            Access::Editable
+        };
+        self.files.focus = false;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stage_file_save(&mut self) {
+        self.files.operation = Operation::Save;
     }
 
     pub fn dirty_file(&self, cx: &gpui::App) -> bool {
@@ -247,6 +274,9 @@ impl SessionView {
         preview: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.files.access == Access::Deleting {
+            return;
+        }
         self.enter_file();
         if self
             .files
@@ -490,7 +520,7 @@ impl SessionView {
     }
 
     fn save_file(&mut self, cx: &mut Context<Self>) {
-        if self.files.operation != Operation::Idle {
+        if self.files.access == Access::Deleting || self.files.operation != Operation::Idle {
             return;
         }
         let (Some(target), Some(editor)) = (self.files.target.clone(), self.files.editor.clone())
@@ -545,7 +575,7 @@ impl SessionView {
     }
 
     fn finish_file(&mut self, action: Discard, explicit: bool, cx: &mut Context<Self>) {
-        if self.files.operation != Operation::Idle {
+        if self.files.access == Access::Deleting || self.files.operation != Operation::Idle {
             return;
         }
         if self.dirty_file(cx) && !explicit {
@@ -755,6 +785,17 @@ impl SessionView {
     ) -> Option<AnyElement> {
         if !self.files.visible {
             return None;
+        }
+        // detach the editor from input without discarding its text.
+        if self.files.access == Access::Deleting {
+            return Some(
+                div()
+                    .flex_1()
+                    .p_4()
+                    .text_color(theme::muted())
+                    .child("Deleting session; file draft is kept until deletion succeeds.")
+                    .into_any_element(),
+            );
         }
         let target = self.files.pending.as_ref().or(self.files.target.as_ref())?;
         let title = self.file_title(target, cx);
@@ -1248,6 +1289,24 @@ mod tests {
         view.read_with(&cx, |v, _| {
             assert!(v.files.target.is_none());
             assert_eq!(v.files.notice, "");
+        });
+    }
+
+    #[test]
+    fn deletion_keeps_draft_and_blocks_file_mutations() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        view.update(&mut cx, |v, cx| {
+            v.set_file_deleting(true, cx);
+            v.save_file(cx);
+            assert!(!v.file_save_pending());
+            v.finish_file(Discard::Close, true, cx);
+            v.open_file(Key::top(0, 0), "other.rs", 1, cx);
+            assert_eq!(v.files.target.as_ref().unwrap().path, "a.rs");
+            assert!(v.dirty_file(cx));
+            v.set_file_deleting(false, cx);
+            v.finish_file(Discard::Close, true, cx);
+            assert!(!v.dirty_file(cx));
         });
     }
 

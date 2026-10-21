@@ -16,7 +16,10 @@ impl Render for Root {
         let _trace = crate::perf::span(c"root");
         theme::set_appearance(window.appearance());
         self.prepare_settings(window, cx);
-        self.focus_pending_composer(window, cx);
+        // the confirmation keeps the focus that lets Escape cancel it.
+        if self.deletion.is_none() {
+            self.focus_pending_composer(window, cx);
+        }
         let main = self.conversation_pane(window, cx);
         let width = crate::layout::Panes::sidebar_width(cx);
         let mut style = StyleRefinement::default();
@@ -32,6 +35,9 @@ impl Render for Root {
         self.show_meter(cx);
         div()
             .track_focus(&self.focus)
+            .when(self.deletion.is_some(), |frame| {
+                frame.capture_key_down(cx.listener(Self::delete_key))
+            })
             .on_action(cx.listener(|_, _: &crate::Quit, _, cx| {
                 // the centralized guard updates Root, after this listener releases it.
                 cx.defer(crate::settings::quit);
