@@ -490,7 +490,25 @@ fn metadata_copy_preserves_nested_sequence_depth(cx: &mut TestAppContext) {
     assert_metadata_copy(
         cx,
         "---\ngroups:\n  - [one, two]\n  - [three]\n---\n",
-        "groups\n  - one\n  - two\n  - three",
+        "groups\n\n- - one\n  - two\n- - three",
+    );
+}
+
+#[gpui::test]
+fn metadata_copy_preserves_mapping_items(cx: &mut TestAppContext) {
+    assert_metadata_copy(
+        cx,
+        "---\npeople: [{name: Ada, role: author}, {name: Bob, role: reader}]\n---\n",
+        "people\n\n- name: Ada\n  role: author\n- name: Bob\n  role: reader",
+    );
+}
+
+#[gpui::test]
+fn metadata_copy_subordinates_nested_keys(cx: &mut TestAppContext) {
+    assert_metadata_copy(
+        cx,
+        "---\nouter: {inner: value}\nother: text\n---\n",
+        "outer\n  inner\tvalue\nother\ttext",
     );
 }
 
@@ -508,12 +526,12 @@ fn assert_metadata_copy(cx: &mut TestAppContext, source: &str, expected: &str) {
         Modifiers::default(),
     );
     cx.simulate_mouse_move(
-        point(bounds.right() - px(17.), bounds.bottom() - px(17.)),
+        point(bounds.right() - px(17.), bounds.bottom() - px(1.)),
         Some(gpui::MouseButton::Left),
         Modifiers::default(),
     );
     cx.simulate_mouse_up(
-        point(bounds.right() - px(17.), bounds.bottom() - px(17.)),
+        point(bounds.right() - px(17.), bounds.bottom() - px(1.)),
         gpui::MouseButton::Left,
         Modifiers::default(),
     );

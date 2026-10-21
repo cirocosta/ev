@@ -25,6 +25,115 @@ pub enum Value {
     Mapping(Vec<(String, Value)>),
 }
 
+/// A bounded block-style excerpt; indentation includes continuation lines.
+pub(super) fn snippet(value: &Value, depth: usize, item: bool) -> String {
+    let mut out = Snippet(String::new());
+    if emit(value, depth, &mut out).is_err() {
+        return "value too large; use Source".into();
+    }
+    if item {
+        out.0.drain(..depth * 2);
+    }
+    out.0
+}
+
+struct Snippet(String);
+
+impl fmt::Write for Snippet {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.0.len() + text.len() > SOURCE_BYTES {
+            return Err(fmt::Error);
+        }
+        self.0.push_str(text);
+        Ok(())
+    }
+}
+
+fn collection(value: &Value) -> bool {
+    matches!(value, Value::Sequence(v) if !v.is_empty())
+        || matches!(value, Value::Mapping(v) if !v.is_empty())
+}
+
+fn emit(value: &Value, depth: usize, out: &mut Snippet) -> fmt::Result {
+    use fmt::Write as _;
+    match value {
+        Value::Sequence(values) if !values.is_empty() => {
+            for (i, value) in values.iter().enumerate() {
+                if i > 0 {
+                    out.write_char('\n')?;
+                }
+                write!(out, "{:width$}-", "", width = depth * 2)?;
+                emit_child(value, depth, out)?;
+            }
+        }
+        Value::Mapping(fields) if !fields.is_empty() => {
+            for (i, (key, value)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.write_char('\n')?;
+                }
+                write!(out, "{:width$}", "", width = depth * 2)?;
+                emit_string(key, out)?;
+                out.write_char(':')?;
+                emit_child(value, depth, out)?;
+            }
+        }
+        _ => {
+            write!(out, "{:width$}", "", width = depth * 2)?;
+            emit_scalar(value, out)?;
+        }
+    }
+    Ok(())
+}
+
+fn emit_child(value: &Value, depth: usize, out: &mut Snippet) -> fmt::Result {
+    use fmt::Write as _;
+    if collection(value) {
+        out.write_char('\n')?;
+        emit(value, depth + 1, out)
+    } else {
+        out.write_char(' ')?;
+        emit_scalar(value, out)
+    }
+}
+
+fn emit_scalar(value: &Value, out: &mut Snippet) -> fmt::Result {
+    use fmt::Write as _;
+    match value {
+        Value::String(s) => emit_string(s, out),
+        Value::Number(s) => out.write_str(s),
+        Value::Bool(b) => write!(out, "{b}"),
+        Value::Null => out.write_str("null"),
+        Value::Sequence(_) => out.write_str("[]"),
+        Value::Mapping(_) => out.write_str("{}"),
+    }
+}
+
+fn emit_string(text: &str, out: &mut Snippet) -> fmt::Result {
+    use fmt::Write as _;
+    let quote = text.is_empty()
+        || text.trim() != text
+        || text.starts_with([
+            '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%',
+            '@', '`',
+        ])
+        || text.contains(": ")
+        || text.contains(" #")
+        || text.chars().any(char::is_control);
+    if !quote {
+        return out.write_str(text);
+    }
+    out.write_char('"')?;
+    for ch in text.chars() {
+        match ch {
+            '"' => out.write_str("\\\"")?,
+            '\\' => out.write_str("\\\\")?,
+            ch if ch.is_control() => write!(out, "\\u{:04x}", ch as u32)?,
+            ch => out.write_char(ch)?,
+        }
+    }
+    out.write_char('"')
+}
+
 #[must_use]
 pub fn parse(source: &str) -> Frontmatter {
     let mut end = source.len().min(SOURCE_BYTES);
@@ -217,6 +326,55 @@ mod tests {
 
     fn fields(source: &str) -> Vec<(String, Value)> {
         parse(source).fields.unwrap()
+    }
+
+    #[test]
+    fn snippets_quote_only_when_needed() {
+        for text in [
+            "", " padded", "padded ", "-item", "#tag", "a: b", "a #b", "a\nb", "a\tb", "\"quote",
+        ] {
+            let value = Value::String(text.into());
+            let shown = snippet(&value, 0, false);
+            assert!(shown.starts_with('"'), "{shown}");
+            assert_eq!(fields(&format!("key: {shown}"))[0].1, value);
+        }
+        for text in [
+            "plain",
+            "two words",
+            "a:b",
+            "a#b",
+            "can't",
+            "path\\name",
+            "é",
+        ] {
+            assert_eq!(snippet(&Value::String(text.into()), 0, false), text);
+        }
+    }
+
+    #[test]
+    fn snippets_preserve_nested_blocks_and_empty_collections() {
+        let value = fields("key: [{name: Ada, tags: [one, two]}, [], {}]")
+            .remove(0)
+            .1;
+        let shown = snippet(&value, 1, false);
+        assert_eq!(
+            shown,
+            "  -\n    name: Ada\n    tags:\n      - one\n      - two\n  - []\n  - {}"
+        );
+        assert_eq!(fields(&format!("key:\n{shown}"))[0].1, value);
+        assert_eq!(snippet(&Value::Sequence(vec![]), 0, false), "[]");
+        assert_eq!(snippet(&Value::Mapping(vec![]), 0, false), "{}");
+    }
+
+    #[test]
+    fn snippets_stop_at_eight_kib_including_indentation_and_escaping() {
+        let exact = Value::String("x".repeat(SOURCE_BYTES));
+        assert_eq!(snippet(&exact, 0, false).len(), SOURCE_BYTES);
+        assert_eq!(snippet(&exact, 1, false), "value too large; use Source");
+        let escaped = Value::String("\n".repeat(SOURCE_BYTES / 2));
+        assert_eq!(snippet(&escaped, 0, false), "value too large; use Source");
+        let unicode = Value::String("é".repeat(SOURCE_BYTES / 2 + 1));
+        assert_eq!(snippet(&unicode, 0, false), "value too large; use Source");
     }
 
     #[test]
