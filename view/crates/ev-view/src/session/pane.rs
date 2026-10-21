@@ -9,8 +9,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Element, ElementId, Entity,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Render,
-    StyleRefinement, Styled, Subscription, WeakEntity, Window, div, px, relative,
+    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
+    Pixels, Render, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, WeakEntity,
+    Window, div, px, relative,
 };
 
 use super::SessionView;
@@ -93,10 +94,20 @@ impl Panes {
         let transcript = pane(|view, entity, _, cx| {
             // a cached view's root lays out as a block: fill it, and let
             // the list fill the column.
+            let (moved, left) = (entity.clone(), entity.clone());
             div()
+                .id("transcript-pane")
                 .size_full()
                 .flex()
                 .flex_col()
+                .on_mouse_move(move |e, _, cx| {
+                    moved.update(cx, |v, cx| v.point_fork(Some(e.position.y), cx));
+                })
+                .on_hover(move |hovered, _, cx| {
+                    if !hovered {
+                        left.update(cx, |v, cx| v.point_fork(None, cx));
+                    }
+                })
                 .child(crate::markdown::column::Probe {
                     child: view.transcript_list(entity, cx).into_any_element(),
                     width: view.list_width.clone(),
@@ -507,6 +518,43 @@ mod tests {
             again.iter().zip(drawn).all(|(&a, d)| a > d),
             "a notify of the session view redraws every pane: {again:?} after {drawn:?}"
         );
+    }
+
+    /// The pointer over a message marks its row for the fork control and
+    /// draws only the transcript again; leaving the transcript clears it.
+    #[gpui::test]
+    fn the_pointer_marks_the_fork_row_and_redraws_only_the_transcript(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        cx.run_until_parked();
+        let (row, bounds) = view.read_with(cx, |view, _| {
+            (0..view.list.item_count())
+                .find_map(|ix| Some((ix, view.list.bounds_for_item(ix)?)))
+                .filter(|(_, b)| b.size.height > px(0.))
+                .unwrap()
+        });
+        let drawn = renders(&view, cx);
+        cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert_eq!(view.forking_row(), Some(row)));
+        let [bar, transcript, inspector] = renders(&view, cx);
+        assert_eq!([bar, inspector], [drawn[0], drawn[2]]);
+        assert!(transcript > drawn[1]);
+        // moving within the row draws nothing again.
+        cx.simulate_mouse_move(
+            bounds.center() + gpui::point(px(5.), px(0.)),
+            None,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(renders(&view, cx)[1], transcript);
+        let size = cx.update(|window, _| window.viewport_size());
+        cx.simulate_mouse_move(
+            gpui::point(size.width - px(2.), size.height - px(2.)),
+            None,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert_eq!(view.forking_row(), None));
     }
 
     /// Text frames of a streaming answer draw the transcript again, and

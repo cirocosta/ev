@@ -65,6 +65,9 @@ pub const CASES: &[Case] = &[
     // folding a turn near the end of the long session, every turn open:
     // the rows of that turn on are laid out again, and the frame after.
     Case::new("transcript.toggle", 8_333, transcript_toggle),
+    // the pointer moving between two messages of the long session: the
+    // fork control moves with it, and the transcript draws again.
+    Case::new("transcript.fork_hover", 8_333, transcript_fork_hover),
     // a frame lays out only the blocks of the answer in view: about 1 ms.
     Case::new("session.stream", 12_000, session_stream),
     // the frame in which a streamed answer of some 20 KB lands as its
@@ -1924,6 +1927,32 @@ fn transcript_toggle(cx: &mut App) -> Vec<Sample> {
         .map(|_| {
             let start = Timer::start();
             view.update(cx, |v, cx| v.toggle_turn(entry, cx));
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+fn transcript_fork_hover(cx: &mut App) -> Vec<Sample> {
+    let view = session_view(cx, &long());
+    let window = bench::window(cx, |_, _| view.clone());
+    bench::draw(cx, window);
+    let rows: Vec<_> = view.read_with(cx, |v, _| {
+        let first = v.list.logical_scroll_top().item_ix;
+        (first..v.list.item_count())
+            .filter_map(|ix| v.list.bounds_for_item(ix))
+            .filter(|b| b.size.height > gpui::px(0.))
+            .map(|b| b.center().y)
+            .take(2)
+            .collect()
+    });
+    let frames = (0..SCROLL_FRAMES)
+        .map(|i| {
+            let y = rows[i % rows.len()];
+            let start = Timer::start();
+            view.update(cx, |v, cx| v.point_fork(Some(y), cx));
             bench::draw(cx, window);
             start.stop()
         })

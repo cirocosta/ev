@@ -43,8 +43,11 @@ impl Render for Root {
             .on_action(cx.listener(|root, _: &NextNeedingYou, _, cx| {
                 root.next_needing_you(cx);
             }))
-            .on_action(cx.listener(|root, _: &NextTab, _, cx| root.cycle_tab(false, cx)))
-            .on_action(cx.listener(|root, _: &PreviousTab, _, cx| root.cycle_tab(true, cx)))
+            .when(!self.tabs.is_empty(), |frame| {
+                frame
+                    .on_action(cx.listener(|root, _: &NextTab, _, cx| root.cycle_tab(false, cx)))
+                    .on_action(cx.listener(|root, _: &PreviousTab, _, cx| root.cycle_tab(true, cx)))
+            })
             // the session view takes it while it holds the focus.
             .on_action(
                 cx.listener(|root, _: &crate::session::ToggleChanges, window, cx| {

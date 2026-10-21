@@ -397,6 +397,7 @@ impl SessionView {
     ) -> AnyElement {
         let full = self.folds.full.contains(&key);
         self.with_fork(
+            ix,
             key,
             comments::review_prompt(ix, key, review, text, full, view),
             view,
