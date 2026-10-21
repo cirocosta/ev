@@ -12,12 +12,14 @@ use gpui::{
 
 use crate::border;
 
+mod layer;
 mod path;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
 use crate::theme;
 use crate::tools::present::Outcome;
 use crate::tools::{self, Body, CaseStatus, Status, TestCase, TestFile, Tests, Tone};
+pub use layer::layer;
 pub use path::PathText;
 
 /// The most text an expanded call lays out, so one huge result cannot

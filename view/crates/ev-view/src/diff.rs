@@ -449,7 +449,15 @@ pub fn row(diff: &Rc<Diff>, id: ElementId, ix: usize, edge: Edge, extra: Extra) 
     let line = line.relative().child(body).children(
         extra
             .button
-            .map(|b| div().absolute().top(px(1.)).left(px(4.)).child(b)),
+            // its own layer: drawn over the gutter even where a list
+            // paints its rows in one.
+            .map(|b| {
+                div()
+                    .absolute()
+                    .top(px(1.))
+                    .left(px(4.))
+                    .child(cards::layer(b))
+            }),
     );
     if extra.below.is_empty() {
         return frame(edge, line).into_any_element();
