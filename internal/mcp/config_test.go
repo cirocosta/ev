@@ -177,6 +177,61 @@ func TestValidateBoundaries(t *testing.T) {
 	}
 }
 
+func TestConfigStandaloneSSE(t *testing.T) {
+	for _, tt := range []struct {
+		name, data string
+		valid      bool
+		disabled   bool
+	}{
+		{"default", `{"transport":"http","url":"https://example.com"}`, true, false},
+		{"enabled", `{"transport":"http","url":"https://example.com","disable_standalone_sse":false}`, true, false},
+		{"disabled", `{"transport":"http","url":"https://example.com","disable_standalone_sse":true}`, true, true},
+		{"stdio", `{"transport":"stdio","command":"x","disable_standalone_sse":true}`, false, true},
+		{"wrong_type", `{"transport":"http","url":"https://example.com","disable_standalone_sse":"true"}`, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var s Server
+			err := Decode([]byte(tt.data), &s)
+			if err == nil {
+				err = ValidateServer("test", s)
+			}
+			if (err == nil) != tt.valid {
+				t.Fatalf("validation = %v, want valid=%v", err, tt.valid)
+			}
+			if !tt.valid {
+				return
+			}
+			c := testConfig(t)
+			if err = c.Save(context.Background(), "test", s); err != nil {
+				t.Fatal(err)
+			}
+			entries, err := c.List(context.Background())
+			if err != nil || len(entries) != 1 ||
+				entries[0].Server.DisableStandaloneSSE != tt.disabled {
+				t.Fatalf("round trip = %+v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestConfigStandaloneSSEBindsTrust(t *testing.T) {
+	ctx := context.Background()
+	c := testConfig(t)
+	s := Server{Transport: "http", URL: "https://example.com"}
+	project(t, c, map[string]Server{"test": s})
+	fp := fingerprint(s)
+	if err := c.Trust(ctx, "test", fp, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	s.DisableStandaloneSSE = true
+	project(t, c, map[string]Server{"test": s})
+	entries, err := c.List(ctx)
+	if err != nil || len(entries) != 1 || entries[0].Trust != "unapproved" ||
+		entries[0].Fingerprint == fp {
+		t.Fatalf("changed transport option retained trust: %+v, %v", entries, err)
+	}
+}
+
 func TestConfigRejectCaseAliasedFields(t *testing.T) {
 	for _, data := range []string{`{"servers":{"test":{"transport":"stdio","Transport":"http","command":"x"}}}`, `{"Servers":{}}`} {
 		var f configFile

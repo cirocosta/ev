@@ -463,12 +463,17 @@ cat > /tmp/ev-atlassian.json <<'JSON'
 {
   "transport": "http",
   "url": "https://mcp.atlassian.com/v1/mcp",
+  "disable_standalone_sse": true,
   "oauth": {}
 }
 JSON
 ev mcp add atlassian /tmp/ev-atlassian.json
 ev mcp auth atlassian
 ```
+
+The definition disables the optional standalone SSE GET, which can block
+Atlassian's initialization. Request responses can still use SSE; see the
+notification tradeoff under [Configuration and trust](#configuration-and-trust).
 
 `auth` prints a sign-in URL and waits up to five minutes. Open that URL in
 your browser and approve access. The provider then redirects the browser
@@ -558,6 +563,14 @@ also use `headers` for noncredential headers. OAuth accepts `client_id`,
 secret requires a pinned issuer and client ID. Without a client ID, ev
 uses dynamic client registration when the issuer supports it. OAuth
 backchannel endpoints must share the validated issuer's origin.
+
+HTTP definitions also accept `disable_standalone_sse` (default `false`).
+Set it to `true` if a server leaves the optional standalone SSE GET waiting
+for response headers and blocks initialization. This disables unsolicited
+notifications on that stream, including tool-list changes, but preserves
+SSE responses to POST requests. ev still refreshes the tool list before
+each call and rejects stale selections. Other servers keep their default
+notification behavior.
 
 Both transports accept `startup_timeout_ms` (default 10000) and
 `operation_timeout_ms` (default 60000), each from 100 to 300000. Configuration

@@ -26,18 +26,19 @@ var errProfileUnavailable = errors.New(
 
 // Server is a complete launch or HTTP definition.
 type Server struct {
-	Transport          string            `json:"transport"`
-	URL                string            `json:"url,omitempty"`
-	BearerEnv          string            `json:"bearer_env,omitempty"`
-	Command            string            `json:"command,omitempty"`
-	Args               []string          `json:"args,omitempty"`
-	Env                map[string]string `json:"env,omitempty"`
-	Headers            map[string]string `json:"headers,omitempty"`
-	HeaderEnv          map[string]string `json:"header_env,omitempty"`
-	Disabled           bool              `json:"disabled,omitempty"`
-	StartupTimeoutMS   *int              `json:"startup_timeout_ms,omitempty"`
-	OperationTimeoutMS *int              `json:"operation_timeout_ms,omitempty"`
-	OAuth              *OAuthConfig      `json:"oauth,omitempty"`
+	Transport            string            `json:"transport"`
+	URL                  string            `json:"url,omitempty"`
+	BearerEnv            string            `json:"bearer_env,omitempty"`
+	Command              string            `json:"command,omitempty"`
+	Args                 []string          `json:"args,omitempty"`
+	Env                  map[string]string `json:"env,omitempty"`
+	Headers              map[string]string `json:"headers,omitempty"`
+	HeaderEnv            map[string]string `json:"header_env,omitempty"`
+	Disabled             bool              `json:"disabled,omitempty"`
+	DisableStandaloneSSE bool              `json:"disable_standalone_sse,omitempty"`
+	StartupTimeoutMS     *int              `json:"startup_timeout_ms,omitempty"`
+	OperationTimeoutMS   *int              `json:"operation_timeout_ms,omitempty"`
+	OAuth                *OAuthConfig      `json:"oauth,omitempty"`
 }
 
 // Config locates execution-host profile and exact-workspace files.
@@ -105,6 +106,9 @@ func ValidateServer(name string, s Server) error {
 func validateTransport(s Server) error {
 	switch s.Transport {
 	case "stdio":
+		if s.DisableStandaloneSSE {
+			return errors.New("disable_standalone_sse requires HTTP transport")
+		}
 		if s.Command == "" || strings.ContainsRune(s.Command, 0) || s.URL != "" ||
 			s.BearerEnv != "" {
 			return errors.New("stdio requires command and no HTTP credentials or URL")

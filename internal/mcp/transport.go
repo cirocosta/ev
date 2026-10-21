@@ -64,10 +64,11 @@ func (m *Manager) transport(ctx context.Context, e Entry) (sdk.Transport, func()
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("MCP redirects disabled") },
 	}
 	return &sdk.StreamableClientTransport{
-		Endpoint:     e.Server.URL,
-		HTTPClient:   client,
-		MaxRetries:   -1,
-		MaxEventSize: maxMessage,
+		Endpoint:             e.Server.URL,
+		HTTPClient:           client,
+		MaxRetries:           -1,
+		MaxEventSize:         maxMessage,
+		DisableStandaloneSSE: e.Server.DisableStandaloneSSE,
 	}, base.CloseIdleConnections, nil
 }
 
