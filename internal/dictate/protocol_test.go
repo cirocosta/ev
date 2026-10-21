@@ -22,7 +22,7 @@ func TestSharedWireFixtures(t *testing.T) {
 	silent, speaking := 0.0, 0.5
 	text := "say \"hello\"\n世界"
 	events := []event{
-		{Type: "ready"},
+		{Type: "ready", Source: "microphone"},
 		{Type: "preview", Text: ""},
 		{Type: "preview", Text: text},
 		{Type: "level", Level: &silent},
