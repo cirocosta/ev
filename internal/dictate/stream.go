@@ -80,6 +80,14 @@ func newAudioBuffer() chan transcription.Audio {
 	return make(chan transcription.Audio, int(recordLimit/frameDuration)+1)
 }
 
+// levelFrames is how many 20 ms frames one level update covers: the
+// meter needs no more than about 16 updates a second.
+const levelFrames = 3
+
+// feed groups captured packets into 20 ms frames for the stream. It stops
+// at the recording limit: audio that native stop still delivers after it
+// would push the stream past the service's cap and fail the dictation.
+// It keeps draining past the limit, so capture never overflows.
 func feed(
 	ctx context.Context,
 	captured <-chan audio.Packet,
@@ -87,28 +95,60 @@ func feed(
 	updates *updates,
 ) {
 	defer close(out)
-	const frameBytes = int(audio.FrameSamples) * 2
-	pending := make([]byte, 0, frameBytes)
+	f := framer{ctx: ctx, out: out, updates: updates}
+	f.reset()
+	left := int(recordLimit/time.Second) * int(audio.SampleRate) * 2
 	for {
 		chunk, ok := nextPacket(ctx, captured)
 		if !ok {
 			break
 		}
-		pending = append(pending, chunk.Data[:chunk.Size]...)
-		if len(pending) < frameBytes {
-			continue
-		}
-		pcm := pending[:frameBytes:frameBytes]
-		pending = append([]byte(nil), pending[frameBytes:]...)
-		updates.volume(level(pcm))
-		if !sendAudio(ctx, out, transcription.Audio{PCM: pcm, SampleRate: int(audio.SampleRate)}) {
+		data := chunk.Data[:min(chunk.Size, left)]
+		left -= len(data)
+		if !f.add(data) {
 			return
 		}
 	}
-	if len(pending) > 0 {
-		updates.volume(level(pending))
-		sendAudio(ctx, out, transcription.Audio{PCM: pending, SampleRate: int(audio.SampleRate)})
+	if len(f.frame) > 0 {
+		f.send()
 	}
+}
+
+// framer fills one owned frame at a time and sends it whole.
+type framer struct {
+	ctx     context.Context
+	out     chan<- transcription.Audio
+	updates *updates
+	frame   []byte
+	frames  int
+	loudest float64
+}
+
+const frameBytes = int(audio.FrameSamples) * 2
+
+func (f *framer) reset() { f.frame = make([]byte, 0, frameBytes) }
+
+func (f *framer) add(data []byte) bool {
+	for len(data) > 0 {
+		n := min(len(data), frameBytes-len(f.frame))
+		f.frame = append(f.frame, data[:n]...)
+		data = data[n:]
+		if len(f.frame) == frameBytes && !f.send() {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *framer) send() bool {
+	f.loudest = max(f.loudest, level(f.frame))
+	if f.frames++; f.frames%levelFrames == 0 {
+		f.updates.volume(f.loudest)
+		f.loudest = 0
+	}
+	frame := transcription.Audio{PCM: f.frame, SampleRate: int(audio.SampleRate)}
+	f.reset()
+	return sendAudio(f.ctx, f.out, frame)
 }
 
 func nextPacket(ctx context.Context, captured <-chan audio.Packet) (audio.Packet, bool) {
@@ -133,6 +173,8 @@ func sendAudio(
 	}
 }
 
+// level is the raw RMS of pcm, 0 to 1, as voice level frames carry it:
+// the viewer maps it to loudness.
 func level(pcm []byte) float64 {
 	if len(pcm) < 2 {
 		return 0
@@ -142,5 +184,5 @@ func level(pcm []byte) float64 {
 		sample := float64(int16(uint16(pcm[i])|uint16(pcm[i+1])<<8)) / 32768
 		sum += sample * sample
 	}
-	return math.Min(1, math.Sqrt(sum/float64(len(pcm)/2))*4)
+	return math.Min(1, math.Sqrt(sum/float64(len(pcm)/2)))
 }
