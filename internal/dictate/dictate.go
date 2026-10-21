@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/cirocosta/ev/internal/dictate/transcription"
@@ -85,9 +86,20 @@ func terminal(encode func(any) error, text string, err error) error {
 		return nil
 	}
 	if err != nil {
-		return encode(event{Type: "error", Error: err.Error()})
+		return encode(event{Type: "error", Error: nextStep(err.Error())})
 	}
 	return encode(event{Type: "final", Text: text})
+}
+
+// nextStep ends an error the viewer shows with what to do, unless it
+// says so already.
+func nextStep(message string) string {
+	for _, step := range []string{"try again", "codex login", "System Settings", "restart ev-view"} {
+		if strings.Contains(message, step) {
+			return message
+		}
+	}
+	return message + "; try again"
 }
 
 type opened struct {
