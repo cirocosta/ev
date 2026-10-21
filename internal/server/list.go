@@ -14,6 +14,15 @@ func (h *handler) listFiles(w http.ResponseWriter, r *http.Request) {
 	replyOr(w, listing, err)
 }
 
+func (h *handler) listAllFiles(w http.ResponseWriter, r *http.Request) {
+	s, _, ok := h.target(w, r, nil)
+	if !ok {
+		return
+	}
+	paths, err := s.AllFiles()
+	replyOr(w, paths, err)
+}
+
 func (h *handler) listFileStatus(w http.ResponseWriter, r *http.Request) {
 	s, _, ok := h.target(w, r, nil)
 	if !ok {

@@ -81,6 +81,7 @@ actions!(
         Back,
         FocusComposer,
         TogglePalette,
+        OpenFilePicker,
     ]
 );
 

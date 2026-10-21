@@ -126,6 +126,12 @@ pub const CATALOG: &[Entry] = &[
         crate::root::TogglePalette
     ),
     entry!(
+        "app.files",
+        "Open File",
+        "cmd-p",
+        crate::root::OpenFilePicker
+    ),
+    entry!(
         "app.focus_composer",
         "Focus Message Box",
         "cmd-e",

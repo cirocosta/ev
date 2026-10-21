@@ -175,6 +175,16 @@ impl SessionView {
             .is_some_and(|e| e.read(cx).dirty())
     }
 
+    /// Opens a file of the workspace by its relative path, as Cmd-P does.
+    pub fn open_workspace_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.open_file(Key::top(0, 0), path, 1, cx);
+    }
+
+    /// The client of the session's server.
+    pub fn client(&self) -> ev_client::Client {
+        self.client.clone()
+    }
+
     pub(super) fn open_file(&mut self, key: Key, path: &str, line: usize, cx: &mut Context<Self>) {
         self.open_file_from(key, path, line, &OpenFrom::Workspace, cx);
     }
