@@ -27,13 +27,9 @@ const EXPANDED_CHARS: usize = 20_000;
 const EXPANDED_LINES: usize = 40;
 
 /// A disclosure mark: open or closed.
-pub fn chevron(open: bool) -> Div {
-    div()
-        .w(px(14.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .child(icons::icon(Icon::chevron(open), 12., theme::faint()))
+pub fn chevron(open: bool) -> Svg {
+    // a 14 px column: the icon and its margin, without a wrapper's node.
+    icons::icon(Icon::chevron(open), 12., theme::faint()).mr(px(2.))
 }
 
 /// A small text button that copies `text`; it shows while the pointer is

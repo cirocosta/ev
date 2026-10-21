@@ -183,7 +183,7 @@ impl Root {
                     .then(|| div().ml_2().mr_1().child(attention::badge(needing))),
             )
             .when(has_memory, |h| h.child(div().w(px(20.)).flex_none()))
-            .child(div().pl_2().child(chevron(open)));
+            .child(chevron(open).ml_2());
         match memory {
             Some(memory) => div()
                 .relative()
@@ -261,7 +261,7 @@ impl Root {
                 cx.notify();
             }))
             .child(label)
-            .child(div().ml_1().child(chevron(shown)))
+            .child(chevron(shown).ml_1())
             .when(shown, |row| {
                 let deleting = archive.clone();
                 row.child(
