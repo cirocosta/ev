@@ -188,6 +188,7 @@ impl Render for Toasts {
         let stack = div()
             .id("toasts")
             .debug_selector(|| "toasts".into())
+            .occlude()
             .absolute()
             .right(px(8.))
             .bottom(px(12.))
@@ -218,8 +219,10 @@ fn toast(
     let (icon, color) = look(n);
     let (open, close) = (key.clone(), key.clone());
     let (on_open, on_close) = (me.clone(), me.clone());
+    // a card blocks the mouse but lets the wheel through to the stack,
+    // which scrolls and keeps it from the pane below.
     let mut card = clickable(gpui::ElementId::Name(format!("toast/{}", t.id).into()))
-        .occlude()
+        .block_mouse_except_scroll()
         .w_full()
         .flex_none()
         .pl_3()
