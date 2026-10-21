@@ -2,6 +2,8 @@ ev-mermaid ports the layout, edge routing, and shape geometry of Pele
 (https://pele.run, https://github.com/obsidianmd/pele, commit 458322a5),
 and the parsing semantics of edson, a Go port of Pele's flowchart and
 sequence renderers. Files with adapted material say so in their header.
+The event modeling, Gantt, and swimlane implementations and documentation
+fixtures also follow Pele commit 1dd58b7ebb0ec654fa7dc4304d50cf8fd3a65d7b.
 
 Pele is distributed under the MIT License:
 
