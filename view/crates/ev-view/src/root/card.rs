@@ -448,11 +448,7 @@ impl Root {
         let mut body = div().flex().flex_col().gap_2();
         let query = q.questions.first()?;
         let simple = q.questions.len() == 1 && !query.multiple;
-        body = body.child(
-            div()
-                .font_weight(FontWeight::MEDIUM)
-                .child(query.question.clone()),
-        );
+        // the status line above already quotes the question.
         if simple {
             body = body.child(div().flex().flex_col().gap_1p5().children(
                 query.options.iter().enumerate().map(|(i, option)| {
@@ -503,17 +499,7 @@ impl Root {
                 }),
             );
         }
-        body = body.child(self.ghost(
-            key,
-            Act::Open,
-            Icon::ArrowUpRight,
-            if simple {
-                "Open question / write an answer"
-            } else {
-                "Open to answer"
-            },
-            cx,
-        ));
+        body = body.child(self.ghost(key, Act::Open, Icon::ArrowUpRight, "Open to answer", cx));
         Some(body)
     }
 

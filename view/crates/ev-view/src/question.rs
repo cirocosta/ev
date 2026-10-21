@@ -167,9 +167,20 @@ pub fn waiting(question: &Question, form: Option<Form>, view: &Entity<SessionVie
                 .text_color(theme::text())
                 .child(query.question.trim().to_string()),
         );
+    // the form has room: its hint and descriptions stay in view, unlike
+    // the compact surfaces' Context disclosure.
+    if !query.hint.trim().is_empty() {
+        card = card.child(
+            div()
+                .mt_0p5()
+                .text_sm()
+                .text_color(theme::faint())
+                .child(query.hint.trim().to_string()),
+        );
+    }
     card = card.child(
         div()
-            .mt_1()
+            .mt_2()
             .text_xs()
             .text_color(theme::muted())
             .child(if query.multiple {
@@ -178,19 +189,8 @@ pub fn waiting(question: &Question, form: Option<Form>, view: &Entity<SessionVie
                 "Choose one"
             }),
     );
-    if !query.hint.trim().is_empty()
-        || query
-            .options
-            .iter()
-            .any(|o| !o.description.trim().is_empty())
-    {
-        card = card.child(context(
-            format!("form-context-{}-{step}", question.id),
-            std::slice::from_ref(query),
-        ));
-    }
     let picks = &draft.picks[step];
-    let mut options = div().mt_3().flex().flex_col().gap_1();
+    let mut options = div().mt_1().flex().flex_col().gap_1();
     for (i, option) in query.options.iter().enumerate() {
         options = options.child(option_row(
             (&draft.id, step, i),
@@ -222,18 +222,31 @@ fn option_row(
     view: &Entity<SessionView>,
 ) -> impl IntoElement {
     let view = view.clone();
-    let mut text = div().flex_1().min_w_0().flex().flex_col().child(
-        div()
-            .text_sm()
-            .text_color(theme::text())
-            .child(option.title.trim().to_string()),
-    );
-    if option.recommended {
+    let title = div()
+        .flex()
+        .items_baseline()
+        .gap_2()
+        .child(
+            div()
+                .min_w_0()
+                .text_sm()
+                .text_color(theme::text())
+                .child(option.title.trim().to_string()),
+        )
+        .children(option.recommended.then(|| {
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(theme::accent())
+                .child("Suggested")
+        }));
+    let mut text = div().flex_1().min_w_0().flex().flex_col().child(title);
+    if !option.description.trim().is_empty() {
         text = text.child(
             div()
                 .text_xs()
-                .text_color(theme::accent())
-                .child("Suggested"),
+                .text_color(theme::faint())
+                .child(option.description.trim().to_string()),
         );
     }
     let key = div()
