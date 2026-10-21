@@ -285,24 +285,37 @@ fn supervise(
     }
 }
 
+/// Whether the event being handled holds the left Option key alone of
+/// the two. Only an event carries the device bits (left 0x20, right
+/// 0x40): `NSEvent::modifierFlags_class()` drops them, so a check of it
+/// never saw the left key and the shortcut never started.
 #[cfg(target_os = "macos")]
 pub fn left_option() -> bool {
-    objc2_app_kit::NSEvent::modifierFlags_class().bits() & 0x60 == 0x20
+    objc2::MainThreadMarker::new()
+        .and_then(|mtm| objc2_app_kit::NSApplication::sharedApplication(mtm).currentEvent())
+        .is_some_and(|event| event.modifierFlags().bits() & 0x60 == 0x20)
 }
 #[cfg(not(target_os = "macos"))]
 pub fn left_option() -> bool {
     false
 }
 
-pub fn shortcut(key: &str, held: bool, modifiers: gpui::Modifiers, left: bool) -> bool {
+/// Whether a key press starts dictation; `left` runs last, only for an
+/// Option-Space press.
+pub fn shortcut(
+    key: &str,
+    held: bool,
+    modifiers: gpui::Modifiers,
+    left: impl FnOnce() -> bool,
+) -> bool {
     key == "space"
         && !held
-        && left
         && modifiers.alt
         && !modifiers.control
         && !modifiers.platform
         && !modifiers.shift
         && !modifiers.function
+        && left()
 }
 
 #[cfg(test)]
@@ -392,9 +405,12 @@ mod tests {
             alt: true,
             ..Default::default()
         };
-        assert!(shortcut("space", false, alt, true));
-        assert!(!shortcut("space", true, alt, true));
-        assert!(!shortcut("space", false, alt, false));
+        assert!(shortcut("space", false, alt, || true));
+        assert!(!shortcut("space", true, alt, || true));
+        assert!(!shortcut("space", false, alt, || false));
+        assert!(!shortcut("x", false, alt, || panic!(
+            "checked a key that is not space"
+        )));
         for modifiers in [
             gpui::Modifiers { shift: true, ..alt },
             gpui::Modifiers {
@@ -410,7 +426,7 @@ mod tests {
                 ..alt
             },
         ] {
-            assert!(!shortcut("space", false, modifiers, true));
+            assert!(!shortcut("space", false, modifiers, || true));
         }
     }
 }

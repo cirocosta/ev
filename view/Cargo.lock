@@ -1632,6 +1632,7 @@ dependencies = [
  "ev-protocol",
  "gpui",
  "image",
+ "objc2",
  "objc2-app-kit",
  "profiling",
  "pulldown-cmark",

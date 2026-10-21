@@ -68,7 +68,7 @@ impl SessionView {
             &event.keystroke.key,
             event.is_held,
             event.keystroke.modifiers,
-            dictation::left_option(),
+            dictation::left_option,
         ) {
             return;
         }
