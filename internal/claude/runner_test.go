@@ -3,7 +3,6 @@ package claude
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -135,34 +134,32 @@ IFS= read -r unexpected
 	}
 }
 
-// fakeLongLine prints a frame whose string field holds n copies of c.
-func fakeLongLine(prefix string, n int, c, suffix string) string {
-	return fmt.Sprintf(
-		"printf '%%s' '%s'; head -c %d /dev/zero | tr '\\000' %s; printf '%%s\\n' '%s'\n",
-		prefix, n, c, suffix,
-	)
+// frameFile writes stream-json frames to a file for a fake claude to
+// cat: generating megabytes in the shell takes seconds on a busy machine.
+func frameFile(t *testing.T, frames ...string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "frames")
+	if err := os.WriteFile(path, []byte(strings.Join(frames, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestRunnerReadsLongLines(t *testing.T) {
 	const size = 3 << 20
-	body := fakeInitialize +
-		fakeLongLine(
-			`{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"`,
-			size,
-			"a",
-			`"}]}}`,
-		) +
-		`printf '%s\n' '{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"cat big"}}]}}'
-` +
-		fakeLongLine(
-			`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"`,
-			size,
-			"b",
-			`"}]}}`,
-		) +
-		fakeResult
+	frames := frameFile(
+		t,
+		`{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":"`+
+			strings.Repeat("a", size)+`"}]}}`,
+		`{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"cat big"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"`+
+			strings.Repeat("b", size)+`"}]}}`,
+	)
+	body := fakeInitialize + "cat '" + frames + "'\n" + fakeResult
 	h := &protocolHost{}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// a hang guard, not a speed bound: under -race each 3 MiB frame costs
+	// about half a second of decoding, which a loaded machine stretches.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := fakeRuntime(t, body).Run(ctx, runIn(t.TempDir(), h)); err != nil {
 		t.Fatal(err)
