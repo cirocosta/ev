@@ -280,6 +280,8 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("GET /v1/sessions", h.list)
 	mux.HandleFunc("GET /v1/sessions/{id}/events", h.events)
 	mux.HandleFunc("GET /v1/sessions/{id}/changes", h.changes)
+	mux.HandleFunc("GET /v1/sessions/{id}/image", h.image)
+	mux.HandleFunc("GET /v1/sessions/{id}/skill/image", h.skillImage)
 	mux.HandleFunc("GET /v1/sessions/{id}/file", h.readFile)
 	mux.HandleFunc("GET /v1/sessions/{id}/files", h.listFiles)
 	mux.HandleFunc("GET /v1/sessions/{id}/files/status", h.listFileStatus)

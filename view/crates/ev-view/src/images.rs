@@ -111,6 +111,33 @@ pub fn decode_thumb(bytes: &[u8]) -> Result<Thumb, String> {
     Ok(thumb(&image))
 }
 
+/// Decode untrusted Markdown resources only after bounding compressed and decoded size.
+pub fn decode_preview(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
+    if bytes.len() > MAX_BYTES {
+        return Err("Image exceeds 8 MiB".into());
+    }
+    let reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let (width, height) = reader.into_dimensions().map_err(|e| e.to_string())?;
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 16_000_000 {
+        return Err("Image exceeds 16 million pixels".into());
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 << 20);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|e| e.to_string())?;
+    let image = if image.width().max(image.height()) > MAX_SIDE {
+        image.resize(MAX_SIDE, MAX_SIDE, FilterType::Triangle)
+    } else {
+        image
+    };
+    Ok(texture(image.to_rgba8()))
+}
+
 /// Decodes an image for the preview, at most `MAX_SIDE` on a side.
 pub fn decode_full(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
     let image = image::load_from_memory(bytes).map_err(|err| err.to_string())?;
@@ -248,5 +275,27 @@ mod tests {
     fn image_paths_by_extension() {
         assert!(is_image_path(std::path::Path::new("/a/Shot.PNG")));
         assert!(!is_image_path(std::path::Path::new("/a/notes.pdf")));
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    #[test]
+    fn preview_decode_bounds_bytes_pixels_and_keeps_small_dimensions() {
+        assert!(decode_preview(&vec![0; MAX_BYTES + 1]).is_err());
+        let mut bmp = Vec::new();
+        DynamicImage::ImageRgba8(RgbaImage::new(4001, 4000))
+            .write_to(&mut Cursor::new(&mut bmp), ImageFormat::Bmp)
+            .unwrap();
+        // a BMP header alone advertises too many pixels, without a large allocation in decode.
+        assert!(decode_preview(&bmp[..128]).is_err());
+        let mut png = Vec::new();
+        DynamicImage::ImageRgba8(RgbaImage::new(2, 3))
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let decoded = decode_preview(&png).unwrap();
+        assert_eq!(decoded.size(0).width.0, 2);
+        assert_eq!(decoded.size(0).height.0, 3);
     }
 }

@@ -16,6 +16,8 @@ ev-protocol.workspace = true
 gpui.workspace = true
 # decodes, scales, and encodes attachments; gpui already depends on it.
 image = "0.25"
+# gpui already uses this HTTP stack; blocking workers bound resource requests.
+reqwest = { package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 profiling = { version = "1.0.18", optional = true }
 pulldown-cmark.workspace = true
 # gpui already uses this stack; explicit options bound untrusted SVG rendering.

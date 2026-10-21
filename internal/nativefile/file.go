@@ -6,6 +6,9 @@ import "errors"
 // MaxSize bounds native editor content in bytes.
 const MaxSize = 1 << 20
 
+// MaxImageSize bounds encoded image bytes, before decoding.
+const MaxImageSize = 8 << 20
+
 // ErrConflict rejects a stale content or identity token.
 var ErrConflict = errors.New("the file changed since it was opened; reload before saving")
 

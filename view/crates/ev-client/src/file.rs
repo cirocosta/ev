@@ -1,8 +1,44 @@
 //! Session-rooted file reads and optimistic saves. Saves are never retried.
 use crate::{Client, Error, escape};
 use ev_protocol::{DirectoryListing, DirectoryStatus, FileContent};
+use std::time::Duration;
+
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl Client {
+    /// Bounded encoded raster bytes from the session's workspace, without control.
+    pub fn image(&self, session: &str, path: &str) -> Result<Vec<u8>, Error> {
+        self.image_bytes(&format!(
+            "/v1/sessions/{}/image?path={}",
+            escape(session),
+            escape(path)
+        ))
+    }
+
+    /// Bounded encoded raster bytes beneath an exact captured skill location.
+    pub fn skill_image(&self, session: &str, skill: &str, path: &str) -> Result<Vec<u8>, Error> {
+        self.image_bytes(&skill_route(session, "image", skill, path))
+            .map_err(skill_refusal)
+    }
+
+    fn image_bytes(&self, path: &str) -> Result<Vec<u8>, Error> {
+        self.image_bytes_with_timeout(path, IMAGE_TIMEOUT)
+    }
+
+    fn image_bytes_with_timeout(&self, path: &str, total: Duration) -> Result<Vec<u8>, Error> {
+        // framing can trickle without yielding bytes to the image size limit.
+        let response = crate::http::request_with_deadline(
+            &self.endpoint,
+            "GET",
+            path,
+            &self.id,
+            None,
+            (crate::HEAD_TIMEOUT, crate::HEAD_TIMEOUT),
+            Some(total),
+        )?;
+        image_answer(response, path)
+    }
+
     /// A file in the folder of a skill the session's catalog lists,
     /// named by the skill's exact location (its SKILL.md). Skill files
     /// have their own routes, so a server that predates them refuses
@@ -80,6 +116,20 @@ impl Client {
     }
 }
 
+fn image_answer(response: crate::http::Response, path: &str) -> Result<Vec<u8>, Error> {
+    use std::io::Read;
+    const MAX_IMAGE: u64 = 8 << 20;
+    if response.status != 200 {
+        return crate::answer(response, path);
+    }
+    let mut body = Vec::new();
+    response.body.take(MAX_IMAGE + 1).read_to_end(&mut body)?;
+    if body.len() as u64 > MAX_IMAGE {
+        return Err(Error::Decode(format!("{path}: image exceeds 8 MiB")));
+    }
+    Ok(body)
+}
+
 const UNSUPPORTED: &str = "Update ev to browse files";
 const SKILLS_UNSUPPORTED: &str = "Update ev to open skill files";
 
@@ -102,6 +152,115 @@ fn file_path(session: &str, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn image_deadline_interrupts_trickling_chunk_framing() {
+        use std::io::{BufRead, Write};
+        use std::time::Instant;
+
+        for route in [
+            "/v1/sessions/s/image?path=a.png".to_string(),
+            skill_route("s", "image", "/s/SKILL.md", "a.png"),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = Client::new(
+                crate::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+                "test",
+            );
+            let expected = route.clone();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_nodelay(true).unwrap();
+                let mut input = std::io::BufReader::new(socket.try_clone().unwrap());
+                let mut line = String::new();
+                input.read_line(&mut line).unwrap();
+                assert_eq!(line, format!("GET {expected} HTTP/1.1\r\n"));
+                while line != "\r\n" {
+                    line.clear();
+                    input.read_line(&mut line).unwrap();
+                }
+                socket.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1;ext=").unwrap();
+                // no decoded bytes arrive, but framing keeps the idle timer alive.
+                for _ in 0..50 {
+                    std::thread::sleep(Duration::from_millis(10));
+                    if socket.write_all(b"a").is_err() {
+                        return;
+                    }
+                }
+                let _ = socket.write_all(b"\r\nx\r\n0\r\n\r\n");
+            });
+            let start = Instant::now();
+            let result = client.image_bytes_with_timeout(&route, Duration::from_millis(80));
+            let elapsed = start.elapsed();
+            server.join().unwrap();
+            assert!(
+                matches!(result, Err(Error::Io(ref error)) if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)),
+                "{route}: {result:?} after {elapsed:?}"
+            );
+            assert!(elapsed < Duration::from_millis(350), "{elapsed:?}");
+        }
+    }
+
+    #[test]
+    fn image_answers_enforce_the_exact_limit_and_preserve_refusals() {
+        let response = |status, body: Vec<u8>| crate::http::Response {
+            status,
+            etag: None,
+            body: Box::new(std::io::Cursor::new(body)),
+        };
+        assert_eq!(
+            image_answer(response(200, vec![0; 8 << 20]), "image")
+                .unwrap()
+                .len(),
+            8 << 20
+        );
+        assert!(matches!(
+            image_answer(response(200, vec![0; (8 << 20) + 1]), "image"),
+            Err(Error::Decode(_))
+        ));
+        let error = image_answer(
+            response(404, br#"{"error":"missing","code":"not_found"}"#.to_vec()),
+            "image",
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), Some("not_found"));
+    }
+
+    #[test]
+    fn images_read_binary_on_distinct_encoded_routes() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            crate::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let server = std::thread::spawn(move || {
+            for route in [
+                "/v1/sessions/s%3F/image?path=a%20%3F%23.png",
+                "/v1/sessions/s/skill/image?skill=%2Fs%2FSKILL.md&path=a.png",
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("GET {route} HTTP/1.1")), "{line}");
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n\xff\x00\xfe").unwrap();
+            }
+        });
+        assert_eq!(client.image("s?", "a ?#.png").unwrap(), [255, 0, 254]);
+        assert_eq!(
+            client.skill_image("s", "/s/SKILL.md", "a.png").unwrap(),
+            [255, 0, 254]
+        );
+        server.join().unwrap();
+    }
+
     #[test]
     fn paths_encode_query_delimiters_and_utf8() {
         assert_eq!(

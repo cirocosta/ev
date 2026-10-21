@@ -135,7 +135,7 @@ struct Measured {
     rows: Vec<(usize, Vec<Size>)>,
     /// The column widths, for the number of rows and the length of the
     /// last row they fit.
-    columns: Option<(usize, usize, Vec<f32>)>,
+    columns: Option<(usize, usize, Option<f32>, Vec<f32>)>,
     /// The hash of the table's text when first drawn.
     key: Option<u64>,
 }
@@ -165,17 +165,32 @@ impl Widths {
         })
     }
 
+    /// Preview columns use their actual pane width without the prose column cap.
+    pub fn columns_at(&self, head: &[Inline], rows: &[Vec<Inline>], room: f32) -> Vec<f32> {
+        self.measured_columns(head, rows, Some(room.max(0.)))
+    }
+
     /// The width of each column, with the gaps between them: each as wide
     /// as its widest cell, up to `MAX_COLUMN`, and narrower when the
     /// columns do not fit in the column of text. Only rows that are new
     /// or grew since the last call are measured.
     pub fn columns(&self, head: &[Inline], rows: &[Vec<Inline>]) -> Vec<f32> {
+        self.measured_columns(head, rows, None)
+    }
+
+    fn measured_columns(
+        &self,
+        head: &[Inline],
+        rows: &[Vec<Inline>],
+        room: Option<f32>,
+    ) -> Vec<f32> {
         let mut m = self.0.borrow_mut();
         let row_len = |row: &[Inline]| row.iter().map(|cell| cell.text.len()).sum::<usize>();
         let last = rows.last().map_or(0, |row| row_len(row));
-        if let Some((count, len, columns)) = &m.columns
+        if let Some((count, len, fitted_room, columns)) = &m.columns
             && *count == rows.len()
             && *len == last
+            && *fitted_room == room
             && columns.len() == head.len()
         {
             return columns.clone();
@@ -223,8 +238,11 @@ impl Widths {
                 }
             })
             .collect();
-        let columns = fit(&natural, theme::MEASURE);
-        m.columns = Some((rows.len(), last, columns.clone()));
+        let columns = match room {
+            Some(room) => fit_preview(&natural, room),
+            None => fit(&natural, theme::MEASURE),
+        };
+        m.columns = Some((rows.len(), last, room, columns.clone()));
         columns
     }
 }
@@ -263,9 +281,26 @@ impl Size {
 /// column is narrower than its longest word; columns that do not fit
 /// even so overflow, and the table scrolls.
 fn fit(natural: &[Size], room: f32) -> Vec<f32> {
+    fit_with_cap(natural, room, MAX_COLUMN)
+}
+
+/// Preview tables fill their pane, but retain overflow for unbreakable cells.
+fn fit_preview(natural: &[Size], room: f32) -> Vec<f32> {
+    let mut widths = fit_with_cap(natural, room, f32::INFINITY);
+    if !widths.is_empty() {
+        #[allow(clippy::cast_precision_loss)] // a handful of columns
+        let extra = ((room - widths.iter().sum::<f32>()) / widths.len() as f32).max(0.);
+        for width in &mut widths {
+            *width += extra;
+        }
+    }
+    widths
+}
+
+fn fit_with_cap(natural: &[Size], room: f32, cap: f32) -> Vec<f32> {
     let mut widths: Vec<f32> = natural
         .iter()
-        .map(|s| s.line.min(MAX_COLUMN.max(s.word)))
+        .map(|s| s.line.min(cap.max(s.word)))
         .collect();
     if widths.iter().sum::<f32>() <= room {
         return widths;
@@ -496,8 +531,12 @@ pub(super) fn render(
     rows: &[Vec<Inline>],
     widths: &Widths,
     selection: Option<&crate::selection::Selection>,
+    preview_width: Option<f32>,
 ) -> AnyElement {
-    let columns = widths.columns(head, rows);
+    let columns = match preview_width {
+        Some(room) => widths.columns_at(head, rows, room),
+        None => widths.columns(head, rows),
+    };
     let count = columns.len();
     // a copy keeps the table's shape: cells split by tabs, rows by lines.
     // the head's first cell takes a join a list item left for it.
@@ -696,6 +735,58 @@ mod tests {
             fit(&[size(400., 200.), size(900., 60.)], 300.),
             [200., MIN_COLUMN]
         );
+    }
+
+    #[test]
+    fn preview_columns_use_available_width_and_refit_after_resize() {
+        let description = "description with several words that should use the available preview width rather than wrapping at thirty characters ".repeat(4);
+        let (_, head, rows, widths) = table(&format!(
+            "| Work | State and role |\n|---|---|\n| SHOP-4662 | {description} |\n"
+        ));
+        let conversation = widths.columns(&head, &rows);
+        let wide = widths.columns_at(&head, &rows, 1000.);
+        assert!(
+            wide[1] > 800.,
+            "preview description should use the pane: {wide:?}"
+        );
+        assert!(wide.iter().sum::<f32>() <= 1000.);
+        let measured = widths.0.borrow().rows.clone();
+        let narrow = widths.columns_at(&head, &rows, 500.);
+        assert!(narrow[1] < wide[1]);
+        assert!(narrow.iter().sum::<f32>() <= 500.);
+        assert_eq!(
+            widths.0.borrow().rows,
+            measured,
+            "resize retains measurements"
+        );
+        assert_eq!(widths.columns(&head, &rows), conversation);
+        assert_eq!(widths.columns_at(&head, &rows, 1000.), wide);
+    }
+
+    #[test]
+    fn short_preview_tables_fill_the_pane_without_broadening_conversation_tables() {
+        let (_, head, rows, widths) = table("| Name | State |\n|---|---|\n| Example | Ready |\n");
+        let conversation = widths.columns(&head, &rows);
+        assert!(conversation.iter().sum::<f32>() < 300.);
+        for room in [1000., 400., 1200.] {
+            let columns = widths.columns_at(&head, &rows, room);
+            assert!(
+                (columns.iter().sum::<f32>() - room).abs() < 0.1,
+                "{columns:?}"
+            );
+            assert_eq!(widths.columns(&head, &rows), conversation);
+        }
+    }
+
+    #[test]
+    fn preview_columns_keep_unbreakable_cells_scrollable() {
+        let word = "x".repeat(150);
+        let (_, head, rows, widths) = table(&format!(
+            "| Name | Value |\n|---|---|\n| label | {word} |\n"
+        ));
+        let columns = widths.columns_at(&head, &rows, 300.);
+        assert!(columns[1] > 300.);
+        assert!(columns.iter().sum::<f32>() > 300.);
     }
 
     #[test]

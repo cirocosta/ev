@@ -9,10 +9,11 @@ use crate::{
 pub(super) enum Prepared {
     Paragraph(Inline),
     Heading(u8, Inline),
-    Code(String, String),
+    Code(String, String, Vec<crate::file_editor::syntax::Span>),
     List(Option<u64>, Vec<Vec<Self>>),
     Quote(Vec<Self>),
     Rule,
+    Image(String, String),
     Diagram(String, u64, Option<String>),
     Svg(Arc<str>, u64, Option<(f32, f32)>),
     Table(Vec<Align>, Vec<Inline>, Vec<Vec<Inline>>),
@@ -23,7 +24,10 @@ impl Prepared {
         match block {
             Block::Paragraph(text) => Self::Paragraph(text),
             Block::Heading(level, text) => Self::Heading(level, text),
-            Block::Code { language, text } => Self::Code(language, text),
+            Block::Code { language, text } => {
+                let spans = super::syntax::highlight(&language, &text);
+                Self::Code(language, text, spans)
+            }
             Block::List { start, items } => Self::List(
                 start,
                 items
@@ -33,6 +37,7 @@ impl Prepared {
             ),
             Block::Quote(blocks) => Self::Quote(blocks.into_iter().map(Self::take).collect()),
             Block::Rule => Self::Rule,
+            Block::Image { source, alt } => Self::Image(source, alt),
             Block::Svg { source, hash, size } => Self::Svg(source, hash, size),
             Block::Diagram {
                 source,
@@ -45,11 +50,25 @@ impl Prepared {
         }
     }
 
+    pub(super) fn highlights(&self, out: &mut super::syntax::Highlights) {
+        match self {
+            Self::Code(language, text, spans) => {
+                out.insert(
+                    crate::markdown::code_hash(Some(language.as_str()), text),
+                    spans.clone(),
+                );
+            }
+            Self::List(_, items) => items.iter().flatten().for_each(|b| b.highlights(out)),
+            Self::Quote(blocks) => blocks.iter().for_each(|b| b.highlights(out)),
+            _ => {}
+        }
+    }
+
     pub(super) fn restore(self) -> Block {
         match self {
             Self::Paragraph(text) => Block::Paragraph(text),
             Self::Heading(level, text) => Block::Heading(level, text),
-            Self::Code(language, text) => Block::Code { language, text },
+            Self::Code(language, text, _) => Block::Code { language, text },
             Self::List(start, items) => Block::List {
                 start,
                 items: items
@@ -59,6 +78,7 @@ impl Prepared {
             },
             Self::Quote(blocks) => Block::Quote(blocks.into_iter().map(Self::restore).collect()),
             Self::Rule => Block::Rule,
+            Self::Image(source, alt) => Block::Image { source, alt },
             Self::Svg(source, hash, size) => Block::Svg { source, hash, size },
             Self::Diagram(source, hash, problem) => {
                 // the renderer's diagram cache is thread-local; prime the bounded
