@@ -930,7 +930,7 @@ part in them. It follows the system's light or dark appearance; set
   its load, memory, background processes, projects, and facts.
 - **Width**: drag the sidebar's right edge to resize it, from 200 to 480
   points; a double click sets it back. Drag it narrow, use the panel
-  button beside the bell, Cmd-L, or View > Toggle Sidebar to hide or
+  button beside the bell, Cmd-B, or View > Toggle Sidebar to hide or
   show it.
 - **Cmd-J** opens the next session that waits on you. With no session
   open, the window offers New session and "N waiting on you".
@@ -939,12 +939,13 @@ part in them. It follows the system's light or dark appearance; set
 
 Each conversation you open gets a tab above the transcript. Select a tab to
 return to its draft, scroll position, and folded turns. Opening the same
-conversation again selects its existing tab. Use Ctrl-Tab or Ctrl-Shift-Tab
-(or Cmd-Shift-] and Cmd-Shift-[) to switch tabs, Cmd-1 to Cmd-8 to select
-one, and Cmd-9 for the last. Cmd-W closes the open tab and Cmd-Shift-T
-reopens the last one you closed. Close a tab to remove it from this window; the conversation
-keeps running and remains in the sidebar. The window keeps 12 tabs open:
-opening another closes the tab used longest ago, unless it holds a draft.
+conversation again selects its existing tab. Use Cmd-Shift-] to select the
+tab to the right or Cmd-Shift-[ to select the tab to the left; navigation
+wraps at either end of the tab strip. Cmd-1 to Cmd-8 select a tab and Cmd-9
+the last. Cmd-W closes the open tab and Cmd-Shift-T reopens the last one you
+closed. Close a tab to remove it from this window; the conversation keeps
+running and remains in the sidebar. The window keeps 12 tabs open: opening
+another closes the tab used longest ago, unless it holds a draft.
 
 Hover a recorded message or answer and click the fork icon beside Copy to
 start a separate conversation through that message, inclusive. The new tab
@@ -1416,16 +1417,17 @@ reserved bindings show an error instead of replacing the active shortcuts.
 
 | Group | Configurable actions (default keys) |
 |---|---|
-| Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Sidebar (Cmd-L), Toggle Inspector (Cmd-R), Start or End Voice (Cmd-Shift-V), New Session (Cmd-N), New Directory Session (Cmd-Shift-N), Close Tab (Cmd-W), Reopen Closed Tab (Cmd-Shift-T), Minimize (Cmd-M), Open Palette (Cmd-K), Open File (Cmd-P), Focus Message Box (Cmd-E) |
+| Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Sidebar (Cmd-B), Toggle Inspector (Cmd-R), Start or End Voice (Cmd-Shift-V), New Session (Cmd-N), New Directory Session (Cmd-Shift-N), Close Tab (Cmd-W), Reopen Closed Tab (Cmd-Shift-T), Minimize (Cmd-M), Open Palette (Cmd-K), Open File (Cmd-P), Focus Message Box (Cmd-E) |
 | Composer | Send Message (Enter), Queue Message (Cmd-Enter), Insert Newline (Shift-Enter), Interrupt Turn (Esc) |
 
 Shortcuts accept one keystroke with optional modifiers, not multi-stroke
 sequences. They apply only inside ev-view, not as OS-wide hotkeys. Composer
 bindings apply to the session message box, not other text fields. Text
 editing shortcuts, the file editor's Vim-style commands, conversation-tab
-navigation (Ctrl-Tab, Ctrl-Shift-Tab, Cmd-Shift-[ and ], Cmd-1 to Cmd-9), Back (Cmd-[), and hold-left-Option-Space dictation
-remain fixed. Application bindings require Command or Control; printable Composer
-bindings also require Command or Control to protect typing.
+navigation (Cmd-Shift-] and Cmd-Shift-[, Cmd-1 to Cmd-9), Back (Cmd-[), and
+hold-left-Option-Space dictation remain fixed. Application bindings require
+Command or Control; printable Composer bindings also require Command or Control
+to protect typing.
 
 Saved shortcuts take effect without a server restart and live locally in
 `$EV_STATE/view-shortcuts.json` (default
@@ -1445,7 +1447,7 @@ These are the default viewer keys. Change the supported actions in
 | Cmd-Shift-N | start a session in a directory you choose (File menu) |
 | Cmd-W, Cmd-Shift-T | close the open tab; reopen the last closed one (File menu) |
 | Cmd-1 to Cmd-8, Cmd-9 | select a tab; the last tab (Go menu) |
-| Cmd-Shift-[, Cmd-Shift-] | previous and next tab, like Ctrl-Shift-Tab and Ctrl-Tab |
+| Cmd-Shift-[, Cmd-Shift-] | previous and next tab, wrapping at either end (Go menu) |
 | Cmd-M | minimize the window (Window menu) |
 | Cmd-P | open a file of the open session's workspace by name or path (Go menu) |
 | Cmd-K | open the palette: find a session by title, directory or id, a command, an action with its key, or a machine; Enter runs it, Esc closes (Go menu) |
@@ -1453,8 +1455,10 @@ These are the default viewer keys. Change the supported actions in
 | Cmd-E | put the cursor in the message box (Go menu) |
 | Cmd-J | open the next session that waits on you (Go menu) |
 | Cmd-Shift-C | show or hide Changes |
-| Cmd-L | show or hide the sidebar (View menu) |
+| Cmd-B | show or hide the sidebar (View menu) |
 | Cmd-R | show or hide the inspector (View menu) |
+| Cmd-Shift-] | select the tab to the right, wrapping to the first tab |
+| Cmd-Shift-[ | select the tab to the left, wrapping to the last tab |
 | Cmd-Shift-V | start or end voice on the open session (View menu) |
 | Hold left Option-Space | dictate into the message box on macOS; release either key to finish |
 | Enter | send, or run the highlighted command |
