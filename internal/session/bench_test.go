@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -107,6 +108,41 @@ func BenchmarkLoad(b *testing.B) {
 			b.Fatal(err)
 		}
 		_ = s.journal.close()
+	}
+}
+
+// BenchmarkReadEvents isolates decoding from disk access and the fold.
+func BenchmarkReadEvents(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{name: "short", size: 64},
+		{name: "long", size: 8192},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var log bytes.Buffer
+			encoder := json.NewEncoder(&log)
+			for i := range 1000 {
+				e := event.Event{
+					Seq: uint64(i + 1), Type: event.TypeMessage,
+					Message: &event.Message{Message: llm.Message{
+						Role: llm.Tool, ToolCallID: "call", Text: strings.Repeat("x", tc.size),
+					}},
+				}
+				if err := encoder.Encode(e); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportAllocs()
+			b.SetBytes(int64(log.Len()))
+			for b.Loop() {
+				events, ends, err := readEvents(bytes.NewReader(log.Bytes()))
+				if err != nil || len(events) != 1000 || len(ends) != 1000 {
+					b.Fatalf("read %d events, %d offsets: %v", len(events), len(ends), err)
+				}
+			}
+		})
 	}
 }
 
