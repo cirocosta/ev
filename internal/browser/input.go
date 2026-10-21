@@ -90,6 +90,11 @@ func (r *runtime) click(ctx context.Context, p *page, selector string) (string, 
 	if document != p.document() {
 		return "", errors.New("document changed before click; take a new snapshot")
 	}
+	// Chrome holds mouse input for a hidden tab, such as an opener behind
+	// its popup, until a 5 s timeout.
+	if err = r.call(ctx, p, "Page.bringToFront", nil, nil); err != nil {
+		return "", err
+	}
 	for _, kind := range []string{"mouseMoved", "mousePressed", "mouseReleased"} {
 		params := map[string]any{"type": kind, "x": point.X, "y": point.Y}
 		if kind != "mouseMoved" {

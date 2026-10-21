@@ -66,7 +66,7 @@ func TestRefResolutionRejectsOtherTabAndDocument(t *testing.T) {
 
 func TestDialogQueueOverflowRetiresConnection(t *testing.T) {
 	conn, _, _ := pipeCDP(t)
-	r := &runtime{cdp: conn, dialogs: make(chan cdpEvent, 1)}
+	r := &runtime{cdp: conn, control: make(chan cdpEvent, 1)}
 	state := newPageEvents()
 	r.dialogOpened(state, cdpEvent{SessionID: "page"})
 	r.dialogOpened(state, cdpEvent{SessionID: "page"})

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -265,4 +266,44 @@ func TestBrowserLiveWaitTimeoutKeepsPage(t *testing.T) {
 		t.Fatalf("local condition timeout discarded usable page: %v", err)
 	}
 	liveAction(t, b, env, `{"action":"snapshot"}`)
+}
+
+func TestBrowserLiveDownloadsAndPopups(t *testing.T) {
+	b, env, _ := liveBrowser(t)
+	name := fmt.Sprintf("ev-browser-download-%d.txt", time.Now().UnixNano())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		switch q.URL.Path {
+		case "/file":
+			w.Header().Set("Content-Disposition", "attachment; filename="+name)
+			_, _ = fmt.Fprint(w, "data")
+		case "/popup":
+			_, _ = fmt.Fprint(w, `<title>Popup</title><script>alert('from popup')</script>Popup`)
+		default:
+			_, _ = fmt.Fprint(
+				w,
+				`<title>Opener</title><a id="file" href="/file">File</a><button id="popup" onclick="window.open('/popup')">Popup</button><button id="later" onclick="this.textContent='Clicked later'">Later</button>`,
+			)
+		}
+	}))
+	t.Cleanup(server.Close)
+	liveAction(t, b, env, fmt.Sprintf(`{"action":"open","url":%q,"snapshot":false}`, server.URL))
+	liveAction(t, b, env, `{"action":"click","selector":"#file","snapshot":false}`)
+	liveAction(t, b, env, `{"action":"click","selector":"#popup","snapshot":false}`)
+	// the popup's dialog and its hidden opener must not stall the next click.
+	start := time.Now()
+	later := liveAction(t, b, env, `{"action":"click","selector":"#later"}`)
+	if !strings.Contains(later.Text, "Clicked later") || time.Since(start) > 2*time.Second {
+		t.Fatalf("opener stalled behind its popup for %s: %s", time.Since(start), later.Text)
+	}
+	if tabs := liveAction(t, b, env, `{"action":"tabs"}`); !strings.Contains(tabs.Text, "/popup") {
+		t.Fatalf("popup not listed: %s", tabs.Text)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "Downloads", name)); err == nil {
+		_ = os.Remove(filepath.Join(home, "Downloads", name))
+		t.Fatal("a page downloaded a file into the user's Downloads folder")
+	}
 }

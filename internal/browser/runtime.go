@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -22,7 +23,8 @@ type runtime struct {
 
 	eventMu    sync.Mutex
 	sessions   map[string]*pageEvents
-	dialogs    chan cdpEvent
+	guards     map[string]bool
+	control    chan cdpEvent
 	stop       chan struct{}
 	workerDone chan struct{}
 	closeOnce  sync.Once
@@ -51,21 +53,35 @@ func startRuntime(ctx context.Context, dir string, env []string) (*runtime, erro
 	}
 	r := &runtime{
 		process: process, dir: process.dir, nextRef: new(uint64), width: 1280, height: 720,
-		sessions: make(map[string]*pageEvents), dialogs: make(chan cdpEvent, 32),
-		stop: make(chan struct{}), workerDone: make(chan struct{}),
+		sessions: make(map[string]*pageEvents), guards: make(map[string]bool),
+		control: make(chan cdpEvent, 64),
+		stop:    make(chan struct{}), workerDone: make(chan struct{}),
 	}
 	r.cdp = newCDP(process.input, process.output, r.handleEvent)
-	go r.handleDialogs()
+	go r.handleControl()
 	startup, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := r.initialize(startup); err != nil {
-		return r.startupFailed(fmt.Errorf("start Chrome: %w; %s", err, process.diagnostic()))
+		return r.startupFailed(err)
 	}
 	return r, nil
 }
 
 func (r *runtime) initialize(ctx context.Context) error {
-	if err := r.call(ctx, nil, "Browser.getVersion", nil, nil); err != nil {
+	// downloads would land in the user's Downloads folder, outside the profile.
+	if err := r.call(
+		ctx,
+		nil,
+		"Browser.setDownloadBehavior",
+		map[string]any{"behavior": "deny"},
+		nil,
+	); err != nil {
+		return err
+	}
+	if err := r.call(ctx, nil, "Target.setAutoAttach", map[string]any{
+		"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+		"filter": []map[string]any{{"type": "page"}},
+	}, nil); err != nil {
 		return err
 	}
 	if err := r.syncTabs(ctx); err != nil {
@@ -79,7 +95,12 @@ func (r *runtime) initialize(ctx context.Context) error {
 }
 
 func (r *runtime) startupFailed(err error) (*runtime, error) {
-	if cleanup := r.close(); cleanup != nil {
+	cleanup := r.close()
+	// read stderr only after cleanup, which waits for Chrome's last words.
+	if r.process != nil {
+		err = fmt.Errorf("start Chrome: %w; %s", err, strings.TrimSpace(r.process.diagnostic()))
+	}
+	if cleanup != nil {
 		return r, errors.Join(err, cleanup)
 	}
 	return nil, err
