@@ -48,6 +48,7 @@ pub const CASES: &[Case] = &[
     // a key typed in the box below 4 large answers: the box changes,
     // the transcript above it does not.
     Case::new("composer.type", 8_333, composer_type),
+    Case::new("composer.model_menu", 8_333, composer_model_menu),
     // a dictation's words arriving in the box below 4 large answers:
     // each preview replaces the provisional words, like a key.
     Case::new("dictation.preview", 8_333, dictation_preview),
@@ -1203,6 +1204,37 @@ impl SessionView {
 /// answers, as the reader replies to what they read.
 fn composer_type(cx: &mut App) -> Vec<Sample> {
     let window = open(cx, &answers());
+    bench::draw(cx, window);
+    let frames = (0..120)
+        .map(|i| {
+            let key = if i % 12 == 11 { " " } else { "x" };
+            let start = Timer::start();
+            window
+                .update(cx, |view, window, cx| view.type_key(key, window, cx))
+                .unwrap();
+            start.stop() + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Typing with the model menu open: three providers, one with 40
+/// models, as a router catalog lists them.
+fn composer_model_menu(cx: &mut App) -> Vec<Sample> {
+    let window = open(cx, &answers());
+    window
+        .update(cx, |view, _, cx| {
+            view.models.providers = [("codex", 2), ("claude", 4), ("ai-model-router", 40)]
+                .into_iter()
+                .map(|(name, count)| ev_client::Provider {
+                    name: name.into(),
+                    models: (0..count).map(|i| format!("{name}/model-{i:02}")).collect(),
+                })
+                .collect();
+            view.open_picker(Some(crate::composer::Picker::Model), cx);
+        })
+        .unwrap();
     bench::draw(cx, window);
     let frames = (0..120)
         .map(|i| {
