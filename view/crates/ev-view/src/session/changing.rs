@@ -387,7 +387,7 @@ impl SessionView {
     pub(super) fn render_changes(&self, view: &Entity<Self>) -> AnyElement {
         let model = self.changes_model();
         let key_view = view.clone();
-        div()
+        let panel = div()
             .id("changes")
             .debug_selector(|| "session-changes".into())
             .track_focus(&self.changing.focus)
@@ -396,22 +396,39 @@ impl SessionView {
             })
             .flex()
             .flex_1()
-            .min_h_0()
+            .min_h_0();
+        if model.files.is_empty() {
+            return panel.child(
+                div()
+                    .debug_selector(|| "empty-changes".into())
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_6()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(320.))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(theme::text())
+                            .child("No files changed yet")
+                            .child(div().text_color(theme::muted()).child(
+                                "File edits recorded by this session and its subagents appear here.",
+                            )),
+                    ),
+            ).into_any_element();
+        }
+        panel
             .child(self.file_list(&model, view))
             .child(self.pane(&model, view))
             .into_any_element()
     }
 
     fn file_list(&self, model: &Rc<Changes>, view: &Entity<Self>) -> AnyElement {
-        if model.files.is_empty() {
-            return div()
-                .w(px(300.))
-                .p_4()
-                .text_xs()
-                .text_color(theme::faint())
-                .child("No file changed yet")
-                .into_any_element();
-        }
         let rows_model = Rc::clone(model);
         let view = view.clone();
         let selected = self.changing.selected;
@@ -420,6 +437,7 @@ impl SessionView {
                 .map(|ix| file_row(&rows_model, ix, selected, &view))
                 .collect::<Vec<_>>()
         })
+        .debug_selector(|| "changed-files".into())
         .track_scroll(self.changing.scroll.clone())
         .w(px(300.))
         .flex_none()
@@ -792,5 +810,59 @@ fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<SessionVi
                 .into_any_element()
         }
         None => base.into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod empty_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn empty_changes_fills_the_panel_and_escape_returns_to_conversation(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::unbounded();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "session".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.changing.open = true;
+            view
+        });
+        for width in [1000., 600.] {
+            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.run_until_parked();
+            let panel = cx.debug_bounds("session-changes").expect("changes panel");
+            let empty = cx.debug_bounds("empty-changes").expect("empty message");
+            assert_eq!(
+                panel.size.width, empty.size.width,
+                "no empty file-list column"
+            );
+            assert_eq!(panel.left(), empty.left());
+        }
+        let focus = view.read_with(cx, |view, _| view.changing.focus.clone());
+        cx.update(|window, _| window.focus(&focus));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |view, _| view.changing.open));
+        view.update(cx, |view, cx| {
+            view.changing.open = true;
+            let events = super::super::fixture::diff_session(1, 1)
+                .into_iter()
+                .map(|event| {
+                    crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event)))
+                })
+                .collect();
+            view.apply(events, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let files = cx
+            .debug_bounds("changed-files")
+            .expect("recorded edits replace the empty state");
+        assert_eq!(files.size.width, px(300.));
     }
 }
