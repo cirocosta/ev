@@ -310,6 +310,28 @@ impl SessionView {
     }
 }
 
+#[cfg(feature = "perf")]
+impl SessionView {
+    /// Starts a dictation on a helper without a process, for perf cases:
+    /// the returned updates stand for the helper's frames.
+    pub(super) fn bench_dictation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> std::sync::Arc<std::sync::Mutex<dictation::Updates>> {
+        let (helper, output) = dictation::Helper::fixture();
+        self.focus_box(window, cx);
+        self.start_dictation_with(window, cx, || (helper, async_channel::bounded(1).1));
+        output.lock().unwrap().ready = true;
+        self.dictation_woke(self.dictation_generation, cx);
+        output
+    }
+
+    pub(super) fn bench_dictation_woke(&mut self, cx: &mut Context<Self>) {
+        self.dictation_woke(self.dictation_generation, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

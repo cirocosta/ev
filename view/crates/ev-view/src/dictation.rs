@@ -126,7 +126,8 @@ impl Helper {
         (Self { command, updates }, woken)
     }
 
-    #[cfg(test)]
+    /// A helper without a process, whose updates the caller writes.
+    #[cfg(any(test, feature = "perf"))]
     pub(crate) fn fixture() -> (Self, Arc<Mutex<Updates>>) {
         let (command, _) = mpsc::channel();
         let updates = Arc::new(Mutex::new(Updates::default()));
