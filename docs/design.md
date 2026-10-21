@@ -130,8 +130,9 @@ A `compact` carries either a portable `summary` or a provider-native `replay`,
 followed in model context by messages from its `start` boundary. A Codex replay
 keeps the encrypted checkpoint unchanged and names its provider and exact model.
 The fold projects full original history when that identity differs from the
-runtime's captured settings. Settings changes apply to the next runtime, not
-one already running. The server syncs a checkpoint before reusing it; no
+runtime's captured settings, so the next compaction may start before the
+previous one. Settings changes apply to the next runtime, not one already
+running. The server syncs a checkpoint before reusing it; no
 snapshot replaces the original log.
 
 A tool result message may carry `facts`: what the call did, for clients

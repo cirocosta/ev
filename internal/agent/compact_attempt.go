@@ -34,7 +34,7 @@ func (e *summaryRecordError) Unwrap() error { return e.error }
 func (l *Loop) recordedSummaryAttempt(
 	ctx context.Context,
 	h Host,
-	request llm.Request,
+	op compaction,
 	progress event.CompactionProgress,
 ) (llm.Response, error) {
 	if err := ctx.Err(); err != nil {
@@ -53,7 +53,7 @@ func (l *Loop) recordedSummaryAttempt(
 		return llm.Response{}, &summaryRecordError{fmt.Errorf("record compaction start: %w", err)}
 	}
 	requested := time.Now()
-	response, err := l.summaryAttempt(ctx, request)
+	response, err := l.summaryAttempt(ctx, op)
 	if response.Stats.FirstOutput > 0 {
 		response.Stats.FirstOutput += requested.Sub(a.Call.Start)
 	}

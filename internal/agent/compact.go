@@ -21,6 +21,9 @@ const (
 	keepPercent = 5
 	// maxTranscript bounds the text summarized in one request.
 	maxTranscript = 512 << 10
+	// nativePercent of the raw window bounds a native compaction request;
+	// Codex accepts up to 95% of the window as input.
+	nativePercent = 90
 	maxQuoted     = 4 << 10
 )
 
@@ -62,12 +65,15 @@ func (l *Loop) compact(ctx context.Context, h Host, usage *llm.Usage, force bool
 	h.Activity("compacting")
 	old := request.Messages[:len(request.Messages)-keep]
 	start := time.Now()
-	response, err := l.summarize(ctx, h, usage, l.compactionRequest(request, old), start)
+	native, summary := l.compactions(request, old, replay)
+	response, err := l.replace(ctx, h, usage, native, summary, start)
 	if err != nil {
 		return err
 	}
-	checkpoint := response.Message
-	checkpoint.Text = strings.TrimSpace(checkpoint.Text)
+	checkpoint := llm.Message{Role: llm.Assistant, Replay: response.Message.Replay}
+	if checkpoint.Replay == nil {
+		checkpoint.Text = strings.TrimSpace(response.Message.Text)
+	}
 	after := request
 	after.Messages = append(
 		[]llm.Message{checkpoint}, request.Messages[len(request.Messages)-keep:]...)
@@ -80,15 +86,32 @@ func (l *Loop) compact(ctx context.Context, h Host, usage *llm.Usage, force bool
 	}, keep)
 }
 
-func (l *Loop) compactionRequest(request llm.Request, old []llm.Message) llm.Request {
-	if _, native := l.Provider.(llm.Compactor); !native {
-		return llm.Request{
-			Session: request.Session, Instructions: summaryInstructions,
-			Messages: []llm.Message{{Role: llm.User, Text: transcript(old)}}, SingleAttempt: true,
-		}
+// compaction is one compaction operation: a native checkpoint request when
+// native is set, or the portable summary request every provider answers.
+type compaction struct {
+	native  llm.Compactor
+	request llm.Request
+}
+
+// compactions prepares the operations that can replace old. A native request
+// is the structured prefix itself, so it must fit the model's input; a longer
+// prefix, such as the whole log after a model switch, gets only the summary,
+// whose transcript is bounded.
+func (l *Loop) compactions(
+	request llm.Request,
+	old []llm.Message,
+	replay replaySizer,
+) (native, summary compaction) {
+	summary.request = llm.Request{
+		Session: request.Session, Instructions: summaryInstructions,
+		Messages: []llm.Message{{Role: llm.User, Text: transcript(old)}}, SingleAttempt: true,
+	}
+	compactor, ok := l.Provider.(llm.Compactor)
+	if !ok {
+		return native, summary
 	}
 	request.SingleAttempt = true
-	request.Messages = nil
+	request.Messages = make([]llm.Message, 0, len(old))
 	for _, message := range old {
 		// recalled facts are refreshed after installation, not embedded again.
 		if message.Role == llm.User && event.IsMemory(message.Text) {
@@ -96,7 +119,63 @@ func (l *Loop) compactionRequest(request llm.Request, old []llm.Message) llm.Req
 		}
 		request.Messages = append(request.Messages, message)
 	}
-	return request
+	if estimate(request, replay) <= l.Window*nativePercent/100 {
+		native = compaction{native: compactor, request: request}
+	}
+	return native, summary
+}
+
+// replace runs the native operation when there is one, and the summary
+// when there is not or the checkpoint was rejected.
+func (l *Loop) replace(
+	ctx context.Context,
+	h Host,
+	usage *llm.Usage,
+	native, summary compaction,
+	start time.Time,
+) (llm.Response, error) {
+	if native.native == nil {
+		return l.summarize(ctx, h, usage, summary, start)
+	}
+	response, err := l.summarize(ctx, h, usage, native, start)
+	if rejected(ctx, err) {
+		return l.fallback(ctx, h, usage, summary, start, response)
+	}
+	return response, err
+}
+
+// rejected reports a native failure that repeating cannot fix, such as a
+// refused request or a malformed checkpoint. Outages, timeouts, journal
+// failures, and cancellation are not: they pause and Resume asks again.
+func rejected(ctx context.Context, err error) bool {
+	var recording *summaryRecordError
+	return err != nil && ctx.Err() == nil && errors.Is(err, ErrCompaction) &&
+		!errors.Is(err, context.Canceled) && !errors.As(err, &recording) && !llm.Transient(err)
+}
+
+// fallback runs the summary as an operation of its own after a rejected
+// checkpoint, so the session can go on; its call totals include the native
+// attempts, from the start of the whole compaction.
+func (l *Loop) fallback(
+	ctx context.Context,
+	h Host,
+	usage *llm.Usage,
+	summary compaction,
+	start time.Time,
+	native llm.Response,
+) (llm.Response, error) {
+	started := time.Now()
+	response, err := l.summarize(ctx, h, usage, summary, started)
+	response.Usage.Add(native.Usage)
+	response.Stats.Retries += native.Stats.Retries + 1
+	response.Stats.RetryWait += native.Stats.RetryWait
+	switch {
+	case native.Stats.FirstOutput > 0:
+		response.Stats.FirstOutput = native.Stats.FirstOutput
+	case response.Stats.FirstOutput > 0:
+		response.Stats.FirstOutput += started.Sub(start)
+	}
+	return response, err
 }
 
 // estimate approximates the tokens of a request at four bytes per token.
@@ -212,19 +291,20 @@ func reportCompaction(h Host, progress event.CompactionProgress) {
 	}
 }
 
-// summarize asks for a checkpoint, retrying transient failures within one
-// shared deadline. Provider retries are off so reported attempts count requests.
+// summarize asks for a checkpoint or summary, retrying transient failures
+// within one shared deadline. Provider retries are off so reported attempts
+// count requests.
 func (l *Loop) summarize(
 	ctx context.Context,
 	h Host,
 	usage *llm.Usage,
-	request llm.Request,
+	op compaction,
 	started time.Time,
 ) (llm.Response, error) {
 	budget, cancel := context.WithTimeout(ctx, compactTimeout)
 	defer cancel()
 	progress := event.CompactionProgress{Started: started, Implementation: "summary"}
-	if _, native := l.Provider.(llm.Compactor); native {
+	if op.native != nil {
 		progress.Implementation = "native"
 	}
 	var totals summaryTotals
@@ -232,7 +312,7 @@ func (l *Loop) summarize(
 		progress.Attempt, progress.Phase, progress.RetryAt = attempt, "summarizing", time.Time{}
 		progress.Error = ""
 		reportCompaction(h, progress)
-		response, err := l.recordedSummaryAttempt(budget, h, request, progress)
+		response, err := l.recordedSummaryAttempt(budget, h, op, progress)
 		usage.Add(response.Usage)
 		totals.add(attempt, response)
 		response.Usage, response.Stats = totals.usage, totals.stats
@@ -255,16 +335,19 @@ func (l *Loop) summarize(
 	}
 }
 
-func (l *Loop) validateCheckpoint(message llm.Message) error {
-	if _, native := l.Provider.(llm.Compactor); native {
+// check rejects an answer that cannot replace the earlier messages. A
+// summary is text only: reasoning models return their reasoning as replay
+// with it, which is dropped.
+func (op compaction) check(message *llm.Message) error {
+	if op.native != nil {
 		if message.Replay == nil || len(message.Replay.Items) == 0 || message.Text != "" ||
 			len(message.ToolCalls) != 0 {
 			return errors.New("the provider returned no complete native checkpoint")
 		}
 		return nil
 	}
-	if strings.TrimSpace(message.Text) == "" || len(message.ToolCalls) != 0 ||
-		message.Replay != nil {
+	message.Replay = nil
+	if strings.TrimSpace(message.Text) == "" || len(message.ToolCalls) != 0 {
 		return errors.New("the model returned no complete summary")
 	}
 	return nil
@@ -315,22 +398,22 @@ func compactWait(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func (l *Loop) summaryAttempt(ctx context.Context, request llm.Request) (llm.Response, error) {
+func (l *Loop) summaryAttempt(ctx context.Context, op compaction) (llm.Response, error) {
 	if err := ctx.Err(); err != nil {
 		return llm.Response{}, err
 	}
 	var response llm.Response
 	var err error
-	if native, ok := l.Provider.(llm.Compactor); ok {
-		response, err = native.Compact(ctx, request)
+	if op.native != nil {
+		response, err = op.native.Compact(ctx, op.request)
 	} else {
-		response, err = l.Provider.Complete(ctx, request, nil)
+		response, err = l.Provider.Complete(ctx, op.request, nil)
 	}
 	if ctx.Err() != nil {
 		return response, ctx.Err()
 	}
 	if err == nil {
-		err = l.validateCheckpoint(response.Message)
+		err = op.check(&response.Message)
 	}
 	return response, err
 }

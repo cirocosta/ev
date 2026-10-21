@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,10 @@ func (c *Codex) Compact(ctx context.Context, request Request) (Response, error) 
 	return c.singleAttemptMode(ctx, request.Session, body, nopStream{}, true)
 }
 
-// ReplaySize counts compatible ciphertext bytes as a conservative text proxy.
+// ReplaySize counts the bytes of a compatible checkpoint as a conservative
+// proxy for its tokens. Reasoning replay is left out, as before checkpoints:
+// its ciphertext runs to several times the reasoning tokens, and counting it
+// would compact long tool loops far too early.
 func (c *Codex) ReplaySize(message Message) int {
 	replay := message.Replay
 	if replay == nil || replay.Model != c.model ||
@@ -35,9 +39,25 @@ func (c *Codex) ReplaySize(message Message) int {
 	}
 	size := 0
 	for _, item := range replay.Items {
-		size += len(item)
+		if checkpointItem(item) {
+			size += len(item)
+		}
 	}
 	return size
+}
+
+// checkpointItem reports whether a replay item is a compaction checkpoint.
+func checkpointItem(item json.RawMessage) bool {
+	// estimates run before every model call over the whole conversation:
+	// skip decoding the reasoning ciphertext, which cannot hold a quote.
+	if !bytes.Contains(item, []byte(`"compaction`)) {
+		return false
+	}
+	var head struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(item, &head) == nil &&
+		(head.Type == "compaction" || head.Type == "compaction_summary")
 }
 
 func (c *Codex) readCompaction(reader io.Reader) (Response, bool, error) {

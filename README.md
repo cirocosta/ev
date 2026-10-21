@@ -932,12 +932,18 @@ The native loop compacts earlier messages when the conversation approaches
 its context limit. Codex produces an encrypted checkpoint from structured
 history, including tool calls, results, and available images. Providers
 without native compaction receive a text transcript and return a portable
-summary instead. A failed native request does not fall back to a text summary.
+summary instead. Codex gets the transcript too when the earlier messages are
+too long for one request (more than 90% of the window), or when it rejects the
+request or returns no valid checkpoint; the summary then runs as a second
+operation with its own budget. Transient Codex failures, such as timeouts or
+overload, do not fall back: they retry and then pause, as described below.
 
 The original messages stay in the log. A native checkpoint belongs to its
 provider and exact model. Switching either makes the next turn use the
 original history; switching back can reuse the checkpoint until another
 compaction replaces it. Settings changes do not alter a turn already running.
+A text summary covers at most the latest 512 KiB of transcript, so a switch
+late in a long session can lose detail from its start.
 
 During compaction, the transcript shows the current phase, elapsed time, and
 attempt count, even when the turn is folded. ev allows up to three retries
