@@ -41,15 +41,24 @@ impl Root {
             }
             None => cx.new(|cx| DirectorySession::new(places, cx)),
         };
+        page.update(cx, DirectorySession::focus_path);
         self.directory_session = Some(page.clone());
-        let events = vec![cx.subscribe(&page, |root, _, submit: &Submit, cx| {
-            root.start_setup(
-                submit.machine.clone(),
-                submit.client.clone(),
-                super::starting::Plan::Plain(submit.create.clone()),
-                cx,
-            );
-        })];
+        let events = vec![
+            cx.subscribe(&page, |root, _, submit: &Submit, cx| {
+                root.start_setup(
+                    submit.machine.clone(),
+                    submit.client.clone(),
+                    super::starting::Plan::Plain(submit.create.clone()),
+                    cx,
+                );
+            }),
+            cx.subscribe(&page, |root, _, _: &crate::directory_session::Back, cx| {
+                root.page = None;
+                root.page_events.clear();
+                root.sync_focus(cx);
+                cx.notify();
+            }),
+        ];
         self.show_page(Page::Directory(page), events, cx);
     }
 }

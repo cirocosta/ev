@@ -1297,9 +1297,11 @@ It checks that the session uses the supplied directory, including symlink
 aliases, and never creates a session if resume fails. For a directory named
 `open`, `settings`, or another viewer command, use `./open` or `ev view -- open`.
 
-In the viewer, choose **New directory session**, select the executing machine,
-and enter an absolute directory path on that machine. This also works for a
-remote server. The selected server validates the directory and supplies its
+In the viewer, choose **New directory session** (Cmd-Shift-N), select the
+executing machine, and enter an absolute directory path on that machine, or one
+under `~`, which that machine's server resolves against its home. The path
+field has the focus; Enter starts the session and Esc goes back with the draft
+kept. This also works for a remote server. The selected server validates the directory and supplies its
 own environment and defaults; automatic project placement is not used. Setup
 errors stay on the page for retry with the same machine and path. Cluster
 navigation remains available in both flows.
