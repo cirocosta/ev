@@ -511,3 +511,70 @@ fn group_endpoints_and_empty_top_level_lanes_render_real_edges() {
     assert_eq!(paths.len(), 2);
     assert!(paths.iter().all(|segs| segs.len() >= 2));
 }
+
+#[test]
+fn self_loop_labels_and_curves_fit_their_own_lane_in_every_direction() {
+    for dir in ["LR", "RL", "TB", "BT"] {
+        for label in [
+            "This self loop label is deliberately longer than the node".to_owned(),
+            "many lines<br/>".repeat(20),
+        ] {
+            for lane in ["First", "Second"] {
+                let source = format!(
+                    "swimlane-beta {dir}\nsubgraph First\na[Node]\nend\nsubgraph Second\nb[Node]\nend\n{} -->|{label}| {}",
+                    if lane == "First" { "a" } else { "b" },
+                    if lane == "First" { "a" } else { "b" },
+                );
+                let s = scene(&source);
+                contained(&s);
+                let b = lanes(&s)[usize::from(lane == "Second")];
+                // retain only loop geometry, then check it in lane-local coordinates.
+                let mut own = Scene {
+                    width: b.2,
+                    height: b.3,
+                    items: s
+                        .items
+                        .into_iter()
+                        .filter(|item| match item {
+                            Item::Rect {
+                                fill: Some(paint), ..
+                            } => paint.role == Role::Canvas,
+                            Item::Text { text, .. } => {
+                                text != "Node" && text != "First" && text != "Second"
+                            }
+                            Item::Path { .. } => true,
+                            Item::Rect { .. } => false,
+                        })
+                        .collect(),
+                };
+                for item in &mut own.items {
+                    match item {
+                        Item::Rect { x, y, .. } | Item::Text { x, y, .. } => {
+                            *x -= b.0;
+                            *y -= b.1;
+                        }
+                        Item::Path { segs, .. } => {
+                            for seg in segs {
+                                let shift = |p: &mut Point| {
+                                    p.x -= b.0;
+                                    p.y -= b.1;
+                                };
+                                match seg {
+                                    Seg::Move(p) | Seg::Line(p) => shift(p),
+                                    Seg::Cubic(a, b, c) => {
+                                        shift(a);
+                                        shift(b);
+                                        shift(c);
+                                    }
+                                    Seg::Close => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                assert_ne!(own.items.len(), 0);
+                contained(&own);
+            }
+        }
+    }
+}
