@@ -59,7 +59,7 @@ pub enum Row {
     File(usize),
 }
 
-/// The changeset, built when the transcripts change while it shows.
+/// The changeset, shared by the bar totals and the Changes pane.
 #[derive(Debug, Default)]
 pub struct Changes {
     pub sources: Vec<Source>,
@@ -69,6 +69,13 @@ pub struct Changes {
 }
 
 impl Changes {
+    /// The additions and removals shown across the file list.
+    pub fn totals(&self) -> (u64, u64) {
+        self.files.iter().fold((0, 0), |(added, removed), file| {
+            (added + file.added, removed + file.removed)
+        })
+    }
+
     /// The row of a file.
     pub fn row_of(&self, file: usize) -> Option<usize> {
         self.rows.iter().position(|r| *r == Row::File(file))
@@ -144,30 +151,45 @@ pub fn build(sources: Vec<Source>, transcripts: &[&Transcript]) -> Changes {
     changes
 }
 
-fn entry_edits(entry: &Entry) -> Vec<(usize, &str, u64, u64, bool)> {
-    match entry {
-        Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) => {
-            vec![(0, &edit.edit.path, edit.edit.added, edit.edit.removed, true)]
-        }
-        Entry::Turn(turn) => turn
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(item, i)| {
-                if let Item::Note(ev_protocol::Note::FileEdit { edit, .. }) = i {
-                    return Some((
-                        item,
-                        edit.edit.path.as_str(),
-                        edit.edit.added,
-                        edit.edit.removed,
-                        true,
-                    ));
-                }
-                edit(i).map(|(path, added, removed)| (item, path, added, removed, false))
-            })
-            .collect(),
-        Entry::Note(_) | Entry::Setup(_) => Vec::new(),
-    }
+/// Counts the same edits as the file list without building its rows or paths.
+pub fn totals(transcript: &Transcript) -> (u64, u64) {
+    transcript
+        .entries
+        .iter()
+        .flat_map(entry_edits)
+        .fold((0, 0), |(added, removed), (_, _, a, r, _)| {
+            (added + a, removed + r)
+        })
+}
+
+fn entry_edits(entry: &Entry) -> impl Iterator<Item = (usize, &str, u64, u64, bool)> {
+    let note = match entry {
+        Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) => Some((
+            0,
+            edit.edit.path.as_str(),
+            edit.edit.added,
+            edit.edit.removed,
+            true,
+        )),
+        _ => None,
+    };
+    let items = match entry {
+        Entry::Turn(turn) => turn.items.as_slice(),
+        _ => &[],
+    };
+    note.into_iter()
+        .chain(items.iter().enumerate().filter_map(|(item, i)| {
+            if let Item::Note(ev_protocol::Note::FileEdit { edit, .. }) = i {
+                return Some((
+                    item,
+                    edit.edit.path.as_str(),
+                    edit.edit.added,
+                    edit.edit.removed,
+                    true,
+                ));
+            }
+            edit(i).map(|(path, added, removed)| (item, path, added, removed, false))
+        }))
 }
 
 /// The path and line counts of a file change that took effect.
@@ -241,6 +263,7 @@ mod tests {
         assert_eq!(changes.files.len(), 1);
         assert_eq!(changes.files[0].short, "a.rs");
         assert_eq!(changes.files[0].added, 3);
+        assert_eq!(totals(&transcript), changes.totals());
         assert!(changes.files[0].steps[0].human);
         assert_eq!(changes.sources[0].call, Some((2, 4)));
         assert_eq!(changes.sources[0].session, "child");
@@ -257,8 +280,12 @@ mod tests {
             ],
             &[&root, &child],
         );
+        assert_eq!(Changes::default().totals(), (0, 0));
         assert_eq!(changes.groups.len(), 1);
         assert_eq!(changes.files.len(), 3);
+        assert_eq!(changes.totals(), (50, 50));
+        assert_eq!(totals(&root), (30, 30));
+        assert_eq!(totals(&child), (20, 20));
         let shared = &changes.files[0];
         assert_eq!(shared.short, "src/file0.rs");
         assert_eq!(shared.sources, vec![0, 1]);

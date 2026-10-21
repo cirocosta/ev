@@ -60,13 +60,9 @@ impl SessionView {
             )
             .child(
                 div().ml_1().flex_none().child(
-                    bar_button(
-                        "changes-toggle",
-                        self.changing.open,
-                        Icon::FilePen,
-                        "Changes",
-                    )
-                    .on_click(cx.listener(|view, _, window, cx| view.toggle_changes(window, cx))),
+                    self.changes_button().on_click(
+                        cx.listener(|view, _, window, cx| view.toggle_changes(window, cx)),
+                    ),
                 ),
             )
             .child(
@@ -215,7 +211,61 @@ impl SessionView {
         let inspector = if inspector_open { 0. } else { BUTTON + 4. };
         let button = |shown: bool| if shown { BUTTON + 4. } else { 0. };
         let fork = self.transcript.state.session.fork.is_some();
-        3. * BUTTON + 24. + stop + inspector + button(self.has_file()) + button(fork)
+        2. * BUTTON
+            + self.changes_button_width()
+            + 24.
+            + stop
+            + inspector
+            + button(self.has_file())
+            + button(fork)
+    }
+
+    fn changes_label(&self) -> String {
+        let (added, removed) = self.change_totals();
+        if removed == 0 {
+            format!("+{added},0")
+        } else {
+            format!("+{added},-{removed}")
+        }
+    }
+
+    fn changes_button_width(&self) -> f32 {
+        let (added, removed) = self.change_totals();
+        let digits = |n: u64| n.checked_ilog10().unwrap_or(0) + 1;
+        // leave room for signs, comma, monospace digits, and padding.
+        let chars = digits(added) + digits(removed) + 2 + u32::from(removed > 0);
+        16. + f32::from(u16::try_from(chars).unwrap()) * 8.
+    }
+
+    fn changes_button(&self) -> Stateful<Div> {
+        let label = self.changes_label();
+        let comma = label.find(',').unwrap();
+        let end = label.len();
+        let tint = |color: gpui::Rgba| gpui::HighlightStyle {
+            color: Some(color.into()),
+            ..Default::default()
+        };
+        let text = gpui::StyledText::new(label).with_highlights([
+            (0..comma, tint(theme::added())),
+            (comma + 1..end, tint(theme::removed())),
+        ]);
+        named(
+            cards::clickable("changes-toggle")
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(gpui::px(self.changes_button_width()))
+                .h(gpui::px(21.))
+                .rounded_md()
+                .font_family(theme::MONO)
+                .text_xs()
+                .hover(|button| button.bg(theme::hover()))
+                .when(self.changing.open, |button| button.bg(theme::selected()))
+                .text_color(theme::faint())
+                .child(text),
+            "changes-toggle",
+            "Changes",
+        )
     }
 
     /// Opens the conversation this one was forked from.
@@ -327,7 +377,7 @@ mod tests {
             panes.inspector_open = false;
             cx.set_global(panes);
         });
-        for running in [true, false] {
+        for (running, edits) in [(true, 0), (false, 0), (true, 100_000), (false, 100_000)] {
             let view = cx.new(|cx| {
                 let (_tx, rx) = async_channel::unbounded();
                 let mut view = SessionView::with_feed(
@@ -349,6 +399,17 @@ mod tests {
                         json!({"id":"turn","status":"done"}),
                     );
                 }
+                apply(
+                    &mut view,
+                    cx,
+                    "file.edit",
+                    json!({
+                        "client":"person", "edit": {
+                            "path":"/tmp/a.rs", "added":edits, "removed":edits,
+                            "before_hash":"a".repeat(16), "after_hash":"b".repeat(16)
+                        }
+                    }),
+                );
                 view
             });
             let (_, cx) = cx.add_window_view(|_, _| Header(view.clone()));
@@ -356,11 +417,11 @@ mod tests {
             let bar = cx.debug_bounds("session-bar").unwrap();
             let crumbs = cx.debug_bounds("bar-crumbs").unwrap();
             assert!(
-                crumbs.size.width >= px(200.),
+                crumbs.size.width >= px(if edits == 0 { 200. } else { 100. }),
                 "navigation should get the remaining width"
             );
             let mut right = crumbs.right();
-            // every icon button matches the panel toggles.
+            // text totals share the icon buttons' height.
             let toggle = cx.debug_bounds("inspector-toggle").unwrap();
             for selector in [
                 "stop",
@@ -375,7 +436,12 @@ mod tests {
                     continue;
                 }
                 let bounds = bounds.unwrap();
-                assert_eq!(bounds.size, toggle.size, "{selector}");
+                assert_eq!(bounds.size.height, toggle.size.height, "{selector}");
+                if selector == "changes-toggle" {
+                    assert!(bounds.size.width > toggle.size.width);
+                } else {
+                    assert_eq!(bounds.size.width, toggle.size.width, "{selector}");
+                }
                 assert!(bounds.left() >= right, "{selector} overlaps its neighbor");
                 assert!(
                     bounds.right() <= bar.right() - px(24.),
@@ -388,7 +454,51 @@ mod tests {
                 cx.simulate_click(timeline, gpui::Modifiers::default());
                 assert_eq!(view.read_with(cx, |view, _| view.strip.open), expected);
             }
+            let changes = cx.debug_bounds("changes-toggle").unwrap().center();
+            for expected in [true, false] {
+                cx.simulate_click(changes, gpui::Modifiers::default());
+                assert_eq!(view.read_with(cx, |view, _| view.changing.open), expected);
+            }
         }
+    }
+
+    #[gpui::test]
+    fn change_totals_follow_session_edits_without_opening_the_pane(cx: &mut gpui::TestAppContext) {
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            apply(&mut view, cx, "session", json!({"id":"test","cwd":"/tmp"}));
+            assert_eq!(view.changes_label(), "+0,0");
+            for (added, removed, expected, totals) in [
+                (2, 0, "+2,0", (2, 0)),
+                (0, 3, "+2,-3", (2, 3)),
+                (1000, 200, "+1002,-203", (1002, 203)),
+            ] {
+                apply(
+                    &mut view,
+                    cx,
+                    "file.edit",
+                    json!({
+                        "client":"person", "edit": {
+                            "path":"/tmp/a.rs", "added":added, "removed":removed,
+                            "before_hash":"a".repeat(16), "after_hash":"b".repeat(16)
+                        }
+                    }),
+                );
+                assert!(!view.changing.open);
+                assert_eq!(view.changes_label(), expected);
+                assert_eq!(view.change_totals(), totals);
+                assert_eq!(view.changes_model().totals(), totals);
+            }
+            view
+        });
     }
 
     fn with_background(mut check: impl FnMut(&mut SessionView, &mut Context<SessionView>)) {
@@ -433,6 +543,46 @@ mod tests {
             ))],
             cx,
         );
+    }
+
+    #[test]
+    fn change_totals_keep_completed_collapsed_children() {
+        with_background(|view, cx| {
+            view.replayed = true;
+            apply(
+                view,
+                cx,
+                "delegation",
+                json!({
+                    "action":"update", "child":ev_protocol::child_id("parent", "call"),
+                    "call":"call", "task":"work", "permissions":"ask", "status":"done"
+                }),
+            );
+            assert!(!view.changing.open);
+            assert!(view.folds.calls.is_empty());
+            assert_eq!(view.children.len(), 1);
+            let call = *view.children.keys().next().unwrap();
+            let events = crate::session::diff_events(2, 1);
+            view.child_changed(
+                call,
+                events
+                    .into_iter()
+                    .map(|event| {
+                        crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event)))
+                    })
+                    .collect(),
+                cx,
+            );
+            let expected = view.changes_model().totals();
+            assert!(expected.0 > 0);
+            for open in [true, false] {
+                view.changing.open = open;
+                view.sync_children(cx);
+                view.relayout(false);
+                assert_eq!(view.change_totals(), expected);
+                assert_eq!(view.changes_model().totals(), expected);
+            }
+        });
     }
 
     #[test]

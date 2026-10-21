@@ -93,8 +93,8 @@ impl SessionView {
         }
         self.rows.truncate(kept);
         self.rows.extend(rows);
+        self.changing.forget();
         if self.changing.open {
-            self.changing.forget();
             self.relayout_pane();
         }
     }
