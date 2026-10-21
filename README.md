@@ -801,7 +801,9 @@ part in them. It follows the system's light or dark appearance; set
 - **Cluster**: each machine with its own sessions. Click a machine for
   its load, memory, background processes, projects, and facts.
 - **Width**: drag the sidebar's right edge to resize it, from 200 to 480
-  points; a double click sets it back. The sidebar does not hide.
+  points; a double click sets it back. Drag it narrow, use the panel
+  button beside the bell, Cmd-L, or View > Toggle Sidebar to hide or
+  show it.
 - **Cmd-J** opens the next session that waits on you. With no session
   open, the window offers New session and "N waiting on you".
 
@@ -988,6 +990,11 @@ an answer, or **Edit** on a file in **Changes**, to edit its current
 contents in the center of the session, in place of the conversation.
 References with a line number open at that line, and a reference to a
 Markdown file opens in **Preview** (switch to **Edit** above the file).
+The preview shows images (Markdown and `<img>`, at most 8 per document:
+files in the session's directory or its skill, and public HTTPS or HTTP
+images, read without credentials), colors code fences in the languages
+the editor knows, fits tables to the pane, and opens a Mermaid diagram
+larger when clicked (Escape closes it).
 The editor uses the originating session's machine and directory,
 including references from subagents; it does not edit a local copy of a
 remote file.
@@ -1091,7 +1098,7 @@ bottom:
   click a heading to fold or open any section.
 
 Drag its left edge to resize it; drag it narrow to hide it. The panel
-button at the end of the session bar, Cmd-Shift-I, and View > Toggle
+button at the end of the session bar, Cmd-R, and View > Toggle
 Inspector show or hide it. ev-view keeps the widths of the inspector and
 the sidebar, and whether the inspector shows, in
 `$EV_STATE/view-layout.json`.
@@ -1205,7 +1212,7 @@ reserved bindings show an error instead of replacing the active shortcuts.
 
 | Group | Configurable actions (default keys) |
 |---|---|
-| Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Inspector (Cmd-Shift-I), Start or End Voice (Cmd-Shift-V) |
+| Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Sidebar (Cmd-L), Toggle Inspector (Cmd-R), Start or End Voice (Cmd-Shift-V) |
 | Composer | Send Message (Enter), Queue Message (Cmd-Enter), Insert Newline (Shift-Enter), Interrupt Turn (Esc) |
 
 Shortcuts accept one keystroke with optional modifiers, not multi-stroke
@@ -1232,7 +1239,8 @@ These are the default viewer keys. Change the supported actions in
 |---|---|
 | Cmd-J | open the next session that waits on you (Go menu) |
 | Cmd-Shift-C | show or hide Changes |
-| Cmd-Shift-I | show or hide the inspector (View menu) |
+| Cmd-L | show or hide the sidebar (View menu) |
+| Cmd-R | show or hide the inspector (View menu) |
 | Cmd-Shift-V | start or end voice on the open session (View menu) |
 | Hold left Option-Space | dictate into the message box on macOS; release either key to finish |
 | Enter | send, or run the highlighted command |

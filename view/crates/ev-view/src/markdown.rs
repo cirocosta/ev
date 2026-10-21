@@ -1050,23 +1050,12 @@ const GAP_GUESS: f32 = 6.;
 /// A diagram on a soft panel across the column, with a faint label and a
 /// switch to its source.
 fn diagram_panel(source: &str, hash: u64, diagrams: &Diagrams) -> AnyElement {
-    let panel = visual_panel(source, hash, "mermaid", "mermaid-switch", diagrams, || {
-        diagram::canvas(hash, diagrams.group.clone()).into_any_element()
-    });
-    if let Some(expand) = diagrams
-        .expand
-        .as_ref()
-        .filter(|_| !diagrams.sources.contains(&hash))
-    {
-        let expand = expand.clone();
-        panel
-            .id(ElementId::NamedInteger("expand-diagram".into(), hash))
-            .cursor_pointer()
-            .on_click(move |_, window, cx| expand(hash, window, cx))
+    visual_panel(source, hash, "mermaid", "mermaid-switch", diagrams, || {
+        diagram::canvas(hash, diagrams.group.clone())
+            .expandable(diagrams.expand.clone())
             .into_any_element()
-    } else {
-        panel.into_any_element()
-    }
+    })
+    .into_any_element()
 }
 
 fn visual_panel(

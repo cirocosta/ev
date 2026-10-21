@@ -628,9 +628,9 @@ impl SessionView {
         };
         let path = crate::inspector::workspace_path(&path, cwd);
         let location = format!("{path}\n{origin}");
-        // the name leads; its directory follows the origin.
+        // the name leads; its directory, unless the root, follows the origin.
         let (directory, name) = path.rsplit_once('/').unwrap_or(("", &path));
-        if !directory.is_empty() {
+        if !matches!(directory, "" | ".") {
             origin.push_str(" / ");
             origin.push_str(directory);
         }

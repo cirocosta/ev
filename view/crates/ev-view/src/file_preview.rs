@@ -38,6 +38,10 @@ pub struct FilePreview {
         Rc<std::collections::HashMap<String, Result<std::sync::Arc<gpui::RenderImage>, String>>>,
     loading: Option<Task<()>>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What a diagram's Source switch and a click on it do, made once:
+    /// every frame of a scroll handed them out.
+    toggle: markdown::Toggle,
+    expand: markdown::Toggle,
 }
 
 impl FilePreview {
@@ -92,7 +96,35 @@ impl FilePreview {
             images: Rc::default(),
             loading: None,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            toggle: Self::toggle(cx),
+            expand: Self::expand(cx),
         }
+    }
+
+    fn toggle(cx: &mut Context<Self>) -> markdown::Toggle {
+        let me = cx.weak_entity();
+        Rc::new(move |hash, _: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |preview, cx| {
+                let sources = Rc::make_mut(&mut preview.sources);
+                if !sources.remove(&hash) {
+                    sources.insert(hash);
+                }
+                // a source toggle can change a row's measured height.
+                preview.invalidate_measurements();
+                cx.notify();
+            });
+        })
+    }
+
+    fn expand(cx: &mut Context<Self>) -> markdown::Toggle {
+        let me = cx.weak_entity();
+        Rc::new(move |hash, window: &mut Window, cx: &mut App| {
+            let _ = me.update(cx, |preview, cx| {
+                preview.expanded = Some(hash);
+                window.focus(&preview.modal_focus);
+                cx.notify();
+            });
+        })
     }
 
     fn load_images(&mut self, origin: Option<Origin>, cx: &mut Context<Self>) {
@@ -158,31 +190,12 @@ impl FilePreview {
 
 impl Render for FilePreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let me = cx.entity().downgrade();
-        let toggle = Rc::new(move |hash, _: &mut Window, cx: &mut App| {
-            let _ = me.update(cx, |preview, cx| {
-                let sources = Rc::make_mut(&mut preview.sources);
-                if !sources.remove(&hash) {
-                    sources.insert(hash);
-                }
-                // a source toggle can change a row's measured height.
-                preview.invalidate_measurements();
-                cx.notify();
-            });
-        });
         let mut diagrams =
-            Diagrams::new(self.sources.clone(), Some(toggle)).grouped(&[&self.blocks]);
+            Diagrams::new(self.sources.clone(), Some(self.toggle.clone())).grouped(&[&self.blocks]);
         diagrams.preview_width = self.width.map(|width| (width - 32.).max(1.));
         diagrams.highlights = Some(self.highlights.clone());
         diagrams.images = Some(self.images.clone());
-        let me = cx.entity().downgrade();
-        diagrams.expand = Some(Rc::new(move |hash, window, cx| {
-            let _ = me.update(cx, |preview, cx| {
-                preview.expanded = Some(hash);
-                window.focus(&preview.modal_focus);
-                cx.notify();
-            });
-        }));
+        diagrams.expand = Some(self.expand.clone());
         let me = cx.entity().downgrade();
         let state = self.list.clone();
         let body = selection::scope(move |selection| {

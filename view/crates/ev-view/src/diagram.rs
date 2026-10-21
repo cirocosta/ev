@@ -147,6 +147,8 @@ pub struct Canvas {
     /// The diagrams of the same message, by hash, this one among them.
     group: Rc<[u64]>,
     fit_height: Option<f32>,
+    /// What a press on the diagram does, such as opening it larger.
+    expand: Option<crate::markdown::Toggle>,
 }
 
 pub fn canvas(hash: u64, group: Rc<[u64]>) -> Canvas {
@@ -154,6 +156,17 @@ pub fn canvas(hash: u64, group: Rc<[u64]>) -> Canvas {
         hash,
         group,
         fit_height: None,
+        expand: None,
+    }
+}
+
+impl Canvas {
+    /// Opens the diagram with `expand` on a press: one listener on the
+    /// canvas, not a clickable panel around it (a frame of a scroll with
+    /// three diagrams in view cost a dozen allocations more that way).
+    pub fn expandable(mut self, expand: Option<crate::markdown::Toggle>) -> Self {
+        self.expand = expand;
+        self
     }
 }
 
@@ -163,6 +176,7 @@ pub fn expanded(hash: u64, height: f32) -> Canvas {
         hash,
         group: Rc::new([hash]),
         fit_height: Some(height.max(1.)),
+        expand: None,
     }
 }
 
@@ -188,7 +202,7 @@ pub struct Laid {
 
 impl Element for Canvas {
     type RequestLayoutState = Laid;
-    type PrepaintState = ();
+    type PrepaintState = Option<gpui::Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -244,11 +258,14 @@ impl Element for Canvas {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _laid: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
-    ) {
+    ) -> Option<gpui::Hitbox> {
+        self.expand
+            .as_ref()
+            .map(|_| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
     }
 
     fn paint(
@@ -257,13 +274,26 @@ impl Element for Canvas {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         laid: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
+        hitbox: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         let Some(scene) = laid.scene.as_ref() else {
             return;
         };
+        if let (Some(expand), Some(hitbox)) = (self.expand.take(), hitbox.take()) {
+            window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
+            let hash = self.hash;
+            window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && e.button == gpui::MouseButton::Left
+                    && hitbox.is_hovered(window)
+                {
+                    cx.stop_propagation();
+                    expand(hash, window, cx);
+                }
+            });
+        }
         let _trace = crate::perf::span(c"diagram paint");
         let room = f32::from(bounds.size.width);
         let scale = laid.scale.get();
