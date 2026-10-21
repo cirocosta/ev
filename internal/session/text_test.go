@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,47 @@ func TestAttachMidStreamSeesTheText(t *testing.T) {
 	}
 	if got.Apply(message); got.Text != "" {
 		t.Fatalf("text after the message = %q", got.Text)
+	}
+}
+
+func TestFullLogPreservesStreamedText(t *testing.T) {
+	h := newHarness(t)
+	s := h.create(event.FullAccess)
+	id := event.NewID()
+	s.mu.Lock()
+	err := s.appendLocked(
+		event.Event{Type: event.TypeTurnStart, TurnStart: &event.TurnStart{ID: id}},
+	)
+	// isolate the size boundary without filling a physical 64 MiB log.
+	s.journal.size = maxLogBytes
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const text = "important streamed answer"
+	host := &turn{s: s, id: id}
+	host.Text(text)
+	err = host.Record(event.Message{Message: llm.Message{Role: llm.Assistant, Text: text}})
+	if !errors.Is(err, errLogFull) {
+		t.Fatalf("record = %v, want full log", err)
+	}
+	s.mu.Lock()
+	endErr := s.endTurnLocked(id, llm.Usage{}, err)
+	s.mu.Unlock()
+	if endErr != nil {
+		t.Fatal(endErr)
+	}
+	state := h.reload(s).snapshot()
+	if state.Turn != "" || len(state.Messages) != 1 {
+		t.Fatalf(
+			"reloaded turn = %q, messages = %+v; want the interrupted answer",
+			state.Turn,
+			state.Messages,
+		)
+	}
+	message := state.Messages[0]
+	if message.Role != llm.Assistant || message.Text != text || !message.Interrupted {
+		t.Fatalf("reloaded message = %+v, want interrupted %q", message, text)
 	}
 }
 
