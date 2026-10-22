@@ -99,7 +99,7 @@ func TestArchiveExcludesCreationAndForks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := m.beginArchive(context.Background(), request.ID, s)
+	a, err := m.beginArchive(context.Background(), request.ID, s, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,5 +168,113 @@ func TestArchiveKeepDecisionSurvivesRestart(t *testing.T) {
 	}
 	if _, err := os.Stat(s.Info().Cwd); err != nil {
 		t.Fatalf("history deletion lost kept workspace: %v", err)
+	}
+}
+
+func TestArchiveWithoutCleanupIgnoresUnrelatedWork(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		managed, keep bool
+	}{
+		{name: "external"},
+		{name: "external keep", keep: true},
+		{name: "managed keep", managed: true, keep: true},
+		{name: "managed cleanup", managed: true},
+	} {
+		for _, work := range []string{"provision", "fork"} {
+			t.Run(tc.name+"/"+work, func(t *testing.T) {
+				m, _, request, _ := managedManager(t)
+				var s *Session
+				var err error
+				if tc.managed {
+					s, err = m.CreateProject(t.Context(), request, nil)
+				} else {
+					s, err = m.Create(event.NewID(), t.TempDir(), nil, event.Settings{}, nil)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				other, done := event.NewID(), make(chan struct{})
+				// a real provision or fork retains this reservation while disk/network work runs.
+				m.mu.Lock()
+				if work == "provision" {
+					m.pending[other] = &projectAttempt{
+						request: ProjectRequest{ID: other},
+						done:    done,
+						cancel:  func() {},
+					}
+				} else {
+					m.forking[other] = &forkAttempt{done: done, cancel: func() {}}
+				}
+				m.mu.Unlock()
+				defer func() {
+					m.mu.Lock()
+					delete(m.pending, other)
+					delete(m.forking, other)
+					close(done)
+					m.mu.Unlock()
+				}()
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				err = m.Archive(ctx, s.Info().ID, "", tc.keep, false)
+				if tc.managed && !tc.keep {
+					if !errors.Is(err, context.DeadlineExceeded) ||
+						s.Info().Status == StatusClosed {
+						t.Fatalf("owned cleanup bypassed in-flight %s: %v", work, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("unrelated %s blocked non-removing archive: %v", work, err)
+				}
+				info := s.Info()
+				if info.Status != StatusClosed || info.Archive == nil || !info.Archive.Complete {
+					t.Fatalf("archive incomplete: %+v", info)
+				}
+				if _, err := os.Stat(info.Cwd); err != nil {
+					t.Fatalf("non-removing archive lost cwd: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestNonRemovingArchiveAllowsUnrelatedFork(t *testing.T) {
+	h := newHarness(t, say("prefix"))
+	source := h.create(event.FullAccess)
+	sub := subscribe(t, source)
+	submit(t, source, "a", event.Queue, "record a message")
+	await(t, sub, event.TypeTurnEnd)
+	var seq uint64
+	source.mu.Lock()
+	for _, e := range source.events {
+		if e.Type == event.TypeMessage {
+			seq = e.Seq
+		}
+	}
+	source.mu.Unlock()
+	selected := h.create(event.FullAccess)
+	a, err := h.manager.beginArchive(t.Context(), selected.Info().ID, selected, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.manager.endArchive(selected.Info().ID, a)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := h.manager.Fork(ctx, source.Info().ID, event.NewID(), seq); err != nil {
+		t.Fatalf("non-removing archive blocked unrelated fork: %v", err)
+	}
+	ctx, cancelSame := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancelSame()
+	if _, err := h.manager.Fork(
+		ctx,
+		selected.Info().ID,
+		event.NewID(),
+		1,
+	); !errors.Is(
+		err,
+		context.DeadlineExceeded,
+	) {
+		t.Fatalf("same-session fork bypassed archive: %v", err)
 	}
 }
