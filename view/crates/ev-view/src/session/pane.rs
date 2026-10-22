@@ -638,6 +638,160 @@ mod tests {
         assert!(transcript > drawn[1], "text did not redraw the transcript");
     }
 
+    fn active_session(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+        let (view, cx) = session(cx);
+        let start = serde_json::from_value(serde_json::json!({
+            "seq": 7, "time": "2026-10-19T00:00:01Z", "type": "turn.start",
+            "turn_start": {"id": "t2"}}))
+        .unwrap();
+        let live = serde_json::from_value(serde_json::json!({
+            "time": "2026-10-19T00:00:02Z", "type": "live", "live": {}}))
+        .unwrap();
+        view.update(cx, |view, cx| {
+            view.apply(
+                vec![
+                    crate::feed::Followed::Signal(ev_client::Signal::Connected),
+                    followed(start),
+                    followed(live),
+                ],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        redraw_transcript(&view, cx);
+        (view, cx)
+    }
+
+    fn status(activity: &str) -> crate::feed::Followed {
+        followed(
+            serde_json::from_value(serde_json::json!({
+                "time": "2026-10-19T00:00:03Z", "type": "status",
+                "status": {"activity": activity}}))
+            .unwrap(),
+        )
+    }
+
+    #[gpui::test]
+    fn ordinary_status_draws_chrome_but_reuses_transcript_and_box(cx: &mut TestAppContext) {
+        let (view, cx) = active_session(cx);
+        for activity in [Some("thinking"), Some("working"), Some(""), None] {
+            let drawn = renders(&view, cx);
+            let box_drawn = boxed(&view, cx);
+            let frame = activity.map_or_else(
+                || {
+                    followed(
+                        serde_json::from_value(serde_json::json!({
+                            "time": "2026-10-19T00:00:03Z", "type": "status"}))
+                        .unwrap(),
+                    )
+                },
+                status,
+            );
+            view.update(cx, |view, cx| view.apply(vec![frame], cx));
+            cx.run_until_parked();
+            let [bar, transcript, inspector] = renders(&view, cx);
+            assert!(bar > drawn[0], "chrome must redraw");
+            assert!(
+                inspector > drawn[2],
+                "status and elapsed summary must stay current"
+            );
+            assert_eq!(transcript, drawn[1], "status redrew unchanged history");
+            assert_eq!(boxed(&view, cx), box_drawn, "status redrew the box");
+            let what = activity.filter(|s| !s.is_empty()).unwrap_or("working");
+            let state = view.read_with(cx, |view, _| view.state_line());
+            assert_eq!(state.word, "Running");
+            assert!(state.detail.starts_with(&format!("{what}, ")), "{state:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn compaction_mixed_batches_and_timeline_keep_full_redraws(cx: &mut TestAppContext) {
+        let (view, cx) = active_session(cx);
+        for activity in ["compacting", "compacting", "thinking"] {
+            let drawn = renders(&view, cx);
+            view.update(cx, |view, cx| view.apply(vec![status(activity)], cx));
+            cx.run_until_parked();
+            assert!(
+                renders(&view, cx)[1] > drawn[1],
+                "{activity} must update the row"
+            );
+        }
+        let drawn = renders(&view, cx);
+        view.update(cx, |view, cx| {
+            view.apply(vec![status("compacting"), status("thinking")], cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            renders(&view, cx)[1] > drawn[1],
+            "intermediate compaction keeps full invalidation"
+        );
+        let message = serde_json::from_value(serde_json::json!({
+            "seq": 8, "time": "2026-10-19T00:00:04Z", "type": "message",
+            "message": {"role": "assistant", "text": "A new answer"}}))
+        .unwrap();
+        let drawn = renders(&view, cx);
+        view.update(cx, |view, cx| {
+            view.apply(vec![followed(message), status("working")], cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            renders(&view, cx)[1] > drawn[1],
+            "a mixed batch must show its message"
+        );
+        view.update(cx, |view, cx| {
+            view.strip.open = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let drawn = renders(&view, cx);
+        view.update(cx, |view, cx| view.apply(vec![status("thinking")], cx));
+        cx.run_until_parked();
+        assert!(
+            renders(&view, cx)[1] > drawn[1],
+            "the timeline keeps full invalidation"
+        );
+    }
+
+    #[gpui::test]
+    fn status_preserves_streaming_text_draft_and_reader_offset(cx: &mut TestAppContext) {
+        let (view, cx) = active_session(cx);
+        let answer = "Streaming answer\n\n".repeat(100);
+        let text = serde_json::from_value(serde_json::json!({
+            "time": "2026-10-19T00:00:02Z", "type": "text",
+            "text": {"turn": "t2", "offset": 0, "delta": answer}}))
+        .unwrap();
+        view.update(cx, |view, cx| {
+            view.apply(vec![followed(text)], cx);
+            view.editor
+                .update(cx, |editor, cx| editor.set_text("Keep this draft", cx));
+        });
+        cx.run_until_parked();
+        for at_tail in [true, false] {
+            view.update(cx, |view, cx| {
+                view.at_tail.set(at_tail);
+                if at_tail {
+                    view.keep_tail();
+                } else {
+                    view.list.scroll_to(gpui::ListOffset::default());
+                }
+                view.panes.redraw_transcript(cx);
+            });
+            cx.run_until_parked();
+            let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+            view.update(cx, |view, cx| view.apply(vec![status("thinking")], cx));
+            cx.run_until_parked();
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.streamed.text, answer);
+                assert_eq!(view.editor.read(cx).text(), "Keep this draft");
+                let after = view.list.logical_scroll_top();
+                assert_eq!(
+                    (after.item_ix, after.offset_in_item),
+                    (before.item_ix, before.offset_in_item)
+                );
+            });
+        }
+    }
+
     /// How often the box drew, and the height it last took.
     fn boxed(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> (usize, Option<Pixels>) {
         view.read_with(cx, |view, cx| {

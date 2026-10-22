@@ -39,6 +39,10 @@ pub const CASES: &[Case] = &[
     Case::new("model.update.live", 4_000, |_| updates(Mode::Live)),
     Case::new("model.update.open", 4_000, |_| updates(Mode::Open)),
     Case::new("model.update.timeline", 4_000, |_| updates(Mode::Timeline)),
+    // unbatched status updates through the real live view, not the
+    // whole-history rebuild of model.update: apply plus the frame.
+    Case::new("session.status.open", 8_333, |cx| status_frames(cx, false)),
+    Case::new("session.status.folded", 8_333, |cx| status_frames(cx, true)),
     Case::new("markdown.stream", 1_000, |_| stream_markdown(60)),
     // a long table takes about 0.3 ms to parse and lay out.
     Case::new("table.layout", 2_000, table_layout),
@@ -666,12 +670,14 @@ const STREAM_BYTES: usize = 48;
 
 /// The long session with a turn that has just started, waiting for its
 /// answer to stream, and the turn's id and time.
-fn streaming_session() -> (
+fn streaming_session(
+    repeats: usize,
+) -> (
     Vec<Event>,
     &'static str,
     chrono::DateTime<chrono::FixedOffset>,
 ) {
-    let mut events = long_session(20);
+    let mut events = long_session(repeats);
     let turn = "perf-stream";
     let last = events.last().map(|e| e.time).unwrap();
     for (kind, body) in [
@@ -694,10 +700,52 @@ fn streaming_session() -> (
     (events, turn, last)
 }
 
+/// Ordinary activity changes after a real replay, with history open by
+/// default or folded by the reader. Decoding, wakeup and GPU work are
+/// not timed; each sample applies one status and draws its frame.
+fn status_frames(cx: &mut App, folded: bool) -> Vec<Sample> {
+    let (events, _, last) = streaming_session(REPEATS);
+    let view = cx.new(|cx| {
+        let mut view = fed(cx);
+        view.apply(replay_live(&events), cx);
+        assert!(view.replayed);
+        assert!(matches!(view.connection, super::Connection::Live));
+        assert_eq!(view.folds.open.len(), REPEATS * 3 + 1);
+        if folded {
+            view.folds.open.clear();
+            view.folds.open.insert(view.transcript.entries.len() - 1);
+            view.relayout(true);
+        }
+        view
+    });
+    let window = bench::window(cx, |_, _| view);
+    bench::draw(cx, window);
+    let frames = (0..SCROLL_FRAMES)
+        .map(|i| {
+            let frame: Event = serde_json::from_value(json!({
+                "time": last.to_rfc3339(),
+                "type": "status",
+                "status": {"activity": if i % 2 == 0 { "thinking" } else { "working" }},
+            }))
+            .unwrap();
+            let start = Timer::start();
+            window
+                .update(cx, |view, _, cx| {
+                    view.apply(vec![Followed::Signal(Signal::Event(Box::new(frame)))], cx);
+                })
+                .unwrap();
+            let applied = start.stop();
+            applied + bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
 /// Frames of an answer that streams into a running turn at the end of a
 /// session: each applies a text frame, then draws.
 fn session_stream(cx: &mut App) -> Vec<Sample> {
-    let (events, turn, last) = streaming_session();
+    let (events, turn, last) = streaming_session(20);
     let window = open(cx, &events);
     bench::draw(cx, window);
     let answer = long_answer(30);
@@ -731,7 +779,7 @@ fn session_stream(cx: &mut App) -> Vec<Sample> {
 /// Ticks of the elapsed clock of a compaction that retries in the
 /// running turn at the end of the long session.
 fn session_compacting(cx: &mut App) -> Vec<Sample> {
-    let (events, turn, last) = streaming_session();
+    let (events, turn, last) = streaming_session(20);
     let window = open(cx, &events);
     let status: Event = serde_json::from_value(json!({
         "time": last.to_rfc3339(),
@@ -784,7 +832,7 @@ fn settle_frames(cx: &mut App, answer: &str, windows: usize) -> Vec<Sample> {
 /// of the long session, then lands as its message; the frames from the
 /// one that applies the message until no column asks for another.
 fn settles(cx: &mut App, answer: &str, windows: usize) -> Vec<Vec<Sample>> {
-    let (events, turn, last) = streaming_session();
+    let (events, turn, last) = streaming_session(20);
     let event = |body: serde_json::Value| -> Event {
         let mut v = body;
         v["time"] = last.to_rfc3339().into();
