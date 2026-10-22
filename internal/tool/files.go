@@ -30,6 +30,7 @@ type files struct {
 
 func (f files) read() Tool {
 	return Tool{
+		ParallelRead: true,
 		Spec: spec("read_file",
 			fmt.Sprintf("Read a UTF-8 text file. Lines are numbered from 1. Use start_line "+
 				"and line_count (default %d, max %d) to page through long files.",
