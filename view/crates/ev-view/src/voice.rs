@@ -39,6 +39,12 @@ pub fn hub(cx: &App) -> Option<Entity<Voice>> {
 pub enum VoiceEvent {
     /// The voice started, stopped, moved, muted, or failed.
     Changed,
+    /// A composer action received its HTTP answer, not just a stream update.
+    Accepted {
+        session: String,
+        draft: u64,
+        accepted: bool,
+    },
     /// A final line was spoken in the session the voice is on.
     Spoken {
         session: String,
@@ -369,6 +375,10 @@ impl Voice {
     /// Starts the voice on a session, moving it there when it is live on
     /// another.
     pub fn start(&mut self, target: Target, cx: &mut Context<Self>) {
+        self.start_draft(target, None, cx);
+    }
+
+    pub fn start_draft(&mut self, target: Target, draft: Option<u64>, cx: &mut Context<Self>) {
         self.problem = None;
         // the server takes an empty machine as its own.
         let machine = if target.machine == self.local {
@@ -391,21 +401,36 @@ impl Voice {
         connecting.voice.clone_from(&self.state.voice);
         self.set_state(connecting, cx);
         let client = Client::new(self.endpoint.clone(), target.client.id());
-        self.act(client, action, Some((target.machine, target.session)), cx);
+        self.act(
+            client,
+            action,
+            Some((target.machine, target.session)),
+            draft,
+            cx,
+        );
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.stop_draft(None, cx);
+    }
+
+    pub fn stop_draft(&mut self, draft: Option<u64>, cx: &mut Context<Self>) {
         self.problem = None;
-        self.request(VoiceAction::Stop, cx);
+        self.request(VoiceAction::Stop, draft, cx);
     }
 
     pub fn mute(&mut self, mute: bool, cx: &mut Context<Self>) {
+        self.mute_draft(mute, None, cx);
+    }
+
+    pub fn mute_draft(&mut self, mute: bool, draft: Option<u64>, cx: &mut Context<Self>) {
         self.request(
             if mute {
                 VoiceAction::Mute
             } else {
                 VoiceAction::Unmute
             },
+            draft,
             cx,
         );
     }
@@ -417,10 +442,10 @@ impl Voice {
         }
     }
 
-    fn request(&mut self, action: VoiceAction, cx: &mut Context<Self>) {
+    fn request(&mut self, action: VoiceAction, draft: Option<u64>, cx: &mut Context<Self>) {
         let client = Client::new(self.endpoint.clone(), ev_client::new_client_id());
         let target = Some((self.state.machine.clone(), self.state.session.clone()));
-        self.act(client, action, target, cx);
+        self.act(client, action, target, draft, cx);
     }
 
     /// Sends an action and takes the state it answers; a failure shows
@@ -430,6 +455,7 @@ impl Voice {
         client: Client,
         action: VoiceAction,
         target: Option<(String, String)>,
+        draft: Option<u64>,
         cx: &mut Context<Self>,
     ) {
         self.busy = true;
@@ -441,6 +467,9 @@ impl Voice {
                 .await;
             let _ = this.update(cx, |voice, cx| {
                 voice.busy = false;
+                if let Some(event) = acceptance(target.as_ref(), draft, answer.is_ok()) {
+                    cx.emit(event);
+                }
                 match answer {
                     // the stream may have moved past the state the request
                     // answered, such as from connecting to live.
@@ -471,6 +500,19 @@ impl Voice {
         })
         .detach();
     }
+}
+
+// toolbar actions have no receipt and cannot acknowledge a composer draft.
+fn acceptance(
+    target: Option<&(String, String)>,
+    draft: Option<u64>,
+    accepted: bool,
+) -> Option<VoiceEvent> {
+    Some(VoiceEvent::Accepted {
+        session: target?.1.clone(),
+        draft: draft?,
+        accepted,
+    })
 }
 
 /// How loud a raw RMS level sounds, from 0 at -50 dB to 1 at -10 dB, so
@@ -508,6 +550,22 @@ pub fn friendly(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_composer_http_results_acknowledge_drafts() {
+        let target = ("machine".into(), "session".into());
+        assert_eq!(acceptance(Some(&target), None, true), None);
+        for accepted in [false, true] {
+            assert_eq!(
+                acceptance(Some(&target), Some(42), accepted),
+                Some(VoiceEvent::Accepted {
+                    session: "session".into(),
+                    draft: 42,
+                    accepted,
+                })
+            );
+        }
+    }
 
     fn frame(cx: &mut gpui::TestAppContext, hub: &Entity<Voice>, frame: VoiceFrame) {
         hub.update(cx, |v, cx| v.signal(VoiceSignal::Frame(frame), cx));

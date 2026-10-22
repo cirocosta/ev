@@ -956,7 +956,15 @@ subagent, at most 20 audits an hour by default.
 /goal clear
 ```
 
-A server without Jev refuses goals.
+A server without Jev refuses new goals. In ev-view, `/goal` shows when
+this capability is unavailable before you write an objective, with guidance
+for enabling it on the session's server. Existing goals can still be paused
+or cleared with Jev off. Servers predating goal capability discovery need an
+upgrade to start goals from ev-view.
+
+The composer keeps submitted text and images until the server accepts them.
+A rejected message or command remains editable alongside its error; edits
+made while a request is pending are never cleared by its response.
 
 ## Files
 

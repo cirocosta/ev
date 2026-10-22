@@ -108,6 +108,11 @@ func NewManager(deps Deps) (*Manager, error) {
 	}, nil
 }
 
+// SupportsGoals reports whether sessions can accept goals.
+func (m *Manager) SupportsGoals() bool {
+	return m != nil && m.deps.AuditGoal != nil
+}
+
 // touch notes a change that may alter what List returns. Callers make
 // the change visible first, so that a listing made before the change
 // carries an older version.

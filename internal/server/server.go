@@ -88,12 +88,13 @@ type Config struct {
 
 // Info describes a server.
 type Info struct {
-	Defaults     event.Settings `json:"defaults"`
-	Capabilities []string       `json:"capabilities,omitzero"`
-	API          int            `json:"api"`
-	Build        string         `json:"build"`
-	Name         string         `json:"name,omitzero"`
-	Host         *Host          `json:"host,omitzero"`
+	Defaults event.Settings `json:"defaults"`
+	// Capabilities names optional protocol features; goals means sessions accept goals.
+	Capabilities []string `json:"capabilities,omitzero"`
+	API          int      `json:"api"`
+	Build        string   `json:"build"`
+	Name         string   `json:"name,omitzero"`
+	Host         *Host    `json:"host,omitzero"`
 }
 
 // CreateRequest starts a session.
@@ -393,6 +394,9 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 		"workspace-files",
 		"mcp",
 		"general-sessions",
+	}
+	if h.config.Sessions.SupportsGoals() {
+		capabilities = append(capabilities, "goals")
 	}
 	if h.config.Labels != nil {
 		capabilities = append(capabilities, "label-refresh")
