@@ -142,7 +142,7 @@ func (a *Auth) Login(ctx context.Context, name string, present func(string) erro
 	if e != nil {
 		return e
 	}
-	callback, e := openCallback(entry.Server.OAuth.CallbackPort)
+	callback, e := openConfiguredCallback(entry.Server.OAuth)
 	if e != nil {
 		return errors.New("cannot open OAuth loopback callback")
 	}
@@ -258,7 +258,7 @@ func (a *Auth) exchange(
 	r *oauthRecord,
 	v url.Values,
 ) error {
-	if e := oauthURL(r.TokenURL, r.Issuer); e != nil {
+	if e := oauthEndpointURL(r.TokenURL, r.Issuer, "token"); e != nil {
 		return e
 	}
 	secret := a.getenv(s.OAuth.ClientSecretEnv)
@@ -436,5 +436,5 @@ func validateSavedEndpoints(s Server, r oauthRecord) error {
 	if _, e := issuerMetadataURL(r.Issuer, s.URL); e != nil {
 		return e
 	}
-	return oauthURL(r.TokenURL, r.Issuer)
+	return oauthEndpointURL(r.TokenURL, r.Issuer, "token")
 }

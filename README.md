@@ -719,8 +719,17 @@ secrets; literal authorization headers are rejected. HTTP definitions can
 also use `headers` for noncredential headers. OAuth accepts `client_id`,
 `client_secret_env`, `issuer`, `scopes`, and `callback_port`. A client
 secret requires a pinned issuer and client ID. Without a client ID, ev
-uses dynamic client registration when the issuer supports it. OAuth
-backchannel endpoints must share the validated issuer's origin.
+uses dynamic client registration when the issuer supports it. For a
+pre-registered client, `redirect_uri` can select an HTTP loopback callback
+with an explicit port and path, such as `http://localhost:3118/callback`.
+It requires `client_id` and cannot be combined with `callback_port`.
+Otherwise, ev uses `http://127.0.0.1:PORT/auth/callback` with a random port
+unless `callback_port` is set.
+
+OAuth backchannel endpoints must share the validated issuer's origin.
+Slack is a narrow exception: ev accepts its root resource identifier for
+`https://mcp.slack.com/mcp` and its exact authorization and token endpoints
+on `slack.com`. Other cross-origin endpoints remain rejected.
 
 Both transports accept `startup_timeout_ms` (default 10000) and
 `operation_timeout_ms` (default 60000), each from 100 to 300000. Configuration

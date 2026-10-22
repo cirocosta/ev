@@ -16,6 +16,7 @@ import (
 )
 
 type oauthCallback struct {
+	address  string
 	listener net.Listener
 	server   *http.Server
 	done     chan struct{}
@@ -30,6 +31,9 @@ func openCallback(port int) (*oauthCallback, error) {
 }
 
 func (c *oauthCallback) redirect() string {
+	if c.address != "" {
+		return c.address
+	}
 	return "http://" + c.listener.Addr().String() + "/auth/callback"
 }
 
@@ -43,7 +47,8 @@ func (c *oauthCallback) fetch(
 	paste io.Reader,
 	present func(string) error,
 ) (string, error) {
-	gate := &callbackGate{state: state, issuer: issuer, result: make(chan string, 1)}
+	u, _ := url.Parse(c.redirect())
+	gate := &callbackGate{path: u.Path, state: state, issuer: issuer, result: make(chan string, 1)}
 	c.server = &http.Server{
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       5 * time.Second,
@@ -97,6 +102,7 @@ func (c *oauthCallback) close() {
 
 // callbackGate accepts the first valid redirect, from either path.
 type callbackGate struct {
+	path          string
 	state, issuer string
 	received      atomic.Bool
 	result        chan string
@@ -107,7 +113,11 @@ func callbackHandler(state, issuer string, result chan string) http.Handler {
 }
 
 func (g *callbackGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if len(r.RequestURI) > 16<<10 || r.Method != "GET" || r.URL.Path != "/auth/callback" {
+	path := g.path
+	if path == "" {
+		path = "/auth/callback"
+	}
+	if len(r.RequestURI) > 16<<10 || r.Method != "GET" || r.URL.Path != path {
 		http.Error(w, "Invalid callback", http.StatusBadRequest)
 		return
 	}
@@ -158,4 +168,23 @@ func (g *callbackGate) read(r io.Reader) {
 			return
 		}
 	}
+}
+
+func openConfiguredCallback(o *OAuthConfig) (*oauthCallback, error) {
+	if e := validateRedirectURI(o); e != nil {
+		return nil, e
+	}
+	if o.RedirectURI == "" {
+		return openCallback(o.CallbackPort)
+	}
+	u, _ := url.Parse(o.RedirectURI)
+	host := "127.0.0.1"
+	if u.Hostname() == "::1" {
+		host = "::1"
+	}
+	l, e := net.Listen("tcp", net.JoinHostPort(host, u.Port()))
+	if e != nil {
+		return nil, e
+	}
+	return &oauthCallback{listener: l, address: o.RedirectURI}, nil
 }

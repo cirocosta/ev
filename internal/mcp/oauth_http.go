@@ -143,11 +143,12 @@ func validateOAuthMetadata(m oauthMetadata, issuer string) error {
 	if m.Issuer != issuer {
 		return errors.New("OAuth metadata issuer mismatch")
 	}
-	for _, address := range []string{m.AuthorizationEndpoint, m.TokenEndpoint} {
+	for _, endpoint := range []struct{ address, kind string }{{m.AuthorizationEndpoint, "authorization"}, {m.TokenEndpoint, "token"}} {
+		address := endpoint.address
 		if address == "" {
 			return errors.New("OAuth metadata endpoint missing")
 		}
-		if e := oauthURL(address, issuer); e != nil {
+		if e := oauthEndpointURL(address, issuer, endpoint.kind); e != nil {
 			return e
 		}
 	}
@@ -194,11 +195,23 @@ func discoverIssuer(ctx context.Context, c *http.Client, resource string) (strin
 	if e != nil {
 		return "", e
 	}
-	if m.Resource != resource {
+	if m.Resource != resource &&
+		(resource != "https://mcp.slack.com/mcp" || m.Resource != "https://mcp.slack.com") {
 		return "", errors.New("OAuth resource metadata mismatch")
 	}
 	if len(m.AuthorizationServers) != 1 {
 		return "", errors.New("OAuth requires one authorization server or explicit issuer")
 	}
 	return m.AuthorizationServers[0], nil
+}
+
+// oauthEndpointURL limits Slack's cross-origin exception to each endpoint's role.
+func oauthEndpointURL(address, issuer, kind string) error {
+	if issuer == "https://mcp.slack.com" {
+		if kind == "authorization" && address == "https://slack.com/oauth/v2_user/authorize" ||
+			kind == "token" && address == "https://slack.com/api/oauth.v2.user.access" {
+			return nil
+		}
+	}
+	return oauthURL(address, issuer)
 }
