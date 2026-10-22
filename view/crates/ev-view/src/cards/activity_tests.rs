@@ -103,7 +103,7 @@ impl Render for Activity {
                 &[&tool, &tool],
                 "/work",
                 false,
-                false,
+                (false, 2),
                 &self.view,
             ),
             Kind::Plan => plan(

@@ -265,7 +265,7 @@ pub fn activity_tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
         let nouns = match name {
             "shell" => ("command", "commands"),
             "read_file" => ("file read", "files read"),
-            "write_file" | "edit_file" => ("file changed", "files changed"),
+            "write_file" | "edit_file" => ("edit", "edits"),
             "machines" => ("machine lookup", "machine lookups"),
             "glob_files" | "grep_files" => ("search", "searches"),
             "subagent" => ("subagent", "subagents"),
@@ -561,6 +561,15 @@ mod tests {
     }
 
     #[test]
+    fn repeated_file_changes_count_edits_not_distinct_files() {
+        assert_eq!(
+            activity_tally(["shell", "edit_file", "read_file", "edit_file", "write_file"]),
+            "1 command · 3 edits · 1 file read"
+        );
+        assert_eq!(activity_tally(["edit_file"]), "1 edit");
+    }
+
+    #[test]
     fn activity_counts_use_nouns_in_first_appearance_order() {
         let names = ["shell", "read_file", "read_file", "machines"];
         assert_eq!(
@@ -576,7 +585,7 @@ mod tests {
                 "machines",
                 "custom\u{202e}"
             ]),
-            "2 files changed · 2 machine lookups · 1 tool call"
+            "2 edits · 2 machine lookups · 1 tool call"
         );
     }
 }

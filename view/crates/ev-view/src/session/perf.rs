@@ -453,8 +453,18 @@ fn diff_view(cx: &mut App) -> Entity<SessionView> {
     let view = session_view(cx, &super::fixture::diff_session(DIFFS, 8));
     view.update(cx, |view, _| {
         let calls = diff_calls(view);
+        // grouping must not turn diff benchmarks into collapsed-summary benchmarks.
+        view.folds.runs.insert(Key::top(0, 1));
         view.folds.full.extend(calls);
         view.relayout(true);
+        assert_eq!(
+            view.rows
+                .iter()
+                .filter(|(row, _)| matches!(row, super::rows::Row::Diff(_)))
+                .count(),
+            DIFFS * 8 * 24,
+            "every diff stays visible in the benchmark"
+        );
     });
     view
 }

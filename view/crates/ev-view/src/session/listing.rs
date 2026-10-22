@@ -5,7 +5,9 @@
 use ev_protocol::{Entry, Item};
 use gpui::{Context, ListOffset, Pixels, px};
 
-use super::rows::{Row, TestRow, find_run, row_entry, rows_with, shape, stream_rows, voice_rows};
+use super::rows::{
+    Folds, Row, TestRow, find_run, row_entry, rows_with, shape, stream_rows, voice_rows,
+};
 use super::{Connection, Key, SessionView, flip};
 use crate::tools;
 
@@ -313,13 +315,14 @@ impl SessionView {
     /// output.
     pub fn jump(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
         let call = Key::top(key.0, key.1);
-        // a diff shows unless folded; other output shows once opened.
-        let diff = match self.transcript.entries.get(key.0) {
+        // the fold key reverses the path-based default for diffs.
+        let default_open = match self.transcript.entries.get(key.0) {
             Some(Entry::Turn(turn)) => matches!(turn.items.get(key.1),
-                Some(Item::Tool(t)) if tools::has_diff(&t.call, t.result.as_ref())),
+                Some(Item::Tool(t)) if tools::has_diff(&t.call, t.result.as_ref())
+                    && Folds::diff_default(&self.transcript.state.session.cwd, t)),
             _ => false,
         };
-        if diff {
+        if default_open {
             self.folds.calls.remove(&call);
         } else {
             self.folds.calls.insert(call);
@@ -427,6 +430,126 @@ mod tests {
             assert!(!view.folds.raw.contains(&key));
             assert!(view.folds.raw.contains(&other));
         });
+    }
+
+    #[test]
+    fn jumping_to_a_grouped_edit_opens_its_run_and_diff() {
+        for cwd in ["/w", "/elsewhere"] {
+            with_fixture("shell", |view, cx| {
+                view.transcript = ev_protocol::Transcript::from_events(
+                    &super::super::fixture::diff_session(3, 1),
+                );
+                view.transcript.state.session.cwd = cwd.into();
+                view.folds = super::super::rows::Folds::default();
+                view.tool_views.clear();
+                view.relayout(false);
+                view.jump((0, 2), cx);
+                assert!(view.folds.runs.contains(&Key::top(0, 1)));
+                assert!(view.rows.iter().any(|(row, _)| *row == Row::Nested(0, 2)));
+                assert!(
+                    view.rows
+                        .iter()
+                        .any(|(row, _)| matches!(row, Row::Diff(d) if d.item == 2)),
+                    "jump should open a diff from {cwd}"
+                );
+                view.toggle_run(Key::top(0, 1), cx);
+                assert!(!view.rows.iter().any(|(row, _)| matches!(row, Row::Diff(_))));
+            });
+        }
+    }
+
+    #[test]
+    fn streamed_edit_groups_match_replay_after_results_and_boundaries() {
+        use crate::feed::Followed;
+        use ev_client::Signal;
+        use ev_protocol::Event;
+
+        let signal = |event: Event| Followed::Signal(Signal::Event(Box::new(event)));
+        let lines = |view: &SessionView| {
+            let Entry::Turn(turn) = &view.transcript.entries[0] else {
+                panic!("turn")
+            };
+            (1..=2)
+                .map(|item| {
+                    let Item::Tool(tool) = &turn.items[item] else {
+                        panic!("edit")
+                    };
+                    let shown = view.tool_view(Key::top(0, item), tool);
+                    let tools::Body::Diff(diff) = &shown.body else {
+                        panic!("diff")
+                    };
+                    diff.lines.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        for attachment in [false, true] {
+            with_fixture("shell", |view, cx| {
+                let source = super::super::fixture::diff_session(2, 1);
+                let mut events: Vec<_> = [0, 1, 2, 3, 4, 6, 5, 7, 8, 9]
+                    .into_iter()
+                    .map(|index| source[index].clone())
+                    .collect();
+                if attachment {
+                    events[6].message.as_mut().unwrap().attachments =
+                        vec![ev_protocol::Attachment {
+                            reference: "a".repeat(64),
+                            name: "result.png".into(),
+                            mime: "image/png".into(),
+                            ..ev_protocol::Attachment::default()
+                        }];
+                }
+                for (index, event) in events.iter_mut().enumerate() {
+                    event.seq = (index + 1) as u64;
+                }
+                view.apply(vec![Followed::Signal(Signal::Reset)], cx);
+                view.apply(events[..5].iter().cloned().map(signal).collect(), cx);
+                view.apply(
+                    vec![signal(
+                        serde_json::from_value(
+                            serde_json::json!({"type":"live", "time":"2026-10-18T21:41:58Z"}),
+                        )
+                        .unwrap(),
+                    )],
+                    cx,
+                );
+                assert!(view.rows.iter().any(|(row, _)| *row == Row::Item(0, 1)));
+                let Item::Tool(pending) = &view.transcript.turns().next().unwrap().items[1] else {
+                    panic!("edit")
+                };
+                let pending = view.tool_view(Key::top(0, 1), pending);
+                view.apply(vec![signal(events[5].clone())], cx);
+                assert!(view.rows.iter().any(|(row, _)| *row == Row::Run(0, 1)));
+                assert!(!view.rows.iter().any(|(row, _)| matches!(row, Row::Diff(_))));
+                view.toggle_run(Key::top(0, 1), cx);
+                assert_eq!(
+                    view.rows
+                        .iter()
+                        .filter(|(row, _)| matches!(row, Row::Nested(..)))
+                        .count(),
+                    2
+                );
+                view.apply(events[6..].iter().cloned().map(signal).collect(), cx);
+                let streamed_rows = view.rows.clone();
+                let streamed_lines = lines(view);
+                let tools::Body::Diff(pending) = &pending.body else {
+                    panic!("pending diff")
+                };
+                assert_ne!(
+                    pending.lines, streamed_lines[0],
+                    "the result replaces its pending preview"
+                );
+                assert_eq!(
+                    view.rows.iter().any(|(row, _)| matches!(row, Row::Run(..))),
+                    !attachment
+                );
+                view.apply(vec![Followed::Signal(Signal::Reset)], cx);
+                view.apply(events.into_iter().map(signal).collect(), cx);
+                view.folds.open.insert(0);
+                view.toggle_run(Key::top(0, 1), cx);
+                assert_eq!(view.rows, streamed_rows);
+                assert_eq!(lines(view), streamed_lines);
+            });
+        }
     }
 
     #[test]

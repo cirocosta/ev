@@ -60,10 +60,10 @@ impl SessionView {
                     14.,
                 ),
                 (Row::SetupDetails(_), Some(Entry::Setup(setup))) => pad(
-                    nest(cards::setup_details(
-                        setup,
-                        &self.transcript.state.session.cwd,
-                    )),
+                    nest(
+                        cards::setup_details(setup, &self.transcript.state.session.cwd),
+                        2.,
+                    ),
                     0.,
                 ),
                 (Row::Note(_), Some(Entry::Note(note))) => {
@@ -122,7 +122,7 @@ impl SessionView {
         };
         let top = self.spacing(row, previous);
         if let Row::Nested(..) = row {
-            return pad(nest(body), top);
+            return pad(nest(body, 2.), top);
         }
         pad(body, top)
     }
@@ -160,7 +160,7 @@ impl SessionView {
             part: review::Part::Test(row.file, row.case),
         };
         let body = cards::hang(self.anchored(ix, spot, body, view));
-        pad(if row.nested { nest(body) } else { body }, 0.)
+        pad(if row.nested { nest(body, 2.) } else { body }, 0.)
     }
 
     /// A line of a call's diff, in the diff's box under the call.
@@ -187,22 +187,39 @@ impl SessionView {
                 })
             }
         };
-        pad(body, 0.)
+        pad(if row.nested { nest(body, 0.) } else { body }, 0.)
     }
 
     /// A run of calls that starts at `key`, as one line.
     fn run_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
         let end = run_end(turn, key.item);
+        let mut failed = 0;
         let calls: Vec<_> = turn.items[key.item..end]
             .iter()
-            .filter_map(|item| match item {
-                Item::Tool(tool) if !tool.is_plan() => Some(tool),
+            .enumerate()
+            .filter_map(|(index, item)| match item {
+                Item::Tool(tool) if !tool.is_plan() => {
+                    let call_key = Key {
+                        item: key.item + index,
+                        ..key
+                    };
+                    failed += usize::from(self.tool_views.failed(call_key, tool));
+                    Some(tool)
+                }
                 _ => None,
             })
             .collect();
         let running = turn.end.is_none() && end == turn.items.len();
         let open = self.folds.runs.contains(&key);
-        cards::run(ix, key, &calls, self.cwd_for(key), open, running, view)
+        cards::run(
+            ix,
+            key,
+            &calls,
+            self.cwd_for(key),
+            open,
+            (running, failed),
+            view,
+        )
     }
 
     /// The plan of a turn, at its first plan call `key`.
@@ -535,7 +552,10 @@ impl SessionView {
                 self.item_card(ix, Key::child(call, entry, item), t.items.get(item), view)
             }),
             Step::Nested(entry, item) => turn(entry).map_or_else(empty, |t| {
-                nest(self.item_card(ix, Key::child(call, entry, item), t.items.get(item), view))
+                nest(
+                    self.item_card(ix, Key::child(call, entry, item), t.items.get(item), view),
+                    2.,
+                )
             }),
             Step::Plan(entry, item) => turn(entry).map_or_else(empty, |t| {
                 self.plan_card(ix, t, Key::child(call, entry, item), view)
@@ -754,14 +774,14 @@ fn child_answer(card: AnyElement) -> AnyElement {
 }
 
 /// Calls inside an open run hang from a rule under its chevron.
-fn nest(body: AnyElement) -> AnyElement {
+fn nest(body: AnyElement, top: f32) -> AnyElement {
     border::single(
         div()
             .ml(px(6.))
             .pl(px(13.))
             .border_l_1()
             .border_color(theme::border())
-            .pt(px(2.))
+            .pt(px(top))
             .child(body),
     )
     .into_any_element()
@@ -833,7 +853,7 @@ mod selection_identity_tests {
 #[cfg(test)]
 mod diff_preview_tests {
     use super::*;
-    use gpui::{AppContext as _, Context, Render, TestAppContext};
+    use gpui::{AppContext as _, Context, Render, TestAppContext, prelude::FluentBuilder};
 
     struct DiffPreview(Entity<SessionView>);
 
@@ -844,10 +864,161 @@ mod diff_preview_tests {
                 view.rows
                     .iter()
                     .enumerate()
-                    .filter(|(_, (row, _))| matches!(row, Row::Item(_, 1) | Row::Diff(_)))
-                    .map(|(ix, _)| view.render_row(ix, &self.0)),
+                    .filter(|(_, (row, _))| {
+                        matches!(
+                            row,
+                            Row::Item(_, 1)
+                                | Row::Nested(_, 1)
+                                | Row::Diff(DiffRow { item: 1, .. })
+                        )
+                    })
+                    .map(|(ix, (row, _))| {
+                        div()
+                            .when(
+                                matches!(
+                                    row,
+                                    Row::Diff(DiffRow {
+                                        line: DiffLine::Line(1),
+                                        ..
+                                    })
+                                ),
+                                |line| line.debug_selector(|| "diff-preview-code".into()),
+                            )
+                            .child(view.render_row(ix, &self.0))
+                    }),
             )
         }
+    }
+
+    #[gpui::test]
+    fn nested_diff_lines_keep_the_standalone_line_height(cx: &mut TestAppContext) {
+        let mut heights = Vec::new();
+        for edits in [1, 2] {
+            let view = cx.new(|cx| {
+                let (_, rx) = async_channel::unbounded();
+                let mut view = SessionView::with_feed(
+                    "test".into(),
+                    "test".into(),
+                    crate::bench_client(),
+                    crate::subagent::Clients::default(),
+                    rx,
+                    cx,
+                );
+                view.transcript = ev_protocol::Transcript::from_events(
+                    &super::super::fixture::diff_session(edits, 1),
+                );
+                view.folds.open.insert(0);
+                view.folds.runs.insert(Key::top(0, 1));
+                view.relayout(true);
+                view
+            });
+            let (_, cx) = cx.add_window_view(|_, _| DiffPreview(view));
+            cx.update(|window, cx| window.draw(cx).clear());
+            heights.push(cx.debug_bounds("diff-preview-code").unwrap().size.height);
+        }
+        assert_eq!(
+            heights[0], heights[1],
+            "nesting must not add gaps between diff lines"
+        );
+    }
+
+    struct ChildPreview(Entity<SessionView>);
+
+    impl Render for ChildPreview {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = self.0.read(cx);
+            div()
+                .flex()
+                .flex_col()
+                .debug_selector(|| "child-edit-preview".into())
+                .children(
+                    view.rows
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (row, _))| matches!(row, Row::Child(_, Step::Nested(_, 1))))
+                        .map(|(ix, _)| view.render_row(ix, &self.0)),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn child_run_opens_one_inline_edit_and_preserves_its_fold(cx: &mut TestAppContext) {
+        let call = (0, 1);
+        let run = Key::child(call, 0, 1);
+        let sibling = Key::child(call, 0, 2);
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+            let Entry::Turn(parent) = &mut view.transcript.entries[0] else {
+                panic!("parent turn")
+            };
+            let Item::Tool(tool) = &mut parent.items[1] else {
+                panic!("parent call")
+            };
+            tool.call.name = "subagent".into();
+            tool.child = Some(ev_protocol::Child {
+                machine: "local".into(),
+                session: "child".into(),
+            });
+            let mut child = Child::new("local".into(), "child".into());
+            child.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(2, 1));
+            view.children.insert(call, child);
+            view.folds.open.insert(0);
+            view.folds.calls.insert(Key::top(call.0, call.1));
+            view.relayout(true);
+            view
+        });
+        view.update(cx, |view, cx| {
+            view.toggle_run(run, cx);
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|(row, _)| *row == Row::Child(call, Step::Nested(0, 2)))
+            );
+            assert!(!view.folds.calls.contains(&run));
+            assert!(!view.folds.calls.contains(&sibling));
+        });
+        let (_, cx) = cx.add_window_view(|_, _| ChildPreview(view.clone()));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let folded = cx.debug_bounds("child-edit-preview").unwrap().size.height;
+        let header = cx.debug_bounds("file-path").expect("child edit header");
+        cx.simulate_click(header.center(), gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        let opened = cx.debug_bounds("child-edit-preview").unwrap().size.height;
+        assert!(
+            opened > folded + px(50.),
+            "opened child renders its inline diff"
+        );
+        view.update(cx, |view, cx| {
+            assert!(view.folds.calls.contains(&run));
+            assert!(!view.folds.calls.contains(&sibling));
+            view.toggle_run(run, cx);
+            assert!(
+                !view
+                    .rows
+                    .iter()
+                    .any(|(row, _)| matches!(row, Row::Child(_, Step::Nested(..))))
+            );
+            view.toggle_run(run, cx);
+            assert!(view.folds.calls.contains(&run));
+            assert!(!view.folds.calls.contains(&sibling));
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(
+            cx.debug_bounds("child-edit-preview").unwrap().size.height,
+            opened,
+            "reopening preserves the inline diff"
+        );
     }
 
     #[gpui::test]
@@ -865,6 +1036,7 @@ mod diff_preview_tests {
             view.transcript =
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(3, 1));
             view.folds.open.insert(0);
+            view.folds.runs.insert(Key::top(0, 1));
             view.relayout(true);
             view
         });
@@ -878,7 +1050,7 @@ mod diff_preview_tests {
                     assert_eq!(
                         view.rows
                             .iter()
-                            .filter(|(row, _)| *row == Row::Item(0, item))
+                            .filter(|(row, _)| *row == Row::Nested(0, item))
                             .count(),
                         1,
                     );
@@ -942,7 +1114,7 @@ mod diff_preview_tests {
     }
 
     #[gpui::test]
-    fn clicking_ellipsis_expands_the_diff(cx: &mut TestAppContext) {
+    fn clicking_ellipsis_expands_the_nested_diff(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let client = ev_client::Client::new(
@@ -958,15 +1130,16 @@ mod diff_preview_tests {
                 cx,
             );
             view.transcript =
-                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(3, 1));
             view.folds.open.insert(0);
+            view.folds.runs.insert(Key::top(0, 1));
             view.relayout(true);
             view
         });
         let diff_rows = |view: &SessionView| {
             view.rows
                 .iter()
-                .filter(|(row, _)| matches!(row, Row::Diff(_)))
+                .filter(|(row, _)| matches!(row, Row::Diff(DiffRow { item: 1, .. })))
                 .count()
         };
         view.update(cx, |view, _| assert_eq!(diff_rows(view), 11));

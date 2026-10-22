@@ -1599,7 +1599,7 @@ mod tests {
         );
         assert_eq!(
             activity_tally(["shell", "read_file", "shell", "write_file", "edit_file"]),
-            "2 commands · 1 file read · 2 files changed"
+            "2 commands · 1 file read · 2 edits"
         );
     }
 
