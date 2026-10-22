@@ -6,10 +6,10 @@ use std::time::Duration;
 use ev_client::{Client, SESSION_CLOSED, SESSION_IDLE, SESSION_RUNNING, SessionInfo};
 use gpui::{
     AnyElement, App, Context, Corner, Div, Font, FontWeight, LineFragment, MouseButton, Pixels,
-    Point, SharedString, Stateful, anchored, deferred, div, prelude::*, px,
+    Point, SharedString, Stateful, anchored, deferred, div, prelude::*, px, relative,
 };
 
-use super::listing::{archived, entries, is_child, path_key};
+use super::listing::{archived, entries, is_child};
 use super::{Key, Root};
 use crate::attention;
 use crate::cards::clickable;
@@ -364,11 +364,26 @@ impl Root {
         let s = self.listed(key)?;
         let client = self.client(&key.0)?;
         let now = chrono::Utc::now().fixed_offset();
+        let mut status = card_status(s, now);
+        let decision = self.decision(key, s, &client, cx);
+        let notification = self.notification(key, s, cx);
+        // the decision or notification already shows the exact request or error.
+        if s.approval.is_some() || notification.is_some() {
+            status.detail.clear();
+        }
+        let attention = decision.is_some()
+            || notification.is_some()
+            || matches!(
+                status.tone,
+                attention::Tone::Failed | attention::Tone::Waiting
+            );
         let card = Self::card_panel("hover-card", cx)
-            .child(heading(s, now, cx))
-            .children(self.decision(key, s, &client, cx))
-            .children(self.notification(key, s, cx))
-            .child(self.meta(&key.0, s))
+            .child(heading(s, cx))
+            .children((!attention).then(|| briefing(s, cx)).flatten())
+            .child(live_status(&status, cx))
+            .children(decision)
+            .children(notification)
+            .children((!attention).then(|| plan_progress(s)).flatten())
             .child(self.footer(key, s, cx));
         Some(beside_row(card))
     }
@@ -521,7 +536,6 @@ impl Root {
                 }),
             );
         }
-        body = body.child(self.ghost(key, Act::Open, Icon::ArrowUpRight, "Open to answer", cx));
         Some(body)
     }
 
@@ -534,7 +548,7 @@ impl Root {
         }
         let inbox = self.inbox.read(cx);
         let n = inbox.of_session(&key.0, &key.1)?;
-        if !matches!(n.kind.as_str(), "jev" | "failed") {
+        if !current_notification(s, n) {
             return None;
         }
         let (icon, color) = crate::notify::look(n);
@@ -574,58 +588,6 @@ impl Root {
         Some(body)
     }
 
-    /// The details the one-line row leaves out, in faint type.
-    fn meta(&self, machine: &str, s: &SessionInfo) -> Div {
-        let mut lines = vec![format!("{machine} \u{b7} {}", path_key(&s.cwd))];
-        if !s.model.is_empty() {
-            let effort = if s.effort.is_empty() {
-                String::new()
-            } else {
-                format!(" \u{b7} {}", s.effort)
-            };
-            lines.push(format!("{}{effort}", s.model));
-        }
-        if let Some(plan) = s.plan.as_ref().filter(|p| p.total > 0) {
-            let current = if plan.current.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", plan.current)
-            };
-            lines.push(format!("Plan {}/{}{current}", plan.done, plan.total));
-        }
-        if let Ok(machines) = &self.machines {
-            let all = entries(machines);
-            let kids: Vec<_> = all.iter().filter(|&&c| is_child(c, (machine, s))).collect();
-            if !kids.is_empty() {
-                let running = kids
-                    .iter()
-                    .filter(|(_, k)| k.status == SESSION_RUNNING)
-                    .count();
-                let noun = if kids.len() == 1 {
-                    "subagent"
-                } else {
-                    "subagents"
-                };
-                let mut line = format!("{} {noun}", kids.len());
-                if running > 0 {
-                    line = format!("{line}, {running} running");
-                }
-                lines.push(line);
-            }
-        }
-        div()
-            .flex()
-            .flex_col()
-            .text_size(px(META))
-            .text_color(theme::faint())
-            .children(lines.into_iter().enumerate().map(|(i, l)| {
-                div()
-                    .debug_selector(move || format!("card-meta-{i}"))
-                    .truncate()
-                    .child(l)
-            }))
-    }
-
     fn footer(&self, key: &Key, s: &SessionInfo, cx: &mut Context<Self>) -> Div {
         let mut row = div()
             .pt_2()
@@ -635,23 +597,11 @@ impl Root {
             .flex_wrap()
             .items_center()
             .gap_1()
-            .child(self.ghost(key, Act::Open, Icon::ArrowUpRight, "Open", cx))
-            .child(self.ghost(key, Act::Rename, Icon::Pencil, "Rename", cx));
+            .child(self.ghost(key, Act::Open, Icon::ArrowUpRight, "Open", cx));
         if s.status != SESSION_CLOSED && !s.turn.is_empty() && s.status != SESSION_IDLE {
             row = row.child(self.ghost(key, Act::Stop(s.turn.clone()), Icon::Square, "Stop", cx));
         }
-        if s.status != SESSION_CLOSED {
-            row = row.child(self.ghost(key, Act::Archive, Icon::Archive, "Archive", cx));
-        }
-        row.child(
-            div()
-                .debug_selector(|| "card-next".into())
-                .flex_none()
-                .ml_auto()
-                .text_size(px(META))
-                .text_color(theme::faint())
-                .child("Next \u{2318}J"),
-        )
+        row
     }
 
     /// Whether `act` on `key` waits for a second click.
@@ -1009,43 +959,156 @@ fn menu_row(id: String) -> Stateful<Div> {
         .hover(|b| b.bg(theme::hover()))
 }
 
-/// The card's title, what the session does in words, and its label's
-/// summary.
-fn heading(s: &SessionInfo, now: ev_protocol::Time, cx: &App) -> Div {
+/// The session's title, without the management metadata of its menu.
+fn heading(s: &SessionInfo, cx: &App) -> Div {
     let title = match s.display_title() {
         "" => "No input yet",
         title => title,
     };
-    let title = clamp(title, FontWeight::SEMIBOLD, 13., 2, cx);
-    let summary = s
-        .label
-        .as_ref()
-        .map(|l| l.summary.as_str())
-        .filter(|t| !t.is_empty())
-        .map(|t| clamp(t, FontWeight::NORMAL, META, 3, cx));
     div()
+        .debug_selector(|| "card-title".into())
+        .font_weight(FontWeight::SEMIBOLD)
+        .line_clamp(2)
+        .child(clamp(title, FontWeight::SEMIBOLD, 13., 2, cx))
+}
+
+/// Generated prose never decides whether the card asks for attention.
+fn card_status(s: &SessionInfo, now: ev_protocol::Time) -> attention::Status {
+    let mut facts = attention::Facts::of(s);
+    facts.blocked = None;
+    attention::status(&facts, now)
+}
+
+fn live_status(status: &attention::Status, cx: &App) -> Div {
+    let (dot, color) = attention::tone_colors(status.tone);
+    let running = status.tone == attention::Tone::Running;
+    let text = if running { &status.detail } else { status.word };
+    let mut row = div()
+        .debug_selector(|| "card-live".into())
         .flex()
-        .flex_col()
-        .gap_0p5()
-        .child(
+        .items_center()
+        .gap_1p5()
+        .text_size(px(META))
+        .text_color(if running { theme::muted() } else { color })
+        .children(dot.map(|color| div().flex_none().size(px(5.)).rounded_full().bg(color)))
+        .child(div().min_w_0().truncate().child(text.to_string()));
+    if !running && !status.detail.is_empty() {
+        row = div().flex().flex_col().gap_1().child(row).child(
             div()
-                .debug_selector(|| "card-title".into())
-                .font_weight(FontWeight::SEMIBOLD)
-                .line_clamp(2)
-                .child(title),
-        )
-        .child(attention::status_line(
-            &attention::status(&attention::Facts::of(s), now),
-            13.,
-        ))
-        .children(summary.map(|t| {
-            div()
-                .debug_selector(|| "card-summary".into())
+                .debug_selector(|| {
+                    if status.tone == attention::Tone::Failed {
+                        "card-failure"
+                    } else {
+                        "card-detail"
+                    }
+                    .into()
+                })
                 .text_size(px(META))
                 .text_color(theme::muted())
                 .line_clamp(3)
-                .child(t)
-        }))
+                .child(clamp(&status.detail, FontWeight::NORMAL, META, 3, cx)),
+        );
+    }
+    row
+}
+
+fn briefing(s: &SessionInfo, cx: &App) -> Option<Div> {
+    let text = s.label.as_ref()?.briefing.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(
+        div()
+            .debug_selector(|| "card-briefing".into())
+            .text_color(theme::text())
+            .line_clamp(2)
+            .child(clamp(text, FontWeight::NORMAL, 13., 2, cx)),
+    )
+}
+
+/// The session plan can span turns; it is not a live activity claim.
+fn plan_progress(s: &SessionInfo) -> Option<Div> {
+    let plan = s.plan.as_ref().filter(|p| p.total > 0)?;
+    let done = plan.done.min(plan.total);
+    let fallback = s
+        .label
+        .as_ref()
+        .is_none_or(|l| l.briefing.trim().is_empty())
+        && done < plan.total
+        && !plan.current.trim().is_empty();
+    // a fraction in [0, 1] only needs pixel precision.
+    #[allow(clippy::cast_possible_truncation)]
+    let part = (f64::from(done) / f64::from(plan.total)) as f32;
+    Some(
+        div()
+            .debug_selector(|| "card-plan".into())
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .children(fallback.then(|| {
+                div()
+                    .debug_selector(|| "card-plan-current".into())
+                    .text_size(px(META))
+                    .text_color(theme::muted())
+                    .truncate()
+                    .child(
+                        plan.current
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    )
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(3.))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(theme::hover())
+                            .child(div().h_full().w(relative(part)).bg(theme::muted())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(theme::faint())
+                            .child(format!("{done} of {} done", plan.total)),
+                    ),
+            ),
+    )
+}
+
+/// The inbox may lag the listing or retain a previous turn's verdict.
+fn current_notification(s: &SessionInfo, n: &ev_client::Notification) -> bool {
+    if matches!(s.status.as_str(), SESSION_RUNNING | SESSION_CLOSED) {
+        return false;
+    }
+    let Some(end) = &s.ended else { return false };
+    if n.updated < end.time {
+        return false;
+    }
+    match n.kind.as_str() {
+        "failed" => {
+            s.failed()
+                && n.state.strip_prefix("ended:").is_some_and(|turn| {
+                    if end.turn.is_empty() {
+                        turn.parse::<ev_protocol::Time>().ok() == Some(end.time)
+                    } else {
+                        turn == end.turn
+                    }
+                })
+        }
+        "jev" => n
+            .jev
+            .as_ref()
+            .is_some_and(|v| !v.turn.is_empty() && v.turn == end.turn),
+        _ => false,
+    }
 }
 
 /// `text` as it fits in `lines` wrapped lines of the card, its last line
@@ -1055,9 +1118,8 @@ fn heading(s: &SessionInfo, now: ev_protocol::Time, cx: &App) -> Div {
 fn clamp(text: &str, weight: FontWeight, size: f32, lines: usize, cx: &App) -> SharedString {
     // the panel's padding and border on both sides.
     let width = px(CARD_WIDTH - 26.);
-    if text.contains('\n') {
-        return SharedString::from(text.to_string());
-    }
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = normalized.as_str();
     let font = Font {
         weight,
         ..gpui::font(theme::SANS)
@@ -1323,9 +1385,9 @@ mod tests {
             ] {
                 let bounds = cx.debug_bounds(selector);
                 let expected = match selector {
+                    "card-action-Open" => true,
                     "card-action-Stop" => status == "running",
-                    "card-action-Archive" => status != "closed",
-                    _ => true,
+                    _ => false,
                 };
                 assert_eq!(bounds.is_some(), expected, "{selector} in {status}");
                 let Some(bounds) = bounds else { continue };
@@ -1338,6 +1400,89 @@ mod tests {
                 }
                 controls.push(bounds);
             }
+        }
+    }
+
+    #[gpui::test]
+    fn running_card_shows_briefing_and_progress_without_metadata(cx: &mut TestAppContext) {
+        let mut s = session(2);
+        s.label = Some(
+            serde_json::from_value(serde_json::json!({
+                "briefing": "The layouts are implemented. Checking them live."
+            }))
+            .unwrap(),
+        );
+        let cx = fixture(cx, s, false);
+        let content = content(cx);
+        for selector in ["card-briefing", "card-live", "card-plan"] {
+            inside(
+                content,
+                cx.debug_bounds(selector).expect(selector),
+                selector,
+            );
+        }
+        assert!(cx.debug_bounds("card-meta-0").is_none());
+        assert!(cx.debug_bounds("card-summary").is_none());
+        assert!(
+            cx.debug_bounds("card-plan-current").is_none(),
+            "briefing replaces the step prose"
+        );
+        assert!(
+            cx.debug_bounds("card-briefing").unwrap().bottom()
+                <= cx.debug_bounds("card-live").unwrap().top()
+        );
+    }
+
+    #[gpui::test]
+    fn missing_briefing_falls_back_to_session_plan(cx: &mut TestAppContext) {
+        for briefing in ["", " \n\t "] {
+            let mut s = session(2);
+            s.label =
+                Some(serde_json::from_value(serde_json::json!({"briefing": briefing})).unwrap());
+            let cx = fixture(cx, s, false);
+            assert!(cx.debug_bounds("card-briefing").is_none());
+            assert!(cx.debug_bounds("card-plan-current").is_some());
+            assert!(cx.debug_bounds("card-plan").is_some());
+        }
+    }
+
+    #[gpui::test]
+    fn decisions_and_failures_replace_generated_briefing(cx: &mut TestAppContext) {
+        for i in [0, 1, 11] {
+            let mut s = session(i);
+            s.id = format!("{:032x}", 2);
+            if i == 11 {
+                s.ended.as_mut().unwrap().error = "Verification failed: exit status 1".into();
+            }
+            s.label = Some(
+                serde_json::from_value(serde_json::json!({
+                    "briefing": "Everything is ready.", "state": "done"
+                }))
+                .unwrap(),
+            );
+            let cx = fixture(cx, s, false);
+            assert!(cx.debug_bounds("card-briefing").is_none());
+            assert!(cx.debug_bounds("card-plan").is_none());
+            assert!(cx.debug_bounds("card-live").is_some());
+            if i == 11 {
+                assert!(
+                    cx.debug_bounds("card-failure").is_some(),
+                    "failure is visible without inbox state"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn empty_and_completed_plans_do_not_show_fallback_work(cx: &mut TestAppContext) {
+        for total in [0, 5] {
+            let mut s = session(2);
+            let p = s.plan.as_mut().unwrap();
+            p.total = total;
+            p.done = total;
+            let cx = fixture(cx, s, false);
+            assert!(cx.debug_bounds("card-plan-current").is_none());
+            assert_eq!(cx.debug_bounds("card-plan").is_some(), total > 0);
         }
     }
 
@@ -1367,6 +1512,8 @@ mod tests {
             "Short text".into(),
             "A long title and summary with many words ".repeat(20),
             "unbroken".repeat(100),
+            "Multiline briefing\nwith many words\n".repeat(20),
+            "日本語の進捗を確認しています ".repeat(30),
         ] {
             let mut s = session(2);
             s.title = text.clone();
@@ -1374,15 +1521,14 @@ mod tests {
             s.model = "model".repeat(80);
             s.plan.as_mut().unwrap().current =
                 "Run race tests and report scoped changes ".repeat(20);
-            s.label = Some(serde_json::from_value(serde_json::json!({"summary": text})).unwrap());
+            s.label = Some(serde_json::from_value(serde_json::json!({"briefing": text})).unwrap());
             let cx = fixture(cx, s, false);
             let content = content(cx);
             for (selector, lines) in [
                 ("card-title", 2.),
-                ("card-summary", 3.),
-                ("card-meta-0", 1.),
-                ("card-meta-1", 1.),
-                ("card-meta-2", 1.),
+                ("card-briefing", 2.),
+                ("card-live", 1.),
+                ("card-plan", 1.),
             ] {
                 let bounds = cx.debug_bounds(selector).expect("text rendered");
                 inside(content, bounds, selector);
@@ -1391,11 +1537,96 @@ mod tests {
                     bounds.size.height <= px(20. * limit),
                     "{selector}: {bounds:?}"
                 );
-                if text.contains("many words") && matches!(selector, "card-title" | "card-summary")
+                if text.contains("many words")
+                    && (selector == "card-briefing"
+                        || (selector == "card-title" && !text.contains('\n')))
                 {
                     assert!(bounds.size.height > px(20.), "{selector} must still wrap");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn generated_state_never_overrides_live_card_status() {
+        let mut s = session(2);
+        s.label = Some(
+            serde_json::from_value(serde_json::json!({
+                "state": "blocked", "next": "An obsolete blocker", "briefing": "Old progress"
+            }))
+            .unwrap(),
+        );
+        s.ended.as_mut().unwrap().status = "failed".into();
+        assert_eq!(card_status(&s, at(0)).tone, attention::Tone::Running);
+        s.status = SESSION_IDLE.into();
+        s.ended.as_mut().unwrap().status = "done".into();
+        assert_eq!(card_status(&s, at(0)).tone, attention::Tone::Idle);
+    }
+
+    #[test]
+    fn notifications_must_belong_to_the_finished_work() {
+        let mut s = session(2);
+        let mut n = crate::notify::tests::note("session/2", "ended:t", 0);
+        n.kind = "failed".into();
+        n.updated = at(0);
+        s.ended.as_mut().unwrap().status = "failed".into();
+        s.ended.as_mut().unwrap().turn = "t".into();
+        assert!(
+            !current_notification(&s, &n),
+            "a new turn supersedes the previous failure"
+        );
+        s.status = SESSION_IDLE.into();
+        assert!(current_notification(&s, &n));
+        n.state = "ended:newer-turn".into();
+        assert!(
+            !current_notification(&s, &n),
+            "a later notification still needs the same failed turn"
+        );
+        n.state = "ended:t".into();
+        n.updated = at(100);
+        assert!(
+            !current_notification(&s, &n),
+            "old failure cannot replace the current error"
+        );
+        n.updated = at(0);
+        s.ended.as_mut().unwrap().status = "done".into();
+        assert!(!current_notification(&s, &n));
+        n.kind = "jev".into();
+        n.jev = Some(serde_json::from_value(serde_json::json!({"turn": "old"})).unwrap());
+        assert!(!current_notification(&s, &n));
+        s.ended.as_mut().unwrap().turn = "old".into();
+        assert!(current_notification(&s, &n));
+        s.status = SESSION_CLOSED.into();
+        assert!(!current_notification(&s, &n));
+    }
+
+    #[test]
+    fn legacy_failure_notifications_match_the_exact_end_time() {
+        let mut s = session(11);
+        let mut n = crate::notify::tests::note("session/11", "", 0);
+        n.kind = "failed".into();
+        n.updated = at(0);
+        n.state = format!("ended:{}", s.ended.as_ref().unwrap().time.to_rfc3339());
+        assert!(current_notification(&s, &n));
+        s.ended.as_mut().unwrap().time = at(1);
+        assert!(!current_notification(&s, &n));
+    }
+
+    #[gpui::test]
+    fn huge_plan_counts_and_long_fallback_stay_inside_the_card(cx: &mut TestAppContext) {
+        let mut s = session(2);
+        let plan = s.plan.as_mut().unwrap();
+        plan.total = u32::MAX;
+        plan.done = u32::MAX / 2;
+        plan.current = "A very long session plan step ".repeat(100);
+        let cx = fixture(cx, s, false);
+        let content = content(cx);
+        for selector in ["card-plan", "card-plan-current"] {
+            inside(
+                content,
+                cx.debug_bounds(selector).expect(selector),
+                selector,
+            );
         }
     }
 

@@ -20,7 +20,7 @@ func (labelModel) Complete(context.Context, llm.Request, llm.Stream) (llm.Respon
 	return llm.Response{
 		Message: llm.Message{
 			Role: llm.Assistant,
-			Text: `{"label":{"title":"New title","description":"New description","summary":"New summary","state":"done"},"milestones":[]}`,
+			Text: `{"label":{"title":"New title","description":"New description","summary":"New summary","briefing":"Fixed the race. Review remains.","state":"done"},"milestones":[]}`,
 		},
 	}, nil
 }
@@ -86,7 +86,8 @@ func TestRefreshLabelEndpoint(t *testing.T) {
 		t.Fatalf("refresh: %d %s: %v", w.Code, w.Body, err)
 	}
 	if w := get(h, "/v1/sessions", "test"); !strings.Contains(w.Body.String(), "New summary") ||
-		!strings.Contains(w.Body.String(), "My title") {
+		!strings.Contains(w.Body.String(), "My title") ||
+		!strings.Contains(w.Body.String(), "Fixed the race. Review remains.") {
 		t.Fatalf("listing after: %s", w.Body)
 	}
 	withoutCache := config
