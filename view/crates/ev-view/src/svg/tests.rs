@@ -149,22 +149,35 @@ fn unhinted_visual_holds_a_placeholder_until_drawn(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn invalid_svg_draws_source_fallback_and_keeps_failure(cx: &mut TestAppContext) {
-    let (panel, cx) = cx.add_window_view(|_, _| Panel::new("<svg><script/></svg>"));
+fn invalid_svg_draws_actionable_error_and_source_toggle_keeps_failure(cx: &mut TestAppContext) {
+    let source = "<svg>\n<style>.heading { fill: red }</style>\n<text class='heading' style='font-size:16px'>Title</text>\n</svg>";
+    let (panel, cx) = cx.add_window_view(|_, _| Panel::new(source));
     cx.update(|window, cx| window.draw(cx).clear());
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.draw(cx).clear();
         let Status::Failed(reason) = status(&panel, window, cx) else {
-            panic!("unsafe content must produce a source fallback")
+            panic!("rejected content must retain its diagnostic")
         };
-        assert!(reason.contains("script"));
+        assert!(reason.contains("line 2, column 1"));
+        assert!(reason.contains("presentation attributes"));
         let Status::Failed(again) = status(&panel, window, cx) else {
             panic!("failure must stay cached")
         };
         assert!(Arc::ptr_eq(&reason, &again));
     });
-    assert!(cx.debug_bounds("svg-fixture").unwrap().size.height > px(20.));
+    assert!(cx.debug_bounds("svg-error").unwrap().size.height > px(20.));
+    panel.update(cx, |panel, cx| {
+        panel.source = true;
+        assert_eq!(panel.identity().0.as_ref(), source);
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert_eq!(super::revision(cx), 1, "Source must not launch another job");
+        assert!(matches!(status(&panel, window, cx), Status::Failed(_)));
+    });
 }
 
 #[gpui::test]
@@ -184,6 +197,34 @@ fn closing_window_during_preparation_is_safe(cx: &mut TestAppContext) {
         window.remove_window();
     });
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn whitespace_viewbox_reserves_the_rendered_height(cx: &mut TestAppContext) {
+    let source = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-20\t-10\n400\r100'><rect width='400' height='100'/></svg>";
+    assert_eq!(heights(cx, source), (px(80.), px(80.)));
+}
+
+#[test]
+fn viewbox_hints_accept_numbers_not_lengths_or_extra_values() {
+    for value in ["-20\t-10\n400\r100", "0,0,400,100", "0 0 4e2 1e2"] {
+        let source = format!("<svg viewBox='{value}'/>");
+        assert_eq!(super::size_hint(&source), Some((800., 200.)), "{value}");
+    }
+    for value in [
+        "x 0 400 100",
+        "NaN 0 400 100",
+        "0 inf 400 100",
+        "0 0 400px 100",
+        "0 0 400 100px",
+        "0 0 400 100 5",
+        "0 0 400",
+        "0 0 -400 100",
+        "0 0 400 0",
+    ] {
+        let source = format!("<svg viewBox='{value}'/>");
+        assert_eq!(super::size_hint(&source), None, "{value}");
+    }
 }
 
 #[test]

@@ -951,6 +951,16 @@
       "instructions": 72428470,
       "provisional": true
     },
+    "svg.production.parse_fences": {
+      "p50_us": 6,
+      "p95_us": 7,
+      "p99_us": 8,
+      "max_us": 8,
+      "samples": 100,
+      "allocs": 18,
+      "instructions": 108814,
+      "provisional": true
+    },
     "svg.production.small_prepare": {
       "p50_us": 2746,
       "p95_us": 2962,

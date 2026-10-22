@@ -35,9 +35,26 @@ pub const CASES: &[Case] = &[
     Case::new("svg.production.translucent_prepare", 50_000, |_| {
         prepare(include_str!("../../tests/svg/translucent-overlay.svg"))
     }),
+    Case::new("svg.production.parse_fences", 2_000, |_| parse_fences()),
     Case::new("svg.production.cached_panel", 8_333, |cx| frames(cx, false)),
     Case::new("svg.production.source_toggle", 8_333, |cx| frames(cx, true)),
 ];
+
+fn parse_fences() -> Vec<Sample> {
+    let source = FIXTURES
+        .map(|svg| format!("```svg\n{svg}\n```\n\n"))
+        .concat();
+    (0..100)
+        .map(|_| {
+            let start = Timer::start();
+            let blocks = markdown::parse(black_box(&source));
+            let sample = start.stop();
+            assert_eq!(blocks.len(), FIXTURES.len());
+            black_box(blocks);
+            sample
+        })
+        .collect()
+}
 
 fn prepare(source: &str) -> Vec<Sample> {
     // explicitly initialize the shared bundled font database before timing.

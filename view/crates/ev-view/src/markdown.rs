@@ -551,8 +551,10 @@ impl Builder {
                 }
             }
             TagEnd::CodeBlock => {
-                if let Some((language, text)) = self.code.take() {
-                    let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
+                if let Some((language, mut text)) = self.code.take() {
+                    if text.ends_with('\n') {
+                        text.pop();
+                    }
                     if language.eq_ignore_ascii_case("mermaid") && self.fence_closed {
                         let hash = diagram::hash(&text);
                         let problem = diagram::check(&text, hash).err();
