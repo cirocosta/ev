@@ -209,17 +209,27 @@ type outcome struct {
 func (l *Loop) call(ctx context.Context, h Host, t *turn, calls []llm.ToolCall) error {
 	for len(calls) > 0 {
 		n := l.batchLen(calls)
-		outcomes := l.batch(ctx, h, calls[:n])
-		t.calls += n
-		if !t.nudged && t.calls >= nudgeAfter && !planned(h.Conversation()) {
-			t.nudged = nudge(outcomes)
-		}
-		if err := record(ctx, h, calls[:n], outcomes); err != nil {
-			return err
+		if l.Tools.ParallelRead(calls[0].Name) {
+			if err := l.reads(ctx, h, t, calls[:n]); err != nil {
+				return err
+			}
+		} else {
+			outcomes := l.batch(ctx, h, calls[:n])
+			t.count(h, outcomes)
+			if err := record(ctx, h, calls[:n], outcomes); err != nil {
+				return err
+			}
 		}
 		calls = calls[n:]
 	}
 	return nil
+}
+
+func (t *turn) count(h Host, outcomes []outcome) {
+	t.calls += len(outcomes)
+	if !t.nudged && t.calls >= nudgeAfter && !planned(h.Conversation()) {
+		t.nudged = nudge(outcomes)
+	}
 }
 
 // nudgeAfter is how many tool calls a turn makes before it is reminded to
@@ -259,7 +269,7 @@ func nudge(outcomes []outcome) bool {
 // maxParallelReads bounds disk and network work without rejecting extra reads.
 const maxParallelReads = 4
 
-// batchLen takes consecutive opted-in reads, consecutive subagents, or one
+// batchLen takes a consecutive read segment, consecutive subagents, or one
 // serial call. Nothing crosses a serial call or a subagent invocation.
 func (l *Loop) batchLen(calls []llm.ToolCall) int {
 	if calls[0].Name == tool.SubagentTool {
@@ -273,15 +283,15 @@ func (l *Loop) batchLen(calls []llm.ToolCall) int {
 		return 1
 	}
 	n := 1
-	for n < min(len(calls), maxParallelReads) && l.Tools.ParallelRead(calls[n].Name) {
+	for n < len(calls) && l.Tools.ParallelRead(calls[n].Name) {
 		n++
 	}
 	return n
 }
 
-// batch joins every call before returning. Only subagent overflow fails
-// without running; extra reads wait for the next batch. The caller records
-// results on the loop goroutine, since Record is not safe for concurrent use.
+// batch joins serial calls or a group of subagent invocations before returning.
+// Only subagent overflow fails without running. The caller records results
+// on the loop goroutine, since Record is not safe for concurrent use.
 func (l *Loop) batch(ctx context.Context, h Host, calls []llm.ToolCall) []outcome {
 	outcomes := make([]outcome, len(calls))
 	var wg sync.WaitGroup
@@ -307,18 +317,7 @@ func record(ctx context.Context, h Host, calls []llm.ToolCall, outcomes []outcom
 			failure = cmp.Or(failure, o.err)
 			continue
 		}
-		err := h.Record(event.Message{
-			Message: llm.Message{
-				Role:        llm.Tool,
-				ToolCallID:  calls[i].ID,
-				Text:        o.text,
-				Attachments: o.attachments,
-			},
-			Failed: o.failed,
-			Facts:  o.facts,
-			Run:    o.run,
-		})
-		if err != nil {
+		if err := recordOutcome(h, calls[i], o); err != nil {
 			return err
 		}
 	}
@@ -326,6 +325,16 @@ func record(ctx context.Context, h Host, calls []llm.ToolCall, outcomes []outcom
 		return failure
 	}
 	return ctx.Err()
+}
+
+// recordOutcome encodes one result without deciding whether work should stop.
+func recordOutcome(h Host, call llm.ToolCall, o outcome) error {
+	return h.Record(event.Message{
+		Message: llm.Message{
+			Role: llm.Tool, ToolCallID: call.ID, Text: o.text, Attachments: o.attachments,
+		},
+		Failed: o.failed, Facts: o.facts, Run: o.run,
+	})
 }
 
 // invoke contains a worker's panic; the loop goroutine cannot recover it.
