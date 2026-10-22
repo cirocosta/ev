@@ -154,6 +154,8 @@ struct Undo {
 
 pub struct MemoryPanel {
     client: Client,
+    connection: u64,
+    uncertain_writes: bool,
     scope: Scope,
     /// The facts as the server last listed them, by id, forgotten ones
     /// left out; `None` before the first answer or from a server without
@@ -211,10 +213,30 @@ impl MemoryPanel {
         panel
     }
 
+    /// Keeps the panel's state when discovery finds a new server address.
+    pub fn set_client(&mut self, client: Client, cx: &mut Context<Self>) {
+        if self.client.endpoint() != client.endpoint() {
+            self.connection += 1;
+            self.settling = None;
+            self.watching = None;
+            self.client = client;
+            self.uncertain_writes |= !self.busy.is_empty();
+            self.busy.clear();
+            self.forgetting = None;
+            self.undo = None;
+            if let Some(editing) = &mut self.editing {
+                editing.saving = false;
+            }
+        }
+        self.refresh(cx);
+    }
+
     /// A panel that asks its server nothing, for tests and benchmarks.
     pub fn detached(client: Client, scope: Scope) -> Self {
         Self {
             client,
+            connection: 0,
+            uncertain_writes: false,
             scope,
             current: None,
             order: Vec::new(),
@@ -602,44 +624,57 @@ impl MemoryPanel {
         request: impl FnOnce() -> Result<(), ev_client::Error> + Send + 'static,
     ) {
         self.busy.insert(id.clone());
+        let connection = self.connection;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { request() })
                 .await;
-            let _ = this.update(cx, |panel, cx| {
-                panel.busy.remove(&id);
-                let editing = panel
-                    .editing
-                    .as_ref()
-                    .is_some_and(|e| e.saving && e.id == id);
-                let forgot = panel.forgetting.take_if(|f| f.id == id);
-                match result {
-                    Ok(()) => {
-                        panel.refusal.take_if(|r| r.id == id);
-                        if editing {
-                            panel.editing = None;
-                        }
-                        if let Some(fact) = forgot {
-                            panel.offer_undo(fact, cx);
-                        }
-                    }
-                    Err(err) => {
-                        if let Some(e) = panel.editing.as_mut().filter(|_| editing) {
-                            e.saving = false;
-                        }
-                        panel.refusal = Some(Refusal {
-                            id,
-                            text: refused(&err),
-                        });
-                    }
-                }
-                panel.refresh(cx);
-                cx.notify();
-            });
+            let _ = this.update(cx, |panel, cx| panel.sent(connection, id, result, cx));
         })
         .detach();
+    }
+
+    fn sent(
+        &mut self,
+        connection: u64,
+        id: String,
+        result: Result<(), ev_client::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        // an uncertain write to an old address must not settle a new edit.
+        if connection != self.connection {
+            return;
+        }
+        self.busy.remove(&id);
+        let editing = self
+            .editing
+            .as_ref()
+            .is_some_and(|e| e.saving && e.id == id);
+        let forgot = self.forgetting.take_if(|f| f.id == id);
+        match result {
+            Ok(()) => {
+                self.refusal.take_if(|r| r.id == id);
+                if editing {
+                    self.editing = None;
+                }
+                if let Some(fact) = forgot {
+                    self.offer_undo(fact, cx);
+                }
+            }
+            Err(err) => {
+                if let Some(e) = self.editing.as_mut().filter(|_| editing) {
+                    e.saving = false;
+                }
+                self.refusal = Some(Refusal {
+                    id,
+                    text: refused(&err),
+                });
+            }
+        }
+        self.refresh(cx);
+        cx.notify();
     }
 }
 
@@ -797,6 +832,13 @@ impl Render for MemoryPanel {
             .flex()
             .flex_col()
             .gap_1()
+            .when(self.uncertain_writes, |panel| {
+                panel.child(div()
+                    .debug_selector(|| "memory-connection-warning".into())
+                    .text_xs()
+                    .text_color(theme::danger())
+                    .child("The machine connection changed while memory edits were in flight. Check whether they applied before trying again."))
+            })
             .children(parts.iter().map(|part| self.part(part, now, &view)))
     }
 }
@@ -1634,6 +1676,71 @@ mod tests {
             }
         });
         (client, rx)
+    }
+
+    #[gpui::test]
+    fn rebinding_keeps_drafts_and_ignores_old_write_completions(cx: &mut gpui::TestAppContext) {
+        let panel = cx.new(|_| MemoryPanel::detached(crate::bench_client(), Scope::Machine));
+        panel.update(cx, |panel, cx| {
+            panel.start_edit("m1".into(), "draft to keep", cx);
+            panel.editing.as_mut().unwrap().saving = true;
+            panel.busy.insert("m1".into());
+            panel.forgetting = Some(fact("m1", LEVEL_MACHINE, "old fact"));
+            let old_connection = panel.connection;
+            let new = Client::new(ev_client::Endpoint::Socket("/new-server".into()), "test");
+            panel.set_client(new.clone(), cx);
+            assert_eq!(panel.client.endpoint(), new.endpoint());
+            assert!(panel.busy.is_empty());
+            assert!(panel.forgetting.is_none());
+            assert!(panel.undo.is_none());
+            let editing = panel.editing.as_ref().unwrap();
+            assert!(!editing.saving);
+            assert_eq!(editing.editor.read(cx).text(), "draft to keep");
+            assert!(panel.uncertain_writes);
+            // a later edit of the same fact must not be settled by the old write.
+            panel.busy.insert("m1".into());
+            panel.editing.as_mut().unwrap().saving = true;
+            panel.sent(old_connection, "m1".into(), Ok(()), cx);
+            assert!(panel.busy.contains("m1"));
+            assert!(panel.editing.as_ref().unwrap().saving);
+            panel.sent(
+                old_connection,
+                "m1".into(),
+                Err(ev_client::Error::Invalid("old refusal".into())),
+                cx,
+            );
+            assert!(panel.refusal.is_none());
+            assert!(panel.uncertain_writes);
+        });
+    }
+
+    #[gpui::test]
+    fn uncertain_writes_warning_survives_missing_fact_and_proposal_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, cx) = cx.add_window_view(|_, cx| {
+            let mut panel = MemoryPanel::detached(crate::bench_client(), Scope::Machine);
+            panel
+                .busy
+                .extend(["forgotten-fact".into(), "accepted-proposal".into()]);
+            panel.set_client(
+                Client::new(ev_client::Endpoint::Socket("/new-server".into()), "test"),
+                cx,
+            );
+            panel
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.rows.len(), 0);
+            assert_eq!(panel.proposals.len(), 0);
+            assert!(panel.busy.is_empty());
+            assert!(panel.uncertain_writes);
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert!(cx.debug_bounds("memory-connection-warning").is_some());
     }
 
     /// Enter on a fact's editor, through the window's keymap, sends the

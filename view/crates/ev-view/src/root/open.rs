@@ -311,7 +311,8 @@ impl Root {
         let Some(m) = machines.iter().find(|m| m.server.machine == name) else {
             return;
         };
-        let page = cx.new(|cx| MachineView::new(&m.server, m.sessions.clone(), cx));
+        let page =
+            cx.new(|cx| MachineView::new(&m.server, m.sessions.clone(), self.refresh.clone(), cx));
         let events = vec![
             cx.subscribe(&page, |root, _, request: &OpenSession, cx| {
                 root.open_session(request, cx);

@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,46 +38,172 @@ pub struct MachineSessions {
     pub heard: Option<Instant>,
 }
 
-/// Lists the sessions of every server every few seconds, finding the
-/// servers again every minute.
-pub fn machines() -> Receiver<Result<Vec<MachineSessions>, String>> {
-    let (tx, rx) = async_channel::bounded(1);
+/// The shared listing and a handle that wakes its existing worker.
+pub struct Machines {
+    pub updates: Receiver<Result<Vec<MachineSessions>, String>>,
+    pub refresh: Refresh,
+}
+
+#[derive(Clone)]
+pub struct Refresh(std::sync::mpsc::SyncSender<RefreshRequest>);
+
+struct RefreshRequest {
+    machine: String,
+    reply: Sender<Result<Server, String>>,
+}
+
+impl Refresh {
+    pub fn request(&self, machine: String) -> Result<Receiver<Result<Server, String>>, String> {
+        let (reply, result) = async_channel::bounded(1);
+        self.0
+            .try_send(RefreshRequest { machine, reply })
+            .map_err(|err| match err {
+                mpsc::TrySendError::Full(_) => "machine refresh already queued".to_string(),
+                mpsc::TrySendError::Disconnected(_) => "machines feed closed".to_string(),
+            })?;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+type RequestedRefresh = (String, Sender<Result<Server, String>>);
+
+#[cfg(test)]
+pub(crate) fn refresh_fixture() -> (Refresh, impl Fn() -> RequestedRefresh) {
+    let (wake, requests) = mpsc::sync_channel::<RefreshRequest>(1);
+    (Refresh(wake), move || {
+        let request = requests.try_recv().expect("page queued a refresh");
+        (request.machine, request.reply)
+    })
+}
+
+/// Lists every few seconds, discovering every minute or on request.
+pub fn machines() -> Machines {
+    let (tx, updates) = async_channel::bounded(1);
+    let (wake, requests) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let local = Client::new(
             Endpoint::Socket(ev_client::default_socket()),
             ev_client::new_client_id(),
         );
-        let mut servers: Option<(Instant, Vec<Server>)> = None;
-        let mut known: Vec<MachineSessions> = Vec::new();
-        let mut listed: HashMap<String, Listed> = HashMap::new();
-        loop {
-            let stale = servers
-                .as_ref()
-                .is_none_or(|(at, _)| at.elapsed() > DISCOVER_EVERY);
-            let mut failure = None;
-            if stale {
-                match ev_client::discover(&local) {
-                    Ok(found) => servers = Some((Instant::now(), found)),
-                    // the servers found before keep their place; discovery
-                    // tries again on the next listing.
-                    Err(_) if servers.is_some() => {}
-                    Err(err) => failure = Some(err.to_string()),
+        run_machines(
+            &tx,
+            &requests,
+            |fresh| {
+                if fresh {
+                    ev_client::discover_fresh(&local)
+                } else {
+                    ev_client::discover(&local)
+                }
+                .map_err(|err| err.to_string())
+            },
+            list_all,
+        );
+    });
+    Machines {
+        updates,
+        refresh: Refresh(wake),
+    }
+}
+
+#[derive(Default)]
+struct MachineFeed {
+    servers: Option<(Instant, Vec<Server>)>,
+    known: Vec<MachineSessions>,
+    listed: HashMap<String, Listed>,
+}
+
+impl MachineFeed {
+    fn poll(
+        &mut self,
+        fresh: bool,
+        discover: &mut impl FnMut(bool) -> Result<Vec<Server>, String>,
+        list: &mut impl FnMut(&[Server], &mut HashMap<String, Listed>) -> Vec<MachineSessions>,
+    ) -> Result<Vec<MachineSessions>, String> {
+        let stale = self
+            .servers
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() > DISCOVER_EVERY);
+        if fresh || stale {
+            match discover(fresh) {
+                Ok(found) => self.set_servers(found),
+                Err(err) if fresh => return Err(err),
+                Err(_) if self.servers.is_some() => {}
+                Err(err) => {
+                    return Err(format!(
+                        "local ev server: {err}; run ev or ev serve to start one"
+                    ));
                 }
             }
-            let update = match (&servers, failure) {
-                (Some((_, list)), _) => Ok(remember(&mut known, list_all(list, &mut listed))),
-                (None, Some(why)) => Err(format!(
-                    "local ev server: {why}; run ev or ev serve to start one"
-                )),
-                (None, None) => Err("no local ev server; run ev or ev serve to start one".into()),
-            };
-            if tx.send_blocking(update).is_err() {
-                return;
-            }
-            thread::sleep(LIST_EVERY);
         }
-    });
-    rx
+        let servers = &self.servers.as_ref().expect("discovery succeeded").1;
+        Ok(remember(&mut self.known, list(servers, &mut self.listed)))
+    }
+
+    fn set_servers(&mut self, found: Vec<Server>) {
+        let previous = self
+            .servers
+            .as_ref()
+            .map(|(_, servers)| servers.as_slice())
+            .unwrap_or_default();
+        for server in &found {
+            let same_endpoint = previous.iter().any(|old| {
+                old.machine == server.machine && old.client.endpoint() == server.client.endpoint()
+            });
+            if !same_endpoint {
+                self.listed.remove(&server.machine);
+            }
+        }
+        self.servers = Some((Instant::now(), found));
+    }
+
+    fn target(&self, machine: &str) -> Result<Server, String> {
+        self.servers
+            .as_ref()
+            .and_then(|(_, servers)| {
+                servers
+                    .iter()
+                    .find(|server| server.machine == machine)
+                    .cloned()
+            })
+            .ok_or_else(|| format!("machine {machine} unavailable: not found by fresh discovery"))
+    }
+}
+
+fn run_machines(
+    tx: &Sender<Result<Vec<MachineSessions>, String>>,
+    requests: &mpsc::Receiver<RefreshRequest>,
+    mut discover: impl FnMut(bool) -> Result<Vec<Server>, String>,
+    mut list: impl FnMut(&[Server], &mut HashMap<String, Listed>) -> Vec<MachineSessions>,
+) {
+    let mut state = MachineFeed::default();
+    let mut request: Option<RefreshRequest> = None;
+    loop {
+        if tx.is_closed() {
+            return;
+        }
+        let update = state.poll(request.is_some(), &mut discover, &mut list);
+        let reply = request.as_ref().map(|r| {
+            update
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|_| state.target(&r.machine))
+        });
+        // a manual check's error belongs to its page, not the shared listing.
+        if (request.is_none() || update.is_ok()) && tx.send_blocking(update).is_err() {
+            return;
+        }
+        if let Some(request) = request.take() {
+            let _ = request
+                .reply
+                .send_blocking(reply.expect("requested refresh"));
+        }
+        request = match requests.recv_timeout(LIST_EVERY) {
+            Ok(request) => Some(request),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+    }
 }
 
 /// Lists every server at once, so a slow machine costs the time of the
@@ -440,6 +567,190 @@ mod tests {
             stale: None,
             heard: sessions.is_ok().then(Instant::now),
         }
+    }
+
+    #[test]
+    fn refresh_wakes_existing_worker_and_uses_fresh_endpoint() {
+        let (tx, updates) = async_channel::bounded(1);
+        let (wake, requests) = mpsc::sync_channel(1);
+        let refresh = Refresh(wake);
+        let worker = thread::spawn(move || {
+            run_machines(
+                &tx,
+                &requests,
+                |fresh| {
+                    let mut server = machine("xps", Ok(&[])).server;
+                    server.build = if fresh { "fresh" } else { "cached" }.into();
+                    Ok(vec![server])
+                },
+                |servers, _| {
+                    servers
+                        .iter()
+                        .map(|s| {
+                            let mut m = machine(&s.machine, Ok(&["a"]));
+                            m.server = s.clone();
+                            m
+                        })
+                        .collect()
+                },
+            );
+        });
+        assert_eq!(
+            updates.recv_blocking().unwrap().unwrap()[0].server.build,
+            "cached"
+        );
+        let result = refresh.request("xps".into()).unwrap();
+        // a refresh wakes the five-second wait rather than waiting for a tick.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while result.is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(result.try_recv().unwrap().unwrap().build, "fresh");
+        assert_eq!(
+            updates.recv_blocking().unwrap().unwrap()[0].server.build,
+            "fresh"
+        );
+        drop(refresh);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn failed_forced_discovery_retains_state_and_reports_exact_error() {
+        let mut state = MachineFeed::default();
+        let mut discover = |_| Ok(vec![machine("xps", Ok(&[])).server]);
+        let mut list =
+            |_: &[Server], _: &mut HashMap<String, Listed>| vec![machine("xps", Ok(&["a"]))];
+        state.poll(false, &mut discover, &mut list).unwrap();
+        let before = state.servers.as_ref().unwrap().0;
+        let error = state
+            .poll(
+                true,
+                &mut |_| Err("forced discovery: HTTP 403".into()),
+                &mut list,
+            )
+            .unwrap_err();
+        assert_eq!(error, "forced discovery: HTTP 403");
+        assert_eq!(state.servers.as_ref().unwrap().0, before);
+        assert_eq!(ids(&state.known[0]), ["a"]);
+        // ordinary discovery still tolerates an error with previously found servers.
+        state.servers.as_mut().unwrap().0 = Instant::now()
+            .checked_sub(DISCOVER_EVERY + Duration::from_secs(1))
+            .unwrap();
+        assert!(
+            state
+                .poll(false, &mut |_| Err("offline".into()), &mut list)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn new_endpoint_discards_conditional_listing_but_keeps_known_sessions() {
+        let mut state = MachineFeed::default();
+        let old = machine("xps", Ok(&["a"]));
+        state.set_servers(vec![old.server.clone()]);
+        state.known.push(old.clone());
+        state.listed.insert("xps".into(), Listed::default());
+        state.set_servers(vec![old.server.clone()]);
+        assert!(state.listed.contains_key("xps"));
+        let mut new = old.server;
+        new.client = Client::new(Endpoint::Tcp("127.0.0.1:7449".into()), "t");
+        state.set_servers(vec![new]);
+        assert!(!state.listed.contains_key("xps"));
+        assert_eq!(ids(&state.known[0]), ["a"]);
+    }
+
+    #[test]
+    fn refreshed_target_never_uses_remembered_server() {
+        let mut state = MachineFeed::default();
+        let mut list = |servers: &[Server], _: &mut HashMap<String, Listed>| {
+            servers
+                .iter()
+                .map(|s| machine(&s.machine, Ok(&["a"])))
+                .collect()
+        };
+        state
+            .poll(
+                false,
+                &mut |_| Ok(vec![machine("xps", Ok(&[])).server]),
+                &mut list,
+            )
+            .unwrap();
+        let update = state
+            .poll(true, &mut |_| Ok(Vec::new()), &mut list)
+            .unwrap();
+        assert_eq!(ids(&update[0]), ["a"]);
+        assert!(update[0].stale.is_some());
+        assert_eq!(
+            state.target("xps").unwrap_err(),
+            "machine xps unavailable: not found by fresh discovery"
+        );
+    }
+
+    #[test]
+    fn worker_completes_failed_request_with_discovery_error() {
+        let (tx, updates) = async_channel::bounded(1);
+        let (wake, requests) = mpsc::sync_channel(1);
+        let refresh = Refresh(wake);
+        let worker = thread::spawn(move || {
+            run_machines(
+                &tx,
+                &requests,
+                |fresh| {
+                    if fresh {
+                        Err("discovery denied: HTTP 403".into())
+                    } else {
+                        Ok(Vec::new())
+                    }
+                },
+                |_, _| Vec::new(),
+            );
+        });
+        updates.recv_blocking().unwrap().unwrap();
+        let result = refresh.request("xps".into()).unwrap();
+        assert_eq!(
+            result.recv_blocking().unwrap().unwrap_err(),
+            "discovery denied: HTTP 403"
+        );
+        assert!(
+            updates.try_recv().is_err(),
+            "a failed check must not erase the sidebar"
+        );
+        drop(refresh);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn closed_updates_stop_before_network_work() {
+        let (tx, updates) = async_channel::bounded(1);
+        let (_wake, requests) = mpsc::sync_channel(1);
+        drop(updates);
+        run_machines(
+            &tx,
+            &requests,
+            |_| panic!("discovery after close"),
+            |_, _| panic!("listing after close"),
+        );
+    }
+
+    #[test]
+    fn full_or_closed_refresh_queue_fails_without_a_pending_reply() {
+        let (wake, requests) = mpsc::sync_channel(1);
+        let refresh = Refresh(wake);
+        let first = refresh.request("xps".into()).unwrap();
+        assert!(
+            refresh
+                .request("mac".into())
+                .unwrap_err()
+                .contains("queued")
+        );
+        drop(requests);
+        assert!(first.recv_blocking().is_err());
+        assert!(
+            refresh
+                .request("mac".into())
+                .unwrap_err()
+                .contains("closed")
+        );
     }
 
     fn ids(m: &MachineSessions) -> Vec<String> {

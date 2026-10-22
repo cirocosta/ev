@@ -61,7 +61,10 @@ func (h *handler) machines(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	machines, err := h.discovery.list(r.Context())
+	machines, err := h.discovery.listWithRefresh(
+		r.Context(),
+		r.URL.Query().Get("refresh") == "true",
+	)
 	if err != nil {
 		failWith(w, err)
 		return
@@ -115,9 +118,14 @@ func newDiscovery(t Tailnet) *discovery {
 // list returns the machines of the tailnet, from a result younger than
 // reuseFor when there is one. A failed refresh is not kept.
 func (d *discovery) list(ctx context.Context) ([]Machine, error) {
+	return d.listWithRefresh(ctx, false)
+}
+
+// listWithRefresh serializes forced probes with ordinary discovery requests.
+func (d *discovery) listWithRefresh(ctx context.Context, refresh bool) ([]Machine, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.machines != nil && time.Since(d.at) < reuseFor {
+	if !refresh && d.machines != nil && time.Since(d.at) < reuseFor {
 		return d.machines, nil
 	}
 	machines, err := d.discover(ctx)

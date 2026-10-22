@@ -913,6 +913,12 @@ impl Client {
         Ok(list.unwrap_or_default())
     }
 
+    /// Probe the tailnet again, bypassing the local server's discovery cache.
+    pub fn refresh_machines(&self) -> Result<Vec<Machine>, Error> {
+        let list: Option<Vec<Machine>> = self.get_json("/v1/machines?refresh=true")?;
+        Ok(list.unwrap_or_default())
+    }
+
     /// What the sessions did after `since`, a duration such as `1h` or an
     /// RFC 3339 time. A server without the endpoint answers `None`.
     pub fn activity(&self, since: &str) -> Result<Option<Activity>, Error> {
@@ -1094,6 +1100,17 @@ pub struct Server {
 /// cannot be listed, it is the only server. The viewer never starts a
 /// server.
 pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
+    discover_with(local, false)
+}
+
+/// Discover servers without reusing the local server's discovery cache.
+/// Unlike periodic discovery, report discovery failures to the caller.
+/// A local server without a tailnet still returns only itself.
+pub fn discover_fresh(local: &Client) -> Result<Vec<Server>, Error> {
+    discover_with(local, true)
+}
+
+fn discover_with(local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
     let info = local.info()?;
     if !APIS.contains(&info.api) {
         return Err(Error::Invalid(format!(
@@ -1113,9 +1130,7 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
         build: info.build.clone(),
     };
     // a tailnet that fails to list must not hide the local sessions.
-    let Ok(machines) = local.machines() else {
-        return Ok(vec![only_local()]);
-    };
+    let machines = discovery_machines(local, fresh)?;
     let mut servers = Vec::new();
     for m in machines {
         if m.this {
@@ -1147,9 +1162,119 @@ pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
     Ok(servers)
 }
 
+// periodic discovery keeps local sessions visible when the tailnet fails.
+fn discovery_machines(local: &Client, fresh: bool) -> Result<Vec<Machine>, Error> {
+    if !fresh {
+        return Ok(local.machines().unwrap_or_default());
+    }
+    match local.refresh_machines() {
+        Err(error) if error.code() == Some("not_found") => Ok(Vec::new()),
+        result => result,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn serve_discovery(
+        replies: Vec<(&'static str, u16, &'static str)>,
+    ) -> (Client, std::thread::JoinHandle<()>) {
+        use std::io::{BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::new(
+            Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "viewer",
+        );
+        let server = std::thread::spawn(move || {
+            for (path, status, body) in replies {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    conn,
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        (client, server)
+    }
+
+    #[test]
+    fn refresh_machines_requests_fresh_discovery() {
+        let (client, server) = serve_discovery(vec![
+            ("/v1/machines", 200, "[]"),
+            (
+                "/v1/machines?refresh=true",
+                200,
+                r#"[{"name":"xps","dns":"","os":"linux","online":true,"url":"http://127.0.0.1:7448"}]"#,
+            ),
+        ]);
+        assert_eq!(client.machines().unwrap().len(), 0);
+        assert_eq!(client.refresh_machines().unwrap()[0].name, "xps");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn discover_fresh_reports_failure_and_allows_retry() {
+        let (client, server) = serve_discovery(vec![
+            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            (
+                "/v1/machines?refresh=true",
+                503,
+                r#"{"error":"tailnet unavailable","code":"unavailable"}"#,
+            ),
+            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            (
+                "/v1/machines?refresh=true",
+                200,
+                r#"[{"name":"xps","dns":"","os":"linux","online":true,"url":"http://127.0.0.1:7448"}]"#,
+            ),
+        ]);
+        assert!(
+            discover_fresh(&client)
+                .unwrap_err()
+                .to_string()
+                .contains("tailnet unavailable")
+        );
+        let servers = discover_fresh(&client).unwrap();
+        assert_eq!(servers.len(), 2);
+        assert!(servers[0].local);
+        assert_eq!(servers[1].machine, "xps");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn discovery_preserves_local_without_a_tailnet() {
+        let (client, server) = serve_discovery(vec![
+            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            (
+                "/v1/machines",
+                503,
+                r#"{"error":"unavailable","code":"unavailable"}"#,
+            ),
+            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            (
+                "/v1/machines?refresh=true",
+                404,
+                r#"{"error":"no tailnet","code":"not_found"}"#,
+            ),
+        ]);
+        assert!(discover(&client).unwrap()[0].local);
+        assert!(discover_fresh(&client).unwrap()[0].local);
+        server.join().unwrap();
+    }
 
     #[test]
     fn discover_accepts_the_compaction_attempt_api() {
