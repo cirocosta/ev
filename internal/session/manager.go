@@ -74,14 +74,16 @@ type Manager struct {
 	cache   activityCache
 	peeks   peekCache
 
-	mu       sync.Mutex
-	sessions map[string]*Session
-	pending  map[string]*projectAttempt
-	deleting map[string]*deletion
-	forking  map[string]*forkAttempt
+	mu        sync.Mutex
+	sessions  map[string]*Session
+	pending   map[string]*projectAttempt
+	archiving map[string]*deletion
+	deleting  map[string]*deletion
+	forking   map[string]*forkAttempt
 	// forkSources keeps a source from deletion while a fork copies it.
-	forkSources map[string]*forkAttempt
-	closed      bool
+	forkSources  map[string]*forkAttempt
+	archiveEpoch uint64
+	closed       bool
 }
 
 // NewManager returns a manager for the logs in deps.Dir.
@@ -100,6 +102,7 @@ func NewManager(deps Deps) (*Manager, error) {
 		forking:     make(map[string]*forkAttempt),
 		forkSources: make(map[string]*forkAttempt),
 		deleting:    make(map[string]*deletion),
+		archiving:   make(map[string]*deletion),
 	}, nil
 }
 
@@ -164,6 +167,9 @@ func (m *Manager) create(
 	settings event.Settings,
 	links *event.Session,
 ) (*Session, error) {
+	m.mu.Lock()
+	epoch := m.archiveEpoch
+	m.mu.Unlock()
 	parent := links.Parent
 	if err := validCreate(id, cwd, parent); err != nil {
 		return nil, invalid{err}
@@ -188,6 +194,9 @@ func (m *Manager) create(
 		return matchGeneral(s, links.General, err)
 	}
 
+	if epoch != m.archiveEpoch {
+		return nil, invalid{errors.New("workspace cleanup raced session creation; retry")}
+	}
 	if err := m.checkDeletingLocked(id, cwd, parent, discovery); err != nil {
 		return nil, err
 	}
@@ -553,6 +562,7 @@ func (m *Manager) Shutdown() error {
 		a.cancel()
 	}
 	deletions := slices.Collect(maps.Values(m.deleting))
+	deletions = append(deletions, slices.Collect(maps.Values(m.archiving))...)
 	m.mu.Unlock()
 	for a := range forks {
 		<-a.done

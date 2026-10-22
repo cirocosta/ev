@@ -25,7 +25,7 @@ func (m *Manager) peek(id string) (Info, error) {
 	cached, ok := m.peeks.logs[id]
 	m.peeks.mu.Unlock()
 	if ok && cached.size == stat.Size() && cached.mod.Equal(stat.ModTime()) {
-		return cached.info, nil
+		return copyArchiveInfo(cached.info), nil
 	}
 	info, err := m.describe(id)
 	if err != nil {
@@ -37,7 +37,7 @@ func (m *Manager) peek(id string) (Info, error) {
 	}
 	m.peeks.logs[id] = peeked{size: stat.Size(), mod: stat.ModTime(), info: info}
 	m.peeks.mu.Unlock()
-	return info, nil
+	return copyArchiveInfo(info), nil
 }
 
 // peekCache remembers what peek made of logs that are not loaded.
@@ -67,7 +67,12 @@ func (m *Manager) describe(id string) (Info, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return Info{}, err
 	}
-	info := Info{ID: id, Status: StatusIdle, Meta: meta(tail.meta)}
+	info := Info{
+		ID:      id,
+		Status:  StatusIdle,
+		Meta:    meta(tail.meta),
+		Archive: copyArchive(tail.archive),
+	}
 	// the last event's time, as a loaded session reports: the file's
 	// time moves when nothing happened, and reordered listings.
 	info.Updated = tail.last.Time
@@ -78,7 +83,7 @@ func (m *Manager) describe(id string) (Info, error) {
 		info.Title = t.Text
 	}
 	switch {
-	case tail.last.Type == event.TypeClose:
+	case tail.archive != nil || tail.last.Type == event.TypeClose:
 		info.Status = StatusClosed
 	case tail.last.TurnEnd != nil:
 		info.Ended = ended(tail.last.TurnEnd, tail.last.Time)
@@ -90,8 +95,9 @@ func (m *Manager) describe(id string) (Info, error) {
 // not an edit, which tells whether the session closed and how its last
 // turn ended.
 type logTail struct {
-	meta event.Meta
-	last event.Event
+	meta    event.Meta
+	archive *event.Archive
+	last    event.Event
 }
 
 // recentLines is how many of the last lines readTail keeps, so that a
@@ -106,6 +112,7 @@ func readTail(r io.Reader) (logTail, error) {
 		recent [][]byte
 	)
 	err := completeLines(r, func(line []byte) {
+		tail.readArchive(line)
 		if string(lineType(line)) != event.TypeMeta {
 			recent = append(recent, line)
 			if len(recent) > recentLines {
@@ -224,5 +231,20 @@ func (info *Info) header(e event.Event) {
 		}
 	case e.Input != nil:
 		info.Title = event.Title(e.Input.Text)
+	}
+}
+
+func copyArchiveInfo(info Info) Info {
+	info.Archive = copyArchive(info.Archive)
+	return info
+}
+
+func (tail *logTail) readArchive(line []byte) {
+	if string(lineType(line)) != event.TypeArchive {
+		return
+	}
+	var e event.Event
+	if json.Unmarshal(line, &e) == nil && e.Archive != nil && !e.Time.IsZero() {
+		tail.archive = copyArchive(e.Archive)
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/memory"
 	"github.com/cirocosta/ev/internal/notify"
+	"github.com/cirocosta/ev/internal/project"
 	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/tailnet"
@@ -385,6 +386,7 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	capabilities := []string{
+		"session-archive",
 		"session-delete",
 		"session-fork",
 		"side-questions",
@@ -702,10 +704,36 @@ func (h *handler) claim(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// CloseRequest selects archive workspace cleanup. An empty body uses safe cleanup.
+type CloseRequest struct {
+	KeepWorkspace bool `json:"keep_workspace"`
+	Force         bool `json:"force"`
+}
+
 func (h *handler) close(w http.ResponseWriter, r *http.Request) {
-	if s, client, ok := h.target(w, r, nil); ok {
-		done(w, s.Close(client))
+	client, ok := clientOf(w, r)
+	if !ok {
+		return
 	}
+	var request CloseRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+		fail(w, http.StatusBadRequest, CodeInvalid, err)
+		return
+	}
+	err := h.config.Sessions.Archive(
+		r.Context(),
+		r.PathValue("id"),
+		client,
+		request.KeepWorkspace,
+		request.Force,
+	)
+	if errors.Is(err, project.ErrWorkspaceDirty) {
+		fail(w, http.StatusConflict, "workspace_dirty", err)
+		return
+	}
+	done(w, err)
 }
 
 func (h *handler) shutdown(w http.ResponseWriter, _ *http.Request) {

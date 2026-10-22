@@ -324,6 +324,9 @@ func readForkBlob(path string) ([]byte, error) {
 // forkWaitLocked serializes forks per source and per target, and waits
 // out the provisioning, recovery or deletion of either.
 func (m *Manager) forkWaitLocked(source, target string) <-chan struct{} {
+	for _, a := range m.archiving {
+		return a.done
+	}
 	if a := m.forkSources[source]; a != nil {
 		return a.done
 	}
@@ -360,6 +363,13 @@ func (m *Manager) prepareFork(sourceID, targetID string, seq uint64) ([]event.Ev
 	// a source whose deletion began may already have lost its files.
 	if slices.ContainsFunc(source, func(e event.Event) bool { return e.Type == event.TypeDelete }) {
 		return nil, ErrClosed
+	}
+	if len(source) > 0 && source[0].Session != nil {
+		if info, err := os.Stat(source[0].Session.Cwd); err != nil || !info.IsDir() {
+			return nil, invalid{
+				errors.New("fork workspace is unavailable; retain the archived history instead"),
+			}
+		}
 	}
 	events, err := event.ForkEvents(source, targetID, seq)
 	if err != nil {

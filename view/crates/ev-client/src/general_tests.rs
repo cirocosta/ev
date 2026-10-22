@@ -122,3 +122,20 @@ fn general_creation_rejects_explicit_paths_without_network_work() {
     request.cwd = "/directory".into();
     assert!(matches!(client.create(&request), Err(Error::Invalid(_))));
 }
+
+#[test]
+fn archive_and_close_require_server_capability_without_posting() {
+    for action in 0..3 {
+        let (client, task) = server(vec![r#"{"api":7,"capabilities":[]}"#.into()]);
+        let result = match action {
+            0 => client.close("owner"),
+            1 => client.archive("owner", true, false),
+            _ => client.archive("owner", false, true),
+        };
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Upgrade the executing server"), "{error}");
+        let requests = task.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].0.starts_with("GET /v1/info "));
+    }
+}

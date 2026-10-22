@@ -40,6 +40,8 @@ pub enum Act {
     /// Stop the turn of this id.
     Stop(String),
     Archive,
+    KeepWorkspace,
+    DiscardWorkspace,
     /// Open the session with its title being edited.
     Rename,
     Read,
@@ -56,6 +58,8 @@ impl Act {
             Act::Answer(_, i) => format!("answer-{i}"),
             Act::Stop(_) => "stop".into(),
             Act::Archive => "archive".into(),
+            Act::KeepWorkspace => "keep-workspace".into(),
+            Act::DiscardWorkspace => "discard-workspace".into(),
             Act::Rename => "rename".into(),
             Act::Read => "read".into(),
             Act::Unread => "unread".into(),
@@ -193,7 +197,7 @@ impl Root {
                 s.status == SESSION_RUNNING
                     || self.client(&k.0).is_some_and(|c| takes(s, &c).is_some())
             });
-        if (claim || stops) && !self.is_armed(&key, &act) {
+        if (claim || stops || act == Act::DiscardWorkspace) && !self.is_armed(&key, &act) {
             self.armed = Some((key, act));
             cx.notify();
             return;
@@ -242,8 +246,8 @@ impl Root {
         }
     }
 
-    /// A session and its subagent sessions that are still open, on any
-    /// machine, which archiving it closes together.
+    /// Open sessions archive with their subagent tree on any machine.
+    /// An archived owner's cleanup retry targets only that owner.
     fn archive_tree(&self, key: &Key) -> Vec<(Key, SessionInfo)> {
         let Ok(machines) = &self.machines else {
             return Vec::new();
@@ -252,6 +256,10 @@ impl Root {
         let Some(&root) = all.iter().find(|(m, s)| *m == key.0 && s.id == key.1) else {
             return Vec::new();
         };
+        // cleanup retries must leave active dependents and their control alone.
+        if archived(root.1) {
+            return vec![((root.0.to_string(), root.1.id.clone()), root.1.clone())];
+        }
         let mut tree = vec![root];
         let mut i = 0;
         while i < tree.len() {
@@ -260,7 +268,7 @@ impl Root {
             i += 1;
         }
         tree.into_iter()
-            .filter(|(_, s)| !archived(s))
+            .filter(|(m, s)| !archived(s) || (*m == key.0 && s.id == key.1))
             .map(|(m, s)| ((m.to_string(), s.id.clone()), s.clone()))
             .collect()
     }
@@ -291,10 +299,17 @@ impl Root {
                 match result {
                     Ok(()) => root.applied(&key, &act, cx),
                     Err(err) => {
+                        if act == Act::Archive && err.code() == Some("workspace_dirty") {
+                            root.applied(&key, &Act::Archive, cx);
+                        }
                         root.report(
                             "failed",
                             "Session action failed",
-                            format!("Could not {}: {err}", verb(&act)),
+                            if err.code() == Some("workspace_dirty") {
+                                format!("History archived; workspace kept: {err}. In the session menu choose Keep workspace or Discard workspace. Discard permanently removes uncommitted files and unpushed commits.")
+                            } else if act == Act::Archive {
+                                format!("Could not archive the session: {err}. Wait for subagents to finish archiving, resolve any remaining refusal, then choose Retry archive cleanup in the session menu.")
+                            } else { format!("Could not {}: {err}", verb(&act)) },
                             cx,
                         );
                     }
@@ -328,7 +343,7 @@ impl Root {
             return;
         };
         match act {
-            Act::Archive => s.status = "closed".into(),
+            Act::Archive | Act::KeepWorkspace | Act::DiscardWorkspace => s.status = "closed".into(),
             Act::Approve(_) | Act::Deny(_) => {
                 s.approval = None;
                 s.status = "running".into();
@@ -854,8 +869,29 @@ impl Root {
                 "",
             )));
         }
-        if s.status != SESSION_CLOSED {
-            items.push(Some((Act::Archive, Icon::Archive, "Archive".into(), "")));
+        let cleanup_pending =
+            s.workspace.is_some() && !s.archive.as_ref().is_some_and(|archive| archive.complete);
+        if s.status != SESSION_CLOSED || cleanup_pending {
+            let label = if s.status == SESSION_CLOSED {
+                "Retry archive cleanup"
+            } else {
+                "Archive"
+            };
+            items.push(Some((Act::Archive, Icon::Archive, label.into(), "")));
+        }
+        if s.status == SESSION_CLOSED && cleanup_pending {
+            items.push(Some((
+                Act::KeepWorkspace,
+                Icon::Archive,
+                "Keep workspace".into(),
+                "",
+            )));
+            items.push(Some((
+                Act::DiscardWorkspace,
+                Icon::Archive,
+                "Discard workspace (permanent)".into(),
+                "",
+            )));
         }
         // a section with nothing in it leaves no rule behind.
         if matches!(items.last(), Some(None)) {
@@ -877,7 +913,11 @@ impl Root {
         let id = format!("menu/{}/{}/{}", key.0, key.1, act.name());
         let key = key.clone();
         let label = if armed {
-            format!("{label}: click again to take control")
+            if act == Act::DiscardWorkspace {
+                "Discard files and unpushed commits? Click again".into()
+            } else {
+                format!("{label}: click again to take control")
+            }
         } else {
             label
         };
@@ -1069,6 +1109,8 @@ fn verb(act: &Act) -> &'static str {
         Act::Answer(..) => "answer the question",
         Act::Stop(_) => "stop the turn",
         Act::Archive => "archive the session",
+        Act::KeepWorkspace => "keep the workspace",
+        Act::DiscardWorkspace => "discard the workspace",
         Act::Open | Act::Rename | Act::Read | Act::Unread => "do that",
     }
 }
@@ -1096,6 +1138,8 @@ fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client
         ),
         Act::Stop(turn) => client.interrupt(session, turn),
         Act::Archive => client.close(session),
+        Act::KeepWorkspace => client.archive(session, true, false),
+        Act::DiscardWorkspace => client.archive(session, false, true),
         Act::Open | Act::Rename | Act::Read | Act::Unread => Ok(()),
     }
 }
@@ -1107,6 +1151,119 @@ mod tests {
 
     use crate::root::Seen;
     use crate::root::fixture::{at, listing, session};
+
+    #[gpui::test]
+    fn archived_managed_session_can_retry_or_choose_workspace_disposition(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(at(150)), cx);
+            let mut s = session(2);
+            s.status = SESSION_CLOSED.into();
+            s.workspace = Some(ev_protocol::WorkspaceIntent::default());
+            root.machines = Ok(listing(std::iter::once(s)));
+            root
+        });
+        root.update(cx, |root, cx| {
+            let key = ("mac".into(), format!("{:032x}", 2));
+            assert_eq!(
+                root.archive_tree(&key).len(),
+                1,
+                "archived roots remain retryable"
+            );
+            let actions: Vec<_> = root
+                .menu_actions(&key, root.listed(&key).unwrap())
+                .into_iter()
+                .flatten()
+                .map(|(act, _, _, _)| act)
+                .collect();
+            assert!(actions.contains(&Act::Archive));
+            assert!(actions.contains(&Act::KeepWorkspace));
+            assert!(actions.contains(&Act::DiscardWorkspace));
+            root.act(key.clone(), Act::DiscardWorkspace, cx);
+            assert!(root.is_armed(&key, &Act::DiscardWorkspace));
+            assert!(
+                root.sending.is_empty(),
+                "discard requires a second explicit click"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn archive_retry_targets_only_owner_but_ordinary_archive_keeps_tree(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(150)), cx));
+        root.update(cx, |root, _| {
+            let key = ("mac".into(), format!("{:032x}", 2));
+            for status in [SESSION_CLOSED, "idle"] {
+                let mut owner = session(2);
+                owner.status = status.into();
+                let mut child = session(3);
+                child.status = SESSION_RUNNING.into();
+                child.controller = "another-controller".into();
+                child.parent = Some(ev_protocol::Parent {
+                    session: owner.id.clone(),
+                    machine: "mac".into(),
+                    call: "call".into(),
+                });
+                let mut machines = listing(std::iter::once(owner));
+                let mut peer = listing(std::iter::once(child)).remove(0);
+                peer.server.machine = "peer".into();
+                machines.push(peer);
+                root.machines = Ok(machines);
+                let targets: Vec<_> = root
+                    .archive_tree(&key)
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .collect();
+                if status == SESSION_CLOSED {
+                    assert_eq!(
+                        targets,
+                        vec![key.clone()],
+                        "retry must not archive or claim active children"
+                    );
+                } else {
+                    assert_eq!(
+                        targets.len(),
+                        2,
+                        "ordinary archive still stops its subagent tree"
+                    );
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn archive_cleanup_menu_follows_folded_lifecycle(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(150)), cx));
+        root.update(cx, |root, _| {
+            let key = ("mac".into(), format!("{:032x}", 2));
+            for keep_workspace in [false, true] {
+                for complete in [false, true] {
+                    let mut s = session(2);
+                    s.status = SESSION_CLOSED.into();
+                    s.workspace = Some(ev_protocol::WorkspaceIntent::default());
+                    s.archive = Some(ev_client::Archive {
+                        keep_workspace,
+                        complete,
+                    });
+                    let actions: Vec<_> = root
+                        .menu_actions(&key, &s)
+                        .into_iter()
+                        .flatten()
+                        .map(|(act, _, _, _)| act)
+                        .collect();
+                    for act in [Act::Archive, Act::KeepWorkspace, Act::DiscardWorkspace] {
+                        assert_eq!(
+                            actions.contains(&act),
+                            !complete,
+                            "{act:?}: keep={keep_workspace}, complete={complete}"
+                        );
+                    }
+                }
+            }
+        });
+    }
 
     struct CardView(Entity<Root>);
 

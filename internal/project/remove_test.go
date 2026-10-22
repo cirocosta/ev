@@ -174,8 +174,15 @@ func TestRemovePartialRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	started, err := restarted.RemovalStarted(ctx, w, recipe)
+	if err != nil || !started {
+		t.Fatalf("partial removal receipt: %v, %v", started, err)
+	}
 	bad := *w
 	bad.RequestHash = "different"
+	if _, err := restarted.RemovalStarted(ctx, &bad, recipe); err == nil {
+		t.Fatal("receipt inspection accepted wrong ownership")
+	}
 	if err := restarted.Remove(ctx, &bad, recipe, true); err == nil {
 		t.Fatal("receipt tamper accepted")
 	}

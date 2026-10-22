@@ -7,7 +7,7 @@ import (
 	"github.com/cirocosta/ev/internal/project"
 )
 
-// DeleteRequest permanently removes archived history and optionally its workspace.
+// DeleteRequest removes archived history. Legacy workspace flags are ignored.
 type DeleteRequest struct {
 	Workspace bool `json:"workspace"`
 	Force     bool `json:"force"`

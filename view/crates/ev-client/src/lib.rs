@@ -182,6 +182,13 @@ pub const SESSION_CLOSED: &str = "closed";
 // the label state of a session that cannot go on without the reader.
 pub const LABEL_BLOCKED: &str = "blocked";
 
+/// The folded archive workspace disposition.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Archive {
+    pub keep_workspace: bool,
+    pub complete: bool,
+}
+
 /// One entry of `GET /v1/sessions`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInfo {
@@ -194,6 +201,9 @@ pub struct SessionInfo {
     pub workspace: Option<ev_protocol::WorkspaceIntent>,
     #[serde(default)]
     pub provisioning: Option<ev_protocol::WorkspaceState>,
+    /// Absent on legacy archives, whose cleanup can still be retried.
+    #[serde(default)]
+    pub archive: Option<Archive>,
     pub id: String,
     pub cwd: String,
     #[serde(default)]
@@ -767,7 +777,7 @@ impl Client {
         )
     }
 
-    /// Permanently removes an archived session, optionally its managed workspace.
+    /// Permanently removes archived history. Legacy workspace flags are ignored.
     pub fn delete_session(&self, session: &str, workspace: bool, force: bool) -> Result<(), Error> {
         #[derive(Serialize)]
         struct Body {
@@ -782,8 +792,34 @@ impl Client {
 
     /// Ends a session: its turn stops and it takes no more input.
     pub fn close(&self, session: &str) -> Result<(), Error> {
-        self.post_bytes(&format!("/v1/sessions/{session}/close"), b"")
-            .map(drop)
+        self.archive(session, false, false)
+    }
+
+    /// Archives history and handles only ev-managed owner workspaces.
+    pub fn archive(&self, session: &str, keep_workspace: bool, force: bool) -> Result<(), Error> {
+        #[derive(Serialize)]
+        struct Body {
+            keep_workspace: bool,
+            force: bool,
+        }
+        if !self
+            .info()?
+            .capabilities
+            .iter()
+            .any(|c| c == "session-archive")
+        {
+            return Err(Error::Invalid(
+                "Upgrade the executing server to archive sessions and handle workspace cleanup."
+                    .into(),
+            ));
+        }
+        self.post(
+            &format!("/v1/sessions/{session}/close"),
+            &Body {
+                keep_workspace,
+                force,
+            },
+        )
     }
 
     /// Stops a turn, if it still runs.
@@ -1453,6 +1489,130 @@ mod tests {
     }
 
     #[test]
+    fn archive_posts_explicit_keep_and_force_without_claiming_control() {
+        use std::io::{BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut info, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(info.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("GET /v1/info "));
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let reply = r#"{"api":7,"capabilities":["session-archive"]}"#;
+            write!(
+                info,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            drop(reader);
+            drop(info);
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+            (head, body)
+        });
+        let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
+        client.archive("session-1", true, false).unwrap();
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /v1/sessions/session-1/close HTTP/1.1\r\n"));
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("x-ev-client: viewer\r\n")
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"keep_workspace": true, "force": false})
+        );
+    }
+
+    #[test]
+    fn archive_discard_requires_explicit_force() {
+        use std::io::{BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut info, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(info.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("GET /v1/info "));
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let reply = r#"{"api":7,"capabilities":["session-archive"]}"#;
+            write!(
+                info,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            drop(reader);
+            drop(info);
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+            (head, body)
+        });
+        let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
+        client.archive("session-1", false, true).unwrap();
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /v1/sessions/session-1/close HTTP/1.1\r\n"));
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("x-ev-client: viewer\r\n")
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"keep_workspace": false, "force": true})
+        );
+    }
+
+    #[test]
     fn parses_tailnet_urls() {
         let c = Client::from_url("http://100.70.24.49:7448/", "x").unwrap();
         assert_eq!(c.endpoint(), &Endpoint::Tcp("100.70.24.49:7448".into()));
@@ -1606,6 +1766,26 @@ mod tests {
             ..MetaChange::default()
         };
         assert_eq!(serde_json::to_string(&change).unwrap(), r#"{"title":""}"#);
+    }
+
+    #[test]
+    fn decodes_archive_lifecycle_and_legacy_absence() {
+        for archive in [
+            serde_json::Value::Null,
+            serde_json::json!({"keep_workspace": false, "complete": false}),
+            serde_json::json!({"keep_workspace": false, "complete": true}),
+            serde_json::json!({"keep_workspace": true, "complete": true}),
+        ] {
+            let mut raw = serde_json::json!({
+                "id": "a", "cwd": "/w", "status": "closed",
+                "updated": "2026-10-19T10:00:00Z"
+            });
+            if !archive.is_null() {
+                raw["archive"] = archive.clone();
+            }
+            let session: SessionInfo = serde_json::from_value(raw).unwrap();
+            assert_eq!(session.archive, serde_json::from_value(archive).unwrap());
+        }
     }
 
     #[test]
