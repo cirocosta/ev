@@ -73,6 +73,7 @@ func (c *chatCallState) value() ToolCall {
 
 type chatStream struct {
 	provider         string
+	auth             ChatAuth
 	model            string
 	stream           Stream
 	text             strings.Builder
@@ -111,6 +112,7 @@ func (s *chatStream) consume(data []byte) (bool, error) {
 			provider: s.provider,
 			code:     string(chunk.Error.Code),
 			message:  chunk.Error.Message,
+			hint:     s.auth.hintFromCode(string(chunk.Error.Code), chunk.Error.Message),
 		}
 	}
 	if chunk.Usage != nil {
