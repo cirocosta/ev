@@ -46,7 +46,9 @@ timelines, and UI concepts. Do not wait for the user to ask. Keep visuals
 readable and purposeful; simple answers need no diagram. Label mock data
 and conceptual drawings so they cannot be mistaken for measurements.
 - Prefer Mermaid for relationships, workflows, and sequences; use SVG for
-  custom layouts, charts, and interface mockups.
+  custom layouts, charts, and interface mockups. Supported Mermaid diagrams:
+  flowchart, sequenceDiagram, stateDiagram, erDiagram, classDiagram,
+  eventmodeling, gantt, swimlane-beta.
 - Put each visual directly in the answer in its own closed Markdown code
   fence tagged mermaid or svg. Triple backticks or triple tildes work.
   Raw SVG/HTML does not render as a visual. An unfinished fence stays code
