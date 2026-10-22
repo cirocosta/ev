@@ -4,47 +4,44 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
+	"syscall"
 	"time"
 )
 
-const maxAttempts = 3
+const maxAttempts = 5
 
 // errCredentialsRefreshed permits a counted retry after successful auth repair.
 var errCredentialsRefreshed = errors.New("Codex credentials refreshed; retry the request")
 
-// retryBackoff is the first retry delay; it doubles per attempt. tests
-// shorten it.
-var retryBackoff = time.Second
+// retryBackoff doubles per retry with 10% jitter to spread simultaneous retries.
+// tests shorten it.
+var retryBackoff = 200 * time.Millisecond
 
-// retryDelay reports whether a failed attempt that produced no output may
-// be retried and how long to wait first. refresh retries at once with new
-// credentials. failures after a request may have reached the provider are
-// retried only when the provider says so.
+// retryDelay only applies before output. a lost response may duplicate provider
+// computation, but cannot replay output or execute a tool twice. the caller
+// checks its context: a transport timeout can leave that context live.
 func retryDelay(attempt int, err error, refresh bool) (time.Duration, bool) {
-	if err == nil || attempt >= maxAttempts {
+	if err == nil || attempt >= maxAttempts || errors.Is(err, context.Canceled) ||
+		errors.Is(err, ErrContextLimit) {
 		return 0, false
 	}
 	if refresh {
 		return 0, true
 	}
-	backoff := retryBackoff << (attempt - 1)
+	backoff := time.Duration(float64(retryBackoff<<(attempt-1)) * (0.9 + 0.2*rand.Float64()))
 	var fault *apiError
 	if !errors.As(err, &fault) {
-		var dial *net.OpError
-		return backoff, errors.As(err, &dial) && dial.Op == "dial"
+		return backoff, retryTransport(err)
 	}
 	if fault.status == 0 {
 		return backoff, retryStatuslessCode(fault.code)
 	}
-	switch fault.status {
-	case http.StatusTooManyRequests,
-		http.StatusBadGateway,
-		http.StatusServiceUnavailable,
-		http.StatusGatewayTimeout:
-	default:
+	if fault.status != http.StatusTooManyRequests && (fault.status < 500 || fault.status > 599) {
 		return 0, false
 	}
 	seconds, parseErr := strconv.Atoi(fault.retryAfter)
@@ -64,6 +61,37 @@ func retryStatuslessCode(code string) bool {
 	}
 	n, err := strconv.Atoi(code)
 	return err == nil && (n == http.StatusTooManyRequests || n >= 500)
+}
+
+func retryTransport(err error) bool {
+	// these wrappers implement net.Error even for permanent configuration or
+	// certificate errors. classify their causes instead.
+	var request *url.Error
+	if errors.As(err, &request) {
+		err = request.Err
+	}
+	var op *net.OpError
+	if errors.As(err, &op) {
+		err = op.Err
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return dns.IsTimeout || dns.IsTemporary
+	}
+	var network net.Error
+	if errors.As(err, &network) && network.Timeout() {
+		return true
+	}
+	for _, transient := range []error{
+		io.EOF, io.ErrUnexpectedEOF, errStreamRead,
+		syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ECONNABORTED,
+		syscall.EPIPE, syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.ETIMEDOUT,
+	} {
+		if errors.Is(err, transient) {
+			return true
+		}
+	}
+	return false
 }
 
 func waitRetry(ctx context.Context, delay time.Duration) error {

@@ -114,7 +114,7 @@ func (c *Codex) complete(
 		refresh = !refreshed && unauthorized(err)
 		refreshed = refreshed || refresh
 		delay, retry := retryDelay(attempt, err, refresh)
-		if observed || !retry {
+		if observed || ctx.Err() != nil || !retry {
 			stats.FirstOutput = response.Stats.FirstOutput
 			response.Stats = stats
 			return response, err
