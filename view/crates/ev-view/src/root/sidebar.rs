@@ -2,12 +2,15 @@
 //! the cluster of machines, laid out as plain values that its list draws
 //! only while in view, in an order that background activity cannot change.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
+use std::rc::Rc;
 
 use ev_client::SessionInfo;
-use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
+use gpui::{
+    AnyElement, Context, ListOffset, ParentElement, SharedString, Styled, div, list, prelude::*, px,
+};
 
 use super::Root;
 use super::empty::Facts;
@@ -422,13 +425,13 @@ impl Root {
         at: &Located,
         out: &mut Vec<SideRow>,
     ) {
-        let labels = super::listing::workspace_labels(members);
+        let labels = self.workspace_labels(&archive, members, at);
         let live = || members.iter().copied().filter(|e| !archived(e.1));
         let mut live_count = 0;
         for entry in live() {
             live_count += 1;
             let row = self.session_tree(entry, children, indent, at, out);
-            Self::set_workspace_label(row, entry, &labels, out);
+            Self::set_workspace_label(row, entry, labels.as_deref(), out);
         }
         let gone = members.len() - live_count;
         if gone == 0 {
@@ -450,21 +453,53 @@ impl Root {
         if live_count == 0 || shown {
             for entry in members.iter().copied().filter(|e| archived(e.1)) {
                 let row = self.session_tree(entry, children, indent, at, out);
-                Self::set_workspace_label(row, entry, &labels, out);
+                Self::set_workspace_label(row, entry, labels.as_deref(), out);
             }
         }
+    }
+
+    /// A group's workspace labels, worked out once per listing: the rows
+    /// are built on every frame, the labels change only with the listing.
+    fn workspace_labels(
+        &self,
+        group: &Archive,
+        members: &[Entry],
+        at: &Located,
+    ) -> Option<Rc<WorkspaceLabels>> {
+        // most groups share one directory: no labels, nothing to keep.
+        if let Some((_, first)) = members.first()
+            && members.iter().all(|(_, s)| s.cwd == first.cwd)
+        {
+            return None;
+        }
+        let mut cache = self.workspace_labels.borrow_mut();
+        if cache.0 != at.0 {
+            *cache = (at.0.clone(), HashMap::new());
+        }
+        if let Some(labels) = cache.1.get(group) {
+            return Some(labels.clone());
+        }
+        let labels: Rc<WorkspaceLabels> = Rc::new(
+            super::listing::workspace_labels(members)
+                .into_iter()
+                .filter(|(_, label)| !label.is_empty())
+                .map(|((_, id), label)| (id, SharedString::from(label)))
+                .collect(),
+        );
+        cache.1.insert(group.clone(), labels.clone());
+        Some(labels)
     }
 
     fn set_workspace_label(
         row: usize,
         entry: Entry,
-        labels: &std::collections::HashMap<(String, String), String>,
+        labels: Option<&WorkspaceLabels>,
         out: &mut [SideRow],
     ) {
-        if labels.is_empty() {
+        let Some(labels) = labels else {
             return;
-        }
-        let Some(label) = labels.get(&(entry.0.to_string(), entry.1.id.clone())) else {
+        };
+        let Some(label) = labels.get(entry.1.id.as_str()) else {
             return;
         };
         if let Some(SideRow {
@@ -472,7 +507,7 @@ impl Root {
             ..
         }) = out.get_mut(row)
         {
-            workspace.clone_from(label);
+            *workspace = label.clone();
         }
     }
 
@@ -503,7 +538,7 @@ impl Root {
             indent,
             Side::Session {
                 at: at.of(entry),
-                workspace: String::new(),
+                workspace: SharedString::default(),
                 kids: mine.len(),
                 unfolded,
                 parent_gone: false,
@@ -518,7 +553,7 @@ impl Root {
                     indent + ROW_INSET + 14.,
                     Side::Session {
                         at: at.of(child),
-                        workspace: String::new(),
+                        workspace: SharedString::default(),
                         kids: 0,
                         unfolded: false,
                         parent_gone: gone,
@@ -641,7 +676,7 @@ pub(super) enum Side {
     },
     Session {
         at: At,
-        workspace: String,
+        workspace: SharedString,
         kids: usize,
         unfolded: bool,
         parent_gone: bool,
@@ -715,6 +750,16 @@ pub(super) type At = (usize, usize);
 
 /// Where each listed session is: the address range of each machine's
 /// listing, so a session's place follows from its address.
+/// A group's workspace labels by session id; ids are random enough not
+/// to collide across machines.
+pub(super) type WorkspaceLabels = HashMap<String, SharedString>;
+
+/// The workspace labels of each group, for the listing at these addresses.
+pub(super) type LabelCache = (
+    Vec<std::ops::Range<*const SessionInfo>>,
+    HashMap<Archive, Rc<WorkspaceLabels>>,
+);
+
 pub(super) struct Located(Vec<std::ops::Range<*const SessionInfo>>);
 
 impl Located {

@@ -462,7 +462,7 @@ impl Root {
     pub(super) fn session_row(
         &self,
         entry: Entry,
-        workspace: &str,
+        workspace: &gpui::SharedString,
         fold: (usize, bool),
         parent_gone: bool,
         now: ev_protocol::Time,
@@ -554,7 +554,7 @@ impl Root {
                     .flex_none()
                     .text_xs()
                     .text_color(theme::faint())
-                    .child(workspace.to_owned())
+                    .child(workspace.clone())
             }))
             .children(voice)
             .child(div().flex_1())
