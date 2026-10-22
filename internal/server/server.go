@@ -279,6 +279,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/project-sessions", h.createProject)
 	mux.HandleFunc("POST /v1/sessions", h.create)
 	mux.HandleFunc("POST /v1/sessions/{id}/fork", h.fork)
+	mux.HandleFunc("POST /v1/sessions/{id}/side-question", h.sideQuestion)
 	mux.HandleFunc("GET /v1/sessions", h.list)
 	mux.HandleFunc("GET /v1/sessions/{id}/events", h.events)
 	mux.HandleFunc("GET /v1/sessions/{id}/changes", h.changes)
@@ -386,6 +387,7 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 	capabilities := []string{
 		"session-delete",
 		"session-fork",
+		"side-questions",
 		"workspace-files",
 		"mcp",
 		"general-sessions",
@@ -917,7 +919,7 @@ func classify(err error) (int, string) {
 		return http.StatusConflict, CodeSimilar
 	case errors.Is(err, session.ErrConflict):
 		return http.StatusConflict, "conflict"
-	case errors.Is(err, session.ErrBusy):
+	case errors.Is(err, session.ErrBusy), errors.Is(err, session.ErrSideBusy):
 		return http.StatusConflict, "busy"
 	case errors.Is(err, session.ErrNotController):
 		return http.StatusConflict, CodeNotController

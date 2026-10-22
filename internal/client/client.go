@@ -50,6 +50,8 @@ type Client struct {
 	// stream has no overall timeout, for event streams; only its headers
 	// must arrive in time.
 	stream *http.Client
+	// side waits for a bounded model answer beyond the ordinary API deadline.
+	side *http.Client
 }
 
 // Socket returns a client of the server on the local socket at path,
@@ -79,6 +81,8 @@ func Remote(rawURL, token, id string) (*Client, error) {
 func newClient(base, token, id string, transport *http.Transport) *Client {
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	transport.ResponseHeaderTimeout = headerTimeout
+	sideTransport := transport.Clone()
+	sideTransport.ResponseHeaderTimeout = 2 * time.Minute
 	return &Client{
 		base:  base,
 		token: token,
@@ -89,6 +93,11 @@ func newClient(base, token, id string, transport *http.Transport) *Client {
 			CheckRedirect: noRedirect,
 		},
 		stream: &http.Client{Transport: transport, CheckRedirect: noRedirect},
+		side: &http.Client{
+			Transport:     sideTransport,
+			Timeout:       2 * time.Minute,
+			CheckRedirect: noRedirect,
+		},
 	}
 }
 
@@ -218,11 +227,20 @@ func (c *Client) Shutdown(ctx context.Context) error {
 }
 
 func (c *Client) call(ctx context.Context, method, path string, body, out any) error {
+	return c.callWith(ctx, c.http, method, path, body, out)
+}
+
+func (c *Client) callWith(
+	ctx context.Context,
+	client *http.Client,
+	method, path string,
+	body, out any,
+) error {
 	request, err := c.request(ctx, method, path, body)
 	if err != nil {
 		return err
 	}
-	response, err := c.http.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return err
 	}

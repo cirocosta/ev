@@ -186,6 +186,12 @@ In a session:
 Commands: `/new`, `/resume [ID]`, `/close`, `/quit`, `/help`.
 `/provider NAME [MODEL]`, `/model NAME`, and `/effort LEVEL` change
 settings from the next turn on.
+In the terminal, `/btw QUESTION` asks a side question from recorded context
+while the main task continues. It works with `codex` and `ai-model-router`,
+uses no tools, and leaves the question and answer out of the session log.
+One side question can run per session. It times out after 90 seconds;
+detaching or closing the session cancels it. Its usage is returned separately
+from the main turn's usage.
 `/plan` focuses the session on an editable plan document; `/plan off`
 returns to normal work (see [Planning](#planning)).
 `/goal OBJECTIVE` keeps the session working toward an objective (see
@@ -203,6 +209,12 @@ ev stop                    # stop the local server
 
 `--permissions ask` asks before each command, write, and edit. The
 default, `full-access`, does not ask.
+
+For native providers, steering waits for started tool calls to finish,
+then skips calls that have not started so the model can reconsider them
+with the new input. Parallel reads stop admitting new calls when steering
+waits. Completed effects keep their actual results. Tab keeps input queued
+for a later turn.
 
 ## Browser
 
