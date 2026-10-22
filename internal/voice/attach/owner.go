@@ -41,6 +41,8 @@ type Config struct {
 	Machines func(ctx context.Context) ([]server.Machine, error)
 	// Tokens authenticate the subscription voice service.
 	Tokens realtime.TokenSource
+	// Resolve selects credentials and voice on the attachment worker.
+	Resolve func() (realtime.TokenSource, string, error)
 	// Voice names the voice model's voice; empty for the default.
 	Voice string
 	// Audio selects native devices or test sources.
@@ -219,10 +221,12 @@ func (o *Owner) dropLocked(ch chan any) {
 	}
 }
 
-// setLocked changes the state, keeping the voice name, and tells every
-// client.
+// setLocked changes the state, preserving an omitted voice, and tells every client.
 func (o *Owner) setLocked(s voice.State) {
-	s.Voice, s.Source = o.state.Voice, o.state.Source
+	if s.Voice == "" {
+		s.Voice = o.state.Voice
+	}
+	s.Source = o.state.Source
 	if s == o.state {
 		return
 	}

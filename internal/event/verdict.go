@@ -7,6 +7,7 @@ import "time"
 // shows the asked work complete. A routine writes verdicts; the log never
 // holds them.
 type Verdict struct {
+	Provider string `json:"provider,omitzero"`
 	// Turn is the audited turn and Ended when it ended.
 	Turn  string    `json:"turn"`
 	Ended time.Time `json:"ended"`

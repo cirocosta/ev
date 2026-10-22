@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/project"
 	"github.com/cirocosta/ev/internal/session"
 )
@@ -29,7 +30,7 @@ type ProjectFrame struct {
 }
 
 // ProjectCreateRequest keeps the exact raw request stable across retries.
-// Settings are resolved by the client once, never overlaid on a persisted retry.
+// Initial defaults are resolved only before the first journal event.
 type ProjectCreateRequest struct {
 	session.ProjectRequest
 	Env []string `json:"env,omitzero"`
@@ -95,12 +96,11 @@ func (h *handler) createProject(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, CodeInvalid, errors.New("trailing project request data"))
 		return
 	}
-	if p := request.Settings.Provider; p != "" {
-		if _, err := h.catalog().listed(p); err != nil {
-			fail(w, 400, CodeInvalid, err)
-			return
-		}
+	rawSettings := request.Settings
+	request.ResolveSettings = func() (event.Settings, error) {
+		return h.projectDefaults(rawSettings)
 	}
+
 	// the manager bounds provisioning; a client that leaves cancels it.
 	ctx := r.Context()
 	env := os.Environ()
@@ -177,4 +177,28 @@ func sendProjectFrame(w http.ResponseWriter, frame ProjectFrame) bool {
 		return false
 	}
 	return controller.Flush() == nil
+}
+
+// projectDefaults resolves choices only for a new project journal.
+func (h *handler) projectDefaults(raw event.Settings) (event.Settings, error) {
+	catalog, err := h.currentCatalog()
+	if err != nil {
+		return raw, errors.New("provider configuration unavailable; check Settings > Providers")
+	}
+	defaults, err := h.currentDefaults()
+	if err != nil {
+		return raw, errors.New("provider defaults unavailable; check Settings > Defaults")
+	}
+	settings, err := catalog.Select(defaults, raw.Provider, raw.Model)
+	if err != nil {
+		return raw, err
+	}
+	raw.Provider, raw.Model = settings.Provider, settings.Model
+	if raw.Effort == "" {
+		raw.Effort = defaults.Effort
+	}
+	if raw.Permissions == "" {
+		raw.Permissions = defaults.Permissions
+	}
+	return raw, nil
 }

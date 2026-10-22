@@ -117,7 +117,7 @@ func TestAGoalPausesForTheReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed := awaitGoal(t, s, sub, event.GoalPause)
-	if !strings.Contains(failed.Reason, "Jev could not judge the turn: no key") {
+	if !strings.Contains(failed.Reason, "The completion auditor could not judge the turn: no key") {
 		t.Errorf("unavailable: %+v", failed)
 	}
 	if err := s.Goal("a", event.GoalChange{Action: event.GoalClear}); err != nil {
@@ -158,5 +158,75 @@ func TestGoalsNeedJevAndControl(t *testing.T) {
 	}
 	if err := s.Goal("a", event.GoalChange{Action: "fly"}); err == nil {
 		t.Error("an unknown action")
+	}
+}
+
+func TestGoalAuditAvailabilityOutsideLock(t *testing.T) {
+	h := newHarness(t, say("done"))
+	h.manager.deps.AuditGoal = (&auditor{}).audit
+	s := h.create(event.FullAccess)
+	available := false
+	calls := 0
+	h.manager.deps.AuditAvailable = func() bool {
+		calls++
+		if !s.mu.TryLock() {
+			t.Error("availability callback holds session lock")
+			return false
+		}
+		s.mu.Unlock()
+		return available
+	}
+	change := event.GoalChange{Action: event.GoalSet, Objective: "work"}
+	if err := s.Goal("a", change); !errors.Is(err, ErrNoAuditor) {
+		t.Fatalf("disabled: %v", err)
+	}
+	if s.Info().Goal != nil {
+		t.Fatal("disabled goal recorded")
+	}
+	available = true
+	if err := s.Goal("a", change); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("availability calls: %d", calls)
+	}
+}
+
+func TestGoalResumeRequiresAvailableAuditor(t *testing.T) {
+	h := newHarness(t, say("one"), say("unexpected"))
+	h.manager.deps.AuditGoal = (&auditor{verdicts: []string{event.VerdictNotDone}}).audit
+	s := h.create(event.FullAccess)
+	sub := subscribe(t, s)
+	if err := s.Goal(
+		"a",
+		event.GoalChange{Action: event.GoalSet, Objective: "work", Budget: 1},
+	); err != nil {
+		t.Fatal(err)
+	}
+	awaitGoal(t, s, sub, event.GoalAudit)
+	h.manager.deps.AuditAvailable = func() bool {
+		if !s.mu.TryLock() {
+			t.Error("availability callback holds session lock")
+			return false
+		}
+		s.mu.Unlock()
+		return false
+	}
+	s.mu.Lock()
+	before := len(s.events)
+	s.mu.Unlock()
+	if err := s.Goal(
+		"a",
+		event.GoalChange{Action: event.GoalResume},
+	); !errors.Is(
+		err,
+		ErrNoAuditor,
+	) {
+		t.Errorf("resume: %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.events) != before || s.state.Turn != "" {
+		t.Error("disabled resume recorded input or started turn")
 	}
 }

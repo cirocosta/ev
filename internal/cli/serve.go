@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/cirocosta/ev/internal/memory"
 	"github.com/cirocosta/ev/internal/notify"
 	"github.com/cirocosta/ev/internal/project"
+	"github.com/cirocosta/ev/internal/providerconfig"
 	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
@@ -88,10 +88,8 @@ func (a *app) serverConfig(
 	dir string,
 	daemon *tailnet.Daemon,
 ) (server.Config, []*routine.Scheduler, error) {
-	codex := a.codex()
-	settings := a.paths.routines(a.io.Getenv)
-	offered := a.providers(codex, settings.Model)
-	defaults, err := resolve(offered, a.paths.defaults(a.io.Getenv))
+	services := a.serviceStore()
+	defaults, err := a.serviceDefaults(services)
 	if err != nil {
 		return server.Config{}, nil, err
 	}
@@ -100,14 +98,21 @@ func (a *app) serverConfig(
 	if err != nil {
 		return server.Config{}, nil, err
 	}
-	jev, audits := a.audits(settings, results)
-	var auditGoal session.GoalAuditor
-	if audits != nil {
-		audits.Done = func(r routine.Result) { center.Changed(r.Target) }
-		auditGoal = jev.AuditGoal
+	jev, audits := a.serviceAuditScheduler(services, results)
+	audits.Done = func(r routine.Result) { center.Changed(r.Target) }
+	hooks := sessionHooks{
+		changed: changed(center, audits),
+		auditGoal: func(ctx context.Context, events []event.Event, goal event.GoalState) (*event.Verdict, error) {
+			return audits.CheckGoal(
+				ctx,
+				func(ctx context.Context) (*event.Verdict, error) { return jev.AuditGoal(ctx, events, goal) },
+			)
+		},
+		auditAvailable: func() bool { return serviceAudits(services) },
 	}
-	hooks := sessionHooks{changed: changed(center, audits), auditGoal: auditGoal}
-	manager, store, err := a.manager(runtimes(offered), daemon, hooks)
+	manager, store, err := a.manager(func(s event.Settings) (agent.Runtime, error) {
+		return a.serviceRuntime(services, s)
+	}, daemon, hooks)
 	if err != nil {
 		return server.Config{}, nil, err
 	}
@@ -116,27 +121,24 @@ func (a *app) serverConfig(
 	if err != nil {
 		return server.Config{}, nil, err
 	}
-	runs, user := a.userRoutines(jobs, results, manager, defaults)
+	runs, user := a.userRoutines(jobs, results, manager, func() (event.Settings, error) {
+		return a.serviceDefaults(services)
+	})
 	config := server.Config{
 		MCPDir: a.paths.ConfigDir, MCPGetenv: a.io.Getenv,
 		ProjectSettings: filepath.Join(a.paths.ConfigDir, "settings.json"),
 		Sessions:        manager, Defaults: defaults, Dir: dir, Build: a.build,
-		Results:       results,
-		Memory:        store,
-		Providers:     catalog(offered, defaults),
-		Notifications: center,
-		Audits:        audits != nil,
-		Routines:      &server.RoutinesConfig{Jobs: jobs, Runs: runs, Wake: user.Wake},
-		Voice:         a.voiceOwner(manager, results),
+		Results:          results,
+		Memory:           store,
+		ProviderSettings: services,
+		CurrentDefaults:  func() (event.Settings, error) { return a.serviceDefaults(services) },
+		CurrentProviders: func() ([]server.Provider, error) { return a.serviceCatalog(services) },
+		CurrentAudits:    func() bool { return serviceAudits(services) },
+		Notifications:    center,
+		Routines:         &server.RoutinesConfig{Jobs: jobs, Runs: runs, Wake: user.Wake},
+		Voice:            a.voiceOwner(manager, results, services),
 	}
-	background := a.schedulers(
-		settings,
-		results,
-		routineProviders(offered, settings.Provider),
-		audits,
-		store,
-		manager,
-	)
+	background := []*routine.Scheduler{a.serviceLabels(services, results, store, manager), audits}
 	config.Labels = refreshableLabels(center, background)
 	watchProposals(center, store, background)
 	return config, append(background, user), nil
@@ -149,13 +151,17 @@ func (a *app) userRoutines(
 	jobs *routine.Jobs,
 	results *routine.Store,
 	manager *session.Manager,
-	defaults event.Settings,
+	defaults func() (event.Settings, error),
 ) (*routine.Runs, *routine.Scheduler) {
 	runs := &routine.Runs{
 		Jobs:  jobs,
 		Store: results,
 		Start: func(_ context.Context, job routine.Job) (string, error) {
-			return startRun(manager, defaults, job)
+			settings, err := defaults()
+			if err != nil {
+				return "", err
+			}
+			return startRun(manager, settings, job)
 		},
 	}
 	return runs, &routine.Scheduler{
@@ -194,8 +200,9 @@ func startRun(manager *session.Manager, defaults event.Settings, job routine.Job
 // sessionHooks are what sessions call back into: the notifications'
 // note of each change, and Jev's audit of a goal's turns.
 type sessionHooks struct {
-	changed   func(id, kind string)
-	auditGoal session.GoalAuditor
+	changed        func(id, kind string)
+	auditGoal      session.GoalAuditor
+	auditAvailable func() bool
 }
 
 func (a *app) manager(
@@ -224,10 +231,11 @@ func (a *app) manager(
 		Subagents: subagent.New(a.paths.socket()),
 		Tailnet:   daemon.Available,
 
-		Annotations: a.paths.annotations(a.io.Getenv),
-		Memory:      store,
-		Changed:     hooks.changed,
-		AuditGoal:   hooks.auditGoal,
+		Annotations:    a.paths.annotations(a.io.Getenv),
+		Memory:         store,
+		Changed:        hooks.changed,
+		AuditGoal:      hooks.auditGoal,
+		AuditAvailable: hooks.auditAvailable,
 	})
 	return manager, store, err
 }
@@ -365,62 +373,33 @@ func (a *app) report(err error) {
 	_, _ = fmt.Fprintf(a.io.Err, "ev: %v\n", err)
 }
 
-// audits is the scheduler of Jev's completion audits, or nil when they
-// are off. It has a budget of its own, so labels never wait for it.
-func (a *app) audits(settings routines, results *routine.Store) (*routine.Jev, *routine.Scheduler) {
-	if !settings.Jev.On {
-		return nil, nil
-	}
-	keyFile := settings.Jev.KeyFile
+// serviceAuditScheduler stays installed so enabling audits needs no restart.
+func (a *app) serviceAuditScheduler(
+	settings *providerconfig.Store,
+	results *routine.Store,
+) (*routine.Jev, *routine.Scheduler) {
 	jev := &routine.Jev{
-		Dir:   a.paths.sessions(),
-		Key:   func() (string, error) { return routine.ReadKey(keyFile) },
-		Since: 6 * time.Hour,
+		Dir: a.paths.sessions(), Since: 6 * time.Hour,
+		Resolve: func() (routine.Auditor, error) { return serviceAuditor(settings) },
 	}
 	return jev, &routine.Scheduler{
-		Routines: []routine.Routine{jev},
-		Store:    results,
-		Every:    30 * time.Second,
-		Retry:    30 * time.Minute,
-		Budget:   settings.Jev.Budget,
-		Report:   a.report,
+		Routines: []routine.Routine{jev}, Store: results,
+		Every: 30 * time.Second, Retry: 30 * time.Minute,
+		Policy: servicePolicy(settings, "decisions"), Report: a.report,
 	}
 }
 
-// schedulers are the background routines: labels, and Jev's audits when
-// they are on; none when routines are off.
-func (a *app) schedulers(
-	settings routines,
+// serviceLabels shares a text provider for labels and memory consolidation,
+// not an agent runtime or the work model.
+func (a *app) serviceLabels(
+	settings *providerconfig.Store,
 	results *routine.Store,
-	providers func(event.Settings) (llm.Provider, error),
-	audits *routine.Scheduler,
-	store *memory.Store,
-	manager *session.Manager,
-) []*routine.Scheduler {
-	if settings.Off {
-		return nil
-	}
-	out := []*routine.Scheduler{a.labels(settings, results, providers, store, manager)}
-	if audits != nil {
-		out = append(out, audits)
-	}
-	return out
-}
-
-// labels runs the label routine, and memory's consolidation when the
-// server keeps memory.
-func (a *app) labels(
-	settings routines,
-	results *routine.Store,
-	providers func(event.Settings) (llm.Provider, error),
 	store *memory.Store,
 	manager *session.Manager,
 ) *routine.Scheduler {
 	label := &routine.Label{
 		Sessions: manager,
-		Provider: func() (llm.Provider, error) {
-			return providers(event.Settings{Model: settings.Model, Effort: "low"})
-		},
+		Provider: func() (llm.Provider, error) { return a.backgroundProvider(settings) },
 	}
 	routines := []routine.Routine{label}
 	if store != nil {
@@ -436,7 +415,7 @@ func (a *app) labels(
 		Every:    30 * time.Second,
 		Wait:     2 * time.Minute,
 		Retry:    30 * time.Minute,
-		Budget:   settings.Budget,
+		Policy:   servicePolicy(settings, "background"),
 		Report:   a.report,
 	}
 }
@@ -448,34 +427,6 @@ func loadedFacts(manager *session.Manager) []routine.SessionFacts {
 		out = append(out, routine.SessionFacts{ID: s.ID, Project: s.Project, Facts: s.Facts})
 	}
 	return out
-}
-
-// codex returns a factory of Codex model providers, one per settings.
-func (a *app) codex() func(event.Settings) (llm.Provider, error) {
-	var (
-		mu    sync.Mutex
-		cache = make(map[event.Settings]llm.Provider)
-	)
-	return func(settings event.Settings) (llm.Provider, error) {
-		key := event.Settings{Model: settings.Model, Effort: settings.Effort}
-		mu.Lock()
-		defer mu.Unlock()
-		if p, ok := cache[key]; ok {
-			return p, nil
-		}
-		p, err := llm.NewCodex(llm.CodexConfig{
-			Model:     settings.Model,
-			Effort:    settings.Effort,
-			Home:      a.paths.ConfigDir,
-			CodexHome: a.paths.CodexHome,
-			Version:   a.version,
-		})
-		if err != nil {
-			return nil, err
-		}
-		cache[key] = p
-		return p, nil
-	}
 }
 
 func (a *app) stop(ctx context.Context, args []string) error {

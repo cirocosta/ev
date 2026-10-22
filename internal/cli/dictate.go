@@ -15,6 +15,9 @@ func (a *app) dictate(ctx context.Context, args []string) error {
 	if !slices.Equal(args, []string{"--stdio"}) {
 		return errors.New("dictation is started by ev-view; hold left Option-Space in its composer")
 	}
+	if _, err := serviceAudio(a.serviceStore(), "dictation"); err != nil {
+		return err
+	}
 	// EV_VOICE_INPUT plays a WAV file instead of the microphone, and
 	// EV_DICTATION_URL names a loopback fake service, as voice tests do.
 	client := &transcription.Client{

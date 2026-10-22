@@ -7,11 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/project"
+	"github.com/cirocosta/ev/internal/session"
 )
 
 func TestProjectCatalogCapabilities(t *testing.T) {
@@ -125,4 +130,87 @@ func TestProjectRequestRejectsMalformedInputBeforeProvisioning(t *testing.T) {
 			t.Fatalf("invalid request returned %d: %s", w.Code, w.Body)
 		}
 	}
+}
+
+func TestProjectHTTPRetryIgnoresRemovedProvider(t *testing.T) {
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin")
+	for _, args := range [][]string{{"init", "-b", "main", origin}, {"-C", origin, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git: %v %s", err, out)
+		}
+	}
+	definition := project.Definition{Repository: origin, BaseBranch: "main"}
+	settings := filepath.Join(root, "settings.json")
+	data, _ := json.Marshal(
+		map[string]any{"projects": map[string]project.Definition{"test": definition}},
+	)
+	if err := os.WriteFile(settings, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	provisioner, err := project.NewProvisioner(filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := session.Deps{
+		Dir:             filepath.Join(root, "sessions"),
+		Projects:        provisioner,
+		ProjectSettings: settings,
+	}
+	manager, err := session.NewManager(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = manager.Shutdown() }()
+	providers := []Provider{{Name: "custom", Models: []string{"pinned"}}}
+	var catalogErr error
+	config := Config{
+		Sessions:         manager,
+		ProjectSettings:  settings,
+		CurrentProviders: func() ([]Provider, error) { return providers, catalogErr },
+	}
+	request := ProjectCreateRequest{
+		ProjectRequest: session.ProjectRequest{
+			ID:           event.NewID(),
+			Alias:        "test",
+			Repository:   definition.Identity(),
+			EndpointHash: definition.EndpointHash(),
+			Settings:     event.Settings{Provider: "custom"},
+		},
+	}
+	check := func() {
+		t.Helper()
+		w := post(t, Handler(config, true, ""), "/v1/project-sessions", request)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"type":"result"`) {
+			t.Fatalf("project: %d %s", w.Code, w.Body)
+		}
+		data, err := os.ReadFile(filepath.Join(deps.Dir, request.ID+".jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var initial event.Event
+		if err := json.Unmarshal(
+			[]byte(strings.SplitN(string(data), "\n", 2)[0]),
+			&initial,
+		); err != nil {
+			t.Fatal(err)
+		}
+		if initial.Session.Settings.Provider != "custom" ||
+			initial.Session.Settings.Model != "pinned" {
+			t.Fatalf("initial settings: %+v", initial.Session.Settings)
+		}
+	}
+	check()
+	providers = []Provider{{Name: "other", Models: []string{"other"}}}
+	check()
+	if err := manager.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err = session.NewManager(deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Sessions = manager
+	catalogErr = errors.New("temporary invalid configuration")
+	check()
 }

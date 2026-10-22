@@ -16,12 +16,13 @@ const listingAge = time.Minute
 // version of the manager, and the results as of a version of the store.
 type listingKey struct {
 	sessions, results uint64
+	audits            bool
 }
 
 // listingKey reads the versions before the listing is made, so that a
 // change during the making leaves the listing with an older key.
 func (h *handler) listingKey() listingKey {
-	key := listingKey{sessions: h.config.Sessions.ListVersion()}
+	key := listingKey{sessions: h.config.Sessions.ListVersion(), audits: h.currentAudits()}
 	if h.config.Results != nil {
 		key.results = h.config.Results.Version()
 	}

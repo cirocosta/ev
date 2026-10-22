@@ -99,6 +99,16 @@ func (a *attachment) connect(t Target, machine string) (voiceSession, error) {
 		return nil, err
 	}
 	cfg := a.owner.cfg
+	if cfg.Resolve != nil {
+		cfg.Tokens, cfg.Voice, err = cfg.Resolve()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := a.ctx.Err(); err != nil {
+		return nil, err
+	}
+	a.owner.transition(a, func(s *voice.State) { s.Voice = voiceName(cfg.Voice) })
 	return cfg.start(a.ctx, voice.Config{
 		Auth:         cfg.Tokens,
 		Voice:        cfg.Voice,

@@ -54,6 +54,8 @@ const (
 // what the transcript shows, and keeps Jev's verdict. Subagent sessions
 // are left out; their parent's turn speaks for them.
 type Jev struct {
+	// Resolve selects one auditor for each turn or goal audit.
+	Resolve func() (Auditor, error)
 	// Dir holds the session logs.
 	Dir string
 	// Key returns the Typesafe API key; it is read for each audit, so
@@ -92,8 +94,8 @@ func (j *Jev) now() time.Time {
 }
 
 // Targets lists the sessions whose last event is a turn that ended done
-// within j.Since; the turn's id is the marker, so each turn is audited
-// once.
+// within j.Since, excluding active goals; the turn's id is the marker,
+// so each turn is audited once.
 func (j *Jev) Targets(context.Context) ([]Target, error) {
 	logs, err := recentLogs(j.Dir, j.now(), j.Since)
 	if err != nil {
@@ -129,10 +131,20 @@ func (j *Jev) targetLocked(log sessionLog) *Target {
 	var target *Target
 	if last, err := lastLogEvent(path, size); err == nil && !child &&
 		last.TurnEnd != nil && last.TurnEnd.Status == event.Done {
-		target = &Target{ID: id, Marker: last.TurnEnd.ID}
+		target = j.finishedTarget(path, id, last.TurnEnd.ID)
 	}
 	j.seen[id] = jevLog{size: size, changed: changed, target: target}
 	return target
+}
+
+// finishedTarget excludes goals before the scheduler spends audit budget.
+// targetLocked caches this fold until the log changes.
+func (j *Jev) finishedTarget(path, id, marker string) *Target {
+	events, err := readLog(path)
+	if err != nil || goalActive(events) {
+		return nil
+	}
+	return &Target{ID: id, Marker: marker}
 }
 
 // Run audits the turn that target's marker names and adds the verdict
@@ -154,20 +166,13 @@ func (j *Jev) Run(ctx context.Context, target Target, previous *Result) (json.Ra
 	if strings.TrimSpace(evidence.Objective) == "" {
 		return nil, errors.New("the turn has no text request to audit")
 	}
-	key, err := j.Key()
+	verdict, err := j.audit(ctx, evidence)
 	if err != nil {
 		return nil, err
 	}
-	answer, err := j.ask(ctx, key, evidence)
-	if err != nil {
-		return nil, err
-	}
-	verdict := answer.verdict()
 	verdict.Turn, verdict.Ended = turn.end.ID, turn.endTime
-	verdict.Evidence = evidence.summary()
-	verdict.Model, verdict.Time = JevModel, j.now()
 	history := Verdicts(previous)
-	history = append(history, verdict)
+	history = append(history, *verdict)
 	if len(history) > jevKeep {
 		history = history[len(history)-jevKeep:]
 	}
@@ -360,21 +365,14 @@ func (j *Jev) AuditGoal(
 	goal event.GoalState,
 ) (*event.Verdict, error) {
 	evidence := GoalEvidence(events, goal)
-	key, err := j.Key()
+	v, err := j.audit(ctx, evidence)
 	if err != nil {
 		return nil, err
 	}
-	answer, err := j.ask(ctx, key, evidence)
-	if err != nil {
-		return nil, err
-	}
-	v := answer.verdict()
-	v.Evidence = evidence.summary()
-	v.Model, v.Time = JevModel, j.now()
 	if n := len(events); n > 0 {
 		v.Ended = events[n-1].Time
 	}
-	return &v, nil
+	return v, nil
 }
 
 // split separates the words of the user in a turn from its other
@@ -412,9 +410,14 @@ func earlier(older []event.Message, names map[string]string, truncated *bool) []
 }
 
 // continuationPrefix starts every steer that ContinuePrompt writes.
-const continuationPrefix = "Jev, an independent completion auditor, reviewed your last turn"
+const continuationPrefix = "An independent completion auditor reviewed your last turn"
 
-func isContinuation(text string) bool { return strings.HasPrefix(text, continuationPrefix) }
+const legacyContinuationPrefix = "Jev, an independent completion auditor, reviewed your last turn"
+
+func isContinuation(text string) bool {
+	return strings.HasPrefix(text, continuationPrefix) ||
+		strings.HasPrefix(text, legacyContinuationPrefix)
+}
 
 // continued finds the request a turn continues when Jev's Continue
 // started it: the first user words of the nearest earlier turn that
@@ -619,7 +622,7 @@ type choice struct {
 }
 
 // ask sends one audit and validates the answer as gx does.
-func (j *Jev) ask(ctx context.Context, key string, evidence Evidence) (jevAnswer, error) {
+func (j *jevAuditor) ask(ctx context.Context, key string, evidence Evidence) (jevAnswer, error) {
 	body, err := json.Marshal(map[string]any{
 		"model": JevModel, "state": evidence, "questions": jevQuestions,
 	})
@@ -785,7 +788,7 @@ func ContinuePrompt(v *event.Verdict) string {
 	if v != nil && v.Reason != "" {
 		reason = strings.ToLower(v.Reason[:1]) + v.Reason[1:]
 	}
-	return "Jev, an independent completion auditor, reviewed your last turn: " + reason +
+	return continuationPrefix + ": " + reason +
 		". Inspect the current state and complete the remaining work the original request asked for. " +
 		"Keep its scope and permission rules. Do not repeat tool effects without checking their outcome. " +
 		"If you are blocked, report the concrete blocker. Verify completion before your final response."
