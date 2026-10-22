@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use crate::theme;
+use ev_visuals::{fill, length};
 
 mod cache;
 #[cfg(feature = "perf")]
@@ -26,8 +27,6 @@ pub(crate) fn revision(cx: &App) -> u64 {
 
 /// The tallest a visual shows, in logical pixels.
 const MAX_HEIGHT: f32 = 600.;
-/// The width an SVG without its own size fills, as a browser fills a page.
-const FILL: f32 = 800.;
 /// The height a visual of unknown size holds while it is prepared.
 const PENDING: f32 = 120.;
 
@@ -88,21 +87,6 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
         let value = &value[1..];
         return value.find(quote).map(|end| &value[..end]);
     }
-}
-
-/// A positive length in pixels, as SVG writes it with or without `px`.
-fn length(value: &str) -> Option<f32> {
-    let value = value.trim();
-    let number = value.strip_suffix("px").unwrap_or(value);
-    number
-        .parse::<f32>()
-        .ok()
-        .filter(|n| n.is_finite() && *n > 0.)
-}
-
-/// A size scaled to fill the width an SVG without its own size takes.
-fn fill(width: f32, height: f32) -> (f32, f32) {
-    (FILL, FILL * height / width)
 }
 
 /// The height a visual of `size` takes in a column `width` wide.

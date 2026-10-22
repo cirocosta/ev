@@ -13,7 +13,9 @@ const TITLE_CHARS: usize = 80;
 /// The fold of a session log. It applies the same rules as
 /// `event.State.Apply` in Go, so an event the server would refuse is
 /// refused here too; only a type it does not know is stepped over, since
-/// it comes from a newer server.
+/// it comes from a newer server. Diagram repair evidence is lenient: Go
+/// validates content hashes; this fold checks transitions and recent references
+/// without retaining or hashing assistant text.
 #[derive(Debug, Clone, Default)]
 pub struct State {
     pub session: Session,
@@ -47,6 +49,12 @@ pub struct State {
     /// Changed only by `apply` and `skip`.
     pub last_seq: u64,
 
+    diagram_latest: u64,
+    diagram_assistants: Vec<u64>,
+    diagram_request_seq: u64,
+    diagram_target: Option<Box<crate::DiagramRepair>>,
+    diagram_attempts: u64,
+    diagram_pending: Option<Box<crate::DiagramRepair>>,
     queue: Vec<Input>,
     seen: HashMap<String, u64>,
     observation_sources: Vec<(u64, crate::Time)>,
@@ -106,6 +114,10 @@ impl State {
             TYPE_DISCARD => self.apply_discard(e),
             TYPE_TURN_START => self.apply_turn_start(e),
             TYPE_MESSAGE => self.apply_message(e),
+            crate::TYPE_DIAGRAM_REPAIR => {
+                self.apply_diagram_repair(e);
+                Ok(())
+            }
             TYPE_APPROVAL => self.apply_approval(e),
             TYPE_DECISION => self.apply_decision(e),
             TYPE_QUESTION => self.apply_question(e),
@@ -481,6 +493,11 @@ impl State {
     fn apply_turn_start(&mut self, e: &Event) -> Result<(), String> {
         match &e.turn_start {
             Some(start) if self.turn.is_none() => {
+                self.diagram_latest = 0;
+                self.diagram_assistants.clear();
+                self.diagram_target = None;
+                self.diagram_attempts = 0;
+                self.diagram_pending = None;
                 // an empty id leaves the session idle, as in go.
                 self.turn = (!start.id.is_empty()).then(|| start.id.clone());
                 Ok(())
@@ -530,8 +547,74 @@ impl State {
         {
             child.delivered = true;
         }
+        if message.role == crate::ROLE_ASSISTANT {
+            // Go validates content hashes; the viewer retains only event references.
+            self.diagram_latest = e.seq;
+            self.diagram_assistants.push(e.seq);
+        }
         self.messages += 1;
         Ok(())
+    }
+
+    fn apply_diagram_repair(&mut self, e: &Event) {
+        let Some(r) = &e.diagram_repair else { return };
+        // optional evidence from older or newer servers must remain readable.
+        if self.turn.as_deref() != Some(r.turn.as_str())
+            || !(1..=2).contains(&r.attempt)
+            || r.block == 0
+            || r.target.len() != 64
+            || r.diagnostic.len() > 4096
+            || r.source.len() > 2 << 20
+            || !matches!(r.language.as_str(), "svg" | "mermaid")
+        {
+            return;
+        }
+        if r.status == "requested" {
+            if self.valid_diagram_request(r) {
+                self.diagram_request_seq = e.seq;
+                self.diagram_target = Some(r.clone());
+                self.diagram_attempts = r.attempt;
+                self.diagram_pending = Some(r.clone());
+                // go derives one synthetic user message, not a transcript row.
+                self.messages += 1;
+            }
+        } else if matches!(r.status.as_str(), "corrected" | "stopped" | "unavailable")
+            && self.diagram_pending.as_ref().is_some_and(|p| {
+                p.attempt == r.attempt
+                    && same_diagram_target(p, r)
+                    && self.valid_diagram_replacement(r)
+            })
+        {
+            self.diagram_pending = None;
+            if r.status == "corrected" {
+                self.diagram_target = None;
+            }
+        }
+    }
+
+    fn valid_diagram_request(&self, r: &crate::DiagramRepair) -> bool {
+        self.diagram_pending.is_none()
+            && r.attempt == self.diagram_attempts + 1
+            && r.replacement_seq == 0
+            && self.diagram_latest != 0
+            && (r.message_seq == 0
+                || self
+                    .diagram_assistants
+                    .binary_search(&r.message_seq)
+                    .is_ok())
+            && self
+                .diagram_target
+                .as_ref()
+                .is_none_or(|p| same_diagram_target(p, r))
+    }
+
+    fn valid_diagram_replacement(&self, r: &crate::DiagramRepair) -> bool {
+        if r.status != "corrected" {
+            return r.replacement_seq == 0;
+        }
+        self.diagram_latest > self.diagram_request_seq
+            && self.diagram_latest != r.message_seq
+            && (r.replacement_seq == 0 || r.replacement_seq == self.diagram_latest)
     }
 
     fn apply_approval(&mut self, e: &Event) -> Result<(), String> {
@@ -696,4 +779,210 @@ fn check_observation_label(label: &crate::Label) -> Result<(), String> {
         return Err("invalid observation label state".into());
     }
     Ok(())
+}
+
+fn same_diagram_target(a: &crate::DiagramRepair, b: &crate::DiagramRepair) -> bool {
+    a.target == b.target
+        && a.block == b.block
+        && a.language == b.language
+        && a.message_seq == b.message_seq
+}
+
+#[cfg(test)]
+mod diagram_tests {
+    use super::*;
+
+    fn event(seq: u64, kind: &str, payload: serde_json::Value) -> Event {
+        let mut wire = serde_json::json!({
+            "seq": seq, "time": "2026-01-01T00:00:00Z", "type": kind,
+        });
+        wire[kind.replace('.', "_")] = payload;
+        serde_json::from_value(wire).unwrap()
+    }
+
+    fn state() -> State {
+        let mut s = State::default();
+        s.apply(&event(
+            1,
+            "session",
+            serde_json::json!({"id":"s", "cwd":"/"}),
+        ))
+        .unwrap();
+        s.apply(&event(2, "turn.start", serde_json::json!({"id":"t"})))
+            .unwrap();
+        assistant(&mut s);
+        s
+    }
+
+    fn assistant(s: &mut State) {
+        s.apply(&event(
+            s.last_seq + 1,
+            "message",
+            serde_json::json!({
+                "role":"assistant", "text":"ordinary text is not hashed"
+            }),
+        ))
+        .unwrap();
+    }
+
+    fn repair() -> crate::DiagramRepair {
+        crate::DiagramRepair {
+            turn: "t".into(),
+            target: "a".repeat(64),
+            message_seq: 3,
+            block: 1,
+            language: "svg".into(),
+            attempt: 1,
+            status: "requested".into(),
+            ..Default::default()
+        }
+    }
+
+    fn apply(s: &mut State, r: &crate::DiagramRepair) {
+        let mut e = event(s.last_seq + 1, "diagram.repair", serde_json::Value::Null);
+        e.diagram_repair = Some(Box::new(r.clone()));
+        s.apply(&e).unwrap();
+    }
+
+    #[test]
+    fn repair_can_reference_an_earlier_assistant_in_the_active_turn() {
+        let mut s = state();
+        assistant(&mut s);
+        apply(&mut s, &repair());
+        assert_eq!(s.messages, 3);
+        assert!(s.diagram_pending.is_some());
+        s.apply(&event(
+            s.last_seq + 1,
+            "compact",
+            serde_json::json!({"start":3, "summary":"Earlier conversation"}),
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn ordinary_messages_retain_only_primitive_references() {
+        let mut s = state();
+        for _ in 0..100 {
+            assistant(&mut s);
+        }
+        assert_eq!(s.diagram_latest, s.last_seq);
+        assert!(s.diagram_target.is_none());
+        assert!(s.diagram_pending.is_none());
+        assert_eq!(s.diagram_assistants.len(), 101);
+    }
+
+    #[test]
+    fn repair_state_resets_at_next_turn() {
+        let mut s = state();
+        apply(&mut s, &repair());
+        s.apply(&event(
+            s.last_seq + 1,
+            "turn.end",
+            serde_json::json!({
+                "id":"t", "status":"done"
+            }),
+        ))
+        .unwrap();
+        s.apply(&event(
+            s.last_seq + 1,
+            "turn.start",
+            serde_json::json!({
+                "id":"t"
+            }),
+        ))
+        .unwrap();
+        apply(&mut s, &repair());
+        assert_eq!(s.messages, 2);
+        assert_eq!(s.diagram_latest, 0);
+        assert_eq!(s.diagram_assistants, [] as [u64; 0]);
+        assert_eq!(s.diagram_attempts, 0);
+        assert!(s.diagram_pending.is_none());
+        assistant(&mut s);
+        let mut r = repair();
+        r.message_seq = s.last_seq;
+        apply(&mut s, &r);
+        assert_eq!(s.messages, 4);
+    }
+
+    #[test]
+    fn invalid_requests_do_not_count() {
+        for change in 0..8 {
+            let mut s = state();
+            let mut r = repair();
+            match change {
+                0 => r.message_seq = 2,
+                1 => r.replacement_seq = 3,
+                2 => r.attempt = 2,
+                3 => r.block = 0,
+                4 => r.language = "html".into(),
+                5 => r.diagnostic = "x".repeat(4097),
+                6 => r.turn = "other".into(),
+                _ => r.source = "x".repeat((2 << 20) + 1),
+            }
+            apply(&mut s, &r);
+            assert_eq!(s.messages, 1, "case {change}");
+            assert!(s.diagram_pending.is_none());
+        }
+    }
+
+    #[test]
+    fn outcomes_validate_references_and_success_allows_next_block() {
+        let mut s = state();
+        let mut r = repair();
+        apply(&mut s, &r);
+        apply(&mut s, &r); // duplicate requests do not count.
+        assert_eq!(s.messages, 2);
+        r.status = "corrected".into();
+        apply(&mut s, &r); // no replacement yet.
+        assert!(s.diagram_pending.is_some());
+        assistant(&mut s);
+        let replacement = s.last_seq;
+        r.replacement_seq = 3;
+        apply(&mut s, &r);
+        assert!(s.diagram_pending.is_some());
+        r.replacement_seq = replacement;
+        r.message_seq = replacement;
+        apply(&mut s, &r);
+        assert!(s.diagram_pending.is_some());
+        r.message_seq = 3;
+        apply(&mut s, &r);
+        assert!(s.diagram_pending.is_none());
+        r.status = "requested".into();
+        r.attempt = 2;
+        r.block = 2;
+        r.replacement_seq = 0;
+        apply(&mut s, &r);
+        assert_eq!(s.messages, 4);
+        assistant(&mut s);
+        r.status = "corrected".into();
+        r.replacement_seq = s.last_seq;
+        apply(&mut s, &r);
+        assert!(s.diagram_pending.is_none());
+    }
+
+    #[test]
+    fn unsuccessful_retry_keeps_original_target_and_legacy_refs_work() {
+        for legacy in [false, true] {
+            let mut s = state();
+            let mut r = repair();
+            if legacy {
+                r.message_seq = 0;
+            }
+            apply(&mut s, &r);
+            r.status = "stopped".into();
+            r.replacement_seq = 3;
+            apply(&mut s, &r);
+            assert!(s.diagram_pending.is_some());
+            r.replacement_seq = 0;
+            apply(&mut s, &r);
+            r.status = "requested".into();
+            r.attempt = 2;
+            r.block = 2;
+            apply(&mut s, &r);
+            assert_eq!(s.messages, 2);
+            r.block = 1;
+            apply(&mut s, &r);
+            assert_eq!(s.messages, 3);
+        }
+    }
 }

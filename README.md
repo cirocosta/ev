@@ -27,9 +27,14 @@ make install
 
 On macOS with `cargo` on `PATH`, this also builds and installs ev-view
 (see [Install and run](#install-and-run)); `make install INSTALL_VIEW=`
-installs ev alone. Put the directory printed by `go env GOBIN` on your
-`PATH`, or `$(go env GOPATH)/bin` when `GOBIN` is empty. To try ev
-without installing it, use `make build` and run `bin/ev` instead.
+skips the viewer. With Cargo available on either platform, installation also
+adds the headless `ev-validate` helper for automatic diagram repair. A Go-only
+installation still works, but reports diagram validation unavailable; add
+Rust and run `make validate-install` to enable it. Put the directory printed
+by `go env GOBIN` on your `PATH`, or `$(go env GOPATH)/bin` when `GOBIN` is
+empty. To try ev without installing it, `make build` builds ev and its helper
+(requires Rust); run `bin/ev`. `go build -o bin/ev ./cmd/ev` and
+`go install ./cmd/ev` build only the Go CLI.
 
 ev uses your Codex credentials. Log in once with the Codex CLI
 (`codex login`); ev reads `~/.codex/auth.json` and never writes it. A
@@ -1121,6 +1126,13 @@ stdin/stdout, limits, and agent workflow examples.
   lists, tables, links, and inline code.
 - Mermaid blocks are drawn natively: flowchart, sequence, state, ER, and
   class diagrams. Source switches to the text.
+- The native agent harness validates final Mermaid and SVG fences with the
+  headless `ev-validate` helper, when installed beside `ev`. Invalid diagrams
+  trigger an amber harness warning and up to two automatic, tool-free repair
+  requests per turn. Corrections append to the transcript; original source
+  and diagnostics remain available. Validation does not require an open viewer.
+  Missing helpers or infrastructure failures do not trigger content repairs.
+  External agent runtimes do not yet support this automatic continuation.
 - Closed `svg` fences show static visuals, prepared in the background and
   cached as images. Shapes, paths, text, gradients, and clipping are
   supported; scripts, animation, images, CSS, and external resources are
@@ -1531,8 +1543,9 @@ sudo apt-get install build-essential pkg-config libxcb1-dev libxkbcommon-dev lib
 The development packages provide the libraries needed at link time; errors
 such as `unable to find library -lxcb`, `-lxkbcommon`, or `-lxkbcommon-x11`
 mean they are missing. These prerequisites apply to `make view`,
-`make view-run`, and `make view-install`. On Linux, `make install`
-installs ev alone; run `make view-install` to add ev-view.
+`make view-run`, and `make view-install`. On Linux, `make install` skips
+the viewer; run `make view-install` to add ev-view. The headless
+`ev-validate` helper needs Rust but none of these GUI prerequisites.
 
 ```sh
 make install               # on macOS, build and install ev-view, then ev
@@ -1685,6 +1698,8 @@ view/crates/
   ev-client/     a blocking HTTP/1.1 client with the standard library:
                  session lists, machine discovery, and the live follow
   ev-mermaid/    Mermaid diagrams, parsed and laid out into a plain scene
+  ev-visuals/    shared headless SVG preparation and security limits
+  ev-validate/   visual-fence validation library and backend helper binary
   ev-view/       the GPUI app: window, sidebar, transcript, timeline,
                  inspector, Markdown, and the debug commands
 ```

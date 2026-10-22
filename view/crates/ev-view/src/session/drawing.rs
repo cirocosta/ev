@@ -334,8 +334,19 @@ impl SessionView {
                     toggle.update(cx, |v, cx| v.toggle(key, cx));
                 })
             }
-            Some(Item::Note(note)) => cards::note(note, self.cwd_for(key)),
+            Some(Item::Note(note)) => self.note_card(key, note),
             None => div().into_any_element(),
+        }
+    }
+
+    fn note_card(&self, key: Key, note: &ev_protocol::Note) -> AnyElement {
+        let transcript = key
+            .call
+            .and_then(|call| self.children.get(&call))
+            .map_or(&self.transcript, |child| &child.transcript);
+        match transcript.entries.get(key.entry) {
+            Some(Entry::Turn(turn)) => cards::turn_note(note, self.cwd_for(key), turn),
+            _ => cards::note(note, self.cwd_for(key)),
         }
     }
 

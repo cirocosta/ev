@@ -15,6 +15,7 @@ import (
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/tool"
+	"github.com/cirocosta/ev/internal/visual"
 )
 
 // tooManySubagents is the result of a subagent call past tool.MaxSubagents.
@@ -61,6 +62,7 @@ type Host interface {
 
 // Loop runs turns with one provider and tool set.
 type Loop struct {
+	Validator    visual.Validator
 	Provider     llm.Provider
 	Tools        *tool.Set
 	Instructions string
@@ -101,7 +103,10 @@ type turn struct {
 	// calls counts the tool calls run so far.
 	calls int
 	// nudged is set once the turn was reminded to plan.
-	nudged bool
+	nudged  bool
+	repairs int
+	// an unfixable block stops automatic repair for the rest of this turn.
+	repairStopped bool
 }
 
 // step requests one response and runs its tool calls. It reports whether
@@ -133,6 +138,9 @@ func (l *Loop) step(ctx context.Context, h Host, t *turn) (bool, error) {
 	}
 	if t.continues(message) {
 		return false, nil
+	}
+	if err := l.repairDiagrams(ctx, h, t, message.Text); err != nil {
+		return false, err
 	}
 	// the turn ends unless steering input arrived meanwhile.
 	steered, err := h.Steer()

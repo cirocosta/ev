@@ -1,0 +1,16 @@
+[package]
+name = "ev-validate"
+version = "0.1.0"
+description = "Headless validation of ev chat visuals"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ev-mermaid.workspace = true
+ev-visuals = { path = "../ev-visuals" }
+pulldown-cmark.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

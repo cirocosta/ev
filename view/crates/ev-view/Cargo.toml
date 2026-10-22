@@ -12,6 +12,8 @@ backtrace = { version = "0.3", optional = true }
 chrono.workspace = true
 ev-client.workspace = true
 ev-mermaid.workspace = true
+ev-validate = { path = "../ev-validate" }
+ev-visuals = { path = "../ev-visuals" }
 ev-protocol.workspace = true
 gpui.workspace = true
 # decodes, scales, and encodes attachments; gpui already depends on it.
@@ -22,7 +24,6 @@ profiling = { version = "1.0.18", optional = true }
 pulldown-cmark.workspace = true
 # gpui already uses this stack; explicit options bound untrusted SVG rendering.
 resvg = { version = "0.45.1", default-features = false, features = ["text"] }
-roxmltree = "0.20"
 # hashes the sidebar's per-session lookups; gpui already depends on it.
 rustc-hash = "2.1"
 serde.workspace = true
