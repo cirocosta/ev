@@ -680,20 +680,45 @@ every 30 seconds and runs a target again only when its marker changed, no
 sooner than 2 minutes after the last run, and within a budget of runs per
 hour for all routines (60 by default). A failed run keeps the last good
 result and is tried again after 30 minutes. Each result is a file,
-`$EV_STATE/routines/<routine>/<target>.json`, so routines never write to a
-session's log and never load a session.
+`$EV_STATE/routines/<routine>/<target>.json`. These files record scheduling
+results. Accepted companion summaries, milestones, and coverage come from the
+root session's event log.
 
-The label routine reads the logs of the last 30 days, newest first; a
-log is labelled once and again only after it grows. It digests
-each into prompts, answers, tool calls, approvals, and turn ends (about
-12 KB, keeping the first prompt and the most recent lines), and asks a
-cheap model, `gpt-6-luna` by default, for a title, a description (what
-the session is for), a summary (what happened so far), a state
-(`working`, `waiting`, `done`, or `blocked`), and what is left. It runs
-while a session works, so the label follows it. `GET /v1/sessions` adds
-each session's label. The `routines` object of `~/.ev/settings.json`
-sets `model`, `budget`, and `off`; `EV_ROUTINES=off` and
-`EV_ROUTINE_MODEL` override it.
+Each ordinary root has a persistent, tool-free companion with its own journal
+under `$EV_STATE/sessions/companions/`. The companion consumes at most 32 source
+events and 24 KB in each consecutive batch. Its continuing text conversation
+uses a separate cache identity and explicit durable context boundaries. It
+cannot run workspace tools or send messages to the working agent. The default
+model is `gpt-6-luna`; `routines.provider` selects a native model API.
+
+One response proposes a label and up to eight milestone additions or amendments.
+The host assigns milestone IDs and timestamps and validates source references
+against the captured batch. A durable companion exchange precedes the root's
+`observation` event. That root event atomically publishes the accepted label,
+milestone operations, and source boundary through the ordinary session fold.
+A failed publication can recover the recorded reply without another inference
+call. Empty milestone proposals still advance coverage. Concurrent source growth
+can continue while a response covers its captured prefix.
+
+Scheduled and manual refresh use the accepted source boundary. Observation
+events do not trigger more inference or change operational recency or activity.
+Unchanged refresh makes no model call; pending publication does not need an
+inference budget. Forks omit observations because retained events are renumbered.
+Archive stops observation; deletion removes the separate companion journal.
+
+The viewer folds observations from the existing replay/live stream and uses
+the accepted label in listings. The inspector keeps Goal, Summary, Timeline,
+and Plan distinct. It shows four newest milestones ordered by source sequence,
+including after amendments, and expands older entries on demand. Stable IDs
+keep milestones distinct when they cite the same source. Exact source links
+reveal recorded transcript items; unresolved sources have no link affordance.
+Local timestamps have full-time tooltips, and text wraps in the narrow inspector.
+A quiet summary note discloses source activity beyond accepted coverage.
+
+The `routines` object of `~/.ev/settings.json` sets `provider`, `model`, `budget`,
+and `off`; `EV_ROUTINES=off` and `EV_ROUTINE_MODEL` override the corresponding
+settings. See [the local verification guide](companion-demo.md) for a private,
+deterministic end-to-end check.
 
 ### The user's routines
 
@@ -989,7 +1014,7 @@ changed while the model thought. Each change is a version by the
 routine with a reason, so a person sees it in the fact's history and
 can revert it. What loses or moves a fact is only proposed: forgetting
 an obsolete fact, and promoting a session fact to the project or the
-machine. A routine never writes a session's log. Proposals live in
+machine. Consolidation never writes a session's log. Proposals live in
 `proposals.jsonl` beside the facts; a person accepts one, which makes the
 change as that person, or rejects it, and a rejected proposal is never
 made again. The routine's result counts what it merged, rewrote, and
