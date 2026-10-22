@@ -77,9 +77,48 @@ func TestOpenRouterLookupFailureKeepsDefaults(t *testing.T) {
 	if m, ok := lookup(server.URL, "any/model"); ok || m.ContextTokens != 0 {
 		t.Fatalf("lookup = %+v, %v", m, ok)
 	}
-	window, vision := (chatAPI{lookup: lookup}).describe(nil, server.URL, "any/model")
-	if window != defaultChatWindow || vision != nil {
+	window, vision, known := (chatAPI{lookup: lookup}).describe(nil, server.URL, "any/model")
+	if window != defaultChatWindow || vision != nil || known {
 		t.Fatalf("describe = %d, %v", window, vision)
+	}
+}
+
+// a failed listing must not pin its fallback window: the next runtime
+// for the same model asks again and picks up the real window.
+func TestOpenRouterLookupFailureDoesNotPinWindow(t *testing.T) {
+	var up atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !up.Load() {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		_, _ = io.WriteString(
+			w,
+			`{"data":[{"id":"listed/model","context_length":333333,"architecture":{"input_modalities":["text"]}}]}`,
+		)
+	}))
+	t.Cleanup(server.Close)
+	a, offered := testProviders(t, nil)
+	a.io.Getenv = func(string) string { return server.URL + "/v1" }
+	p, err := find(offered, llm.OpenRouterName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := event.Settings{Provider: llm.OpenRouterName, Model: "listed/model"}
+	runtime, err := p.runtime(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if native := runtime.(agent.Native); native.Window != defaultChatWindow {
+		t.Fatalf("fallback window = %d", native.Window)
+	}
+	up.Store(true)
+	runtime, err = p.runtime(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if native := runtime.(agent.Native); native.Window != 333333 {
+		t.Fatalf("window after recovery = %d", native.Window)
 	}
 }
 

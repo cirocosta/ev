@@ -67,17 +67,28 @@ func (api chatAPI) models(dir string) []chatModel {
 }
 
 // describe returns the window and image support of model id. Unknown
-// models allow images and get the default window.
-func (api chatAPI) describe(models []chatModel, base, id string) (int, *bool) {
+// models allow images and get the default window; known says whether
+// nothing more can be learned about the model, so a runtime built on it
+// may be cached: found in a list, no lookup at all, or a lookup that
+// answered. A failed lookup leaves the default a guess.
+func (api chatAPI) describe(
+	models []chatModel,
+	base, id string,
+) (window int, vision *bool, known bool) {
 	i := slices.IndexFunc(models, func(m chatModel) bool { return m.ID == id })
 	var m chatModel
 	switch {
 	case i >= 0:
-		m = models[i]
+		m, known = models[i], true
 	case api.lookup != nil:
-		m, _ = api.lookup(base, id)
+		var ok bool
+		if m, ok = api.lookup(base, id); ok {
+			known = true
+		}
+	default:
+		known = true
 	}
-	return cmp.Or(max(m.ContextTokens, 0), defaultChatWindow), m.Vision
+	return cmp.Or(max(m.ContextTokens, 0), defaultChatWindow), m.Vision, known
 }
 
 // chatProvider makes api a provider. Runtimes are built once per model,
@@ -108,30 +119,44 @@ func (a *app) chatProvider(api chatAPI) provider {
 			if runtime, ok := cached(s.Model); ok {
 				return runtime, nil
 			}
-			window, vision := api.describe(models, base, s.Model)
-			p, err := llm.NewChat(llm.ChatConfig{
-				Name:    api.name,
-				Model:   s.Model,
-				URL:     base + "/chat/completions",
-				Key:     func() (string, error) { return api.auth.Key(a.paths.ConfigDir, a.io.Getenv) },
-				Version: a.version,
-				Vision:  vision,
-				Auth:    api.auth,
-				Headers: api.headers,
-			})
+			runtime, known, err := a.chatRuntime(api, models, base, s.Model)
 			if err != nil {
 				return nil, err
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			if runtime, ok := cache[s.Model]; ok {
-				return runtime, nil
+			// a fallback window from a failed lookup is a guess; do not
+			// pin it, or it would outlive the transient failure.
+			if known {
+				mu.Lock()
+				cache[s.Model] = runtime
+				mu.Unlock()
 			}
-			runtime := agent.Native{Provider: p, Window: window}
-			cache[s.Model] = runtime
 			return runtime, nil
 		},
 	}
+}
+
+// chatRuntime builds one model's runtime; known says whether its window
+// came from the catalog or a lookup, not from the default fallback.
+func (a *app) chatRuntime(
+	api chatAPI,
+	models []chatModel,
+	base, model string,
+) (runtime agent.Native, known bool, err error) {
+	window, vision, known := api.describe(models, base, model)
+	p, err := llm.NewChat(llm.ChatConfig{
+		Name:    api.name,
+		Model:   model,
+		URL:     base + "/chat/completions",
+		Key:     func() (string, error) { return api.auth.Key(a.paths.ConfigDir, a.io.Getenv) },
+		Version: a.version,
+		Vision:  vision,
+		Auth:    api.auth,
+		Headers: api.headers,
+	})
+	if err != nil {
+		return agent.Native{}, false, err
+	}
+	return agent.Native{Provider: p, Window: window}, known, nil
 }
 
 func (a *app) getenv(name string) string {
