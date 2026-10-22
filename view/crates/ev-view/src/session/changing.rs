@@ -29,12 +29,18 @@ pub enum PaneRow {
     StepLine(usize, usize),
 }
 
+/// The session's last applied event, the sum of its children's, and how
+/// many children it follows.
+type TotalsStamp = (u64, u64, usize);
+
 /// What the Changes view keeps.
 pub struct Changing {
     pub open: bool,
     /// The changeset, built for the pane and dropped when a transcript changes.
     model: RefCell<Option<Rc<Changes>>>,
-    totals: RefCell<Option<(u64, u64)>>,
+    /// Lines added and removed, with the [`SessionView::totals_stamp`]
+    /// they were counted at: fold toggles relayout without new edits.
+    totals: RefCell<Option<(TotalsStamp, (u64, u64))>>,
     /// The file the pane shows, by its place in the changeset.
     pub selected: usize,
     /// Whether the pane shows the steps rather than the net diff.
@@ -73,6 +79,12 @@ impl Changing {
     pub fn forget(&self) {
         self.model.replace(None);
         self.totals.replace(None);
+    }
+
+    /// Drops the changeset after a relayout; the totals keep while their
+    /// stamp holds, as a fold toggle leaves it.
+    pub fn forget_model(&self) {
+        self.model.replace(None);
     }
 }
 
@@ -129,7 +141,10 @@ impl SessionView {
     /// The bar needs counts, not the pane's file paths and edit history.
     /// It counts the children followed now; Changes follows them all.
     pub(super) fn change_totals(&self) -> (u64, u64) {
-        if let Some(totals) = *self.changing.totals.borrow() {
+        let stamp = self.totals_stamp();
+        if let Some((at, totals)) = *self.changing.totals.borrow()
+            && at == stamp
+        {
             return totals;
         }
         let totals = if let Some(model) = self.changing.model.borrow().as_ref() {
@@ -140,8 +155,19 @@ impl SessionView {
                 .map(changes::totals)
                 .fold((0, 0), |(added, removed), (a, r)| (added + a, removed + r))
         };
-        self.changing.totals.replace(Some(totals));
+        self.changing.totals.replace(Some((stamp, totals)));
         totals
+    }
+
+    /// What the totals depend on: the events applied to the session and
+    /// to each child it follows.
+    fn totals_stamp(&self) -> TotalsStamp {
+        let children = self.children.values().map(|c| c.transcript.state.last_seq);
+        (
+            self.transcript.state.last_seq,
+            children.clone().sum(),
+            self.children.len(),
+        )
     }
 
     /// The changeset, built from the session and the children it follows.
