@@ -215,6 +215,8 @@ then skips calls that have not started so the model can reconsider them
 with the new input. Parallel reads stop admitting new calls when steering
 waits. Completed effects keep their actual results. Tab keeps input queued
 for a later turn.
+Independent shell polls can run together; polls of the same process stay
+in order. Shell launches and stops remain serial.
 
 ## Browser
 

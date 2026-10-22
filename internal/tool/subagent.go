@@ -95,7 +95,7 @@ func checkRequest(request SubagentRequest) error {
 
 func machinesTool(subagents Subagents) Tool {
 	return Tool{
-		ParallelRead: true,
+		ReadKey: independentRead,
 		Spec: spec(MachinesTool,
 			"List the tailnet machines that can run subagents, with their OS, CPUs, "+
 				"load, free memory, running sessions, and directory.",

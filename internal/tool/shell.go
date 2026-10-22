@@ -29,6 +29,7 @@ type shellArgs struct {
 
 func shellTool(dir string, shells *shell.Manager) Tool {
 	return Tool{
+		ReadKey: shellReadKey,
 		Spec: spec("shell",
 			fmt.Sprintf("Run a bash command as a background process. action=run starts "+
 				"command and waits up to yield_ms (default %d, max %d) for it to finish; "+
@@ -63,6 +64,22 @@ func shellTool(dir string, shells *shell.Manager) Tool {
 			return Result{Text: text, Facts: facts}, err
 		},
 	}
+}
+
+func shellReadKey(args json.RawMessage) string {
+	var a shellArgs
+	if decode(args, &a) != nil {
+		return ""
+	}
+	switch a.Action {
+	case "list":
+		return IndependentRead
+	case "poll":
+		if a.ID != "" {
+			return "shell/" + a.ID
+		}
+	}
+	return ""
 }
 
 func runShell(

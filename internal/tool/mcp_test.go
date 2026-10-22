@@ -59,7 +59,7 @@ func TestMCPIdentityActivePendingAndBuiltin(t *testing.T) {
 	}
 	s.Specs()
 	for _, name := range []string{spec.Name, "mcp_search", "mcp_select_tool"} {
-		if s.ParallelRead(name) {
+		if s.ReadKey(llm.ToolCall{Name: name}) != "" {
 			t.Fatalf("MCP tool %q opted into parallel reads", name)
 		}
 	}
