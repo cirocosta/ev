@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"errors"
+	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -11,6 +13,7 @@ type OAuthConfig struct {
 	ClientSecretEnv string   `json:"client_secret_env,omitempty"`
 	Issuer          string   `json:"issuer,omitempty"`
 	Scopes          []string `json:"scopes,omitempty"`
+	RedirectURI     string   `json:"redirect_uri,omitempty"`
 	CallbackPort    int      `json:"callback_port,omitempty"`
 }
 
@@ -24,6 +27,9 @@ func validateOAuth(s Server) error {
 	}
 	if o.CallbackPort < 0 || o.CallbackPort > 65535 {
 		return errors.New("invalid OAuth callback port")
+	}
+	if e := validateRedirectURI(o); e != nil {
+		return e
 	}
 	if e := validateOAuthClient(o); e != nil {
 		return e
@@ -56,6 +62,28 @@ func validateOAuthClient(o *OAuthConfig) error {
 	if o.Issuer != "" {
 		_, e := issuerMetadataURL(o.Issuer, o.Issuer)
 		return e
+	}
+	return nil
+}
+
+func validateRedirectURI(o *OAuthConfig) error {
+	if o.RedirectURI == "" {
+		return nil
+	}
+	u, e := url.Parse(o.RedirectURI)
+	if e != nil {
+		return errors.New("invalid OAuth redirect_uri")
+	}
+	port, e := strconv.Atoi(u.Port())
+	loopback := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
+	validPort := e == nil && port >= 1 && port <= 65535
+	plainURL := u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
+	if u.Scheme != "http" || !plainURL || u.Path == "" || u.RawPath != "" || !validPort ||
+		!loopback {
+		return errors.New("OAuth redirect_uri requires HTTP loopback with explicit port and path")
+	}
+	if o.ClientID == "" || o.CallbackPort != 0 {
+		return errors.New("OAuth redirect_uri requires client_id and no callback_port")
 	}
 	return nil
 }
