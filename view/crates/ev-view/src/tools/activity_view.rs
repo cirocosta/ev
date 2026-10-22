@@ -2,19 +2,20 @@
 
 use super::{argument, display_atom, hint, invisible, plural, succeeded};
 use ev_protocol::{ToolCall, ToolCallItem, ToolResult};
+use gpui::SharedString;
 
-/// A shell card's compact title. Ambiguous shell syntax never names a host.
-pub fn shell_title(call: &ToolCall) -> String {
+/// A shell card's action and, for a recognized ssh command, its host.
+/// Ambiguous shell syntax never names a host.
+pub fn shell_action(call: &ToolCall) -> (&'static str, Option<&str>) {
     match argument(call, "action") {
-        "poll" => return "Polled command".into(),
-        "stop" => return "Stopped command".into(),
-        "list" => return "Listed commands".into(),
-        "" | "run" => {}
-        _ => return "Shell".into(),
-    }
-    match remote(call) {
-        Some((host, _)) => format!("Ran command on {host}"),
-        None => "Ran command".into(),
+        "poll" => ("Polled command", None),
+        "stop" => ("Stopped command", None),
+        "list" => ("Listed commands", None),
+        "" | "run" => match remote(call) {
+            Some((host, _)) => ("Ran command on", Some(host)),
+            None => ("Ran command", None),
+        },
+        _ => ("Shell", None),
     }
 }
 
@@ -127,9 +128,9 @@ fn remote_command(text: &str) -> Option<&str> {
 /// Compact machine facts; the original result remains available in the body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Machine {
-    pub name: String,
-    pub summary: String,
-    pub platform: String,
+    pub name: SharedString,
+    pub summary: SharedString,
+    pub platform: SharedString,
 }
 
 /// Known successful `machines` output, or `None` to keep the raw result visible.
@@ -159,9 +160,9 @@ pub fn machines(call: &ToolCall, result: Option<&ToolResult>) -> Option<Vec<Mach
         }
         let (platform, summary) = machine_summary(facts)?;
         rows.push(Machine {
-            name: name.into(),
-            summary,
-            platform,
+            name: name.to_string().into(),
+            summary: summary.into(),
+            platform: platform.into(),
         });
     }
     (!rows.is_empty()).then_some(rows)
@@ -294,6 +295,13 @@ mod tests {
     use super::*;
     use crate::tools::{Body, body, exact_hint};
     use serde_json::json;
+
+    fn shell_title(call: &ToolCall) -> String {
+        match shell_action(call) {
+            (action, Some(host)) => format!("{action} {host}"),
+            (action, None) => action.into(),
+        }
+    }
 
     fn shell(command: &str) -> ToolCall {
         ToolCall {
