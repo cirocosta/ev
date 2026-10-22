@@ -74,8 +74,8 @@ func TestOpenRouterLookupFailureKeepsDefaults(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	lookup := openRouterLookup("test")
-	if m, ok := lookup(server.URL, "any/model"); ok || m.ContextTokens != 0 {
-		t.Fatalf("lookup = %+v, %v", m, ok)
+	if m, answered := lookup(server.URL, "any/model"); answered || m.ContextTokens != 0 {
+		t.Fatalf("lookup = %+v, %v", m, answered)
 	}
 	window, vision, known := (chatAPI{lookup: lookup}).describe(nil, server.URL, "any/model")
 	if window != defaultChatWindow || vision != nil || known {
@@ -83,8 +83,8 @@ func TestOpenRouterLookupFailureKeepsDefaults(t *testing.T) {
 	}
 }
 
-// a failed listing must not pin its fallback window: the next runtime
-// for the same model asks again and picks up the real window.
+// a failed listing must not fail the turn or pin its fallback window:
+// the next runtime for the same model asks again and gets the real one.
 func TestOpenRouterLookupFailureDoesNotPinWindow(t *testing.T) {
 	var up atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
