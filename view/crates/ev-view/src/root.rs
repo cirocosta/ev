@@ -265,6 +265,15 @@ impl Root {
                 .iter()
                 .map(|m| (m.server.machine.clone(), m.server.client.clone()))
                 .collect();
+            for ((machine, _), view) in &self.retained {
+                if let Some(listed) = machines.iter().find(|m| &m.server.machine == machine)
+                    && view.read(cx).client().endpoint() != listed.server.client.endpoint()
+                {
+                    view.update(cx, |view, cx| {
+                        view.refresh_client(&listed.server.client, cx);
+                    });
+                }
+            }
             if machines.iter().any(|m| m.sessions.is_ok()) {
                 crate::perf::startup("listing");
                 crate::perf::startup_frame("sessions drawn");
@@ -754,14 +763,14 @@ mod file_retention_tests {
             root.select(
                 first.0.clone(),
                 first.1.clone(),
-                root.client(&first.0).unwrap(),
+                &root.client(&first.0).unwrap(),
                 cx,
             );
             let original = root.session.clone().unwrap();
             root.select(
                 second.0.clone(),
                 second.1.clone(),
-                root.client(&second.0).unwrap(),
+                &root.client(&second.0).unwrap(),
                 cx,
             );
             assert_ne!(
@@ -771,7 +780,7 @@ mod file_retention_tests {
             root.select(
                 first.0.clone(),
                 first.1.clone(),
-                root.client(&first.0).unwrap(),
+                &root.client(&first.0).unwrap(),
                 cx,
             );
             // open tabs retain the same view even without local work.

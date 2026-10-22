@@ -67,6 +67,18 @@ func Socket(path, id string) *Client {
 	return newClient("http://ev", "", id, transport)
 }
 
+// Machine connects to an endpoint returned by trusted local discovery.
+// Unix is deliberately not accepted by Remote's general URL parser.
+func Machine(m server.Machine, id string) (*Client, error) {
+	if m.Unix != "" {
+		if !strings.HasPrefix(m.Name, "ssh:") || !strings.HasPrefix(m.Unix, "/") || m.URL != "" {
+			return nil, errors.New("invalid SSH worker endpoint")
+		}
+		return Socket(m.Unix, id), nil
+	}
+	return Remote(m.URL, "", id)
+}
+
 // Remote returns a client of the server at rawURL that authenticates with
 // token and acts as client id. It never uses a proxy or follows a
 // redirect, so the token goes only to that server.

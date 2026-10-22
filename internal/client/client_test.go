@@ -392,3 +392,34 @@ func TestVoiceEventsReachTheLogAsTheirClient(t *testing.T) {
 		t.Fatalf("voice = %+v", v)
 	}
 }
+
+func TestSSHMachineEndpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := &http.Server{
+		Handler: http.HandlerFunc(
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"api":7}`)) },
+		),
+		ReadHeaderTimeout: time.Second,
+	}
+	go func() { _ = remote.Serve(listener) }()
+	defer func() { _ = remote.Close() }()
+	c, err := Machine(server.Machine{Name: "ssh:mini", Unix: path}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Remote("unix://"+path, "", "test"); err == nil {
+		t.Fatal("general URL parser accepted Unix")
+	}
+	for _, m := range []server.Machine{{Name: "mini", Unix: path}, {Name: "ssh:mini", Unix: "relative"}, {Name: "ssh:mini", Unix: path, URL: "http://host"}} {
+		if _, err := Machine(m, "test"); err == nil {
+			t.Fatalf("accepted %+v", m)
+		}
+	}
+}

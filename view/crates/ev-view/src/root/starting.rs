@@ -835,7 +835,7 @@ impl Root {
             .clone();
         let (input, draft) = setup.view.update(cx, Starting::take);
         view.update(cx, |v, cx| v.accept_initial(input, &draft, cx));
-        self.select(setup.machine.clone(), session, setup.client.clone(), cx);
+        self.select(setup.machine.clone(), session, &setup.client, cx);
         self.composer_focus = Some(view.entity_id());
         cx.notify();
     }
@@ -1277,7 +1277,7 @@ mod tests {
         root.update(cx, |root, cx| {
             root.start_setup("mac".into(), client, plain("made"), cx);
             type_and_queue(root, "made", "first", "", cx);
-            root.select("mac".into(), "other".into(), nowhere(), cx);
+            root.select("mac".into(), "other".into(), &nowhere(), cx);
         });
         cx.run_until_parked();
         task.join().unwrap();
@@ -1408,7 +1408,7 @@ mod tests {
         let queued = root.update(cx, |root, cx| {
             root.start_setup("mac".into(), client, plain("made"), cx);
             type_and_queue(root, "made", "first", "next", cx);
-            root.select("mac".into(), "other".into(), nowhere(), cx);
+            root.select("mac".into(), "other".into(), &nowhere(), cx);
             root.setups[0].view.read(cx).queued.clone().unwrap()
         });
         cx.run_until_parked();
@@ -1492,7 +1492,7 @@ mod tests {
         let (root, cx) = root(cx);
         root.update(cx, |root, cx| {
             root.start_setup("mac".into(), client, plain("made"), cx);
-            root.select("mac".into(), "other".into(), nowhere(), cx);
+            root.select("mac".into(), "other".into(), &nowhere(), cx);
         });
         cx.run_until_parked();
         task.join().unwrap();

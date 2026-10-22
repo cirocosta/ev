@@ -62,6 +62,11 @@ func Run(ctx context.Context, o Options) error {
 	defer cancel()
 	o.Shutdown = cancel
 	o.learned = new(atomic.Pointer[string])
+	workers := &sshWorkers{machines: make(map[string]Machine), report: o.Report}
+	o.Workers = workers.snapshot
+	var workerWG sync.WaitGroup
+	workerWG.Go(func() { workers.run(ctx, o.ProjectSettings) })
+	defer func() { cancel(); workerWG.Wait() }()
 	endpoints, err := listen(o)
 	if err != nil {
 		return err

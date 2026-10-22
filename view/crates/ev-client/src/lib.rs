@@ -432,6 +432,11 @@ pub struct Span {
 /// One entry of `GET /v1/machines`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Machine {
+    /// Host-local SSH forward from trusted discovery, never a general URL.
+    #[serde(default)]
+    pub unix: String,
+    #[serde(default)]
+    pub diagnostic: String,
     pub name: String,
     #[serde(default)]
     pub dns: String,
@@ -1106,6 +1111,22 @@ pub struct Server {
 /// server answers for the tailnet; without one, or when the tailnet
 /// cannot be listed, it is the only server. The viewer never starts a
 /// server.
+fn machine_client(machine: &Machine, id: String) -> Result<Client, Error> {
+    if machine.unix.is_empty() {
+        return Client::from_url(&machine.url, id);
+    }
+    if !machine.name.starts_with("ssh:")
+        || !machine.url.is_empty()
+        || !std::path::Path::new(&machine.unix).is_absolute()
+    {
+        return Err(Error::Invalid("invalid SSH worker endpoint".into()));
+    }
+    Ok(Client::new(
+        Endpoint::Socket(PathBuf::from(&machine.unix)),
+        id,
+    ))
+}
+
 pub fn discover(local: &Client) -> Result<Vec<Server>, Error> {
     discover_with(local, false)
 }
@@ -1151,7 +1172,7 @@ fn discover_with(local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
                     build: m.build,
                 },
             );
-        } else if let Ok(client) = Client::from_url(&m.url, local.id.clone()) {
+        } else if let Ok(client) = machine_client(&m, local.id.clone()) {
             // a machine without a server, or with an address this client
             // cannot use, is left out.
             servers.push(Server {
@@ -1281,6 +1302,42 @@ mod tests {
         assert!(discover(&client).unwrap()[0].local);
         assert!(discover_fresh(&client).unwrap()[0].local);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn ssh_discovery_is_remote_despite_unix_transport() {
+        let answer = |body: &str| {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let (endpoint, server) = serve(vec![
+            answer(r#"{"api":7,"name":"local"}"#),
+            answer(r#"[{"name":"ssh:mini","unix":"/tmp/private/s","online":true}]"#),
+        ]);
+        let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
+        assert_eq!(servers.len(), 2);
+        assert!(servers[0].local);
+        assert!(!servers[1].local);
+        assert_eq!(servers[1].machine, "ssh:mini");
+        assert_eq!(
+            servers[1].client.endpoint(),
+            &Endpoint::Socket(PathBuf::from("/tmp/private/s"))
+        );
+        server.join().unwrap();
+        assert!(Client::from_url("unix:///tmp/private/s", "viewer").is_err());
+    }
+    #[test]
+    fn ssh_endpoint_contract_rejects_ambiguous_or_relative_paths() {
+        for body in [
+            r#"{"name":"mini","unix":"/tmp/s"}"#,
+            r#"{"name":"ssh:mini","unix":"relative"}"#,
+            r#"{"name":"ssh:mini","unix":"/tmp/s","url":"http://host:1"}"#,
+        ] {
+            let machine: Machine = serde_json::from_str(body).unwrap();
+            assert!(machine_client(&machine, "viewer".into()).is_err());
+        }
     }
 
     #[test]

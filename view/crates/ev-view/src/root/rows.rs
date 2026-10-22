@@ -533,7 +533,7 @@ impl Root {
             .on_click(cx.listener(move |root, _, _, cx| {
                 root.hide_card(cx);
                 if let Some(client) = client.clone() {
-                    root.navigate_session(machine.clone(), id.clone(), client, cx);
+                    root.navigate_session(machine.clone(), id.clone(), &client, cx);
                     // the reader opened it to work in it: the box takes the keys.
                     root.focus_composer(cx);
                 }

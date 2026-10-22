@@ -20,6 +20,22 @@ use crate::summary;
 use crate::timeline;
 
 impl SessionView {
+    /// Reconnects a retained view without replacing its composer or queued work.
+    pub(crate) fn refresh_client(&mut self, client: &ev_client::Client, cx: &mut Context<Self>) {
+        if self.client.endpoint() == client.endpoint() {
+            return;
+        }
+        // discovery has its own identity; keep this view's control identity.
+        self.client = ev_client::Client::new(client.endpoint().clone(), self.client.id());
+        self.apply(vec![Followed::Signal(Signal::Reset)], cx);
+        self.connection = Connection::Connecting;
+        self.follow_task = Self::follow(
+            crate::feed::follow(self.client.clone(), self.id.clone()),
+            cx,
+        );
+        cx.notify();
+    }
+
     /// Applies what `rx` brings, everything already waiting in one update.
     pub(super) fn follow(
         rx: async_channel::Receiver<Followed>,
@@ -444,6 +460,57 @@ mod tests {
             )))],
             cx,
         );
+    }
+
+    #[test]
+    fn endpoint_refresh_keeps_unsent_input_and_identity() {
+        let mut cx = gpui::TestAppContext::single();
+        let (sent, received) = std::sync::mpsc::channel();
+        let view = cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let original = Client::new(Endpoint::Socket("/old/s".into()), "retained-viewer");
+            let mut view = SessionView::with_feed(
+                "ssh:mini".into(),
+                "test".into(),
+                original,
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.set_box("unsent draft", cx);
+            view.unsent = Some(ev_protocol::Input {
+                id: "retry-id".into(),
+                text: "unsent draft".into(),
+                ..Default::default()
+            });
+            // a queued call must resolve its client when it runs, not at tab creation.
+            view.run(
+                false,
+                move |client, _| {
+                    sent.send(client.endpoint().clone()).unwrap();
+                    Ok(())
+                },
+                |_, result, _| {
+                    assert!(result.is_ok());
+                },
+            );
+            for path in ["/retry/s", "/restarted-daemon/s"] {
+                let replacement = Client::new(Endpoint::Socket(path.into()), "listing-client");
+                view.refresh_client(&replacement, cx);
+                assert_eq!(view.client.endpoint(), &Endpoint::Socket(path.into()));
+                assert_eq!(view.client.id(), "retained-viewer");
+                assert_eq!(view.editor.read(cx).text(), "unsent draft");
+                assert!(view.has_local_work(cx));
+                assert_eq!(view.unsent.as_ref().unwrap().id, "retry-id");
+            }
+            view
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            received.try_recv().unwrap(),
+            Endpoint::Socket("/restarted-daemon/s".into())
+        );
+        drop(view);
     }
 
     #[test]

@@ -9,8 +9,18 @@ use std::{
 static NEXT: AtomicU64 = AtomicU64::new(0);
 type Object = BTreeMap<String, Box<RawValue>>;
 type Result<T> = std::result::Result<T, String>;
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct SSHWorker {
+    pub name: String,
+    pub host: String,
+    #[serde(default)]
+    pub config: String,
+    pub socket: String,
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Form {
+    pub ssh_workers: Vec<SSHWorker>,
+    pub ssh_invalid: Option<String>,
     pub model: String,
     pub effort: String,
     pub routine_model: String,
@@ -96,8 +106,16 @@ fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
             .map(|on| !on)
             .map_err(|_| format!("{SOUNDS} must be boolean"))
     })?;
+    let (ssh_workers, ssh_invalid) = root.get("ssh_workers").map_or((Vec::new(), None), |raw| {
+        match serde_json::from_str::<Vec<SSHWorker>>(raw.get()) {
+            Ok(workers) => (workers, None),
+            Err(_) => (Vec::new(), Some("ssh_workers must be an array of worker objects; remove or replace the invalid value".into())),
+        }
+    });
     let form = Form {
         sounds_off,
+        ssh_workers,
+        ssh_invalid,
         model: text(&root, "model")?,
         effort: text(&root, "effort")?,
         routine_model: text(&routines, "model")?,
@@ -116,6 +134,48 @@ fn set(map: &mut Object, key: &str, value: &str) {
             RawValue::from_string(serde_json::to_string(value.trim()).unwrap()).unwrap(),
         );
     }
+}
+fn alias(value: &str, name: bool) -> bool {
+    let max = if name { 64 } else { 128 };
+    !value.is_empty()
+        && value.len() <= max
+        && value.bytes().enumerate().all(|(i, c)| {
+            let letter = if name {
+                c.is_ascii_lowercase()
+            } else {
+                c.is_ascii_alphabetic()
+            };
+            letter
+                || c.is_ascii_digit()
+                || (i > 0 && (c == b'_' || c == b'-' || (!name && (c == b'.' || c == b'@'))))
+                || (!name && c == b'_')
+        })
+}
+fn worker_path(value: &str, optional: bool) -> bool {
+    (optional && value.is_empty())
+        || (value.starts_with('/')
+            && value.len() <= 1024
+            && !value
+                .chars()
+                .any(|c| c.is_control() || matches!(c, ':' | '%' | '$')))
+}
+fn validate_workers(workers: &[SSHWorker]) -> Result<()> {
+    if workers.len() > 32 {
+        return Err("Configure at most 32 SSH workers".into());
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for w in workers {
+        if !alias(&w.name, true) || w.name == "local" || !names.insert(&w.name) {
+            return Err("SSH worker names must be unique lowercase letters, digits, underscores or hyphens, not local".into());
+        }
+        if !alias(&w.host, false) {
+            return Err("Use an existing single-line SSH alias".into());
+        }
+        if !worker_path(&w.socket, false) || !worker_path(&w.config, true) {
+            return Err("SSH paths must be absolute, without colons, percent signs, dollar signs or control characters".into());
+        }
+    }
+    Ok(())
 }
 pub fn validate(form: &Form) -> Result<()> {
     if [&form.model, &form.effort, &form.routine_model]
@@ -139,6 +199,7 @@ pub fn validate(form: &Form) -> Result<()> {
     {
         return Err("Hourly budget must be a positive integer or blank".into());
     }
+    validate_workers(&form.ssh_workers)?;
     Ok(())
 }
 pub fn validate_changes(original: &Form, form: &Form) -> Result<()> {
@@ -156,6 +217,12 @@ pub fn validate_changes(original: &Form, form: &Form) -> Result<()> {
         budget: changed(&original.budget, &form.budget),
         off: form.off,
         sounds_off: form.sounds_off,
+        ssh_workers: if original.ssh_workers == form.ssh_workers {
+            Vec::new()
+        } else {
+            form.ssh_workers.clone()
+        },
+        ssh_invalid: None,
     })
 }
 pub fn save(snapshot: &Snapshot, form: &Form) -> Result<Snapshot> {
@@ -169,6 +236,14 @@ fn save_with(
     validate_changes(&snapshot.form, form)?;
     let mut root = object(snapshot.bytes.as_deref().unwrap_or(b"{}"))?;
     let mut routines = nested(&root)?;
+    if form.ssh_workers != snapshot.form.ssh_workers
+        || form.ssh_invalid != snapshot.form.ssh_invalid
+    {
+        root.insert(
+            "ssh_workers".into(),
+            RawValue::from_string(serde_json::to_string(&form.ssh_workers).unwrap()).unwrap(),
+        );
+    }
     if form.model != snapshot.form.model {
         set(&mut root, "model", &form.model);
     }
@@ -261,6 +336,78 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir.join("settings.json")
+    }
+    #[test]
+    fn ssh_roundtrip_preserves_unknown_keys_and_detects_conflicts() {
+        let path = fixture();
+        fs::write(&path, br#"{"future":{"nested":42},"ssh_workers":[]}"#).unwrap();
+        let snapshot = load(path.clone()).unwrap();
+        let mut form = snapshot.form.clone();
+        form.ssh_workers.push(SSHWorker {
+            name: "mini".into(),
+            host: "lima-mini".into(),
+            config: "/tmp/config".into(),
+            socket: "/remote/ev.sock".into(),
+        });
+        let saved = save(&snapshot, &form).unwrap();
+        assert_eq!(saved.form.ssh_workers, form.ssh_workers);
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["future"]["nested"], 42);
+        assert!(
+            save(&snapshot, &form)
+                .unwrap_err()
+                .contains("changed on disk")
+        );
+        form.ssh_workers.clear();
+        assert_eq!(save(&saved, &form).unwrap().form.ssh_workers.len(), 0);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn unchanged_malformed_ssh_value_survives_unrelated_save() {
+        let path = fixture();
+        fs::write(&path, br#"{"ssh_workers":null}"#).unwrap();
+        let snapshot = load(path.clone()).unwrap();
+        assert!(snapshot.form.ssh_invalid.is_some());
+        let mut form = snapshot.form.clone();
+        form.model = "other".into();
+        let saved = save(&snapshot, &form).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(value["ssh_workers"].is_null());
+        form.ssh_invalid = None;
+        assert!(save(&saved, &form).unwrap().form.ssh_invalid.is_none());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn ssh_validation_rejects_injection_and_colliding_names() {
+        let good = SSHWorker {
+            name: "mini".into(),
+            host: "mini".into(),
+            config: String::new(),
+            socket: "/remote/ev.sock".into(),
+        };
+        assert!(validate_workers(std::slice::from_ref(&good)).is_ok());
+        assert!(validate_workers(&[good.clone(), good.clone()]).is_err());
+        for (name, host, socket, config) in [
+            ("Mini", "mini", "/s", ""),
+            ("local", "mini", "/s", ""),
+            ("mini", "-option", "/s", ""),
+            ("mini", "mini", "/s:host:1", ""),
+            ("mini", "mini", "/tmp/%h.sock", ""),
+            ("mini", "mini", "/tmp/${HOME}.sock", ""),
+            ("mini", "mini", "/s", "/tmp/%h"),
+            ("mini", "mini", "/s", "/tmp/${HOME}"),
+            ("mini", "mini", "/s", "relative"),
+        ] {
+            assert!(
+                validate_workers(&[SSHWorker {
+                    name: name.into(),
+                    host: host.into(),
+                    socket: socket.into(),
+                    config: config.into()
+                }])
+                .is_err()
+            );
+        }
     }
     #[test]
     fn unrelated_edit_preserves_nonpositive_inherited_budget() {

@@ -78,13 +78,13 @@ func localTarget(c *client.Client, self string, call tool.Call, cwd string) *tar
 // remoteTarget runs the child on m in an absolute cwd, or the server's
 // directory; the parent's environment stays on this machine.
 func remoteTarget(m server.Machine, self, id, cwd string) (*target, error) {
-	if m.URL == "" {
+	if m.URL == "" && m.Unix == "" {
 		return nil, fmt.Errorf("%s runs no ev server of this version", m.Name)
 	}
 	if cwd != "" && !path.IsAbs(cwd) {
 		return nil, launchError{fmt.Errorf("cwd must be an absolute path on %s", m.Name)}
 	}
-	c, err := client.Remote(m.URL, "", id)
+	c, err := client.Machine(m, id)
 	if err != nil {
 		return nil, err
 	}

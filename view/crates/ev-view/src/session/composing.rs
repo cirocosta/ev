@@ -1202,8 +1202,6 @@ mod tests {
                     rx,
                     cx,
                 );
-                view.steering =
-                    super::super::steering::Steering::new(client.clone(), "session".into(), cx);
                 view.client = client;
                 view.command(Command::Plan, value.map(str::to_string), cx);
                 assert_eq!(view.sending, []);

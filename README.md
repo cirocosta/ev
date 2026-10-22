@@ -777,6 +777,83 @@ ssh host cat ~/.local/state/ev/server-token | ev remote add host --url http://19
 
 Use a private network; the server speaks plain HTTP.
 
+### SSH workers
+
+Use existing SSH access when a machine is not on your tailnet. Install a modern
+OpenSSH client with Unix-socket forwarding and multiplexing support. Ev must already
+be running on the worker, with a Unix socket accessible to the SSH account.
+Ev does not install, deploy, start, or configure the remote service. Enroll its
+host key and verify noninteractive authentication outside Ev first (`ssh ALIAS`).
+Ev never prompts or accepts unknown host keys automatically.
+
+Add workers in ev-view **Settings → SSH workers**, or edit the local
+`$EV_HOME/settings.json` (`~/.ev/settings.json` by default):
+
+```json
+{
+  "ssh_workers": [
+    {
+      "name": "build",
+      "host": "buildbox",
+      "socket": "/home/me/.local/state/ev/ev.sock"
+    },
+    {
+      "name": "mini",
+      "host": "lima-ev-worker-mini",
+      "config": "/Users/me/.lima/ev-worker-mini/ssh.config",
+      "socket": "/home/me.guest/ev-mini/state/ev.sock"
+    }
+  ]
+}
+```
+
+`host` names an existing OpenSSH alias; `config` optionally selects an absolute
+SSH config file. Paths are literal absolute Unix paths, without colons, percent signs, dollar signs or control
+characters: no shell, tilde, or environment expansion. Names use lowercase
+letters, digits, underscores and hyphens (start with a letter or digit); `local`
+is reserved. Configure at most 32 workers.
+
+```sh
+ev machines                       # includes offline workers and diagnostics
+ev --remote ssh:mini --cwd /home/me.guest/project
+ev sessions                       # local, tailnet and SSH worker sessions
+ev resume --remote ssh:mini SESSION_ID
+```
+
+Always use the qualified identity `ssh:mini`, not `mini`. These identities do not
+change with the remote server's reported name and cannot select a tailnet device
+or a named HTTP remote. Subagents also accept `machine="ssh:mini"`. A worker
+uses its own environment, credentials and working directory, not the local
+parent's. Unix transport is local but execution is remote.
+
+The local daemon owns a background SSH tunnel per worker, probes compatibility,
+and retries failures with capped backoff. SSH workers and Tailscale are
+independent; `"tailscale": false` works with SSH workers. Only SSH worker settings
+hot reload, within about one second; changing model or other daemon settings
+keeps its existing restart behavior. Invalid worker settings (including `null`)
+leave the last good workers running and emit a diagnostic in the daemon log,
+even if there were none. Remove an entry, use `"ssh_workers": []`, or remove the
+key to stop tunnels. Removing the settings file also removes workers.
+
+Tunnels use private Unix sockets, not TCP listeners. The forwarded API grants
+**the same trusted authority as the remote account's Ev Unix socket**, including
+more than creating sessions. SSH configuration is trusted local executable
+configuration: ProxyCommand and Match exec can execute local programs. Ev
+starts a private master with inherited forwards cleared, then adds only its own
+Unix forward over the private control socket. It disables agent/X11 forwarding,
+reuse of unrelated shared connections,
+local commands and interactive authentication; host-key checks remain strict.
+Worker paths are exposed only by trusted local discovery, never the network
+machine-list API. Workers are host-local, not advertised to other servers,
+not recursively discovered, and not included in memory synchronization.
+
+If a worker stays offline, check `ssh ALIAS` (or `ssh -F CONFIG ALIAS`), the remote
+socket's path and permissions, and compatible Ev versions. Read daemon logs for
+configuration/startup diagnostics. Ev does not retry a session creation after an
+ambiguous response loss. Settings saves preserve unrelated JSON and use an
+optimistic comparison followed by atomic rename, not a filesystem compare-and-swap;
+an external editor can race the final comparison.
+
 ## Subagents
 
 The model can hand a self-contained task to a subagent: a child session on
