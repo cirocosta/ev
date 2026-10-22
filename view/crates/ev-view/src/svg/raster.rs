@@ -1,6 +1,9 @@
 //! Worker-only rasterization of a deliberately small, resource-free SVG subset.
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    fmt::Write as _,
+    sync::{Arc, OnceLock},
+};
 
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
@@ -322,7 +325,13 @@ fn validate_element(
                 | "desc"
         )
     {
-        return Err(format!("Unsupported SVG element: {}", tag.name()));
+        return Err(unsupported(
+            node,
+            "element",
+            tag.name(),
+            tag.namespace(),
+            node.range().start,
+        ));
     }
     if tag.name() == "svg" && node != root {
         return Err("Nested SVG viewports are unsupported".into());
@@ -344,7 +353,13 @@ fn validate_attribute(
     attr: roxmltree::Attribute<'_, '_>,
 ) -> Result<()> {
     if attr.namespace().is_some() || !allowed_attribute(attr.name()) {
-        return Err(format!("Unsupported SVG attribute: {}", attr.name()));
+        return Err(unsupported(
+            node,
+            "attribute",
+            attr.name(),
+            attr.namespace(),
+            attr.range().start,
+        ));
     }
     let value = attr.value();
     if value.len() > MAX_PATH || (attr.name() == "stroke-dasharray" && value.len() > 256) {
@@ -354,10 +369,35 @@ fn validate_attribute(
     if value.contains(['\\', '@', ';', '/', '&']) {
         return Err("Unsupported SVG attribute syntax".into());
     }
-    if value.to_ascii_lowercase().contains("url") {
+    if value
+        .as_bytes()
+        .windows(3)
+        .any(|part| part.eq_ignore_ascii_case(b"url"))
+    {
         validate_reference(node, value)?;
     }
     Ok(())
+}
+
+fn unsupported(
+    node: roxmltree::Node<'_, '_>,
+    kind: &str,
+    name: &str,
+    namespace: Option<&str>,
+    offset: usize,
+) -> String {
+    let pos = node.document().text_pos_at(offset);
+    let mut reason = format!(
+        "Unsupported SVG {kind}: {name} at line {}, column {}",
+        pos.row, pos.col
+    );
+    if let Some(namespace) = namespace.filter(|ns| *ns != SVG_NS) {
+        let _ = write!(reason, " (namespace {namespace})");
+    }
+    if name == "style" || (kind == "attribute" && name == "class") {
+        reason.push_str(". Replace <style>, class, and style attributes with presentation attributes such as fill and font-size; share them on <g>.");
+    }
+    reason
 }
 
 fn validate_reference(node: roxmltree::Node<'_, '_>, value: &str) -> Result<()> {
@@ -610,6 +650,112 @@ mod tests {
                 .iter()
                 .all(|p| p[0] == 0 && p[2] == 0)
         );
+    }
+
+    #[test]
+    fn css_errors_locate_the_problem_and_explain_the_complete_repair() {
+        for (body, rejected, column) in [
+            ("<style>text { fill: red }</style>", "element: style", 3),
+            ("<text class='heading'>Title</text>", "attribute: class", 9),
+            ("<text style='fill:red'>Title</text>", "attribute: style", 9),
+            (
+                "<style>.heading { fill: red }</style><text class='heading' style='font-size:16px'>Title</text>",
+                "element: style",
+                3,
+            ),
+        ] {
+            let source = svg(&format!("\n  {body}\n"));
+            let error = rasterize(&source).err().expect("CSS must stay rejected");
+            assert!(error.contains(rejected), "{error}");
+            assert!(
+                error.contains(&format!("line 2, column {column}")),
+                "{error}"
+            );
+            for repair in [
+                "<style>",
+                "class",
+                "style attributes",
+                "presentation attributes",
+                "<g>",
+            ] {
+                assert!(error.contains(repair), "missing {repair}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn attribute_errors_locate_unicode_and_preserve_namespace_context() {
+        let source = svg("\n  <title>caf\u{e9}</title>\n  <rect width='10'\n    onclick='bad'/>");
+        let error = rasterize(&source).err().unwrap();
+        assert!(
+            error.contains("attribute: onclick at line 4, column 5"),
+            "{error}"
+        );
+        let source = svg("<rect xmlns:x='urn:other' x:fill='red'/>");
+        let error = rasterize(&source).err().unwrap();
+        assert!(error.contains("urn:other"), "{error}");
+        let source = svg("<rect fill='red'/>\n  <x:rect xmlns:x='urn:other'/>");
+        let error = rasterize(&source).err().unwrap();
+        assert!(error.contains("urn:other"), "{error}");
+        assert!(error.contains("line 2, column 3"), "{error}");
+    }
+
+    #[test]
+    fn generation_instruction_example_renders_with_bundled_text() {
+        let instructions = include_str!("../../../../../internal/session/instructions.go");
+        let source = instructions
+            .split_once("~~~svg\n")
+            .unwrap()
+            .1
+            .split_once("\n~~~")
+            .unwrap()
+            .0;
+        let (_, pixels) = render(source).expect("the exact model-facing example must render");
+        // the dark text is not just a successful background rectangle.
+        assert!(
+            pixels
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] < 64 && p[1] < 64 && p[2] < 64 && p[3] > 0)
+                .count()
+                > 100
+        );
+    }
+
+    #[test]
+    fn grouped_presentation_attributes_replace_css_without_losing_color() {
+        let source = svg(
+            "<g fill='red' font-family='sans-serif' font-size='24'><text x='2' y='30'>Title</text><rect x='80' width='20' height='50' fill='blue'/></g>",
+        );
+        let (_, pixels) = render(&source).unwrap();
+        let colors = pixels.data().as_chunks::<4>().0;
+        assert!(
+            colors
+                .iter()
+                .filter(|p| p[0] > 0 && p[2] == 0 && p[3] > 0)
+                .count()
+                > 100
+        );
+        assert!(colors.iter().any(|p| p == &[0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn reference_detection_keeps_case_insensitive_rejections() {
+        for value in [
+            "URL(#a)",
+            "uRl(#a)",
+            "url(https://example.com/a)",
+            "curl",
+            "\u{e9}URL",
+        ] {
+            let source = svg(&format!("<rect fill='{value}'/>"));
+            assert!(prepare(&source).is_err(), "{value}");
+        }
+        // only the exact lowercase fragment form is accepted, even when unresolved.
+        assert!(prepare(&svg("<rect fill='url(#a)'/>")).is_ok());
+        assert!(prepare(&svg("<text font-family='\u{e9}'>Hello</text>")).is_ok());
     }
 
     #[test]

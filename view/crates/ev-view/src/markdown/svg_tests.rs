@@ -17,6 +17,22 @@ fn closed_svg_fences_are_case_insensitive_and_keep_source() {
 }
 
 #[test]
+fn fences_remove_exactly_one_newline_and_keep_utf8() {
+    for (body, expected) in [("", ""), ("\n", ""), ("caf\u{e9}\n\n", "caf\u{e9}\n")] {
+        for language in ["svg", "mermaid", "text"] {
+            let blocks = parse(&format!("```{language}\n{body}```\n"));
+            let source = match &blocks[0] {
+                Block::Svg { source, .. } => source.as_ref(),
+                Block::Diagram { source, .. } => source,
+                Block::Code { text, .. } => text,
+                _ => panic!("fenced block"),
+            };
+            assert_eq!(source, expected, "{language}: {body:?}");
+        }
+    }
+}
+
+#[test]
 fn nested_svg_fences_use_the_same_closure_rules() {
     let blocks = parse("> ```svg\n> <svg/>\n> ```\n\n- image:\n\n  ```svg\n  <svg/>\n  ```\n");
     assert!(matches!(&blocks[0], Block::Quote(inner)
