@@ -10,7 +10,7 @@ use crate::diff::{self, Diff};
 
 mod activity_view;
 pub mod present;
-pub use activity_view::{Machine, activity_run_tally, machines, shell_hint, shell_title};
+pub use activity_view::{Machine, activity_run_tally, machines, shell_action, shell_hint};
 
 /// A command that ran this long shows how long it took.
 const SLOW_MS: i64 = 3000;

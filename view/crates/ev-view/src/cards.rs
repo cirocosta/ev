@@ -634,17 +634,18 @@ fn activity_text(
 }
 
 // the action stays visible while a remote host yields to the trailing status.
-fn shell_action(call: &ev_protocol::ToolCall) -> Div {
-    let title = tools::shell_title(call);
-    let mut label = div().flex().flex_shrink_0().max_w(relative(0.65)).min_w_0();
-    if let Some(host) = title.strip_prefix("Ran command on ") {
-        label = label
-            .child(
-                div()
-                    .flex_none()
-                    .debug_selector(|| "activity-shell-action".into())
-                    .child("Ran command on"),
-            )
+fn shell_action(call: &ev_protocol::ToolCall) -> AnyElement {
+    let action = div()
+        .flex_none()
+        .debug_selector(|| "activity-shell-action".into());
+    match tools::shell_action(call) {
+        (verb, None) => action.child(verb).into_any_element(),
+        (verb, Some(host)) => div()
+            .flex()
+            .flex_shrink_0()
+            .max_w(relative(0.65))
+            .min_w_0()
+            .child(action.child(verb))
             .child(
                 div()
                     .ml_1()
@@ -652,11 +653,9 @@ fn shell_action(call: &ev_protocol::ToolCall) -> Div {
                     .truncate()
                     .debug_selector(|| "activity-shell-host".into())
                     .child(host.to_string()),
-            );
-    } else {
-        label = label.flex_none().child(title);
+            )
+            .into_any_element(),
     }
-    label
 }
 
 /// Quiet facts after a call's text, such as `+12 -3`: small, and in the
@@ -1131,11 +1130,12 @@ fn test_line(id: ElementId, toggle: Option<Toggle>) -> Stateful<Div> {
     }
 }
 
-fn disclosure_slot(opens: bool, open: bool) -> AnyElement {
+// rows that do not open keep the slot as padding, not a spacer node.
+fn disclosure_slot(line: Stateful<Div>, opens: bool, open: bool) -> Stateful<Div> {
     if opens {
-        chevron(open).into_any_element()
+        line.child(chevron(open))
     } else {
-        div().w(px(DISCLOSURE_WIDTH)).flex_none().into_any_element()
+        line.pl(px(4. + DISCLOSURE_WIDTH))
     }
 }
 
@@ -1163,12 +1163,15 @@ pub fn test_file(
         theme::faint()
     };
     let opens = !file.cases.is_empty();
-    let line = test_line(
-        ElementId::NamedInteger("test".into(), row as u64),
-        opens.then(|| Box::new(toggle) as Toggle),
+    let line = disclosure_slot(
+        test_line(
+            ElementId::NamedInteger("test".into(), row as u64),
+            opens.then(|| Box::new(toggle) as Toggle),
+        ),
+        opens,
+        open,
     )
     .text_color(color)
-    .child(disclosure_slot(opens, open))
     .child(test_mark(Icon::FileCode, color))
     .child(
         div()
@@ -1202,11 +1205,14 @@ pub fn test_case(
         CaseStatus::Fail => (Icon::X, theme::danger(), theme::danger()),
         CaseStatus::Skip => (Icon::Circle, theme::faint(), theme::faint()),
     };
-    let mut line = test_line(
-        ElementId::NamedInteger("test".into(), row as u64),
-        case.opens().then(|| Box::new(toggle) as Toggle),
+    let mut line = disclosure_slot(
+        test_line(
+            ElementId::NamedInteger("test".into(), row as u64),
+            case.opens().then(|| Box::new(toggle) as Toggle),
+        ),
+        case.opens(),
+        open,
     )
-    .child(disclosure_slot(case.opens(), open))
     .child(test_mark(icon, icon_color))
     .child(
         div()
