@@ -242,6 +242,9 @@ impl FileEditor {
     pub fn dirty(&self) -> bool {
         self.text() != self.baseline
     }
+    pub fn composing(&self) -> bool {
+        self.marked.is_some()
+    }
     pub fn saved(&mut self, content: String, cx: &mut Context<Self>) {
         self.baseline = content;
         cx.notify();

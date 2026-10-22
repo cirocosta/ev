@@ -30,6 +30,33 @@ pub(super) struct Slash {
 }
 
 impl SessionView {
+    pub(crate) fn close_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(draft) = self
+            .draft
+            .as_ref()
+            .filter(|_| !self.files.visible && !self.changing.open)
+        else {
+            return false;
+        };
+        draft.close(cx);
+        true
+    }
+
+    pub(crate) fn dirty_draft(&self, cx: &gpui::App) -> bool {
+        self.draft.as_ref().is_some_and(|draft| draft.dirty(cx))
+    }
+
+    fn edit_draft(&mut self, cx: &mut Context<Self>) {
+        if self.draft.is_none() && !self.composer_hidden() {
+            self.draft = crate::draft_editor::Surface::open(&self.editor, cx, |view, cx| {
+                view.draft = None;
+                view.refocus = super::naming::Refocus::Box;
+                cx.notify();
+            });
+            cx.notify();
+        }
+    }
+
     /// Whether closing the view would lose what the reader did here: a
     /// file or message draft (a failed send is back in the box), or a
     /// send still on its way.
@@ -60,8 +87,13 @@ impl SessionView {
         draft: &str,
         cx: &mut Context<Self>,
     ) {
-        if !draft.trim().is_empty() {
-            let text = composer::stack(self.editor.read(cx).draft_text(), draft);
+        if !draft.is_empty() {
+            let current = self.editor.read(cx).draft_text();
+            let text = if current.is_empty() {
+                draft.to_owned()
+            } else {
+                format!("{current}\n{draft}")
+            };
             self.set_box(&text, cx);
         }
         if let Some(input) = input {
@@ -84,6 +116,7 @@ impl SessionView {
             cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
                 EditorEvent::Interrupt if view.dictation.is_some() => view.cancel_dictation(cx),
                 _ if view.dictation.is_some() => {}
+                EditorEvent::EditDraft => view.edit_draft(cx),
                 EditorEvent::Pasted => view.attach_pasted(cx),
                 _ if view.slash.items.is_some() => view.slash_key(*e, cx),
                 EditorEvent::Send => view.send(false, false, cx),

@@ -231,9 +231,10 @@ impl Root {
 
     fn delete_has_drafts(&self, targets: &[Target], cx: &gpui::App) -> bool {
         targets.iter().any(|target| {
-            self.retained
-                .get(&target.key)
-                .is_some_and(|view| view.read(cx).dirty_file(cx))
+            self.retained.get(&target.key).is_some_and(|view| {
+                let view = view.read(cx);
+                view.dirty_file(cx) || view.dirty_draft(cx)
+            })
         })
     }
 

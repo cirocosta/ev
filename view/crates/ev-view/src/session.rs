@@ -152,6 +152,7 @@ pub struct SessionView {
     /// The children of subagent calls the transcript follows, by call.
     children: HashMap<(usize, usize), Child>,
     editor: Entity<Editor>,
+    draft: Option<crate::draft_editor::Surface>,
     dictation: Option<dictating::Active>,
     dictation_generation: u64,
     /// What the view knows of control, and the calls that need it.
@@ -274,7 +275,7 @@ impl SessionView {
     /// Whether the file editor or Changes hides the message box; its draft
     /// stays, but nothing may send, dictate or attach into it unseen.
     pub(crate) fn composer_hidden(&self) -> bool {
-        self.files.visible || self.changing.open
+        self.files.visible || self.changing.open || self.draft.is_some()
     }
 
     /// Puts the cursor in the message box, for a session just started.
@@ -284,6 +285,8 @@ impl SessionView {
         }
         if self.changing.open {
             self.changing.focus.focus(window);
+        } else if let Some(draft) = &self.draft {
+            draft.focus(window, cx);
         } else {
             gpui::Focusable::focus_handle(self.editor.read(cx), cx).focus(window);
         }
@@ -357,6 +360,7 @@ impl SessionView {
             clients,
             children: HashMap::new(),
             editor,
+            draft: None,
             dictation: None,
             dictation_generation: 0,
             steering,
@@ -480,7 +484,7 @@ impl SessionView {
         let view: Entity<Self> = cx.entity();
         let file_open = self.files.visible;
         let conversation = !file_open && !self.changing.open;
-        if conversation {
+        if conversation && self.draft.is_none() {
             self.asking.focus_now(window);
         }
         self.focus_naming(window, cx);
@@ -496,8 +500,36 @@ impl SessionView {
         } else {
             self.panes.transcript()
         };
-        let composer = conversation.then(|| self.panes.composer(window, cx));
+        let composer =
+            (conversation && self.draft.is_none()).then(|| self.panes.composer(window, cx));
         let goal = conversation.then(|| self.goal_line(&view)).flatten();
+        let body = div()
+            .debug_selector(|| "session-body".into())
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .border_t_1()
+            .border_color(theme::border());
+        let body = match self.draft.as_ref().filter(|_| conversation) {
+            Some(draft) => {
+                let feed = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .children(goal)
+                    .children(strip)
+                    .child(transcript)
+                    .into_any_element();
+                body.child(draft.split(feed, cx))
+            }
+            None => body
+                .children(goal)
+                .children(strip)
+                .child(transcript)
+                .children(composer),
+        };
         let preview = self.preview_overlay(window, &view);
         div()
             .flex()
@@ -533,20 +565,7 @@ impl SessionView {
                     })
                     .child(bar)
                     .children(self.tab_strip.as_ref().map(pane::tab_strip))
-                    .child(
-                        div()
-                            .debug_selector(|| "session-body".into())
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .border_t_1()
-                            .border_color(theme::border())
-                            .children(goal)
-                            .children(strip)
-                            .child(transcript)
-                            .children(composer),
-                    ),
+                    .child(body),
             )
             .children(inspector)
     }
@@ -577,6 +596,8 @@ mod compacting_tests;
 mod compaction;
 mod composing;
 mod dictating;
+#[cfg(test)]
+mod draft_tests;
 mod drawing;
 pub(crate) mod exploring;
 mod files;

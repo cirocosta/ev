@@ -18,7 +18,10 @@ impl SessionView {
         [
             cx.subscribe(editor, |view, _, e: &EditorEvent, cx| match e {
                 EditorEvent::Send | EditorEvent::Queue => view.question_step(1, cx),
-                EditorEvent::Complete | EditorEvent::Move(_) | EditorEvent::Pasted => {}
+                EditorEvent::Complete
+                | EditorEvent::Move(_)
+                | EditorEvent::Pasted
+                | EditorEvent::EditDraft => {}
                 // Esc leaves the field for the options.
                 EditorEvent::Interrupt => {
                     view.asking.take_focus = true;

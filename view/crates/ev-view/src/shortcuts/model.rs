@@ -94,6 +94,13 @@ pub const CATALOG: &[Entry] = &[
         composer
     ),
     entry!(
+        "composer.edit",
+        "Edit Message in Editor",
+        "ctrl-g",
+        editor::EditDraft,
+        composer
+    ),
+    entry!(
         "app.sidebar",
         "Toggle Sidebar",
         "cmd-b",
@@ -259,6 +266,7 @@ pub fn decode(bytes: Option<&[u8]>) -> Result<Overrides, String> {
 pub fn bindings(values: &Overrides) -> Vec<KeyBinding> {
     let mut bindings = editor::bindings();
     bindings.extend(file_editor::bindings());
+    bindings.extend(crate::draft_editor::bindings());
     bindings.extend(fixed_bindings());
     bindings.extend(
         CATALOG

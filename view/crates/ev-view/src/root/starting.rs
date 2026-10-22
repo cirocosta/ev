@@ -38,6 +38,7 @@ pub(super) enum Action {
     Retry,
     Cancel,
     Discard,
+    DraftClosed,
 }
 
 /// What a setup asks the server for.
@@ -95,6 +96,9 @@ pub(super) struct Starting {
     status: String,
     /// The first message, sent with its id once the session exists.
     queued: Option<Input>,
+    draft: Option<crate::draft_editor::Surface>,
+    focus_composer: bool,
+    focus_draft: bool,
     _editors: Vec<Subscription>,
 }
 
@@ -103,10 +107,10 @@ impl EventEmitter<Action> for Starting {}
 impl Starting {
     fn new(title: String, path: Option<&str>, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| Editor::new("Write the first message", cx).composer());
-        let mut subscriptions = vec![cx.subscribe(&editor, |view, _, event, cx| {
-            if matches!(event, EditorEvent::Send | EditorEvent::Queue) {
-                view.queue(cx);
-            }
+        let mut subscriptions = vec![cx.subscribe(&editor, |view, _, event, cx| match event {
+            EditorEvent::Send | EditorEvent::Queue => view.queue(cx),
+            EditorEvent::EditDraft => view.edit_draft(cx),
+            _ => {}
         })];
         let path = path.map(|path| {
             let field = cx.new(|cx| {
@@ -129,6 +133,9 @@ impl Starting {
             state: State::Running,
             status: String::new(),
             queued: None,
+            draft: None,
+            focus_composer: false,
+            focus_draft: false,
             _editors: subscriptions,
         }
     }
@@ -136,11 +143,40 @@ impl Starting {
     /// Focuses the directory while the reader may correct it and has not
     /// begun the first message; else the box.
     pub(super) fn focus(&self, window: &mut Window, cx: &App) {
+        if let Some(draft) = &self.draft {
+            draft.focus(window, cx);
+            return;
+        }
         let editor = match self.path_field() {
             Some(path) if self.editor.read(cx).text().is_empty() => path,
             _ => &self.editor,
         };
         editor.read(cx).focus_handle(cx).focus(window);
+    }
+
+    pub(super) fn editing_draft(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    pub(super) fn close_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(draft) = &self.draft else {
+            return false;
+        };
+        draft.close(cx);
+        true
+    }
+
+    fn edit_draft(&mut self, cx: &mut Context<Self>) {
+        if self.draft.is_none() {
+            self.draft = crate::draft_editor::Surface::open(&self.editor, cx, |view, cx| {
+                view.draft = None;
+                view.focus_composer = true;
+                cx.emit(Action::DraftClosed);
+                cx.notify();
+            });
+            self.focus_draft = self.draft.is_some();
+        }
+        cx.notify();
     }
 
     fn set(&mut self, state: State, status: &str, cx: &mut Context<Self>) {
@@ -167,7 +203,9 @@ impl Starting {
 
     /// Whether quitting would lose what the reader wrote here.
     pub(super) fn holds_text(&self, cx: &App) -> bool {
-        self.queued.is_some() || !self.editor.read(cx).text().trim().is_empty()
+        self.queued.is_some()
+            || !self.editor.read(cx).text().trim().is_empty()
+            || self.draft.as_ref().is_some_and(|draft| draft.dirty(cx))
     }
 
     /// Hands over the queued message and the draft.
@@ -259,7 +297,17 @@ impl Starting {
 }
 
 impl Render for Starting {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_composer {
+            self.focus_composer = false;
+            self.editor.read(cx).focus_handle(cx).focus(window);
+        }
+        if let Some(draft) = &self.draft
+            && self.focus_draft
+        {
+            self.focus_draft = false;
+            draft.focus(window, cx);
+        }
         let status = div()
             .text_sm()
             .text_color(if self.state == State::Failed {
@@ -274,6 +322,55 @@ impl Render for Starting {
             crate::shortcuts::hints::starting(cx)
         };
         let column = || div().w_full().max_w(px(theme::MEASURE)).flex().flex_col();
+        let feed = div()
+            .debug_selector(|| "setup-feed".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .border_t_1()
+            .border_color(theme::border())
+            .px_6()
+            .pt_8()
+            .flex()
+            .justify_center()
+            .child(
+                column()
+                    .debug_selector(|| "setup-status-column".into())
+                    .gap_1()
+                    .child(status)
+                    .children(self.path_field().map(|path| {
+                        div()
+                            .debug_selector(|| "setup-path".into())
+                            .pt_2()
+                            .pb_1()
+                            .child(crate::routines::input(path, 32.))
+                    }))
+                    .child(self.actions(cx)),
+            );
+        let body = if let Some(draft) = &self.draft {
+            draft.split(feed.into_any_element(), cx)
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(feed)
+                .child(composer::center(
+                    column()
+                        .debug_selector(|| "setup-composer-column".into())
+                        .children(self.queued_row(cx))
+                        .child(composer::field(&self.editor))
+                        .child(
+                            div()
+                                .pt_2()
+                                .text_xs()
+                                .text_color(theme::faint())
+                                .child(hint),
+                        ),
+                ))
+                .into_any_element()
+        };
         div()
             .size_full()
             .flex()
@@ -290,44 +387,7 @@ impl Render for Starting {
                             .child(self.title.clone()),
                     ),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .border_t_1()
-                    .border_color(theme::border())
-                    .px_6()
-                    .pt_8()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        column()
-                            .debug_selector(|| "setup-status-column".into())
-                            .gap_1()
-                            .child(status)
-                            .children(self.path_field().map(|path| {
-                                div()
-                                    .debug_selector(|| "setup-path".into())
-                                    .pt_2()
-                                    .pb_1()
-                                    .child(crate::routines::input(path, 32.))
-                            }))
-                            .child(self.actions(cx)),
-                    ),
-            )
-            .child(composer::center(
-                column()
-                    .debug_selector(|| "setup-composer-column".into())
-                    .children(self.queued_row(cx))
-                    .child(composer::field(&self.editor))
-                    .child(
-                        div()
-                            .pt_2()
-                            .text_xs()
-                            .text_color(theme::faint())
-                            .child(hint),
-                    ),
-            ))
+            .child(body)
     }
 }
 
@@ -471,19 +531,28 @@ impl Root {
             return;
         };
         // a made session opens, with what the reader wrote for it.
-        if setup.session.is_some() && setup.cancel.is_none() {
+        if setup.session.is_some() && setup.cancel.is_none() && setup.view.read(cx).draft.is_none()
+        {
             self.open_setup(id, cx);
             return;
         }
         let view = setup.view.clone();
         let id = id.to_owned();
-        let events = vec![
-            cx.subscribe(&view, move |root, _, action: &Action, cx| match action {
+        let events = vec![cx.subscribe(&view, move |root, _, action: &Action, cx| {
+            match action {
                 Action::Retry => root.run_setup(&id, cx),
                 Action::Cancel => root.cancel_setup(&id, cx),
                 Action::Discard => root.discard_setup(&id, cx),
-            }),
-        ];
+                Action::DraftClosed => {
+                    if root
+                        .setup(&id)
+                        .is_some_and(|s| s.session.is_some() && s.cancel.is_none())
+                    {
+                        root.send_first(&id, cx);
+                    }
+                }
+            }
+        })];
         self.composer_focus = Some(view.entity_id());
         self.show_page(Page::Starting(view), events, cx);
     }
@@ -641,6 +710,15 @@ impl Root {
         let Some(setup) = self.setup(id) else {
             return;
         };
+        if setup.view.read(cx).draft.is_some() {
+            self.set_setup(
+                id,
+                State::Ready,
+                "Ready; close the draft editor to continue",
+                cx,
+            );
+            return;
+        }
         let queued = setup.view.read(cx).queued.clone();
         let (Some(session), Some(input), false) = (setup.session.clone(), queued, shows) else {
             self.settle(id, cx);
@@ -687,7 +765,7 @@ impl Root {
         let Some(setup) = self.setup(id) else {
             return;
         };
-        if retained || setup.view.read(cx).holds_text(cx) {
+        if retained || setup.view.read(cx).draft.is_some() || setup.view.read(cx).holds_text(cx) {
             self.set_setup(id, State::Ready, "Ready; open it to continue", cx);
         } else {
             self.setups.retain(|s| s.id != id);
@@ -731,6 +809,10 @@ impl Root {
         let Some(at) = self.setups.iter().position(|s| s.id == id) else {
             return;
         };
+        // the active editor owns unsaved text; transfer only after it closes.
+        if self.setups[at].view.read(cx).draft.is_some() {
+            return;
+        }
         let Some(session) = self.setups[at].session.clone() else {
             return;
         };
@@ -846,6 +928,92 @@ mod tests {
             v.editor.update(cx, |e, cx| e.set_text(first, cx));
             v.queue(cx);
             v.editor.update(cx, |e, cx| e.set_text(next, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn draft_editor_uses_the_setup_window_and_restores_focus(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Starting::new("New session".into(), None, cx));
+        view.update(cx, |view, cx| {
+            view.editor
+                .update(cx, |_, cx| cx.emit(EditorEvent::EditDraft));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("draft-editor").is_some());
+        cx.update(|_, cx| assert_eq!(cx.windows().len(), 1));
+        view.update(cx, |view, cx| view.draft.as_ref().unwrap().close(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert!(view.draft.is_none());
+            assert!(view.editor.read(cx).focus_handle(cx).is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn draft_editor_keeps_setup_status_above_it(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = Starting::new("New session".into(), Some("/work"), cx);
+            view.set(State::Failed, "Setup failed", cx);
+            view.path_open = true;
+            view.edit_draft(cx);
+            view
+        });
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.run_until_parked();
+        let feed = cx.debug_bounds("setup-feed").unwrap();
+        let status = cx.debug_bounds("setup-status-column").unwrap();
+        let path = cx.debug_bounds("setup-path").unwrap();
+        let draft = cx.debug_bounds("draft-editor").unwrap();
+        assert!(feed.size.height > px(0.));
+        assert!(status.size.height > px(0.));
+        assert!(path.size.height > px(0.));
+        assert!(draft.size.height > px(0.));
+        assert!(feed.bottom() <= draft.top());
+        assert!(status.top() >= feed.top());
+        assert!(path.bottom() <= feed.bottom());
+        view.update(cx, |view, cx| {
+            assert_eq!(view.state, State::Failed);
+            assert_eq!(view.edited_path(cx).as_deref(), Some("/work"));
+            assert!(view.draft.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn completion_waits_for_the_active_draft_editor(cx: &mut TestAppContext) {
+        let (client, task) = server(1, 200, MADE);
+        let (root, cx) = root(cx);
+        let page = root.update(cx, |root, cx| {
+            root.start_setup("mac".into(), client, plain("made"), cx);
+            let page = root.setups[0].view.clone();
+            page.update(cx, |view, cx| {
+                view.editor
+                    .update(cx, |editor, cx| editor.set_text("  message\n\n", cx));
+                view.edit_draft(cx);
+            });
+            page
+        });
+        cx.run_until_parked();
+        task.join().unwrap();
+        root.update(cx, |root, cx| {
+            assert_eq!(root.setups.len(), 1);
+            assert_eq!(root.setups[0].state, State::Ready);
+            assert!(root.selected.is_none());
+            assert!(root.session.is_none());
+            assert!(page.read(cx).draft.is_some());
+            root.show_setup("made", cx);
+            assert!(root.shows_setup("made"));
+            assert!(page.read(cx).draft.is_some());
+            page.update(cx, |view, cx| view.draft.as_ref().unwrap().close(cx));
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            assert!(root.setups.is_empty());
+            assert_eq!(root.selected, Some(("mac".into(), "made".into())));
+            assert_eq!(
+                root.session.as_ref().unwrap().read(cx).box_text(cx),
+                "  message\n\n"
+            );
         });
     }
 

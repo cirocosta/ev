@@ -1,6 +1,61 @@
 use super::*;
 use gpui::{Focusable, TestAppContext};
 
+#[gpui::test]
+fn draft_shortcut_defaults_rebind_unbind_and_noncomposer_scope(cx: &mut TestAppContext) {
+    use crate::editor::EditorEvent;
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("Message", cx).composer());
+    let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|window, cx| {
+        cx.bind_keys(model::bindings(&Overrides::new()));
+        window.focus(&editor.focus_handle(cx));
+        let opened = opened.clone();
+        cx.subscribe(&editor, move |_, event, _| {
+            if *event == EditorEvent::EditDraft {
+                opened.set(opened.get() + 1);
+            }
+        })
+        .detach();
+    });
+    cx.simulate_keystrokes("ctrl-g");
+    assert_eq!(opened.get(), 1);
+    cx.update(|_, cx| {
+        cx.clear_key_bindings();
+        cx.bind_keys(model::bindings(&Overrides::from([(
+            "composer.edit".into(),
+            Some("ctrl-o".into()),
+        )])));
+    });
+    cx.simulate_keystrokes("ctrl-g");
+    assert_eq!(opened.get(), 1);
+    cx.simulate_keystrokes("ctrl-o");
+    assert_eq!(opened.get(), 2);
+    cx.update(|_, cx| {
+        cx.clear_key_bindings();
+        cx.bind_keys(model::bindings(&Overrides::from([(
+            "composer.edit".into(),
+            None,
+        )])));
+    });
+    cx.simulate_keystrokes("ctrl-o ctrl-g");
+    assert_eq!(opened.get(), 2);
+    let (field, cx) = cx.add_window_view(|_, cx| Editor::new("Search", cx).single_line());
+    cx.update(|window, cx| {
+        cx.clear_key_bindings();
+        cx.bind_keys(model::bindings(&Overrides::new()));
+        window.focus(&field.focus_handle(cx));
+        let opened = opened.clone();
+        cx.subscribe(&field, move |_, event, _| {
+            if *event == EditorEvent::EditDraft {
+                opened.set(opened.get() + 1);
+            }
+        })
+        .detach();
+    });
+    cx.simulate_keystrokes("ctrl-g");
+    assert_eq!(opened.get(), 2);
+}
+
 #[test]
 fn sidebar_shortcuts_have_configurable_application_defaults() {
     for (id, key) in [("app.inspector", "cmd-r"), ("app.sidebar", "cmd-b")] {

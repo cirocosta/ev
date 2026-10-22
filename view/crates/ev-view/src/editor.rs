@@ -50,6 +50,7 @@ actions!(
         Paste,
         Cut,
         Copy,
+        EditDraft,
     ]
 );
 
@@ -112,6 +113,8 @@ pub enum EditorEvent {
     Move(isize),
     /// Cmd-V with an image: `take_pasted` hands it over.
     Pasted,
+    /// Edit this composer's draft in the built-in file editor.
+    EditDraft,
 }
 
 enum Lines {
@@ -185,6 +188,49 @@ impl Editor {
     pub fn composer(mut self) -> Self {
         self.key_context = "Editor Composer";
         self
+    }
+
+    fn edit_draft(&mut self, _: &EditDraft, window: &mut Window, cx: &mut Context<Self>) {
+        if self.key_context != "Editor Composer" || matches!(self.editing, Editing::Disabled) {
+            return;
+        }
+        if self.provisional_range().is_some() {
+            drop(window.prompt(
+                gpui::PromptLevel::Info,
+                "Finish dictation or text composition before opening the draft editor.",
+                None,
+                &["OK"],
+                cx,
+            ));
+            return;
+        }
+        cx.emit(EditorEvent::EditDraft);
+    }
+
+    pub(crate) fn draft_snapshot(&self) -> Option<(u64, String)> {
+        (self.key_context == "Editor Composer"
+            && matches!(self.editing, Editing::Enabled)
+            && self.provisional_range().is_none())
+        .then(|| (self.revision, self.text.clone()))
+    }
+
+    /// compare and replace in the origin's update, never the currently selected chat.
+    pub(crate) fn apply_draft(
+        &mut self,
+        revision: u64,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<u64, &'static str> {
+        if self.key_context != "Editor Composer" || matches!(self.editing, Editing::Disabled) {
+            return Err("The original composer is unavailable. Copy this text before closing.");
+        }
+        if self.revision != revision || self.provisional_range().is_some() {
+            return Err(
+                "The composer changed. Copy your edits before closing; its newer draft was not replaced.",
+            );
+        }
+        self.set_text(text, cx);
+        Ok(self.revision)
     }
 
     /// rejects newlines from typing, paste, and input methods.
@@ -1161,6 +1207,9 @@ impl Render for Editor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .when(self.key_context == "Editor Composer", |view| {
+                view.on_action(cx.listener(Self::edit_draft))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -1175,6 +1224,32 @@ impl Render for Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn draft_save_rejects_stale_disabled_and_provisional_origins(cx: &mut gpui::TestAppContext) {
+        cx.new(|cx| {
+            let mut editor = Editor::new("", cx).composer();
+            editor.set_text("original", cx);
+            let revision = editor.revision;
+            editor.set_text("different", cx);
+            editor.set_text("original", cx);
+            assert!(editor.apply_draft(revision, "stale", cx).is_err());
+            editor.set_enabled(false, cx);
+            assert!(editor.apply_draft(editor.revision, "disabled", cx).is_err());
+            editor.set_enabled(true, cx);
+            editor.begin_dictation(1, cx);
+            assert!(
+                editor
+                    .apply_draft(editor.revision, "provisional", cx)
+                    .is_err()
+            );
+            editor.cancel_dictation(cx);
+            let revision = editor.apply_draft(editor.revision, "saved", cx).unwrap();
+            assert!(editor.apply_draft(revision, "saved twice", cx).is_ok());
+            assert_eq!(editor.text(), "saved twice");
+            editor
+        });
+    }
 
     #[test]
     fn words_and_lines_have_edges() {

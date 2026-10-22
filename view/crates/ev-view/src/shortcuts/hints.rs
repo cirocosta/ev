@@ -37,6 +37,7 @@ fn label(key: &str) -> Cow<'static, str> {
         "cmd-e" => "Cmd-E",
         "cmd-k" => "Cmd-K",
         "cmd-p" => "Cmd-P",
+        "ctrl-g" => "Ctrl-G",
         "enter" => "Enter",
         "cmd-enter" => "Cmd-Enter",
         "shift-enter" => "Shift-Enter",
@@ -75,7 +76,11 @@ pub fn composer(empty: bool, voice: bool, dictating: bool, cx: &App) -> SharedSt
     if cfg!(target_os = "macos") && empty && !voice {
         return "Hold left Option-Space to dictate".into();
     }
-    composer_with(key("composer.send", cx), key("composer.queue", cx))
+    let hint = composer_with(key("composer.send", cx), key("composer.queue", cx));
+    match key("composer.edit", cx) {
+        Some(key) => format!("{hint}, {key} to edit").into(),
+        None => hint,
+    }
 }
 
 fn composer_with(
@@ -225,7 +230,7 @@ mod tests {
             assert!(!cx.has_global::<Shared>());
             assert_eq!(
                 composer(false, false, false, cx),
-                "Enter to send, Cmd-Enter to queue"
+                "Enter to send, Cmd-Enter to queue, Ctrl-G to edit"
             );
             assert!(!cx.has_global::<Shared>());
         });
@@ -241,6 +246,7 @@ mod tests {
                     ("composer.send".into(), Some("ctrl-enter".into())),
                     ("composer.queue".into(), None),
                     ("composer.interrupt".into(), None),
+                    ("composer.edit".into(), Some("ctrl-o".into())),
                 ]),
                 snapshot: None,
                 busy: false,
@@ -249,11 +255,11 @@ mod tests {
             cx.set_global(Shared(owner));
             assert_eq!(
                 composer(false, false, false, cx),
-                "Ctrl-Enter to send, queue shortcut unbound"
+                "Ctrl-Enter to send, queue shortcut unbound, Ctrl-O to edit"
             );
             assert_eq!(
                 composer(true, true, false, cx),
-                "Ctrl-Enter to send, queue shortcut unbound"
+                "Ctrl-Enter to send, queue shortcut unbound, Ctrl-O to edit"
             );
             assert_eq!(composer(false, false, true, cx), "Esc to cancel");
             assert_eq!(composer(true, false, true, cx), "Esc to cancel");

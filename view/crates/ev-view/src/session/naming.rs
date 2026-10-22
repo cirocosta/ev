@@ -139,7 +139,10 @@ impl SessionView {
         let events = cx.subscribe(&editor, |view, _, e: &EditorEvent, cx| match e {
             EditorEvent::Send | EditorEvent::Queue => view.save_naming(cx),
             EditorEvent::Interrupt => view.cancel_naming(cx),
-            EditorEvent::Complete | EditorEvent::Move(_) | EditorEvent::Pasted => {}
+            EditorEvent::Complete
+            | EditorEvent::Move(_)
+            | EditorEvent::Pasted
+            | EditorEvent::EditDraft => {}
         });
         self.naming = Some(Naming {
             field,

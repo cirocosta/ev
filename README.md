@@ -1170,6 +1170,35 @@ its call. Flame graph adds the same time up by what ran.
   confirms. A terminal that loses control says so, and Enter there takes
   it back.
 
+#### Edit a message in the built-in editor
+
+Focus the message box and press **Ctrl-G** to replace it with ev's
+vim-like file editor. The editor starts in the lower half of the middle
+pane; the feed stays visible and scrollable above it. Drag the divider
+upward for more space, all the way to a full-height editor. Drag it down
+again or double-click it to restore the half-height split. The sidebar
+and inspector stay in place. No new window opens and no file is created.
+
+The editor starts in Normal mode. Press `i` to insert text and Esc to
+return to Normal mode.
+
+- Cmd-S or `:w` then Enter updates the original composer and keeps the
+  editor open. It does not send or queue a message.
+- **Save and Close** (Cmd-Enter) updates the composer and restores the message box.
+- **Cancel** or Cmd-W closes the editor. If it has unsaved changes, choose
+  **Save and Close**, **Discard Changes**, or **Keep Editing**. Discard
+  leaves the composer at its last saved text.
+
+Text, including whitespace and final newlines, returns unchanged. If the
+composer changes while the editor is open, saving refuses to replace its
+newer draft. Copy your edits before closing that editor. Finish dictation
+or input-method composition before opening it. Change the Ctrl-G binding
+under **Settings > Shortcuts > Edit Message in Editor**.
+
+![The built-in draft editor below the feed, with the sidebar and inspector unchanged](docs/images/ev-view-composer-editor.png)
+
+![The same editor expanded to fill the middle pane](docs/images/ev-view-composer-editor-expanded.png)
+
 ### Dictation
 
 On macOS, focus the message box and hold **left Option-Space** to dictate.
@@ -1467,7 +1496,7 @@ reserved bindings show an error instead of replacing the active shortcuts.
 | Group | Configurable actions (default keys) |
 |---|---|
 | Application | Quit (Cmd-Q), Open Settings (Cmd-,), Next Session Needing You (Cmd-J), Toggle Changes (Cmd-Shift-C), Toggle Sidebar (Cmd-B), Toggle Inspector (Cmd-R), Start or End Voice (Cmd-Shift-V), New Session (Cmd-N), New Directory Session (Cmd-Shift-N), Close Tab (Cmd-W), Reopen Closed Tab (Cmd-Shift-T), Minimize (Cmd-M), Open Palette (Cmd-K), Open File (Cmd-P), Focus Message Box (Cmd-E) |
-| Composer | Send Message (Enter), Queue Message (Cmd-Enter), Insert Newline (Shift-Enter), Interrupt Turn (Esc) |
+| Composer | Send Message (Enter), Queue Message (Cmd-Enter), Insert Newline (Shift-Enter), Interrupt Turn (Esc), Edit Message in Editor (Ctrl-G) |
 
 Shortcuts accept one keystroke with optional modifiers, not multi-stroke
 sequences. They apply only inside ev-view, not as OS-wide hotkeys. Composer
@@ -1512,7 +1541,8 @@ These are the default viewer keys. Change the supported actions in
 | Hold left Option-Space | dictate into the message box on macOS; release either key to finish |
 | Enter | send, or run the highlighted command |
 | Shift-Enter | new line |
-| Cmd-Enter | queue for the next turn; in a comment, add it |
+| Cmd-Enter | queue for the next turn; in a comment, add it; in the message draft editor, save and close |
+| Ctrl-G | edit the composer text in the built-in vim-like editor |
 | Esc | close the top page or overlay, like Cmd-[; with none open, stop the running turn; in a command, a comment, or an edit, cancel |
 | Tab | run the highlighted command, like Enter |
 | j, k | next and previous file in Changes |

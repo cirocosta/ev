@@ -16,6 +16,7 @@ mod diagram;
 mod dictation;
 mod diff;
 mod directory_session;
+mod draft_editor;
 mod dump;
 mod editor;
 mod feed;
