@@ -809,7 +809,9 @@ Add workers in ev-view **Settings → SSH workers**, or edit the local
 
 `host` names an existing OpenSSH alias; `config` optionally selects an absolute
 SSH config file. Paths are literal absolute Unix paths, without colons, percent signs, dollar signs or control
-characters: no shell, tilde, or environment expansion. Names use lowercase
+characters: no shell, tilde, or environment expansion. Remote socket paths also
+exclude backslashes because OpenSSH interprets them in forwarding syntax; this
+restriction does not apply to the config file path. Names use lowercase
 letters, digits, underscores and hyphens (start with a letter or digit); `local`
 is reserved. Configure at most 32 workers.
 
@@ -827,7 +829,9 @@ uses its own environment, credentials and working directory, not the local
 parent's. Unix transport is local but execution is remote.
 
 The local daemon owns a background SSH tunnel per worker, probes compatibility,
-and retries failures with capped backoff. SSH workers and Tailscale are
+and retries failures with capped backoff. Its private forwarded socket path stays
+stable across SSH process retries so retained clients can reconnect. Removing or
+changing a worker replaces its tunnel and endpoint. SSH workers and Tailscale are
 independent; `"tailscale": false` works with SSH workers. Only SSH worker settings
 hot reload, within about one second; changing model or other daemon settings
 keeps its existing restart behavior. Invalid worker settings (including `null`)

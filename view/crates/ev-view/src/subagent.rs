@@ -39,6 +39,7 @@ pub struct Child {
     activity: String,
     state: State,
     follow: Option<Task<()>>,
+    endpoint: Option<ev_client::Endpoint>,
     /// When to follow again a child its server did not know yet: a
     /// delegated call can show before the child session exists.
     retry_at: Option<Instant>,
@@ -48,6 +49,18 @@ pub struct Child {
 pub const RETRY_AFTER: Duration = Duration::from_secs(5);
 
 impl Child {
+    #[cfg(test)]
+    pub(crate) fn hold_feed_for_test(
+        &mut self,
+        cx: &mut Context<SessionView>,
+    ) -> async_channel::Sender<()> {
+        let (tx, rx) = async_channel::unbounded();
+        self.follow = Some(cx.spawn(async move |_, _| {
+            let _ = rx.recv().await;
+        }));
+        tx
+    }
+
     pub fn new(machine: String, session: String) -> Self {
         Self {
             machine,
@@ -56,6 +69,7 @@ impl Child {
             activity: String::new(),
             state: State::Unlisted,
             follow: None,
+            endpoint: None,
             retry_at: None,
         }
     }
@@ -71,9 +85,16 @@ impl Child {
         self.follow.is_none() || self.retry_at.is_some_and(|at| Instant::now() >= at)
     }
 
-    /// Follows the child with `client`, handing what arrives to the
-    /// parent's view under `call`. Dropping the child stops the follow.
+    pub fn needs_client(&self, client: &Client) -> bool {
+        self.waiting() || self.endpoint.as_ref() != Some(client.endpoint())
+    }
+
+    /// Follows the child from zero; the caller invalidates its derived cards.
+    /// Dropping the old task stops its deliveries before the new replay.
     pub fn start(&mut self, call: (usize, usize), client: Client, cx: &mut Context<SessionView>) {
+        self.endpoint = Some(client.endpoint().clone());
+        self.transcript = Transcript::default();
+        self.activity.clear();
         let rx = feed::follow(client, self.session.clone());
         self.state = State::Connecting;
         self.retry_at = None;

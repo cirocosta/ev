@@ -171,6 +171,11 @@ fn validate_workers(workers: &[SSHWorker]) -> Result<()> {
         if !alias(&w.host, false) {
             return Err("Use an existing single-line SSH alias".into());
         }
+        if w.socket.contains('\\') {
+            return Err(
+                "SSH socket paths cannot contain backslashes (OpenSSH forwarding syntax)".into(),
+            );
+        }
         if !worker_path(&w.socket, false) || !worker_path(&w.config, true) {
             return Err("SSH paths must be absolute, without colons, percent signs, dollar signs or control characters".into());
         }
@@ -408,6 +413,19 @@ mod tests {
                 .is_err()
             );
         }
+    }
+    #[test]
+    fn ssh_socket_backslash_is_not_a_literal_forward_path() {
+        let mut worker = SSHWorker {
+            name: "mini".into(),
+            host: "mini".into(),
+            config: String::new(),
+            socket: r"/tmp/ev\.sock".into(),
+        };
+        assert!(validate_workers(std::slice::from_ref(&worker)).is_err());
+        worker.socket = "/tmp/ev.sock".into();
+        worker.config = r"/tmp/ssh\config".into();
+        assert!(validate_workers(&[worker]).is_ok());
     }
     #[test]
     fn unrelated_edit_preserves_nonpositive_inherited_budget() {

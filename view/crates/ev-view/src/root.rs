@@ -261,19 +261,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         if let Ok(machines) = &update {
-            *self.clients.borrow_mut() = machines
-                .iter()
-                .map(|m| (m.server.machine.clone(), m.server.client.clone()))
-                .collect();
-            for ((machine, _), view) in &self.retained {
-                if let Some(listed) = machines.iter().find(|m| &m.server.machine == machine)
-                    && view.read(cx).client().endpoint() != listed.server.client.endpoint()
-                {
-                    view.update(cx, |view, cx| {
-                        view.refresh_client(&listed.server.client, cx);
-                    });
-                }
-            }
+            self.refresh_clients(machines, cx);
             if machines.iter().any(|m| m.sessions.is_ok()) {
                 crate::perf::startup("listing");
                 crate::perf::startup_frame("sessions drawn");
@@ -290,6 +278,33 @@ impl Root {
         self.refresh_directory_places(cx);
         self.open_requested(cx);
         cx.notify();
+    }
+
+    fn refresh_clients(&mut self, machines: &[MachineSessions], cx: &mut Context<Self>) {
+        let changed: Vec<_> = {
+            let clients = self.clients.borrow();
+            machines
+                .iter()
+                .filter(|m| {
+                    clients
+                        .get(&m.server.machine)
+                        .is_none_or(|old| old.endpoint() != m.server.client.endpoint())
+                })
+                .map(|m| &m.server)
+                .collect()
+        };
+        *self.clients.borrow_mut() = machines
+            .iter()
+            .map(|m| (m.server.machine.clone(), m.server.client.clone()))
+            .collect();
+        // a local parent may retain files and inline children of a remote worker.
+        for view in self.retained.values() {
+            for server in &changed {
+                view.update(cx, |view, cx| {
+                    view.refresh_machine_client(&server.machine, &server.client, cx);
+                });
+            }
+        }
     }
 
     /// Follows the local server's voice for the whole window; the sidebar
