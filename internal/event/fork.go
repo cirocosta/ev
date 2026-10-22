@@ -169,9 +169,15 @@ func (b *forkBuilder) discard(at time.Time) error {
 
 func (b *forkBuilder) retain(copied []Event) error {
 	removed := map[string]bool{}
+	refs := map[uint64]uint64{}
 	for _, e := range copied {
 		if !retainForkEvent(e, removed) {
 			continue
+		}
+		refs[e.Seq] = uint64(len(b.events) + 1)
+		if r := e.DiagramRepair; r != nil {
+			r.MessageSeq = refs[r.MessageSeq]
+			r.ReplacementSeq = refs[r.ReplacementSeq]
 		}
 		b.adopt(e)
 		if err := b.append(e); err != nil {

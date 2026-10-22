@@ -17,6 +17,13 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
+	diagramPending     *DiagramRepair
+	diagramTarget      *DiagramRepair
+	diagramIndex       int
+	diagramRequestSeq  uint64
+	diagramLatest      uint64
+	diagramAssistants  map[uint64]int
+	diagramAttempts    int
 	Label              *Label
 	Observation        *Observation
 	CompanionExchanges []CompanionExchange
@@ -75,6 +82,7 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
+	TypeDiagramRepair:     (*State).applyDiagramRepair,
 	TypeObservation:       (*State).applyObservation,
 	TypeCompanionExchange: (*State).applyCompanionExchange,
 	TypeCompanionBoundary: (*State).applyCompanionBoundary,
@@ -316,6 +324,10 @@ func (s *State) applyTurnStart(e Event) error {
 	if e.TurnStart == nil || s.Turn != "" {
 		return fmt.Errorf("turn start while a turn is open")
 	}
+	s.diagramPending, s.diagramAttempts = nil, 0
+	s.diagramTarget = nil
+	clear(s.diagramAssistants)
+	s.diagramLatest = 0
 	s.Turn, s.TurnStart = e.TurnStart.ID, e.Time
 	s.turnMessages = len(s.Messages)
 	return nil
@@ -338,6 +350,14 @@ func (s *State) applyMessage(e Event) error {
 		if d := s.Delegation(m.Delegation); d != nil {
 			d.Delivered = true
 		}
+	}
+	if m.Role == llm.Assistant {
+		if s.diagramAssistants == nil {
+			s.diagramAssistants = make(map[uint64]int)
+		}
+		// hash only on repair feedback, not for every ordinary model response.
+		s.diagramAssistants[e.Seq] = len(s.Messages)
+		s.diagramLatest = e.Seq
 	}
 	s.Messages = append(s.Messages, *m)
 	if m.Voice {
@@ -410,6 +430,7 @@ func (s *State) applyTurnEnd(e Event) error {
 	if e.TurnEnd == nil || s.Turn == "" || s.Turn != e.TurnEnd.ID {
 		return fmt.Errorf("end of a turn that is not open")
 	}
+	s.closeDiagramRepair("interrupted at turn end")
 	s.Turn, s.Question = "", nil
 	if s.Approval != nil && s.Approval.Delegation == "" {
 		s.Approval = nil

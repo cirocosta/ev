@@ -16,6 +16,22 @@ make view-perf              # after changes under view/: timings and allocations
 Commit subjects are lowercase `area: summary`, at most 50 characters; wrap
 bodies at 72.
 
+## Diagram repair integration
+
+Build a scratch helper and exercise the real Go/Rust protocol and HTTP
+model streaming against local fixtures, without provider credentials:
+
+```sh
+GOBIN=/tmp/ev-check/bin make validate-install
+EV_VISUAL_TEST_HELPER=/tmp/ev-check/bin/ev-validate \
+  go test -v ./internal/agent -run TestDiagramRepairWithInstalledHelper
+```
+
+Ordinary Go tests skip this opt-in check when the helper is not explicitly
+supplied. `cd view && cargo test -p ev-validate -p ev-visuals` checks fence
+recognition, diagnostics, and the shared SVG security boundary without GUI
+libraries.
+
 ## Browser integration
 
 The optional browser backend runs inside ev and controls installed Chrome
@@ -100,9 +116,19 @@ Install Rust with [rustup](https://rustup.rs) and add
 `. "$HOME/.cargo/env"` to your shell profile; `make` needs `cargo` on
 `PATH`. On macOS, `make install` builds ev-view with the `dist` profile
 (fat LTO) and installs it beside `ev`; the first build takes about four
-minutes. Elsewhere `make install` installs `ev` alone, so the Linux
-servers never build Rust; run `make view-install` to add the viewer there.
-`make install INSTALL_VIEW=` skips the viewer on macOS. On Linux, install
+minutes. Elsewhere `make install` skips the viewer; run `make view-install`
+to add it there. The headless validator can build on either platform.
+`make install INSTALL_VIEW=` skips the viewer on macOS. Automatic diagram
+repair also needs the headless Rust `ev-validate` helper beside the backend's
+`ev` executable. `make build` builds both; `make install` builds and installs
+the helper when Cargo is available, on macOS and Linux, without requiring
+GUI libraries. Install Rust and run `make validate-install` to add it to a
+Go-only installation. `INSTALL_VALIDATE=` explicitly skips the helper;
+missing or mismatched helpers show validation unavailable, not a diagram
+syntax error. Deploy matching binaries to each backend host; SSH tool
+workers and connected viewers do not supply backend validation.
+
+On Linux, install
 the system build prerequisites listed in the README's
 [Install and run](README.md#install-and-run) section before running any
 viewer build or test targets.

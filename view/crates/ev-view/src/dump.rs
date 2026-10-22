@@ -133,6 +133,14 @@ fn render_turn(out: &mut String, number: usize, turn: &Turn) {
 
 fn note_line(note: &Note) -> String {
     match note {
+        Note::DiagramRepair(repair) => format!(
+            "diagram repair {} · attempt {} · {} block {}: {}",
+            repair.status,
+            repair.attempt,
+            repair.language,
+            repair.block,
+            one_line(&repair.diagnostic)
+        ),
         Note::Discard { text, reason, .. } => format!("discarded {:?}: {reason}", one_line(text)),
         Note::Compact { .. } => "earlier messages compacted".to_string(),
         Note::FileEdit { edit, .. } => format!(

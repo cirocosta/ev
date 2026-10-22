@@ -103,6 +103,7 @@ pub const TYPE_PLANNING: &str = "planning";
 pub const TYPE_META: &str = "meta";
 pub const TYPE_OBSERVATION: &str = "observation";
 pub const TYPE_FILE_EDIT: &str = "file.edit";
+pub const TYPE_DIAGRAM_REPAIR: &str = "diagram.repair";
 pub const TYPE_MEMORY: &str = "memory";
 /// A voice attachment started or ended, or a final line was spoken.
 pub const TYPE_VOICE: &str = "voice";
@@ -199,6 +200,8 @@ pub struct Event {
     /// keep events small.
     #[serde(default, deserialize_with = "lenient")]
     pub voice: Option<Box<Voice>>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub diagram_repair: Option<Box<DiagramRepair>>,
 
     #[serde(default)]
     pub status: Option<Status>,
@@ -216,6 +219,25 @@ impl Event {
     pub fn persisted(&self) -> bool {
         self.seq != 0
     }
+}
+
+/// Harness feedback about a visual block, never a user or assistant message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DiagramRepair {
+    #[serde(default)]
+    pub message_seq: u64,
+    #[serde(default)]
+    pub replacement_seq: u64,
+    pub turn: String,
+    pub target: String,
+    pub block: u64,
+    pub language: String,
+    pub attempt: u64,
+    pub status: String,
+    #[serde(default)]
+    pub diagnostic: String,
+    #[serde(default)]
+    pub source: String,
 }
 
 /// The first event of a log.
@@ -1598,4 +1620,21 @@ pub fn companion_id(root: &str) -> String {
         let _ = write!(id, "{byte:02x}");
     }
     id
+}
+
+#[cfg(test)]
+mod diagram_reference_tests {
+    #[test]
+    fn repair_references_decode_with_legacy_defaults() {
+        for refs in ["", ",\"message_seq\":3,\"replacement_seq\":5"] {
+            let json = format!(
+                r#"{{"turn":"t","target":"hash","block":1,"language":"svg","attempt":1,"status":"corrected"{refs}}}"#
+            );
+            let repair: super::DiagramRepair = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                (repair.message_seq, repair.replacement_seq),
+                if refs.is_empty() { (0, 0) } else { (3, 5) }
+            );
+        }
+    }
 }

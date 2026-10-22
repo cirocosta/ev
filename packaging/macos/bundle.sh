@@ -14,7 +14,7 @@ case "$arch" in arm64|x86_64) ;; *) fail "unsupported native architecture: $arch
 root=$(CDPATH= cd -- "${0%/*}/../.." && pwd)
 cd "$root"
 viewer=${VIEW_BIN-view/target/dist/ev-view}
-for binary in bin/ev "$viewer"; do
+for binary in bin/ev bin/ev-validate "$viewer"; do
     [ -f "$binary" ] || fail "missing $binary; run make macos-app"
     [ "$(lipo -archs "$binary")" = "$arch" ] || fail "$binary must contain only the native $arch slice"
     # the bundled Go CLI currently sets the floor, not GPUI's older target.
@@ -31,14 +31,14 @@ work=$(mktemp -d "$root/dist/.macos.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 app=$work/ev.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp bin/ev "$viewer" packaging/macos/ev-launch "$app/Contents/MacOS/"
+cp bin/ev bin/ev-validate "$viewer" packaging/macos/ev-launch "$app/Contents/MacOS/"
 chmod 755 "$app/Contents/MacOS/"*
 cp packaging/macos/Info.plist "$app/Contents/Info.plist"
 cp packaging/macos/ev.icns "$app/Contents/Resources/"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build" "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
-for binary in ev ev-view; do
+for binary in ev ev-view ev-validate; do
     codesign --force --sign - "$app/Contents/MacOS/$binary"
 done
 codesign --force --sign - "$app"
