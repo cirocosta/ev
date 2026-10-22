@@ -27,7 +27,7 @@ pub(crate) mod syntax;
 #[cfg(test)]
 #[path = "file_editor/visual_tests.rs"]
 mod visual_tests;
-use buffer::{Buffer, VisualMode};
+use buffer::{Buffer, Command, VisualMode};
 use std::ops::Range;
 
 use gpui::{
@@ -132,6 +132,9 @@ pub fn bindings() -> Vec<KeyBinding> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileEditorEvent {
     Save,
+    Quit,
+    SaveAndQuit,
+    ForceQuit,
     Changed,
 }
 
@@ -301,14 +304,19 @@ impl FileEditor {
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        let save = self.buffer.command(key);
+        let command = self.buffer.command(key);
         self.goal = None;
         self.goal_column = None;
         self.selected = self.buffer.cursor..self.buffer.cursor;
         self.reversed = false;
         self.marked = None;
-        if save {
-            cx.emit(FileEditorEvent::Save);
+        if let Some(command) = command {
+            cx.emit(match command {
+                Command::Save => FileEditorEvent::Save,
+                Command::Quit => FileEditorEvent::Quit,
+                Command::SaveAndQuit => FileEditorEvent::SaveAndQuit,
+                Command::ForceQuit => FileEditorEvent::ForceQuit,
+            });
         }
         if self.buffer.revision() != revision {
             cx.emit(FileEditorEvent::Changed);
@@ -1558,6 +1566,34 @@ mod boundary_tests {
         assert_eq!(events.borrow().len(), 2);
         cx.simulate_input("!");
         assert_eq!(events.borrow().last(), Some(&FileEditorEvent::Changed));
+    }
+
+    #[gpui::test]
+    fn quit_commands_emit_intent_without_changing_text(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.bind_keys(bindings()));
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("draft".into(), 1, cx));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        cx.update(|window, cx| {
+            window.focus(&editor.read(cx).focus);
+            cx.subscribe(&editor, move |_, event: &FileEditorEvent, _| {
+                observed.borrow_mut().push(*event);
+            })
+            .detach();
+        });
+        for command in [":q", ":wq", ":q!"] {
+            cx.simulate_input(command);
+            cx.simulate_keystrokes("enter");
+        }
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                FileEditorEvent::Quit,
+                FileEditorEvent::SaveAndQuit,
+                FileEditorEvent::ForceQuit
+            ]
+        );
+        editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "draft"));
     }
 
     #[gpui::test]

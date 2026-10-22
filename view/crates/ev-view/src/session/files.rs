@@ -421,6 +421,10 @@ impl SessionView {
         });
         self.files.subscription = Some(cx.subscribe(&editor, |view, _, event, cx| match event {
             FileEditorEvent::Save => view.save_file(cx),
+            FileEditorEvent::Quit | FileEditorEvent::SaveAndQuit | FileEditorEvent::ForceQuit => {
+                view.files.notice = "Vim quit commands are only supported in the draft editor. Use the file controls to save or close.".into();
+                cx.notify();
+            }
             FileEditorEvent::Changed => {
                 view.files.discard = None;
                 view.files.rendered = None;
