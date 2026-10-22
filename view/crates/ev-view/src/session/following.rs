@@ -55,6 +55,13 @@ impl SessionView {
         let mut only_text = true;
         let mut streamed = false;
         let mut only_meta = !batch.is_empty();
+        // ordinary activity changes only the inspector's status and elapsed
+        // summary. compaction and the timeline also change transcript content.
+        let mut only_activity = !batch.is_empty()
+            && self.replayed
+            && self.connection == Connection::Live
+            && self.activity != "compacting"
+            && !self.strip.open;
         let mut ended = false;
         // one pass over the batch: a long replay's events do not stay in
         // cache between passes.
@@ -68,6 +75,8 @@ impl SessionView {
                     TYPE_WORKSPACE_BASE | TYPE_WORKSPACE_READY | TYPE_WORKSPACE_ERROR
                 );
                 only_meta &= kind == TYPE_META;
+                only_activity &= kind == TYPE_STATUS
+                    && e.status.as_ref().is_none_or(|s| s.activity != "compacting");
                 ended |= kind == TYPE_TURN_END;
                 streamed |= self.streamed.apply(e);
                 if kind == TYPE_TEXT {
@@ -75,6 +84,7 @@ impl SessionView {
                 }
             } else {
                 only_meta = false;
+                only_activity = false;
             }
             only_text = false;
             match message {
@@ -129,12 +139,29 @@ impl SessionView {
             }
             return;
         }
+        self.refresh_after_events(reset, from, only_activity, cx);
+    }
+
+    /// Refreshes derived rows and panes after a batch, beyond the text
+    /// and metadata paths that change just one part of the view.
+    fn refresh_after_events(
+        &mut self,
+        reset: bool,
+        from: usize,
+        mut only_activity: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_compaction_clock(cx);
         self.steering.settle(&self.transcript.state);
         self.sync_question(cx);
         self.sync_goal_verdicts();
         // a child followed or dropped changes the rows of its call.
-        let from = if self.sync_children(cx) { 0 } else { from };
+        let from = if self.sync_children(cx) {
+            only_activity = false;
+            0
+        } else {
+            from
+        };
         self.relayout_from(reset, from);
         self.strip.drop_model();
         self.summary = {
@@ -146,8 +173,12 @@ impl SessionView {
         self.tell_named(cx);
         self.load_thumbs(cx);
         self.sync_memory(cx);
-        self.keep_tail();
-        cx.notify();
+        if only_activity {
+            self.panes.redraw_chrome(cx);
+        } else {
+            self.keep_tail();
+            cx.notify();
+        }
     }
 
     /// Drops the cards of this session's subagent calls, which show their
