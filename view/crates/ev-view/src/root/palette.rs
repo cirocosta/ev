@@ -182,6 +182,25 @@ impl Palette {
     }
 }
 
+#[cfg(feature = "perf")]
+impl Root {
+    /// Types `key` into the open palette's query, as a key press does;
+    /// an empty key clears it.
+    pub(super) fn type_palette(&self, key: &str, window: &mut Window, cx: &mut App) {
+        use gpui::EntityInputHandler as _;
+        if let State::Open(palette, _) = &self.palette {
+            let query = palette.read(cx).query.clone();
+            query.update(cx, |editor, cx| {
+                if key.is_empty() {
+                    editor.set_text("", cx);
+                } else {
+                    editor.replace_text_in_range(None, key, window, cx);
+                }
+            });
+        }
+    }
+}
+
 /// How well `key` matches `query`, lower is better: a prefix, then a word
 /// start, then anywhere, then the letters in order. `None`: no match.
 fn score(key: &str, query: &str) -> Option<u32> {
