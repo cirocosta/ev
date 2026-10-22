@@ -742,6 +742,31 @@ mod tests {
     }
 
     #[test]
+    fn xml_escapes_work_in_text_but_do_not_bypass_attribute_policy() {
+        let source = svg(
+            "<g id='files-notes'><text x='2' y='30' font-size='16'>Files &amp; notes &lt;draft&gt;</text></g>",
+        );
+        let (_, pixels) = render(&source).expect("escaped descriptive labels must render");
+        assert!(pixels.data().as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+        for value in [
+            "files&amp;notes",
+            "files&#38;notes",
+            "files&#x26;notes",
+            "files&#92;notes",
+            "files&#64;notes",
+            "files&#59;notes",
+            "files&#47;notes",
+        ] {
+            let source = svg(&format!("<g id='{value}'/>"));
+            assert_eq!(
+                prepare(&source).err().as_deref(),
+                Some("Unsupported SVG attribute syntax"),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
     fn reference_detection_keeps_case_insensitive_rejections() {
         for value in [
             "URL(#a)",
