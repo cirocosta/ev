@@ -38,10 +38,10 @@ VIEW_TARGET := $(if $(CARGO_TARGET_DIR),$(if $(filter /%,$(CARGO_TARGET_DIR)),,v
 VIEW_BIN := $(VIEW_TARGET)/dist/ev-view
 
 view:
-	cd view && cargo build --profile dist
+	cd view && cargo build --profile dist -p ev-view
 
 view-run:
-	cd view && cargo run --release
+	cd view && cargo run --release -p ev-view
 
 # install ev-view beside ev, where `ev view` looks for it.
 view-install: view
@@ -54,6 +54,16 @@ view-check:
 
 view-test:
 	cd view && cargo test
+
+# ev-mermaid uses only the parser/layout crate, not the native viewer.
+.PHONY: mermaid mermaid-install
+mermaid:
+	cd view && cargo build --release -p ev-mermaid --bin ev-mermaid
+
+mermaid-install: mermaid
+	@bin="$$(go env GOBIN)"; bin="$${bin:-$$(go env GOPATH)/bin}"; \
+	install -d "$$bin" && install -m 0755 "$(VIEW_TARGET)/release/ev-mermaid" "$$bin/ev-mermaid" && \
+	echo "installed $$bin/ev-mermaid"
 
 # view-perf times the viewer in release (model work per event, and frames
 # of real views drawn in a hidden window) and counts allocations per
