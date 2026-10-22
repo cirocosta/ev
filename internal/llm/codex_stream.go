@@ -52,8 +52,26 @@ func (u codexUsage) usage() Usage {
 }
 
 type responseFault struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    faultCode `json:"code"`
+	Message string    `json:"message"`
+}
+
+// faultCode is an error code, a string or, from some providers such as
+// OpenRouter, a number.
+type faultCode string
+
+func (c *faultCode) UnmarshalJSON(data []byte) error {
+	var text string
+	if json.Unmarshal(data, &text) == nil {
+		*c = faultCode(text)
+		return nil
+	}
+	var number json.Number
+	if err := json.Unmarshal(data, &number); err != nil {
+		return err
+	}
+	*c = faultCode(number)
+	return nil
 }
 
 // codexStream accumulates one streamed response.
@@ -262,10 +280,10 @@ func (s *codexStream) stats() Stats {
 func terminalError(event responseEvent) error {
 	fault := cmp.Or(event.Error, event.Response.Error)
 	if fault == nil && event.Code != "" {
-		fault = &responseFault{Code: event.Code, Message: event.Message}
+		fault = &responseFault{Code: faultCode(event.Code), Message: event.Message}
 	}
 	if fault != nil {
-		return &apiError{code: fault.Code, message: fault.Message}
+		return &apiError{code: string(fault.Code), message: fault.Message}
 	}
 	if details := event.Response.IncompleteDetails; details != nil {
 		return fmt.Errorf("codex response incomplete: %s", details.Reason)

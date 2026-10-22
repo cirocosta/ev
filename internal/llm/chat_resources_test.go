@@ -44,6 +44,7 @@ func TestChatResponseBodyClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := NewChat(
 				ChatConfig{
+					Name:  RouterName,
 					Model: "test",
 					URL:   "https://example.invalid/chat",
 					Key:   func() (string, error) { return "key", nil },
@@ -87,6 +88,7 @@ func TestChatResponseBodyClosed(t *testing.T) {
 
 func TestChatConstructorValidation(t *testing.T) {
 	valid := ChatConfig{
+		Name:  RouterName,
 		Model: "test",
 		URL:   "https://example.invalid/chat",
 		Key:   func() (string, error) { return "key", nil },
@@ -100,12 +102,15 @@ func TestChatConstructorValidation(t *testing.T) {
 			}
 		})
 	}
-	for _, field := range []string{"model", "key"} {
+	for _, field := range []string{"name", "model", "key"} {
 		t.Run(field, func(t *testing.T) {
 			config := valid
-			if field == "model" {
+			switch field {
+			case "name":
+				config.Name = ""
+			case "model":
 				config.Model = ""
-			} else {
+			default:
 				config.Key = nil
 			}
 			if _, err := NewChat(config); err == nil {

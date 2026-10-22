@@ -24,6 +24,7 @@ func newChat(t *testing.T, handler http.HandlerFunc) *Chat {
 	t.Cleanup(server.Close)
 	chat, err := NewChat(
 		ChatConfig{
+			Name:    RouterName,
 			Model:   "gpt-test",
 			URL:     server.URL,
 			Key:     func() (string, error) { return "secret-key", nil },

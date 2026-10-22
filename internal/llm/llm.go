@@ -96,6 +96,8 @@ type Usage struct {
 	CachedInputTokens int64 `json:"cached_input_tokens,omitzero"`
 	// ReasoningTokens of OutputTokens were hidden reasoning.
 	ReasoningTokens int64 `json:"reasoning_tokens,omitzero"`
+	// CostUSD is what the provider charged, when it says.
+	CostUSD float64 `json:"cost_usd,omitzero"`
 }
 
 // Add adds the counts of other to u.
@@ -104,6 +106,7 @@ func (u *Usage) Add(other Usage) {
 	u.OutputTokens += other.OutputTokens
 	u.CachedInputTokens += other.CachedInputTokens
 	u.ReasoningTokens += other.ReasoningTokens
+	u.CostUSD += other.CostUSD
 }
 
 // Response is the complete result of one model call.

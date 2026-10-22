@@ -49,8 +49,8 @@ default; `--model` and `--effort` change it for one session.
 ## Providers
 
 A provider runs a session's turns. `codex`, the default, is ev's own
-agent loop and tools with a Codex model. `ai-model-router` uses that same
-loop and tools with the router's Chat Completions API. `claude` hands each
+agent loop and tools with a Codex model. `ai-model-router` and `openrouter`
+use that same loop and tools with a Chat Completions API. `claude` hands each
 turn to the Claude Code CLI, which runs its own loop and tools while ev records
 everything and decides approvals. `--provider` picks one for a session,
 and `--model` picks a model of that provider:
@@ -72,7 +72,7 @@ text, and calls across restarts and forks. Messages marked as progress do not en
 turn. Existing reasoning-only logs remain usable; other providers and older
 servers use the recorded text and calls as their fallback.
 
-Codex and AI Model Router sessions run consecutive independent `read_file`,
+Codex, AI Model Router, and OpenRouter sessions run consecutive independent `read_file`,
 `glob_files`, `grep_files`, `skill`, and `machines` calls, shell listings,
 and shell polls of different process IDs with at most four active at once.
 Polls of the same process stay in order. A completed read frees a slot for
@@ -145,6 +145,46 @@ and capability metadata can change; update the local catalog when needed.
 Background labeling, memory consolidation, and voice still use Codex.
 Subagents and scheduled routines use the executing server's default provider.
 
+### OpenRouter
+
+[OpenRouter](https://openrouter.ai) serves many models through one Chat
+Completions API. Create an API key at <https://openrouter.ai/settings/keys>
+and save it in a private `~/.ev/openrouter-auth.json`
+(`$EV_HOME/openrouter-auth.json` when set) on the machine that runs the ev
+server:
+
+```json
+{"source": "key", "key": "YOUR_OPENROUTER_API_KEY"}
+```
+
+Restrict the file to your user (`chmod 600 ~/.ev/openrouter-auth.json`);
+ev refuses a file that other users can read. Instead of the file, you can
+set `OPENROUTER_API_KEY` in the server's environment before starting it.
+The `source` field works as for the router: `"key"` prefers the saved key,
+`"auto"` prefers the environment, and `"logged-out"` disables both.
+
+```sh
+ev --provider openrouter "explain this repository"
+ev ask --provider openrouter --model z-ai/glm-5.3-flash "summarize the changes"
+```
+
+The default OpenRouter model is `z-ai/glm-5.3-flash`. Any model id from
+<https://openrouter.ai/models> works with `--model` or `/model`; pick
+models that support tool calling. The model menu lists a short catalog;
+add models, or override their context window and image support, in
+`~/.ev/models-openrouter.json`, in the same format as the router's file.
+For a model outside both lists, ev reads the context window and image
+support from OpenRouter's public model list once, when a session first
+uses it, so automatic compaction starts at the right size.
+
+OpenRouter sessions have the same tools, steering, side questions,
+subagents, and automatic compaction as router sessions. Usage includes
+cache and reasoning tokens and the cost OpenRouter reports; ev-view shows
+the cost next to the token counts. A rejected key, missing credits (HTTP
+402), and rate limits end the turn with an error that says what to do;
+rate limits and upstream failures are first retried twice. ev sends
+OpenRouter's attribution headers with the title `ev`.
+
 ### Claude Code
 
 Install the `claude` CLI on the machine that runs the ev server and log
@@ -197,7 +237,7 @@ settings from the next turn on.
 
 In the terminal and in ev-view, `/btw QUESTION` asks a side question from
 recorded context while the main task continues; ev-view shows the answer in
-a card above the message box. It works with `codex` and `ai-model-router`,
+a card above the message box. It works with `codex`, `ai-model-router`, and `openrouter`,
 uses no tools, and leaves the question and answer out of the session log.
 One side question can run per session. It times out after 90 seconds;
 detaching or closing the session cancels it. Side questions do not add to
@@ -234,7 +274,7 @@ for a later turn.
 
 ## Browser
 
-Native ev sessions (`codex` and `ai-model-router`) have an optional `browser`
+Native ev sessions (`codex`, `ai-model-router`, and `openrouter`) have an optional `browser`
 tool for testing web apps. It runs on the session's executing machine,
 including remote sessions and subagents. `localhost` means that machine,
 not the terminal or viewer connecting to it.
@@ -1155,7 +1195,8 @@ its call. Flame graph adds the same time up by what ran.
   `/help`. Up and Down pick one, Enter or Tab runs
   it; `/effort` and `/model` list their values. The model and
   the effort also have menus under the box. The model menu groups the
-  server's models by provider (Codex, Claude, AI Model Router); picking
+  server's models by provider (Codex, Claude, AI Model Router,
+  OpenRouter); picking
   one switches this session's provider and model from the next message
   on, and `/new` in the same directory keeps them. Machine defaults do
   not change.

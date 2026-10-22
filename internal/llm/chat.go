@@ -14,31 +14,42 @@ import (
 // ChatConfig configures an OpenAI-compatible Chat Completions provider.
 // Key is read per call on the turn goroutine, never under a session lock.
 type ChatConfig struct {
+	// Name is the provider's name. It labels errors and scopes reasoning
+	// replay, so it must stay stable across releases.
+	Name    string
 	Model   string
 	URL     string
 	Key     func() (string, error)
 	Version string
 	// Vision leaves image input enabled when unknown, as gx does.
 	Vision *bool
+	// Auth names the credential sources in hints for rejected keys.
+	Auth ChatAuth
+	// Headers are sent with every request, such as attribution headers.
+	Headers map[string]string
 }
 
-// Chat runs ev's native loop against AI Model Router chat completions.
-// Reasoning effort is intentionally not sent: the router chooses it.
+// Chat runs ev's native loop against an OpenAI-compatible Chat
+// Completions API. Reasoning effort is intentionally not sent: the
+// provider chooses it.
 type Chat struct {
-	model  string
-	url    string
-	key    func() (string, error)
-	agent  string
-	vision *bool
-	client *http.Client
+	name    string
+	model   string
+	url     string
+	key     func() (string, error)
+	agent   string
+	vision  *bool
+	auth    ChatAuth
+	headers map[string]string
+	client  *http.Client
 }
 
 var _ Provider = (*Chat)(nil)
 
 // NewChat returns a provider without performing disk or network work.
 func NewChat(config ChatConfig) (*Chat, error) {
-	if config.Model == "" || config.Key == nil {
-		return nil, errors.New("chat completions requires a model and credential source")
+	if config.Name == "" || config.Model == "" || config.Key == nil {
+		return nil, errors.New("chat completions requires a name, model, and credential source")
 	}
 	endpoint, err := url.Parse(config.URL)
 	if err != nil || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" ||
@@ -48,11 +59,14 @@ func NewChat(config ChatConfig) (*Chat, error) {
 		return nil, errors.New("invalid chat completions endpoint")
 	}
 	return &Chat{
-		model:  config.Model,
-		url:    config.URL,
-		key:    config.Key,
-		agent:  "cirocosta/ev/" + config.Version,
-		vision: config.Vision,
+		name:    config.Name,
+		model:   config.Model,
+		url:     config.URL,
+		key:     config.Key,
+		agent:   "cirocosta/ev/" + config.Version,
+		vision:  config.Vision,
+		auth:    config.Auth,
+		headers: config.Headers,
 		client: &http.Client{
 			Transport:     modelTransport(),
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -107,6 +121,9 @@ func (c *Chat) attempt(
 	if err != nil {
 		return Response{}, false, err
 	}
+	for name, value := range c.headers {
+		request.Header.Set(name, value)
+	}
 	request.Header.Set("Authorization", "Bearer "+key)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "text/event-stream")
@@ -117,12 +134,7 @@ func (c *Chat) attempt(
 	}
 	defer func() { _ = response.Body.Close() }() // read-only cleanup cannot affect the result.
 	if response.StatusCode != http.StatusOK {
-		err := responseError(response)
-		var fault *apiError
-		if errors.As(err, &fault) {
-			fault.provider = RouterName
-		}
-		return Response{}, false, err
+		return Response{}, false, c.rejected(response)
 	}
 	if kind := response.Header.Get(
 		"Content-Type",
@@ -131,10 +143,11 @@ func (c *Chat) attempt(
 		return Response{}, false, errors.New("chat provider did not return an event stream")
 	}
 	state := chatStream{
-		model:  c.model,
-		stream: stream,
-		calls:  make(map[int]*chatCallState),
-		start:  start,
+		provider: c.name,
+		model:    c.model,
+		stream:   stream,
+		calls:    make(map[int]*chatCallState),
+		start:    start,
 	}
 	err = readSSE(response.Body, state.consume)
 	if state.observed && errors.Is(err, ErrContextLimit) {
@@ -143,6 +156,23 @@ func (c *Chat) attempt(
 		err = fmt.Errorf("chat completion failed after output: %s", err)
 	}
 	return state.response(), state.observed, err
+}
+
+// rejected reads a refused request. Providers that report a context
+// overflow only in prose, as OpenRouter does, still let the loop compact.
+func (c *Chat) rejected(response *http.Response) error {
+	err := responseError(response)
+	var fault *apiError
+	if !errors.As(err, &fault) {
+		return err
+	}
+	fault.provider = c.name
+	fault.hint = c.auth.hint(fault.status)
+	if fault.status == http.StatusBadRequest && !contextLimitCode(fault.code) &&
+		strings.Contains(strings.ToLower(fault.message), "context length") {
+		fault.code = "context_length_exceeded"
+	}
+	return err
 }
 
 type maskedChatError struct {

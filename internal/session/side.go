@@ -55,7 +55,7 @@ func (s *Session) SideQuestion(ctx context.Context, question string) (SideAnswer
 	questioner, ok := runtime.(agent.SideQuestioner)
 	if !ok {
 		return SideAnswer{}, errors.New(
-			"side questions require a native provider; switch to codex or ai-model-router",
+			"side questions require a native provider; switch to codex, ai-model-router, or openrouter",
 		)
 	}
 	request.Instructions = s.deps.instructions(info) + "\n\n" + sideInstructions

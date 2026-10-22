@@ -23,8 +23,9 @@ Commands:
   /resume [ID]    list sessions, or switch to one
   /close          end this session and leave
   /provider NAME [MODEL]
-                  switch to codex, ai-model-router, or claude from the
-                  next turn on, with its default model or MODEL
+                  switch to codex, ai-model-router, openrouter, or
+                  claude from the next turn on, with its default
+                  model or MODEL
   /model NAME     switch the model from the next turn on
   /effort LEVEL   switch the reasoning effort from the next turn on
   /btw QUESTION   ask from recorded context without steering the main task

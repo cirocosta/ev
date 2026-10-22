@@ -17,7 +17,7 @@ func TestRouterProvider(t *testing.T) {
 			"models-ai-model-router.json": `[{"id":"custom","context_tokens":345678,"vision":false},{"id":"zai-org/GLM-5.3-Flash","context_tokens":777777,"vision":false}]`,
 		},
 	)
-	if len(offered) != 3 || offered[2].name != llm.RouterName {
+	if len(offered) != 4 || offered[2].name != llm.RouterName {
 		t.Fatalf("providers = %#v", offered)
 	}
 	defaults, err := resolve(offered, event.Settings{Provider: llm.RouterName})
@@ -36,7 +36,7 @@ func TestRouterProvider(t *testing.T) {
 	}{
 		{"custom", 345678, new(false)}, {llm.RouterDefaultModel, 777777, new(false)}, {"zai-org/GLM-5.3", 1000000, new(false)}, {"unknown", 128000, nil},
 	} {
-		window, vision := routerCapabilities(a.paths.routerModels(), c.id)
+		window, vision := routerAPI().describe(routerAPI().models(a.paths.ConfigDir), "", c.id)
 		if window != c.window || (vision == nil) != (c.vision == nil) ||
 			(vision != nil && *vision != *c.vision) {
 			t.Errorf("%s: %d, %v", c.id, window, vision)
@@ -61,7 +61,7 @@ func TestRouterCatalogKnownCapabilities(t *testing.T) {
 	if len(models) != 15 {
 		t.Fatalf("known model count = %d", len(models))
 	}
-	window, vision := routerCapabilities(models, llm.RouterDefaultModel)
+	window, vision := routerAPI().describe(models, "", llm.RouterDefaultModel)
 	if window != 1000000 || vision == nil || !*vision {
 		t.Fatalf("default = %d, %v", window, vision)
 	}

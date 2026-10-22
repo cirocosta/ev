@@ -116,7 +116,7 @@ func (c *Chat) message(message Message, images *imageBudget) (chatMessage, error
 
 func (c *Chat) replay(message Message) []json.RawMessage {
 	replay := message.Replay
-	if message.Role != Assistant || replay == nil || replay.Provider != RouterName ||
+	if message.Role != Assistant || replay == nil || replay.Provider != c.name ||
 		replay.Model != c.model {
 		return nil
 	}
