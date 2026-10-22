@@ -2,6 +2,8 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,7 +33,9 @@ func TestArchiveChoicesAreExplicit(t *testing.T) {
 					Keep  bool `json:"keep_workspace"`
 					Force bool `json:"force"`
 				}
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				// safe cleanup sends no body, as older clients did.
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil &&
+					!errors.Is(err, io.EOF) {
 					t.Error(err)
 				}
 				if body.Keep != choice.keep || body.Force != choice.force {
@@ -72,5 +76,26 @@ func TestArchiveRefusesLegacyServerWithoutPosting(t *testing.T) {
 	}
 	if posts != 0 {
 		t.Fatalf("legacy server received %d mutation requests", posts)
+	}
+}
+
+func TestPlainArchiveStillClosesOnLegacyServer(t *testing.T) {
+	posts := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/info" {
+			t.Error("a plain archive needs no capability check")
+		}
+		if r.Method == http.MethodPost {
+			posts++
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer s.Close()
+	c, err := Remote(s.URL, "", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Archive(t.Context(), "session", false, false); err != nil || posts != 1 {
+		t.Fatalf("err = %v, posts = %d", err, posts)
 	}
 }

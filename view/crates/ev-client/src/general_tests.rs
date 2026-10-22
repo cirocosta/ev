@@ -124,18 +124,23 @@ fn general_creation_rejects_explicit_paths_without_network_work() {
 }
 
 #[test]
-fn archive_and_close_require_server_capability_without_posting() {
-    for action in 0..3 {
+fn workspace_choices_require_server_capability_without_posting() {
+    for keep in [true, false] {
         let (client, task) = server(vec![r#"{"api":7,"capabilities":[]}"#.into()]);
-        let result = match action {
-            0 => client.close("owner"),
-            1 => client.archive("owner", true, false),
-            _ => client.archive("owner", false, true),
-        };
+        let result = client.archive("owner", keep, !keep);
         let error = result.unwrap_err().to_string();
         assert!(error.contains("Upgrade the executing server"), "{error}");
         let requests = task.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].0.starts_with("GET /v1/info "));
     }
+}
+
+#[test]
+fn plain_close_posts_without_a_capability_check() {
+    let (client, task) = server(vec!["{}".into()]);
+    client.close("owner").unwrap();
+    let requests = task.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].0.starts_with("POST /v1/sessions/owner/close "));
 }

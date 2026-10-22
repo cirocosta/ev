@@ -112,8 +112,9 @@ func readTail(r io.Reader) (logTail, error) {
 		recent [][]byte
 	)
 	err := completeLines(r, func(line []byte) {
-		tail.readArchive(line)
-		if string(lineType(line)) != event.TypeMeta {
+		kind := string(lineType(line))
+		tail.readArchive(kind, line)
+		if kind != event.TypeMeta {
 			recent = append(recent, line)
 			if len(recent) > recentLines {
 				recent = recent[1:]
@@ -239,8 +240,8 @@ func copyArchiveInfo(info Info) Info {
 	return info
 }
 
-func (tail *logTail) readArchive(line []byte) {
-	if string(lineType(line)) != event.TypeArchive {
+func (tail *logTail) readArchive(kind string, line []byte) {
+	if kind != event.TypeArchive {
 		return
 	}
 	var e event.Event
