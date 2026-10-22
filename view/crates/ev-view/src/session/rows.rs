@@ -8,6 +8,8 @@ use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
+use rustc_hash::FxHashMap;
+
 use ev_protocol::{Entry, Item, Streamed, Transcript, Turn};
 
 use super::Key;
@@ -253,11 +255,13 @@ fn normalized_absolute(path: &Path, base: &Path) -> Option<PathBuf> {
 /// built yet, which every layout of open turns needs again.
 #[derive(Default)]
 pub(super) struct ToolCache {
-    views: RefCell<HashMap<(Key, bool, bool), Rc<ToolView>>>,
-    diff_lens: RefCell<HashMap<(Key, bool), usize>>,
+    // looked up for every call on each relayout of open turns: our own
+    // keys need no SipHash.
+    views: RefCell<FxHashMap<(Key, bool, bool), Rc<ToolView>>>,
+    diff_lens: RefCell<FxHashMap<(Key, bool), usize>>,
     /// Whether each call's diff is within the session directory, worked
     /// out once: every layout of open turns asks again.
-    diff_inside: RefCell<HashMap<(Key, bool), bool>>,
+    diff_inside: RefCell<FxHashMap<(Key, bool), bool>>,
 }
 
 impl ToolCache {
