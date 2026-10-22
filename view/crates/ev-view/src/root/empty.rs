@@ -175,8 +175,13 @@ impl Root {
             button("empty-directory", true)
         };
         actions = actions.child(
+            directory
+                .debug_selector(|| "empty-directory".into())
+                .child("New directory session")
+                .on_click(cx.listener(|root, _, _, cx| root.show_directory(cx))),
+        );
+        actions = actions.child(
             clickable("empty-general")
-                .mt_3()
                 .h(px(30.))
                 .flex()
                 .items_center()
@@ -187,12 +192,6 @@ impl Root {
                 .child(icons::icon(Icon::Plus, 12., theme::faint()))
                 .child("Start without a project")
                 .on_click(cx.listener(|root, _, _, cx| root.start_general(None, cx))),
-        );
-        actions = actions.child(
-            directory
-                .debug_selector(|| "empty-directory".into())
-                .child("New directory session")
-                .on_click(cx.listener(|root, _, _, cx| root.show_directory(cx))),
         );
         if waiting > 0 {
             actions = actions.child(
@@ -280,7 +279,7 @@ fn empty_card(title: &str, body: &str, actions: Div) -> AnyElement {
                         .text_size(px(13.))
                         .line_height(gpui::relative(1.5))
                         .text_color(theme::muted())
-                        .child(body),
+                        .child(body.to_string()),
                 )
                 .child(div().mt_5().w_full().child(actions)),
         )

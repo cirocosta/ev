@@ -8,7 +8,7 @@ use crate::{
 use ev_client::{Client, Create};
 use gpui::{
     App, AppContext as _, Context, Div, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    Styled, Subscription, Window, div, prelude::*, px,
+    Styled, Window, div, prelude::*, px,
 };
 
 const NO_SERVER: &str = "No ev server is reachable";
@@ -221,7 +221,10 @@ impl Render for DirectorySession {
             .flex()
             .flex_col()
             .gap_4()
-            .child(projects::heading("Or use an existing directory", String::new()))
+            .child(projects::heading(
+                "Or use an existing directory",
+                String::new(),
+            ))
             .child(
                 routines::field("Directory", routines::input(&self.path, 32.)).child(faint(
                     "An existing directory on the selected machine: an absolute path, or \
