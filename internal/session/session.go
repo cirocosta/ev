@@ -679,6 +679,11 @@ func (s *Session) actionLocked(client string) error {
 // A broken session can still be closed, which stops its processes.
 func (s *Session) Close(client string) error {
 	s.mu.Lock()
+	if s.state.Closed {
+		s.mu.Unlock()
+		return nil
+	}
+	// a concurrent close is awaited, so archive cleanup starts after it.
 	if s.closeDone != nil {
 		done := s.closeDone
 		s.mu.Unlock()
@@ -686,10 +691,6 @@ func (s *Session) Close(client string) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.closeErr
-	}
-	if s.state.Closed {
-		s.mu.Unlock()
-		return nil
 	}
 	if s.controller != "" && s.controller != client {
 		s.mu.Unlock()
@@ -705,6 +706,11 @@ func (s *Session) Close(client string) error {
 	err := s.discardLocked("the session was closed")
 	s.closeErr = errors.Join(stopErr, err, s.endLocked(event.Event{Type: event.TypeClose}))
 	close(s.closeDone)
+	if !s.state.Closed {
+		// a close that could not record itself can be retried; waiters
+		// already hold this attempt's channel and read its error.
+		s.closeDone = nil
+	}
 	return s.closeErr
 }
 

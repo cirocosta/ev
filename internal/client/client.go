@@ -209,14 +209,18 @@ func (c *Client) Claim(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/claim", nil, nil)
 }
 
-// Close archives a session and safely removes its managed workspace.
+// Close archives a session and safely removes its managed workspace. It
+// sends no choice, so a server without session-archive still just closes it.
 func (c *Client) Close(ctx context.Context, id string) error {
-	return c.Archive(ctx, id, false, false)
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/close", nil, nil)
 }
 
 // Archive retains history. keepWorkspace preserves files; force explicitly
 // acknowledges discarding local work, never a changed ownership binding.
 func (c *Client) Archive(ctx context.Context, id string, keepWorkspace, force bool) error {
+	if !keepWorkspace && !force {
+		return c.Close(ctx, id)
+	}
 	info, err := c.Info(ctx)
 	if err != nil {
 		return err

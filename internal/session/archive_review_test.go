@@ -416,3 +416,19 @@ func TestArchiveCompletionFailureNeverAcknowledgedOnRetry(t *testing.T) {
 		})
 	}
 }
+
+// a close that recorded itself but failed to stop a process must not fail
+// every later archive retry with that stale error.
+func TestClosedSessionCloseIgnoresEarlierStopError(t *testing.T) {
+	h := newHarness(t)
+	s := h.create(event.FullAccess)
+	if err := s.Close(""); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.closeErr = errors.New("stop failed")
+	s.mu.Unlock()
+	if err := s.Close(""); err != nil {
+		t.Fatalf("close after recorded close: %v", err)
+	}
+}

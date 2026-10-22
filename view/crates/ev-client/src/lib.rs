@@ -791,8 +791,11 @@ impl Client {
     }
 
     /// Ends a session: its turn stops and it takes no more input.
+    /// Sends no workspace choice, so a server without `session-archive`
+    /// still just closes the session.
     pub fn close(&self, session: &str) -> Result<(), Error> {
-        self.archive(session, false, false)
+        self.post_bytes(&format!("/v1/sessions/{session}/close"), b"")
+            .map(drop)
     }
 
     /// Archives history and handles only ev-managed owner workspaces.
@@ -801,6 +804,9 @@ impl Client {
         struct Body {
             keep_workspace: bool,
             force: bool,
+        }
+        if !keep_workspace && !force {
+            return self.close(session);
         }
         if !self
             .info()?
