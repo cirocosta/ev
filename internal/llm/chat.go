@@ -144,6 +144,7 @@ func (c *Chat) attempt(
 	}
 	state := chatStream{
 		provider: c.name,
+		auth:     c.auth,
 		model:    c.model,
 		stream:   stream,
 		calls:    make(map[int]*chatCallState),

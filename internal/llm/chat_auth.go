@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/cirocosta/ev/internal/fsutil"
@@ -90,6 +91,16 @@ func (a ChatAuth) hint(status int, message string) string {
 		return "the provider failed; retry later"
 	}
 	return ""
+}
+
+// hintFromCode maps a stream (status-less) fault code to a hint, so
+// mid-stream rate limits and upstream failures say what to do next.
+func (a ChatAuth) hintFromCode(code, message string) string {
+	n, err := strconv.Atoi(code)
+	if err != nil {
+		return ""
+	}
+	return a.hint(n, message)
 }
 
 // ChatBase returns the API prefix of a Chat Completions provider: base,

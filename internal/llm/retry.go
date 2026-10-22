@@ -37,7 +37,7 @@ func retryDelay(attempt int, err error, refresh bool) (time.Duration, bool) {
 		return backoff, errors.As(err, &dial) && dial.Op == "dial"
 	}
 	if fault.status == 0 {
-		return backoff, fault.code == "server_is_overloaded"
+		return backoff, retryStatuslessCode(fault.code)
 	}
 	switch fault.status {
 	case http.StatusTooManyRequests,
@@ -52,6 +52,18 @@ func retryDelay(attempt int, err error, refresh bool) (time.Duration, bool) {
 		return backoff, true
 	}
 	return time.Duration(min(seconds, 10)) * time.Second, true
+}
+
+// retryStatuslessCode decides a retry for a stream fault that carries a
+// code but no HTTP status. Some providers, OpenRouter included, report
+// mid-stream rate limits and upstream failures as a bare numeric code.
+// Safe to retry only when no output was observed, which callers check.
+func retryStatuslessCode(code string) bool {
+	if code == "server_is_overloaded" {
+		return true
+	}
+	n, err := strconv.Atoi(code)
+	return err == nil && (n == http.StatusTooManyRequests || n >= 500)
 }
 
 func waitRetry(ctx context.Context, delay time.Duration) error {
