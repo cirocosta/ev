@@ -97,3 +97,29 @@ func TestChatAuthRejectsUnsafeFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestChatAuthHintModerationVsKey(t *testing.T) {
+	if h := OpenRouterAuth.hint(
+		403,
+		"Your request was rejected by our moderation system.",
+	); h == "" ||
+		!strings.Contains(h, "flagged by moderation") {
+		t.Fatalf("moderation 403 hint = %q", h)
+	}
+	if h := OpenRouterAuth.hint(
+		403,
+		"Invalid API key provided.",
+	); !strings.Contains(h, "openrouter-auth.json") ||
+		strings.Contains(h, "flagged") {
+		t.Fatalf("key 403 hint = %q", h)
+	}
+	if h := OpenRouterAuth.hint(
+		403,
+		"Moderation flagged this request.",
+	); !strings.Contains(
+		h,
+		"rephrase",
+	) {
+		t.Fatalf("moderation 403 hint = %q", h)
+	}
+}
