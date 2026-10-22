@@ -143,7 +143,13 @@ impl Folds {
         if !cwd.starts_with('/') || path.is_empty() {
             return false;
         }
-        let plain = |p: &str| !p.contains("..") && !p.contains("//") && !p.contains("/./");
+        // one pass over the bytes: three substring searches per path cost
+        // more than the rest of a replay's row building.
+        let plain = |p: &str| {
+            !p.as_bytes().windows(2).enumerate().any(|(i, w)| {
+                w == b".." || w == b"//" || (w == b"/." && p.as_bytes().get(i + 2) == Some(&b'/'))
+            })
+        };
         if plain(cwd) && plain(path) && !path.starts_with("./") {
             let Some(rest) = path.strip_prefix('/') else {
                 return true;
@@ -1143,6 +1149,10 @@ mod tests {
             ("/work/app/", "/work/app", true),
             ("/work/app", "/work/app/src/../file.rs", true),
             ("/work/app", "src/../file.rs", true),
+            ("/work/app", "/work/app/./src/file.rs", true),
+            ("/work/app", "/work/app//src/file.rs", true),
+            ("/work/app", "/work/app/.hidden/file.rs", true),
+            ("/work/app", "/work/./other/file.rs", false),
             ("/work/app", "/tmp/file.rs", false),
             ("/work/app", "/work/app-other/file.rs", false),
             ("/work/app", "../app/file.rs", false),
