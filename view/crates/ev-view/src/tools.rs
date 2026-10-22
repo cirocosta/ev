@@ -20,6 +20,8 @@ pub enum Status {
     Done,
     /// A shell that the model left running in the background, by its id.
     Background(String),
+    /// Closed before it ran, because new input arrived.
+    Skipped,
     Failed(String),
 }
 
@@ -29,6 +31,7 @@ impl Status {
             Status::Running => "running".into(),
             Status::Done => "done".into(),
             Status::Background(id) => format!("in background as {id}"),
+            Status::Skipped => "skipped for new input".into(),
             Status::Failed(why) => why.clone(),
         }
     }
@@ -490,6 +493,9 @@ pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
     if result.interrupted {
         return Status::Failed("interrupted".into());
     }
+    if result.skipped {
+        return Status::Skipped;
+    }
     if result.failed {
         return Status::Failed("failed".into());
     }
@@ -557,13 +563,13 @@ pub fn diff_len(call: &ToolCall, result: Option<&ToolResult>) -> usize {
 /// The result of a call that finished and took effect: neither failed
 /// nor interrupted.
 pub fn succeeded(result: Option<&ToolResult>) -> Option<&ToolResult> {
-    result.filter(|r| !r.failed && !r.interrupted)
+    result.filter(|r| !r.failed && !r.interrupted && !r.skipped)
 }
 
 /// Whether a call shows as a diff: a file change the server described,
 /// or an edit of an older log, before it failed.
 pub fn has_diff(call: &ToolCall, result: Option<&ToolResult>) -> bool {
-    if result.is_some_and(|r| r.failed || r.interrupted) {
+    if result.is_some_and(|r| r.failed || r.interrupted || r.skipped) {
         return false;
     }
     match call.name.as_str() {
@@ -928,6 +934,24 @@ pub fn verb(name: &str) -> &str {
     }
 }
 
+/// A run's tally, with the calls closed before they ran counted apart.
+pub fn tally_run(calls: &[&ToolCallItem]) -> String {
+    let ran = calls
+        .iter()
+        .filter(|c| !c.result.as_ref().is_some_and(|r| r.skipped))
+        .map(|c| c.call.name.as_str());
+    let tally = tally(ran);
+    let skipped = calls
+        .iter()
+        .filter(|c| c.result.as_ref().is_some_and(|r| r.skipped))
+        .count();
+    match (tally.is_empty(), skipped) {
+        (_, 0) => tally,
+        (true, n) => format!("skipped {}", plural(n, "call", "calls")),
+        (false, n) => format!("{tally}, skipped {}", plural(n, "call", "calls")),
+    }
+}
+
 /// A run of calls in a few words, such as `ran 3 commands, read 2
 /// files`, in the order each kind first ran.
 pub fn tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
@@ -986,10 +1010,34 @@ mod tests {
             text: text.into(),
             failed,
             interrupted: false,
+            skipped: false,
             facts: None,
             run: None,
             attachments: None,
         }
+    }
+
+    #[test]
+    fn skipped_calls_are_counted_apart_and_read_as_skipped() {
+        let ran = ToolCallItem {
+            time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
+            call: call("shell", json!({"action":"run","command":"ls"})),
+            mcp: None,
+            result: Some(result("{}", false)),
+            child: None,
+        };
+        let mut skipped = ran.clone();
+        skipped.result.as_mut().unwrap().skipped = true;
+        assert_eq!(
+            tally_run(&[&ran, &skipped]),
+            "ran 1 command, skipped 1 call"
+        );
+        assert_eq!(tally_run(&[&skipped]), "skipped 1 call");
+        assert_eq!(
+            status(&skipped.call, skipped.result.as_ref()),
+            Status::Skipped
+        );
+        assert!(succeeded(skipped.result.as_ref()).is_none());
     }
 
     #[test]

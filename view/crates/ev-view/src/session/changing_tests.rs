@@ -127,3 +127,31 @@ fn slash_commands_open_changes_and_refuse_an_empty_fork(cx: &mut gpui::TestAppCo
         assert!(v.naming.is_some() || v.pending_naming.is_some());
     });
 }
+
+#[gpui::test]
+fn btw_asks_aside_without_sending(cx: &mut gpui::TestAppContext) {
+    let view = cx.new(|cx| {
+        let (_tx, rx) = async_channel::unbounded();
+        let client = Client::new(
+            ev_client::Endpoint::Socket("/nonexistent/btw-test.sock".into()),
+            "test",
+        );
+        SessionView::with_feed(
+            "machine".into(),
+            "session".into(),
+            client,
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        )
+    });
+    view.update(cx, |v, cx| {
+        v.command(crate::commands::Command::Btw, Some("why?".into()), cx);
+        assert!(v.aside.is_some());
+        assert!(
+            v.sending.is_empty(),
+            "a side question never steers the task"
+        );
+    });
+    cx.run_until_parked();
+}

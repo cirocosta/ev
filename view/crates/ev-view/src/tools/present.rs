@@ -236,6 +236,7 @@ mod tests {
             text: text.into(),
             failed,
             interrupted: false,
+            skipped: false,
             facts: None,
             run: None,
             attachments: None,

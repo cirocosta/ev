@@ -506,6 +506,9 @@ pub struct Message {
     pub failed: bool,
     #[serde(default)]
     pub interrupted: bool,
+    /// A call closed before it ran, because new input arrived.
+    #[serde(default)]
+    pub skipped: bool,
     /// What a tool call did, from servers that record it; boxed, as
     /// most messages have none.
     #[serde(default)]

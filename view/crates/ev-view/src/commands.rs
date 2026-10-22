@@ -23,10 +23,11 @@ pub enum Command {
     Rename,
     Changes,
     Files,
+    Btw,
 }
 
 /// Every command, by name, with a line that says what it does.
-const COMMANDS: [(Command, &str, &str); 16] = [
+const COMMANDS: [(Command, &str, &str); 17] = [
     (Command::New, "/new", "Start a session in this directory"),
     (
         Command::Model,
@@ -57,6 +58,11 @@ const COMMANDS: [(Command, &str, &str); 16] = [
         "Fork a new session from the last message",
     ),
     (Command::Rename, "/rename", "Rename this session"),
+    (
+        Command::Btw,
+        "/btw",
+        "Ask aside from recorded context; the task goes on undisturbed",
+    ),
     (Command::Close, "/close", "End this session"),
     (Command::Help, "/help", "List the commands"),
 ];
@@ -76,7 +82,10 @@ impl Command {
 
     /// Whether the command takes a choice after its name.
     fn takes_choice(self) -> bool {
-        matches!(self, Command::Model | Command::Effort | Command::Goal)
+        matches!(
+            self,
+            Command::Model | Command::Effort | Command::Goal | Command::Btw
+        )
     }
 }
 
@@ -135,6 +144,9 @@ pub fn suggest(text: &str, choices: &Choices) -> Option<Vec<Suggestion>> {
     }
     if *command == Command::Goal {
         return Some(goal_suggestions(arg.trim(), choices.goal));
+    }
+    if *command == Command::Btw {
+        return Some(vec![btw_suggestion(arg.trim())]);
     }
     let (options, current) = match command {
         Command::Model => (choices.models, choices.model),
@@ -224,6 +236,24 @@ fn goal_suggestions(arg: &str, stand: Option<Stand>) -> Vec<Suggestion> {
         });
     }
     out
+}
+
+/// What `/btw` offers: asking what was written, or writing it first.
+fn btw_suggestion(arg: &str) -> Suggestion {
+    if arg.is_empty() {
+        return Suggestion {
+            label: "Write the question".into(),
+            detail: "Answered from what the session recorded; it is not sent to the task".into(),
+            pick: Pick::Choose(Command::Btw),
+            current: false,
+        };
+    }
+    Suggestion {
+        label: "Ask aside".into(),
+        detail: "The answer shows above the box; the session never sees it".into(),
+        pick: Pick::With(Command::Btw, arg.to_string()),
+        current: false,
+    }
 }
 
 /// What `/voice` offers: starting it here, or muting and ending it.
@@ -354,6 +384,17 @@ mod tests {
         assert_eq!(labels("hello"), None);
         assert_eq!(labels(" /new"), None, "only at the start of the box");
         assert_eq!(labels("/new\nmore"), None);
+    }
+
+    #[test]
+    fn btw_asks_what_was_written() {
+        let suggestions = suggest("/btw why the cache?", &choices(&[], &[])).unwrap();
+        assert_eq!(
+            suggestions[0].pick,
+            Pick::With(Command::Btw, "why the cache?".into())
+        );
+        let empty = suggest("/btw ", &choices(&[], &[])).unwrap();
+        assert_eq!(empty[0].pick, Pick::Choose(Command::Btw));
     }
 
     #[test]
