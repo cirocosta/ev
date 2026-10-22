@@ -17,6 +17,7 @@ mod http;
 mod memory;
 mod notify;
 mod projects;
+pub mod provider_settings;
 mod routines;
 mod voice;
 pub use projects::{ConfiguredProject, ProjectCreate};
@@ -108,6 +109,10 @@ impl Error {
 /// `GET /v1/info`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Info {
+    #[serde(default)]
+    pub service_providers: Vec<provider_settings::ProviderInfo>,
+    #[serde(default)]
+    pub service_defaults: Option<provider_settings::Defaults>,
     #[serde(default)]
     pub capabilities: Vec<String>,
     #[serde(default)]
@@ -356,8 +361,7 @@ pub struct Models {
     pub models: Vec<String>,
     #[serde(default)]
     pub efforts: Vec<String>,
-    /// What may run a session's turns, the first one for sessions that
-    /// name none.
+    /// What may run a session's turns. Historical empty names mean Codex.
     #[serde(default)]
     pub providers: Vec<Provider>,
 }
@@ -373,18 +377,21 @@ pub struct Provider {
 }
 
 impl Models {
-    /// The models of `provider`: the first provider's for an empty name,
+    /// The models of `provider` (Codex for a historical empty name),
     /// or `models` from a server that lists no providers.
     pub fn of(&self, provider: &str) -> &[String] {
-        match self.providers.first() {
-            None => &self.models,
-            Some(first) if provider.is_empty() => &first.models,
-            Some(_) => self
-                .providers
-                .iter()
-                .find(|p| p.name == provider)
-                .map_or(&[], |p| &p.models),
+        if self.providers.is_empty() {
+            return &self.models;
         }
+        let provider = if provider.is_empty() {
+            "codex"
+        } else {
+            provider
+        };
+        self.providers
+            .iter()
+            .find(|p| p.name == provider)
+            .map_or(&[], |p| &p.models)
     }
 }
 
@@ -1351,6 +1358,12 @@ mod tests {
         assert_eq!(models.of(""), ["a"]);
         assert_eq!(models.of("claude"), ["default"]);
         assert_eq!(models.of("other"), [] as [String; 0]);
+        models.providers.remove(0);
+        assert_eq!(
+            models.of(""),
+            [] as [String; 0],
+            "empty historical provider remains Codex after removal"
+        );
     }
 
     #[test]

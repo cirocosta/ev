@@ -57,7 +57,8 @@ pub fn path() -> Result<PathBuf> {
     std::path::absolute(dir.join("settings.json")).map_err(|e| e.to_string())
 }
 // the local catalog offers choices, not a provider capability guarantee.
-pub fn models(settings: &Path) -> Vec<String> {
+#[cfg(test)]
+fn models(settings: &Path) -> Vec<String> {
     #[derive(serde::Deserialize)]
     struct Model {
         id: String,

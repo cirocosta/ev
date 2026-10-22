@@ -1,7 +1,7 @@
 use super::*;
 use std::io::{BufReader, Write};
 
-fn server(
+pub(super) fn server(
     replies: Vec<String>,
 ) -> (
     Client,
