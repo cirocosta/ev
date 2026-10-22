@@ -117,12 +117,15 @@ func (l *Loop) step(ctx context.Context, h Host, t *turn) (bool, error) {
 	); err != nil {
 		return false, err
 	}
-	if len(message.ToolCalls) == 0 {
-		// the turn ends unless steering input arrived meanwhile.
-		steered, err := h.Steer()
-		return !steered, err
+	if len(message.ToolCalls) > 0 {
+		return false, l.call(ctx, h, t, message.ToolCalls)
 	}
-	return false, l.call(ctx, h, t, message.ToolCalls)
+	if message.Phase == "commentary" || message.Phase == "partial_answer" {
+		return false, nil
+	}
+	// the turn ends unless steering input arrived meanwhile.
+	steered, err := h.Steer()
+	return !steered, err
 }
 
 // mcpCalls captures only active identities, without advancing pending selections.

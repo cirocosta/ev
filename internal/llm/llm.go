@@ -22,7 +22,10 @@ var ErrContextLimit = errors.New("context limit exceeded")
 // Message is one conversation entry. An assistant message may carry tool
 // calls; a tool message answers exactly one of them by ToolCallID.
 type Message struct {
-	Role       string     `json:"role"`
+	Role string `json:"role"`
+	// Phase distinguishes progress from a terminal answer when the provider
+	// reports it. Empty retains the behavior of models without phases.
+	Phase      string     `json:"phase,omitzero"`
 	Text       string     `json:"text,omitzero"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitzero"`
 	ToolCallID string     `json:"tool_call_id,omitzero"`
@@ -57,9 +60,12 @@ type ToolCall struct {
 type Replay struct {
 	// Provider scopes replay to its wire format. Empty identifies historical
 	// Codex replay, so old logs remain usable without rewriting events.
-	Provider string            `json:"provider,omitzero"`
-	Model    string            `json:"model"`
-	Items    []json.RawMessage `json:"items"`
+	Provider string `json:"provider,omitzero"`
+	Model    string `json:"model"`
+	// Full replaces the generic assistant text and calls with ordered output.
+	// Older logs contain only supplemental reasoning or checkpoints.
+	Full  bool              `json:"full,omitzero"`
+	Items []json.RawMessage `json:"items"`
 }
 
 // ToolSpec describes a tool to the model. Parameters is a JSON schema.

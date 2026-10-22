@@ -36,12 +36,13 @@ type responseReasoning struct {
 type responseItem struct {
 	Type      string         `json:"type"`
 	Role      string         `json:"role,omitzero"`
+	Phase     string         `json:"phase,omitzero"`
 	CallID    string         `json:"call_id,omitzero"`
 	Name      string         `json:"name,omitzero"`
 	Arguments string         `json:"arguments,omitzero"`
 	Output    *string        `json:"output,omitzero"`
 	Content   []responsePart `json:"content,omitzero"`
-	// replay is the raw item of finished reasoning, sent back next turn.
+	// replay is a completed output item, sent back in its original order.
 	replay json.RawMessage
 	// streamed collects a call's argument deltas until they arrive whole.
 	streamed []byte
@@ -94,10 +95,12 @@ func (c *Codex) structuredBody(request Request) responseRequest {
 // then tool calls. replay is sent only to the model that produced it.
 func (c *Codex) inputItems(message Message, images *imageBudget) []any {
 	var items []any
-	if replay := message.Replay; replay != nil && replay.Model == c.model &&
-		(replay.Provider == "" || replay.Provider == "codex") {
-		for _, item := range message.Replay.Items {
+	if replay := c.replay(message); replay != nil {
+		for _, item := range replay.Items {
 			items = append(items, item)
+		}
+		if replay.Full && message.Role == Assistant {
+			return items
 		}
 	}
 	if message.Role == Tool {
@@ -112,6 +115,7 @@ func (c *Codex) inputItems(message Message, images *imageBudget) []any {
 		items = append(items, responseItem{
 			Type:    "message",
 			Role:    message.Role,
+			Phase:   message.Phase,
 			Content: content,
 		})
 	}
@@ -124,6 +128,15 @@ func (c *Codex) inputItems(message Message, images *imageBudget) []any {
 		})
 	}
 	return items
+}
+
+func (c *Codex) replay(message Message) *Replay {
+	replay := message.Replay
+	if replay == nil || replay.Model != c.model ||
+		(replay.Provider != "" && replay.Provider != "codex") {
+		return nil
+	}
+	return replay
 }
 
 // messageContent is the text of a message, then its images.

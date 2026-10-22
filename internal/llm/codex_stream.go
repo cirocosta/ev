@@ -21,9 +21,9 @@ type responseEvent struct {
 	Message     string          `json:"message"`
 	Error       *responseFault  `json:"error"`
 	Response    struct {
-		Output            []json.RawMessage `json:"output"`
-		Usage             codexUsage        `json:"usage"`
-		Error             *responseFault    `json:"error"`
+		Output            json.RawMessage `json:"output"`
+		Usage             codexUsage      `json:"usage"`
+		Error             *responseFault  `json:"error"`
 		IncompleteDetails *struct {
 			Reason string `json:"reason"`
 		} `json:"incomplete_details"`
@@ -64,6 +64,7 @@ type codexStream struct {
 	items    map[int]responseItem
 	usage    Usage
 	thinking bool
+	complete bool
 	// observed is set by output that makes a retry unsafe.
 	observed bool
 	// start is when the call started; first, when output first arrived.
@@ -98,7 +99,9 @@ func (s *codexStream) consume(data []byte) (bool, error) {
 		return false, s.recordArguments(event)
 	case "response.completed":
 		s.usage = event.Response.Usage.usage()
-		return true, s.recordFinal(event.Response.Output)
+		err := s.recordFinal(event.Response.Output)
+		s.complete = err == nil
+		return true, err
 	case "response.failed", "response.incomplete", "error":
 		s.usage = event.Response.Usage.usage()
 		return true, terminalError(event)
@@ -122,12 +125,12 @@ func (s *codexStream) recordItem(index int, raw json.RawMessage, kind string) er
 	if err := json.Unmarshal(raw, &item); err != nil {
 		return fmt.Errorf("decode codex item: %w", err)
 	}
-	switch {
-	case item.Type != "reasoning":
-	case kind == "response.output_item.added":
+	if item.Type == "reasoning" && kind == "response.output_item.added" {
 		s.signalThinking()
-	default:
-		item.replay = append(json.RawMessage(nil), raw...)
+	}
+	if kind != "response.output_item.added" {
+		// responseEvent owns raw; it is immutable after decoding.
+		item.replay = raw
 	}
 	s.items[index] = item
 	return nil
@@ -154,7 +157,14 @@ func (s *codexStream) recordArguments(event responseEvent) error {
 	return nil
 }
 
-func (s *codexStream) recordFinal(output []json.RawMessage) error {
+func (s *codexStream) recordFinal(raw json.RawMessage) error {
+	var output []json.RawMessage
+	if raw != nil {
+		if err := json.Unmarshal(raw, &output); err != nil {
+			return fmt.Errorf("decode codex output: %w", err)
+		}
+		clear(s.items)
+	}
 	for index, item := range output {
 		if err := s.recordItem(index, item, "response.completed"); err != nil {
 			return err
@@ -163,33 +173,60 @@ func (s *codexStream) recordFinal(output []json.RawMessage) error {
 	return nil
 }
 
-// response orders tool calls and replay items by output index. text comes
-// from deltas, or from final message items when nothing was streamed.
+// response orders output by index. completed message text is authoritative;
+// deltas supply text only when no completed message is available.
 func (s *codexStream) response() Response {
+	indices := slices.Sorted(maps.Keys(s.items))
+	message, full := s.message(indices)
+	message.Replay = s.replay(indices, full)
+	return Response{Message: message, Usage: s.usage, Stats: s.stats()}
+}
+
+// message projects output for clients and for providers that cannot replay it.
+func (s *codexStream) message(indices []int) (Message, bool) {
 	message := Message{Role: Assistant, Text: s.text.String()}
 	var final strings.Builder
-	var replay []json.RawMessage
-	for _, index := range slices.Sorted(maps.Keys(s.items)) {
+	full := s.complete && len(s.items) > 0
+	for _, index := range indices {
 		item := s.items[index]
 		switch item.Type {
 		case "function_call":
 			message.ToolCalls = append(message.ToolCalls, item.call())
 		case "message":
-			for _, part := range item.Content {
-				final.WriteString(part.Text + part.Refusal)
-			}
+			message.Phase = item.Phase
+			final.WriteString(item.text())
 		}
-		if item.replay != nil {
+		full = full && item.replay != nil
+	}
+	if final.Len() > 0 {
+		message.Text = final.String()
+	}
+	// a delta-only stream has no complete message item to replace its text.
+	full = full && (final.Len() > 0 || message.Text == "")
+	return message, full
+}
+
+func (item responseItem) text() string {
+	var text strings.Builder
+	for _, part := range item.Content {
+		text.WriteString(part.Text)
+		text.WriteString(part.Refusal)
+	}
+	return text.String()
+}
+
+func (s *codexStream) replay(indices []int, full bool) *Replay {
+	var replay []json.RawMessage
+	for _, index := range indices {
+		item := s.items[index]
+		if item.replay != nil && (full || item.Type == "reasoning") {
 			replay = append(replay, item.replay)
 		}
 	}
-	if message.Text == "" {
-		message.Text = final.String()
-	}
 	if len(replay) != 0 {
-		message.Replay = &Replay{Model: s.model, Items: replay}
+		return &Replay{Provider: "codex", Model: s.model, Full: full, Items: replay}
 	}
-	return Response{Message: message, Usage: s.usage, Stats: s.stats()}
+	return nil
 }
 
 // call is the tool call of a function call item, with the arguments
