@@ -24,6 +24,8 @@ mod label;
 pub mod layout;
 pub mod route;
 mod scene;
+mod svg;
+pub use svg::svg;
 pub mod sequence;
 pub mod shapes;
 pub mod source;

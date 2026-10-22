@@ -1098,6 +1098,21 @@ that subagents already delivered stay in its history. Forking requires an
 executing server that advertises `session-fork`; update ev on that machine
 if the viewer asks you to.
 
+### Mermaid CLI
+
+Use ev-view's Mermaid parser and layout without a window or browser:
+
+```sh
+make mermaid-install
+ev-mermaid validate diagram.mmd
+ev-mermaid convert diagram.mmd diagram.svg
+```
+
+The separate `ev-mermaid` binary installs beside `ev` without replacing it.
+Validation checks ev's supported syntax, not full upstream Mermaid
+compatibility. See [Mermaid CLI](docs/mermaid-cli.md) for installation,
+stdin/stdout, limits, and agent workflow examples.
+
 ### Transcript
 
 ![A Mermaid sequence diagram drawn natively in an answer](docs/images/ev-view-mermaid.png)
