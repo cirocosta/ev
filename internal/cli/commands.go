@@ -11,6 +11,7 @@ import (
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
+	"github.com/cirocosta/ev/internal/term"
 )
 
 const commandHelp = `Keys: Enter sends (and steers a running turn), Tab queues for a later
@@ -26,6 +27,7 @@ Commands:
                   next turn on, with its default model or MODEL
   /model NAME     switch the model from the next turn on
   /effort LEVEL   switch the reasoning effort from the next turn on
+  /btw QUESTION   ask from recorded context without steering the main task
   /plan [on|off]  focus on an editable workspace plan; off returns to normal
   /goal OBJECTIVE keep working toward it across turns until Jev
                   verifies it; /goal pause, resume, or clear
@@ -58,6 +60,8 @@ func (s *attachment) command(line string) {
 		s.configure(fields[0], fields[1:])
 	case "/plan":
 		s.planning(fields[1:])
+	case "/btw":
+		s.sideQuestion(strings.TrimSpace(strings.TrimPrefix(line, "/btw")))
 	case "/goal":
 		s.goal(strings.TrimSpace(strings.TrimPrefix(line, "/goal")))
 	case "/voice":
@@ -65,6 +69,24 @@ func (s *attachment) command(line string) {
 	default:
 		s.ui.print("ev: unknown command %s; /help lists them\n", fields[0])
 	}
+}
+
+func (s *attachment) sideQuestion(question string) {
+	if question == "" {
+		s.ui.print("ev: usage: /btw QUESTION\n")
+		return
+	}
+	var answer session.SideAnswer
+	s.ui.print("ev: answering side question from recorded context...\n")
+	s.async(func() (err error) {
+		answer, err = s.ui.target.client.SideQuestion(s.ctx, s.id, question)
+		return err
+	}, func(err error) {
+		s.report(err)
+		if err == nil {
+			s.ui.print("\n[btw] %s\n", term.Sanitize(answer.Text))
+		}
+	})
 }
 
 func (s *attachment) newSession() {

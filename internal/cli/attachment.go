@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/term"
@@ -301,9 +302,17 @@ func (s *attachment) onKey(k term.Key) {
 // prompt, runs a command, or sends input.
 func (s *attachment) submit(mode string) {
 	text := strings.TrimSpace(s.ui.editor.Draft())
+	command := text
+	if end := strings.IndexFunc(text, unicode.IsSpace); end >= 0 {
+		command = text[:end]
+	}
 	switch {
 	case !s.controls():
 		s.async(func() error { return s.ui.target.client.Claim(s.ctx, s.id) }, s.report)
+	case command == "/btw":
+		s.ui.editor.Remember(text)
+		s.ui.editor.SetDraft("")
+		s.command(text)
 	case s.state.Approval != nil:
 		s.answer(text)
 	case s.asking():

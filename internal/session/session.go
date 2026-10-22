@@ -51,6 +51,7 @@ type Session struct {
 	// project is the project key of the session's directory, read once.
 	project      string
 	turns        sync.WaitGroup
+	sides        sync.WaitGroup
 	followers    sync.WaitGroup
 	followCtx    context.Context
 	followCancel context.CancelFunc
@@ -77,14 +78,15 @@ type Session struct {
 	compaction *event.CompactionProgress
 	// partial is the text the current model call streamed; clients were
 	// sent its first sent bytes, and flushing is set while a send waits.
-	partial  strings.Builder
-	sent     int
-	flushing bool
-	cancel   context.CancelFunc
-	decision chan bool
-	answer   chan []event.Reply
-	closing  bool
-	broken   error
+	partial    strings.Builder
+	sent       int
+	flushing   bool
+	cancel     context.CancelFunc
+	cancelSide context.CancelFunc
+	decision   chan bool
+	answer     chan []event.Reply
+	closing    bool
+	broken     error
 	// tracker holds the spans of the first tracked events, for activity.
 	tracker *tracker
 	tracked int
@@ -714,9 +716,13 @@ func (s *Session) stop() error {
 	if s.cancelAudit != nil {
 		s.cancelAudit()
 	}
+	if s.cancelSide != nil {
+		s.cancelSide()
+	}
 	s.mu.Unlock()
 	s.saves.Wait()
 	s.turns.Wait()
+	s.sides.Wait()
 	s.followers.Wait()
 	s.shells.Close()
 	return s.browser.Close()
