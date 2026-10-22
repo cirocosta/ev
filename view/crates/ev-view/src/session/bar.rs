@@ -546,9 +546,11 @@ mod tests {
     }
 
     #[test]
-    fn change_totals_keep_completed_collapsed_children() {
+    fn change_totals_count_the_children_followed() {
         with_background(|view, cx| {
             view.replayed = true;
+            // Changes follows every child, finished and folded ones too.
+            view.changing.open = true;
             apply(
                 view,
                 cx,
@@ -558,7 +560,6 @@ mod tests {
                     "call":"call", "task":"work", "permissions":"ask", "status":"done"
                 }),
             );
-            assert!(!view.changing.open);
             assert!(view.folds.calls.is_empty());
             assert_eq!(view.children.len(), 1);
             let call = *view.children.keys().next().unwrap();
@@ -575,13 +576,18 @@ mod tests {
             );
             let expected = view.changes_model().totals();
             assert!(expected.0 > 0);
-            for open in [true, false] {
-                view.changing.open = open;
-                view.sync_children(cx);
-                view.relayout(false);
-                assert_eq!(view.change_totals(), expected);
-                assert_eq!(view.changes_model().totals(), expected);
-            }
+            view.changing.open = true;
+            view.sync_children(cx);
+            view.relayout(false);
+            assert_eq!(view.change_totals(), expected);
+            assert_eq!(view.changes_model().totals(), expected);
+            // with Changes closed, a finished, folded child is no longer
+            // followed: opening a session must not replay every subagent.
+            view.changing.open = false;
+            view.sync_children(cx);
+            view.relayout(false);
+            assert!(view.children.is_empty());
+            assert_eq!(view.change_totals(), (0, 0));
         });
     }
 

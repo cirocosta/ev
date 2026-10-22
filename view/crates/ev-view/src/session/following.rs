@@ -259,16 +259,17 @@ impl SessionView {
         }
     }
 
-    /// Follows every child for the bar totals and Changes pane, even when
-    /// its call is folded or it has finished.
+    /// Follows the children the transcript shows, folded while they run
+    /// or open, and every child while Changes shows.
     pub(super) fn sync_children(&mut self, cx: &mut Context<Self>) -> bool {
         let wanted = wanted_children(
             &self.transcript,
             &self.folds,
             self.replayed,
             self.strip.open,
-            // the bar's change totals include folded, finished children too.
-            true,
+            // every child is followed only while Changes shows: a session
+            // with many subagents would otherwise replay them all on open.
+            self.changing.open,
         );
         let followed = self.children.len();
         self.children
