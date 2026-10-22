@@ -1,0 +1,574 @@
+//! Display-only summaries. Original commands and results remain the quote source.
+
+use super::{argument, display_atom, hint, invisible, plural, succeeded};
+use ev_protocol::{ToolCall, ToolCallItem, ToolResult};
+
+/// A shell card's compact title. Ambiguous shell syntax never names a host.
+pub fn shell_title(call: &ToolCall) -> String {
+    match argument(call, "action") {
+        "poll" => return "Polled command".into(),
+        "stop" => return "Stopped command".into(),
+        "list" => return "Listed commands".into(),
+        "" | "run" => {}
+        _ => return "Shell".into(),
+    }
+    match remote(call) {
+        Some((host, _)) => format!("Ran command on {host}"),
+        None => "Ran command".into(),
+    }
+}
+
+/// A short command preview, without recognized SSH transport arguments.
+/// This must not be used for quotes; use the command body for the full command.
+pub fn shell_hint(call: &ToolCall) -> String {
+    if let Some((_, command)) = remote(call) {
+        return shell_preview(command, false);
+    }
+    if call.name == "shell" && matches!(argument(call, "action"), "" | "run") {
+        return shell_preview(argument(call, "command"), true);
+    }
+    display_atom(&hint(call))
+}
+
+// borrow the first line and suffix until the final sanitized display string.
+fn shell_preview(text: &str, one_line: bool) -> String {
+    let (text, suffix) = if one_line {
+        match text.trim().split_once('\n') {
+            Some((first, _)) => (first.trim_end(), " ..."),
+            None => (text.trim(), ""),
+        }
+    } else {
+        (text, "")
+    };
+    let mut shown = String::with_capacity(text.len().saturating_add(suffix.len()).min(96 * 4));
+    shown.extend(
+        text.chars()
+            .chain(suffix.chars())
+            .take(96)
+            .map(|c| if invisible(c) { ' ' } else { c }),
+    );
+    let end = shown.trim_end().len();
+    shown.truncate(end);
+    let start = shown.len() - shown.trim_start().len();
+    shown.drain(..start);
+    shown
+}
+
+fn remote(call: &ToolCall) -> Option<(&str, &str)> {
+    if call.name != "shell" || !matches!(argument(call, "action"), "" | "run") {
+        return None;
+    }
+    let command = argument(call, "command");
+    if command.chars().any(invisible) {
+        return None;
+    }
+    let mut rest = command.trim();
+    if word(&mut rest)? != "ssh" {
+        return None;
+    }
+    let host = ssh_host(&mut rest)?;
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    if !atom(host) || host.starts_with('-') {
+        return None;
+    }
+    let command = remote_command(rest.trim())?;
+    Some((host, command))
+}
+
+fn word<'a>(rest: &mut &'a str) -> Option<&'a str> {
+    *rest = rest.trim_start_matches([' ', '\t']);
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let token = &rest[..end];
+    *rest = &rest[end..];
+    (!token.is_empty()).then_some(token)
+}
+
+fn atom(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-@/:=,+".contains(&b))
+}
+
+fn ssh_host<'a>(rest: &mut &'a str) -> Option<&'a str> {
+    loop {
+        let token = word(rest)?;
+        match token {
+            "-4" | "-6" | "-T" | "-t" | "-q" | "-v" | "-vv" | "-vvv" => {}
+            "-o" | "-p" | "-i" | "-l" | "-J" | "-F" => {
+                if !atom(word(rest)?) {
+                    return None;
+                }
+            }
+            "--" => return word(rest).filter(|host| atom(host)),
+            host if atom(host) && !host.starts_with('-') => return Some(host),
+            _ => return None,
+        }
+    }
+}
+
+fn remote_command(text: &str) -> Option<&str> {
+    let first = text.chars().next()?;
+    let command = if matches!(first, '\'' | '"') {
+        let inner = text.strip_prefix(first)?.strip_suffix(first)?;
+        if inner.contains(first) || (first == '"' && inner.contains(['$', '`', '\\'])) {
+            return None;
+        }
+        inner
+    } else {
+        if !text.split(' ').all(atom) {
+            return None;
+        }
+        text
+    };
+    (!command.is_empty() && !command.chars().any(invisible)).then_some(command)
+}
+
+/// Compact machine facts; the original result remains available in the body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Machine {
+    pub name: String,
+    pub summary: String,
+    pub platform: String,
+}
+
+/// Known successful `machines` output, or `None` to keep the raw result visible.
+/// One malformed block rejects the entire output rather than hiding any text.
+pub fn machines(call: &ToolCall, result: Option<&ToolResult>) -> Option<Vec<Machine>> {
+    if call.name != "machines" {
+        return None;
+    }
+    let text = &succeeded(result)?.text;
+    if text.is_empty() || text.len() > 20_000 {
+        return None;
+    }
+    let mut lines = text.split_inclusive('\n');
+    let mut rows = Vec::new();
+    while let Some(name_line) = lines.next() {
+        if rows.len() == 16 {
+            return None;
+        }
+        let facts_line = lines.next()?;
+        let name = name_line.strip_suffix('\n').unwrap_or(name_line);
+        let facts = facts_line
+            .strip_suffix('\n')
+            .unwrap_or(facts_line)
+            .strip_prefix("  ")?;
+        if !machine_name(name) || facts.chars().any(invisible) {
+            return None;
+        }
+        let (platform, summary) = machine_summary(facts)?;
+        rows.push(Machine {
+            name: name.into(),
+            summary,
+            platform,
+        });
+    }
+    (!rows.is_empty()).then_some(rows)
+}
+
+fn machine_name(name: &str) -> bool {
+    let name = name.strip_suffix(" (this machine)").unwrap_or(name);
+    name == "this machine" || (name.len() <= 253 && atom(name))
+}
+
+fn machine_summary(facts: &str) -> Option<(String, String)> {
+    if matches!(
+        facts,
+        "offline" | "no host facts" | "no ev server of this version"
+    ) {
+        return Some((String::new(), facts.into()));
+    }
+    if let Some(os) = facts.strip_suffix(", no ev server of this version") {
+        return atom(os).then(|| (String::new(), facts.into()));
+    }
+    let (facts, dir) = facts.split_once(", dir ")?;
+    if dir.is_empty() {
+        return None;
+    }
+    let fields: Vec<_> = facts.split(", ").collect();
+    let [platform, cpus, load, memory, sessions] = fields.as_slice() else {
+        return None;
+    };
+    let (os, arch) = platform.split_once('/')?;
+    if !atom(os)
+        || !atom(arch)
+        || !count(cpus, "CPU", "CPUs")
+        || !decimal(load.strip_prefix("load ")?)
+        || !memory_fact(memory)
+        || !count(sessions, "running session", "running sessions")
+    {
+        return None;
+    }
+    let os = match os {
+        "darwin" => "macOS",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        other => other,
+    };
+    Some((
+        format!("{os}/{arch}"),
+        format!("{cpus} · {memory} · {sessions}"),
+    ))
+}
+
+fn count(text: &str, one: &str, many: &str) -> bool {
+    let Some((n, noun)) = text.split_once(' ') else {
+        return false;
+    };
+    let Ok(n) = n.parse::<u64>() else {
+        return false;
+    };
+    noun == if n == 1 { one } else { many }
+}
+
+fn decimal(text: &str) -> bool {
+    let Some((whole, fraction)) = text.split_once('.') else {
+        return false;
+    };
+    !whole.is_empty()
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && fraction.len() == 1
+        && fraction.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn memory_fact(text: &str) -> bool {
+    text.strip_suffix(" GiB free")
+        .or_else(|| text.strip_suffix(" GiB memory"))
+        .is_some_and(decimal)
+}
+
+/// Activity counts exclude calls closed before execution and name them separately.
+pub fn activity_run_tally(calls: &[&ToolCallItem]) -> String {
+    let tally = activity_tally(
+        calls
+            .iter()
+            .filter(|call| !call.result.as_ref().is_some_and(|result| result.skipped))
+            .map(|call| call.call.name.as_str()),
+    );
+    let skipped_calls = calls
+        .iter()
+        .filter(|call| call.result.as_ref().is_some_and(|result| result.skipped))
+        .count();
+    match (tally.is_empty(), skipped_calls) {
+        (_, 0) => tally,
+        (true, n) => format!("{} skipped", plural(n, "call", "calls")),
+        (false, n) => format!("{tally} · {} skipped", plural(n, "call", "calls")),
+    }
+}
+
+/// Noun-based activity counts, ordered by first appearance.
+pub fn activity_tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let mut groups: Vec<((&str, &str), usize)> = Vec::new();
+    for name in names {
+        let nouns = match name {
+            "shell" => ("command", "commands"),
+            "read_file" => ("file read", "files read"),
+            "write_file" | "edit_file" => ("file changed", "files changed"),
+            "machines" => ("machine lookup", "machine lookups"),
+            "glob_files" | "grep_files" => ("search", "searches"),
+            "subagent" => ("subagent", "subagents"),
+            "skill" => ("skill", "skills"),
+            "memory" => ("memory action", "memory actions"),
+            "browser" => ("browser action", "browser actions"),
+            "mcp_search" => ("tool search", "tool searches"),
+            "mcp_select_tool" => ("tool selection", "tool selections"),
+            name if name.starts_with("mcp__") => ("MCP call", "MCP calls"),
+            _ => ("tool call", "tool calls"),
+        };
+        if let Some((_, n)) = groups.iter_mut().find(|(key, _)| *key == nouns) {
+            *n += 1;
+        } else {
+            groups.push((nouns, 1));
+        }
+    }
+    groups
+        .into_iter()
+        .map(|((one, many), n)| plural(n, one, many))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::{Body, body, exact_hint};
+    use serde_json::json;
+
+    fn shell(command: &str) -> ToolCall {
+        ToolCall {
+            id: "c".into(),
+            name: "shell".into(),
+            arguments: json!({"command": command}),
+        }
+    }
+
+    #[test]
+    fn shell_summaries_keep_exact_commands() {
+        for command in [
+            "ssh xps 'uname -a'",
+            "ssh -o BatchMode=yes -p 22 user@xps \"uname -a\"",
+            "ssh -- xps uname -a",
+        ] {
+            let call = shell(command);
+            assert_eq!(shell_title(&call), "Ran command on xps");
+            assert_eq!(shell_hint(&call), "uname -a");
+            assert_eq!(exact_hint(&call), command);
+            assert!(
+                matches!(body(&call, None), Body::Command { command: original, .. } if original == command)
+            );
+        }
+    }
+
+    #[test]
+    fn ambiguous_ssh_never_claims_a_host_or_hides_transport() {
+        for command in [
+            "ssh xps 'pwd'; echo local",
+            "ssh xps \"$(hostname)\"",
+            "ssh xps \"$HOME\"",
+            "ssh xps 'broken",
+            "ssh xps pwd | cat",
+            "ssh -W target xps",
+            "ssh 'xps' pwd",
+            "ssh xps\necho local",
+            "env ssh xps pwd",
+            "ssh -o 'ProxyCommand=echo hi' xps pwd",
+            "ssh xps 'a' 'b'",
+            "ssh xps `pwd`",
+            "ssh xps",
+            "ssh -o xps",
+        ] {
+            let call = shell(command);
+            assert_eq!(shell_title(&call), "Ran command", "{command}");
+            assert_eq!(shell_hint(&call), display_atom(&hint(&call)), "{command}");
+            assert!(
+                matches!(body(&call, None), Body::Command { command: original, .. } if original == command)
+            );
+        }
+        let call = shell(&format!("echo \u{202e}\u{001b}{}", "x".repeat(1000)));
+        assert!(shell_hint(&call).chars().count() <= 96);
+        assert!(!shell_hint(&call).chars().any(invisible));
+    }
+
+    #[test]
+    fn shell_previews_preserve_first_line_suffix_and_sanitization() {
+        for command in [
+            "",
+            "   ",
+            "pwd",
+            "  pwd  \nnext",
+            "\n pwd \n",
+            "echo\tvalue\nnext",
+            "echo \u{202e}value\u{001b}",
+            &"é".repeat(120),
+            &format!("{}\nnext", "x".repeat(95)),
+        ] {
+            let call = shell(command);
+            assert_eq!(shell_hint(&call), display_atom(&hint(&call)), "{command:?}");
+        }
+        for command in [" pwd ", "echo\tvalue", &"é".repeat(120)] {
+            assert_eq!(shell_preview(command, false), display_atom(command));
+        }
+    }
+
+    #[test]
+    fn machine_blocks_separate_platform_from_compact_summary() {
+        let text =
+            "linux/amd64, 16 CPUs, load 2.1, 12.3 GiB free, 2 running sessions, dir /work/a, b";
+        assert_eq!(
+            machine_summary(text).unwrap(),
+            (
+                "Linux/amd64".into(),
+                "16 CPUs · 12.3 GiB free · 2 running sessions".into()
+            )
+        );
+        assert_eq!(
+            machine_summary(
+                "darwin/arm64, 1 CPU, load 0.0, 8.0 GiB memory, 1 running session, dir /tmp"
+            )
+            .unwrap(),
+            (
+                "macOS/arm64".into(),
+                "1 CPU · 8.0 GiB memory · 1 running session".into()
+            )
+        );
+        for text in [
+            "offline",
+            "no host facts",
+            "no ev server of this version",
+            "linux, no ev server of this version",
+        ] {
+            assert_eq!(machine_summary(text), Some((String::new(), text.into())));
+        }
+    }
+
+    #[test]
+    fn machine_platform_labels_preserve_architectures_and_unknown_os() {
+        for (platform, expected) in [
+            ("windows/amd64", "Windows/amd64"),
+            ("Plan9/arm64", "Plan9/arm64"),
+        ] {
+            let facts =
+                format!("{platform}, 1 CPU, load 0.0, 1.0 GiB free, 0 running sessions, dir /tmp");
+            assert_eq!(machine_summary(&facts).unwrap().0, expected);
+        }
+    }
+
+    #[test]
+    fn machine_output_falls_back_as_a_whole() {
+        let call = ToolCall {
+            name: "machines".into(),
+            ..shell("")
+        };
+        let result = ToolResult {
+            time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
+            text: "xps (this machine)\n  linux/amd64, 16 CPUs, load 0.0, 3.0 GiB free, 0 running sessions, dir /work\ntokyo\n  offline\n".into(),
+            failed: false, interrupted: false, skipped: false, facts: None, run: None, attachments: None,
+        };
+        let rows = machines(&call, Some(&result)).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "xps (this machine)");
+        assert_eq!(rows[0].platform, "Linux/amd64");
+        assert_eq!(rows[1].platform, "");
+        assert_eq!(rows[1].summary, "offline");
+        assert_eq!(body(&call, Some(&result)), Body::Text(result.text.clone()));
+        assert!(!rows[0].summary.contains("load"));
+        assert!(!rows[0].summary.contains("/work"));
+    }
+
+    #[test]
+    fn malformed_machine_output_falls_back_as_a_whole() {
+        let call = ToolCall {
+            name: "machines".into(),
+            ..shell("")
+        };
+        let mut result = ToolResult {
+            time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
+            text: "xps (this machine)\n  linux/amd64, 16 CPUs, load 0.0, 3.0 GiB free, 0 running sessions, dir /work\ntokyo\n  offline\n".into(),
+            failed: false, interrupted: false, skipped: false, facts: None, run: None, attachments: None,
+        };
+        for text in [
+            "",
+            "xps\n",
+            "xps\n  unknown\n",
+            "xps\n  offline\ntrailing",
+            "xps\n  offline\n\n",
+            "xps\u{202e}\n  offline\n",
+            "xps\n  offline\u{001b}\n",
+            "xps\n  linux/amd64, 2 CPUs, load NaN, 3.0 GiB free, 0 running sessions, dir /tmp\n",
+            "xps\n  linux/amd64, 2 CPU, load 0.0, 3.0 GiB free, 0 running sessions, dir /tmp\n",
+        ] {
+            result.text = text.into();
+            assert!(machines(&call, Some(&result)).is_none(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn failed_or_non_machine_output_falls_back_as_a_whole() {
+        let call = ToolCall {
+            name: "machines".into(),
+            ..shell("")
+        };
+        let mut result = ToolResult {
+            time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
+            text: "xps (this machine)\n  linux/amd64, 16 CPUs, load 0.0, 3.0 GiB free, 0 running sessions, dir /work\ntokyo\n  offline\n".into(),
+            failed: false, interrupted: false, skipped: false, facts: None, run: None, attachments: None,
+        };
+        result.text = "xps\n  offline\n".into();
+        result.failed = true;
+        assert!(machines(&call, Some(&result)).is_none());
+        result.failed = false;
+        assert!(machines(&shell(""), Some(&result)).is_none());
+    }
+
+    #[test]
+    fn shell_titles_name_the_action() {
+        for (action, title) in [
+            ("poll", "Polled command"),
+            ("stop", "Stopped command"),
+            ("list", "Listed commands"),
+            ("future", "Shell"),
+            ("run", "Ran command on xps"),
+            ("", "Ran command on xps"),
+        ] {
+            let mut call = shell("ssh xps pwd");
+            call.arguments["action"] = json!(action);
+            assert_eq!(shell_title(&call), title);
+        }
+    }
+
+    #[test]
+    fn compact_machine_output_is_bounded() {
+        let call = ToolCall {
+            name: "machines".into(),
+            ..shell("")
+        };
+        let mut result = ToolResult {
+            time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
+            text: "xps\n  offline\n".repeat(16),
+            failed: false,
+            interrupted: false,
+            skipped: false,
+            facts: None,
+            run: None,
+            attachments: None,
+        };
+        assert_eq!(machines(&call, Some(&result)).unwrap().len(), 16);
+        result.text.push_str("xps\n  offline\n");
+        assert!(machines(&call, Some(&result)).is_none());
+        let prefix = "xps\n  linux/amd64, 1 CPU, load 0.0, 1.0 GiB free, 0 running sessions, dir ";
+        result.text = format!("{prefix}{}", "x".repeat(20_000 - prefix.len()));
+        assert!(machines(&call, Some(&result)).is_some());
+        result.text.push('x');
+        assert!(machines(&call, Some(&result)).is_none());
+    }
+
+    #[test]
+    fn activity_run_counts_skipped_calls_separately() {
+        let mut call = ToolCallItem {
+            time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
+            call: shell("pwd"),
+            mcp: None,
+            result: None,
+            child: None,
+        };
+        let running = call.clone();
+        call.result = Some(ToolResult {
+            time: call.time,
+            text: String::new(),
+            failed: false,
+            interrupted: false,
+            skipped: true,
+            facts: None,
+            run: None,
+            attachments: None,
+        });
+        assert_eq!(activity_run_tally(&[]), "");
+        assert_eq!(activity_run_tally(&[&running]), "1 command");
+        assert_eq!(
+            activity_run_tally(&[&running, &call]),
+            "1 command · 1 call skipped"
+        );
+        assert_eq!(activity_run_tally(&[&call, &call]), "2 calls skipped");
+    }
+
+    #[test]
+    fn activity_counts_use_nouns_in_first_appearance_order() {
+        let names = ["shell", "read_file", "read_file", "machines"];
+        assert_eq!(
+            activity_tally(names),
+            "1 command · 2 files read · 1 machine lookup"
+        );
+        assert_eq!(activity_tally([]), "");
+        assert_eq!(
+            activity_tally([
+                "write_file",
+                "edit_file",
+                "machines",
+                "machines",
+                "custom\u{202e}"
+            ]),
+            "2 files changed · 2 machine lookups · 1 tool call"
+        );
+    }
+}

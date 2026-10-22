@@ -425,6 +425,10 @@ impl SessionView {
     ) -> AnyElement {
         let shown = self.tool_view(key, tool);
         let (status, body, outcome) = (&shown.status, &shown.body, shown.outcome.as_ref());
+        let machines = shown.machines.as_deref().map(|rows| cards::MachineListing {
+            rows,
+            raw: self.folds.raw.contains(&key),
+        });
         if let Some(tests) = &shown.tests {
             // only this session's runs list their files, in the rows under
             // the call.
@@ -466,7 +470,7 @@ impl SessionView {
             ix,
             key,
             tool,
-            (status, body, outcome, shown),
+            (status, body, outcome, machines, shown),
             (machine, self.cwd_for(key)),
             view,
         );
@@ -479,12 +483,8 @@ impl SessionView {
             .flex_col()
             .child(card)
             .child(
-                // the output's rule runs on beside its images.
                 div()
-                    .ml(px(cards::MARK_CENTER))
-                    .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
-                    .border_l_1()
-                    .border_color(theme::border())
+                    .ml(px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH))
                     .mt(px(-4.))
                     .pt_1()
                     .pb_1()
@@ -552,7 +552,7 @@ impl SessionView {
         };
         let hung = border::single(
             div()
-                .ml(px(cards::MARK_CENTER))
+                .ml(px(cards::DISCLOSURE_WIDTH + cards::MARK_CENTER))
                 .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
                 .border_l_1()
                 .border_color(theme::border())
@@ -757,8 +757,8 @@ fn child_answer(card: AnyElement) -> AnyElement {
 fn nest(body: AnyElement) -> AnyElement {
     border::single(
         div()
-            .ml(px(14.))
-            .pl(px(8.))
+            .ml(px(6.))
+            .pl(px(13.))
             .border_l_1()
             .border_color(theme::border())
             .pt(px(2.))

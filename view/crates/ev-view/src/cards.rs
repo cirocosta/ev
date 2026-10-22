@@ -28,10 +28,15 @@ const EXPANDED_CHARS: usize = 20_000;
 /// How many lines of output an expanded call shows before "Show all".
 const EXPANDED_LINES: usize = 40;
 
+/// The leading disclosure slot shared by activity rows and their content.
+pub const DISCLOSURE_WIDTH: f32 = 14.;
+
 /// A disclosure mark: open or closed.
 pub fn chevron(open: bool) -> Svg {
     // a 14 px column: the icon and its margin, without a wrapper's node.
-    icons::icon(Icon::chevron(open), 12., theme::faint()).mr(px(2.))
+    icons::icon(Icon::chevron(open), 12., theme::faint())
+        .mr(px(2.))
+        .debug_selector(|| "activity-disclosure".into())
 }
 
 /// A small text button that copies `text`; it shows while the pointer is
@@ -562,11 +567,22 @@ pub fn disclosure(open: bool) -> Svg {
 /// What a call did in words: the verb, then its argument, a command in
 /// mono and other arguments in the text face.
 fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
+    let label = div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .text_color(color)
+        .child(div().flex_none().child(verb.to_string()));
+    if hint.is_empty() {
+        return label;
+    }
     let arg = div().ml_1().min_w_0().truncate();
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
         arg.flex()
+            .font_family(theme::MONO)
+            .text_xs()
             .debug_selector(|| "file-path".into())
-            .child(path::PathText::new(hint))
+            .child(path::PathText::new(hint).directory_color(theme::faint()))
     } else if name == "memory" {
         // a fact reads as the model wrote it: its code in mono on a fill.
         arg.child(crate::markdown::render_text(&crate::markdown::inline(
@@ -580,13 +596,67 @@ fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
     } else {
         arg
     };
-    div()
-        .flex()
-        .items_center()
-        .min_w_0()
-        .text_color(color)
-        .child(div().flex_none().child(verb.to_string()))
-        .child(arg)
+    label.child(arg)
+}
+
+/// Commands lead with an action, not connection flags. The original stays in
+/// the expanded body and remains the source for quoting.
+fn activity_text(
+    tool: &ToolCallItem,
+    cwd: &str,
+    outcome: Option<&Outcome>,
+    color: gpui::Rgba,
+) -> Div {
+    if tool.call.name == "shell" {
+        return div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .text_color(color)
+            .child(shell_action(&tool.call))
+            .child(
+                div()
+                    .ml_2()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme::MONO)
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child(tools::shell_hint(&tool.call)),
+            );
+    }
+    call_text(
+        &tool.call.name,
+        tools::call_verb(&tool.call, tool.result.as_ref()),
+        titled(tools::display_hint_in(tool, cwd), outcome),
+        color,
+    )
+}
+
+// the action stays visible while a remote host yields to the trailing status.
+fn shell_action(call: &ev_protocol::ToolCall) -> Div {
+    let title = tools::shell_title(call);
+    let mut label = div().flex().flex_shrink_0().max_w(relative(0.65)).min_w_0();
+    if let Some(host) = title.strip_prefix("Ran command on ") {
+        label = label
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector(|| "activity-shell-action".into())
+                    .child("Ran command on"),
+            )
+            .child(
+                div()
+                    .ml_1()
+                    .min_w_0()
+                    .truncate()
+                    .debug_selector(|| "activity-shell-host".into())
+                    .child(host.to_string()),
+            );
+    } else {
+        label = label.flex_none().child(title);
+    }
+    label
 }
 
 /// Quiet facts after a call's text, such as `+12 -3`: small, and in the
@@ -640,11 +710,23 @@ pub struct Shown {
     pub live: Option<(String, String)>,
 }
 
+/// Parsed machine facts and their independent original-output disclosure.
+pub struct MachineListing<'a> {
+    pub rows: &'a [tools::Machine],
+    pub raw: bool,
+}
+
 pub fn tool(
     row: usize,
     key: Key,
     tool: &ToolCallItem,
-    (status, body, outcome, shown): (&Status, &Body, Option<&Outcome>, Shown),
+    (status, body, outcome, machines, shown): (
+        &Status,
+        &Body,
+        Option<&Outcome>,
+        Option<MachineListing<'_>>,
+        Shown,
+    ),
     (machine, cwd): (&str, &str),
     view: &Entity<SessionView>,
 ) -> AnyElement {
@@ -662,14 +744,15 @@ pub fn tool(
     };
     let result = tool.result.as_ref();
     let mut line = call_line(ElementId::NamedInteger("tool".into(), row as u64))
+        .debug_selector(move || format!("activity-tool-{}-{}", key.entry, key.item))
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
+        .child(chevron(expanded))
         .child(mark(status, call_icon(tool)))
-        .child(call_text(
-            &tool.call.name,
-            tools::call_verb(&tool.call, result),
-            titled(tools::display_hint_in(tool, cwd), outcome),
-            color,
-        ))
+        .child(
+            activity_text(tool, cwd, outcome, color)
+                .flex_1()
+                .debug_selector(|| "activity-title".into()),
+        )
         .children(details(match outcome {
             Some(o) => o.facts.iter().map(|f| (f.clone(), Tone::Faint)).collect(),
             None => tools::details(&tool.call, result),
@@ -689,25 +772,8 @@ pub fn tool(
                 .child(format!("{verb} {hint}").trim_end().to_string()),
         );
     }
-    line = line.child(disclosure(expanded)).child(div().flex_1());
-    if let Some(child) = &tool.child {
-        let machine = if child.machine.is_empty() {
-            machine.to_string()
-        } else {
-            child.machine.clone()
-        };
-        line = line.child(child_link(row, view, machine, child.session.clone()));
-    }
-    let detail = match status {
-        Status::Failed(why) => Some(div().text_color(theme::danger()).child(why.clone())),
-        Status::Background(_) | Status::Skipped => {
-            Some(div().text_color(theme::faint()).child(status.label()))
-        }
-        Status::Running | Status::Done => None,
-    };
-    if let Some(detail) = detail {
-        line = line.child(div().ml_3().flex_none().text_xs().child(detail));
-    }
+    line = tool_child_link(line, row, tool, machine, view);
+    line = tool_status(line, status);
     // the card's id keeps its output's selection to this call. a folded
     // card holds only its line: a block lays that out cheaper than a
     // flex column.
@@ -718,34 +784,141 @@ pub fn tool(
         let show_all = move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
             more.update(cx, |v, cx| v.toggle_full(key, cx));
         };
-        card = card.child(expanded_body(body, row, shown.full, show_all));
+        card = if let Some(machines) = machines {
+            card.child(machine_body(key, machines.rows, machines.raw, view))
+                .when(machines.raw, |card| {
+                    card.child(expanded_body(body, row, shown.full, show_all))
+                })
+        } else {
+            card.child(expanded_body(body, row, shown.full, show_all))
+        };
         if tools::is_mcp(&tool.call) {
-            let page = outcome.and_then(|o| o.link.as_ref());
-            card = card.child(
-                mcp_copy_controls(key, result.is_some(), view).children(page.map(
-                    |(label, url)| {
-                        let (url, keyed) = (url.clone(), url.clone());
-                        link_button(hashed("mcp-link", key))
-                            .text_xs()
-                            .focusable()
-                            .tab_index(0)
-                            .on_key_down(move |event, _, cx| {
-                                if setup_toggle_key(&event.keystroke.key) {
-                                    cx.stop_propagation();
-                                    cx.open_url(&keyed);
-                                }
-                            })
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                cx.open_url(&url);
-                            })
-                            .child(label.clone())
-                    },
-                )),
-            );
+            card = card.child(mcp_controls(key, result.is_some(), outcome, view));
         }
     }
     card.into_any_element()
+}
+
+fn tool_child_link(
+    mut line: Stateful<Div>,
+    row: usize,
+    tool: &ToolCallItem,
+    machine: &str,
+    view: &Entity<SessionView>,
+) -> Stateful<Div> {
+    // the label gives way before metadata or a status at the trailing edge.
+    if let Some(child) = &tool.child {
+        let machine = if child.machine.is_empty() {
+            machine.to_string()
+        } else {
+            child.machine.clone()
+        };
+        line = line.child(child_link(row, view, machine, child.session.clone()));
+    }
+    line
+}
+
+fn tool_status(mut line: Stateful<Div>, status: &Status) -> Stateful<Div> {
+    let detail = match status {
+        Status::Failed(why) => Some(div().text_color(theme::danger()).child(why.clone())),
+        Status::Background(_) | Status::Skipped => {
+            Some(div().text_color(theme::faint()).child(status.label()))
+        }
+        Status::Running | Status::Done => None,
+    };
+    if let Some(detail) = detail {
+        line = line.child(
+            div()
+                .ml_3()
+                .flex_none()
+                .text_xs()
+                .debug_selector(|| "activity-status".into())
+                .child(detail),
+        );
+    }
+    line
+}
+
+/// Compact host facts stay in the transcript's type and palette; the original
+/// listing is a separate disclosure, not an uncapped replacement for the facts.
+fn machine_body(
+    key: Key,
+    machines: &[tools::Machine],
+    raw: bool,
+    view: &Entity<SessionView>,
+) -> Div {
+    let (toggle, keyboard) = (view.clone(), view.clone());
+    div()
+        .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+        .py_1()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(machines.iter().enumerate().map(|(index, machine)| {
+            div()
+                .id(ElementId::NamedInteger("machine".into(), index as u64))
+                .py_1()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .id("name")
+                                .debug_selector(move || format!("activity-machine-name-{index}"))
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(theme::SMALL))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::text())
+                                .child(crate::selection::plain(machine.name.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(theme::muted())
+                                .child(machine.platform.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("summary")
+                        .debug_selector(move || format!("activity-machine-summary-{index}"))
+                        .text_xs()
+                        .text_color(theme::muted())
+                        .child(crate::selection::plain(machine.summary.clone())),
+                )
+        }))
+        .child(
+            div().flex().child(
+                link_button(hashed("machine-raw", key))
+                    .debug_selector(move || format!("activity-raw-{}-{}", key.entry, key.item))
+                    .ml(px(-4.))
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .focusable()
+                    .tab_index(0)
+                    .on_key_down(move |event, _, cx| {
+                        if setup_toggle_key(&event.keystroke.key) {
+                            cx.stop_propagation();
+                            keyboard.update(cx, |v, cx| v.toggle_raw(key, cx));
+                        }
+                    })
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        toggle.update(cx, |v, cx| v.toggle_raw(key, cx));
+                    })
+                    .child(chevron(raw))
+                    .child("Raw output"),
+            ),
+        )
 }
 
 // successful skill calls navigate to the source rather than expanding a copy.
@@ -785,6 +958,7 @@ fn skill_tool(
         .h(px(24.))
         .text_size(px(theme::SMALL))
         .text_color(theme::muted())
+        .pl(px(DISCLOSURE_WIDTH))
         .child(mark(status, Icon::Bookmark))
         .child(
             div()
@@ -793,6 +967,33 @@ fn skill_tool(
         )
         .child(name)
         .into_any_element()
+}
+
+fn mcp_controls(
+    key: Key,
+    has_result: bool,
+    outcome: Option<&Outcome>,
+    view: &Entity<SessionView>,
+) -> Div {
+    let page = outcome.and_then(|o| o.link.as_ref());
+    mcp_copy_controls(key, has_result, view).children(page.map(|(label, url)| {
+        let (url, keyed) = (url.clone(), url.clone());
+        link_button(hashed("mcp-link", key))
+            .text_xs()
+            .focusable()
+            .tab_index(0)
+            .on_key_down(move |event, _, cx| {
+                if setup_toggle_key(&event.keystroke.key) {
+                    cx.stop_propagation();
+                    cx.open_url(&keyed);
+                }
+            })
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.open_url(&url);
+            })
+            .child(label.clone())
+    }))
 }
 
 // resolve originals only on demand; previews must not retain full payload copies.
@@ -853,6 +1054,7 @@ pub fn tests(
     let ran = format!("Ran {}", tools::count_tests(tests.total, 0));
     call_line(ElementId::NamedInteger("tool".into(), row as u64))
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
+        .child(chevron(open))
         .child(
             div()
                 .w(px(MARK_WIDTH))
@@ -861,7 +1063,13 @@ pub fn tests(
                 .items_center()
                 .child(icons::icon(Icon::FlaskConical, 14., color)),
         )
-        .child(div().flex_none().text_color(theme::muted()).child(ran))
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme::muted())
+                .debug_selector(|| "activity-title".into())
+                .child(ran),
+        )
         .when(failed, |line| {
             line.child(
                 div()
@@ -881,7 +1089,6 @@ pub fn tests(
                 .child(tools::hint(&tool.call)),
         )
         .children(details(tools::details(&tool.call, tool.result.as_ref())))
-        .child(disclosure(open))
         .into_any_element()
 }
 
@@ -889,7 +1096,7 @@ pub fn tests(
 pub fn hang(body: impl IntoElement) -> AnyElement {
     border::single(
         div()
-            .ml(px(MARK_CENTER))
+            .ml(px(DISCLOSURE_WIDTH + MARK_CENTER))
             .pl(px(MARK_WIDTH - MARK_CENTER - 1.))
             .border_l_1()
             .border_color(theme::border())
@@ -924,6 +1131,14 @@ fn test_line(id: ElementId, toggle: Option<Toggle>) -> Stateful<Div> {
     }
 }
 
+fn disclosure_slot(opens: bool, open: bool) -> AnyElement {
+    if opens {
+        chevron(open).into_any_element()
+    } else {
+        div().w(px(DISCLOSURE_WIDTH)).flex_none().into_any_element()
+    }
+}
+
 fn test_mark(icon: Icon, color: gpui::Rgba) -> Div {
     div()
         .w(px(TEST_MARK))
@@ -948,11 +1163,12 @@ pub fn test_file(
         theme::faint()
     };
     let opens = !file.cases.is_empty();
-    let mut line = test_line(
+    let line = test_line(
         ElementId::NamedInteger("test".into(), row as u64),
         opens.then(|| Box::new(toggle) as Toggle),
     )
     .text_color(color)
+    .child(disclosure_slot(opens, open))
     .child(test_mark(Icon::FileCode, color))
     .child(
         div()
@@ -961,9 +1177,6 @@ pub fn test_file(
             .child(test_file_label(&file.name, file.is_path, cwd)),
     )
     .child(div().flex_none().child(format!(", {}", file.summary)));
-    if opens {
-        line = line.child(disclosure(open));
-    }
     line.into_any_element()
 }
 
@@ -993,6 +1206,7 @@ pub fn test_case(
         ElementId::NamedInteger("test".into(), row as u64),
         case.opens().then(|| Box::new(toggle) as Toggle),
     )
+    .child(disclosure_slot(case.opens(), open))
     .child(test_mark(icon, icon_color))
     .child(
         div()
@@ -1020,9 +1234,6 @@ pub fn test_case(
                 .text_color(theme::faint())
                 .child(duration.clone()),
         );
-    }
-    if case.opens() {
-        line = line.child(disclosure(open));
     }
     let card = div().pl(px(TEST_MARK)).flex().flex_col().child(line);
     if !open {
@@ -1066,8 +1277,15 @@ pub fn plan(
     let view = view.clone();
     let line = call_line(ElementId::NamedInteger("plan".into(), row as u64))
         .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_plan(key, cx)))
+        .child(chevron(open))
         .child(mark(&Status::Done, Icon::ListChecks))
-        .child(div().flex_none().text_color(theme::muted()).child("Plan:"))
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme::muted())
+                .debug_selector(|| "activity-title".into())
+                .child("Plan:"),
+        )
         .child(
             div()
                 .ml_1()
@@ -1083,15 +1301,14 @@ pub fn plan(
                 .text_xs()
                 .text_color(theme::faint())
                 .child(format!("{} of {} done", plan.done(), plan.steps.len())),
-        )
-        .child(disclosure(open));
+        );
     let card = div().flex().flex_col().child(line);
     if !open {
         return card.into_any_element();
     }
     let goal = (!plan.goal.is_empty()).then(|| {
         div()
-            .pl(px(MARK_WIDTH))
+            .pl(px(DISCLOSURE_WIDTH + MARK_WIDTH))
             .pb_1()
             .text_xs()
             .text_color(theme::faint())
@@ -1100,7 +1317,7 @@ pub fn plan(
     card.children(goal)
         .child(border::single(
             div()
-                .ml(px(MARK_CENTER))
+                .ml(px(DISCLOSURE_WIDTH + MARK_CENTER))
                 .pl(px(MARK_WIDTH - MARK_CENTER - 1.))
                 .border_l_1()
                 .border_color(theme::border())
@@ -1161,20 +1378,23 @@ pub fn run(
     let last = calls.last().filter(|_| running);
     let line = call_line(ElementId::NamedInteger("run".into(), row as u64))
         .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_run(key, cx)))
+        .child(chevron(open))
         .child(mark(&status, Icon::ListChecks))
         .child(
             div()
                 .flex_none()
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::muted())
+                .debug_selector(|| "activity-title".into())
                 .child(format!("{} tool calls", calls.len())),
         );
     let line = if let Some(call) = last {
-        line.child(div().ml_2().min_w_0().child(call_text(
-            &call.call.name,
-            tools::call_verb(&call.call, call.result.as_ref()),
-            tools::display_hint_in(call, cwd),
-            theme::faint(),
-        )))
+        line.child(
+            div()
+                .ml_2()
+                .min_w_0()
+                .child(activity_text(call, cwd, None, theme::faint())),
+        )
     } else {
         line.child(
             div()
@@ -1182,12 +1402,13 @@ pub fn run(
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
-                .child(tools::tally_run(calls)),
+                .text_xs()
+                .child(tools::activity_run_tally(calls)),
         )
         .children(tests_tally(calls))
         .children(details(sums(calls)))
     };
-    line.child(disclosure(open)).into_any_element()
+    line.into_any_element()
 }
 
 /// The tests a run ran, such as `, ran 40 tests, 2 failed`, with the
@@ -1322,15 +1543,9 @@ fn expanded_body(
     row: usize,
     full: bool,
     show_all: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> border::Single {
-    // output hangs from a thin rule under its mark, as a quote does.
-    let panel = div()
-        .ml(px(MARK_CENTER))
-        .pl(px(MARK_WIDTH - MARK_CENTER + 4.))
-        .border_l_1()
-        .border_color(theme::border())
-        .py_1()
-        .mb_1();
+) -> Div {
+    // indentation connects output to its title; the run already owns the guide.
+    let panel = div().ml(px(DISCLOSURE_WIDTH + MARK_WIDTH)).py_1().mb_1();
     let panel_box = div()
         .max_w_full()
         .flex()
@@ -1411,15 +1626,13 @@ fn expanded_body(
                     .on_click(move |e, w, cx| show_diff(e, w, cx))
                     .child(format!("... ({hidden} more lines)"))
             });
-            return border::single(
-                panel
-                    .child(block)
-                    .children(link.map(|l| div().flex().child(l))),
-            );
+            return panel
+                .child(block)
+                .children(link.map(|l| div().flex().child(l)));
         }
     };
     // the box fits its output, as a code block in a message does.
-    border::single(panel.child(div().flex().child(content)))
+    panel.child(div().flex().child(content))
 }
 
 fn command_text(command: &str) -> String {
@@ -1526,7 +1739,7 @@ pub fn approval(
         .h(px(24.))
         .px_2()
         .text_size(px(theme::SMALL))
-        .child(div().w(px(14.)).flex_none())
+        .child(div().w(px(DISCLOSURE_WIDTH)).flex_none())
         .child(div().flex_none().text_color(color).child(state))
         .child(
             div()
@@ -1984,10 +2197,7 @@ mod tests {
         let (first, queued) = (remote("first"), remote("queued"));
         let calls = [&first, &queued];
         assert_eq!(run_status(&calls, true), Status::Running);
-        assert_eq!(
-            tools::tally(calls.iter().map(|c| c.call.name.as_str())),
-            "called 2 MCP tools"
-        );
+        assert_eq!(tools::activity_run_tally(&calls), "2 MCP calls");
         assert_eq!(tools::display_hint(&queued), "lookup on team");
         assert_eq!(tool_icon(&queued.call.name), Icon::Plug);
         assert_eq!(tool_icon("mcp_search"), Icon::Search);
@@ -2409,7 +2619,7 @@ mod selection_identity_tests {
             let offset = if item < 2 {
                 gpui::point(px(1.), px(8.))
             } else {
-                gpui::point(px(40.), px(20.))
+                gpui::point(px(DISCLOSURE_WIDTH + MARK_WIDTH + 13.), px(20.))
             };
             let from = bounds.origin + offset;
             let to = from + gpui::point(px(160.), px(0.));
@@ -2428,3 +2638,6 @@ mod selection_identity_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod activity_tests;

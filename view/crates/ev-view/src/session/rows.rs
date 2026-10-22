@@ -112,6 +112,8 @@ pub(super) struct Folds {
     /// Prompts and open calls that show all of their text, not only its
     /// start.
     pub(super) full: HashSet<Key>,
+    /// Machine results shown as raw output, independently of the text cap.
+    pub(super) raw: HashSet<Key>,
     /// Plans the reader opened or folded, by their first call: a plan is
     /// open while its turn runs, and folds once the turn ends.
     pub(super) plans: HashSet<Key>,
@@ -292,6 +294,7 @@ pub(super) struct ToolView {
     pub(super) status: tools::Status,
     pub(super) body: tools::Body,
     pub(super) tests: Option<tools::Tests>,
+    pub machines: Option<Vec<tools::Machine>>,
     /// What a presenter read from an MCP call's result.
     pub(super) outcome: Option<tools::present::Outcome>,
 }
@@ -489,6 +492,7 @@ pub(super) fn tool_view_with(
                     tools::Body::Text(String::new())
                 },
                 tests: tools::tests(&tool.call, result),
+                machines: tools::machines(&tool.call, result),
                 outcome: tools::present::outcome(tool),
             })
         })
@@ -906,13 +910,14 @@ fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
                 use std::hash::{Hash, Hasher};
                 let mut hash = std::hash::DefaultHasher::new();
                 tool.result.as_ref().map(|r| &r.text).hash(&mut hash);
-                hash.finish() & !7
+                hash.finish() & !15
             } else {
                 0
             };
             text | u64::from(tool.result.is_some())
                 | u64::from(folds.calls.contains(&key)) << 1
                 | u64::from(folds.full.contains(&key)) << 2
+                | u64::from(folds.raw.contains(&key)) << 3
         }
         Some(Item::Approval { decision, .. }) => {
             u64::from(decision.is_some()) | u64::from(folds.full.contains(&key)) << 1
