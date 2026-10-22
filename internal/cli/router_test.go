@@ -36,7 +36,7 @@ func TestRouterProvider(t *testing.T) {
 	}{
 		{"custom", 345678, new(false)}, {llm.RouterDefaultModel, 777777, new(false)}, {"zai-org/GLM-5.3", 1000000, new(false)}, {"unknown", 128000, nil},
 	} {
-		window, vision := routerAPI().describe(routerAPI().models(a.paths.ConfigDir), "", c.id)
+		window, vision, _ := routerAPI().describe(routerAPI().models(a.paths.ConfigDir), "", c.id)
 		if window != c.window || (vision == nil) != (c.vision == nil) ||
 			(vision != nil && *vision != *c.vision) {
 			t.Errorf("%s: %d, %v", c.id, window, vision)
@@ -61,7 +61,7 @@ func TestRouterCatalogKnownCapabilities(t *testing.T) {
 	if len(models) != 15 {
 		t.Fatalf("known model count = %d", len(models))
 	}
-	window, vision := routerAPI().describe(models, "", llm.RouterDefaultModel)
+	window, vision, _ := routerAPI().describe(models, "", llm.RouterDefaultModel)
 	if window != 1000000 || vision == nil || !*vision {
 		t.Fatalf("default = %d, %v", window, vision)
 	}
