@@ -118,6 +118,14 @@ struct BlockInsert {
     targets: Vec<(usize, usize)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Save,
+    Quit,
+    SaveAndQuit,
+    ForceQuit,
+}
+
 pub struct Buffer {
     text: String,
     syntax_changes: Option<super::highlighting::Changes>,
@@ -775,38 +783,44 @@ impl Buffer {
             _ => {}
         }
     }
-    fn ex(&mut self, key: &str) -> bool {
+    fn ex(&mut self, key: &str) -> Option<Command> {
         match key {
             "enter" => {
-                let save = self.pending == ":w";
+                let command = match self.pending.as_str() {
+                    ":w" => Some(Command::Save),
+                    ":q" => Some(Command::Quit),
+                    ":wq" => Some(Command::SaveAndQuit),
+                    ":q!" => Some(Command::ForceQuit),
+                    _ => None,
+                };
                 self.pending.clear();
-                save
+                command
             }
             "backspace" => {
                 self.pending.pop();
-                false
+                None
             }
             _ => {
                 if self.pending.len() < 128 {
                     self.pending.push_str(key);
                 }
-                false
+                None
             }
         }
     }
-    /// returns true only for the supported write command.
-    pub fn command(&mut self, key: &str) -> bool {
+    /// returns an intent only after a supported ex command is submitted.
+    pub fn command(&mut self, key: &str) -> Option<Command> {
         self.clamp();
         if key == "escape" {
             self.escape();
-            return false;
+            return None;
         }
         if self.pending.starts_with(':') {
             return self.ex(key);
         }
         if self.visual_command(key) {
             self.clamp_normal();
-            return false;
+            return None;
         }
         if !matches!(key, "j" | "k") {
             self.goal = None;
@@ -815,7 +829,7 @@ impl Buffer {
             self.prefix(key);
             self.clamp_normal();
             self.keep_block_column();
-            return false;
+            return None;
         }
         match key {
             "v" => self.toggle_visual(VisualMode::Character),
@@ -858,7 +872,7 @@ impl Buffer {
         }
         self.clamp_normal();
         self.keep_block_column();
-        false
+        None
     }
 }
 
@@ -955,9 +969,9 @@ mod tests {
     #[test]
     fn only_write_command_saves() {
         let mut b = Buffer::default();
-        assert!(!b.command(":"));
+        assert_eq!(b.command(":"), None);
         b.command("w");
-        assert!(b.command("enter"));
+        assert_eq!(b.command("enter"), Some(Command::Save));
     }
 }
 

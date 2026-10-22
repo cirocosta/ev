@@ -164,10 +164,14 @@ impl DraftEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let editor = cx.new(|cx| FileEditor::new(text, 1, cx));
-        let events = cx.subscribe(&editor, |this: &mut Self, _, event, cx| {
-            if *event == FileEditorEvent::Save {
+        let events = cx.subscribe(&editor, |this: &mut Self, _, event, cx| match event {
+            FileEditorEvent::Save => {
                 this.save(cx);
             }
+            FileEditorEvent::Quit => this.quit(cx),
+            FileEditorEvent::SaveAndQuit => this.save_and_close(cx),
+            FileEditorEvent::ForceQuit => cx.emit(DraftEvent::Closed),
+            FileEditorEvent::Changed => {}
         });
         Self {
             source,
@@ -219,6 +223,15 @@ impl DraftEditor {
                 cx.notify();
                 false
             }
+        }
+    }
+
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        if self.editor.read(cx).dirty() || self.editor.read(cx).composing() {
+            self.error = Some("Unsaved changes. Use :w to save or :q! to discard.".into());
+            cx.notify();
+        } else {
+            cx.emit(DraftEvent::Closed);
         }
     }
 

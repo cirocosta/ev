@@ -231,3 +231,115 @@ fn closed_origin_keeps_recoverable_text(cx: &mut TestAppContext) {
         assert!(view.error.as_ref().unwrap().contains("composer is closed"));
     });
 }
+
+fn ex(cx: &mut VisualTestContext, command: &str) {
+    cx.simulate_input(command);
+    cx.simulate_keystrokes("enter");
+}
+
+#[gpui::test]
+fn vim_quit_refuses_dirty_then_force_discards(cx: &mut TestAppContext) {
+    let (owner, cx) = setup(cx, "original");
+    cx.simulate_input("$a edited");
+    cx.simulate_keystrokes("escape");
+    ex(cx, ":q");
+    draft(&owner, cx).read_with(cx, |draft, _| {
+        let error = draft
+            .error
+            .as_ref()
+            .expect("dirty quit must explain refusal");
+        assert!(error.contains(":w") && error.contains(":q!"));
+        assert!(!draft.confirming);
+    });
+    ex(cx, ":q!");
+    assert_eq!(text(&owner, cx), "original");
+    owner.read_with(cx, |owner, _| assert!(owner.surface.is_none()));
+}
+
+#[gpui::test]
+fn vim_write_quit_saves_without_sending_and_restores_focus(cx: &mut TestAppContext) {
+    let (owner, cx) = setup(cx, "original");
+    let sends = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|_, cx| {
+        let sends = sends.clone();
+        let source = owner.read(cx).source.clone();
+        cx.subscribe(&source, move |_, event, _| {
+            if matches!(event, EditorEvent::Send | EditorEvent::Queue) {
+                sends.set(sends.get() + 1);
+            }
+        })
+        .detach();
+    });
+    cx.simulate_input("$a saved");
+    cx.simulate_keystrokes("escape");
+    ex(cx, ":wq");
+    assert_eq!(text(&owner, cx), "original saved");
+    assert_eq!(sends.get(), 0);
+    cx.run_until_parked();
+    owner.read_with(cx, |owner, _| assert!(owner.surface.is_none()));
+    cx.simulate_input(" focused");
+    assert_eq!(text(&owner, cx), "original saved focused");
+}
+
+#[gpui::test]
+fn vim_stale_write_quit_keeps_editor_and_focus(cx: &mut TestAppContext) {
+    let (owner, cx) = setup(cx, "original");
+    cx.simulate_input("$a edited");
+    cx.simulate_keystrokes("escape");
+    owner.update(cx, |owner, cx| {
+        owner
+            .source
+            .update(cx, |source, cx| source.set_text("newer", cx));
+    });
+    ex(cx, ":wq");
+    assert_eq!(text(&owner, cx), "newer");
+    draft(&owner, cx).read_with(cx, |draft, cx| {
+        assert!(draft.error.as_ref().unwrap().contains("composer changed"));
+        assert_eq!(draft.editor.read(cx).text(), "original edited");
+    });
+    cx.simulate_input("$a still here");
+    draft(&owner, cx).read_with(cx, |draft, cx| {
+        assert_eq!(draft.editor.read(cx).text(), "original edited still here");
+    });
+}
+
+#[gpui::test]
+fn vim_discard_after_write_keeps_saved_text(cx: &mut TestAppContext) {
+    let (owner, cx) = setup(cx, "original");
+    cx.simulate_input("$a saved");
+    cx.simulate_keystrokes("escape");
+    ex(cx, ":w");
+    cx.simulate_input("$a discarded");
+    cx.simulate_keystrokes("escape");
+    ex(cx, ":q!");
+    assert_eq!(text(&owner, cx), "original saved");
+    owner.read_with(cx, |owner, _| assert!(owner.surface.is_none()));
+}
+
+#[gpui::test]
+fn vim_escaped_and_inserted_quit_commands_are_not_commands(cx: &mut TestAppContext) {
+    let (owner, cx) = setup(cx, "original");
+    for command in [":q", ":wq", ":q!"] {
+        cx.simulate_input(command);
+        cx.simulate_keystrokes("escape enter");
+        draft(&owner, cx).read_with(cx, |draft, cx| {
+            assert_eq!(draft.editor.read(cx).text(), "original");
+        });
+    }
+    cx.simulate_input("$a :q :wq :q!");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(text(&owner, cx), "original");
+    draft(&owner, cx).read_with(cx, |draft, cx| {
+        assert!(draft.editor.read(cx).text().contains(":q :wq :q!"));
+    });
+}
+
+#[gpui::test]
+fn vim_clean_quit_restores_composer(cx: &mut TestAppContext) {
+    let (owner, cx) = setup(cx, "original");
+    ex(cx, ":q");
+    cx.run_until_parked();
+    owner.read_with(cx, |owner, _| assert!(owner.surface.is_none()));
+    cx.simulate_input(" focused");
+    assert_eq!(text(&owner, cx), "original focused");
+}
