@@ -212,7 +212,7 @@ impl Render for DirectorySession {
         let general = div().flex().flex_col().gap_4()
             .child(projects::heading("Without a project", String::new()))
             .child(faint("Each chat gets its own persistent folder on the selected machine. No setup needed."))
-            .child(div().child(button("start-general", true)
+            .child(div().flex().child(button("start-general", true)
                 .debug_selector(|| "start-general".into())
                 .child("Start without a project")
                 .on_click(cx.listener(|this, _, _, cx| this.general(cx)))));
