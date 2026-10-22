@@ -23,7 +23,12 @@ enum Answer {
 impl SessionView {
     /// Asks aside off the main thread; one question at a time, as the
     /// server allows.
-    pub(super) fn ask_aside(&mut self, question: String, cx: &mut Context<Self>) {
+    pub(super) fn ask_aside(
+        &mut self,
+        question: String,
+        draft: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .aside
             .as_ref()
@@ -32,6 +37,9 @@ impl SessionView {
             self.notice = Some("A side question is waiting for its answer".into());
             cx.notify();
             return;
+        }
+        if draft.is_some() {
+            self.submitting = draft;
         }
         self.aside = Some(Aside {
             question: question.clone().into(),
@@ -45,6 +53,7 @@ impl SessionView {
                 .spawn(async move { client.side_question(&session, &question) })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                view.finish_draft(draft, result.is_ok(), cx);
                 if let Some(aside) = view.aside.as_mut() {
                     aside.answer = match result {
                         Ok(answer) => Answer::Text(answer.text.into()),

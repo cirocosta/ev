@@ -65,6 +65,7 @@ impl SessionView {
             || !self.editor.read(cx).text().trim().is_empty()
             || !self.attaching.pending.is_empty()
             || !self.sending.is_empty()
+            || self.submitting.is_some()
     }
 
     #[cfg(test)]
@@ -153,7 +154,7 @@ impl SessionView {
     /// one, or queued for the next turn. When another client has control,
     /// the reader confirms first, by `take` or by a second Enter.
     pub fn send(&mut self, queue: bool, take: bool, cx: &mut Context<Self>) {
-        if self.dictation.is_some() || self.composer_hidden() {
+        if self.dictation.is_some() || self.composer_hidden() || self.submitting.is_some() {
             return;
         }
         // a command runs instead; the button that takes control
@@ -201,6 +202,9 @@ impl SessionView {
             }
             takes => takes.is_some(),
         };
+        let Some((revision, _)) = self.editor.read(cx).draft_snapshot() else {
+            return;
+        };
         self.confirm = None;
         self.notice = None;
         // text that failed to send keeps its id, so a send that reached
@@ -219,12 +223,13 @@ impl SessionView {
             resume: None,
         };
         self.sending.push(input.clone());
-        self.editor.update(cx, |editor, cx| editor.set_text("", cx));
-        self.attaching.pending.clear();
+        self.submitting = Some(revision);
+        let attachment_keys: Vec<_> = self.attaching.pending.iter().map(|p| p.key).collect();
         self.at_tail.set(true);
         let sent = input.clone();
         // a picked model or effort applies from this message on.
         let change = self.change();
+        let selection = self.choice.clone();
         self.run(
             claim,
             move |client, session| {
@@ -234,13 +239,23 @@ impl SessionView {
                 client.submit(session, &sent)
             },
             move |view, result, cx| {
-                if result.is_ok() {
-                    view.choice = ev_protocol::Change::default();
+                let accepted = result.is_ok() || view.transcript.state.seen(&input.id);
+                view.finish_draft(Some(revision), accepted, cx);
+                if accepted {
+                    view.attaching
+                        .pending
+                        .retain(|p| !attachment_keys.contains(&p.key));
+                    if view.choice == selection {
+                        view.choice = ev_protocol::Change::default();
+                    }
                     if let Some(review) = &input.review {
                         view.reviewed(review, cx);
                     }
+                } else if let Err(err) = result {
+                    view.sending.retain(|s| s.id != input.id);
+                    view.failed("send", &err);
+                    view.unsent = Some(input);
                 }
-                view.sent(input, result, cx);
             },
         );
         cx.notify();
@@ -360,6 +375,7 @@ impl SessionView {
             model: &model,
             effort: &effort,
             goal: self.goal_status(),
+            goals: self.goals,
             voice: self.voice_here(cx),
         };
         self.slash.items = commands::suggest(&text, &choices);
@@ -424,6 +440,7 @@ impl SessionView {
             return;
         };
         match pick {
+            Pick::Unavailable => {}
             Pick::Choose(command) => self.set_box(&format!("{} ", command.name()), cx),
             Pick::Run(Command::Help) => self.set_box("/", cx),
             Pick::Run(command) => self.command(command, None, cx),
@@ -444,7 +461,28 @@ impl SessionView {
         value: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.dictation.is_some() {
+        let Some((revision, _)) = self.editor.read(cx).draft_snapshot() else {
+            return;
+        };
+        self.execute_command(command, value, Some(revision), cx);
+    }
+
+    /// Header and toolbar actions pass no draft: they must not consume unrelated text.
+    pub(super) fn execute_command(
+        &mut self,
+        command: Command,
+        value: Option<String>,
+        draft: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dictation.is_some() || (draft.is_some() && self.submitting.is_some()) {
+            return;
+        }
+        if command == Command::Goal
+            && !commands::goal_cleanup(value.as_deref().unwrap_or_default(), self.goal_status())
+            && let Some(reason) = self.goals.reason()
+        {
+            self.notice = Some(reason.into());
             return;
         }
         // starting the voice takes control: it sends what is asked as us.
@@ -464,7 +502,9 @@ impl SessionView {
                 Some(value) => format!("{} {value}", command.name()),
                 None => command.name().to_string(),
             };
-            self.set_box(&again, cx);
+            if draft.is_some() {
+                self.set_box(&again, cx);
+            }
             self.confirm = Some(Confirm::Run(command));
             let what = match command {
                 Command::Close => "close the session",
@@ -473,27 +513,45 @@ impl SessionView {
                 Command::Voice => "start voice",
                 _ => "stop the turn",
             };
-            self.notice = Some(has_control(
-                who,
-                &crate::shortcuts::hints::takeover("composer.send", what, "Click Send", cx),
-            ));
+            let hint = if draft.is_some() {
+                crate::shortcuts::hints::takeover("composer.send", what, "Click Send", cx)
+            } else {
+                format!(
+                    "Click {} again to take control and {what}",
+                    value.as_deref().unwrap_or(command.name())
+                )
+            };
+            self.notice = Some(has_control(who, &hint));
             return;
         }
-        self.set_box("", cx);
+        // local UI commands consume the slash text immediately; requests do not.
+        if !matches!(
+            command,
+            Command::Goal
+                | Command::Plan
+                | Command::Close
+                | Command::Stop
+                | Command::Btw
+                | Command::Voice
+        ) {
+            self.finish_draft(draft, true, cx);
+        }
+        self.confirm = None;
+        self.notice = None;
         match (command, value) {
             (Command::New, _) => self.create_session(cx),
-            (Command::Close, _) => self.close(claim),
+            (Command::Close, _) => self.close(claim, draft),
             (Command::Stop, _) if self.transcript.state.turn.is_none() => {
                 self.notice = Some("No turn is running".into());
             }
-            (Command::Stop, _) => self.interrupt(cx),
+            (Command::Stop, _) => self.interrupt_draft(draft, cx),
             (Command::Model, Some(value)) => self.pick(Picker::Model, value, cx),
             (Command::Effort, Some(value)) => self.pick(Picker::Effort, value, cx),
             (Command::Fold, _) => self.fold_all(true, cx),
             (Command::Unfold, _) => self.fold_all(false, cx),
             (Command::Timeline, _) => self.toggle_timeline(cx),
             (Command::Changes, _) => self.switch_changes(cx),
-            (Command::Btw, Some(question)) => self.ask_aside(question, cx),
+            (Command::Btw, Some(question)) => self.ask_aside(question, draft, cx),
             (Command::Files, _) => self.show_files_tab(cx),
             (Command::Fork, _) => match self.last_fork_seq() {
                 Some(seq) => self.fork_from(seq, cx),
@@ -506,14 +564,47 @@ impl SessionView {
                     cx,
                 );
             }
-            (Command::Goal, Some(value)) => self.change_goal(&value, claim),
-            (Command::Plan, value) => self.change_planning(value.as_deref(), claim),
-            (Command::Voice, value) => self.voice_command(value.as_deref(), claim, cx),
+            (Command::Goal, Some(value)) => self.change_goal(&value, claim, draft),
+            (Command::Plan, value) => self.change_planning(value.as_deref(), claim, draft),
+            (Command::Voice, value) => self.voice_command(value.as_deref(), claim, draft, cx),
             _ => {}
         }
     }
 
-    fn change_planning(&mut self, value: Option<&str>, claim: bool) {
+    /// Clears only the accepted revision; typing while a request runs is never lost.
+    pub(super) fn finish_draft(
+        &mut self,
+        draft: Option<u64>,
+        accepted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(revision) = draft else { return };
+        self.submitting = None;
+        if accepted && self.draft.is_none() {
+            self.editor.update(cx, |editor, cx| {
+                let _ = editor.apply_draft(revision, "", cx);
+            });
+            self.edited(cx);
+        }
+    }
+
+    pub(super) fn run_draft(
+        &mut self,
+        claim: bool,
+        draft: Option<u64>,
+        call: impl FnOnce(&Client, &str) -> Outcome + Send + 'static,
+        done: impl FnOnce(&mut Self, Outcome, &mut Context<Self>) + 'static,
+    ) {
+        if draft.is_some() {
+            self.submitting = draft;
+        }
+        self.run(claim, call, move |view, result, cx| {
+            view.finish_draft(draft, result.is_ok(), cx);
+            done(view, result, cx);
+        });
+    }
+
+    fn change_planning(&mut self, value: Option<&str>, claim: bool, draft: Option<u64>) {
         let enabled = match value.map(str::trim) {
             None | Some("" | "on") => true,
             Some("off") => false,
@@ -531,7 +622,7 @@ impl SessionView {
                 Some("Wait for pending saves and messages before changing Plan mode".into());
             return;
         }
-        self.run(claim, move |client, id| client.set_planning(id, enabled), move |view, result, cx| {
+        self.run_draft(claim, draft, move |client, id| client.set_planning(id, enabled), move |view, result, cx| {
             match result {
                 Err(err) => view.failed("change Plan mode", &err),
                 Ok(()) => view.notice = Some(if enabled {
@@ -656,6 +747,29 @@ impl SessionView {
         )
     }
 
+    pub(super) fn fetch_goal_support(client: Client, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let support = cx
+                .background_executor()
+                .spawn(async move {
+                    match client.info() {
+                        Ok(info) if info.capabilities.iter().any(|c| c == "goals") => {
+                            commands::GoalSupport::Available
+                        }
+                        Ok(_) => commands::GoalSupport::Unavailable,
+                        Err(_) => commands::GoalSupport::Failed,
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.goals = support;
+                view.suggest(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Asks the server what models a session may switch to.
     pub(super) fn fetch_models(client: Client, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -720,10 +834,22 @@ impl SessionView {
             voice,
             control: self.control(),
             waiting: self.waiting(),
-            notice: self.notice.clone(),
+            notice: if self.submitting.is_some() {
+                Some("Submitting…".into())
+            } else {
+                self.notice.clone()
+            },
             aside: self.aside_card(view, cx),
             closed: self.transcript.state.closed,
-            empty: empty || self.dictation.is_some(),
+            empty: empty
+                || self.dictation.is_some()
+                || self.submitting.is_some()
+                || self
+                    .slash
+                    .items
+                    .as_ref()
+                    .and_then(|items| items.get(self.slash.at))
+                    .is_some_and(|s| s.pick == Pick::Unavailable),
             dictating: self.dictation.is_some(),
         }
         .render(
@@ -1065,6 +1191,28 @@ mod tests {
                 assert_eq!(v.transcript.state.queue(), []);
             });
         }
+    }
+
+    #[test]
+    fn rejected_plan_keeps_the_exact_draft() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let (_tx, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "machine".into(),
+                "session".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.transcript.state.turn = Some("busy".into());
+            view.set_box("/plan on ", cx);
+            view.pick_slash(0, cx);
+            assert_eq!(view.box_text(cx), "/plan on ");
+            assert!(view.notice.as_deref().unwrap().contains("idle"));
+            view
+        });
     }
 
     #[test]

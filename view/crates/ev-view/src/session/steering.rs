@@ -183,6 +183,10 @@ impl SessionView {
     /// Stops the running turn, taking control first when another client
     /// has it; the button that calls this says so.
     pub fn interrupt(&mut self, cx: &mut Context<Self>) {
+        self.interrupt_draft(None, cx);
+    }
+
+    pub(super) fn interrupt_draft(&mut self, draft: Option<u64>, cx: &mut Context<Self>) {
         if !self.transcript.state.can_stop() {
             return;
         }
@@ -190,8 +194,9 @@ impl SessionView {
         self.steering.stopping = Some(turn.clone());
         self.notice = None;
         let claim = self.takes().is_some();
-        self.run(
+        self.run_draft(
             claim,
+            draft,
             move |client, session| client.interrupt(session, &turn),
             |view, result, _| {
                 if let Err(err) = result {
@@ -227,12 +232,12 @@ impl SessionView {
         cx.notify();
     }
 
-    pub(super) fn close(&mut self, claim: bool) {
+    pub(super) fn close(&mut self, claim: bool, draft: Option<u64>) {
         if self.transcript.state.closed {
             self.notice = Some("This session is closed".into());
             return;
         }
-        self.run(claim, ev_client::Client::close, |view, result, _| {
+        self.run_draft(claim, draft, ev_client::Client::close, |view, result, _| {
             if let Err(err) = result {
                 view.failed("close the session", &err);
             }

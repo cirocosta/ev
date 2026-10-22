@@ -161,6 +161,8 @@ pub struct SessionView {
     sending: Vec<Input>,
     /// Input that failed to send, back in the box with its id.
     unsent: Option<Input>,
+    /// A composer submission is awaiting acceptance; editing stays enabled.
+    submitting: Option<u64>,
     /// Why the last send failed, or what the next Enter does.
     notice: Option<String>,
     /// What a second Enter does, after a first one while another client
@@ -201,6 +203,7 @@ pub struct SessionView {
     choice: ev_protocol::Change,
     /// What the server lets a session switch to.
     models: ev_client::Models,
+    goals: crate::commands::GoalSupport,
     /// The open menu of the message box.
     picker: Option<Picker>,
     /// The commands the box suggests.
@@ -324,6 +327,7 @@ impl SessionView {
         let attaching = attaching::Attaching::new(cx);
         let steering = Steering::new(client.clone(), id.clone(), cx);
         Self::fetch_models(client.clone(), cx);
+        Self::fetch_goal_support(client.clone(), cx);
         Self::fetch_verdicts(client.clone(), id.clone(), cx);
         let editor_events = Self::box_events(&editor, cx);
         let voice = Self::voice_events(cx);
@@ -366,6 +370,7 @@ impl SessionView {
             steering,
             sending: Vec::new(),
             unsent: None,
+            submitting: None,
             notice: None,
             confirm: None,
             asking,
@@ -385,6 +390,7 @@ impl SessionView {
             open_tools: HashSet::new(),
             choice: ev_protocol::Change::default(),
             models: ev_client::Models::default(),
+            goals: crate::commands::GoalSupport::default(),
             picker: None,
             slash: Slash::default(),
             trail: Trail::default(),
@@ -624,6 +630,8 @@ mod reviewing;
 mod rows;
 mod steering;
 mod strip;
+#[cfg(test)]
+mod submission_tests;
 mod voicing;
 
 use composing::{Confirm, PLACEHOLDER, Slash};

@@ -27,6 +27,17 @@ impl SessionView {
         let subscriptions = [
             cx.observe(&hub, |view, _, cx| view.voice_changed(cx)),
             cx.subscribe(&hub, |view, _, e: &VoiceEvent, cx| {
+                if let VoiceEvent::Accepted {
+                    session,
+                    draft,
+                    accepted,
+                } = e
+                    && *session == view.id
+                    && view.submitting == Some(*draft)
+                {
+                    view.finish_draft(Some(*draft), *accepted, cx);
+                    cx.notify();
+                }
                 if let VoiceEvent::Spoken {
                     session,
                     role,
@@ -114,26 +125,52 @@ impl SessionView {
 
     /// Runs `/voice`: with nothing after it, starts the voice here; `off`
     /// ends it, `mute` and `unmute` mute the microphone.
-    pub(super) fn voice_command(&mut self, arg: Option<&str>, claim: bool, cx: &mut Context<Self>) {
+    pub(super) fn voice_command(
+        &mut self,
+        arg: Option<&str>,
+        claim: bool,
+        draft: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(hub) = self.hub().cloned() else {
+            self.finish_draft(draft, false, cx);
             return;
         };
+        if hub.read(cx).busy {
+            self.finish_draft(draft, false, cx);
+            return;
+        }
         let here = self.voice_here(cx);
         match (arg.map(str::trim).unwrap_or_default(), here) {
-            ("" | "on", Here::Off) => self.start_voice(claim, cx),
+            ("" | "on", Here::Off) => {
+                self.start_voice(claim, draft, cx);
+                return;
+            }
             ("" | "on", _) => {
                 self.notice = Some("Voice is live here; /voice off ends it".into());
             }
             ("off" | "end" | "mute" | "unmute", Here::Off) => {
                 self.notice = Some("Voice is not on in this session".into());
             }
-            ("off" | "end", _) => hub.update(cx, Voice::stop),
-            ("mute", _) => hub.update(cx, |v, cx| v.mute(true, cx)),
-            ("unmute", _) => hub.update(cx, |v, cx| v.mute(false, cx)),
+            ("off" | "end", _) => {
+                if draft.is_some() {
+                    self.submitting = draft;
+                }
+                hub.update(cx, |v, cx| v.stop_draft(draft, cx));
+                return;
+            }
+            (action @ ("mute" | "unmute"), _) => {
+                if draft.is_some() {
+                    self.submitting = draft;
+                }
+                hub.update(cx, |v, cx| v.mute_draft(action == "mute", draft, cx));
+                return;
+            }
             (other, _) => {
                 self.notice = Some(format!("Unknown voice action {other:?}"));
             }
         }
+        self.finish_draft(draft, false, cx);
         cx.notify();
     }
 
@@ -168,37 +205,57 @@ impl SessionView {
                 let claim = takes.is_some();
                 self.confirm = None;
                 self.notice = None;
-                self.start_voice(claim, cx);
+                self.start_voice(claim, None, cx);
             }
         }
     }
 
     /// Starts the voice here; with `claim`, takes control first, since
     /// the voice sends what the reader asks as this viewer.
-    fn start_voice(&mut self, claim: bool, cx: &mut Context<Self>) {
+    fn start_voice(&mut self, claim: bool, draft: Option<u64>, cx: &mut Context<Self>) {
         if self.dictation.is_some() {
+            self.finish_draft(draft, false, cx);
             return;
         }
         let Some(hub) = self.hub().cloned() else {
             return;
         };
+        if hub.read(cx).busy {
+            self.finish_draft(draft, false, cx);
+            return;
+        }
         if self.transcript.state.closed {
+            self.finish_draft(draft, false, cx);
             self.notice = Some("This session is closed".into());
             cx.notify();
             return;
         }
         let target = self.voice_target();
+        if draft.is_some() {
+            self.submitting = draft;
+        }
         if !claim {
-            hub.update(cx, |v, cx| v.start(target, cx));
+            hub.update(cx, |v, cx| {
+                if draft.is_some() {
+                    v.start_draft(target, draft, cx);
+                } else {
+                    v.start(target, cx);
+                }
+            });
             return;
         }
         self.run(
             true,
             |_, _| Ok(()),
             move |view, result, cx| match result {
-                Ok(()) if view.dictation.is_none() => hub.update(cx, |v, cx| v.start(target, cx)),
-                Ok(()) => {}
-                Err(err) => view.failed("take control for voice", &err),
+                Ok(()) if view.dictation.is_none() && !hub.read(cx).busy => {
+                    hub.update(cx, |v, cx| v.start_draft(target, draft, cx));
+                }
+                Ok(()) => view.finish_draft(draft, false, cx),
+                Err(err) => {
+                    view.finish_draft(draft, false, cx);
+                    view.failed("take control for voice", &err);
+                }
             },
         );
         cx.notify();
