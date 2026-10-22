@@ -48,6 +48,7 @@ mod session;
 mod settings;
 mod shortcuts;
 mod skills;
+mod sound;
 mod subagent;
 mod summary;
 mod svg;
@@ -63,7 +64,7 @@ use gpui::{
 
 actions!(ev_view, [Quit]);
 
-const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump FILE | dump --live SESSION]";
+const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump FILE | dump --live SESSION | sound-test]";
 
 fn main() {
     perf::started();
@@ -84,6 +85,7 @@ fn main() {
         }
         ["settings"] => open_window(None, true),
         ["sessions"] => exit_on_error(cli::sessions()),
+        ["sound-test"] => exit_on_error(sound::demo()),
         ["dump", "--live", session] => exit_on_error(cli::dump(session, true)),
         ["dump", path] => exit_on_error(cli::dump(path, false)),
         #[cfg(feature = "perf")]
@@ -159,6 +161,7 @@ fn open_window(open: Option<root::OpenTarget>, settings_only: bool) {
                 cx.activate(true);
                 return;
             }
+            sound::init(cx);
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
             cx.open_window(
                 WindowOptions {

@@ -769,6 +769,86 @@ pub(crate) mod tests {
         });
     }
 
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn sound_follows_news_and_focus_without_opening_audio(cx: &mut gpui::TestAppContext) {
+        use crate::sound::{self, Cue};
+        use gpui::AppContext;
+        let inbox = cx.new(|_| Inbox::new());
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = heard.clone();
+        let _subscription = cx.update(|cx| {
+            let take = sound::test_sink(cx);
+            cx.subscribe(&inbox, move |inbox, event: &InboxEvent, cx| {
+                if let InboxEvent::Raised(key) = event {
+                    if let Some(n) = inbox.read(cx).get(key) {
+                        sound::notify(n, cx);
+                    }
+                    if let Some(cue) = take() {
+                        recorded.borrow_mut().push(cue);
+                    }
+                }
+            })
+        });
+        inbox.update(cx, |inbox, cx| {
+            inbox.insert("mac", crate::bench_client(), Vec::new());
+            inbox.feeds[0].items = Items::default();
+            inbox.apply(
+                "mac",
+                NotifySignal::Snapshot(vec![note("session/a", "old", 1)]),
+                cx,
+            );
+            inbox.apply(
+                "mac",
+                NotifySignal::Upsert(Box::new(note("session/a", "old", 2))),
+                cx,
+            );
+            let mut quiet = note("session/b", "quiet", 3);
+            quiet.level = "quiet".into();
+            inbox.apply("mac", NotifySignal::Upsert(Box::new(quiet)), cx);
+            let mut read = note("session/b", "read", 4);
+            read.read = true;
+            inbox.apply("mac", NotifySignal::Upsert(Box::new(read)), cx);
+            inbox.set_focus(true, Some(("mac".into(), "a".into())), cx);
+            inbox.apply(
+                "mac",
+                NotifySignal::Upsert(Box::new(note("session/a", "watching", 5))),
+                cx,
+            );
+        });
+        assert!(
+            heard.borrow().is_empty(),
+            "history, repeats, quiet, read and watched notes stay silent"
+        );
+        inbox.update(cx, |inbox, cx| {
+            inbox.set_focus(false, Some(("mac".into(), "a".into())), cx);
+            inbox.apply(
+                "mac",
+                NotifySignal::Upsert(Box::new(note("session/a", "away", 6))),
+                cx,
+            );
+            inbox.apply(
+                "mac",
+                NotifySignal::Snapshot(vec![
+                    note("session/a", "away", 6),
+                    note("session/c", "new", 7),
+                ]),
+                cx,
+            );
+            inbox.report(
+                "finished",
+                "Session deletion",
+                "Deleted one session".into(),
+                cx,
+            );
+            inbox.report("failed", "Deletion blocked", "Archive first".into(), cx);
+        });
+        assert_eq!(
+            *heard.borrow(),
+            [Cue::Attention, Cue::Attention, Cue::Error]
+        );
+    }
+
     #[test]
     fn only_news_raises() {
         let mut items = Items::default();

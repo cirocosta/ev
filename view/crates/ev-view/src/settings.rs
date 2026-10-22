@@ -1,5 +1,5 @@
 //! Local disk settings; independent of the selected server.
-mod store;
+pub(crate) mod store;
 use crate::{
     editor::Editor,
     icons::{self, Icon},
@@ -48,7 +48,7 @@ pub fn open(cx: &mut App) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(580.), px(580.)),
+                size(px(580.), px(700.)),
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
@@ -85,6 +85,8 @@ enum CloseIntent {
     Quit,
 }
 
+/// The focus index of the notification sounds switch, after the header's.
+const SOUNDS: usize = 13;
 const EFFORT_LABELS: [&str; 5] = ["Use default", "Minimal", "Low", "Medium", "High"];
 const EFFORTS: [&str; 5] = ["", "minimal", "low", "medium", "high"];
 // these independent flags describe the form, disk operation, and transient UI.
@@ -99,6 +101,7 @@ pub struct Settings {
     fields: Vec<Entity<Editor>>,
     controls: Vec<gpui::FocusHandle>,
     off: bool,
+    sounds_off: bool,
     snapshot: Option<store::Snapshot>,
     status: String,
     conflict: bool,
@@ -165,9 +168,10 @@ impl Settings {
             scroll: gpui::ScrollHandle::new(),
             model_scroll: gpui::ScrollHandle::new(),
             menu_height: px(260.),
-            controls: (0..13).map(|_| cx.focus_handle()).collect(),
+            controls: (0..14).map(|_| cx.focus_handle()).collect(),
             fields,
             off: false,
+            sounds_off: false,
             snapshot: None,
             status: String::new(),
             conflict: false,
@@ -314,6 +318,7 @@ impl Settings {
                 h.push(self.controls[6].clone());
                 h.push(self.fields[3].focus_handle(cx));
             }
+            h.push(self.controls[SOUNDS].clone());
         }
         if self.conflict || self.snapshot.is_none() {
             h.push(self.controls[2].clone());
@@ -436,7 +441,7 @@ impl Settings {
         cx.stop_propagation();
     }
     fn activate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if i >= 10 {
+        if (10..SOUNDS).contains(&i) {
             self.activate_header(i, window, cx);
             return;
         }
@@ -449,6 +454,7 @@ impl Settings {
         }
         match i {
             0 => self.toggle_updates(window, cx),
+            SOUNDS => self.sounds_off = !self.sounds_off,
             1 => self.save(cx),
             2 => self.load(cx),
             3 => {
@@ -562,6 +568,7 @@ impl Settings {
             routine_model: self.fields[2].read(cx).text().trim().into(),
             budget: self.fields[3].read(cx).text().trim().into(),
             off: self.off,
+            sounds_off: self.sounds_off,
         }
     }
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -599,6 +606,7 @@ impl Settings {
                     editor.update(cx, |e, cx| e.set_text(text, cx));
                 }
                 self.off = f.off;
+                self.sounds_off = f.sounds_off;
                 self.snapshot = Some(snapshot);
                 self.status.clear();
                 self.conflict = false;
@@ -1102,13 +1110,56 @@ impl Settings {
                             )
                             .child(self.model_picker(2, cx))
                             .child(self.row(3, "Runs per hour", cx)),
+                    )
+                    .child(
+                        div()
+                            .pt_4()
+                            .border_t_1()
+                            .border_color(theme::border())
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(Self::section_heading(
+                                "Notifications",
+                                "Sounds for other sessions, at the alert volume.",
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .id("notification-sounds-label")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.activate(SOUNDS, window, cx);
+                                            }))
+                                            .child("Sounds"),
+                                    )
+                                    .child(self.switch(
+                                        "notification-sounds",
+                                        SOUNDS,
+                                        !self.sounds_off,
+                                        cx,
+                                    )),
+                            ),
                     ),
             )
     }
     fn routines_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.switch("routines-enabled", 0, !self.off, cx)
+    }
+    fn switch(
+        &self,
+        id: &'static str,
+        control: usize,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
-            .id("routines-enabled")
-            .track_focus(&self.controls[0])
+            .id(id)
+            .track_focus(&self.controls[control])
             .w(px(36.))
             .h(px(22.))
             .p(px(3.))
@@ -1116,22 +1167,22 @@ impl Settings {
             .border_1()
             .border_color(gpui::transparent_black())
             .focus(|s| s.border_color(theme::text()))
-            .bg(if self.off {
-                theme::selected()
-            } else {
+            .bg(if on {
                 theme::accent()
+            } else {
+                theme::selected()
             })
             .flex()
             .items_center()
-            .when(!self.off, gpui::Styled::justify_end)
+            .when(on, gpui::Styled::justify_end)
             .when(
                 self.busy || self.confirming || self.snapshot.is_none(),
                 |s| s.opacity(0.4),
             )
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| {
-                window.focus(&this.controls[0]);
-                this.activate(0, window, cx);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.controls[control]);
+                this.activate(control, window, cx);
             }))
             .child(div().size(px(14.)).rounded_full().bg(theme::raised()))
     }
@@ -1503,7 +1554,7 @@ mod tests {
     #[gpui::test]
     fn default_window_fits_all_settings_without_scrolling(cx: &mut TestAppContext) {
         let (view, cx, _) = fixture(cx);
-        cx.simulate_resize(size(px(580.), px(580.)));
+        cx.simulate_resize(size(px(580.), px(700.)));
         view.update(cx, |this, cx| {
             this.model_open = None;
             cx.notify();
@@ -1617,13 +1668,14 @@ mod tests {
         cx.simulate_input("keyboard-model");
         cx.simulate_keystrokes("tab tab tab space");
         view.update(cx, |this, _| assert!(this.off));
-        cx.simulate_keystrokes("tab tab enter");
+        cx.simulate_keystrokes("tab tab tab enter");
         cx.run_until_parked();
         let saved = store::load(path.clone()).unwrap();
         assert_eq!(saved.form.model, "keyboard-model");
         assert!(saved.form.off);
-        // saving removes the save control; reverse past both tab headers and cancel.
-        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab enter");
+        // saving removes the save control; reverse past both tab headers,
+        // close and the sounds switch, and turn updates back on.
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab shift-tab enter");
         view.update(cx, |this, _| assert!(!this.off));
         cx.simulate_keystrokes("shift-tab");
         cx.update(|window, cx| {
@@ -1719,6 +1771,20 @@ mod tests {
         view.update(cx, |this, cx| assert_eq!(this.form(cx).effort, ""));
     }
     #[gpui::test]
+    fn sounds_switch_saves_with_the_form(cx: &mut TestAppContext) {
+        let (view, cx, path) = fixture(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.activate(SOUNDS, window, cx);
+                assert!(this.form(cx).sounds_off);
+                assert!(this.dirty(cx));
+                this.save(cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(store::load(path).unwrap().form.sounds_off);
+    }
+    #[gpui::test]
     fn disabled_background_retains_values_and_skips_focus(cx: &mut TestAppContext) {
         let (view, cx, _) = fixture(cx);
         view.update(cx, |this, cx| {
@@ -1729,7 +1795,7 @@ mod tests {
         cx.update(|window, cx| {
             let this = view.read(cx);
             assert!(this.off);
-            assert!(this.controls[3].is_focused(window));
+            assert!(this.controls[SOUNDS].is_focused(window));
             assert_eq!(this.form(cx).routine_model, "custom-background");
             assert_eq!(this.form(cx).budget, "123");
         });

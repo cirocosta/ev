@@ -1359,6 +1359,13 @@ the sidebar, and whether the inspector shows, in
 - Toasts show at the bottom right while the window is open, and stay
   while the pointer rests on them. Important ones with actions stay
   until you act or close them.
+- On macOS, notifications from other sessions play short cues for
+  completion, verified goals, requests for attention, and errors, at the
+  alert volume. Quiet notifications and the session in the active window
+  stay silent. Turn sounds off in **Settings > Notifications**, or start
+  with `EV_VIEW_SOUNDS=0`. See the
+  [notification sounds guide](view/crates/ev-view/assets/sounds/README.md)
+  for playback details and Cuelume asset credits.
 - Questions in toasts, the notification center, and sidebar hover cards
   keep the decision prompt compact, with wrapping, vertically stacked
   choice controls. Hover over **Context** briefly to preview the hint
