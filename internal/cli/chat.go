@@ -37,7 +37,9 @@ type chatAPI struct {
 	// ~/.ev/models-NAME.json.
 	known []chatModel
 	// lookup describes a model the catalog lacks, when the provider
-	// lists its models; it may use the network.
+	// lists its models; it may use the network. The bool means the list
+	// answered: true for found and for listed-but-absent, false when
+	// the fetch failed.
 	lookup func(base, id string) (chatModel, bool)
 }
 
@@ -67,10 +69,11 @@ func (api chatAPI) models(dir string) []chatModel {
 }
 
 // describe returns the window and image support of model id. Unknown
-// models allow images and get the default window; known says whether
+// models allow images and get the default window. known says whether
 // nothing more can be learned about the model, so a runtime built on it
 // may be cached: found in a list, no lookup at all, or a lookup that
-// answered. A failed lookup leaves the default a guess.
+// answered. A failed lookup leaves the default a guess, and the turn
+// still runs on it.
 func (api chatAPI) describe(
 	models []chatModel,
 	base, id string,

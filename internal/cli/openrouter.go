@@ -76,9 +76,15 @@ func openRouterLookup(version string) func(base, id string) (chatModel, bool) {
 		}
 		for _, m := range models {
 			if m.ID == id {
-				return chatModel{ID: id, ContextTokens: m.ContextTokens, Vision: &m.Vision}, true
+				return chatModel{
+					ID:            id,
+					ContextTokens: m.ContextTokens,
+					Vision:        &m.Vision,
+				}, true
 			}
 		}
-		return chatModel{}, false
+		// the list answered without this model, so the defaults are a
+		// real answer, not a guess.
+		return chatModel{}, true
 	}
 }
