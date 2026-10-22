@@ -259,7 +259,7 @@ func (e *apiError) Error() string {
 	}
 	message := e.message
 	if e.hint != "" {
-		message += "; " + e.hint
+		message = strings.TrimRight(message, ".") + "; " + e.hint
 	}
 	if e.status != 0 {
 		return fmt.Sprintf("%s HTTP %d: %s", provider, e.status, message)

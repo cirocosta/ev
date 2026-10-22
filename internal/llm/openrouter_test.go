@@ -119,7 +119,7 @@ func TestOpenRouterErrors(t *testing.T) {
 		attempts  int
 		overflows bool
 	}{
-		{401, `{"error":{"message":"User not found.","code":401}}`, []string{"openrouter HTTP 401: User not found.", "openrouter-auth.json", "OPENROUTER_API_KEY"}, 1, false},
+		{401, `{"error":{"message":"User not found.","code":401}}`, []string{"openrouter HTTP 401: User not found; check the key in openrouter-auth.json", "openrouter-auth.json", "OPENROUTER_API_KEY"}, 1, false},
 		{402, `{"error":{"message":"Insufficient credits","code":402}}`, []string{"HTTP 402: Insufficient credits", "add credits"}, 1, false},
 		{429, `{"error":{"message":"Rate limit exceeded","code":429}}`, []string{"HTTP 429: Rate limit exceeded", "rate limited"}, 3, false},
 		{502, `{"error":{"message":"Provider returned error","code":502,"metadata":{"raw":"upstream"}}}`, []string{"HTTP 502: Provider returned error", "retry later"}, 3, false},
