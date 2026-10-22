@@ -81,6 +81,11 @@ pub(super) struct Palette {
     items: Vec<Item>,
     /// Indices of `items` that match the query, best first.
     shown: Vec<usize>,
+    /// The query last filtered by, trimmed and lowercased, and every
+    /// item it matched with its score, in item order: a longer query
+    /// matches only among those.
+    last: Option<String>,
+    matched: Vec<(u32, usize)>,
     selected: usize,
     query: Entity<Editor>,
     /// What shows instead of rows: files still loading, or why they failed.
@@ -122,6 +127,8 @@ impl Palette {
         let mut palette = Self {
             items,
             shown: Vec::new(),
+            last: None,
+            matched: Vec::new(),
             selected: 0,
             query,
             note: (mode == Mode::Files).then(|| "Loading files...".into()),
@@ -136,6 +143,8 @@ impl Palette {
         match files {
             Ok(items) => {
                 self.items = items;
+                // the last matches index the old items.
+                self.last = None;
                 self.note = None;
                 let text = self.query.read(cx).text().to_string();
                 self.filter(&text);
@@ -147,15 +156,20 @@ impl Palette {
 
     fn filter(&mut self, query: &str) {
         let query = query.trim().to_lowercase();
-        let mut scored: Vec<(u32, usize)> = self
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, item)| score(&item.key, &query).map(|s| (s, i)))
-            .collect();
+        let narrower = self
+            .last
+            .as_ref()
+            .is_some_and(|l| query.starts_with(l.as_str()));
+        self.matched = if narrower {
+            narrow(&self.items, self.matched.iter().map(|&(_, i)| i), &query)
+        } else {
+            narrow(&self.items, 0..self.items.len(), &query)
+        };
+        let mut scored = self.matched.clone();
         // stable: equal scores keep the order sessions, commands, actions, machines.
         scored.sort_by_key(|&(s, i)| (s, i));
         self.shown = scored.into_iter().take(SHOWN).map(|(_, i)| i).collect();
+        self.last = Some(query);
         self.selected = 0;
     }
 
@@ -199,6 +213,15 @@ impl Root {
             });
         }
     }
+}
+
+/// The items among `within` that match `query`, with their scores. Any
+/// match holds the query's letters in order, so whatever matches a query
+/// also matched every query it extends.
+fn narrow(items: &[Item], within: impl Iterator<Item = usize>, query: &str) -> Vec<(u32, usize)> {
+    within
+        .filter_map(|i| score(&items[i].key, query).map(|s| (s, i)))
+        .collect()
 }
 
 /// How well `key` matches `query`, lower is better: a prefix, then a word
@@ -499,7 +522,36 @@ fn file_item(path: String) -> Item {
 
 #[cfg(test)]
 mod tests {
-    use super::{Target, file_item, score};
+    use super::{Item, Target, file_item, narrow, score};
+
+    #[test]
+    fn a_longer_query_matches_what_it_would_match_among_all() {
+        let items: Vec<Item> = [
+            "fix sidebar order ev-pr-review on mac",
+            "Session 1999 with a title long enough",
+            "Toggle Changes cmd-shift-c",
+            "xps machine page",
+            "session 19 elsewhere",
+        ]
+        .iter()
+        .map(|t| {
+            Item::new(
+                "Session",
+                (*t).into(),
+                String::new(),
+                Target::Machine(String::new()),
+            )
+        })
+        .collect();
+        for typed in ["session 1999 trunc", "fso", "s c", "x pa", "zz"] {
+            let mut matched = narrow(&items, 0..items.len(), "");
+            for end in 1..=typed.len() {
+                let query = typed[..end].trim();
+                matched = narrow(&items, matched.iter().map(|&(_, i)| i), query);
+                assert_eq!(matched, narrow(&items, 0..items.len(), query), "{query:?}");
+            }
+        }
+    }
 
     #[test]
     fn files_show_their_name_and_match_their_path() {
