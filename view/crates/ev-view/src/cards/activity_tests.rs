@@ -1,0 +1,636 @@
+//! Activity cards use the production rows and the session's real click handlers.
+
+use super::*;
+use ev_protocol::{ToolCall, ToolResult};
+use gpui::{Context, Render, TestAppContext, VisualTestContext, Window};
+use serde_json::json;
+use std::fmt::Write as _;
+
+fn key(item: usize) -> Key {
+    Key {
+        call: None,
+        entry: 0,
+        item,
+    }
+}
+
+fn call(name: &str, command: &str) -> ToolCallItem {
+    let time = chrono::DateTime::parse_from_rfc3339("2026-10-18T12:00:00Z").unwrap();
+    ToolCallItem {
+        time,
+        call: ToolCall {
+            id: "activity".into(),
+            name: name.into(),
+            arguments: json!({"command": command}),
+        },
+        result: Some(ToolResult {
+            time,
+            text: json!({"id":"sh1","exit_code":1,"output":"failed"}).to_string(),
+            failed: false,
+            interrupted: false,
+            skipped: false,
+            facts: None,
+            run: None,
+            attachments: None,
+        }),
+        child: None,
+        mcp: None,
+    }
+}
+
+fn session(cx: &mut TestAppContext) -> Entity<SessionView> {
+    cx.new(|cx| {
+        let (_tx, rx) = async_channel::unbounded();
+        SessionView::with_feed(
+            "test".into(),
+            "activity".into(),
+            crate::bench_client(),
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        )
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    Tool,
+    Run,
+    Plan,
+    Tests,
+}
+
+struct Activity {
+    view: Entity<SessionView>,
+    width: f32,
+    kind: Kind,
+}
+
+impl Render for Activity {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let command = format!(
+            "ssh -o BatchMode=yes tokyo 'printf {}'",
+            "long-command-".repeat(30)
+        );
+        let tool = call("shell", &command);
+        let body = Body::Command {
+            command,
+            output: "failed".into(),
+        };
+        let card = match self.kind {
+            Kind::Tool => super::tool(
+                0,
+                key(0),
+                &tool,
+                (
+                    &Status::Failed("exit 1".into()),
+                    &body,
+                    None,
+                    None,
+                    Shown {
+                        expanded: false,
+                        full: false,
+                        inline: false,
+                        live: None,
+                    },
+                ),
+                ("test", "/work"),
+                &self.view,
+            ),
+            Kind::Run => run(
+                0,
+                key(0),
+                &[&tool, &tool],
+                "/work",
+                false,
+                false,
+                &self.view,
+            ),
+            Kind::Plan => plan(
+                0,
+                key(0),
+                &Plan {
+                    title: "A long plan title that must yield to the completion count ".repeat(20),
+                    goal: String::new(),
+                    steps: vec![Step {
+                        text: "work".into(),
+                        status: STEP_DONE.into(),
+                    }],
+                },
+                false,
+                &|_, step| step.into_any_element(),
+                &self.view,
+            ),
+            Kind::Tests => tests(
+                0,
+                key(0),
+                &tool,
+                &Tests {
+                    total: 42,
+                    failed: 1,
+                    files: Vec::new(),
+                },
+                false,
+                &self.view,
+            ),
+        };
+        div()
+            .w(px(self.width))
+            .text_size(px(theme::SMALL))
+            .debug_selector(|| "activity-card".into())
+            .child(card)
+    }
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.draw(cx).clear());
+}
+
+#[gpui::test]
+fn activity_rows_lead_with_disclosures_and_align_titles_at_both_widths(cx: &mut TestAppContext) {
+    let view = session(cx);
+    for width in [360., 720.] {
+        let mut title_left = None;
+        for kind in [Kind::Tool, Kind::Run, Kind::Plan, Kind::Tests] {
+            let (_, cx) = cx.add_window_view(|_, _| Activity {
+                view: view.clone(),
+                width,
+                kind,
+            });
+            draw(cx);
+            let card = cx.debug_bounds("activity-card").unwrap();
+            let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
+            let title = cx.debug_bounds("activity-title").unwrap();
+            assert_activity_title_fits(card, disclosure, title, kind, width);
+            let left = title.left() - card.left();
+            assert_eq!(
+                *title_left.get_or_insert(left),
+                left,
+                "{kind:?}: shared title column"
+            );
+            if matches!(kind, Kind::Tool) {
+                assert_failure_status_fits(cx, title, card, width);
+            }
+        }
+    }
+}
+
+fn assert_activity_title_fits(
+    card: gpui::Bounds<gpui::Pixels>,
+    disclosure: gpui::Bounds<gpui::Pixels>,
+    title: gpui::Bounds<gpui::Pixels>,
+    kind: Kind,
+    width: f32,
+) {
+    assert_eq!(card.size.width, px(width));
+    assert_eq!(
+        card.size.height,
+        px(24.),
+        "{kind:?} stays on one line at {width}"
+    );
+    assert!(disclosure.left() >= card.left());
+    assert!(
+        disclosure.right() <= title.left(),
+        "{kind:?}: disclosure leads the title"
+    );
+    assert!(
+        title.right() <= card.right(),
+        "{kind:?}: title fits at {width}"
+    );
+    assert!(title.size.width > px(20.), "{kind:?}: title retains room");
+}
+
+fn assert_failure_status_fits(
+    cx: &mut VisualTestContext,
+    title: gpui::Bounds<gpui::Pixels>,
+    card: gpui::Bounds<gpui::Pixels>,
+    width: f32,
+) {
+    let status = cx.debug_bounds("activity-status").unwrap();
+    assert!(status.left() >= title.right());
+    assert!(
+        status.right() <= card.right(),
+        "failure status fits at {width}"
+    );
+}
+
+struct Conversation(Entity<SessionView>);
+impl Render for Conversation {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+fn event(
+    tx: &async_channel::Sender<crate::feed::Followed>,
+    seq: u64,
+    mut value: serde_json::Value,
+) {
+    value["seq"] = seq.into();
+    value["time"] = "2026-10-18T12:00:00Z".into();
+    tx.try_send(crate::feed::Followed::Signal(ev_client::Signal::Event(
+        Box::new(serde_json::from_value(value).unwrap()),
+    )))
+    .unwrap();
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+}
+
+#[gpui::test]
+fn activity_machine_raw_clicks_are_independent_per_call(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let mut panes = crate::layout::Panes::default();
+        panes.inspector_open = false;
+        cx.set_global(panes);
+    });
+    let (tx, rx) = async_channel::unbounded();
+    let view = cx.new(|cx| {
+        SessionView::with_feed(
+            "test".into(),
+            "activity".into(),
+            crate::bench_client(),
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        )
+    });
+    let raw = (0..2).fold(String::new(), |mut output, i| {
+        writeln!(output, "host-{i}\n  offline").unwrap();
+        output
+    });
+    event(
+        &tx,
+        1,
+        json!({"type":"session","session":{"id":"activity","cwd":"/work"}}),
+    );
+    event(
+        &tx,
+        2,
+        json!({"type":"turn.start","turn_start":{"id":"turn"}}),
+    );
+    event(
+        &tx,
+        3,
+        json!({"type":"message","message":{"role":"assistant","tool_calls":[
+            {"id":"first","name":"machines","arguments":{}},
+            {"id":"second","name":"machines","arguments":{}}
+        ]}}),
+    );
+    for (seq, id) in [(4, "first"), (5, "second")] {
+        event(
+            &tx,
+            seq,
+            json!({"type":"message","message":{"role":"tool","tool_call_id":id,"text":raw}}),
+        );
+    }
+    event(
+        &tx,
+        6,
+        json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
+    );
+    event(&tx, 7, json!({"type":"live","live":{}}));
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        // retain the open turn but turn off tail anchoring before measuring growth.
+        v.toggle_turn(0, cx);
+        v.toggle_turn(0, cx);
+        v.toggle_run(key(0), cx);
+        v.toggle(key(0), cx);
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Conversation(view.clone()));
+    cx.simulate_resize(gpui::size(px(720.), px(6000.)));
+    cx.run_until_parked();
+    draw(cx);
+    // the column-width probe notifies after the resize's first layout.
+    cx.run_until_parked();
+    draw(cx);
+    let folded = cx.debug_bounds("activity-tool-0-1").unwrap().top();
+    click(cx, "activity-raw-0-0");
+    let opened = cx.debug_bounds("activity-tool-0-1").unwrap().top();
+    assert!(
+        opened > folded + px(50.),
+        "raw click opens output independently of full: folded={folded:?}, opened={opened:?}"
+    );
+    let capped_growth = opened - folded;
+    click(cx, "activity-raw-0-0");
+    assert_eq!(
+        cx.debug_bounds("activity-tool-0-1").unwrap().top(),
+        folded,
+        "a second click folds raw without folding the machine facts"
+    );
+    click(cx, "activity-tool-0-1");
+    click(cx, "activity-raw-0-1");
+    assert_eq!(
+        cx.debug_bounds("activity-tool-0-1").unwrap().top(),
+        folded,
+        "opening the second raw result does not reopen the first"
+    );
+    click(cx, "activity-raw-0-0");
+    assert_eq!(
+        cx.debug_bounds("activity-tool-0-1").unwrap().top() - folded,
+        capped_growth,
+        "each call remembers its own raw fold, not the other call's"
+    );
+}
+
+struct Commands(Entity<SessionView>);
+impl Render for Commands {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(720.)).children((0..2).map(|item| {
+            let command = format!("ssh -o BatchMode=yes tokyo 'printf exact-{item}'");
+            let tool = call("shell", &command);
+            div()
+                .debug_selector(move || format!("activity-command-{item}"))
+                .child(super::tool(
+                    item,
+                    key(item),
+                    &tool,
+                    (
+                        &Status::Done,
+                        &tools::body(&tool.call, None),
+                        None,
+                        None,
+                        Shown {
+                            expanded: true,
+                            full: false,
+                            inline: false,
+                            live: None,
+                        },
+                    ),
+                    ("test", "/work"),
+                    &self.0,
+                ))
+        }))
+    }
+}
+
+#[gpui::test]
+fn activity_expanded_commands_preserve_transport_and_selections_are_independent(
+    cx: &mut TestAppContext,
+) {
+    let view = session(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Commands(view));
+    draw(cx);
+    for item in [0, 1, 0] {
+        let selector = if item == 0 {
+            "activity-command-0"
+        } else {
+            "activity-command-1"
+        };
+        let card = cx.debug_bounds(selector).unwrap();
+        let from = card.origin + gpui::point(px(47.), px(39.));
+        let to = from + gpui::point(px(640.), px(0.));
+        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_keystrokes("cmd-c");
+        let command = format!("ssh -o BatchMode=yes tokyo 'printf exact-{item}'");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(command_text(&command))
+        );
+    }
+}
+
+struct RawPreview {
+    view: Entity<SessionView>,
+    full: bool,
+}
+
+impl Render for RawPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tool = call("machines", "");
+        let raw = (0..80).fold(String::new(), |mut output, i| {
+            writeln!(output, "raw line {i}").unwrap();
+            output
+        });
+        let machines = [tools::Machine {
+            name: "host".into(),
+            platform: "Linux/amd64".into(),
+            summary: "offline".into(),
+        }];
+        div()
+            .w(px(720.))
+            .debug_selector(|| "activity-raw-preview".into())
+            .child(super::tool(
+                0,
+                key(0),
+                &tool,
+                (
+                    &Status::Done,
+                    &Body::Text(raw),
+                    None,
+                    Some(MachineListing {
+                        rows: &machines,
+                        raw: true,
+                    }),
+                    Shown {
+                        expanded: true,
+                        full: self.full,
+                        inline: false,
+                        live: None,
+                    },
+                ),
+                ("test", "/work"),
+                &self.view,
+            ))
+    }
+}
+
+#[gpui::test]
+fn activity_raw_true_does_not_bypass_full_false_output_cap(cx: &mut TestAppContext) {
+    let view = session(cx);
+    let mut heights = Vec::new();
+    for full in [false, true] {
+        let (_, cx) = cx.add_window_view(|_, _| RawPreview {
+            view: view.clone(),
+            full,
+        });
+        cx.simulate_resize(gpui::size(px(720.), px(2200.)));
+        draw(cx);
+        heights.push(cx.debug_bounds("activity-raw-preview").unwrap().size.height);
+    }
+    assert!(
+        heights[1] > heights[0] + px(500.),
+        "raw still uses the standard forty-line preview until full is set: {heights:?}"
+    );
+    let raw = (0..80).fold(String::new(), |mut output, i| {
+        writeln!(output, "raw line {i}").unwrap();
+        output
+    });
+    let (shown, hidden) = clip(&raw, false);
+    assert_eq!(shown.lines().count(), EXPANDED_LINES);
+    assert_eq!(hidden, 40);
+    assert_eq!(shown.lines().last(), Some("raw line 39"));
+}
+
+struct MachineSelections(Entity<SessionView>);
+impl Render for MachineSelections {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let machines = [
+            tools::Machine {
+                name: "tokyo".into(),
+                platform: "Linux/amd64".into(),
+                summary: "8 CPUs, 32 GiB RAM".into(),
+            },
+            tools::Machine {
+                name: "xps".into(),
+                platform: "Linux/amd64".into(),
+                summary: "16 CPUs, 64 GiB RAM".into(),
+            },
+        ];
+        let tool = call("machines", "");
+        div().w(px(720.)).child(super::tool(
+            0,
+            key(0),
+            &tool,
+            (
+                &Status::Done,
+                &Body::Text(String::new()),
+                None,
+                Some(MachineListing {
+                    rows: &machines,
+                    raw: false,
+                }),
+                Shown {
+                    expanded: true,
+                    full: false,
+                    inline: false,
+                    live: None,
+                },
+            ),
+            ("test", "/work"),
+            &self.0,
+        ))
+    }
+}
+
+#[gpui::test]
+fn activity_machine_names_and_resources_copy_independently_across_redraws(cx: &mut TestAppContext) {
+    let view = session(cx);
+    let (_, cx) = cx.add_window_view(|_, _| MachineSelections(view));
+    draw(cx);
+    for (selector, expected) in [
+        ("activity-machine-name-0", "tokyo"),
+        ("activity-machine-name-1", "xps"),
+        ("activity-machine-summary-0", "8 CPUs, 32 GiB RAM"),
+        ("activity-machine-summary-1", "16 CPUs, 64 GiB RAM"),
+        ("activity-machine-name-0", "tokyo"),
+        ("activity-machine-summary-0", "8 CPUs, 32 GiB RAM"),
+    ] {
+        draw(cx);
+        let bounds = cx.debug_bounds(selector).unwrap();
+        let from = gpui::point(bounds.left(), bounds.center().y);
+        let to = gpui::point(bounds.right(), bounds.center().y);
+        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+        draw(cx);
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(expected.into()),
+            "{selector}"
+        );
+    }
+}
+
+struct LongHost(Entity<SessionView>, String);
+impl Render for LongHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tool = call("shell", &self.1);
+        div()
+            .w(px(360.))
+            .debug_selector(|| "activity-long-host".into())
+            .child(super::tool(
+                0,
+                key(0),
+                &tool,
+                (
+                    &Status::Failed("exit 1".into()),
+                    &tools::body(&tool.call, None),
+                    None,
+                    None,
+                    Shown {
+                        expanded: false,
+                        full: false,
+                        inline: false,
+                        live: None,
+                    },
+                ),
+                ("test", "/work"),
+                &self.0,
+            ))
+    }
+}
+
+#[gpui::test]
+fn activity_long_host_yields_to_action_and_exit_status_at_360(cx: &mut TestAppContext) {
+    let view = session(cx);
+    let (_, cx) =
+        cx.add_window_view(|_, _| LongHost(view, format!("ssh {} 'false'", "h".repeat(100))));
+    draw(cx);
+    let row = cx.debug_bounds("activity-long-host").unwrap();
+    let title = cx.debug_bounds("activity-title").unwrap();
+    let action = cx.debug_bounds("activity-shell-action").unwrap();
+    let host = cx.debug_bounds("activity-shell-host").unwrap();
+    let status = cx.debug_bounds("activity-status").unwrap();
+    assert_eq!(row.size.width, px(360.));
+    assert_eq!(row.size.height, px(24.));
+    assert_shell_action_and_host_fit(title, action, host);
+    assert!(title.right() <= status.left());
+    assert!(status.size.width > px(20.), "exit 1 retains room");
+    assert!(status.right() <= row.right());
+    assert_within_row_height(row, &[action, host, status]);
+}
+
+fn assert_shell_action_and_host_fit(
+    title: gpui::Bounds<gpui::Pixels>,
+    action: gpui::Bounds<gpui::Pixels>,
+    host: gpui::Bounds<gpui::Pixels>,
+) {
+    assert!(
+        action.size.width > px(80.),
+        "the fixed action stays readable"
+    );
+    assert!(action.left() >= title.left());
+    assert!(action.right() <= host.left());
+    assert!(host.size.width > px(0.));
+    assert!(host.left() >= title.left());
+    assert!(
+        host.right() <= title.right(),
+        "host child fits its allocated content"
+    );
+}
+
+fn assert_within_row_height(
+    row: gpui::Bounds<gpui::Pixels>,
+    children: &[gpui::Bounds<gpui::Pixels>],
+) {
+    for bounds in children {
+        assert!(bounds.top() >= row.top());
+        assert!(bounds.bottom() <= row.bottom());
+    }
+}
+
+#[gpui::test]
+fn activity_short_host_stays_readable_before_a_long_preview(cx: &mut TestAppContext) {
+    let view = session(cx);
+    let (_, cx) = cx.add_window_view(|_, _| {
+        LongHost(view, format!("ssh xps 'printf {}'", "preview".repeat(30)))
+    });
+    draw(cx);
+    let host = cx.debug_bounds("activity-shell-host").unwrap();
+    assert!(host.size.width >= px(18.), "xps stays readable: {host:?}");
+    let title = cx.debug_bounds("activity-title").unwrap();
+    let status = cx.debug_bounds("activity-status").unwrap();
+    assert!(host.right() <= title.right());
+    assert!(title.right() <= status.left());
+}

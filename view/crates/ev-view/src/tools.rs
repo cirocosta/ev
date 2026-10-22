@@ -8,7 +8,9 @@ use std::rc::Rc;
 
 use crate::diff::{self, Diff};
 
+mod activity_view;
 pub mod present;
+pub use activity_view::{Machine, activity_run_tally, machines, shell_hint, shell_title};
 
 /// A command that ran this long shows how long it took.
 const SLOW_MS: i64 = 3000;
@@ -934,65 +936,9 @@ pub fn verb(name: &str) -> &str {
     }
 }
 
-/// A run's tally, with the calls closed before they ran counted apart.
-pub fn tally_run(calls: &[&ToolCallItem]) -> String {
-    let ran = calls
-        .iter()
-        .filter(|c| !c.result.as_ref().is_some_and(|r| r.skipped))
-        .map(|c| c.call.name.as_str());
-    let tally = tally(ran);
-    let skipped = calls
-        .iter()
-        .filter(|c| c.result.as_ref().is_some_and(|r| r.skipped))
-        .count();
-    match (tally.is_empty(), skipped) {
-        (_, 0) => tally,
-        (true, n) => format!("skipped {}", plural(n, "call", "calls")),
-        (false, n) => format!("{tally}, skipped {}", plural(n, "call", "calls")),
-    }
-}
-
-/// A run of calls in a few words, such as `ran 3 commands, read 2
-/// files`, in the order each kind first ran.
-pub fn tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
-    let mut counts: Vec<(&str, usize)> = Vec::new();
-    for name in names {
-        let kind = match name {
-            "write_file" => "edit_file",
-            "glob_files" => "grep_files",
-            other if other.starts_with("mcp__") => "mcp__",
-            other => other,
-        };
-        match counts.iter_mut().find(|(k, _)| *k == kind) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((kind, 1)),
-        }
-    }
-    let parts: Vec<String> = counts
-        .into_iter()
-        .map(|(kind, n)| {
-            let (verb, one, many) = match kind {
-                "shell" => ("ran", "command", "commands"),
-                "read_file" => ("read", "file", "files"),
-                "skill" => ("used skills", "time", "times"),
-                "edit_file" => ("changed", "file", "files"),
-                "grep_files" => ("searched", "time", "times"),
-                "subagent" => ("started", "subagent", "subagents"),
-                "memory" => ("used memory", "time", "times"),
-                "browser" => ("used the browser", "time", "times"),
-                "mcp_search" => ("searched MCP", "time", "times"),
-                "mcp_select_tool" => ("selected", "MCP tool", "MCP tools"),
-                "mcp__" => ("called", "MCP tool", "MCP tools"),
-                other => return format!("{other} {n}x"),
-            };
-            format!("{verb} {}", plural(n, one, many))
-        })
-        .collect();
-    parts.join(", ")
-}
-
 #[cfg(test)]
 mod tests {
+    use super::activity_view::activity_tally;
     use super::*;
     use serde_json::json;
 
@@ -1029,10 +975,10 @@ mod tests {
         let mut skipped = ran.clone();
         skipped.result.as_mut().unwrap().skipped = true;
         assert_eq!(
-            tally_run(&[&ran, &skipped]),
-            "ran 1 command, skipped 1 call"
+            activity_run_tally(&[&ran, &skipped]),
+            "1 command · 1 call skipped"
         );
-        assert_eq!(tally_run(&[&skipped]), "skipped 1 call");
+        assert_eq!(activity_run_tally(&[&skipped]), "1 call skipped");
         assert_eq!(
             status(&skipped.call, skipped.result.as_ref()),
             Status::Skipped
@@ -1107,16 +1053,16 @@ mod tests {
             "Read skill resource"
         );
         assert_eq!(
-            tally(["skill", "read_file", "skill"]),
-            "used skills 2 times, read 1 file"
+            activity_tally(["skill", "read_file", "skill"]),
+            "2 skills · 1 file read"
         );
         assert_eq!(
-            tally([
+            activity_tally([
                 skill.name.as_str(),
                 resource.name.as_str(),
                 resource.name.as_str()
             ]),
-            "used skills 3 times"
+            "3 skills"
         );
     }
 
@@ -1321,14 +1267,14 @@ mod tests {
             );
         }
         assert_eq!(
-            tally([
+            activity_tally([
                 "mcp_search",
                 "mcp_select_tool",
                 "mcp__work__run",
                 "read_file",
                 "mcp__chat__search",
             ]),
-            "searched MCP 1 time, selected 1 MCP tool, called 2 MCP tools, read 1 file"
+            "1 tool search · 1 tool selection · 2 MCP calls · 1 file read"
         );
     }
 
@@ -1641,7 +1587,7 @@ mod tests {
             line(json!({"action": "read", "selector": "#out"})),
             "Read #out"
         );
-        assert_eq!(tally(["browser", "browser"]), "used the browser 2 times");
+        assert_eq!(activity_tally(["browser", "browser"]), "2 browser actions");
     }
 
     #[test]
@@ -1652,8 +1598,8 @@ mod tests {
             matches!(body(&script, None), Body::Command { command, .. } if command.ends_with("PY"))
         );
         assert_eq!(
-            tally(["shell", "read_file", "shell", "write_file", "edit_file"]),
-            "ran 2 commands, read 1 file, changed 2 files"
+            activity_tally(["shell", "read_file", "shell", "write_file", "edit_file"]),
+            "2 commands · 1 file read · 2 files changed"
         );
     }
 

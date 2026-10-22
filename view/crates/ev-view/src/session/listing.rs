@@ -222,6 +222,13 @@ impl SessionView {
         cx.notify();
     }
 
+    /// Shows a machine result as raw output, without changing its text cap.
+    pub fn toggle_raw(&mut self, key: Key, cx: &mut Context<Self>) {
+        flip(&mut self.folds.raw, key);
+        self.relayout_from(false, key.row_entry());
+        cx.notify();
+    }
+
     /// Shows a message's diagram as its source, or as a diagram again.
     pub fn toggle_source(&mut self, key: Key, hash: u64, cx: &mut Context<Self>) {
         flip(&mut self.folds.sources, (key, hash));
@@ -379,6 +386,46 @@ mod tests {
             view.apply(batch, cx);
             check(&mut view, cx);
             view
+        });
+    }
+
+    #[test]
+    fn raw_and_full_toggles_are_independent_per_key() {
+        with_fixture("shell", |view, cx| {
+            let key = view
+                .transcript
+                .entries
+                .iter()
+                .enumerate()
+                .find_map(|(entry, e)| match e {
+                    Entry::Turn(turn) => turn
+                        .items
+                        .iter()
+                        .position(|item| matches!(item, Item::Tool(_)))
+                        .map(|item| Key::top(entry, item)),
+                    _ => None,
+                })
+                .expect("shell call");
+            let other = Key::child((key.entry, key.item), key.entry, key.item);
+            let row = Row::Item(key.entry, key.item);
+            let original = shape(&view.transcript, &view.folds, &view.children, row);
+            view.toggle_raw(key, cx);
+            let raw = shape(&view.transcript, &view.folds, &view.children, row);
+            assert_ne!(raw, original, "raw output must invalidate measurement");
+            assert!(!view.folds.full.contains(&key));
+            assert!(!view.folds.raw.contains(&other));
+            view.toggle_full(key, cx);
+            assert!(view.folds.raw.contains(&key));
+            assert_ne!(
+                shape(&view.transcript, &view.folds, &view.children, row),
+                raw
+            );
+            view.toggle_raw(key, cx);
+            assert!(view.folds.full.contains(&key));
+            assert!(!view.folds.raw.contains(&key));
+            view.toggle_raw(other, cx);
+            assert!(!view.folds.raw.contains(&key));
+            assert!(view.folds.raw.contains(&other));
         });
     }
 
