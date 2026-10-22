@@ -120,3 +120,59 @@ func TestModelsListsProviders(t *testing.T) {
 		t.Errorf("a server without providers lists %v", of)
 	}
 }
+
+func TestEmptyProviderRequiresModel(t *testing.T) {
+	manager, _ := newManager(t)
+	config := providersConfig(manager, t.TempDir())
+	config.Providers = append(config.Providers, Provider{Name: "custom"})
+	h := Handler(config, true, "")
+	catalog := Models{Providers: config.Providers}
+	if got, err := catalog.Select(config.Defaults, "custom", ""); err == nil || got.Model != "" {
+		t.Errorf("select inherited model: %+v, %v", got, err)
+	}
+	if got, err := catalog.Select(
+		config.Defaults,
+		"custom",
+		"explicit",
+	); err != nil ||
+		got.Model != "explicit" {
+		t.Fatalf("explicit select: %+v %v", got, err)
+	}
+	id := event.NewID()
+	if w := post(
+		t,
+		h,
+		"/v1/sessions",
+		CreateRequest{ID: id, Provider: "custom"},
+	); w.Code != http.StatusBadRequest {
+		t.Errorf("create without model: %d %s", w.Code, w.Body)
+	}
+	if w := post(
+		t,
+		h,
+		"/v1/sessions",
+		CreateRequest{ID: id, Provider: "custom", Model: "explicit"},
+	); w.Code != http.StatusOK {
+		t.Fatalf("explicit create: %d %s", w.Code, w.Body)
+	}
+	s, _ := manager.Get(id)
+	s.Claim("test")
+	path := "/v1/sessions/" + id + "/settings"
+	if w := post(t, h, path, event.Change{Provider: "codex"}); w.Code != http.StatusOK {
+		t.Fatal(w.Body)
+	}
+	if w := post(t, h, path, event.Change{Provider: "custom"}); w.Code != http.StatusBadRequest {
+		t.Errorf("configure without model: %d %s", w.Code, w.Body)
+	}
+	if w := post(
+		t,
+		h,
+		path,
+		event.Change{Provider: "custom", Model: "explicit"},
+	); w.Code != http.StatusOK {
+		t.Fatal(w.Body)
+	}
+	if got := settingsOf(t, manager, id); got.Model != "explicit" {
+		t.Fatal(got)
+	}
+}

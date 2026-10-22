@@ -18,6 +18,7 @@ import (
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/voice"
 	"github.com/cirocosta/ev/internal/voice/audio"
+	"github.com/cirocosta/ev/internal/voice/realtime"
 )
 
 // fakeVoice is a connected voice session that records what it is told.
@@ -342,5 +343,36 @@ func TestTheSpokenLineComesBeforeTheTurnItStarts(t *testing.T) {
 	want := []string{"user: please do it", "input"}
 	if !slices.Equal(order, want) {
 		t.Fatalf("order = %q, want %q", order, want)
+	}
+}
+
+func TestResolveDoesNotHoldOwnerLock(t *testing.T) {
+	r := newRig(t, nil)
+	entered, release := make(chan struct{}), make(chan struct{})
+	r.owner.cfg.Resolve = func() (realtime.TokenSource, string, error) {
+		close(entered)
+		<-release
+		return nil, "ember", nil
+	}
+	s := r.session()
+	r.control(voice.Control{Action: voice.ActionStart, Session: s.Info().ID})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("resolver did not start")
+	}
+	read := make(chan struct{})
+	go func() { r.owner.State(); close(read) }()
+	select {
+	case <-read:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("resolver blocked owner")
+	}
+	close(release)
+	r.await(status(voice.StatusLive))
+	f := <-r.voices
+	if f.cfg.Voice != "ember" || r.owner.State().Voice != "ember" {
+		t.Fatalf("resolved voice: %q state: %+v", f.cfg.Voice, r.owner.State())
 	}
 }

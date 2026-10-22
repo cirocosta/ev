@@ -35,11 +35,18 @@ func TestOpenRouterProvider(t *testing.T) {
 		if name == "EV_OPENROUTER_URL" {
 			return server.URL + "/v1"
 		}
+		if name == "OPENROUTER_API_KEY" {
+			return "fixture"
+		}
 		return ""
 	}
-	p, err := find(offered, llm.OpenRouterName)
-	if err != nil || p.model != llm.OpenRouterDefaultModel ||
-		!slices.Contains(p.models, "custom/model") || p.models[0] != llm.OpenRouterDefaultModel {
+	config, err := offered.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := serviceConnection(config, llm.OpenRouterName, "session")
+	if err != nil || serviceModel(p) != llm.OpenRouterDefaultModel ||
+		!slices.Contains(p.Models, "custom/model") || p.Models[0] != llm.OpenRouterDefaultModel {
 		t.Fatalf("provider = %+v, %v", p, err)
 	}
 	for _, c := range []struct {
@@ -53,7 +60,10 @@ func TestOpenRouterProvider(t *testing.T) {
 		{"listed/model", 333333, new(false)},
 		{"unlisted/model", 128000, nil},
 	} {
-		runtime, err := p.runtime(event.Settings{Provider: llm.OpenRouterName, Model: c.id})
+		runtime, err := a.serviceRuntime(
+			offered,
+			event.Settings{Provider: llm.OpenRouterName, Model: c.id},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,13 +109,18 @@ func TestOpenRouterLookupFailureDoesNotPinWindow(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	a, offered := testProviders(t, nil)
-	a.io.Getenv = func(string) string { return server.URL + "/v1" }
-	p, err := find(offered, llm.OpenRouterName)
-	if err != nil {
-		t.Fatal(err)
+	a.io.Getenv = func(name string) string {
+		switch name {
+		case "EV_OPENROUTER_URL":
+			return server.URL + "/v1"
+		case "OPENROUTER_API_KEY":
+			return "fixture"
+		default:
+			return ""
+		}
 	}
 	settings := event.Settings{Provider: llm.OpenRouterName, Model: "listed/model"}
-	runtime, err := p.runtime(settings)
+	runtime, err := a.serviceRuntime(offered, settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +128,7 @@ func TestOpenRouterLookupFailureDoesNotPinWindow(t *testing.T) {
 		t.Fatalf("fallback window = %d", native.Window)
 	}
 	up.Store(true)
-	runtime, err = p.runtime(settings)
+	runtime, err = a.serviceRuntime(offered, settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,12 +139,16 @@ func TestOpenRouterLookupFailureDoesNotPinWindow(t *testing.T) {
 
 func TestOpenRouterRejectsExternalOverride(t *testing.T) {
 	a, offered := testProviders(t, nil)
-	a.io.Getenv = func(string) string { return "https://example.com/v1" }
-	p, err := find(offered, llm.OpenRouterName)
-	if err != nil {
-		t.Fatal(err)
+	a.io.Getenv = func(name string) string {
+		if name == "EV_OPENROUTER_URL" {
+			return "https://example.com/v1"
+		}
+		return ""
 	}
-	_, err = p.runtime(event.Settings{Model: llm.OpenRouterDefaultModel})
+	_, err := a.serviceRuntime(
+		offered,
+		event.Settings{Provider: llm.OpenRouterName, Model: llm.OpenRouterDefaultModel},
+	)
 	if err == nil || !strings.Contains(err.Error(), "EV_OPENROUTER_URL") {
 		t.Fatal(err)
 	}

@@ -8,18 +8,24 @@ import (
 	"github.com/cirocosta/ev/internal/client"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
+	"github.com/cirocosta/ev/internal/providerconfig"
 	"github.com/cirocosta/ev/internal/routine"
 	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/voice"
 	"github.com/cirocosta/ev/internal/voice/attach"
 	"github.com/cirocosta/ev/internal/voice/audio"
+	"github.com/cirocosta/ev/internal/voice/realtime"
 )
 
 // voiceOwner runs the server's voice. EV_VOICE picks the voice;
 // EV_VOICE_INPUT and EV_VOICE_OUTPUT select test audio instead of the
 // microphone and speaker.
-func (a *app) voiceOwner(manager *session.Manager, results *routine.Store) *attach.Owner {
+func (a *app) voiceOwner(
+	manager *session.Manager,
+	results *routine.Store,
+	settings *providerconfig.Store,
+) *attach.Owner {
 	self := client.Socket(a.paths.socket(), "voice")
 	return attach.New(attach.Config{
 		Sessions: manager,
@@ -38,10 +44,15 @@ func (a *app) voiceOwner(manager *session.Manager, results *routine.Store) *atta
 			}
 			return machines, err
 		},
-		Tokens: voice.CodexTokens{
-			Codex: llm.NewCodexCredentials(a.paths.ConfigDir, a.paths.CodexHome),
+		Resolve: func() (realtime.TokenSource, string, error) {
+			assignment, err := serviceAudio(settings, "realtime")
+			if err != nil {
+				return nil, "", err
+			}
+			return voice.CodexTokens{
+				Codex: llm.NewCodexCredentials(a.paths.ConfigDir, a.paths.CodexHome),
+			}, assignment.Voice, nil
 		},
-		Voice: a.io.Getenv("EV_VOICE"),
 		Audio: audio.Config{
 			Input:  a.io.Getenv("EV_VOICE_INPUT"),
 			Output: a.io.Getenv("EV_VOICE_OUTPUT"),

@@ -11,6 +11,7 @@ import (
 // openRouterAPI is OpenRouter. Models outside the catalog get their
 // window and image support from OpenRouter's public model list.
 func (a *app) openRouterAPI() chatAPI {
+	a.openRouterOnce.Do(func() { a.openRouterModels = openRouterLookup(a.version) })
 	return chatAPI{
 		name:    llm.OpenRouterName,
 		model:   llm.OpenRouterDefaultModel,
@@ -19,7 +20,7 @@ func (a *app) openRouterAPI() chatAPI {
 		auth:    llm.OpenRouterAuth,
 		headers: llm.OpenRouterHeaders,
 		known:   openRouterCatalog(),
-		lookup:  openRouterLookup(a.version),
+		lookup:  a.openRouterModels,
 	}
 }
 

@@ -185,11 +185,11 @@ func TestListingIsRemadeWhenDue(t *testing.T) {
 		at   time.Time
 		made int
 	}{
-		{listingKey{1, 1}, start, 1},
-		{listingKey{1, 1}, start.Add(time.Second), 1},
-		{listingKey{2, 1}, start.Add(time.Second), 2},
-		{listingKey{2, 2}, start.Add(time.Second), 3},
-		{listingKey{2, 2}, due, 4},
+		{listingKey{sessions: 1, results: 1}, start, 1},
+		{listingKey{sessions: 1, results: 1}, start.Add(time.Second), 1},
+		{listingKey{sessions: 2, results: 1}, start.Add(time.Second), 2},
+		{listingKey{sessions: 2, results: 2}, start.Add(time.Second), 3},
+		{listingKey{sessions: 2, results: 2}, due, 4},
 	} {
 		if _, err := l.get(c.key, c.at, list); err != nil {
 			t.Fatal(err)
@@ -199,10 +199,14 @@ func TestListingIsRemadeWhenDue(t *testing.T) {
 		}
 	}
 	due = time.Time{}
-	if _, err := l.get(listingKey{3, 3}, start, list); err != nil {
+	if _, err := l.get(listingKey{sessions: 3, results: 3}, start, list); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.get(listingKey{3, 3}, start.Add(listingAge), list); err != nil {
+	if _, err := l.get(
+		listingKey{sessions: 3, results: 3},
+		start.Add(listingAge),
+		list,
+	); err != nil {
 		t.Fatal(err)
 	}
 	if made != 6 {

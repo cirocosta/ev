@@ -155,6 +155,8 @@ type Scheduler struct {
 	Retry time.Duration
 	// Budget limits the runs of all routines in any hour.
 	Budget int
+	// Policy selects current enablement and hourly budget outside the scheduler lock.
+	Policy func() (enabled bool, budget int)
 	// Now returns the time; nil means time.Now.
 	Now func() time.Time
 	// Report receives errors that no result records, such as a target
@@ -303,8 +305,20 @@ func (s *Scheduler) due(target Target, previous *Result) bool {
 	return since >= max(s.Wait, target.Wait)
 }
 
-// spend takes one run from the budget, if any is left in the last hour.
+// policy reads mutable configuration without holding the scheduler mutex.
+func (s *Scheduler) policy() (bool, int) {
+	if s.Policy != nil {
+		return s.Policy()
+	}
+	return true, s.Budget
+}
+
+// spend takes one run from the current hourly budget.
 func (s *Scheduler) spend() bool {
+	enabled, budget := s.policy()
+	if !enabled {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -315,7 +329,7 @@ func (s *Scheduler) spend() bool {
 		}
 	}
 	s.runs = kept
-	if len(s.runs) >= s.Budget {
+	if len(s.runs) >= budget {
 		return false
 	}
 	s.runs = append(s.runs, now)

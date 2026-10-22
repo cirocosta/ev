@@ -59,6 +59,9 @@ type Deps struct {
 	Memory *memory.Store
 	// AuditGoal judges each chunk of a goal's work; nil refuses goals.
 	AuditGoal GoalAuditor
+	// AuditAvailable checks dynamic decisions availability before taking the session lock.
+	// Nil uses AuditGoal alone.
+	AuditAvailable func() bool
 	// Changed, when set, hears of each event that changes what a session
 	// asks of its reader, by session id and event type. It is called with
 	// the session locked, so it must only take note and return.

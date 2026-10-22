@@ -28,6 +28,8 @@ type ProjectRequest struct {
 	EndpointHash string         `json:"endpoint_hash"`
 	Repository   string         `json:"repository"`
 	Settings     event.Settings `json:"settings"`
+	// ResolveSettings runs only before the first session event is recorded.
+	ResolveSettings func() (event.Settings, error) `json:"-"`
 }
 
 // provisionTimeout bounds one creation attempt, fetch and checkout
@@ -133,6 +135,7 @@ func (m *Manager) initializeProject(
 	defer func() {
 		if err != nil {
 			_ = p.close()
+			result = nil
 		}
 	}()
 
@@ -158,10 +161,15 @@ func (m *Manager) initializeProject(
 		return nil, err
 	}
 
+	settings, err := request.initialSettings()
+	if err != nil {
+		return nil, err
+	}
+
 	err = p.append(event.Event{Type: event.TypeSession, Session: &event.Session{
 		ID:       request.ID,
 		Cwd:      path,
-		Settings: request.Settings,
+		Settings: settings,
 		Workspace: &event.WorkspaceIntent{
 			Materialization: "git-copy-v1",
 			Alias:           request.Alias,
@@ -175,11 +183,7 @@ func (m *Manager) initializeProject(
 			Branch:          "ev/task/" + request.ID,
 		},
 	}})
-	if err != nil {
-		_ = p.close()
-		return nil, err
-	}
-	return p, nil
+	return p, err
 }
 
 func (m *Manager) provision(
@@ -620,4 +624,11 @@ func notifyProject(listeners []chan<- string, message string) {
 		default:
 		}
 	}
+}
+
+func (r ProjectRequest) initialSettings() (event.Settings, error) {
+	if r.ResolveSettings != nil {
+		return r.ResolveSettings()
+	}
+	return r.Settings, nil
 }

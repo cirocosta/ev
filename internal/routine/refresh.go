@@ -28,6 +28,9 @@ func (s *Scheduler) RefreshLabel(ctx context.Context, id string) (event.Label, e
 	if !event.ValidID(id) {
 		return event.Label{}, errors.New("invalid session id")
 	}
+	if enabled, _ := s.policy(); !enabled {
+		return event.Label{}, ErrNoLabels
+	}
 	label := s.labelRoutine()
 	if label == nil {
 		return event.Label{}, ErrNoLabels

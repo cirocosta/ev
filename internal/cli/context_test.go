@@ -43,7 +43,7 @@ func TestContextBudgets(t *testing.T) {
 }
 
 func TestRuntimeContextBudget(t *testing.T) {
-	_, offered := testProviders(t, map[string]string{
+	a, offered := testProviders(t, map[string]string{
 		"models.json": `[{"id":"gpt-6-luna","context_tokens":300000,"auto_compact_tokens":250000}]`,
 	})
 	for _, c := range []struct {
@@ -54,7 +54,7 @@ func TestRuntimeContextBudget(t *testing.T) {
 		{"gpt-6-luna", 300000, 250000},
 	} {
 		t.Run(c.model, func(t *testing.T) {
-			runtime, err := runtimes(offered)(event.Settings{Model: c.model})
+			runtime, err := a.serviceRuntime(offered, event.Settings{Model: c.model})
 			if err != nil {
 				t.Fatal(err)
 			}
