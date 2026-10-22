@@ -1,7 +1,7 @@
 // Package agent runs the model loop of one turn: request a response, run
-// its tool calls in order, record everything, and repeat until the model
-// answers without tool calls. The loop holds no state of its own; its host
-// owns the conversation and persists every message as it is recorded.
+// independent reads together and other tools in order, record everything,
+// and repeat until the model answers without tool calls. The loop holds no
+// state of its own; its host owns and persists the conversation.
 package agent
 
 import (
@@ -208,7 +208,7 @@ type outcome struct {
 // call runs tool calls in batches and records each result in call order.
 func (l *Loop) call(ctx context.Context, h Host, t *turn, calls []llm.ToolCall) error {
 	for len(calls) > 0 {
-		n := batchLen(calls)
+		n := l.batchLen(calls)
 		outcomes := l.batch(ctx, h, calls[:n])
 		t.calls += n
 		if !t.nudged && t.calls >= nudgeAfter && !planned(h.Conversation()) {
@@ -256,42 +256,41 @@ func nudge(outcomes []outcome) bool {
 	return false
 }
 
-// batchLen returns how many calls at the head of calls run together: all
-// consecutive subagent calls, or one call of any other tool.
-func batchLen(calls []llm.ToolCall) int {
-	n := 1
-	if calls[0].Name != tool.SubagentTool {
+// maxParallelReads bounds disk and network work without rejecting extra reads.
+const maxParallelReads = 4
+
+// batchLen takes consecutive opted-in reads, consecutive subagents, or one
+// serial call. Nothing crosses a serial call or a subagent invocation.
+func (l *Loop) batchLen(calls []llm.ToolCall) int {
+	if calls[0].Name == tool.SubagentTool {
+		n := 1
+		for n < len(calls) && calls[n].Name == tool.SubagentTool {
+			n++
+		}
 		return n
 	}
-	for n < len(calls) && calls[n].Name == tool.SubagentTool {
+	if !l.Tools.ParallelRead(calls[0].Name) {
+		return 1
+	}
+	n := 1
+	for n < min(len(calls), maxParallelReads) && l.Tools.ParallelRead(calls[n].Name) {
 		n++
 	}
 	return n
 }
 
-// batch runs calls concurrently, up to tool.MaxSubagents of them; the rest fail
-// without running. Results are recorded by the caller on the loop
-// goroutine, since the host's Record is not safe for concurrent use.
+// batch joins every call before returning. Only subagent overflow fails
+// without running; extra reads wait for the next batch. The caller records
+// results on the loop goroutine, since Record is not safe for concurrent use.
 func (l *Loop) batch(ctx context.Context, h Host, calls []llm.ToolCall) []outcome {
 	outcomes := make([]outcome, len(calls))
 	var wg sync.WaitGroup
 	for i, call := range calls {
-		if i >= tool.MaxSubagents {
+		if call.Name == tool.SubagentTool && i >= tool.MaxSubagents {
 			outcomes[i] = outcome{text: tooManySubagents, failed: true}
 			continue
 		}
-		wg.Go(func() {
-			// only the loop goroutine recovers panics: fail this call alone.
-			defer func() {
-				if v := recover(); v != nil {
-					outcomes[i] = outcome{
-						text:   fmt.Sprintf("the call failed: panic: %v", v),
-						failed: true,
-					}
-				}
-			}()
-			outcomes[i] = l.run(ctx, h, call)
-		})
+		wg.Go(func() { outcomes[i] = l.invoke(ctx, h, call) })
 	}
 	wg.Wait()
 	return outcomes
@@ -329,9 +328,22 @@ func record(ctx context.Context, h Host, calls []llm.ToolCall, outcomes []outcom
 	return ctx.Err()
 }
 
+// invoke contains a worker's panic; the loop goroutine cannot recover it.
+func (l *Loop) invoke(ctx context.Context, h Host, call llm.ToolCall) (o outcome) {
+	defer func() {
+		if v := recover(); v != nil {
+			o = outcome{text: fmt.Sprintf("the call failed: panic: %v", v), failed: true}
+		}
+	}()
+	return l.run(ctx, h, call)
+}
+
 // run asks for approval when call changes state, then runs it with the
 // call described in its context.
 func (l *Loop) run(ctx context.Context, h Host, call llm.ToolCall) outcome {
+	if err := ctx.Err(); err != nil {
+		return outcome{err: err}
+	}
 	if effect := l.Tools.Effect(call); effect != "" {
 		approved, err := h.Approve(ctx, call, effect)
 		if err != nil {
@@ -343,6 +355,10 @@ func (l *Loop) run(ctx context.Context, h Host, call llm.ToolCall) outcome {
 				failed: true,
 			}
 		}
+	}
+	// cancellation may have raced with an approval decision.
+	if err := ctx.Err(); err != nil {
+		return outcome{err: err}
 	}
 	h.Activity("running " + call.Name)
 	start := time.Now()

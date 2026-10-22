@@ -58,6 +58,11 @@ func TestMCPIdentityActivePendingAndBuiltin(t *testing.T) {
 		t.Fatal("identity lookup promoted pending selection")
 	}
 	s.Specs()
+	for _, name := range []string{spec.Name, "mcp_search", "mcp_select_tool"} {
+		if s.ParallelRead(name) {
+			t.Fatalf("MCP tool %q opted into parallel reads", name)
+		}
+	}
 	if got, ok := s.MCPIdentity(
 		spec.Name,
 	); !ok ||

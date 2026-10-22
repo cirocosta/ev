@@ -29,6 +29,7 @@ var errLimit = errors.New("limit reached")
 
 func (f files) glob() Tool {
 	return Tool{
+		ParallelRead: true,
 		Spec: spec("glob_files",
 			"List files whose path matches a glob. * and ? match within one path "+
 				"segment, ** matches any number of segments. A pattern without / "+
@@ -67,6 +68,7 @@ func (f files) glob() Tool {
 
 func (f files) grep() Tool {
 	return Tool{
+		ParallelRead: true,
 		Spec: spec("grep_files",
 			"Search file contents with a regular expression (Go RE2 syntax). "+
 				"include restricts file names with a glob. Results are path:line: text.",

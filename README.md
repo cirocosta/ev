@@ -66,6 +66,16 @@ In a session, `/provider NAME [MODEL]` switches from the next turn on,
 and `/model` lists the models of the session's provider. ev-view's model
 menu shows the models of the session's provider.
 
+Codex and AI Model Router sessions run consecutive independent `read_file`,
+`glob_files`, `grep_files`, `skill`, and `machines` calls in parallel, in
+batches of at most four. Extra reads wait for the next batch. Group independent
+reads in one response to use this concurrency. Results stay in call order.
+Other tools, including writes, shell commands, browser actions, and MCP calls,
+run in order and separate read batches. Subagents keep their separate
+[four-call limit](#subagents). These boundaries order tool invocations; they
+do not stop background commands, children, or other sessions from changing
+shared files.
+
 ### AI Model Router
 
 The machine that runs the ev server needs access to the router's network

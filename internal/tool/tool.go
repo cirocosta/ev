@@ -25,6 +25,10 @@ const maxOutput = 64 << 10
 // Tool is one model-callable tool.
 type Tool struct {
 	Spec llm.ToolSpec
+	// ParallelRead opts into overlapping other reads. It must not change
+	// shared state or depend on another call's result. Approval effects
+	// alone cannot establish this; tools are serial by default.
+	ParallelRead bool
 	// Effect describes what a call changes, for an approval prompt. It is
 	// nil for tools that only read.
 	Effect func(args json.RawMessage) string
@@ -78,6 +82,13 @@ func (s *Set) Specs() []llm.ToolSpec {
 		specs = append(specs, t.Spec)
 	}
 	return append(specs, s.mcpSpecs()...)
+}
+
+// ParallelRead reports whether name can overlap other read calls. Unknown
+// tools and MCP tools stay serial.
+func (s *Set) ParallelRead(name string) bool {
+	t, ok := s.find(name)
+	return ok && t.ParallelRead
 }
 
 // Effect returns what call would change, or "" when it only reads.
