@@ -205,6 +205,7 @@ pub struct Root {
     /// A view that stands in for a session in tests.
     #[cfg(test)]
     probe: Option<gpui::AnyView>,
+    refresh: Option<crate::feed::Refresh>,
     _machines: Task<()>,
 }
 
@@ -227,11 +228,12 @@ impl Root {
     /// draws in the first frame.
     pub fn new(
         open: Option<OpenTarget>,
-        rx: async_channel::Receiver<Result<Vec<MachineSessions>, String>>,
+        feed: crate::feed::Machines,
         cx: &mut Context<Self>,
     ) -> Self {
-        let first = rx.try_recv().ok();
-        let mut root = Self::with_feed(None, rx, Seen::load(), cx);
+        let first = feed.updates.try_recv().ok();
+        let mut root = Self::with_feed(None, feed.updates, Seen::load(), cx);
+        root.refresh = Some(feed.refresh);
         root.open = open.map(|target| match target {
             OpenTarget::Cluster(prefix) => Wanted {
                 machine: None,
@@ -392,6 +394,7 @@ impl Root {
             voice: None,
             #[cfg(test)]
             probe: None,
+            refresh: None,
             _machines: task,
         }
     }
