@@ -14,8 +14,7 @@ use ev_client::{
 };
 use ev_protocol::{TURN_INTERRUPTED, Time};
 use gpui::{
-    Bounds, Context, Div, IntoElement, Pixels, Render, Rgba, Styled, Window, canvas, div,
-    prelude::*, px,
+    Bounds, Context, Div, IntoElement, Pixels, Render, Rgba, Styled, Window, div, prelude::*, px,
 };
 use serde::{Deserialize, Serialize};
 
@@ -102,38 +101,98 @@ pub type Spots = Rc<RefCell<Vec<Spot>>>;
 /// A still dot for `mark`, centered in its slot. A moving dot records
 /// where it is in `spots`, so that `Halos` can animate it without
 /// drawing the sidebar again.
-pub fn dot(mark: Mark, spots: Option<&Spots>) -> Div {
-    let slot = div()
-        .relative()
-        .w(px(SLOT))
-        .h(px(20.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center();
-    let solid = |color: Rgba| div().size(px(DOT)).rounded_full().bg(color);
-    let slot = match mark {
-        Mark::Quiet => return slot,
-        Mark::Unread | Mark::Approval | Mark::Question => slot.child(solid(theme::attention())),
-        Mark::Failed => slot.child(solid(theme::danger())),
-        Mark::Running => slot.child(solid(theme::muted()).opacity(0.6)),
-    };
-    match spots.filter(|_| mark.moves()) {
-        Some(spots) => {
-            let spots = spots.clone();
-            slot.child(
-                canvas(
-                    move |bounds, window, _| {
-                        let clip = window.content_mask().bounds;
-                        spots.borrow_mut().push(Spot { bounds, clip });
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
+pub fn dot(mark: Mark, spots: Option<&Spots>) -> Dot {
+    Dot {
+        mark,
+        spots: spots.filter(|_| mark.moves()).cloned(),
+    }
+}
+
+/// A status dot in its slot, as one element: a slot div holding a dot div
+/// cost every marked row two layout nodes.
+pub struct Dot {
+    mark: Mark,
+    spots: Option<Spots>,
+}
+
+impl IntoElement for Dot {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for Dot {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, ()) {
+        let mut style = gpui::Style::default();
+        style.size.width = px(SLOT).into();
+        style.size.height = px(20.).into();
+        style.flex_shrink = 0.;
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        _: &mut gpui::App,
+    ) {
+        if let Some(spots) = &self.spots {
+            let clip = window.content_mask().bounds;
+            spots.borrow_mut().push(Spot { bounds, clip });
         }
-        None => slot,
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        _: &mut gpui::App,
+    ) {
+        let color: gpui::Hsla = match self.mark {
+            Mark::Quiet => return,
+            Mark::Unread | Mark::Approval | Mark::Question => theme::attention().into(),
+            Mark::Failed => theme::danger().into(),
+            Mark::Running => gpui::Hsla::from(theme::muted()).opacity(0.6),
+        };
+        // centered as the slot's flex layout placed it: each offset in
+        // whole device pixels from the rounded slot.
+        let scale = window.scale_factor();
+        let at = |origin: Pixels, room: f32| {
+            px(((f32::from(origin) + (room - DOT) / 2.) * scale).round() / scale)
+        };
+        let dot = Bounds::new(
+            gpui::point(at(bounds.origin.x, SLOT), at(bounds.origin.y, 20.)),
+            gpui::size(px(DOT), px(DOT)),
+        );
+        let mut quad = gpui::fill(dot, color);
+        quad.corner_radii = px(DOT / 2.).into();
+        window.paint_quad(quad);
     }
 }
 
