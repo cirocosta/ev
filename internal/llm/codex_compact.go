@@ -32,9 +32,9 @@ func (c *Codex) Compact(ctx context.Context, request Request) (Response, error) 
 // its ciphertext runs to several times the reasoning tokens, and counting it
 // would compact long tool loops far too early.
 func (c *Codex) ReplaySize(message Message) int {
-	replay := message.Replay
-	if replay == nil || replay.Model != c.model ||
-		(replay.Provider != "" && replay.Provider != "codex") {
+	replay := c.replay(message)
+	// full generation output is already counted through its text and calls.
+	if replay == nil || replay.Full {
 		return 0
 	}
 	size := 0

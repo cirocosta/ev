@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -21,7 +22,18 @@ func TestForkPrefixIdle(t *testing.T) {
 			Message: &Message{
 				Message: llm.Message{
 					Role:      llm.Assistant,
+					Phase:     "commentary",
 					ToolCalls: []llm.ToolCall{{ID: "call", Name: "shell"}},
+					Replay: &llm.Replay{
+						Provider: "codex",
+						Model:    "test",
+						Full:     true,
+						Items: []json.RawMessage{
+							json.RawMessage(
+								`{"type":"function_call","call_id":"call","name":"shell","arguments":"{}"}`,
+							),
+						},
+					},
 				},
 			},
 		},
@@ -41,6 +53,14 @@ func TestForkPrefixIdle(t *testing.T) {
 	}
 	if source[0].Session.ID != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
 		t.Fatal("source changed")
+	}
+	inherited := state.Messages[0]
+	if inherited.Phase != "commentary" || inherited.Replay == nil || !inherited.Replay.Full {
+		t.Fatalf("lost Codex output across fork: %+v", inherited)
+	}
+	inherited.Replay.Items[0][0] = ' '
+	if source[2].Message.Replay.Items[0][0] != '{' {
+		t.Fatal("fork replay aliases the source")
 	}
 	if _, err := ForkEvents(
 		source,
