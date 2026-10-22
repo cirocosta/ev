@@ -38,7 +38,13 @@ pub(super) struct Item {
 
 impl Item {
     fn new(kind: &'static str, label: String, detail: String, target: Target) -> Self {
-        let key = format!("{label} {detail}").to_lowercase();
+        // lowered in place when ASCII: a palette opens with an item per session.
+        let mut key = format!("{label} {detail}");
+        if key.is_ascii() {
+            key.make_ascii_lowercase();
+        } else {
+            key = key.to_lowercase();
+        }
         Self {
             kind,
             label: label.into(),
