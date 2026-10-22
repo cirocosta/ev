@@ -222,7 +222,12 @@ func (s *codexStream) replay(indices []int, full bool) *Replay {
 	var replay []json.RawMessage
 	for _, index := range indices {
 		item := s.items[index]
-		if item.replay != nil && (full || item.Type == "reasoning") {
+		switch {
+		case item.replay == nil:
+		case full && item.Type == "function_call":
+			// the call's arguments are stored once, in the message's calls.
+			replay = append(replay, withoutArguments(item.replay))
+		case full || item.Type == "reasoning":
 			replay = append(replay, item.replay)
 		}
 	}
@@ -266,4 +271,26 @@ func terminalError(event responseEvent) error {
 		return fmt.Errorf("codex response incomplete: %s", details.Reason)
 	}
 	return fmt.Errorf("codex response ended with %s: %s", event.Type, event.Message)
+}
+
+// withoutArguments drops a function call's arguments, which the message's
+// tool call already holds; the request puts them back. The type leads, so a
+// request finds the calls without reading through other items.
+func withoutArguments(raw json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return raw
+	}
+	delete(fields, "arguments")
+	delete(fields, "type")
+	rest, err := json.Marshal(fields)
+	if err != nil {
+		return raw
+	}
+	out := append(json.RawMessage(nil), callPrefix...)
+	if len(rest) > 2 {
+		out = append(out, ',')
+		out = append(out, rest[1:len(rest)-1]...)
+	}
+	return append(out, '}')
 }

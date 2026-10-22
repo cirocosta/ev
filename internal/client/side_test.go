@@ -93,3 +93,16 @@ func TestSideQuestionUsesItsOwnDeadlineAndDoesNotRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestSideQuestionOnAnOlderServerSaysSo(t *testing.T) {
+	old := httptest.NewServer(http.NotFoundHandler())
+	defer old.Close()
+	c, err := Remote(old.URL, "", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.SideQuestion(t.Context(), event.NewID(), "why?")
+	if err == nil || !strings.Contains(err.Error(), "update it to use /btw") {
+		t.Fatalf("err = %v", err)
+	}
+}

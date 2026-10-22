@@ -335,6 +335,9 @@ func toolStatus(call llm.ToolCall, m *event.Message) (string, string) {
 	if m.Failed {
 		return "failed", red
 	}
+	if m.Skipped {
+		return "skipped: new input", grey
+	}
 	if call.Name != "shell" {
 		return "done", green
 	}

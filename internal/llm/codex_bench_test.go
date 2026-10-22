@@ -83,7 +83,8 @@ func benchmarkCodexHistory(b *testing.B, turns int, full bool) Request {
 				if err != nil {
 					b.Fatal(err)
 				}
-				replay = append(replay, data)
+				// recorded calls leave their arguments to the message.
+				replay = append(replay, withoutArguments(data))
 			}
 		}
 		request.Messages = append(

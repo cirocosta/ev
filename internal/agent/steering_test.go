@@ -52,7 +52,7 @@ func TestSteeringPreservesCompletedMutationAndSkipsLaterWork(t *testing.T) {
 		t.Fatalf("later mutation executed: %v", err)
 	}
 	for i, m := range h.records {
-		if m.Failed != (i > 0) || (m.Run == nil) != (i > 0) {
+		if m.Skipped != (i > 0) || m.Failed || (m.Run == nil) != (i > 0) {
 			t.Fatalf("result %d misreported execution: %+v", i, m)
 		}
 	}
@@ -106,7 +106,7 @@ func TestSteeringStopsReadRefillsAndClosesRemainingCalls(t *testing.T) {
 		t.Fatalf("records = %d, want %d", len(h.records), count+2)
 	}
 	for i, m := range h.records[1 : count+1] {
-		if m.ToolCallID != machineCalls(count)[i].ID || m.Failed != (i >= maxParallelReads) {
+		if m.ToolCallID != machineCalls(count)[i].ID || m.Skipped != (i >= maxParallelReads) {
 			t.Fatalf("result %d = %+v", i, m)
 		}
 	}
