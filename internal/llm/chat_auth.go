@@ -68,8 +68,14 @@ func (a ChatAuth) selected(source, saved string, getenv func(string) string) (st
 	return "", fmt.Errorf("missing %s key; set %s or save a key in %s", a.Label, a.Env, a.File)
 }
 
-// hint tells the user what to do about a rejected request.
-func (a ChatAuth) hint(status int) string {
+// hint tells the user what to do about a rejected request. The message
+// may refine a 403: OpenRouter flags prompts and models, not just keys.
+func (a ChatAuth) hint(status int, message string) string {
+	lower := strings.ToLower(message)
+	if status == 403 &&
+		(strings.Contains(lower, "moderation") || strings.Contains(lower, "flagged")) {
+		return "the request was flagged by moderation; try another model or rephrase the prompt"
+	}
 	switch {
 	case status == 401 || status == 403:
 		if a.File == "" {

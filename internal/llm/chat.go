@@ -167,7 +167,7 @@ func (c *Chat) rejected(response *http.Response) error {
 		return err
 	}
 	fault.provider = c.name
-	fault.hint = c.auth.hint(fault.status)
+	fault.hint = c.auth.hint(fault.status, fault.message)
 	if fault.status == http.StatusBadRequest && !contextLimitCode(fault.code) &&
 		strings.Contains(strings.ToLower(fault.message), "context length") {
 		fault.code = "context_length_exceeded"
