@@ -167,6 +167,35 @@ func TestSlackOAuthRejectSavedRefreshEndpoints(t *testing.T) {
 	}
 }
 
+func TestOAuthRedirectAuthority(t *testing.T) {
+	for _, address := range []string{
+		"http://::1:3118/callback",
+		"http://[127.0.0.1]:3118/callback",
+		"http://[localhost]:3118/callback",
+	} {
+		t.Run(address, func(t *testing.T) {
+			if e := validateRedirectURI(
+				&OAuthConfig{ClientID: "client", RedirectURI: address},
+			); e == nil {
+				t.Fatal("accepted malformed redirect authority")
+			}
+		})
+	}
+	for _, address := range []string{
+		"http://[::1]:3118/callback",
+		"http://127.0.0.1:3118/callback",
+		"http://localhost:3118/callback",
+	} {
+		t.Run(address, func(t *testing.T) {
+			if e := validateRedirectURI(
+				&OAuthConfig{ClientID: "client", RedirectURI: address},
+			); e != nil {
+				t.Fatalf("rejected valid redirect authority: %v", e)
+			}
+		})
+	}
+}
+
 func TestOAuthConfiguredRedirect(t *testing.T) {
 	for _, address := range []string{"https://localhost:3118/callback", "http://evil.test:3118/callback", "http://127.0.0.2:3118/callback", "http://localhost/callback", "http://localhost:0/callback", "http://localhost:3118/callback?x=1", "http://user@localhost:3118/callback", "http://localhost:3118/callback#x"} {
 		if e := validateRedirectURI(
