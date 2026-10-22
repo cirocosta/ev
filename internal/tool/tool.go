@@ -22,13 +22,17 @@ import (
 // maxOutput bounds a tool result; longer results keep their head and tail.
 const maxOutput = 64 << 10
 
+// IndependentRead marks reads with no consumable per-resource state.
+const IndependentRead = "*"
+
 // Tool is one model-callable tool.
 type Tool struct {
 	Spec llm.ToolSpec
-	// ParallelRead opts into overlapping other reads. It must not change
-	// shared state or depend on another call's result. Approval effects
-	// alone cannot establish this; tools are serial by default.
-	ParallelRead bool
+	// ReadKey opts into overlapping reads: IndependentRead for stateless
+	// reads, a resource key for calls that consume that resource's output,
+	// or empty for serial work. Equal resource keys must stay in order.
+	// Approval effects alone never establish safe concurrency.
+	ReadKey func(args json.RawMessage) string
 	// Effect describes what a call changes, for an approval prompt. It is
 	// nil for tools that only read.
 	Effect func(args json.RawMessage) string
@@ -84,12 +88,17 @@ func (s *Set) Specs() []llm.ToolSpec {
 	return append(specs, s.mcpSpecs()...)
 }
 
-// ParallelRead reports whether name can overlap other read calls. Unknown
-// tools and MCP tools stay serial.
-func (s *Set) ParallelRead(name string) bool {
-	t, ok := s.find(name)
-	return ok && t.ParallelRead
+// ReadKey uses the same lookup precedence as execution. Unknown tools and
+// MCP calls stay serial; argument-dependent policies validate before opting in.
+func (s *Set) ReadKey(call llm.ToolCall) string {
+	t, ok := s.find(call.Name)
+	if !ok || t.ReadKey == nil {
+		return ""
+	}
+	return t.ReadKey(call.Arguments)
 }
+
+func independentRead(json.RawMessage) string { return IndependentRead }
 
 // Effect returns what call would change, or "" when it only reads.
 func (s *Set) Effect(call llm.ToolCall) string {

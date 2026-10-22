@@ -232,7 +232,7 @@ func (l *Loop) call(ctx context.Context, h Host, t *turn, calls []llm.ToolCall) 
 }
 
 func (l *Loop) execute(ctx context.Context, h Host, t *turn, calls []llm.ToolCall) (int, error) {
-	if l.Tools.ParallelRead(calls[0].Name) {
+	if l.Tools.ReadKey(calls[0]) != "" {
 		return l.reads(ctx, h, t, calls)
 	}
 	outcomes := l.batch(ctx, h, calls)
@@ -309,14 +309,23 @@ func (l *Loop) batchLen(calls []llm.ToolCall) int {
 		}
 		return n
 	}
-	if !l.Tools.ParallelRead(calls[0].Name) {
-		return 1
+	return l.readBatchLen(calls)
+}
+
+// a poll consumes output. A repeated resource key starts another segment,
+// after all earlier observations have finished and persisted.
+func (l *Loop) readBatchLen(calls []llm.ToolCall) int {
+	seen := make(map[string]bool)
+	for i, call := range calls {
+		key := l.Tools.ReadKey(call)
+		if key == "" || key != tool.IndependentRead && seen[key] {
+			return max(1, i)
+		}
+		if key != tool.IndependentRead {
+			seen[key] = true
+		}
 	}
-	n := 1
-	for n < len(calls) && l.Tools.ParallelRead(calls[n].Name) {
-		n++
-	}
-	return n
+	return len(calls)
 }
 
 // batch joins serial calls or a group of subagent invocations before returning.
