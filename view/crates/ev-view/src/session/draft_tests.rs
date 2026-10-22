@@ -254,3 +254,38 @@ fn initial_draft_transfer_preserves_whitespace(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn draft_search_keys_do_not_reach_the_session_composer(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "hit hit hit");
+    let commands = Rc::new(Cell::new(0));
+    view.update(cx, |view, cx| {
+        let commands = commands.clone();
+        cx.subscribe(&view.editor, move |_, _, event, _| {
+            if matches!(
+                event,
+                crate::editor::EditorEvent::Send
+                    | crate::editor::EditorEvent::Queue
+                    | crate::editor::EditorEvent::Interrupt
+            ) {
+                commands.set(commands.get() + 1);
+            }
+        })
+        .detach();
+    });
+    cx.simulate_keystrokes("ctrl-g");
+    draw(cx);
+    let original = view.read_with(cx, |view, _| view.draft.as_ref().unwrap().view.entity_id());
+    for key in ["enter", "escape", "cmd-enter"] {
+        cx.simulate_input("/hit");
+        cx.simulate_keystrokes(key);
+        draw(cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.draft.as_ref().unwrap().view.entity_id(), original);
+            assert!(!view.dirty_draft(cx));
+            assert_eq!(view.editor.read(cx).text(), "hit hit hit");
+            assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
+        });
+    }
+    assert_eq!(commands.get(), 0);
+}
