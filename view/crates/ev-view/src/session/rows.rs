@@ -90,6 +90,8 @@ pub(super) struct DiffRow {
     pub(super) item: usize,
     pub(super) line: DiffLine,
     pub(super) edge: diff::Edge,
+    /// The call shows inside an open run.
+    pub(super) nested: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -267,14 +269,29 @@ pub(super) struct ToolCache {
     // keys need no SipHash.
     views: RefCell<FxHashMap<(Key, bool, bool), Rc<ToolView>>>,
     diff_lens: RefCell<FxHashMap<(Key, bool), usize>>,
+    failures: RefCell<FxHashMap<Key, bool>>,
     /// Whether each call's diff is within the session directory, worked
     /// out once: every layout of open turns asks again.
     diff_inside: RefCell<FxHashMap<(Key, bool), bool>>,
 }
 
 impl ToolCache {
+    /// Completed calls never change; pending calls must not hide a later failure.
+    pub(super) fn failed(&self, key: Key, tool: &ev_protocol::ToolCallItem) -> bool {
+        if tool.result.is_none() {
+            return false;
+        }
+        *self.failures.borrow_mut().entry(key).or_insert_with(|| {
+            matches!(
+                tools::status(&tool.call, tool.result.as_ref()),
+                tools::Status::Failed(_)
+            )
+        })
+    }
+
     /// Keeps only the entries of calls `keep` accepts.
     pub(super) fn retain(&self, mut keep: impl FnMut(&Key) -> bool) {
+        self.failures.borrow_mut().retain(|key, _| keep(key));
         self.views.borrow_mut().retain(|(key, _, _), _| keep(key));
         self.diff_lens.borrow_mut().retain(|(key, _), _| keep(key));
         self.diff_inside
@@ -283,6 +300,7 @@ impl ToolCache {
     }
 
     pub(super) fn clear(&self) {
+        self.failures.borrow_mut().clear();
         self.views.borrow_mut().clear();
         self.diff_lens.borrow_mut().clear();
         self.diff_inside.borrow_mut().clear();
@@ -312,7 +330,6 @@ const TIMELINE_CHILDREN: usize = 32;
 fn joins_runs(item: &Item) -> bool {
     matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
         && tool.result.as_ref().is_none_or(|r| r.attachments.is_none())
-        && !tools::has_diff(&tool.call, tool.result.as_ref())
         && !tools::writes_memory(&tool.call, tool.result.as_ref()))
         && test_facts(Some(item)).is_none_or(|t| t.totals.failed == 0)
 }
@@ -544,12 +561,13 @@ pub(super) fn rows_with(
                 Step::Nested(e, i) => {
                     rows.push(Row::Nested(e, i));
                     test_rows(turn, folds, (e, i), true, &mut rows);
+                    diff_rows(turn, folds, views, (e, i), cwd, true, &mut rows);
                 }
                 Step::Plan(e, i) => rows.push(Row::Plan(e, i)),
                 Step::Item(e, i) => {
                     rows.push(Row::Item(e, i));
                     test_rows(turn, folds, (e, i), false, &mut rows);
-                    diff_rows(turn, folds, views, (e, i), cwd, &mut rows);
+                    diff_rows(turn, folds, views, (e, i), cwd, false, &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
                         let steps = child_steps(&child.transcript, folds, (e, i));
@@ -622,6 +640,7 @@ fn diff_rows(
     views: &ToolCache,
     (entry, item): (usize, usize),
     cwd: &str,
+    nested: bool,
     rows: &mut Vec<Row>,
 ) {
     let Some(Item::Tool(tool)) = turn.items.get(item) else {
@@ -668,6 +687,7 @@ fn diff_rows(
         Row::Diff(DiffRow {
             entry,
             item,
+            nested,
             line,
             edge: diff::Edge {
                 first: n == 0,
@@ -963,6 +983,64 @@ mod tests {
     use super::*;
     use ev_protocol::Event;
 
+    fn failure_tool() -> ev_protocol::ToolCallItem {
+        let t = Transcript::from_events(&fixture::diff_session(1, 1));
+        let Item::Tool(mut tool) = t.turns().next().unwrap().items[1].clone() else {
+            panic!("edit call")
+        };
+        tool.call.name = "shell".into();
+        let result = tool.result.as_mut().unwrap();
+        result.facts = None;
+        result.text =
+            serde_json::json!({"id": "shell", "exit_code": 7, "output": "large output".repeat(1000)}).to_string();
+        tool
+    }
+
+    #[test]
+    fn failure_cache_waits_for_results_without_building_views_or_diffs() {
+        let mut tool = failure_tool();
+        let result = tool.result.take();
+        let cache = ToolCache::default();
+        let key = Key::top(0, 1);
+        assert!(!cache.failed(key, &tool));
+        assert!(cache.failures.borrow().is_empty());
+        tool.result = result;
+        assert!(cache.failed(key, &tool));
+        assert_eq!(cache.failures.borrow().get(&key), Some(&true));
+        // changing this test input proves a repeat lookup does not parse it again.
+        tool.result.as_mut().unwrap().text = "{}".into();
+        assert!(cache.failed(key, &tool));
+        assert_eq!(cache.failures.borrow().len(), 1);
+        assert!(cache.views.borrow().is_empty());
+        assert!(cache.diff_lens.borrow().is_empty());
+        assert!(cache.diff_inside.borrow().is_empty());
+        cache.retain(|_| false);
+        assert!(cache.failures.borrow().is_empty());
+        assert!(!cache.failed(key, &tool));
+        cache.clear();
+        assert!(cache.failures.borrow().is_empty());
+    }
+
+    #[test]
+    fn failure_cache_preserves_skipped_interrupted_and_exit_status() {
+        for (skipped, interrupted, failed, code, expected) in [
+            (false, false, false, 0, false),
+            (false, false, false, 7, true),
+            (true, false, true, 7, false),
+            (true, true, false, 0, true),
+            (false, false, true, 0, true),
+        ] {
+            let mut tool = failure_tool();
+            let result = tool.result.as_mut().unwrap();
+            result.skipped = skipped;
+            result.interrupted = interrupted;
+            result.failed = failed;
+            result.text =
+                serde_json::json!({"id":"shell","exit_code":code,"output":"out"}).to_string();
+            assert_eq!(ToolCache::default().failed(Key::top(0, 1), &tool), expected);
+        }
+    }
+
     #[test]
     fn mcp_inspection_is_lazy_cached_and_changes_on_result() {
         let events = fixture::mcp_session(64 * 1024, false);
@@ -1094,8 +1172,13 @@ mod tests {
         open_all(&t, &mut folds);
         let views = ToolCache::default();
         let shown = rows_with(&t, &folds, &no_children(), &views, 0);
-        // file changes stand alone, each preview in one box.
-        assert!(!shown.iter().any(|r| matches!(r, Row::Run(..))));
+        assert!(shown.contains(&Row::Run(0, 1)));
+        assert!(!shown.iter().any(|r| matches!(r, Row::Diff(_))));
+        assert!(views.diff_lens.borrow().is_empty());
+        assert!(views.views.borrow().is_empty());
+        assert!(views.diff_inside.borrow().is_empty());
+        folds.runs.insert(Key::top(0, 1));
+        let shown = rows_with(&t, &folds, &no_children(), &views, 0);
         let lines = |rows: &[Row], item: usize| -> Vec<DiffRow> {
             rows.iter()
                 .filter_map(|r| match r {
@@ -1104,15 +1187,16 @@ mod tests {
                 })
                 .collect()
         };
-        let Some(Row::Item(entry, item)) = shown
+        let Some(Row::Nested(entry, item)) = shown
             .iter()
-            .find(|r| matches!(r, Row::Item(_, i) if !lines(&shown, *i).is_empty()))
+            .find(|r| matches!(r, Row::Nested(_, i) if !lines(&shown, *i).is_empty()))
             .copied()
         else {
             panic!("no diff rows: {shown:?}");
         };
         let first = lines(&shown, item);
         assert_eq!(first.len(), 11);
+        assert!(first.iter().all(|row| row.nested));
         assert!(first[0].edge.first && first.last().unwrap().edge.last);
         assert_eq!(first[9].line, DiffLine::Line(9));
         assert_eq!(first[10].line, DiffLine::ShowAll(3 * 24 - 10));
@@ -1122,11 +1206,114 @@ mod tests {
         rows_with(&t, &folds, &no_children(), &views, 0);
         assert_eq!(views.diff_lens.borrow().len(), counted);
         assert!(views.views.borrow().is_empty());
+        folds.full.insert(Key::top(entry, item));
+        assert_eq!(
+            lines(&rows_with(&t, &folds, &no_children(), &views, 0), item).len(),
+            3 * 24
+        );
         folds.calls.insert(Key::top(entry, item));
         assert_eq!(
             lines(&rows_with(&t, &folds, &no_children(), &views, 0), item),
             []
         );
+    }
+
+    #[test]
+    fn mixed_edits_keep_sequence_results_and_boundaries() {
+        let mut t = Transcript::from_events(&fixture::diff_session(3, 1));
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn")
+        };
+        let Item::Tool(mut command) = turn.items[2].clone() else {
+            panic!("tool")
+        };
+        command.call.name = "shell".into();
+        command.call.arguments = serde_json::json!({"command":"pwd"});
+        command.result = None;
+        turn.items[2] = Item::Tool(command);
+        assert_eq!(runs(turn), [(1, 4)]);
+        let mut scratch = Scratch::default();
+        steps(turn, 0, |_| true, &mut scratch);
+        assert_eq!(
+            &scratch.steps[1..5],
+            &[
+                Step::Run(0, 1),
+                Step::Nested(0, 1),
+                Step::Nested(0, 2),
+                Step::Nested(0, 3)
+            ]
+        );
+        let Item::Tool(edit) = &mut turn.items[3] else {
+            panic!("edit")
+        };
+        let result = edit.result.take();
+        assert_eq!(runs(turn), [(1, 4)]);
+        let Item::Tool(edit) = &mut turn.items[3] else {
+            panic!("edit")
+        };
+        edit.result = result;
+        assert_eq!(runs(turn), [(1, 4)]);
+        let Item::Tool(edit) = &mut turn.items[3] else {
+            panic!("edit")
+        };
+        edit.call.name = ASK.into();
+        assert_eq!(runs(turn), [(1, 3)]);
+    }
+
+    #[test]
+    fn edits_preserve_message_memory_attachment_and_child_boundaries() {
+        let t = Transcript::from_events(&fixture::diff_session(3, 1));
+        let turn = t.turns().next().unwrap();
+        let edit = turn.items[1].clone();
+        let Item::Tool(tool) = &edit else {
+            panic!("edit")
+        };
+        let mut memory = tool.clone();
+        memory.call.name = "memory".into();
+        memory.call.arguments = serde_json::json!({"action":"add"});
+        let mut attachment = tool.clone();
+        attachment.result.as_mut().unwrap().attachments = Some(Box::default());
+        let mut child = tool.clone();
+        child.child = Some(ev_protocol::Child {
+            session: "child".into(),
+            machine: "local".into(),
+        });
+        for boundary in [
+            turn.items[0].clone(),
+            Item::Tool(memory),
+            Item::Tool(attachment),
+            Item::Tool(child),
+        ] {
+            let mut turn = turn.clone();
+            turn.items = vec![
+                edit.clone(),
+                edit.clone(),
+                boundary,
+                edit.clone(),
+                edit.clone(),
+            ];
+            assert_eq!(runs(&turn), [(0, 2), (3, 5)]);
+        }
+    }
+
+    #[test]
+    fn child_edits_group_without_eager_inline_diffs() {
+        let t = Transcript::from_events(&fixture::diff_session(3, 1));
+        let call = (2, 3);
+        let mut folds = Folds::default();
+        let collapsed = child_steps(&t, &folds, call);
+        assert!(collapsed.contains(&Step::Run(0, 1)));
+        assert!(!collapsed.iter().any(|s| matches!(s, Step::Nested(..))));
+        folds.runs.insert(Key::child(call, 0, 1));
+        let expanded = child_steps(&t, &folds, call);
+        assert_eq!(
+            expanded
+                .iter()
+                .filter(|s| matches!(s, Step::Nested(..)))
+                .count(),
+            3
+        );
+        assert!(folds.calls.is_empty(), "child output remains opt-in");
     }
 
     fn edited_transcript(cwd: &str, path: &str) -> Transcript {
@@ -1238,6 +1425,7 @@ mod tests {
         };
         let folded = diff_rows(&folds);
         assert_eq!(folded.len(), diff::SHOWN + 1);
+        assert!(folded.iter().all(|row| !row.nested));
         assert_eq!(
             folded.last().unwrap().line,
             DiffLine::ShowAll(8 * 24 - diff::SHOWN)

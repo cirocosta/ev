@@ -1379,7 +1379,7 @@ pub fn run(
     calls: &[&ToolCallItem],
     cwd: &str,
     open: bool,
-    running: bool,
+    (running, failed): (bool, usize),
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let view = view.clone();
@@ -1415,9 +1415,19 @@ pub fn run(
                 .child(tools::activity_run_tally(calls)),
         )
         .children(tests_tally(calls))
-        .children(details(sums(calls)))
     };
-    line.into_any_element()
+    line.when(failed > 0, |line| {
+        line.child(
+            div()
+                .ml_2()
+                .flex_none()
+                .text_xs()
+                .text_color(theme::accent())
+                .child(format!("{failed} failed")),
+        )
+    })
+    .children(details(sums(calls)))
+    .into_any_element()
 }
 
 /// The tests a run ran, such as `, ran 40 tests, 2 failed`, with the
