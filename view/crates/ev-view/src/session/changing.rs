@@ -127,6 +127,7 @@ impl SessionView {
     }
 
     /// The bar needs counts, not the pane's file paths and edit history.
+    /// It counts the children followed now; Changes follows them all.
     pub(super) fn change_totals(&self) -> (u64, u64) {
         if let Some(totals) = *self.changing.totals.borrow() {
             return totals;
