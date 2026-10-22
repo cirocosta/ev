@@ -78,6 +78,13 @@ func run(ctx context.Context, in io.Reader, out io.Writer, deps dependencies) er
 		result: result, encode: encode, limits: deps,
 	}
 	text, err := s.listen(ctx)
+	// a terminal result can win the select while its last preview is pending.
+	// deliver that preview first so the viewer can keep it on failure.
+	if !errors.Is(err, context.Canceled) {
+		if flushErr := updates.flush(encode); flushErr != nil {
+			return flushErr
+		}
+	}
 	return terminal(encode, text, err)
 }
 

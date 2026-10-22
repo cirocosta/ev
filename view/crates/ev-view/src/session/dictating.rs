@@ -231,11 +231,19 @@ impl SessionView {
                 self.dictation = None;
             }
             result => {
-                self.cancel_dictation(cx);
-                self.notice = Some(result.err().map_or_else(
+                let kept = self
+                    .editor
+                    .update(cx, |editor, cx| editor.recover_dictation(generation, cx));
+                self.dictation = None;
+                let error = result.err().map_or_else(
                     || "Dictation ended unexpectedly. Try again.".into(),
                     |error| crate::cards::capitalize(error.trim()),
-                ));
+                );
+                self.notice = Some(if kept {
+                    format!("{error} Captured text kept in the composer; it may be incomplete.")
+                } else {
+                    error
+                });
             }
         }
         self.panes.box_changed();
@@ -518,7 +526,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn error_and_programmatic_replacement_rollback_without_late_overwrite(cx: &mut TestAppContext) {
+    fn error_keeps_preview_and_programmatic_replacement_rejects_late_overwrite(
+        cx: &mut TestAppContext,
+    ) {
         let (view, cx) = session(cx);
         let output = begin(&view, cx);
         view.update(cx, |view, cx| {
@@ -528,13 +538,16 @@ mod tests {
             output.lock().unwrap().terminal =
                 Some(Err("Microphone disconnected. Try again.".into()));
             assert!(!view.dictation_woke(generation, cx));
-            assert_eq!(view.editor.read(cx).text(), "original");
-            assert!(
-                view.notice
-                    .as_ref()
-                    .unwrap()
-                    .contains("Microphone disconnected")
-            );
+            assert_eq!(view.editor.read(cx).text(), "original provisional");
+            assert_eq!(view.editor.read(cx).draft_text(), "original provisional");
+            assert!(!view.editor.read(cx).dictation_is(generation));
+            assert!(view.dictation.is_none());
+            let notice = view.notice.as_ref().unwrap();
+            assert!(notice.contains("Microphone disconnected"));
+            assert!(notice.contains("Captured text kept"));
+            output.lock().unwrap().terminal = Some(Ok("late words".into()));
+            assert!(!view.dictation_woke(generation, cx));
+            assert_eq!(view.editor.read(cx).text(), "original provisional");
         });
         let output = begin(&view, cx);
         view.update(cx, |view, cx| {
@@ -553,6 +566,34 @@ mod tests {
             assert!(!view.dictation_woke(generation, cx));
             assert_eq!(view.editor.read(cx).text(), "failed send\noriginal");
         });
+    }
+
+    #[gpui::test]
+    fn failed_recording_keeps_coalesced_preview_in_every_phase(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        for phase in [Phase::Starting, Phase::Recording, Phase::Finishing] {
+            let output = begin(&view, cx);
+            view.update(cx, |view, cx| {
+                view.dictation.as_mut().unwrap().phase = phase;
+                {
+                    let mut output = output.lock().unwrap();
+                    output.preview = Some(" 世界, keep these words".into());
+                    output.terminal = Some(Err(
+                        "dictation ended before confirmed finalization; try again".into(),
+                    ));
+                }
+                assert!(!view.dictation_woke(view.dictation_generation, cx));
+                assert_eq!(
+                    view.editor.read(cx).text(),
+                    "original 世界, keep these words"
+                );
+                assert_eq!(
+                    view.editor.read(cx).draft_text(),
+                    "original 世界, keep these words"
+                );
+                assert!(view.dictation.is_none());
+            });
+        }
     }
 
     #[gpui::test]

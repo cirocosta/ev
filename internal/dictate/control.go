@@ -148,7 +148,7 @@ func (s *attempt) release(cmd command, timer *time.Timer) error {
 }
 
 func phaseTimeout() error {
-	return errors.New("dictation did not finish in time; your draft is unchanged, try again")
+	return errors.New("dictation did not finish in time; try again")
 }
 
 func (s *attempt) finish(ctx context.Context, result outcome) (string, error) {
