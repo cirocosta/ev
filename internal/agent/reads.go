@@ -35,7 +35,7 @@ func (w *readWindow) admits(count int) bool {
 }
 
 // reads refills freed slots without crossing the segment's serial boundary.
-func (l *Loop) reads(ctx context.Context, h Host, t *turn, calls []llm.ToolCall) error {
+func (l *Loop) reads(ctx context.Context, h Host, t *turn, calls []llm.ToolCall) (int, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() {
@@ -47,7 +47,7 @@ func (l *Loop) reads(ctx context.Context, h Host, t *turn, calls []llm.ToolCall)
 	completed := make(chan readCompletion, maxParallelReads)
 	var w readWindow
 	for {
-		for w.admits(len(calls)) && ctx.Err() == nil {
+		for w.admits(len(calls)) && ctx.Err() == nil && !h.PendingSteer() {
 			index := w.next
 			w.next++
 			w.active++
@@ -56,13 +56,13 @@ func (l *Loop) reads(ctx context.Context, h Host, t *turn, calls []llm.ToolCall)
 			)
 		}
 		if w.active == 0 {
-			return cmp.Or(w.failure, ctx.Err())
+			return w.next, cmp.Or(w.failure, ctx.Err())
 		}
 		result := <-completed
 		w.active--
 		w.slots[result.index%maxOutstandingReads] = readSlot{result.outcome, true}
 		if err := w.retire(h, t, calls); err != nil {
-			return err
+			return w.next, err
 		}
 	}
 }

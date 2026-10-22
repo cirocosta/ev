@@ -60,6 +60,7 @@ func (h *host) Text(string)                 {}
 func (h *host) Thinking()                   {}
 func (h *host) Activity(string)             {}
 func (h *host) Steer() (bool, error)        { return false, nil }
+func (h *host) PendingSteer() bool          { return false }
 func (h *host) Conversation() []llm.Message { return h.messages }
 
 func (h *host) Record(

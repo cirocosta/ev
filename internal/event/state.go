@@ -133,6 +133,16 @@ func (s *State) Queue() []Input {
 	return slices.Clone(s.queue)
 }
 
+// PendingSteer reports pending human steering without copying the input queue.
+func (s *State) PendingSteer() bool {
+	for _, input := range s.queue {
+		if input.Mode == Steer {
+			return true
+		}
+	}
+	return false
+}
+
 // Seen reports whether an input with this id was accepted.
 func (s *State) Seen(id string) bool {
 	return s.seen[id]

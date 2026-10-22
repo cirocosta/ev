@@ -287,6 +287,12 @@ func (t *turn) Record(message event.Message) error {
 	return nil
 }
 
+func (t *turn) PendingSteer() bool {
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	return t.s.state.PendingSteer()
+}
+
 func (t *turn) Steer() (bool, error) {
 	t.s.mu.Lock()
 	defer t.s.mu.Unlock()
