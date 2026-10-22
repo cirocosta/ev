@@ -243,8 +243,15 @@ record unavailable checks explicitly rather than inferring success from Linux.
   including local parents with remote children; unchanged listings keep the feed.
 - The failing review regressions now pass. `make fmt check test` and native macOS
   `make view-check view-test` pass: 1,203 Rust tests passed, zero failed, two ignored.
-  Independent follow-up reviews found no remaining blockers.
+  Independent follow-up reviews found no remaining functional blockers.
 - The scratch-installed CLI recovered an attached terminal after a forced master
   outage both through an isolated local sshd and from Linux to an isolated Mac
   worker. Fresh listings also succeeded; all scratch daemons were stopped. No
   provider-backed turn or production installation/settings change was needed.
+- Full native scratch installation of ev and ev-view passed. The subsequent
+  138-case `make view-perf` run was not green: six instruction gates and the
+  `timeline.open` allocation gate failed; 115 timing cases were unverified at
+  load 25.40. No baseline was changed. A focused original-head (`b22ec0d`) control
+  also failed the window, sidebar-first-frame, and memory-page-first-frame
+  instruction gates. This does not clear the remaining failures; hold merge until
+  a quiet performance run and the count-gate investigation are complete.
