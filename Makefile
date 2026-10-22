@@ -66,12 +66,14 @@ view-test:
 # the system's. run it after every change under view/ and paste the
 # table into the pr.
 view-perf:
-	cd view && cargo build --release -p ev-view --features perf && ./target/release/ev-view perf
+	cd view && cargo build --release -p ev-view --features perf
+	"$(VIEW_TARGET)/release/ev-view" perf
 
 # view-perf-baseline rewrites view/perf-baseline.json from this machine;
 # commit it with the reason the numbers changed.
 view-perf-baseline:
-	cd view && cargo build --release -p ev-view --features perf && ./target/release/ev-view perf --write-baseline
+	cd view && cargo build --release -p ev-view --features perf
+	"$(VIEW_TARGET)/release/ev-view" perf --write-baseline
 
 # local ad-hoc signed packaging; no publication or notarization.
 MACOS_VERSION ?= 0.1.0
