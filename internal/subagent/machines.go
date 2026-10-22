@@ -45,9 +45,11 @@ func describe(b *strings.Builder, m server.Machine) {
 func facts(m server.Machine) string {
 	h := m.Host
 	switch {
+	case m.Diagnostic != "":
+		return m.Diagnostic
 	case !m.Online:
 		return "offline"
-	case h == nil && (m.Self || m.URL != ""):
+	case h == nil && (m.Self || m.URL != "" || m.Unix != ""):
 		return "no host facts"
 	case h == nil && m.OS == "":
 		return "no ev server of this version"

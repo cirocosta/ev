@@ -45,6 +45,8 @@ const (
 
 // Config configures a handler.
 type Config struct {
+	// Workers returns host-local SSH discovery; never used for peer routing or memory sync.
+	Workers         func() []Machine
 	MCPDir          string
 	MCPGetenv       func(string) string
 	Sessions        *session.Manager

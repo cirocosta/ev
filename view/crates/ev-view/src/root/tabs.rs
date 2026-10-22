@@ -209,7 +209,7 @@ impl Root {
 
     pub(super) fn select_tab(&mut self, key: &Key, cx: &mut Context<Self>) {
         if let Some(client) = self.client_for(&key.0) {
-            self.navigate_session(key.0.clone(), key.1.clone(), client, cx);
+            self.navigate_session(key.0.clone(), key.1.clone(), &client, cx);
         }
     }
 
@@ -571,7 +571,7 @@ mod tests {
         let other = ("mac".into(), format!("{:032x}", 6));
         release.send(()).unwrap();
         root.update(&mut cx, |root, cx| {
-            root.ensure_tab(source_key.clone(), crate::bench_client(), cx);
+            root.ensure_tab(source_key.clone(), &crate::bench_client(), cx);
             root.select_tab(&source_key, cx);
             root.session.as_ref().unwrap().update(cx, |view, cx| {
                 view.set_fork_client(client);
@@ -769,7 +769,7 @@ mod tests {
             assert!(root.composer_focus.is_none());
             // the same id on another machine is a different conversation.
             let client = root.client("mac").unwrap();
-            root.ensure_tab(("peer".into(), "new".into()), client, cx);
+            root.ensure_tab(("peer".into(), "new".into()), &client, cx);
             assert_eq!(root.tabs.len(), 4);
         });
     }

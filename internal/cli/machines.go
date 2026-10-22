@@ -14,10 +14,10 @@ import (
 func (a *app) servers(machines []server.Machine) []target {
 	var targets []target
 	for _, m := range machines {
-		if m.URL == "" {
+		if m.URL == "" && m.Unix == "" {
 			continue
 		}
-		if c, err := client.Remote(m.URL, "", a.clientID); err == nil {
+		if c, err := client.Machine(m, a.clientID); err == nil {
 			targets = append(targets, target{client: c, name: m.Name})
 		}
 	}
@@ -67,7 +67,9 @@ func hostColumns(h *server.Host) string {
 // serves says whether a machine runs ev.
 func serves(m server.Machine) string {
 	switch {
-	case m.Self || m.URL != "":
+	case m.Diagnostic != "":
+		return m.Diagnostic
+	case m.Self || (m.URL != "" || m.Unix != ""):
 		return "yes"
 	case !m.Online:
 		return "offline"

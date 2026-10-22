@@ -221,7 +221,7 @@ pub struct SessionView {
     /// The facts the session met and its own, shown in the inspector,
     /// with the subscriptions to its requests.
     memory: Option<(Entity<memory::MemoryPanel>, [Subscription; 2])>,
-    _follow: Task<()>,
+    follow_task: Task<()>,
     _editor: [Subscription; 2],
     _question: [Subscription; 2],
     /// Redraws when the inspector is resized or hidden.
@@ -326,7 +326,7 @@ impl SessionView {
         let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
         let changing = changing::Changing::new(cx);
         let attaching = attaching::Attaching::new(cx);
-        let steering = Steering::new(client.clone(), id.clone(), cx);
+        let steering = Steering::new(cx);
         Self::fetch_models(client.clone(), 0, cx);
         Self::fetch_goal_support(client.clone(), 0, cx);
         Self::fetch_verdicts(client.clone(), id.clone(), cx);
@@ -397,7 +397,7 @@ impl SessionView {
             slash: Slash::default(),
             trail: Trail::default(),
             crumbs_open: None,
-            _follow: Self::follow(rx, cx),
+            follow_task: Self::follow(rx, cx),
             _editor: editor_events,
             _question: question_events,
             _panes: cx.observe_global::<crate::layout::Panes>(|_, cx| cx.notify()),

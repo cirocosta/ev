@@ -476,7 +476,7 @@ impl Root {
             PaletteEvent::Close => self.focus_composer(cx),
             PaletteEvent::Run(Target::Session(key)) => {
                 if let Some(client) = self.client_for(&key.0) {
-                    self.navigate_session(key.0.clone(), key.1.clone(), client, cx);
+                    self.navigate_session(key.0.clone(), key.1.clone(), &client, cx);
                     self.focus_composer(cx);
                 }
             }

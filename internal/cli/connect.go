@@ -46,6 +46,9 @@ func (a *app) connect(ctx context.Context, o *options) (target, error) {
 		c, err := a.local(ctx)
 		return target{client: c}, err
 	}
+	if strings.HasPrefix(strings.ToLower(o.remote), "ssh:") {
+		return a.tailnetTarget(ctx, o.remote)
+	}
 	file, err := a.paths.loadRemotes()
 	if err != nil {
 		return target{}, err
@@ -86,13 +89,13 @@ func (a *app) tailnetTarget(ctx context.Context, name string) (target, error) {
 	switch m := machines[i]; {
 	case m.Self:
 		return target{client: local}, nil
-	case m.URL == "":
+	case m.URL == "" && m.Unix == "":
 		return target{}, fmt.Errorf(
 			"%s runs no ev server; run any ev command there to start one",
 			m.Name,
 		)
 	default:
-		c, err := client.Remote(m.URL, "", a.clientID)
+		c, err := client.Machine(m, a.clientID)
 		return target{client: c, name: m.Name}, err
 	}
 }

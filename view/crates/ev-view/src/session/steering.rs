@@ -25,7 +25,7 @@ pub(super) struct Steering {
 }
 
 impl Steering {
-    pub(super) fn new(client: Client, session: String, cx: &mut Context<SessionView>) -> Self {
+    pub(super) fn new(cx: &mut Context<SessionView>) -> Self {
         let (jobs, rx) = async_channel::unbounded();
         Self {
             controller: String::new(),
@@ -34,7 +34,7 @@ impl Steering {
             deciding: None,
             discarding: std::collections::HashSet::default(),
             jobs,
-            _worker: SessionView::worker(rx, client, session, cx),
+            _worker: SessionView::worker(rx, cx),
         }
     }
 
@@ -109,18 +109,14 @@ impl SessionView {
     }
 
     /// Takes queued calls in order and applies each result.
-    fn worker(
-        rx: async_channel::Receiver<Job>,
-        client: Client,
-        session: String,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
+    fn worker(rx: async_channel::Receiver<Job>, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             while let Ok(job) = rx.recv().await {
-                let Ok(frames) = this.read_with(cx, |view, _| view.steering.frames) else {
+                let Ok((frames, client, session)) = this.read_with(cx, |view, _| {
+                    (view.steering.frames, view.client.clone(), view.id.clone())
+                }) else {
                     return;
                 };
-                let (client, session) = (client.clone(), session.clone());
                 let Job { claim, call, done } = job;
                 let result = cx
                     .background_executor()
