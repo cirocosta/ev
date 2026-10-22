@@ -7,6 +7,7 @@ pub(super) struct Transaction {
     selected: Range<usize>,
     reversed: bool,
     provisional: Range<usize>,
+    has_speech: bool,
 }
 
 impl Editor {
@@ -23,6 +24,7 @@ impl Editor {
             selected: self.selected.clone(),
             reversed: self.reversed,
             provisional: self.selected.clone(),
+            has_speech: false,
         });
         self.selecting = false;
         self.suggesting = false;
@@ -68,6 +70,7 @@ impl Editor {
         self.text
             .replace_range(transaction.provisional.clone(), &words);
         transaction.provisional.end = start + words.len();
+        transaction.has_speech = !text.trim().is_empty();
         self.selected = transaction.provisional.end..transaction.provisional.end;
         self.reversed = false;
         self.revision += 1;
@@ -85,6 +88,25 @@ impl Editor {
         self.preview_dictation(generation, text, cx);
         self.dictation = None;
         cx.notify();
+    }
+
+    /// Keeps captured speech editable after a failure, never as sent input.
+    /// Without speech, restore the selection instead of deleting its text.
+    pub fn recover_dictation(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+        let Some(transaction) = self
+            .dictation
+            .as_ref()
+            .filter(|t| t.generation == generation)
+        else {
+            return false;
+        };
+        if !transaction.has_speech {
+            self.cancel_dictation(cx);
+            return false;
+        }
+        self.dictation = None;
+        cx.notify();
+        true
     }
 
     pub fn cancel_dictation(&mut self, cx: &mut Context<Self>) {
@@ -136,6 +158,57 @@ mod tests {
             editor.finish_dictation(2, "", cx);
             assert_eq!(editor.selected, 1..5);
             assert!(editor.reversed);
+            editor
+        });
+    }
+
+    #[test]
+    fn failure_keeps_unicode_preview_editable_and_rejects_stale_updates() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let mut editor = Editor::new("", cx);
+            editor.set_text("a\u{1f600} cafe\u{301}!", cx);
+            editor.selected = 1..5;
+            editor.reversed = true;
+            assert!(editor.begin_dictation(2, cx));
+            editor.preview_dictation(2, "世界", cx);
+            assert!(!editor.recover_dictation(1, cx));
+            assert!(editor.dictation_is(2));
+            assert!(editor.recover_dictation(2, cx));
+            assert_eq!(editor.text(), "a 世界 cafe\u{301}!");
+            assert_eq!(editor.draft_text(), editor.text());
+            assert!(editor.provisional_range().is_none());
+            assert_eq!(editor.selected, 8..8);
+            editor.move_to(0, cx);
+            assert_eq!(editor.selected, 0..0, "recovery unlocks editing");
+            editor.preview_dictation(2, "late", cx);
+            editor.finish_dictation(2, "late final", cx);
+            assert_eq!(editor.text(), "a 世界 cafe\u{301}!");
+            editor
+        });
+    }
+
+    #[test]
+    fn failure_without_current_speech_restores_original_selection() {
+        let mut cx = gpui::TestAppContext::single();
+        cx.new(|cx| {
+            let mut editor = Editor::new("", cx);
+            for preview in [None, Some(""), Some(" \n ")] {
+                editor.set_text("a\u{1f600} cafe\u{301}!", cx);
+                editor.selected = 1..5;
+                editor.reversed = true;
+                assert!(editor.begin_dictation(1, cx));
+                if let Some(text) = preview {
+                    // an empty revision can retract earlier recognized speech.
+                    editor.preview_dictation(1, "earlier words", cx);
+                    editor.preview_dictation(1, text, cx);
+                }
+                assert!(!editor.recover_dictation(1, cx));
+                assert_eq!(editor.text(), "a\u{1f600} cafe\u{301}!");
+                assert_eq!(editor.selected, 1..5);
+                assert!(editor.reversed);
+                assert!(editor.provisional_range().is_none());
+            }
             editor
         });
     }

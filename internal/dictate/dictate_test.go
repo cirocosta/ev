@@ -188,6 +188,112 @@ func TestFailureNeverCommitsRecoveryText(t *testing.T) {
 	}
 }
 
+func TestFailureDeliversLatestPreviewBeforeError(t *testing.T) {
+	for range 32 {
+		f := newFakeCapture()
+		deps := depsFor(f)
+		deps.stream = func(_ context.Context, _ <-chan transcription.Audio, preview func(string)) (string, error) {
+			preview("captured words")
+			return "captured words", errors.New("stream failed")
+		}
+		h := startHarness(t, deps)
+		if h.next(t).Type != "ready" {
+			t.Fatal("not ready")
+		}
+		var text string
+		for {
+			e := h.next(t)
+			if e.Type == "preview" {
+				text = e.Text
+			}
+			if e.Type == "error" {
+				if text != "captured words" {
+					t.Fatalf("lost pending preview before error: %q", text)
+				}
+				break
+			}
+		}
+		h.wait(t)
+	}
+}
+
+type captureErrorHook struct {
+	*fakeCapture
+	err func() error
+}
+
+func (c captureErrorHook) Err() error { return c.err() }
+
+type eventWriterFunc func([]byte) (int, error)
+
+func (f eventWriterFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestPendingPreviewAtCaptureErrorBoundary(t *testing.T) {
+	writeErr := errors.New("preview output failed")
+	for _, tc := range []struct {
+		name       string
+		captureErr error
+		writeErr   error
+		wantTypes  string
+	}{
+		{"capture failure", errors.New("capture failed"), nil, "ready,preview,error"},
+		{"canceled", context.Canceled, nil, "ready"},
+		{"output failure", errors.New("capture failed"), writeErr, "ready,preview"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeCapture()
+			deps := depsFor(f)
+			callbacks := make(chan func(string), 1)
+			deps.stream = func(ctx context.Context, _ <-chan transcription.Audio, preview func(string)) (string, error) {
+				callbacks <- preview
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			deps.open = func() (audio.Capture, error) {
+				close(f.failure)
+				return captureErrorHook{f, func() error {
+					// queue only as listen returns, so its update select cannot
+					// consume the preview before the final flush under test.
+					preview := <-callbacks
+					preview("older words")
+					preview("captured words")
+					return tc.captureErr
+				}}, nil
+			}
+			var types []string
+			out := eventWriterFunc(func(p []byte) (int, error) {
+				var e event
+				if err := json.Unmarshal(p, &e); err != nil {
+					t.Fatal(err)
+				}
+				types = append(types, e.Type)
+				if e.Type == "preview" {
+					if e.Text != "captured words" {
+						t.Fatalf("preview = %q", e.Text)
+					}
+					if tc.writeErr != nil {
+						return 0, tc.writeErr
+					}
+				}
+				if e.Type == "error" && !strings.Contains(e.Error, tc.captureErr.Error()) {
+					t.Fatalf("error event = %+v", e)
+				}
+				return len(p), nil
+			})
+			in, control := io.Pipe()
+			defer func() { _ = in.Close(); _ = control.Close() }()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := run(ctx, in, out, deps); !errors.Is(err, tc.writeErr) {
+				t.Fatalf("run error = %v, want %v", err, tc.writeErr)
+			}
+			if got := strings.Join(types, ","); got != tc.wantTypes {
+				t.Fatalf("events = %s, want %s", got, tc.wantTypes)
+			}
+		})
+	}
+}
+
 func TestCancelOrEOFKeepsDraftAndStopsCapture(t *testing.T) {
 	for _, cancel := range []string{"cancel", "eof", "context"} {
 		t.Run(cancel, func(t *testing.T) {
