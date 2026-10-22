@@ -628,7 +628,7 @@ where
 }
 
 /// One model call: when it started, how long it took, and its tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct ModelCall {
     pub start: Time,
     #[serde(default)]
@@ -991,7 +991,7 @@ pub struct Reply {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct TurnEnd {
     #[serde(default)]
     pub reason: EndReason,
@@ -1018,14 +1018,16 @@ pub enum EndReason {
 }
 
 /// Tokens of one model call or of several; the cached input and the
-/// reasoning are parts of the input and output, when servers say.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+/// reasoning are parts of the input and output, when servers say. The
+/// cost is in US dollars, when the provider reports it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Usage {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cached_input_tokens: i64,
     pub reasoning_tokens: i64,
+    pub cost_usd: f64,
 }
 
 impl Usage {
@@ -1034,6 +1036,7 @@ impl Usage {
         self.output_tokens += other.output_tokens;
         self.cached_input_tokens += other.cached_input_tokens;
         self.reasoning_tokens += other.reasoning_tokens;
+        self.cost_usd += other.cost_usd;
     }
 
     pub fn total(&self) -> i64 {
@@ -1044,7 +1047,7 @@ impl Usage {
 /// Replaces the messages before `start` with `summary` in the model's
 /// context; the log keeps them. Newer servers time the summarizing call
 /// and estimate the context's tokens before and after.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Compact {
     pub summary: String,
     pub start: usize,
@@ -1419,6 +1422,17 @@ pub struct WorkspaceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_adds_reported_costs() {
+        let mut total: Usage = serde_json::from_str(
+            r#"{"input_tokens":164,"output_tokens":14,"cost_usd":0.000014936}"#,
+        )
+        .unwrap();
+        total.add(serde_json::from_str(r#"{"input_tokens":10,"output_tokens":2}"#).unwrap());
+        assert_eq!((total.input_tokens, total.output_tokens), (174, 16));
+        assert!((total.cost_usd - 0.000_014_936).abs() < 1e-12);
+    }
 
     /// The fast path must decode every time as chrono does, and leave
     /// every text it does not take to chrono.

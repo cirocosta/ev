@@ -481,12 +481,16 @@ fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
     // the turns and tokens, once in a line under the bar.
     let turns = d.transcript.turns().count();
     if turns > 0 {
-        rows.push(note(format!(
+        let mut line = format!(
             "{turns} {} · {} in · {} out",
             if turns == 1 { "turn" } else { "turns" },
             theme::tokens(s.usage.input_tokens),
             theme::tokens(s.usage.output_tokens)
-        )));
+        );
+        if let Some(cost) = theme::cost(s.usage.cost_usd) {
+            line = format!("{line} · {cost}");
+        }
+        rows.push(note(line));
     }
     rows
 }

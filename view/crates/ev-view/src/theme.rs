@@ -292,6 +292,16 @@ pub fn ago(time: Time, now: Time) -> String {
     }
 }
 
+/// A provider-reported cost: `$0.0042`, `$1.27`; none when unreported.
+pub fn cost(usd: f64) -> Option<String> {
+    match usd {
+        x if x.is_nan() || x <= 0. => None,
+        x if x < 0.0001 => Some("<$0.0001".into()),
+        x if x < 1. => Some(format!("${x:.4}")),
+        x => Some(format!("${x:.2}")),
+    }
+}
+
 /// A token count in the fewest characters: `840`, `12.5k`, `2.0M`.
 #[allow(clippy::cast_precision_loss)] // counts are shown with one decimal
 pub fn tokens(count: i64) -> String {
@@ -339,5 +349,9 @@ mod tests {
         assert_eq!(bytes(840), "840 B");
         assert_eq!(bytes(12 * 1024 + 5), "12 KB");
         assert_eq!(bytes(3_565_158), "3.4 MB");
+        assert_eq!(cost(0.), None);
+        assert_eq!(cost(0.000_002_8).as_deref(), Some("<$0.0001"));
+        assert_eq!(cost(0.004_21).as_deref(), Some("$0.0042"));
+        assert_eq!(cost(1.266).as_deref(), Some("$1.27"));
     }
 }

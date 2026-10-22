@@ -436,6 +436,7 @@ fn provider_label(provider: &str) -> &str {
     match provider {
         "codex" => "Codex",
         "ai-model-router" => "AI Model Router",
+        "openrouter" => "OpenRouter",
         "claude" => "Claude",
         other => other,
     }
