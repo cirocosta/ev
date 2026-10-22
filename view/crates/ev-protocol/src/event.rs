@@ -101,6 +101,7 @@ pub const TYPE_CLOSE: &str = "close";
 pub const TYPE_SETTINGS: &str = "settings";
 pub const TYPE_PLANNING: &str = "planning";
 pub const TYPE_META: &str = "meta";
+pub const TYPE_OBSERVATION: &str = "observation";
 pub const TYPE_FILE_EDIT: &str = "file.edit";
 pub const TYPE_MEMORY: &str = "memory";
 /// A voice attachment started or ended, or a final line was spoken.
@@ -185,6 +186,8 @@ pub struct Event {
     #[serde(default)]
     pub meta: Option<Box<MetaChange>>,
     #[serde(default)]
+    pub observation: Option<Box<Observation>>,
+    #[serde(default)]
     pub goal: Option<Box<crate::GoalChange>>,
     #[serde(default)]
     pub planning: Option<Box<Planning>>,
@@ -237,6 +240,8 @@ pub struct Session {
     /// Set on a subagent's session (API 4 and later).
     #[serde(default)]
     pub parent: Option<Parent>,
+    #[serde(default)]
+    pub companion: Option<Companion>,
     /// The skill catalog discovered when the session started; a managed
     /// session's comes with `workspace_ready` instead.
     #[serde(default)]
@@ -1529,4 +1534,68 @@ pub struct Planning {
 pub struct PlanningState {
     pub enabled: bool,
     pub path: String,
+}
+
+/// A session described in a few words by a routine that reads its log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Label {
+    #[serde(default)]
+    pub title: String,
+    /// What the session is for, in a sentence or two; empty from older
+    /// servers.
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub summary: String,
+    /// One of `working`, `waiting`, `done`, `blocked`.
+    #[serde(default)]
+    pub state: String,
+    /// What is left to do; empty when nothing is.
+    #[serde(default)]
+    pub next: String,
+    #[serde(default)]
+    pub timeline: Vec<Milestone>,
+    /// The source prefix covered by accepted observations.
+    #[serde(default)]
+    pub through: u64,
+}
+
+/// A durable sidebar milestone linked to a recorded source event.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Milestone {
+    pub id: String,
+    pub seq: u64,
+    pub time: Time,
+    pub title: String,
+    pub detail: String,
+}
+
+/// An immutable observer relationship, separate from task delegation.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Companion {
+    pub root: String,
+}
+
+/// One atomic publication; milestone identities are upserted, not replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Observation {
+    pub companion: String,
+    pub exchange: String,
+    pub base: u64,
+    pub through: u64,
+    pub label: Label,
+    #[serde(default)]
+    pub milestones: Vec<Milestone>,
+}
+
+/// the host-derived observer identity matches Go's `CompanionID`.
+pub fn companion_id(root: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(format!("ev companion\0{root}"));
+    let mut id = String::with_capacity(32);
+    for byte in &digest[..16] {
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
 }

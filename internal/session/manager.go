@@ -68,7 +68,9 @@ type Deps struct {
 // Manager owns the sessions of a server. Sessions load from disk on first
 // use and stay loaded until shutdown.
 type Manager struct {
-	deps *Deps
+	companionLocks sync.Map
+	companions     sync.Map
+	deps           *Deps
 	// started is when the manager started; recovery writes after it.
 	started time.Time
 	cache   activityCache
@@ -392,19 +394,9 @@ func (m *Manager) load(id string) (*Session, error) {
 			return nil, fmt.Errorf("session %s: %w", id, err)
 		}
 	}
-	if state.Delete != nil {
+	if err := ordinaryLoadedState(state); err != nil {
 		_ = j.close()
-		return nil, ErrClosed
-	}
-	if !state.Runnable() {
-		_ = j.close()
-		return nil, ErrProvisioning
-	}
-	if state.Session.Workspace != nil || state.Session.Discovery != nil {
-		_ = j.close()
-		return nil, errors.New(
-			"managed sessions must be recovered through the managed runtime gate",
-		)
+		return nil, err
 	}
 	s := newSession(m.deps, j, state.Session.Cwd, os.Environ(), state.Session.Parent, "")
 	s.blobs = newBlobs(m.blobDir(id))
@@ -590,6 +582,7 @@ func (m *Manager) Shutdown() error {
 		})
 	}
 	wg.Wait()
+	m.closeCompanions()
 	return errs
 }
 
@@ -624,4 +617,22 @@ func (m *Manager) creationDiscovery(
 	}
 
 	return discovery, instructions, catalog, nil
+}
+
+func ordinaryLoadedState(state event.State) error {
+	if state.Session.Companion != nil {
+		return ErrNotFound
+	}
+	if state.Delete != nil {
+		return ErrClosed
+	}
+	if !state.Runnable() {
+		return ErrProvisioning
+	}
+	if state.Session.Workspace != nil || state.Session.Discovery != nil {
+		return errors.New(
+			"managed sessions must be recovered through the managed runtime gate",
+		)
+	}
+	return nil
 }

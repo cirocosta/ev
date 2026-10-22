@@ -105,6 +105,8 @@ func normalProvider(name string) string {
 // object of ~/.ev/settings.json and EV_ROUTINES=off.
 type routines struct {
 	Off bool `json:"off"`
+	// Provider runs native tool-free completions; empty preserves Codex.
+	Provider string `json:"provider"`
 	// Model runs routines; a cheap one does.
 	Model string `json:"model"`
 	// Budget limits the runs of all routines in an hour.

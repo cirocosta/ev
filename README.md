@@ -142,8 +142,10 @@ Unknown models use a 128000-token context window and allow image input.
 Known text-only models receive an explicit image-omission note. Image
 requests keep the latest eight attachments, as Codex does. Model availability
 and capability metadata can change; update the local catalog when needed.
-Background labeling, memory consolidation, and voice still use Codex.
-Subagents and scheduled routines use the executing server's default provider.
+Background companions and memory consolidation default to Codex; set
+`routines.provider` to `ai-model-router` to use this API for them too.
+Voice still uses Codex. Subagents and scheduled user routines use the
+executing server's default provider.
 
 ### OpenRouter
 
@@ -843,14 +845,37 @@ can also add, edit, move, and forget facts. To turn memory off, set
 
 ## Routines
 
-The server labels your sessions as they run: a cheap model
-(`gpt-6-luna`) reads each session, new or changed, and writes a short
-title, a description, a summary, a state (working, waiting, done, or
-blocked), and the next step. ev-view shows them in the sidebar and the
-inspector. It is at most 60 model calls an hour by default; set
+Each ordinary root conversation has a persistent, tool-free companion
+session. A cheap model (`gpt-6-luna` by default) follows new recorded activity
+in bounded consecutive batches, continuing its own conversation rather than
+re-reading the whole root. Its stable request prefix supports provider caching;
+actual cache hits depend on the provider. Occasional durable context boundaries
+keep the companion's model context bounded.
+
+The companion maintains a title, goal, summary, next step, and evidence-linked
+milestones. In ev-view's inspector, **Goal**, **Summary**, and **Timeline** keep
+purpose, current progress, and history distinct. Human-edited metadata wins over
+generated wording. The timeline shows the four newest milestones; expand it
+for earlier ones, or click a milestone to jump to its recorded source. When
+new activity is not summarized yet, a quiet note makes that coverage gap clear.
+These are AI-generated observations, not an audit or a replacement for actual turn,
+approval, or test status.
+
+Accepted updates and source coverage live together in the root's event log.
+Companion conversations have separate journals and cache identities; they cannot
+run tools, change the workspace, or send messages to the working agent. An
+unchanged refresh makes no model call. After restart, already recorded replies
+can be published without generating them again. Forks start independent
+observations; archiving stops observation and deletion removes the companion.
+
+The existing routine scheduler debounces activity and allows at most 60 model
+calls an hour by default, including manual refreshes. Set
 `"routines": {"off": true}` in `~/.ev/settings.json`, or `EV_ROUTINES=off`,
-to stop it, and `"model"` or `"budget"` in the same object (or
-`EV_ROUTINE_MODEL`) to change it.
+to stop it. In the same object, `"model"` (or `EV_ROUTINE_MODEL`) and `"budget"`
+change the model and hourly allowance. `"provider"` selects `codex` (default),
+`ai-model-router`, or `openrouter`; external agent CLIs cannot run companions.
+Memory consolidation shares these routine settings. For a local deterministic
+end-to-end demo, see [the companion verification guide](docs/companion-demo.md).
 
 Your own routines are prompts that run on a schedule, each as a session
 of its own: hourly, daily, on weekdays, weekly, every N minutes (at least
@@ -935,8 +960,9 @@ A server without Jev refuses goals.
 
 ev keeps its state in `$EV_STATE` (default `~/.local/state/ev`): the local
 socket, the server lock and log, the server token, the remotes, one log
-per session in `sessions/`, the results of routines in `routines/`, your
-routines in `routines.json`, notifications in `notifications.json`, and
+per session in `sessions/`, companion journals in `sessions/companions/`,
+the results of routines in `routines/`, your routines in `routines.json`,
+notifications in `notifications.json`, and
 the machine and project facts in `memory/`. Configured projects also use
 `managed/` on the executing server and `project-requests/` on the CLI
 client (see [Configured projects](#configured-projects)). ev-view keeps its own files

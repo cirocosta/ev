@@ -99,7 +99,7 @@ func (b *forkBuilder) append(e Event) error {
 
 func retainForkEvent(e Event, removed map[string]bool) bool {
 	switch e.Type {
-	case TypePlanning, TypeGoal,
+	case TypeObservation, TypeCompanionExchange, TypeCompanionBoundary, TypePlanning, TypeGoal,
 		TypeVoice,
 		TypeDelegation,
 		TypeWorkspaceBase,

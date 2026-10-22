@@ -89,6 +89,28 @@ func runtimes(offered []provider) func(event.Settings) (agent.Runtime, error) {
 	}
 }
 
+// routineProviders exposes only native completions, never an external agent loop.
+func routineProviders(offered []provider, name string) func(event.Settings) (llm.Provider, error) {
+	return func(settings event.Settings) (llm.Provider, error) {
+		p, err := find(offered, name)
+		if err != nil {
+			return nil, err
+		}
+		runtime, err := p.runtime(settings)
+		if err != nil {
+			return nil, err
+		}
+		native, ok := runtime.(agent.Native)
+		if !ok {
+			return nil, fmt.Errorf(
+				"routines.provider %q is not a native model API; use codex, ai-model-router, or openrouter",
+				name,
+			)
+		}
+		return native.Provider, nil
+	}
+}
+
 // resolve checks the default provider and fills in its default model
 // when the settings name none.
 func resolve(offered []provider, defaults event.Settings) (event.Settings, error) {

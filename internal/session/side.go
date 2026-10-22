@@ -90,6 +90,9 @@ func (s *Session) beginSide(cancel context.CancelFunc) (llm.Request, event.Sessi
 }
 
 func (s *Session) sideAvailableLocked() error {
+	if s.state.Session.Companion != nil {
+		return ErrNotFound
+	}
 	switch {
 	case s.broken != nil:
 		return s.broken

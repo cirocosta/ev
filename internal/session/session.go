@@ -100,9 +100,11 @@ type Session struct {
 
 // Info summarizes a session for listings.
 type Info struct {
-	Archive *event.Archive `json:"archive,omitzero"`
-	General bool           `json:"general,omitzero"`
-	Fork    *event.Fork    `json:"fork,omitzero"`
+	// SourceSeq is derived progress for scheduling, never a client-owned cursor.
+	SourceSeq uint64         `json:"-"`
+	Archive   *event.Archive `json:"archive,omitzero"`
+	General   bool           `json:"general,omitzero"`
+	Fork      *event.Fork    `json:"fork,omitzero"`
 	// Workspace is the immutable managed intent; Provisioning is folded progress.
 	Discovery    *event.DiscoveryContext `json:"discovery,omitzero"`
 	Workspace    *event.WorkspaceIntent  `json:"workspace,omitzero"`
@@ -254,6 +256,8 @@ func (s *Session) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	info := Info{
+		SourceSeq:  latestObservationSource(s.events),
+		Label:      cloneCompanionLabel(s.state.Label),
 		ID:         s.state.Session.ID,
 		Fork:       s.state.Session.Fork,
 		Cwd:        s.state.Session.Cwd,
@@ -314,11 +318,10 @@ func meta(m event.Meta) *event.Meta {
 	return &m
 }
 
-// updated is the time of the last event that is not a meta edit, so that
-// renaming a session does not move it in a listing.
+// sidebar edits and observations do not move a session in operational listings.
 func updated(events []event.Event) time.Time {
 	for i := len(events) - 1; i >= 0; i-- {
-		if events[i].Type != event.TypeMeta {
+		if events[i].Type != event.TypeMeta && events[i].Type != event.TypeObservation {
 			return events[i].Time
 		}
 	}
@@ -660,6 +663,9 @@ func Waiting(status string) bool {
 // nobody controls is claimed by the first client that acts, and attached
 // clients hear of it as of any claim.
 func (s *Session) actionLocked(client string) error {
+	if s.state.Session.Companion != nil {
+		return ErrNotFound
+	}
 	switch {
 	case s.broken != nil:
 		return s.broken
@@ -819,6 +825,8 @@ func notable(kind string) bool {
 
 func durable(kind string) bool {
 	switch kind {
+	case event.TypeObservation:
+		return true
 	case event.TypeArchive,
 		event.TypeCompact,
 		event.TypePlanning,

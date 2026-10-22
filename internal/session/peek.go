@@ -68,15 +68,20 @@ func (m *Manager) describe(id string) (Info, error) {
 		return Info{}, err
 	}
 	info := Info{
-		ID:      id,
-		Status:  StatusIdle,
-		Meta:    meta(tail.meta),
-		Archive: copyArchive(tail.archive),
+		SourceSeq: tail.sourceSeq,
+		ID:        id,
+		Status:    StatusIdle,
+		Meta:      meta(tail.meta),
+		Archive:   copyArchive(tail.archive),
 	}
 	// the last event's time, as a loaded session reports: the file's
 	// time moves when nothing happened, and reordered listings.
 	info.Updated = tail.last.Time
 	if err := peekPrefix(file, &info); err != nil {
+		return Info{}, err
+	}
+	info.Label, err = peekObservation(file, tail.observation)
+	if err != nil {
 		return Info{}, err
 	}
 	if t := tail.meta.Title; t != nil {
@@ -95,9 +100,11 @@ func (m *Manager) describe(id string) (Info, error) {
 // not an edit, which tells whether the session closed and how its last
 // turn ended.
 type logTail struct {
-	meta    event.Meta
-	archive *event.Archive
-	last    event.Event
+	sourceSeq   uint64
+	meta        event.Meta
+	archive     *event.Archive
+	observation bool
+	last        event.Event
 }
 
 // recentLines is how many of the last lines readTail keeps, so that a
@@ -113,17 +120,15 @@ func readTail(r io.Reader) (logTail, error) {
 	)
 	err := completeLines(r, func(line []byte) {
 		kind := string(lineType(line))
+		tail.readSourceSequence(kind, line)
+		tail.readObservationKind(kind)
 		tail.readArchive(kind, line)
-		if kind != event.TypeMeta {
-			recent = append(recent, line)
-			if len(recent) > recentLines {
-				recent = recent[1:]
-			}
+		if !tail.operationalLine(kind, line) {
 			return
 		}
-		var e event.Event
-		if json.Unmarshal(line, &e) == nil && e.Meta != nil {
-			tail.meta.Edit(*e.Meta, e.Time)
+		recent = append(recent, line)
+		if len(recent) > recentLines {
+			recent = recent[1:]
 		}
 	})
 	if err != nil {
@@ -198,6 +203,9 @@ func peekPrefix(r io.Reader, info *Info) error {
 }
 
 func foldProvisioning(prefix *event.State, info *Info, e event.Event, n int) error {
+	if e.Session != nil && e.Session.Companion != nil {
+		return ErrNotFound
+	}
 	managed := prefix.Session.Workspace != nil || (e.Session != nil && e.Session.Workspace != nil)
 	if !managed || prefix.Runnable() {
 		return nil
@@ -236,6 +244,7 @@ func (info *Info) header(e event.Event) {
 }
 
 func copyArchiveInfo(info Info) Info {
+	info.Label = cloneCompanionLabel(info.Label)
 	info.Archive = copyArchive(info.Archive)
 	return info
 }
@@ -248,4 +257,44 @@ func (tail *logTail) readArchive(kind string, line []byte) {
 	if json.Unmarshal(line, &e) == nil && e.Archive != nil && !e.Time.IsZero() {
 		tail.archive = copyArchive(e.Archive)
 	}
+}
+
+func (tail *logTail) readObservationKind(kind string) {
+	if kind == event.TypeObservation {
+		tail.observation = true
+	}
+}
+
+func peekObservation(file *os.File, present bool) (*event.Label, error) {
+	if !present {
+		return nil, nil
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	events, _, err := readEvents(file)
+	if err != nil {
+		return nil, err
+	}
+	var state event.State
+	for _, e := range events {
+		if err := state.Apply(e); err != nil {
+			return nil, err
+		}
+	}
+	return cloneCompanionLabel(state.Label), nil
+}
+
+func (tail *logTail) operationalLine(kind string, line []byte) bool {
+	if kind == event.TypeObservation {
+		return false
+	}
+	if kind != event.TypeMeta {
+		return true
+	}
+	var e event.Event
+	if json.Unmarshal(line, &e) == nil && e.Meta != nil {
+		tail.meta.Edit(*e.Meta, e.Time)
+	}
+	return false
 }

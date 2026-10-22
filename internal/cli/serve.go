@@ -3,7 +3,6 @@ package cli
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -130,7 +129,14 @@ func (a *app) serverConfig(
 		Routines:      &server.RoutinesConfig{Jobs: jobs, Runs: runs, Wake: user.Wake},
 		Voice:         a.voiceOwner(manager, results),
 	}
-	background := a.schedulers(settings, results, codex, audits, store, manager)
+	background := a.schedulers(
+		settings,
+		results,
+		routineProviders(offered, settings.Provider),
+		audits,
+		store,
+		manager,
+	)
 	config.Labels = refreshableLabels(center, background)
 	watchProposals(center, store, background)
 	return config, append(background, user), nil
@@ -351,15 +357,7 @@ func (a *app) watch(center *notify.Center, manager *session.Manager, results *ro
 		return routine.LastVerdict(result)
 	}
 	center.Label = func(id string) *event.Label {
-		result, err := results.Get(routine.LabelName, id)
-		if err != nil || result == nil || len(result.Data) == 0 {
-			return nil
-		}
-		var label event.Label
-		if json.Unmarshal(result.Data, &label) != nil {
-			return nil
-		}
-		return &label
+		return sessionLabel(manager, results, id)
 	}
 }
 
@@ -419,13 +417,10 @@ func (a *app) labels(
 	manager *session.Manager,
 ) *routine.Scheduler {
 	label := &routine.Label{
-		Dir: a.paths.sessions(),
+		Sessions: manager,
 		Provider: func() (llm.Provider, error) {
 			return providers(event.Settings{Model: settings.Model, Effort: "low"})
 		},
-		// every session gets a label; older ones only once, within the
-		// budget, newest first.
-		Since: 30 * 24 * time.Hour,
 	}
 	routines := []routine.Routine{label}
 	if store != nil {

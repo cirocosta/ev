@@ -413,6 +413,13 @@ impl SessionView {
         titles: Rc<HashMap<String, String>>,
         cx: &mut Context<Self>,
     ) {
+        // listings may race the event stream; accepted observations never regress.
+        let label = match self.transcript.state.label.as_ref() {
+            Some(accepted) if label.as_ref().is_none_or(|l| l.through <= accepted.through) => {
+                Some(accepted.clone())
+            }
+            _ => label,
+        };
         let same_titles = Rc::ptr_eq(&self.titles, &titles) || self.titles == titles;
         if self.label != label || !same_titles {
             self.label = label;
@@ -632,3 +639,6 @@ pub use voicing::Here;
 pub fn diff_events(edits: usize, hunks: usize) -> Vec<ev_protocol::Event> {
     fixture::diff_session(edits, hunks)
 }
+
+#[cfg(test)]
+mod timeline_tests;

@@ -388,24 +388,7 @@ impl Models {
     }
 }
 
-/// A session described in a few words by a routine that reads its log.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct Label {
-    #[serde(default)]
-    pub title: String,
-    /// What the session is for, in a sentence or two; empty from older
-    /// servers.
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub summary: String,
-    /// One of `working`, `waiting`, `done`, `blocked`.
-    #[serde(default)]
-    pub state: String,
-    /// What is left to do; empty when nothing is.
-    #[serde(default)]
-    pub next: String,
-}
+pub use ev_protocol::{Label, Milestone};
 
 /// `GET /v1/activity`: what the sessions of a server did after `since`,
 /// by the server's clock.
