@@ -148,6 +148,19 @@ func TestOpenRouterErrors(t *testing.T) {
 			}
 		})
 	}
+	t.Run("http error never leaks the key", func(t *testing.T) {
+		chat := openRouterChat(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"message":"Bearer secret-key is invalid"}}`)
+		})
+		_, err := chat.Complete(t.Context(), Request{SingleAttempt: true}, nil)
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if strings.Contains(err.Error(), "secret-key") {
+			t.Fatalf("leaked key: %v", err)
+		}
+	})
 	t.Run("stream error", func(t *testing.T) {
 		chat := openRouterChat(t, func(w http.ResponseWriter, _ *http.Request) {
 			writeSSE(w, sse(`{"error":{"code":502,"message":"upstream dropped"}}`))
