@@ -38,7 +38,7 @@ pub const CASES: &[Case] = &[
     // switching sessions from the open sidebar: the sidebar, the
     // inspector and the transcript of the session replayed so far.
     Case::new("window.switch", 50_000, switch),
-    // cycling through 12 open tabs over 2000 sessions, as Ctrl-Tab does:
+    // cycling through 12 open tabs over 2000 sessions, as Cmd-Shift-] does:
     // each draws the tab strip and a session view drawn before.
     Case::new("window.tabs", 50_000, tabs),
     // dragging the inspector's edge over the long session: each frame
