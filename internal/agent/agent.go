@@ -25,6 +25,10 @@ var tooManySubagents = fmt.Sprintf(
 // accepted in a row before the turn fails.
 const maxEmpty = 2
 
+// maxCommentary bounds the answers in a row that say they are not final,
+// which continue the turn without a tool call.
+const maxCommentary = 3
+
 // ErrEmptyResponse reports a model that kept answering with nothing.
 var ErrEmptyResponse = errors.New("the model returned empty responses")
 
@@ -92,6 +96,8 @@ type turn struct {
 	usage llm.Usage
 	// empty counts consecutive empty responses.
 	empty int
+	// commentary counts consecutive nonfinal answers without tool calls.
+	commentary int
 	// calls counts the tool calls run so far.
 	calls int
 	// nudged is set once the turn was reminded to plan.
@@ -122,9 +128,10 @@ func (l *Loop) step(ctx context.Context, h Host, t *turn) (bool, error) {
 		return false, err
 	}
 	if len(message.ToolCalls) > 0 {
+		t.commentary = 0
 		return false, l.call(ctx, h, t, message.ToolCalls)
 	}
-	if message.Phase == "commentary" || message.Phase == "partial_answer" {
+	if t.continues(message) {
 		return false, nil
 	}
 	// the turn ends unless steering input arrived meanwhile.
@@ -208,6 +215,7 @@ type outcome struct {
 	text        string
 	attachments []llm.Attachment
 	failed      bool
+	skipped     bool
 	facts       *event.Facts
 	run         *event.Run
 	err         error
@@ -247,12 +255,23 @@ func skipCalls(h Host, calls []llm.ToolCall) error {
 		if err := recordOutcome(h, call, outcome{
 			text: "Skipped before execution because new user input is waiting. " +
 				"Reconsider this call after reading it.",
-			failed: true,
+			skipped: true,
 		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// continues reports whether an answer without tool calls says it is not
+// final, a few times in a row at most.
+func (t *turn) continues(message llm.Message) bool {
+	if (message.Phase != "commentary" && message.Phase != "partial_answer") ||
+		t.commentary >= maxCommentary {
+		return false
+	}
+	t.commentary++
+	return true
 }
 
 func (t *turn) count(h Host, outcomes []outcome) {
@@ -372,7 +391,7 @@ func recordOutcome(h Host, call llm.ToolCall, o outcome) error {
 		Message: llm.Message{
 			Role: llm.Tool, ToolCallID: call.ID, Text: o.text, Attachments: o.attachments,
 		},
-		Failed: o.failed, Facts: o.facts, Run: o.run,
+		Failed: o.failed, Skipped: o.skipped, Facts: o.facts, Run: o.run,
 	})
 }
 

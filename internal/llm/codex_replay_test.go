@@ -154,3 +154,49 @@ func TestCodexFinalTextIncludesItemsWithoutDeltas(t *testing.T) {
 		t.Fatalf("final text = %q", response.Message.Text)
 	}
 }
+
+// a call's arguments, often a whole file, are stored once: the replay keeps
+// the item without them and the request puts them back.
+func TestCodexReplayStoresCallArgumentsOnce(t *testing.T) {
+	big := strings.Repeat("x", 4096)
+	output := `[{"type":"function_call","id":"fc1","call_id":"c1","name":"write_file","arguments":"{\"path\":\"a\",\"content\":\"` + big + `\"}"}]`
+	response := codexOutput(
+		t,
+		sse(`{"type":"response.completed","response":{"output":`+output+`}}`),
+	)
+	data, err := json.Marshal(response.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(data), big); n != 1 {
+		t.Fatalf("arguments stored %d times in %d bytes", n, len(data))
+	}
+	var message Message
+	if err := json.Unmarshal(data, &message); err != nil {
+		t.Fatal(err)
+	}
+	body := (&Codex{model: "gpt-test"}).structuredBody(Request{Messages: []Message{message}})
+	encoded, err := json.Marshal(body.Input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input any
+	if err := json.Unmarshal(encoded, &input); err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(t, input, output)
+}
+
+func TestAppendQuotedMatchesEncodingJSON(t *testing.T) {
+	for _, text := range []string{"", `{"a":"b\"c"}`, "tab\tnew\nline\r\x01\x1f", "émoji ✓ <&>", `back\slash`} {
+		want, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded string
+		got := appendQuoted(nil, []byte(text))
+		if err := json.Unmarshal(got, &decoded); err != nil || decoded != text {
+			t.Fatalf("%q: got %s want %s (%v)", text, got, want, err)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
@@ -124,10 +125,9 @@ func (c *Codex) structuredBody(request Request) responseRequest {
 // messages need no temporary slice; full replay keeps the provider's order.
 func (c *Codex) appendInput(items []any, message Message, images *imageBudget) []any {
 	if replay := c.replay(message); replay != nil {
-		for _, item := range replay.Items {
-			items = append(items, item)
-		}
-		if replay.Provider == codexOutputReplay && message.Role == Assistant {
+		full := replay.Provider == codexOutputReplay && message.Role == Assistant
+		items = appendReplay(items, replay, message.ToolCalls, full)
+		if full {
 			return items
 		}
 	}
@@ -153,6 +153,101 @@ func (c *Codex) appendInput(items []any, message Message, images *imageBudget) [
 			Name:      call.Name,
 			Arguments: string(call.Arguments),
 		})
+	}
+	return items
+}
+
+var (
+	argumentsName = []byte(`"arguments":`)
+	// callPrefix leads every function call item: Codex sends the type first,
+	// and recorded calls keep it there.
+	callPrefix = []byte(`{"type":"function_call"`)
+)
+
+// isCall matches a function call item by its leading type, never scanning
+// the rest of an item, such as reasoning ciphertext.
+func isCall(item json.RawMessage) bool {
+	return bytes.HasPrefix(item, callPrefix) && len(item) > len(callPrefix) &&
+		(item[len(callPrefix)] == ',' || item[len(callPrefix)] == '}')
+}
+
+// withArguments restores the arguments a recorded call item left to the
+// message's tool call of the same id, expected n-th; items that kept them
+// stay as they are. It runs for every past call of every request, so it
+// quotes by hand rather than through a JSON encoder.
+func withArguments(item json.RawMessage, calls []ToolCall, n int) json.RawMessage {
+	if bytes.Contains(item, argumentsName) {
+		return item
+	}
+	call, ok := callOf(item, calls, n)
+	end := bytes.LastIndexByte(item, '}')
+	if !ok || end < 0 {
+		return item
+	}
+	out := make(json.RawMessage, 0, len(item)+len(argumentsName)+len(call.Arguments)+8)
+	out = append(out, item[:end]...)
+	out = append(out, ',')
+	out = append(out, argumentsName...)
+	out = appendQuoted(out, call.Arguments)
+	return append(out, item[end:]...)
+}
+
+func callOf(item json.RawMessage, calls []ToolCall, n int) (ToolCall, bool) {
+	has := func(call ToolCall) bool {
+		var key [96]byte
+		quoted := appendQuoted(append(key[:0], `"call_id":`...), []byte(call.ID))
+		return bytes.Contains(item, quoted)
+	}
+	if n < len(calls) && has(calls[n]) {
+		return calls[n], true
+	}
+	for _, call := range calls {
+		if has(call) {
+			return call, true
+		}
+	}
+	return ToolCall{}, false
+}
+
+// appendQuoted appends text as a JSON string, as encoding/json writes it
+// without HTML escaping: quotes, backslashes and control bytes escaped.
+func appendQuoted(out, text []byte) []byte {
+	const hex = "0123456789abcdef"
+	out = append(out, '"')
+	start := 0
+	for i, c := range text {
+		if c >= 0x20 && c != '"' && c != '\\' {
+			continue
+		}
+		out = append(out, text[start:i]...)
+		switch c {
+		case '"', '\\':
+			out = append(out, '\\', c)
+		case '\n':
+			out = append(out, '\\', 'n')
+		case '\r':
+			out = append(out, '\\', 'r')
+		case '\t':
+			out = append(out, '\\', 't')
+		default:
+			out = append(out, '\\', 'u', '0', '0', hex[c>>4], hex[c&0xf])
+		}
+		start = i + 1
+	}
+	out = append(out, text[start:]...)
+	return append(out, '"')
+}
+
+// appendReplay writes a message's recorded items; a complete output's calls
+// get back the arguments they left to the message.
+func appendReplay(items []any, replay *Replay, calls []ToolCall, full bool) []any {
+	n := 0
+	for _, item := range replay.Items {
+		if full && isCall(item) {
+			item = withArguments(item, calls, n)
+			n++
+		}
+		items = append(items, item)
 	}
 	return items
 }

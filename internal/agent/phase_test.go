@@ -35,3 +35,23 @@ func TestNonterminalAssistantPhaseContinuesTurn(t *testing.T) {
 		})
 	}
 }
+
+// a model that keeps answering with commentary must not loop forever on the
+// reader's tokens: a few continuations, then the turn ends.
+func TestCommentaryContinuationsAreBounded(t *testing.T) {
+	commentary := func(llm.Request) (llm.Response, error) {
+		return llm.Response{Message: llm.Message{
+			Role: llm.Assistant, Text: "Still thinking.", Phase: "commentary",
+		}}, nil
+	}
+	p := &scripted{}
+	for range 10 {
+		p.answers = append(p.answers, commentary)
+	}
+	if _, err := loop(p).Run(t.Context(), &host{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.requests) != maxCommentary+1 {
+		t.Fatalf("requests = %d, want %d", len(p.requests), maxCommentary+1)
+	}
+}

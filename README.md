@@ -195,12 +195,18 @@ Commands: `/new`, `/resume [ID]`, `/close`, `/quit`, `/help`.
 `/provider NAME [MODEL]`, `/model NAME`, and `/effort LEVEL` change
 settings from the next turn on.
 
-In the terminal, `/btw QUESTION` asks a side question from recorded context
-while the main task continues. It works with `codex` and `ai-model-router`,
+In the terminal and in ev-view, `/btw QUESTION` asks a side question from
+recorded context while the main task continues; ev-view shows the answer in
+a card above the message box. It works with `codex` and `ai-model-router`,
 uses no tools, and leaves the question and answer out of the session log.
 One side question can run per session. It times out after 90 seconds;
 detaching or closing the session cancels it. Side questions do not add to
-the main turn's usage totals.
+the main turn's usage totals. A server that predates side questions says to update it.
+
+When you steer a running Codex turn, calls that already started finish and
+record their results; calls that had not started are closed as skipped, so
+the model reconsiders them after reading your input. The transcript counts
+them apart, for example "ran 1 command, skipped 1 call".
 
 `/plan` focuses the session on an editable plan document; `/plan off`
 returns to normal work (see [Planning](#planning)).
@@ -1145,7 +1151,8 @@ its call. Flame graph adds the same time up by what ran.
 - Type `/` for commands, shown as chips: `/new`, `/model`, `/effort`,
   `/stop`, `/plan`, `/goal`, `/voice`, `/fold`, `/unfold`, `/timeline`,
   `/changes`, `/files`, `/fork` (a new session from the last message),
-  `/rename`, `/close`, and `/help`. Up and Down pick one, Enter or Tab runs
+  `/rename`, `/btw` (a side question; the task never sees it), `/close`, and
+  `/help`. Up and Down pick one, Enter or Tab runs
   it; `/effort` and `/model` list their values. The model and
   the effort also have menus under the box. The model menu groups the
   server's models by provider (Codex, Claude, AI Model Router); picking

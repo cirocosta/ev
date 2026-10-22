@@ -58,7 +58,8 @@ func TestSteeringReconsidersUnstartedTools(t *testing.T) {
 				t.Fatal("left unanswered tool calls")
 			}
 			for _, m := range state.Messages {
-				if m.ToolCallID == "write" && mode == event.Steer && (!m.Failed || m.Run != nil) {
+				if m.ToolCallID == "write" && mode == event.Steer &&
+					(!m.Skipped || m.Failed || m.Run != nil) {
 					t.Fatalf("skipped call claimed execution: %+v", m)
 				}
 			}

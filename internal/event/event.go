@@ -248,9 +248,11 @@ type Message struct {
 	Input       string             `json:"input,omitzero"`
 	Failed      bool               `json:"failed,omitzero"`
 	Interrupted bool               `json:"interrupted,omitzero"`
-	Facts       *Facts             `json:"facts,omitzero"`
-	Call        *ModelCall         `json:"call,omitzero"`
-	Run         *Run               `json:"run,omitzero"`
+	// Skipped marks a call closed before it ran, because new input arrived.
+	Skipped bool       `json:"skipped,omitzero"`
+	Facts   *Facts     `json:"facts,omitzero"`
+	Call    *ModelCall `json:"call,omitzero"`
+	Run     *Run       `json:"run,omitzero"`
 	// Marks are the refs and file links of an answer, for clients to
 	// draw; set only when the server's annotations are on.
 	Marks []Mark `json:"marks,omitzero"`
