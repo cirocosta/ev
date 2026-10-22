@@ -161,9 +161,40 @@ func TestOpenRouterErrors(t *testing.T) {
 			t.Fatalf("leaked key: %v", err)
 		}
 	})
+	t.Run("mid-stream 429 retries before output", func(t *testing.T) {
+		attempts := 0
+		chat := openRouterChat(t, func(w http.ResponseWriter, _ *http.Request) {
+			attempts++
+			if attempts < 3 {
+				writeSSE(w, sse(`{"error":{"code":429,"message":"Rate limit exceeded"}}`, "[DONE]"))
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			writeSSE(w, sse(chunk(`{"role":"assistant","content":"done"}`, `"stop"`, ""), "[DONE]"))
+		})
+		resp, err := chat.Complete(t.Context(), Request{}, nil)
+		if err != nil || attempts != 3 || resp.Message.Text != "done" {
+			t.Fatalf("err = %v, attempts = %d, text = %q", err, attempts, resp.Message.Text)
+		}
+	})
+	t.Run("mid-stream error never leaks the key", func(t *testing.T) {
+		chat := openRouterChat(t, func(w http.ResponseWriter, _ *http.Request) {
+			writeSSE(
+				w,
+				sse(
+					`{"error":{"code":502,"message":"Bearer secret-key rejected upstream"}}`,
+					"[DONE]",
+				),
+			)
+		})
+		_, err := chat.Complete(t.Context(), Request{SingleAttempt: true}, nil)
+		if err == nil || strings.Contains(err.Error(), "secret-key") {
+			t.Fatalf("err = %v", err)
+		}
+	})
 	t.Run("stream error", func(t *testing.T) {
 		chat := openRouterChat(t, func(w http.ResponseWriter, _ *http.Request) {
-			writeSSE(w, sse(`{"error":{"code":502,"message":"upstream dropped"}}`))
+			writeSSE(w, sse(`{"error":{"code":502,"message":"upstream dropped"}}`, "[DONE]"))
 		})
 		_, err := chat.Complete(t.Context(), Request{SingleAttempt: true}, nil)
 		if err == nil || !strings.Contains(err.Error(), "openrouter 502: upstream dropped") {
