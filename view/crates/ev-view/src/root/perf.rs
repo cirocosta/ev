@@ -41,6 +41,10 @@ pub const CASES: &[Case] = &[
     // cycling through 12 open tabs over 2000 sessions, as Cmd-Shift-] does:
     // each draws the tab strip and a session view drawn before.
     Case::new("window.tabs", 50_000, tabs),
+    // Cmd-K over 2000 sessions: the frame that opens the palette, and
+    // then keys typed into its query, each filtering every item.
+    Case::new("palette.open", 16_667, palette_open),
+    Case::new("palette.type", 8_333, palette_type),
     // dragging the inspector's edge over the long session: each frame
     // lays the transcript out at a new width.
     Case::new("window.resize", 8_333, window_resize),
@@ -261,6 +265,67 @@ fn tabs(cx: &mut App) -> Vec<Sample> {
         .map(|_| {
             let start = Timer::start();
             root.update(cx, |root, cx| root.cycle_tab(false, cx));
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// The window over 2000 sessions with the long session shown.
+fn palette_window(cx: &mut App) -> WindowHandle<Root> {
+    let session = crate::session::perf::session_view(cx, &crate::session::perf::long_session(20));
+    let root = root_with(cx, two_thousand_machines(), true);
+    root.update(cx, |root, _| root.session = Some(session));
+    let window = bench::window(cx, |_, _| root);
+    bench::draw(cx, window);
+    window
+}
+
+/// Frames that open the palette and close it again.
+fn palette_open(cx: &mut App) -> Vec<Sample> {
+    let window = palette_window(cx);
+    let frames = (0..20)
+        .map(|_| {
+            let start = Timer::start();
+            window
+                .update(cx, |root, _, cx| root.toggle_palette(cx))
+                .unwrap();
+            bench::draw(cx, window);
+            let took = start.stop();
+            window
+                .update(cx, |root, _, cx| root.toggle_palette(cx))
+                .unwrap();
+            bench::draw(cx, window);
+            took
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Frames that each follow a key typed into the open palette: a query
+/// that narrows to a few sessions, then is cleared and typed again.
+fn palette_type(cx: &mut App) -> Vec<Sample> {
+    let window = palette_window(cx);
+    window
+        .update(cx, |root, _, cx| root.toggle_palette(cx))
+        .unwrap();
+    bench::draw(cx, window);
+    let keys = "session 1999 trunc";
+    let frames = (0..120)
+        .map(|i| {
+            let n = i % keys.len();
+            let start = Timer::start();
+            window
+                .update(cx, |root, window, cx| {
+                    if n == 0 {
+                        root.type_palette("", window, cx);
+                    }
+                    root.type_palette(&keys[n..=n], window, cx);
+                })
+                .unwrap();
             bench::draw(cx, window);
             start.stop()
         })
