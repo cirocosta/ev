@@ -63,8 +63,18 @@ func TestForkReadOnlyRetryRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = m.Shutdown() }()
-	if _, err := m.Fork(context.Background(), source, target, 3); err != nil {
+	forked, err := m.Fork(context.Background(), source, target, 3)
+	if err != nil {
 		t.Fatal(err)
+	}
+	model := &fake{steps: []step{say("continued")}}
+	m.deps.Runtime = native(model, 100000)
+	sub := subscribe(t, forked)
+	sub.Replay = nil
+	submit(t, forked, "a", event.Steer, "continue")
+	await(t, sub, event.TypeTurnEnd)
+	if request := model.request(0); request.Session != target || request.CacheKey != source {
+		t.Fatalf("recovered fork request lost routing: %+v", request)
 	}
 	if _, err := m.Fork(context.Background(), source, target, 4); err == nil {
 		t.Fatal("accepted different provenance")

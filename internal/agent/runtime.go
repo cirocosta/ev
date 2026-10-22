@@ -54,6 +54,7 @@ func (n Native) Run(ctx context.Context, t Turn) (llm.Usage, error) {
 		Tools:         t.Tools,
 		Instructions:  t.Instructions,
 		Session:       t.Session.ID,
+		CacheKey:      t.Session.CacheKey,
 		Window:        n.Window,
 		CompactAt:     n.CompactAt,
 		Blob:          t.Blob,

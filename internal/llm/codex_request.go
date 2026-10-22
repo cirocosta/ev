@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 
 type responseRequest struct {
 	Model             string             `json:"model"`
+	PromptCacheKey    string             `json:"prompt_cache_key,omitzero"`
 	Instructions      string             `json:"instructions"`
 	Input             []any              `json:"input"`
 	Tools             []responseTool     `json:"tools"`
@@ -63,6 +65,7 @@ func (c *Codex) body(request Request) ([]byte, error) {
 func (c *Codex) structuredBody(request Request) responseRequest {
 	body := responseRequest{
 		Model:             c.model,
+		PromptCacheKey:    cmp.Or(request.CacheKey, request.Session),
 		Instructions:      request.Instructions,
 		Input:             make([]any, 0, len(request.Messages)),
 		Tools:             make([]responseTool, 0, len(request.Tools)),

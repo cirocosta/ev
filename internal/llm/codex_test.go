@@ -186,6 +186,7 @@ func TestCodexRequestShape(t *testing.T) {
 	}
 	want := `{
 		"model": "gpt-test",
+		"prompt_cache_key": "sess-1",
 		"instructions": "be brief",
 		"input": [
 			{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},

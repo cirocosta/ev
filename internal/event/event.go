@@ -149,6 +149,8 @@ type Session struct {
 	Fork    *Fork  `json:"fork,omitzero"`
 	ID      string `json:"id"`
 	Cwd     string `json:"cwd"`
+	// CacheKey inherits a fork's prefix routing; empty uses this session's ID.
+	CacheKey string `json:"cache_key,omitzero"`
 	// Workspace makes this an inert managed intent until workspace_ready.
 	Workspace *WorkspaceIntent `json:"workspace,omitzero"`
 	// Discovery carries the validated owned boundary for cwd children and /new.
