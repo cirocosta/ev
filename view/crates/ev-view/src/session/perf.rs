@@ -64,6 +64,7 @@ pub const CASES: &[Case] = &[
     // of the inspector: about 7 ms on a quiet machine, against 1.1 ms
     // for transcript.scroll.
     Case::new("inspector.scroll", 16_667, inspector_scroll),
+    Case::new("inspector.milestones", 8_333, inspector_milestones),
     // opening and folding the inspector's skills over a catalog of 300,
     // more than any real one: each group stops at 50 rows.
     Case::new("inspector.skills", 8_333, inspector_skills),
@@ -365,6 +366,53 @@ fn transcript_scroll(cx: &mut App) -> Vec<Sample> {
                     view.scroll_transcript(px(-SCROLL_STEP), cx);
                 })
                 .unwrap();
+            bench::draw(cx, window)
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// Recent milestones in a long transcript exercise source lookup as well as layout.
+fn inspector_milestones(cx: &mut App) -> Vec<Sample> {
+    let view = session_view(cx, &long());
+    view.update(cx, |view, _| {
+        let mut milestones: Vec<_> = view
+            .transcript
+            .entries
+            .iter()
+            .rev()
+            .filter_map(|entry| {
+                let Entry::Turn(turn) = entry else {
+                    return None;
+                };
+                turn.items.iter().find_map(|item| {
+                    let Item::Assistant { seq, time, .. } = item else {
+                        return None;
+                    };
+                    Some(ev_protocol::Milestone {
+                        id: format!("fixture-{seq}"),
+                        seq: *seq,
+                        time: *time,
+                        title: "Parser implementation and regression coverage complete".into(),
+                        detail: "Validated the incremental behavior against recorded sessions."
+                            .into(),
+                    })
+                })
+            })
+            .take(6)
+            .collect();
+        milestones.reverse();
+        view.label = Some(ev_client::Label {
+            timeline: milestones,
+            ..Default::default()
+        });
+    });
+    let window = bench::window(cx, |_, _| view);
+    bench::draw(cx, window);
+    let frames = (0..SCROLL_FRAMES)
+        .map(|_| {
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
             bench::draw(cx, window)
         })
         .collect();

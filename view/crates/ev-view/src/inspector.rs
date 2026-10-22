@@ -1,5 +1,7 @@
 //! The right pane: details of the selected session.
 
+pub(crate) mod milestones;
+
 use std::collections::{HashMap, HashSet};
 
 use ev_protocol::Transcript;
@@ -244,20 +246,14 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
                     })
                 })
         })
-        .children(
-            d.label
-                .filter(|label| !label.timeline.is_empty())
-                .map(|label| {
-                    section.make("Timeline", Some(label.timeline.len()), || {
-                        timeline(
-                            label,
-                            d.transcript,
-                            d.closed.contains("Timeline expanded"),
-                            view,
-                        )
-                    })
-                }),
-        )
+        .children(d.label.and_then(|label| {
+            milestones::render(
+                label,
+                d.transcript,
+                d.closed.contains(milestones::HISTORY),
+                view,
+            )
+        }))
         .children(
             d.transcript
                 .state
@@ -517,132 +513,6 @@ pub(crate) fn recent_milestones(
         milestones.truncate(4);
     }
     milestones
-}
-
-fn timeline(
-    label: &ev_client::Label,
-    transcript: &Transcript,
-    expanded: bool,
-    view: &Entity<SessionView>,
-) -> Vec<AnyElement> {
-    let mut rows: Vec<_> = recent_milestones(label, expanded)
-        .into_iter()
-        .enumerate()
-        .map(|(index, milestone)| milestone_row(milestone, index, transcript, view))
-        .collect();
-    if label.timeline.len() > 4 {
-        let view = view.clone();
-        rows.push(
-            clickable("timeline-expand")
-                .debug_selector(|| "timeline-expand".into())
-                .ml_4()
-                .py_1()
-                .text_xs()
-                .text_color(theme::faint())
-                .hover(|row| row.text_color(theme::text()))
-                .on_click(move |_, _, cx| {
-                    view.update(cx, |v, cx| v.toggle_section("Timeline expanded", cx));
-                })
-                .child(if expanded {
-                    "Show less".to_string()
-                } else {
-                    format!("Show all {} milestones", label.timeline.len())
-                })
-                .into_any_element(),
-        );
-    }
-    vec![
-        div()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .children(rows)
-            .into_any_element(),
-    ]
-}
-
-fn milestone_row(
-    milestone: &ev_protocol::Milestone,
-    index: usize,
-    transcript: &Transcript,
-    view: &Entity<SessionView>,
-) -> AnyElement {
-    let source = transcript.source(milestone.seq);
-    let view = view.clone();
-    clickable(ElementId::Name(
-        format!("milestone-{}", milestone.id).into(),
-    ))
-    .debug_selector(move || format!("timeline-row-{index}"))
-    .min_w_0()
-    .flex()
-    .rounded_md()
-    .when(source.is_some(), |row| {
-        row.hover(|row| row.bg(theme::hover()))
-            .tooltip(|_, cx| cx.new(|_| cards::Tip("Reveal recorded source")).into())
-    })
-    .on_click(move |_, _, cx| {
-        if let Some(key) = source {
-            view.update(cx, |v, cx| v.reveal(key, cx));
-        }
-    })
-    .child(
-        div().w(px(16.)).flex_none().flex().justify_center().child(
-            div().w(px(1.)).bg(theme::border()).child(
-                div()
-                    .relative()
-                    .left(px(-2.))
-                    .mt(px(7.))
-                    .size(px(5.))
-                    .rounded_full()
-                    .bg(if index == 0 {
-                        theme::text()
-                    } else {
-                        theme::muted()
-                    }),
-            ),
-        ),
-    )
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .pb_3()
-            .pl_1()
-            .pr_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme::faint())
-                    .child(theme::local(milestone.time, "%b %-d · %H:%M")),
-            )
-            .child(
-                div()
-                    .mt_0p5()
-                    .min_w_0()
-                    .line_clamp(2)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme::text())
-                    .child(milestone.title.clone()),
-            )
-            .when(!milestone.detail.is_empty(), |row| {
-                row.child(
-                    div()
-                        .mt_0p5()
-                        .min_w_0()
-                        .line_clamp(2)
-                        .text_size(px(12.))
-                        .text_color(theme::muted())
-                        .child(milestone.detail.clone()),
-                )
-            }),
-    )
-    .children(source.map(|_| {
-        div()
-            .flex_none()
-            .pt_1()
-            .child(icons::icon(Icon::ChevronRight, 12., theme::faint()))
-    }))
-    .into_any_element()
 }
 
 fn session(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {

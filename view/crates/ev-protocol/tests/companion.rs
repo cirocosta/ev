@@ -325,3 +325,20 @@ fn observation_sources_remain_sorted_across_recovery_gaps() {
         .unwrap();
     assert_eq!(state.label.unwrap().through, 4);
 }
+
+#[test]
+fn distinct_milestones_share_evidence_and_amend_without_losing_identity() {
+    let mut state = state();
+    let mut first = observation(0, 2, "first", "first:0");
+    let mut second = first["milestones"][0].clone();
+    second["id"] = "first:1".into();
+    first["milestones"].as_array_mut().unwrap().push(second);
+    state.apply(&event(3, "observation", first)).unwrap();
+    source(&mut state, 4);
+    let amend = observation(2, 4, "amend", "first:0");
+    state.apply(&event(5, "observation", amend)).unwrap();
+    let timeline = &state.label.as_ref().unwrap().timeline;
+    assert_eq!(timeline.len(), 2);
+    assert_eq!((timeline[0].id.as_str(), timeline[0].seq), ("first:0", 4));
+    assert_eq!((timeline[1].id.as_str(), timeline[1].seq), ("first:1", 2));
+}

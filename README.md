@@ -856,7 +856,9 @@ The companion maintains a title, goal, summary, next step, and evidence-linked
 milestones. In ev-view's inspector, **Goal**, **Summary**, and **Timeline** keep
 purpose, current progress, and history distinct. Human-edited metadata wins over
 generated wording. The timeline shows the four newest milestones; expand it
-for earlier ones, or click a milestone to jump to its recorded source. When
+for earlier ones, or click a milestone to jump to its recorded source.
+Text wraps in narrow inspectors; hover a timestamp for its full local date
+and time. Sources that are not visible have no navigation affordance. When
 new activity is not summarized yet, a quiet note makes that coverage gap clear.
 These are AI-generated observations, not an audit or a replacement for actual turn,
 approval, or test status.
