@@ -542,7 +542,7 @@ fn titled(mut hint: String, outcome: Option<&Outcome>) -> String {
 /// runs, red when it failed.
 fn mark(status: &Status, icon: Icon) -> Svg {
     let (icon, color) = match status {
-        Status::Done | Status::Background(_) => (icon, theme::faint()),
+        Status::Done | Status::Background(_) | Status::Skipped => (icon, theme::faint()),
         Status::Running => (Icon::Loader, theme::accent()),
         Status::Failed(_) => (icon, theme::danger()),
     };
@@ -700,7 +700,9 @@ pub fn tool(
     }
     let detail = match status {
         Status::Failed(why) => Some(div().text_color(theme::danger()).child(why.clone())),
-        Status::Background(_) => Some(div().text_color(theme::faint()).child(status.label())),
+        Status::Background(_) | Status::Skipped => {
+            Some(div().text_color(theme::faint()).child(status.label()))
+        }
         Status::Running | Status::Done => None,
     };
     if let Some(detail) = detail {
@@ -1180,7 +1182,7 @@ pub fn run(
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
-                .child(tools::tally(calls.iter().map(|c| c.call.name.as_str()))),
+                .child(tools::tally_run(calls)),
         )
         .children(tests_tally(calls))
         .children(details(sums(calls)))
@@ -2093,6 +2095,7 @@ mod tests {
                     text: json!({"id": "sh1", "exit_code": code}).to_string(),
                     failed: false,
                     interrupted: false,
+                    skipped: false,
                     facts: None,
                     run: None,
                     attachments: None,

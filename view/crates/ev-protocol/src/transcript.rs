@@ -228,6 +228,8 @@ pub struct ToolResult {
     pub text: String,
     pub failed: bool,
     pub interrupted: bool,
+    /// Closed before it ran, because new input arrived.
+    pub skipped: bool,
     /// What the call did, `None` in logs from older servers; boxed to
     /// keep items small.
     pub facts: Option<Box<Facts>>,
@@ -955,6 +957,7 @@ fn overlay_spawn(
                 text: d.call_text(),
                 failed: d.status == crate::TURN_FAILED,
                 interrupted: d.status == crate::TURN_INTERRUPTED,
+                skipped: false,
                 facts: None,
                 run: None,
                 attachments: None,
@@ -986,6 +989,7 @@ fn attach_result(turn: &mut Turn, time: Time, m: Message) {
         text: m.text,
         failed: m.failed,
         interrupted: m.interrupted,
+        skipped: m.skipped,
         facts: m.facts,
         run: m.run,
         attachments: (!m.attachments.is_empty()).then(|| Box::new(m.attachments)),
@@ -1094,6 +1098,7 @@ mod tests {
             text: d.call_text(),
             failed: d.status == crate::TURN_FAILED,
             interrupted: d.status == crate::TURN_INTERRUPTED,
+            skipped: false,
             facts: None,
             run: None,
             attachments: None,

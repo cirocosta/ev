@@ -180,6 +180,8 @@ pub struct SessionView {
     replacing_title: bool,
     /// The title or description being edited.
     naming: Option<naming::Naming>,
+    /// The side question asked with /btw and its answer, if any.
+    aside: Option<aside::Aside>,
     /// Whether the box takes the focus back at the next frame, as after a
     /// rename.
     refocus: naming::Refocus,
@@ -372,6 +374,7 @@ impl SessionView {
             replacing_title: false,
             naming: None,
             refocus: naming::Refocus::Kept,
+            aside: None,
             pending_naming: None,
             named: ev_protocol::Meta::default(),
             titles: Rc::default(),
@@ -562,6 +565,7 @@ pub fn short(id: &str) -> &str {
 }
 
 mod anchoring;
+mod aside;
 mod asking;
 mod attaching;
 mod bar;

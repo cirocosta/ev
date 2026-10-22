@@ -460,6 +460,7 @@ impl SessionView {
             (Command::Unfold, _) => self.fold_all(false, cx),
             (Command::Timeline, _) => self.toggle_timeline(cx),
             (Command::Changes, _) => self.switch_changes(cx),
+            (Command::Btw, Some(question)) => self.ask_aside(question, cx),
             (Command::Files, _) => self.show_files_tab(cx),
             (Command::Fork, _) => match self.last_fork_seq() {
                 Some(seq) => self.fork_from(seq, cx),
@@ -687,6 +688,7 @@ impl SessionView {
             control: self.control(),
             waiting: self.waiting(),
             notice: self.notice.clone(),
+            aside: self.aside_card(view, cx),
             closed: self.transcript.state.closed,
             empty: empty || self.dictation.is_some(),
             dictating: self.dictation.is_some(),

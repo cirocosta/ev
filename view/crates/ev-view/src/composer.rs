@@ -100,6 +100,8 @@ pub struct Composer<'a> {
     pub control: Control,
     pub waiting: Vec<Waiting>,
     pub notice: Option<String>,
+    /// A side question and its answer, above the box.
+    pub aside: Option<AnyElement>,
     pub closed: bool,
     pub empty: bool,
     /// Whether a dictation holds the box: nothing sends until it ends.
@@ -176,6 +178,7 @@ impl Composer<'_> {
                     ),
             );
         }
+        column = column.children(self.aside);
         if let Some(notice) = self.notice {
             column = column.child(
                 div()

@@ -46,6 +46,15 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 // a refresh waits for a model call, maybe behind a scheduled one; the
 // server gives up after 3 minutes and says so.
 const LABEL_TIMEOUT: Duration = Duration::from_secs(200);
+/// A side question's answer: the server gives up after 90 seconds.
+const SIDE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A side question's answer; it belongs to no turn of the session.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SideAnswer {
+    #[serde(default)]
+    pub text: String,
+}
 const MAX_RESPONSE: u64 = 16 << 20;
 /// How long a stream may stay quiet, keep-alives included, before the
 /// connection counts as lost. The server pings every 15 s.
@@ -630,6 +639,42 @@ impl Client {
                 "Update ev on this machine to replace a custom title".into(),
             )),
             result => result,
+        }
+    }
+
+    /// Asks a side question from the session's recorded context: the server
+    /// answers without steering the session or writing its log. A server
+    /// that predates side questions answers 404 without a code.
+    pub fn side_question(&self, session: &str, question: &str) -> Result<SideAnswer, Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            question: &'a str,
+        }
+        let path = format!("/v1/sessions/{}/side-question", escape(session));
+        let body = encode(&Body { question })?;
+        let response = http::request_with_deadline(
+            &self.endpoint,
+            "POST",
+            &path,
+            &self.id,
+            Some(http::Body {
+                content_type: "application/json",
+                bytes: &body,
+                progress: &mut |_| {},
+            }),
+            (SIDE_TIMEOUT, HEAD_TIMEOUT),
+            Some(SIDE_TIMEOUT),
+        )?;
+        match answer(response, &path) {
+            Ok(body) => decode(&path, &body),
+            Err(Error::Refused {
+                status: 404,
+                ref code,
+                ..
+            }) if code.is_empty() => Err(Error::Invalid(
+                "Update ev on this machine to ask side questions".into(),
+            )),
+            Err(err) => Err(err),
         }
     }
 

@@ -299,6 +299,7 @@ mod tests {
             text: original_result(),
             failed: false,
             interrupted: false,
+            skipped: false,
             facts: None,
             run: None,
             attachments: None,
