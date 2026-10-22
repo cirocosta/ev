@@ -106,15 +106,6 @@ func (d *delegator) stop(
 	return tool.Result{Text: "subagent " + launch.Child + " abandoned: it could not be reached"}
 }
 
-func pendingSteering(queue []event.Input) bool {
-	for _, input := range queue {
-		if input.Mode == event.Steer {
-			return true
-		}
-	}
-	return false
-}
-
 func (d *delegator) wait(ctx context.Context, child string) tool.Result {
 	timer := time.NewTimer(time.Minute)
 	defer timer.Stop()
@@ -123,7 +114,7 @@ func (d *delegator) wait(ctx context.Context, child string) tool.Result {
 		s.mu.Lock()
 		state := *s.state.Delegation(child)
 		changed := s.changed
-		yield := pendingSteering(s.state.Queue())
+		yield := s.state.PendingSteer()
 		s.mu.Unlock()
 		if state.Terminal() {
 			return tool.Result{

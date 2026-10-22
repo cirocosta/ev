@@ -40,6 +40,9 @@ type Host interface {
 	// Steer delivers pending steering input as user messages and reports
 	// whether it delivered any.
 	Steer() (bool, error)
+	// PendingSteer reports human steering without delivering context or child
+	// results. It lets the loop finish started work before closing stale calls.
+	PendingSteer() bool
 	// Approve asks for a decision on a call that changes state.
 	Approve(ctx context.Context, call llm.ToolCall, effect string) (bool, error)
 	// Activity reports what the turn is doing.
@@ -213,19 +216,41 @@ type outcome struct {
 // call runs tool calls in batches and records each result in call order.
 func (l *Loop) call(ctx context.Context, h Host, t *turn, calls []llm.ToolCall) error {
 	for len(calls) > 0 {
-		n := l.batchLen(calls)
-		if l.Tools.ParallelRead(calls[0].Name) {
-			if err := l.reads(ctx, h, t, calls[:n]); err != nil {
-				return err
-			}
-		} else {
-			outcomes := l.batch(ctx, h, calls[:n])
-			t.count(h, outcomes)
-			if err := record(ctx, h, calls[:n], outcomes); err != nil {
-				return err
-			}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if h.PendingSteer() {
+			return skipCalls(h, calls)
+		}
+		n, err := l.execute(ctx, h, t, calls[:l.batchLen(calls)])
+		if err != nil {
+			return err
 		}
 		calls = calls[n:]
+	}
+	return nil
+}
+
+func (l *Loop) execute(ctx context.Context, h Host, t *turn, calls []llm.ToolCall) (int, error) {
+	if l.Tools.ParallelRead(calls[0].Name) {
+		return l.reads(ctx, h, t, calls)
+	}
+	outcomes := l.batch(ctx, h, calls)
+	t.count(h, outcomes)
+	return len(calls), record(ctx, h, calls, outcomes)
+}
+
+// skipCalls closes work before the steering message, keeping tool replies
+// adjacent and leaving no implied execution for recovery or forks.
+func skipCalls(h Host, calls []llm.ToolCall) error {
+	for _, call := range calls {
+		if err := recordOutcome(h, call, outcome{
+			text: "Skipped before execution because new user input is waiting. " +
+				"Reconsider this call after reading it.",
+			failed: true,
+		}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
