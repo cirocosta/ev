@@ -97,9 +97,11 @@ by remote machines. Do not disable host-key checks, prompt, allocate a terminal,
 forward an agent, or inherit an unrelated master connection. Authentication uses
 existing local identities/agent/config. No remote command is needed.
 
-Each tunnel gets a short fresh 0700 temporary directory, with a 0600 local Unix
-socket; verify platform socket permissions and ownership before exposing it to
-clients. Never use a loopback TCP port for the forwarded trusted API. Never
+Each worker gets a short fresh 0700 temporary directory, with a 0600 local Unix
+socket. The directory and endpoint survive SSH-process retries so retained CLI
+clients can reconnect; stale socket entries are removed only after the old
+process group stops. Verify platform socket permissions and ownership before
+exposing the endpoint to clients. Never use a loopback TCP port for the forwarded trusted API. Never
 serialize tunnel paths or SSH config through an untrusted network listener.
 `GET /v1/machines` remains local/trusted only. The forwarded socket grants the
 same authority as SSH access to that remote account's Ev Unix socket; document
@@ -113,9 +115,9 @@ new configuration, then cancels removed/changed workers and starts replacements.
 No network/disk/process waits occur under a session mutex or on the terminal/UI
 owner. Worker startup, health probes, process waits, and shutdown happen outside
 that owner. The server context bounds the manager and every child process.
-Reap each process exactly once, remove its temporary directory on exit, and close
-idle HTTP transports when replacing it. Shutdown cancels and waits for all owned
-workers. Retry failures with capped backoff, canceled immediately on removal.
+Reap each process exactly once and close idle HTTP transports when replacing it.
+Remove the private directory when its worker stops, not between process retries.
+Shutdown cancels and waits for all owned workers. Retry failures with capped backoff, canceled immediately on removal.
 Never automatically retry a session-creating HTTP request after response loss.
 
 Publish immutable worker snapshots. Only advertise a usable Unix endpoint after
@@ -223,3 +225,26 @@ record unavailable checks explicitly rather than inferring success from Linux.
   verification passed discovery, session create/list/close, worker removal and
   restoration, and tunnel cleanup. Production binaries/settings, the original
   guest service, and evbench were not changed. No provider turn was attempted.
+
+## PR review follow-up
+
+- SSH-process retries retain the worker's private endpoint; removal or configuration
+  replacement still ends its lifetime. The real-SSH regression reconnects through
+  a captured socket after stopping the master and checks final directory cleanup.
+- Remote socket backslashes are rejected by both validators because OpenSSH's
+  forwarding parser treats them as escapes; literal SSH config filenames are not
+  subject to that forwarding-only restriction.
+- Discovery changes retarget retained file, pending file, skill explorer, preview,
+  and session memory clients while preserving their control identities and drafts.
+  Generation checks ignore old file/memory responses without retrying mutations;
+  interrupted writes show an uncertain-result notice rather than marking a draft saved.
+- Inline child feeds restart from zero only when their endpoint changes or an
+  existing missing-session retry is due. Every retained parent hears of changes,
+  including local parents with remote children; unchanged listings keep the feed.
+- The failing review regressions now pass. `make fmt check test` and native macOS
+  `make view-check view-test` pass: 1,203 Rust tests passed, zero failed, two ignored.
+  Independent follow-up reviews found no remaining blockers.
+- The scratch-installed CLI recovered an attached terminal after a forced master
+  outage both through an isolated local sshd and from Linux to an isolated Mac
+  worker. Fresh listings also succeeded; all scratch daemons were stopped. No
+  provider-backed turn or production installation/settings change was needed.

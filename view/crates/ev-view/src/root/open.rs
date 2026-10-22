@@ -468,6 +468,85 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
+    fn listing_reconnects_remote_inline_child_of_local_parent(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        let old_feed = root.update(cx, |root, cx| {
+            let local = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/local/s".into()),
+                "viewer",
+            );
+            let old = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/old-ssh/s".into()),
+                "viewer",
+            );
+            root.clients.borrow_mut().insert("xps".into(), old);
+            let (_, rx) = async_channel::unbounded();
+            let parent = cx.new(|cx| {
+                SessionView::with_feed(
+                    "mac".into(),
+                    "parent".into(),
+                    local.clone(),
+                    root.clients.clone(),
+                    rx,
+                    cx,
+                )
+            });
+            let tx = parent.update(cx, SessionView::stage_inline_child);
+            assert!(!tx.is_closed(), "old child feed is retained before listing");
+            root.retained
+                .insert(("mac".into(), "parent".into()), parent.clone());
+            let mut listing =
+                super::super::fixture::listing(std::iter::once(super::super::fixture::session(0)));
+            listing[0].server.machine = "mac".into();
+            listing[0].server.client = local.clone();
+            let mut remote = listing[0].clone();
+            remote.server.machine = "xps".into();
+            remote.server.local = false;
+            remote.server.client = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/new-ssh/s".into()),
+                "discovery",
+            );
+            listing.push(remote);
+            root.take_listing(Ok(listing), cx);
+            assert_eq!(
+                root.clients.borrow()["xps"].endpoint(),
+                &ev_client::Endpoint::Socket("/nonexistent/new-ssh/s".into())
+            );
+            assert_eq!(
+                root.retained.get(&("mac".into(), "parent".into())),
+                Some(&parent)
+            );
+            assert_eq!(parent.read(cx).client().endpoint(), local.endpoint());
+            parent.update(cx, SessionView::assert_inline_child_reconnected);
+            tx
+        });
+        cx.run_until_parked();
+        assert!(
+            old_feed.is_closed(),
+            "listing must release old remote inline child feed even when local parent endpoint is unchanged; sync_children must not retain it"
+        );
+        let unchanged_feed = root.update(cx, |root, cx| {
+            let parent = root.retained[&("mac".into(), "parent".into())].clone();
+            let feed = parent.update(cx, SessionView::hold_inline_child);
+            root.take_listing(root.machines.clone(), cx);
+            feed
+        });
+        cx.run_until_parked();
+        assert!(
+            !unchanged_feed.is_closed(),
+            "unchanged listings keep the existing feed"
+        );
+    }
+
+    #[gpui::test]
     fn listing_reconnects_retained_tabs_without_replacing_them(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {

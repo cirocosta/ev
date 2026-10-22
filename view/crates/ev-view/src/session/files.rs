@@ -31,6 +31,14 @@ impl Target {
         self.machine == other.machine && self.session == other.session && self.skill == other.skill
     }
 
+    pub(super) fn refresh_client(&mut self, machine: &str, client: &Client) -> bool {
+        if self.machine != machine || self.client.endpoint() == client.endpoint() {
+            return false;
+        }
+        self.client = Client::new(client.endpoint().clone(), self.client.id());
+        true
+    }
+
     /// The folder of the skill whose files this names, if any.
     pub(super) fn skill_dir(&self) -> Option<&str> {
         let (dir, _) = self.skill.as_deref()?.rsplit_once('/')?;
@@ -116,6 +124,38 @@ pub(super) struct Files {
 }
 
 impl SessionView {
+    pub(super) fn refresh_file_client(
+        &mut self,
+        machine: &str,
+        client: &Client,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for target in self
+            .files
+            .target
+            .iter_mut()
+            .chain(self.files.pending.iter_mut())
+        {
+            changed |= target.refresh_client(machine, client);
+        }
+        if !changed {
+            return;
+        }
+        // a response from the previous endpoint must not settle this draft.
+        self.files.generation += 1;
+        self.files.notice = match self.files.operation {
+            Operation::Save => "Connection changed during save; it may have completed. Kept the draft; verify the remote file before saving again.".into(),
+            Operation::Load => "Connection changed while loading. Kept the draft; reload to retry.".into(),
+            Operation::Claim => "Connection changed while claiming control; check control before saving.".into(),
+            Operation::Idle => String::new(),
+        };
+        self.files.operation = Operation::Idle;
+        self.files.rendered = None;
+        self.prepare_preview(cx);
+        cx.notify();
+    }
+
     fn sync_skill_explorer(&mut self, cx: &mut Context<Self>) {
         let target = self.files.target.clone().filter(|t| t.skill.is_some());
         if target.is_some() {
@@ -1027,6 +1067,102 @@ mod tests {
                 .update(cx, |editor, cx| editor.saved("original".into(), cx));
             view
         })
+    }
+
+    #[gpui::test]
+    fn refresh_retargets_dirty_file(cx: &mut gpui::TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            assert!(view.dirty_file(cx));
+            let editor = view.files.editor.clone().unwrap();
+            let replacement = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/reconnected/s".into()),
+                "discovery",
+            );
+            view.refresh_client(&replacement, cx);
+            assert_eq!(view.client.endpoint(), replacement.endpoint());
+            assert_eq!(view.files.editor.as_ref(), Some(&editor));
+            assert!(view.dirty_file(cx));
+            assert_eq!(editor.read(cx).text(), "draft");
+            assert_eq!(view.files.version, "v1");
+            assert_eq!(view.client.id(), "test");
+            assert_eq!(view.files.target.as_ref().unwrap().client.id(), "test");
+            assert_eq!(
+                view.files.target.as_ref().unwrap().client.endpoint(),
+                replacement.endpoint(),
+                "dirty file save/claim/reload must use refreshed endpoint"
+            );
+        });
+    }
+
+    #[test]
+    fn reconnect_retargets_remote_pending_files_without_switching_the_parent() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        view.update(&mut cx, |v, cx| {
+            let local = v.client.endpoint().clone();
+            let mut target = v.files.target.clone().unwrap();
+            target.machine = "remote".into();
+            target.session = "child".into();
+            target.skill = Some("/skills/SKILL.md".into());
+            v.files.target = Some(target.clone());
+            target.path = "next.md".into();
+            v.files.pending = Some(target);
+            let replacement = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/new-remote/s".into()),
+                "discovery",
+            );
+            v.refresh_machine_client("remote", &replacement, cx);
+            assert_eq!(v.client.endpoint(), &local);
+            for target in v.files.target.iter().chain(v.files.pending.iter()) {
+                assert_eq!(target.client.endpoint(), replacement.endpoint());
+                assert_eq!(target.client.id(), "test");
+                assert_eq!(target.session, "child");
+                assert_eq!(target.skill.as_deref(), Some("/skills/SKILL.md"));
+            }
+            assert!(v.dirty_file(cx));
+            let generation = v.files.generation;
+            v.refresh_machine_client("remote", &replacement, cx);
+            assert_eq!(
+                v.files.generation, generation,
+                "unchanged clients do not invalidate work"
+            );
+        });
+    }
+
+    #[test]
+    fn reconnect_does_not_let_an_old_save_response_settle_the_draft() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        let (client, worker) = server(&FileContent {
+            path: "a.rs".into(),
+            content: "draft".into(),
+            version: "old-endpoint-response".into(),
+        });
+        view.update(&mut cx, |v, cx| {
+            v.files.target.as_mut().unwrap().client = client;
+            v.save_file(cx);
+            // the old callback cannot run on the UI owner until this update ends.
+            let replacement = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/new/s".into()),
+                "discovery",
+            );
+            v.refresh_client(&replacement, cx);
+            assert!(v.files.operation == Operation::Idle);
+        });
+        cx.run_until_parked();
+        assert!(
+            worker
+                .join()
+                .unwrap()
+                .starts_with("POST /v1/sessions/session/file")
+        );
+        view.read_with(&cx, |v, cx| {
+            assert!(v.dirty_file(cx));
+            assert_eq!(v.files.version, "v1");
+            assert!(v.files.notice.contains("may have completed"));
+            assert!(v.files.operation == Operation::Idle);
+        });
     }
 
     fn server(file: &FileContent) -> (Client, std::thread::JoinHandle<String>) {

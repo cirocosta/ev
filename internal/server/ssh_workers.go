@@ -107,6 +107,12 @@ func validateSSHWorker(w SSHWorker) error {
 	if !sshAlias.MatchString(w.Host) {
 		return fmt.Errorf("invalid SSH alias for %s", w.Name)
 	}
+	if strings.Contains(w.Socket, `\`) {
+		return fmt.Errorf(
+			"%s socket: use a path without backslashes (OpenSSH forwarding syntax)",
+			w.Name,
+		)
+	}
 	if err := sshPath(w.Socket, false); err != nil {
 		return fmt.Errorf("%s socket: %w", w.Name, err)
 	}
@@ -224,27 +230,36 @@ func (s *sshWorkers) startWorker(ctx context.Context, w SSHWorker) *sshJob {
 }
 
 func (s *sshWorkers) worker(ctx context.Context, w SSHWorker) {
+	// retained clients capture this path, so only worker removal may discard it.
+	var dir string
+	defer func() {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	delay := time.Second
 	for ctx.Err() == nil {
-		err := s.tunnel(ctx, w)
+		err := s.tunnel(ctx, w, &dir)
 		if ctx.Err() != nil {
 			return
 		}
-		s.publish(
-			Machine{
-				Name:       "ssh:" + w.Name,
-				Diagnostic: "check SSH authentication, host key and remote ev socket",
-			},
-		)
-		if s.report != nil {
-			s.report(fmt.Errorf("SSH worker %s: %w", w.Name, err))
-		}
+		s.workerFailure(w, err)
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(delay):
 		}
 		delay = min(delay*2, 30*time.Second)
+	}
+}
+
+func (s *sshWorkers) workerFailure(w SSHWorker, err error) {
+	s.publish(Machine{
+		Name:       "ssh:" + w.Name,
+		Diagnostic: "check SSH authentication, host key and remote ev socket",
+	})
+	if s.report != nil {
+		s.report(fmt.Errorf("SSH worker %s: %w", w.Name, err))
 	}
 }
 
@@ -309,14 +324,22 @@ func forwardSSH(ctx context.Context, control, path string, w SSHWorker) bool {
 	return cmd.Run() == nil || privateSSHSocket(path)
 }
 
-func (s *sshWorkers) tunnel(ctx context.Context, w SSHWorker) error {
-	dir, err := os.MkdirTemp("/tmp", "ev-ssh-")
-	if err != nil {
-		return err
+func (s *sshWorkers) tunnel(ctx context.Context, w SSHWorker, dir *string) error {
+	if *dir == "" {
+		var err error
+		*dir, err = os.MkdirTemp("/tmp", "ev-ssh-")
+		if err != nil {
+			return err
+		}
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	path := filepath.Join(dir, "s")
-	control := filepath.Join(dir, "c")
+	path := filepath.Join(*dir, "s")
+	control := filepath.Join(*dir, "c")
+	// the old process group has exited before retry; remove only our entries.
+	for _, socket := range []string{path, control} {
+		if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove stale SSH socket: %w", err)
+		}
+	}
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := sshCommand(child, masterArgs(w, control)...)

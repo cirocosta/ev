@@ -394,6 +394,24 @@ impl SessionView {
         }
     }
 
+    pub(super) fn refresh_explorer_client(
+        &mut self,
+        machine: &str,
+        client: &ev_client::Client,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = match &mut self.exploring.origin {
+            Some(origin) => origin.refresh_client(machine, client),
+            None => self.machine == machine,
+        };
+        if changed {
+            self.exploring.refresh();
+            if self.exploring.files && crate::layout::Panes::inspector_width(cx) > 0. {
+                self.load_expanded_directories(cx);
+            }
+        }
+    }
+
     pub(super) fn set_explorer_origin(
         &mut self,
         origin: Option<super::files::Target>,
@@ -933,6 +951,36 @@ mod tests {
                 cx,
             )
         })
+    }
+
+    #[gpui::test]
+    fn reconnect_retargets_skill_origin_and_rejects_old_listings(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, cx| {
+            v.exploring.origin = Some(super::super::files::Target::for_explorer_test(v));
+            v.exploring
+                .cache
+                .insert(String::new(), Ok(listing(&[("kept.md", false)])));
+            v.exploring.selected = Some("kept.md".into());
+            let old = v.exploring.generation;
+            let replacement = ev_client::Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/new/s".into()),
+                "discovery",
+            );
+            v.refresh_machine_client("remote", &replacement, cx);
+            let (client, session, skill) = v.explorer_origin();
+            assert_eq!(client.endpoint(), replacement.endpoint());
+            assert_eq!(client.id(), "test");
+            assert_eq!(session, "delegated");
+            assert_eq!(skill.as_deref(), Some("/skills/test/SKILL.md"));
+            assert_eq!(v.exploring.selected.as_deref(), Some("kept.md"));
+            v.exploring
+                .finish(String::new(), old, Ok(listing(&[("stale.md", false)])));
+            assert_eq!(v.exploring.rows()[0].name, "kept.md");
+            let generation = v.exploring.generation;
+            v.refresh_machine_client("remote", &replacement, cx);
+            assert_eq!(v.exploring.generation, generation);
+        });
     }
 
     #[gpui::test]

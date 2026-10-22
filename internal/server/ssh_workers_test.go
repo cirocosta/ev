@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -289,14 +288,16 @@ func TestSSHLiveTunnel(t *testing.T) {
 	manager := &sshWorkers{machines: make(map[string]Machine)}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	done := make(chan error, 1)
+	done := make(chan struct{})
+	worker := SSHWorker{Name: "mini", Host: "mini", Config: config, Socket: path}
 	go func() {
-		done <- manager.tunnel(ctx, SSHWorker{Name: "mini", Host: "mini", Config: config, Socket: path})
+		defer close(done)
+		manager.worker(ctx, worker)
 	}()
 	waitSSH(t, func() bool {
 		select {
-		case err := <-done:
-			t.Fatalf("tunnel failed: %v", err)
+		case <-done:
+			t.Fatal("worker exited")
 		default:
 		}
 		m := manager.snapshot()
@@ -306,12 +307,46 @@ func TestSSHLiveTunnel(t *testing.T) {
 	if mode, err := os.Stat(filepath.Dir(socket)); err != nil || mode.Mode().Perm() != 0o700 {
 		t.Fatalf("directory not private: %v %v", mode, err)
 	}
+	// retain the same dial target, as a CLI follow client does.
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", socket)
+		},
+		DisableKeepAlives: true,
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: time.Second}
+	control := filepath.Join(filepath.Dir(socket), "c")
+	if out, err := sshCommand(
+		t.Context(),
+		"-F",
+		"/dev/null",
+		"-S",
+		control,
+		"-O",
+		"exit",
+		"mini",
+	).CombinedOutput(); err != nil {
+		t.Fatalf("stop master: %v: %s", err, out)
+	}
+	waitSSH(t, func() bool { return !manager.snapshot()[0].Online })
+	waitSSH(t, func() bool { return manager.snapshot()[0].Online })
+	response, err := client.Get("http://ev/v1/info")
+	if err != nil {
+		t.Fatalf(
+			"retained client cannot recover: %v (new endpoint %s)",
+			err,
+			manager.snapshot()[0].Unix,
+		)
+	}
+	_ = response.Body.Close()
+	if manager.snapshot()[0].Unix != socket {
+		t.Fatal("worker endpoint changed across master retry")
+	}
 	cancel()
 	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("unexpected exit: %v", err)
-		}
+	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("tunnel shutdown blocked")
 	}
@@ -517,5 +552,17 @@ func TestSSHForwardArguments(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("forward arguments: %#v, want %#v", got, want)
+	}
+}
+
+func TestSSHSocketBackslash(t *testing.T) {
+	w := SSHWorker{Name: "mini", Host: "mini", Socket: `/tmp/ev\.sock`}
+	if err := validateSSHWorker(w); err == nil {
+		t.Fatal("accepted remote socket backslash interpreted by OpenSSH forwarding parser")
+	}
+	w.Socket = "/tmp/ev.sock"
+	w.Config = `/tmp/ssh\config`
+	if err := validateSSHWorker(w); err != nil {
+		t.Fatalf("literal config backslash rejected: %v", err)
 	}
 }

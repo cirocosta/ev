@@ -320,6 +320,12 @@ impl MemoryPanel {
         }
     }
 
+    pub(crate) fn refresh_client(&mut self, client: &Client, cx: &mut Context<Self>) {
+        if self.client.endpoint() != client.endpoint() {
+            self.set_client(Client::new(client.endpoint().clone(), self.client.id()), cx);
+        }
+    }
+
     /// Asks the server for the facts again, once changes settle.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.settling.is_some() {
@@ -327,6 +333,7 @@ impl MemoryPanel {
             return;
         }
         let (client, scope) = (self.client.clone(), self.scope.clone());
+        let generation = self.connection;
         self.settling = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
             let answer = cx
@@ -334,6 +341,9 @@ impl MemoryPanel {
                 .spawn(async move { list(&client, &scope) })
                 .await;
             let _ = this.update(cx, |panel, cx| {
+                if panel.connection != generation {
+                    return;
+                }
                 panel.settling = None;
                 match answer {
                     Ok((Some(list), proposals)) => {
@@ -1510,6 +1520,68 @@ fn action_button(name: &str, id: &str, icon: Icon, color: gpui::Rgba) -> gpui::S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn reconnect_preserves_the_memory_draft_and_control_identity(cx: &mut gpui::TestAppContext) {
+        let panel = cx.new(|cx| {
+            let mut panel =
+                MemoryPanel::detached(crate::bench_client(), Scope::Session("s".into()));
+            panel.start_edit(String::new(), "kept draft", cx);
+            panel.watching = Some(Task::ready(()));
+            panel
+        });
+        panel.update(cx, |panel, cx| {
+            let editor = panel.editing.as_ref().unwrap().editor.clone();
+            let id = panel.client.id().to_owned();
+            let replacement = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/new/s".into()),
+                "discovery",
+            );
+            panel.refresh_client(&replacement, cx);
+            assert_eq!(panel.client.endpoint(), replacement.endpoint());
+            assert_eq!(panel.client.id(), id);
+            assert!(panel.watching.is_none());
+            assert_eq!(panel.editing.as_ref().unwrap().editor, editor);
+            assert_eq!(editor.read(cx).text(), "kept draft");
+        });
+    }
+
+    #[gpui::test]
+    fn reconnect_does_not_let_old_memory_mutations_close_the_draft(cx: &mut gpui::TestAppContext) {
+        let panel = cx.new(|cx| {
+            let mut panel =
+                MemoryPanel::detached(crate::bench_client(), Scope::Session("s".into()));
+            panel.start_edit(String::new(), "kept draft", cx);
+            panel
+        });
+        panel.update(cx, |panel, cx| {
+            panel.editing.as_mut().unwrap().saving = true;
+            panel.send(cx, String::new(), || Ok(()));
+            let replacement = Client::new(
+                ev_client::Endpoint::Socket("/nonexistent/new/s".into()),
+                "discovery",
+            );
+            panel.refresh_client(&replacement, cx);
+        });
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, cx| {
+            let editing = panel
+                .editing
+                .as_ref()
+                .expect("the old success must not discard the memory draft");
+            assert!(!editing.saving);
+            assert_eq!(editing.editor.read(cx).text(), "kept draft");
+            assert!(panel.busy.is_empty());
+            assert!(
+                panel
+                    .refusal
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .contains("may have completed")
+            );
+        });
+    }
 
     fn fact(id: &str, level: &str, text: &str) -> Fact {
         Fact {
