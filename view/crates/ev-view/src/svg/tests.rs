@@ -167,6 +167,11 @@ fn invalid_svg_draws_actionable_error_and_source_toggle_keeps_failure(cx: &mut T
         assert!(Arc::ptr_eq(&reason, &again));
     });
     assert!(cx.debug_bounds("svg-error").unwrap().size.height > px(20.));
+    assert!(
+        crate::selection::drawn(&"text-selection".into())
+            .unwrap()
+            .is_empty()
+    );
     panel.update(cx, |panel, cx| {
         panel.source = true;
         assert_eq!(panel.identity().0.as_ref(), source);
@@ -178,6 +183,9 @@ fn invalid_svg_draws_actionable_error_and_source_toggle_keeps_failure(cx: &mut T
         assert_eq!(super::revision(cx), 1, "Source must not launch another job");
         assert!(matches!(status(&panel, window, cx), Status::Failed(_)));
     });
+    let drawn = crate::selection::drawn(&"text-selection".into()).unwrap();
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(drawn[0].0.as_ref(), source);
 }
 
 #[gpui::test]

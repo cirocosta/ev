@@ -57,9 +57,15 @@ image. Label conceptual layouts and mock data explicitly. Stay below the
 Share presentation attributes on a `<g>` and override them directly on child
 elements. For example, `<g fill="#172554" font-size="16">` sets inherited text
 color and size; `<text x="20" y="30" font-size="20">Files &amp; notes</text>`
-overrides the size. Escape XML text and attribute values: use `&amp;` for `&`,
-`&lt;` for `<`, and `&quot;` for a double quote inside a double-quoted attribute.
-Predefined XML escapes are allowed; custom entity declarations are not.
+overrides the size. Escape XML text: use `&amp;` for `&` and `&lt;` for `<`.
+Predefined escapes work in text; custom entity declarations are not allowed.
+
+The renderer checks decoded attribute values; namespace declarations are
+handled separately. Values containing `\`, `@`, `;`, `/`, or `&` are rejected
+even when XML-escaped; for example,
+`id="files&amp;notes"` is unsupported. Use simple IDs such as `files-notes`,
+and put descriptive labels in `text` elements instead of attributes. Quote
+attribute values correctly; XML escaping does not expand the supported subset.
 
 If a generated SVG fails because it uses CSS, replace all three CSS forms:
 

@@ -78,8 +78,10 @@ flowchart LR
   on g; set fill, stroke, or font-size directly on elements for overrides.
   Never use <style>, class or style attributes, scripts, animation, images,
   external resources, href/use, foreignObject, markers, filters, masks, or
-  patterns. Use paths or polygons for arrowheads. Escape XML text and
-  attributes (for example &amp; for & and &lt; for <).
+  patterns. Use paths or polygons for arrowheads. Escape XML text (for
+  example &amp; for & and &lt; for <). Use simple IDs such as files-notes;
+  XML escaping does not bypass attribute restrictions (files&amp;notes is
+  not a supported ID). Put descriptive labels in text elements.
 - Use a few clear panels, concise labels, and readable type. Keep prose in
   the answer, not the drawing; stay below 4 KiB of SVG text and 256 KiB of
   SVG source. If repairing CSS-based SVG, replace stylesheet rules, classes,
