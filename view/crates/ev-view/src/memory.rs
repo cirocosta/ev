@@ -392,7 +392,10 @@ impl MemoryPanel {
         let events = cx.subscribe(&editor, |panel, _, e: &EditorEvent, cx| match e {
             EditorEvent::Send | EditorEvent::Queue => panel.save_edit(cx),
             EditorEvent::Interrupt => panel.cancel_edit(cx),
-            EditorEvent::Complete | EditorEvent::Move(_) | EditorEvent::Pasted => {}
+            EditorEvent::Complete
+            | EditorEvent::Move(_)
+            | EditorEvent::Pasted
+            | EditorEvent::EditDraft => {}
         });
         self.moving = None;
         self.refusal = None;

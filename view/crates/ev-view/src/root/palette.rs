@@ -123,7 +123,7 @@ impl Palette {
             EditorEvent::Send | EditorEvent::Queue | EditorEvent::Complete => this.run(cx),
             EditorEvent::Interrupt => cx.emit(PaletteEvent::Close),
             EditorEvent::Move(delta) => this.move_by(*delta, cx),
-            EditorEvent::Pasted => {}
+            EditorEvent::Pasted | EditorEvent::EditDraft => {}
         });
         let typed = cx.observe(&query, |this: &mut Self, query, cx| {
             let text = query.read(cx).text().to_string();

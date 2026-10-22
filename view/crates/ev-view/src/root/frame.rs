@@ -148,6 +148,10 @@ impl Root {
     /// the project catalog, closes it.
     fn page_escape(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keys = &event.keystroke;
+        if matches!(&self.page, Some(super::Page::Starting(view)) if view.read(cx).editing_draft())
+        {
+            return;
+        }
         if keys.key == "escape"
             && !keys.modifiers.modified()
             && self.page.is_some()

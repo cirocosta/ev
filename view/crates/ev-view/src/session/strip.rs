@@ -49,6 +49,9 @@ impl SessionView {
     /// Closes the topmost of the timeline, Changes and the file pane, and
     /// reports whether one was open.
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.close_draft(cx) {
+            return true;
+        }
         if self.strip.open {
             self.toggle_timeline(cx);
         } else if self.changing.open {

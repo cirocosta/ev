@@ -317,10 +317,26 @@ impl Root {
 
     /// Closes the open conversation's tab.
     pub(super) fn close_selected_tab(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.visible && self.close_composer_draft(cx) {
+            return;
+        }
         if let Some(key) = self.selected.clone() {
             self.close_tab_by_reader(&key, cx);
             // the tab that takes its place takes the keys too.
             self.focus_composer(cx);
+        }
+    }
+
+    fn close_composer_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        match &self.page {
+            Some(super::Page::Starting(view)) => {
+                view.update(cx, super::starting::Starting::close_draft)
+            }
+            None => self
+                .session
+                .as_ref()
+                .is_some_and(|view| view.update(cx, crate::session::SessionView::close_draft)),
+            _ => false,
         }
     }
 
@@ -778,6 +794,45 @@ mod tests {
             root.select_tab(&key, cx);
             assert_eq!(root.session.as_ref(), Some(&view));
             assert_eq!(root.session_events.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn native_close_tab_action_closes_the_visible_draft_first(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+            root.watch_window(window, cx);
+            root
+        });
+        let view = root.update(cx, |root, cx| {
+            root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
+            let view = root.session.clone().unwrap();
+            view.update(cx, |view, cx| view.prefill("original", cx));
+            view
+        });
+        cx.update(|window, cx| {
+            cx.bind_keys(crate::editor::bindings());
+            cx.bind_keys(crate::file_editor::bindings());
+            cx.bind_keys(crate::draft_editor::bindings());
+            cx.bind_keys([gpui::KeyBinding::new(
+                "ctrl-g",
+                crate::editor::EditDraft,
+                Some("Editor && Composer"),
+            )]);
+            view.read(cx).focus_box(window, cx);
+        });
+        cx.simulate_keystrokes("ctrl-g i");
+        cx.simulate_input("retained ");
+        // macOS menu accelerators dispatch the menu action, not the local binding.
+        cx.dispatch_action(super::super::CloseTab);
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| assert_eq!(root.tabs.len(), 1));
+        assert!(cx.debug_bounds("draft-close-confirmation").is_some());
+        view.read_with(cx, |view, cx| {
+            assert!(view.dirty_draft(cx));
+            assert_eq!(view.box_text(cx), "original");
         });
     }
 

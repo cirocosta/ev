@@ -146,7 +146,7 @@ impl SessionView {
     }
 
     pub fn file_blocks_close(&self, cx: &gpui::App) -> bool {
-        self.dirty_file(cx) || self.files.operation == Operation::Save
+        self.dirty_file(cx) || self.dirty_draft(cx) || self.files.operation == Operation::Save
     }
 
     pub(crate) fn file_save_pending(&self) -> bool {
@@ -160,6 +160,8 @@ impl SessionView {
             Access::Editable
         };
         self.files.focus = false;
+        self.editor
+            .update(cx, |editor, cx| editor.set_enabled(!deleting, cx));
         cx.notify();
     }
 
