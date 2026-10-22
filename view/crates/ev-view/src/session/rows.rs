@@ -137,6 +137,22 @@ impl Folds {
 
     /// Whether a file-edit diff is within the session directory.
     pub(super) fn diff_inside(cwd: &str, path: &str) -> bool {
+        // rows are rebuilt on every update: plain paths compare as bytes.
+        if !cwd.starts_with('/') || path.is_empty() {
+            return false;
+        }
+        let plain = |p: &str| !p.contains("..") && !p.contains("//") && !p.contains("/./");
+        if plain(cwd) && plain(path) && !path.starts_with("./") {
+            let Some(rest) = path.strip_prefix('/') else {
+                return true;
+            };
+            let root = cwd.trim_end_matches('/').trim_start_matches('/');
+            return rest == root
+                || root.is_empty()
+                || rest
+                    .strip_prefix(root)
+                    .is_some_and(|tail| tail.starts_with('/'));
+        }
         let cwd = Path::new(cwd);
         let path = Path::new(path);
         if !cwd.is_absolute() || path.as_os_str().is_empty() {
@@ -164,6 +180,12 @@ impl Folds {
 
     /// Whether a file-edit diff shows unless the reader chose otherwise.
     pub(super) fn diff_open(&self, key: Key, cwd: &str, tool: &ev_protocol::ToolCallItem) -> bool {
+        Self::diff_default(cwd, tool) != self.calls.contains(&key)
+    }
+
+    /// Whether a file-edit diff shows before the reader chooses: when it
+    /// edits a file within the session directory.
+    pub(super) fn diff_default(cwd: &str, tool: &ev_protocol::ToolCallItem) -> bool {
         let path = tool
             .result
             .as_ref()
@@ -177,8 +199,7 @@ impl Folds {
                     .get("path")
                     .and_then(|path| path.as_str())
             });
-        let default_open = path.is_some_and(|path| Self::diff_inside(cwd, path));
-        default_open != self.calls.contains(&key)
+        path.is_some_and(|path| Self::diff_inside(cwd, path))
     }
 }
 
@@ -234,6 +255,9 @@ fn normalized_absolute(path: &Path, base: &Path) -> Option<PathBuf> {
 pub(super) struct ToolCache {
     views: RefCell<HashMap<(Key, bool, bool), Rc<ToolView>>>,
     diff_lens: RefCell<HashMap<(Key, bool), usize>>,
+    /// Whether each call's diff is within the session directory, worked
+    /// out once: every layout of open turns asks again.
+    diff_inside: RefCell<HashMap<(Key, bool), bool>>,
 }
 
 impl ToolCache {
@@ -241,11 +265,15 @@ impl ToolCache {
     pub(super) fn retain(&self, mut keep: impl FnMut(&Key) -> bool) {
         self.views.borrow_mut().retain(|(key, _, _), _| keep(key));
         self.diff_lens.borrow_mut().retain(|(key, _), _| keep(key));
+        self.diff_inside
+            .borrow_mut()
+            .retain(|(key, _), _| keep(key));
     }
 
     pub(super) fn clear(&self) {
         self.views.borrow_mut().clear();
         self.diff_lens.borrow_mut().clear();
+        self.diff_inside.borrow_mut().clear();
     }
 }
 
@@ -586,7 +614,15 @@ fn diff_rows(
         return;
     };
     let key = Key::top(entry, item);
-    if !tools::has_diff(&tool.call, tool.result.as_ref()) || !folds.diff_open(key, cwd, tool) {
+    if !tools::has_diff(&tool.call, tool.result.as_ref()) {
+        return;
+    }
+    let inside = *views
+        .diff_inside
+        .borrow_mut()
+        .entry((key, tool.result.is_some()))
+        .or_insert_with(|| Folds::diff_default(cwd, tool));
+    if inside == folds.calls.contains(&key) {
         return;
     }
     // a diff is built when its rows draw; counting its lines is cheaper,

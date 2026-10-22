@@ -112,6 +112,9 @@ pub struct Root {
     tab_reveal: Option<Key>,
     /// Open conversations, the one used last at the end.
     tab_used: Vec<Key>,
+    /// The sidebar's workspace labels per group, for the listing whose
+    /// sessions sit at these addresses.
+    workspace_labels: std::cell::RefCell<sidebar::LabelCache>,
     /// The Cmd-K palette; nothing of it exists while closed.
     palette: palette::State,
     /// Tabs the reader closed, the last one at the end, for Reopen Closed
@@ -343,6 +346,7 @@ impl Root {
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
             palette: palette::State::Closed,
+            workspace_labels: std::cell::RefCell::default(),
             tab_view: None,
             tab_scroll: gpui::ScrollHandle::new(),
             tab_reveal: None,
