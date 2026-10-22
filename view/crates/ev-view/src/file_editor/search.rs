@@ -1,0 +1,626 @@
+//! ephemeral literal search, with one coalescing worker per open editor.
+use super::FileEditor;
+use crate::editor::{Editor, EditorEvent};
+use gpui::{AppContext, Context, Entity, Focusable, Subscription, Task, Window};
+use std::{
+    ops::Range,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+};
+
+#[derive(Clone)]
+struct Origin {
+    cursor: usize,
+    first_line: usize,
+    offset: gpui::Pixels,
+    horizontal: usize,
+    horizontal_rest: gpui::Pixels,
+}
+
+struct Request {
+    source: Arc<str>,
+    query: String,
+    generation: u64,
+    revision: u64,
+}
+struct ResultSet {
+    ranges: Vec<Range<usize>>,
+    generation: u64,
+    revision: u64,
+}
+struct Worker {
+    pending: Arc<Mutex<Option<Request>>>,
+    generation: Arc<AtomicU64>,
+    wake: mpsc::SyncSender<()>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+}
+impl Worker {
+    fn start() -> (Self, async_channel::Receiver<ResultSet>) {
+        let pending = Arc::new(Mutex::new(None::<Request>));
+        let generation = Arc::new(AtomicU64::new(0));
+        let (wake, receiver) = mpsc::sync_channel(1);
+        let (tx, results) = async_channel::bounded(1);
+        let work = pending.clone();
+        let latest = generation.clone();
+        std::thread::spawn(move || {
+            while receiver.recv().is_ok() {
+                let Some(request) = work.lock().unwrap().take() else {
+                    continue;
+                };
+                let ranges = scan(&request.source, &request.query, || {
+                    latest.load(Ordering::Relaxed) != request.generation
+                });
+                if latest.load(Ordering::Relaxed) == request.generation {
+                    let _ = tx.force_send(ResultSet {
+                        ranges,
+                        generation: request.generation,
+                        revision: request.revision,
+                    });
+                }
+            }
+        });
+        (
+            Self {
+                pending,
+                generation,
+                wake,
+            },
+            results,
+        )
+    }
+}
+
+// bounded slices keep cancellation responsive even for a huge document with no match.
+fn scan(source: &str, query: &str, cancelled: impl Fn() -> bool) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    if query.is_empty() || query.contains(['\n', '\r']) {
+        return ranges;
+    }
+    let mut at = 0;
+    while at + query.len() <= source.len() {
+        if cancelled() {
+            return Vec::new();
+        }
+        let mut end = (at + 65536).min(source.len());
+        while !source.is_char_boundary(end) {
+            end += 1;
+        }
+        let mut lookahead = end.saturating_add(query.len()).min(source.len());
+        while !source.is_char_boundary(lookahead) {
+            lookahead += 1;
+        }
+        if let Some(found) = source[at..lookahead].find(query) {
+            let found = at + found;
+            if found < end {
+                ranges.push(found..found + query.len());
+                at = found + query.len();
+                continue;
+            }
+        }
+        at = end;
+    }
+    ranges
+}
+
+pub(super) enum Focus {
+    Prompt,
+    Document,
+}
+
+#[derive(Default)]
+pub(super) struct Search {
+    pub prompt: Option<Entity<Editor>>,
+    subscriptions: Vec<Subscription>,
+    origin: Option<Origin>,
+    committed: String,
+    query: String,
+    pub ranges: Vec<Range<usize>>,
+    pub active: Option<usize>,
+    pub visible: bool,
+    source: Option<(u64, Arc<str>)>,
+    worker: Option<Worker>,
+    task: Option<Task<()>>,
+    generation: u64,
+    ready: bool,
+    jump: Option<(usize, bool)>,
+    focus: Option<Focus>,
+}
+
+impl Search {
+    pub fn status(&self) -> String {
+        if self.query.is_empty() || !self.visible {
+            return String::new();
+        }
+        format!("/{}  {}", self.query, self.count())
+    }
+    pub fn count(&self) -> String {
+        if self.query.is_empty() {
+            String::new()
+        } else if !self.ready {
+            "searching".into()
+        } else if self.ranges.is_empty() {
+            "no match".into()
+        } else {
+            format!("{}/{}", self.active.map_or(0, |i| i + 1), self.ranges.len())
+        }
+    }
+    fn invalidate(&mut self) {
+        self.generation += 1;
+        if let Some(worker) = &self.worker {
+            worker.generation.store(self.generation, Ordering::Relaxed);
+        }
+        self.ranges.clear();
+        self.active = None;
+        self.ready = false;
+    }
+}
+
+impl FileEditor {
+    pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.search.focus.take() {
+            Some(Focus::Prompt) => {
+                if let Some(input) = &self.search.prompt {
+                    window.focus(&input.focus_handle(cx));
+                }
+            }
+            Some(Focus::Document) => window.focus(&self.focus),
+            None => {}
+        }
+    }
+
+    pub(super) fn search_command(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if self.search.prompt.is_some() {
+            match key {
+                "enter" => self.finish_search(false, cx),
+                "escape" => self.finish_search(true, cx),
+                _ => {
+                    let input = self.search.prompt.clone().unwrap();
+                    input.update(cx, |input, cx| {
+                        let mut text = input.text().to_owned();
+                        text.push_str(key);
+                        input.set_text(&text.replace(['\n', '\r'], ""), cx);
+                    });
+                    self.preview_search(cx);
+                }
+            }
+            return true;
+        }
+        if self.buffer.insert || !self.buffer.status().is_empty() {
+            return false;
+        }
+        match key {
+            "/" => self.begin_search(cx),
+            "n" | "N" if !self.search.committed.is_empty() => {
+                self.search.visible = true;
+                if self.search.ready {
+                    self.step_search(key == "N", cx);
+                } else {
+                    self.search.jump = Some((self.cursor(), key == "N"));
+                    self.request_search(cx);
+                }
+            }
+            "escape" if self.search.visible => {
+                self.search.visible = false;
+                // also run the usual escape reset, including visual selections.
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn begin_search(&mut self, cx: &mut Context<Self>) {
+        self.buffer.clear_visual();
+        self.search.origin = Some(Origin {
+            cursor: self.cursor(),
+            first_line: self.first_line,
+            offset: self.offset,
+            horizontal: self.horizontal,
+            horizontal_rest: self.horizontal_rest,
+        });
+        let input = cx.new(|cx| Editor::new("Search", cx).single_line());
+        self.search.subscriptions = vec![
+            cx.observe(&input, |editor, _, cx| editor.preview_search(cx)),
+            cx.subscribe(&input, |editor, _, event, cx| match event {
+                EditorEvent::Send | EditorEvent::Queue => editor.finish_search(false, cx),
+                EditorEvent::Interrupt => editor.finish_search(true, cx),
+                _ => {}
+            }),
+        ];
+        self.search.prompt = Some(input);
+        self.search.query.clear();
+        self.search.invalidate();
+        self.search.visible = true;
+        self.search.focus = Some(Focus::Prompt);
+        cx.notify();
+    }
+
+    fn preview_search(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = &self.search.prompt else {
+            return;
+        };
+        let query = input.read(cx).text().to_owned();
+        if self.search.query == query {
+            return;
+        }
+        self.search.query = query;
+        self.search.jump = self
+            .search
+            .origin
+            .as_ref()
+            .map(|origin| (origin.cursor, false));
+        self.request_search(cx);
+    }
+
+    fn finish_search(&mut self, cancel: bool, cx: &mut Context<Self>) {
+        if self.search.prompt.is_none() {
+            return;
+        }
+        self.preview_search(cx);
+        let origin = self.search.origin.take().unwrap();
+        self.search.prompt = None;
+        self.search.subscriptions.clear();
+        self.search.focus = Some(Focus::Document);
+        if cancel {
+            self.search.query = self.search.committed.clone();
+            self.search.jump = None;
+            self.request_search(cx);
+            self.buffer.cursor = origin.cursor;
+            self.selected = origin.cursor..origin.cursor;
+            self.first_line = origin.first_line;
+            self.offset = origin.offset;
+            self.horizontal = origin.horizontal;
+            self.horizontal_rest = origin.horizontal_rest;
+            self.reveal_pending = false;
+        } else {
+            if self.search.query.is_empty() {
+                self.search.query = self.search.committed.clone();
+                self.search.jump = Some((origin.cursor, false));
+                self.request_search(cx);
+            }
+            self.search.committed = self.search.query.clone();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn search_reset(&mut self) {
+        if self.search.prompt.take().is_some() {
+            self.search.subscriptions.clear();
+            self.search.origin = None;
+            self.search.query = self.search.committed.clone();
+            self.search.focus = Some(Focus::Document);
+        }
+        self.search.source = None;
+        self.search.jump = None;
+        self.search.invalidate();
+    }
+
+    pub(super) fn search_document_changed(&mut self, cx: &mut Context<Self>) {
+        let revision = self.buffer.revision();
+        if !self.search.query.is_empty()
+            && self
+                .search
+                .source
+                .as_ref()
+                .is_none_or(|(cached, _)| *cached != revision)
+        {
+            self.search.source = None;
+            self.search.jump = None;
+            self.request_search(cx);
+        }
+    }
+
+    fn request_search(&mut self, cx: &mut Context<Self>) {
+        self.search.invalidate();
+        if self.search.query.is_empty() {
+            cx.notify();
+            return;
+        }
+        if self.search.worker.is_none() {
+            let (worker, results) = Worker::start();
+            self.search.worker = Some(worker);
+            self.search.task = Some(cx.spawn(async move |editor, cx| {
+                while let Ok(result) = results.recv().await {
+                    if editor
+                        .update(cx, |editor, cx| editor.accept_search(result, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+        let revision = self.buffer.revision();
+        if self
+            .search
+            .source
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != revision)
+        {
+            self.search.source = Some((revision, Arc::from(self.text())));
+        }
+        let request = Request {
+            source: self.search.source.as_ref().unwrap().1.clone(),
+            query: self.search.query.clone(),
+            generation: self.search.generation,
+            revision,
+        };
+        let worker = self.search.worker.as_ref().unwrap();
+        worker
+            .generation
+            .store(self.search.generation, Ordering::Relaxed);
+        *worker.pending.lock().unwrap() = Some(request);
+        let _ = worker.wake.try_send(());
+        cx.notify();
+    }
+
+    fn accept_search(&mut self, result: ResultSet, cx: &mut Context<Self>) {
+        if result.generation != self.search.generation || result.revision != self.buffer.revision()
+        {
+            return;
+        }
+        self.search.ranges = result.ranges;
+        self.search.ready = true;
+        if let Some((origin, reverse)) = self.search.jump.take() {
+            let index = if reverse {
+                let at = self
+                    .search
+                    .ranges
+                    .partition_point(|range| range.start < origin);
+                if at == 0 {
+                    self.search.ranges.len().saturating_sub(1)
+                } else {
+                    at - 1
+                }
+            } else {
+                self.search
+                    .ranges
+                    .partition_point(|range| range.start <= origin)
+            };
+            self.jump_search(index, cx);
+        } else {
+            self.search.active = self
+                .search
+                .ranges
+                .iter()
+                .position(|range| range.start == self.cursor());
+        }
+        cx.notify();
+    }
+
+    fn step_search(&mut self, reverse: bool, cx: &mut Context<Self>) {
+        let ranges = &self.search.ranges;
+        if ranges.is_empty() {
+            cx.notify();
+            return;
+        }
+        let index = if let Some(active) = self.search.active.filter(|index| {
+            let target = ranges[*index].start;
+            self.search_cursor(target) == self.cursor()
+        }) {
+            if reverse {
+                (active + ranges.len() - 1) % ranges.len()
+            } else {
+                active + 1
+            }
+        } else if reverse {
+            let at = ranges.partition_point(|range| range.start < self.cursor());
+            if at == 0 { ranges.len() - 1 } else { at - 1 }
+        } else {
+            ranges.partition_point(|range| range.start <= self.cursor())
+        };
+        self.jump_search(index, cx);
+    }
+
+    fn jump_search(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.search.ranges.is_empty() {
+            return;
+        }
+        let index = index % self.search.ranges.len();
+        self.search.active = Some(index);
+        let at = self.search_cursor(self.search.ranges[index].start);
+        self.move_to(at, cx);
+    }
+
+    fn search_cursor(&self, at: usize) -> usize {
+        let text = self.text();
+        let mut cursor = unicode_segmentation::GraphemeCursor::new(at, text.len(), true);
+        if cursor.is_boundary(text, 0).unwrap_or(false) {
+            at
+        } else {
+            cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
+        }
+    }
+}
+
+impl FileEditor {
+    pub(super) fn search_quads(&self, shaped: &super::Shaped) -> Vec<gpui::PaintQuad> {
+        use gpui::{Bounds, Hsla, fill, point, px, size};
+        let mut quads = Vec::new();
+        if !self.search.visible {
+            return quads;
+        }
+        let tint = gpui::rgb(if crate::theme::is_dark() {
+            0x00e6_b450
+        } else {
+            0x0099_6000
+        });
+        for line in &shaped.lines {
+            let Some(&(first, _)) = line.map.first() else {
+                continue;
+            };
+            let Some(&(last, _)) = line.map.last() else {
+                continue;
+            };
+            let ranges = &self.search.ranges;
+            let start = ranges.partition_point(|range| range.end <= line.start + first);
+            for (index, range) in ranges
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take_while(|(_, range)| range.start < line.start + last)
+            {
+                // expand partial-cluster matches to the complete painted graphemes.
+                let Some((left, right)) = mapped_range(&line.map, line.start, range) else {
+                    continue;
+                };
+                let layout = &line.layout.unwrapped_layout;
+                let x = layout.x_for_index(left).max(px(0.));
+                let right = layout.x_for_index(right).min(shaped.bounds.size.width);
+                if right <= x {
+                    continue;
+                }
+                let origin = shaped.bounds.origin + point(x, line.top);
+                let bounds = Bounds::new(origin, size(right - x, shaped.line_height));
+                let active = self.search.active == Some(index);
+                quads.push(fill(
+                    bounds,
+                    Hsla::from(tint).opacity(if active { 0.36 } else { 0.17 }),
+                ));
+                if active {
+                    let color = Hsla::from(tint).opacity(0.8);
+                    for edge in [
+                        Bounds::new(origin, size(bounds.size.width, px(1.))),
+                        Bounds::new(
+                            origin + point(px(0.), bounds.size.height - px(1.)),
+                            size(bounds.size.width, px(1.)),
+                        ),
+                        Bounds::new(origin, size(px(1.), bounds.size.height)),
+                        Bounds::new(
+                            origin + point(bounds.size.width - px(1.), px(0.)),
+                            size(px(1.), bounds.size.height),
+                        ),
+                    ] {
+                        quads.push(fill(edge, color));
+                    }
+                }
+            }
+        }
+        quads
+    }
+}
+
+fn mapped_range(
+    map: &[(usize, usize)],
+    start: usize,
+    range: &Range<usize>,
+) -> Option<(usize, usize)> {
+    let first = map
+        .partition_point(|(source, _)| start + source <= range.start)
+        .saturating_sub(1);
+    let last = map
+        .partition_point(|(source, _)| start + source < range.end)
+        .min(map.len().saturating_sub(1));
+    let left = map.get(first)?.1;
+    let right = map.get(last)?.1;
+    (right > left).then_some((left, right))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[gpui::test]
+    fn stale_results_cannot_jump_after_cancel_edit_or_replace(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let editor = cx.new(|cx| FileEditor::new("one one".into(), 1, cx));
+        editor.update(cx, |editor, cx| {
+            editor.begin_search(cx);
+            let generation = editor.search.generation;
+            editor.finish_search(true, cx);
+            editor.accept_search(
+                ResultSet {
+                    ranges: vec![0..3, 4..7],
+                    generation,
+                    revision: 0,
+                },
+                cx,
+            );
+            assert_eq!(editor.cursor(), 0);
+            assert_eq!(editor.search.ranges, Vec::<Range<usize>>::new());
+            editor.search.query = "one".into();
+            editor.request_search(cx);
+            let generation = editor.search.generation;
+            editor.buffer.enter();
+            editor.buffer.splice(0..0, "x");
+            editor.search_document_changed(cx);
+            assert_eq!(editor.search.ranges, Vec::<Range<usize>>::new());
+            editor.accept_search(
+                ResultSet {
+                    ranges: vec![0..3, 4..7],
+                    generation,
+                    revision: 0,
+                },
+                cx,
+            );
+            assert_eq!(editor.search.ranges, Vec::<Range<usize>>::new());
+            let generation = editor.search.generation;
+            editor.replace("new one".into(), 1, cx);
+            editor.accept_search(
+                ResultSet {
+                    ranges: vec![0..3, 4..7],
+                    generation,
+                    revision: 0,
+                },
+                cx,
+            );
+            assert_eq!(editor.search.ranges, Vec::<Range<usize>>::new());
+            assert_eq!(editor.cursor(), 0);
+        });
+    }
+
+    #[test]
+    fn mapped_matches_cover_clusters_tabs_and_clip_both_edges() {
+        let (_, map) = super::super::display_segment("a\t😀e\u{301}z", 0);
+        assert_eq!(mapped_range(&map, 0, &(1..2)), Some((1, 4)));
+        assert_eq!(mapped_range(&map, 0, &(7..9)), Some((8, 11)));
+        let (_, clipped) = super::super::display_segment("a\t😀e\u{301}z", 2);
+        assert_eq!(mapped_range(&clipped, 0, &(0..6)), Some((0, 4)));
+        assert_eq!(mapped_range(&clipped, 0, &(0..2)), None);
+        assert_eq!(mapped_range(&clipped, 0, &(7..100)), Some((4, 8)));
+    }
+
+    #[test]
+    fn literal_case_sensitive_non_overlapping_and_cancelled() {
+        assert_eq!(scan("aaaa Aa", "aa", || false), vec![0..2, 2..4]);
+        assert_eq!(scan("hello", "", || false), Vec::<Range<usize>>::new());
+        assert_eq!(scan("hello", "h\ne", || false), Vec::<Range<usize>>::new());
+        assert_eq!(scan("hello", "h", || true), Vec::<Range<usize>>::new());
+        assert_eq!(scan("é e\u{301}", "\u{301}", || false), vec![4..6]);
+    }
+
+    #[test]
+    fn chunk_edges_match_the_standard_literal_search() {
+        for padding in [65_533, 65_534, 65_535, 65_536, 65_537] {
+            let source = format!(
+                "{}😀needleé{}needle",
+                "x".repeat(padding),
+                "é".repeat(65_536)
+            );
+            for query in ["needle", "😀needleé", "é", "éneedle", "absent"] {
+                let expected: Vec<_> = source
+                    .match_indices(query)
+                    .map(|(at, matched)| at..at + matched.len())
+                    .collect();
+                assert_eq!(
+                    scan(&source, query, || false),
+                    expected,
+                    "{padding}: {query}"
+                );
+            }
+        }
+        let calls = std::cell::Cell::new(0);
+        let result = scan(&"x".repeat(1 << 20), "absent", || {
+            calls.set(calls.get() + 1);
+            calls.get() == 2
+        });
+        assert_eq!(result, Vec::<Range<usize>>::new());
+        assert_eq!(calls.get(), 2);
+    }
+}

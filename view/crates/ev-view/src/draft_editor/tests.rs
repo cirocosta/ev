@@ -343,3 +343,38 @@ fn vim_clean_quit_restores_composer(cx: &mut TestAppContext) {
     cx.simulate_input(" focused");
     assert_eq!(text(&owner, cx), "original focused");
 }
+
+#[gpui::test]
+fn search_prompt_cannot_submit_or_close_the_draft(cx: &mut TestAppContext) {
+    let (owner, cx) = setup(cx, "hit hit hit");
+    let sends = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|_, cx| {
+        let sends = sends.clone();
+        let source = owner.read(cx).source.clone();
+        cx.subscribe(&source, move |_, event, _| {
+            if matches!(event, EditorEvent::Send | EditorEvent::Queue) {
+                sends.set(sends.get() + 1);
+            }
+        })
+        .detach();
+    });
+    for key in ["enter", "cmd-enter", "escape"] {
+        cx.simulate_input("/hit");
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        draft(&owner, cx).read_with(cx, |draft, cx| {
+            assert_eq!(draft.editor.read(cx).text(), "hit hit hit");
+            assert!(!draft.editor.read(cx).dirty());
+            assert!(!draft.confirming);
+        });
+        assert_eq!(text(&owner, cx), "hit hit hit");
+    }
+    cx.simulate_input("/:q!");
+    cx.simulate_keystrokes("enter");
+    draft(&owner, cx).read_with(cx, |draft, cx| {
+        assert_eq!(draft.editor.read(cx).text(), "hit hit hit");
+    });
+    assert_eq!(sends.get(), 0);
+    cx.simulate_keystrokes("cmd-w");
+    owner.read_with(cx, |owner, _| assert!(owner.surface.is_none()));
+}

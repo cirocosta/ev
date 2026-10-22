@@ -22,11 +22,18 @@ pub mod perf;
 mod polish_tests;
 #[path = "file_editor/rows.rs"]
 mod rows;
+#[cfg(test)]
+#[path = "file_editor/search_tests.rs"]
+mod search_tests;
 #[path = "file_editor/syntax.rs"]
 pub(crate) mod syntax;
 #[cfg(test)]
 #[path = "file_editor/visual_tests.rs"]
 mod visual_tests;
+
+#[path = "file_editor/search.rs"]
+mod search;
+
 use buffer::{Buffer, Command, VisualMode};
 use std::ops::Range;
 
@@ -139,6 +146,7 @@ pub enum FileEditorEvent {
 }
 
 pub struct FileEditor {
+    search: search::Search,
     baseline: String,
     buffer: Buffer,
     first_line: usize,
@@ -173,8 +181,11 @@ pub struct FileEditor {
 impl EventEmitter<FileEditorEvent> for FileEditor {}
 
 impl Focusable for FileEditor {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search
+            .prompt
+            .as_ref()
+            .map_or_else(|| self.focus.clone(), |input| input.focus_handle(cx))
     }
 }
 
@@ -187,6 +198,7 @@ const GUTTER: Pixels = px(56.);
 impl FileEditor {
     pub fn new(content: String, line: usize, cx: &mut Context<Self>) -> Self {
         let mut editor = Self {
+            search: search::Search::default(),
             baseline: String::new(),
             buffer: Buffer::default(),
             first_line: 0,
@@ -252,13 +264,14 @@ impl FileEditor {
         self.baseline = content;
         cx.notify();
     }
-    pub fn focus(&self, window: &mut Window, _: &App) {
-        window.focus(&self.focus);
+    pub fn focus(&self, window: &mut Window, cx: &App) {
+        window.focus(&self.focus_handle(cx));
     }
     pub fn replace(&mut self, content: String, line: usize, cx: &mut Context<Self>) {
         if self.text() != content {
             cx.emit(FileEditorEvent::Changed);
         }
+        self.search_reset();
         self.baseline.clone_from(&content);
         self.highlighting.reset();
         self.buffer = Buffer::new(content);
@@ -275,6 +288,7 @@ impl FileEditor {
         self.reversed = false;
         self.horizontal = 0;
         self.reveal();
+        self.search_document_changed(cx);
         self.request_highlighting(cx);
         cx.notify();
     }
@@ -294,6 +308,9 @@ impl FileEditor {
         self.buffer.text()
     }
     fn sync_command(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.search_command(key, cx) {
+            return;
+        }
         let revision = self.buffer.revision();
         self.buffer.cursor = self.cursor();
         if matches!(key, "u" | "ctrl-r") && self.buffer.insert {
@@ -322,6 +339,7 @@ impl FileEditor {
             cx.emit(FileEditorEvent::Changed);
         }
         self.reveal();
+        self.search_document_changed(cx);
         self.request_highlighting(cx);
         cx.notify();
     }
@@ -657,6 +675,10 @@ impl FileEditor {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.search.prompt {
+            window.focus(&input.focus_handle(cx));
+            return;
+        }
         window.focus(&self.focus);
         if self.footer.contains(&e.position) {
             return;
@@ -741,6 +763,7 @@ impl FileEditor {
             self.buffer.escape();
         }
         self.reversed = false;
+        self.search_document_changed(cx);
         self.request_highlighting(cx);
         cx.notify();
         Some(range.start..range.start + text.len())
@@ -1050,12 +1073,17 @@ struct Painted {
     cursor: Option<PaintQuad>,
     row: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
+    matches: Vec<PaintQuad>,
 }
 
 impl Painted {
     fn underlays(&mut self) -> impl Iterator<Item = PaintQuad> + '_ {
         // selection and IME underlines must stay above the current-row fill.
-        self.row.take().into_iter().chain(self.selection.drain(..))
+        self.row
+            .take()
+            .into_iter()
+            .chain(self.matches.drain(..))
+            .chain(self.selection.drain(..))
     }
 }
 
@@ -1115,7 +1143,9 @@ impl FileEditorElement {
                 fill(line, theme::accent())
             }));
         }
+        let matches = editor.search_quads(&shaped);
         Painted {
+            matches,
             shaped: Some(shaped),
             cursor,
             row,
@@ -1277,8 +1307,121 @@ impl FileEditorElement {
     }
 }
 
+impl FileEditor {
+    fn key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.buffer.insert
+            && self.selected.is_empty()
+            && self.marked.is_none()
+            && !event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.control
+            && let Some(key) = event.keystroke.key_char.as_ref()
+        {
+            self.sync_command(key, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
+    fn document(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .font_family("Menlo")
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .text_color(theme::code())
+            .track_focus(&self.focus)
+            .cursor(CursorStyle::IBeam)
+            .when(self.search.prompt.is_none(), |document| {
+                document
+                    .key_context(CONTEXT)
+                    .on_action(cx.listener(Self::backspace))
+                    .on_action(cx.listener(|e, _: &Delete, window, cx| {
+                        if e.buffer.visual_mode().is_some() {
+                            e.sync_command("d", cx);
+                        } else {
+                            e.delete_to(e.next_boundary(), window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|e, _: &DeleteWordLeft, window, cx| {
+                        e.delete_to(previous_word(e.text(), e.cursor()), window, cx);
+                    }))
+                    .on_action(cx.listener(|e, _: &DeleteToLineStart, window, cx| {
+                        e.delete_to_line_start(window, cx);
+                    }))
+                    .on_action(cx.listener(Self::left))
+                    .on_action(cx.listener(Self::right))
+                    .on_action(cx.listener(|e, _: &Up, _, cx| e.step_row(false, false, cx)))
+                    .on_action(cx.listener(|e, _: &Down, _, cx| e.step_row(true, false, cx)))
+                    .on_action(cx.listener(|e, _: &WordLeft, _, cx| e.word_left(false, cx)))
+                    .on_action(cx.listener(|e, _: &WordRight, _, cx| e.word_right(false, cx)))
+                    .on_action(cx.listener(|e, _: &LineStart, _, cx| e.line_start(false, cx)))
+                    .on_action(cx.listener(|e, _: &LineEnd, _, cx| e.line_end(false, cx)))
+                    .on_action(cx.listener(|e, _: &TextStart, _, cx| e.move_to(0, cx)))
+                    .on_action(cx.listener(|e, _: &TextEnd, _, cx| e.move_to(e.text().len(), cx)))
+                    .on_action(cx.listener(|e, _: &SelectLeft, _, cx| {
+                        e.select_to(e.previous_boundary(), cx);
+                    }))
+                    .on_action(cx.listener(|e, _: &SelectRight, _, cx| {
+                        e.select_to(e.next_boundary(), cx);
+                    }))
+                    .on_action(cx.listener(|e, _: &SelectUp, _, cx| e.step_row(false, true, cx)))
+                    .on_action(cx.listener(|e, _: &SelectDown, _, cx| e.step_row(true, true, cx)))
+                    .on_action(cx.listener(|e, _: &SelectWordLeft, _, cx| e.word_left(true, cx)))
+                    .on_action(cx.listener(|e, _: &SelectWordRight, _, cx| e.word_right(true, cx)))
+                    .on_action(cx.listener(|e, _: &SelectLineStart, _, cx| e.line_start(true, cx)))
+                    .on_action(cx.listener(|e, _: &SelectLineEnd, _, cx| e.line_end(true, cx)))
+                    .on_action(cx.listener(|e, _: &SelectAll, _, cx| e.select_everything(cx)))
+                    .on_action(cx.listener(Self::newline))
+                    .on_action(cx.listener(|e, _: &Tab, window, cx| {
+                        if e.buffer.insert {
+                            e.replace_text_in_range(None, "\t", window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|_, _: &Save, _, cx| cx.emit(FileEditorEvent::Save)))
+                    .on_action(cx.listener(Self::escape_mode))
+                    .on_action(cx.listener(|e, _: &Undo, _, cx| e.sync_command("u", cx)))
+                    .on_action(cx.listener(|e, _: &Redo, _, cx| e.sync_command("ctrl-r", cx)))
+                    .on_key_down(cx.listener(Self::key_down))
+                    .on_scroll_wheel(cx.listener(|editor, e: &gpui::ScrollWheelEvent, _, cx| {
+                        editor.scroll(e.delta, cx);
+                        cx.stop_propagation();
+                    }))
+                    .on_action(cx.listener(Self::visual_block))
+                    .on_action(cx.listener(Self::scroll_down))
+                    .on_action(cx.listener(Self::paste))
+                    .on_action(cx.listener(Self::cut))
+                    .on_action(cx.listener(Self::copy))
+            })
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .child(FileEditorElement {
+                editor: cx.entity(),
+            })
+    }
+}
+
 impl Render for FileEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focus_search(window, cx);
+        let document = self.document(cx);
+        let Some(input) = self.search.prompt.clone() else {
+            // keep ordinary editor frames on their original allocation path.
+            return document.size_full().child(footer::Footer {
+                editor: cx.entity(),
+            });
+        };
         div()
             .flex()
             .flex_col()
@@ -1288,90 +1431,29 @@ impl Render for FileEditor {
             .text_size(px(13.))
             .line_height(px(20.))
             .text_color(theme::code())
-            .key_context(CONTEXT)
-            .track_focus(&self.focus)
-            .cursor(CursorStyle::IBeam)
-            .on_action(cx.listener(Self::backspace))
-            .on_action(cx.listener(|e, _: &Delete, window, cx| {
-                if e.buffer.visual_mode().is_some() {
-                    e.sync_command("d", cx);
-                } else {
-                    e.delete_to(e.next_boundary(), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|e, _: &DeleteWordLeft, window, cx| {
-                e.delete_to(previous_word(e.text(), e.cursor()), window, cx);
-            }))
-            .on_action(cx.listener(|e, _: &DeleteToLineStart, window, cx| {
-                e.delete_to_line_start(window, cx);
-            }))
-            .on_action(cx.listener(Self::left))
-            .on_action(cx.listener(Self::right))
-            .on_action(cx.listener(|e, _: &Up, _, cx| e.step_row(false, false, cx)))
-            .on_action(cx.listener(|e, _: &Down, _, cx| e.step_row(true, false, cx)))
-            .on_action(cx.listener(|e, _: &WordLeft, _, cx| e.word_left(false, cx)))
-            .on_action(cx.listener(|e, _: &WordRight, _, cx| e.word_right(false, cx)))
-            .on_action(cx.listener(|e, _: &LineStart, _, cx| e.line_start(false, cx)))
-            .on_action(cx.listener(|e, _: &LineEnd, _, cx| e.line_end(false, cx)))
-            .on_action(cx.listener(|e, _: &TextStart, _, cx| e.move_to(0, cx)))
-            .on_action(cx.listener(|e, _: &TextEnd, _, cx| e.move_to(e.text().len(), cx)))
-            .on_action(cx.listener(|e, _: &SelectLeft, _, cx| {
-                e.select_to(e.previous_boundary(), cx);
-            }))
-            .on_action(cx.listener(|e, _: &SelectRight, _, cx| {
-                e.select_to(e.next_boundary(), cx);
-            }))
-            .on_action(cx.listener(|e, _: &SelectUp, _, cx| e.step_row(false, true, cx)))
-            .on_action(cx.listener(|e, _: &SelectDown, _, cx| e.step_row(true, true, cx)))
-            .on_action(cx.listener(|e, _: &SelectWordLeft, _, cx| e.word_left(true, cx)))
-            .on_action(cx.listener(|e, _: &SelectWordRight, _, cx| e.word_right(true, cx)))
-            .on_action(cx.listener(|e, _: &SelectLineStart, _, cx| e.line_start(true, cx)))
-            .on_action(cx.listener(|e, _: &SelectLineEnd, _, cx| e.line_end(true, cx)))
-            .on_action(cx.listener(|e, _: &SelectAll, _, cx| e.select_everything(cx)))
-            .on_action(cx.listener(Self::newline))
-            .on_action(cx.listener(|e, _: &Tab, window, cx| {
-                if e.buffer.insert {
-                    e.replace_text_in_range(None, "\t", window, cx);
-                }
-            }))
-            .on_action(cx.listener(|_, _: &Save, _, cx| cx.emit(FileEditorEvent::Save)))
-            .on_action(cx.listener(Self::escape_mode))
-            .on_action(cx.listener(|e, _: &Undo, _, cx| e.sync_command("u", cx)))
-            .on_action(cx.listener(|e, _: &Redo, _, cx| e.sync_command("ctrl-r", cx)))
-            .on_key_down(
-                cx.listener(|editor, event: &gpui::KeyDownEvent, window, cx| {
-                    if !editor.buffer.insert
-                        && editor.selected.is_empty()
-                        && editor.marked.is_none()
-                        && !event.keystroke.modifiers.platform
-                        && !event.keystroke.modifiers.control
-                        && let Some(key) = event.keystroke.key_char.as_ref()
-                    {
-                        editor.sync_command(key, cx);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
-                }),
+            .child(document)
+            .child(
+                div()
+                    .h(footer::HEIGHT)
+                    .flex_shrink_0()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .font_family("Menlo")
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(theme::code())
+                    .child("/")
+                    .child(div().flex_1().min_w_0().child(input))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .ml_2()
+                            .text_size(px(11.))
+                            .text_color(theme::muted())
+                            .child(self.search.count()),
+                    ),
             )
-            .on_scroll_wheel(cx.listener(|editor, e: &gpui::ScrollWheelEvent, _, cx| {
-                editor.scroll(e.delta, cx);
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(Self::visual_block))
-            .on_action(cx.listener(Self::scroll_down))
-            .on_action(cx.listener(Self::paste))
-            .on_action(cx.listener(Self::cut))
-            .on_action(cx.listener(Self::copy))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .child(FileEditorElement {
-                editor: cx.entity(),
-            })
-            .child(footer::Footer {
-                editor: cx.entity(),
-            })
     }
 }
 

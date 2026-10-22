@@ -1427,7 +1427,10 @@ focus; the message box keeps its own bindings.
 | Normal | o, O | open a line below or above and enter Insert mode |
 | Normal | x, dd | delete a character or the current line |
 | Normal | u; Ctrl-R | undo; redo |
+| Normal | / then text | search the document as you type |
+| Normal | n, N | next or previous match, wrapping at the document edges |
 | Normal | :w then Enter | save |
+| Search | Enter; Esc | keep the search; cancel and restore the original cursor and scroll position |
 | Insert | Esc | finish the insert block and return to Normal mode |
 | Insert | Enter, Tab; Backspace, Delete | insert a newline or tab; delete text |
 | Either | arrows; Alt-Left/Right; Cmd-Left/Right | move by character or line; by word; to line edges |
@@ -1435,6 +1438,16 @@ focus; the message box keeps its own bindings.
 | Either | Shift with arrows, Alt-Left/Right, or Cmd-Left/Right | extend selection |
 | Either | Cmd-C, Cmd-X, Cmd-V | copy, cut, paste |
 | Either | Cmd-Z; Ctrl-R; Cmd-S | undo; redo; save |
+
+Search uses literal, case-sensitive text, not regular expressions. Other
+matches have a quiet amber background; the current match also has an
+outline. The bottom prompt becomes a compact query and match count after
+Enter. An empty query followed by Enter repeats the last search. Esc in
+Normal mode clears the highlights; `n` or `N` shows them again. In Insert
+mode, `/` inserts a slash instead of opening search. Search also works in
+the built-in message draft editor.
+
+![Three search matches in the native editor, with the second active and a compact query and count in the footer](docs/images/ev-view-editor-search-active.png)
 
 Click or drag to position the cursor or select text. Insert mode accepts
 native text input, including input methods. **Save**, Cmd-S, and `:w`
