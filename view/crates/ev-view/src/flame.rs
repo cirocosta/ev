@@ -590,6 +590,7 @@ fn model_detail(what: &str, ms: i64, call: Option<&ModelCall>) -> String {
             String::new()
         };
         parts.push(format!("{} out{reasoning}", theme::tokens(u.output_tokens)));
+        parts.extend(theme::cost(u.cost_usd));
         if call.retries > 0 {
             parts.push(format!(
                 "{} after {} {}",

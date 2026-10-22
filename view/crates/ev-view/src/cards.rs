@@ -291,9 +291,12 @@ pub fn turn_end(turn: &Turn) -> AnyElement {
         .text_color(theme::faint())
         .child(div().child(format!("Worked for {}", theme::duration(ms))))
         .child(div().ml_3().child(format!(
-            "{} in · {} out",
+            "{} in · {} out{}",
             theme::tokens(end.usage.input_tokens),
-            theme::tokens(end.usage.output_tokens)
+            theme::tokens(end.usage.output_tokens),
+            theme::cost(end.usage.cost_usd)
+                .map(|cost| format!(" · {cost}"))
+                .unwrap_or_default()
         )));
     if !end.error.is_empty() && end.reason != ev_protocol::EndReason::Compaction {
         line = line.child(
