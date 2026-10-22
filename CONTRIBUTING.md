@@ -117,8 +117,12 @@ review builds can use `CARGO_INCREMENTAL=0` to avoid incremental caches.
 Release and dist profiles are unchanged. These settings do not remove old
 artifacts; changing debug settings causes a rebuild.
 
-To reuse compatible build artifacts across ev checkouts, opt into one
-absolute target directory for those builds:
+For concurrent agents, keep the default checkout-local target directories
+on both Linux and macOS. Remove targets from retired scratch workspaces
+when no build is using them; source files do not depend on those artifacts.
+
+For sequential work across ev checkouts, optionally reuse compatible build
+artifacts with one absolute target directory:
 
 ```sh
 CARGO_TARGET_DIR="$HOME/.cache/ev-cargo-target" make view-check view-test
