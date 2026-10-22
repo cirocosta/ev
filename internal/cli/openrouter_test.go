@@ -1,0 +1,97 @@
+package cli
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/cirocosta/ev/internal/agent"
+	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
+)
+
+func TestOpenRouterProvider(t *testing.T) {
+	var listings atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			listings.Add(1)
+			_, _ = io.WriteString(
+				w,
+				`{"data":[{"id":"listed/model","context_length":333333,"architecture":{"input_modalities":["text"]}}]}`,
+			)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	a, offered := testProviders(t, map[string]string{
+		"models-openrouter.json": `[{"id":"custom/model","context_tokens":222222}]`,
+	})
+	a.io.Getenv = func(name string) string {
+		if name == "EV_OPENROUTER_URL" {
+			return server.URL + "/v1"
+		}
+		return ""
+	}
+	p, err := find(offered, llm.OpenRouterName)
+	if err != nil || p.model != llm.OpenRouterDefaultModel ||
+		!slices.Contains(p.models, "custom/model") || p.models[0] != llm.OpenRouterDefaultModel {
+		t.Fatalf("provider = %+v, %v", p, err)
+	}
+	for _, c := range []struct {
+		id     string
+		window int
+		vision *bool
+	}{
+		{llm.OpenRouterDefaultModel, 1048576, new(true)},
+		{"z-ai/glm-5.3", 1048576, new(false)},
+		{"custom/model", 222222, nil},
+		{"listed/model", 333333, new(false)},
+		{"unlisted/model", 128000, nil},
+	} {
+		runtime, err := p.runtime(event.Settings{Provider: llm.OpenRouterName, Model: c.id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		native, ok := runtime.(agent.Native)
+		if !ok || native.Window != c.window || native.Provider.Model() != c.id {
+			t.Errorf("%s: runtime = %#v", c.id, runtime)
+		}
+	}
+	// one listing serves every unknown model.
+	if n := listings.Load(); n != 1 {
+		t.Errorf("listings = %d", n)
+	}
+}
+
+func TestOpenRouterLookupFailureKeepsDefaults(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusBadGateway)
+	}))
+	t.Cleanup(server.Close)
+	lookup := openRouterLookup("test")
+	if m, ok := lookup(server.URL, "any/model"); ok || m.ContextTokens != 0 {
+		t.Fatalf("lookup = %+v, %v", m, ok)
+	}
+	window, vision := (chatAPI{lookup: lookup}).describe(nil, server.URL, "any/model")
+	if window != defaultChatWindow || vision != nil {
+		t.Fatalf("describe = %d, %v", window, vision)
+	}
+}
+
+func TestOpenRouterRejectsExternalOverride(t *testing.T) {
+	a, offered := testProviders(t, nil)
+	a.io.Getenv = func(string) string { return "https://example.com/v1" }
+	p, err := find(offered, llm.OpenRouterName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.runtime(event.Settings{Model: llm.OpenRouterDefaultModel})
+	if err == nil || !strings.Contains(err.Error(), "EV_OPENROUTER_URL") {
+		t.Fatal(err)
+	}
+}

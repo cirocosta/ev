@@ -34,6 +34,7 @@ func TestRouterReasoningCompactionUsesActiveProviderAndModel(t *testing.T) {
 			)
 			t.Cleanup(server.Close)
 			provider, err := llm.NewChat(llm.ChatConfig{
+				Name:  llm.RouterName,
 				Model: tc.model, URL: server.URL,
 				Key: func() (string, error) { return "test-key", nil },
 			})
@@ -131,6 +132,7 @@ func TestRouterContextRejectionCompactsThroughChat(t *testing.T) {
 	defer server.Close()
 	provider, err := llm.NewChat(
 		llm.ChatConfig{
+			Name:  llm.RouterName,
 			Model: "router-test",
 			URL:   server.URL,
 			Key:   func() (string, error) { return "test-key", nil },

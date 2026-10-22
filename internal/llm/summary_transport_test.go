@@ -23,6 +23,7 @@ func TestSummaryRetriesHTTP2StreamReset(t *testing.T) {
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	chat, err := NewChat(ChatConfig{
+		Name:  RouterName,
 		Model: "summary-test", URL: server.URL,
 		Key: func() (string, error) { return "test-only", nil },
 	})

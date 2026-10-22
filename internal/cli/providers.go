@@ -26,9 +26,9 @@ type provider struct {
 	runtime func(event.Settings) (agent.Runtime, error)
 }
 
-// providers lists what this server offers, codex first. Another model
-// API, such as a chat-completions connection of settings.json, is one
-// more entry whose runtime is agent.Native with its llm.Provider; another
+// providers lists what this server offers, codex first. Another Chat
+// Completions API is one more chatAPI; another model API is one more
+// entry whose runtime is agent.Native with its llm.Provider; another
 // agent CLI is one more agent.Runtime.
 func (a *app) providers(
 	codex func(event.Settings) (llm.Provider, error),
@@ -56,7 +56,8 @@ func (a *app) providers(
 				return claude.Runtime{Model: s.Model}, nil
 			},
 		},
-		a.routerProvider(),
+		a.chatProvider(routerAPI()),
+		a.chatProvider(a.openRouterAPI()),
 	}
 }
 

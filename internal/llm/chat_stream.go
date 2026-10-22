@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,8 @@ type chatChunk struct {
 		OutputDetails struct {
 			Reasoning int64 `json:"reasoning_tokens"`
 		} `json:"completion_tokens_details"`
+		// Cost is what OpenRouter charged, in US dollars.
+		Cost float64 `json:"cost"`
 	} `json:"usage"`
 	Error *responseFault `json:"error"`
 }
@@ -69,6 +72,7 @@ func (c *chatCallState) value() ToolCall {
 }
 
 type chatStream struct {
+	provider         string
 	model            string
 	stream           Stream
 	text             strings.Builder
@@ -104,8 +108,8 @@ func (s *chatStream) consume(data []byte) (bool, error) {
 	}
 	if chunk.Error != nil {
 		return false, &apiError{
-			provider: RouterName,
-			code:     chunk.Error.Code,
+			provider: s.provider,
+			code:     string(chunk.Error.Code),
 			message:  chunk.Error.Message,
 		}
 	}
@@ -123,11 +127,15 @@ func (s *chatStream) recordUsage(chunk chatChunk) error {
 			return errors.New("chat provider reported a negative token count")
 		}
 	}
+	if chunk.Usage.Cost < 0 || math.IsNaN(chunk.Usage.Cost) || math.IsInf(chunk.Usage.Cost, 0) {
+		return errors.New("chat provider reported an invalid cost")
+	}
 	s.usage = Usage{
 		InputTokens:       chunk.Usage.Input,
 		OutputTokens:      chunk.Usage.Output,
 		CachedInputTokens: chunk.Usage.InputDetails.Cached,
 		ReasoningTokens:   chunk.Usage.OutputDetails.Reasoning,
+		CostUSD:           chunk.Usage.Cost,
 	}
 	return nil
 }
@@ -306,7 +314,7 @@ func (s *chatStream) response() Response {
 			chatReasoning{Reasoning: s.reasoning.String(), Content: s.reasoningContent.String()},
 		) // strings cannot fail to marshal.
 		completion.Message.Replay = &Replay{
-			Provider: RouterName,
+			Provider: s.provider,
 			Model:    s.model,
 			Items:    []json.RawMessage{data},
 		}

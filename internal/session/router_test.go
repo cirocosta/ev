@@ -55,6 +55,7 @@ func routerHarness(t *testing.T, replies ...string) (*harness, <-chan routerRequ
 	}))
 	t.Cleanup(server.Close)
 	provider, err := llm.NewChat(llm.ChatConfig{
+		Name:  llm.RouterName,
 		Model: "router-test", URL: server.URL,
 		Key: func() (string, error) { return "test-key", nil }, Version: "test",
 	})

@@ -45,7 +45,8 @@ Flags:
   --cwd DIR              session directory (default: current directory;
                          for a remote server, its start directory)
   --provider NAME        what runs the turns: codex (default),
-                         ai-model-router (ev's loop), or claude (Claude Code)
+                         ai-model-router or openrouter (ev's loop), or
+                         claude (Claude Code)
   --model ID             model of the provider (default from
                          ~/.ev/settings.json, else the provider's default)
   --effort LEVEL         reasoning effort

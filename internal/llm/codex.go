@@ -248,6 +248,8 @@ type apiError struct {
 	code       string
 	message    string
 	retryAfter string
+	// hint tells the user what to do next, when the provider knows.
+	hint string
 }
 
 func (e *apiError) Error() string {
@@ -255,10 +257,14 @@ func (e *apiError) Error() string {
 	if provider == "" {
 		provider = "codex"
 	}
-	if e.status != 0 {
-		return fmt.Sprintf("%s HTTP %d: %s", provider, e.status, e.message)
+	message := e.message
+	if e.hint != "" {
+		message += "; " + e.hint
 	}
-	return fmt.Sprintf("%s %s: %s", provider, e.code, e.message)
+	if e.status != 0 {
+		return fmt.Sprintf("%s HTTP %d: %s", provider, e.status, message)
+	}
+	return fmt.Sprintf("%s %s: %s", provider, e.code, message)
 }
 
 func (e *apiError) Is(target error) bool {
@@ -279,10 +285,7 @@ func contextLimitCode(code string) bool {
 // errors carry no credentials and need no masking.
 func responseError(response *http.Response) error {
 	var body struct {
-		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
+		Error responseFault `json:"error"`
 	}
 	message := http.StatusText(response.StatusCode)
 	err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&body)
@@ -291,7 +294,7 @@ func responseError(response *http.Response) error {
 	}
 	return &apiError{
 		status:     response.StatusCode,
-		code:       body.Error.Code,
+		code:       string(body.Error.Code),
 		message:    message,
 		retryAfter: response.Header.Get("Retry-After"),
 	}
