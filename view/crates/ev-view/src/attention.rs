@@ -425,42 +425,6 @@ pub fn tone_colors(tone: Tone) -> (Option<Rgba>, Rgba) {
     }
 }
 
-/// A state line: a small dot when the tone has one, the word in its
-/// color, and the detail muted, wrapping under it.
-pub fn status_line(status: &Status, size: f32) -> Div {
-    let (dot, word) = tone_colors(status.tone);
-    let mut text = div().flex_1().min_w_0().text_color(theme::muted()).child(
-        div().flex().flex_wrap().child(
-            div()
-                .text_color(word)
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .child(status.word),
-        ),
-    );
-    if !status.detail.is_empty() {
-        text = text.child(
-            div()
-                .text_size(px(size - 1.))
-                .line_clamp(3)
-                .child(status.detail.clone()),
-        );
-    }
-    div()
-        .flex()
-        .items_start()
-        .text_size(px(size))
-        .child(
-            div()
-                .w(px(SLOT))
-                .h(px(size * 1.4))
-                .flex_none()
-                .flex()
-                .items_center()
-                .children(dot.map(|c| div().size(px(DOT)).rounded_full().bg(c))),
-        )
-        .child(text)
-}
-
 /// How long a turn has run: `12s`, `4m`, `2h`.
 fn elapsed(start: Time, now: Time) -> String {
     let seconds = (now - start).num_seconds().max(0);

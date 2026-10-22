@@ -547,6 +547,8 @@ type Label struct {
 	// Description says what the session is for, in a sentence or two.
 	Description string `json:"description,omitzero"`
 	Summary     string `json:"summary"`
+	// briefing previews the latest meaningful result and remaining work.
+	Briefing string `json:"briefing,omitzero"`
 	// State is one of LabelWorking, LabelWaiting, LabelDone, LabelBlocked.
 	State string `json:"state"`
 	// Next says what is left to do, empty when nothing is.

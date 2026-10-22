@@ -1420,6 +1420,18 @@ mod tests {
     }
 
     #[test]
+    fn label_decodes_optional_briefing() {
+        let old: Label = serde_json::from_str(r#"{"title":"Fix race","summary":"Done"}"#).unwrap();
+        assert_eq!(old.briefing, "");
+        let current: Label = serde_json::from_str(
+            r#"{"title":"Fix race","summary":"Done","briefing":"Fixed the race. Review remains."}"#,
+        )
+        .unwrap();
+        assert_eq!(current.briefing, "Fixed the race. Review remains.");
+        assert_eq!(current.summary, old.summary);
+    }
+
+    #[test]
     fn discover_accepts_the_compaction_attempt_api() {
         let answer = |body: &str| {
             format!(
