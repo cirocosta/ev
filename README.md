@@ -47,9 +47,10 @@ ev "fix the tests"         # start one with a first prompt
 ev ask "what does this repo do?"   # one turn, answer on stdout
 ```
 
-The default model is `gpt-6.1-sol` with `low` effort. `~/.ev/settings.json`
-(`model`, `effort`) and the `EV_MODEL` and `EV_EFFORT` variables change the
-default; `--model` and `--effort` change it for one session.
+The initial default model is `gpt-6.1-sol` with `low` effort. Change Work in
+ev-view's **Settings > Defaults** to choose new-session defaults for a machine;
+`--model` and `--effort` override them for one session. See
+[Providers and defaults](docs/providers.md) for setup, credentials, and migration.
 
 ## Providers
 
@@ -65,8 +66,7 @@ ev --provider claude "explain this repository"
 ev ask --provider claude --model opus "summarize the current changes"
 ```
 
-`"provider"` in `~/.ev/settings.json` or `EV_PROVIDER` changes the
-default provider; the model then defaults to that provider's default.
+Work in **Settings > Defaults** or `EV_PROVIDER` changes the default provider.
 In a session, `/provider NAME [MODEL]` switches from the next turn on,
 and `/model` lists the models of the session's provider. ev-view's model
 menu shows the models of the session's provider.
@@ -94,35 +94,21 @@ shared files.
 
 ### AI Model Router
 
-The machine that runs the ev server needs access to the router's network
-and a personal router API key. Set `AI_MODEL_ROUTER_KEY` in the server's
-environment before starting it, or save a private
-`~/.ev/router-auth.json` (`$EV_HOME/router-auth.json` when set):
-
-```json
-{"source": "key", "key": "YOUR_ROUTER_API_KEY"}
-```
-
-Replace the placeholder with your key and restrict the file to your user
-(`chmod 600 ~/.ev/router-auth.json`). Do not put the key in a project or
-session prompt. ev reads this file but never changes it. It does not read
-gx credentials. With `"source": "key"`, the saved key takes precedence over
-the environment; `"source": "auto"` prefers the environment, then the saved
-key. `"source": "logged-out"` disables both. Router keys cannot be refreshed
-by ev; replace a rejected key on the executing server.
+The machine that runs the ev server needs access to the router's network.
+Select AI Model Router in **Settings > Providers** on that machine and save
+your personal router API key. Alternatively, the built-in connection supports
+`AI_MODEL_ROUTER_KEY` in the server's environment through its `auto` credential
+source. See [credential sources](docs/providers.md#credentials).
 
 ```sh
 ev --provider ai-model-router "explain this repository"
 ev ask --provider ai-model-router --model zai-org/GLM-5.3-Flash "summarize the changes"
 ```
 
-The default router model is `zai-org/GLM-5.3-Flash`. To use it by default,
-set `"provider": "ai-model-router"` in `~/.ev/settings.json`, or set
-`EV_PROVIDER=ai-model-router` before starting the server. Restart an
-already-running server after changing its environment or model catalog.
-Use `/provider ai-model-router` in an existing session, or pick its models
-from `/model` or ev-view's model menu. ev does not send `--effort` to the
-router; the backend chooses its reasoning behavior.
+The initial router model is `zai-org/GLM-5.3-Flash`. Choose the router in
+**Settings > Defaults > Work** to use it for new sessions. Use
+`/provider ai-model-router` to switch an existing session. ev does not send
+`--effort` to the router; the backend chooses its reasoning behavior.
 
 Router sessions use ev's tools, permissions, memory, plans, background
 shells, steering, subagents, change history, and automatic compaction.
@@ -133,9 +119,10 @@ model, including after restart. Treat session logs as sensitive. Use a
 current server binary for router sessions; older binaries do not understand
 the new provider-scoped replay.
 
-The model menu starts with a local catalog mirrored from gx, not a live
-`/models` request. Add models or override their context window and image
-support in `~/.ev/models-ai-model-router.json`:
+The initial model menu uses a local catalog mirrored from gx, not a live
+`/models` request. Manage saved connection model IDs in **Settings > Providers**.
+The legacy `~/.ev/models-ai-model-router.json` catalog supplies initial model IDs
+and context-window and image metadata:
 
 ```json
 [
@@ -147,39 +134,29 @@ Unknown models use a 128000-token context window and allow image input.
 Known text-only models receive an explicit image-omission note. Image
 requests keep the latest eight attachments, as Codex does. Model availability
 and capability metadata can change; update the local catalog when needed.
-Background companions and memory consolidation default to Codex; set
-`routines.provider` to `ai-model-router` to use this API for them too.
-Voice still uses Codex. Subagents and scheduled user routines use the
-executing server's default provider.
+Background labeling and memory consolidation use the Background assignment;
+voice uses Realtime. Subagents and scheduled routines use the executing
+server's Work default.
 
 ### OpenRouter
 
 [OpenRouter](https://openrouter.ai) serves many models through one Chat
 Completions API. Create an API key at <https://openrouter.ai/settings/keys>
-and save it in a private `~/.ev/openrouter-auth.json`
-(`$EV_HOME/openrouter-auth.json` when set) on the machine that runs the ev
-server:
-
-```json
-{"source": "key", "key": "YOUR_OPENROUTER_API_KEY"}
-```
-
-Restrict the file to your user (`chmod 600 ~/.ev/openrouter-auth.json`);
-ev refuses a file that other users can read. Instead of the file, you can
-set `OPENROUTER_API_KEY` in the server's environment before starting it.
-The `source` field works as for the router: `"key"` prefers the saved key,
-`"auto"` prefers the environment, and `"logged-out"` disables both.
+and save it in **Settings > Providers** on the executing machine. The built-in
+connection also supports `OPENROUTER_API_KEY` through its `auto` credential
+source. See [credential sources](docs/providers.md#credentials).
 
 ```sh
 ev --provider openrouter "explain this repository"
 ev ask --provider openrouter --model z-ai/glm-5.3-flash "summarize the changes"
 ```
 
-The default OpenRouter model is `z-ai/glm-5.3-flash`. Any model id from
+The initial OpenRouter model is `z-ai/glm-5.3-flash`. Any model id from
 <https://openrouter.ai/models> works with `--model` or `/model`; pick
 models that support tool calling. The model menu lists a short catalog;
-add models, or override their context window and image support, in
-`~/.ev/models-openrouter.json`, in the same format as the router's file.
+manage saved model IDs in **Settings > Providers**. The legacy
+`~/.ev/models-openrouter.json` catalog supplies initial model IDs and
+context-window and image metadata, in the same format as the router's file.
 For a model outside both lists, ev reads the context window and image
 support from OpenRouter's public model list once, when a session first
 uses it, so automatic compaction starts at the right size.
@@ -876,13 +853,12 @@ can be published without generating them again. Forks start independent
 observations; archiving stops observation and deletion removes the companion.
 
 The existing routine scheduler debounces activity and allows at most 60 model
-calls an hour by default, including manual refreshes. Set
-`"routines": {"off": true}` in `~/.ev/settings.json`, or `EV_ROUTINES=off`,
-to stop it. In the same object, `"model"` (or `EV_ROUTINE_MODEL`) and `"budget"`
-change the model and hourly allowance. `"provider"` selects `codex` (default),
-`ai-model-router`, or `openrouter`; external agent CLIs cannot run companions.
-Memory consolidation shares these routine settings. For a local deterministic
-end-to-end demo, see [the companion verification guide](docs/companion-demo.md).
+calls an hour by default, including manual refreshes. Use
+**Settings > Defaults > Background** to change its provider, model, hourly
+budget, or enabled state. `EV_ROUTINES=off` disables Background and Decisions;
+`EV_ROUTINE_MODEL` overrides Background's model. Memory consolidation shares
+these defaults. External agent CLIs cannot run companions. For a local
+deterministic end-to-end demo, see [the companion verification guide](docs/companion-demo.md).
 
 Your own routines are prompts that run on a schedule, each as a session
 of its own: hourly, daily, on weekdays, weekly, every N minutes (at least
@@ -946,13 +922,12 @@ Jev verifies that it is done or 8 turns pass. A stopped or failed turn,
 or a verdict Jev is not sure of, pauses the goal until you resume it.
 
 Jev is an independent completion auditor (from gx, on the Typesafe API)
-that judges whether a turn finished its work. It is off by default. To
-turn it on, set `"routines": {"jev": {"on": true}}` in
-`~/.ev/settings.json`, or `EV_JEV=on`, and keep the key in
-`~/.ev/typesafe-auth.json` (`{"key": "..."}`; `"key_file"` in the same
-object moves it). Turning routines off also turns Jev off. Jev then
-also audits each turn that ends done in a session that is not a
-subagent, at most 20 audits an hour by default.
+that judges whether a turn finished its work. It is off by default. Save a
+Typesafe key in **Settings > Providers**, then enable **Decisions** in
+**Settings > Defaults** and select that connection. Jev also audits each turn
+that ends done in a session that is not a subagent, with an initial budget of
+at most 20 audits an hour. `EV_JEV=on` or `off` overrides its enabled state;
+`EV_ROUTINES=off` disables it. See [Providers and defaults](docs/providers.md).
 
 ```text
 /goal make the flaky TestAttach pass 20 times in a row
@@ -982,12 +957,13 @@ the machine and project facts in `memory/`. Configured projects also use
 `managed/` on the executing server and `project-requests/` on the CLI
 client (see [Configured projects](#configured-projects)). ev-view keeps its own files
 there too: `view-layout.json`, `view-seen.json`, `view-placement.json`,
-and review drafts in `view-reviews/`. ev reads
-`~/.ev/settings.json`, `~/.ev/models.json`, `~/.ev/AGENTS.md`, the
-`AGENTS.md` files of your projects, and `~/.ev/typesafe-auth.json` when
-Jev is on, and never changes credentials or instruction files. Project
-management rewrites the executing server's `settings.json` (indented, keys
-sorted) and keeps its other settings. `$EV_HOME` moves `~/.ev`.
+and review drafts in `view-reviews/`. ev reads `~/.ev/settings.json`,
+model metadata catalogs, `~/.ev/AGENTS.md`, and your projects' `AGENTS.md` files.
+Provider settings use private `providers.json` and separate credential files
+(see [storage and migration](docs/providers.md#storage-and-migration)). ev can
+save its own credentials but never writes external CLI login or instruction
+files. Project management rewrites the executing server's `settings.json`
+(indented, keys sorted) and keeps its other settings. `$EV_HOME` moves `~/.ev`.
 
 ## See every session with ev-view
 
@@ -1605,17 +1581,20 @@ navigation remains available in both flows.
 ### Settings
 
 Choose **Settings...** in the app menu (Cmd-, by default). Settings opens
-in the main pane with **General** and **Shortcuts** tabs. Switching tabs
-keeps unsaved General edits. **Back** returns to your previous page without
-dropping the session, message draft, or file-editing work; unsaved General
-changes prompt you to choose **Save**, **Discard**, or **Keep editing**
-before leaving.
+in the main pane with **General**, **Providers**, **Defaults**, and
+**Shortcuts** tabs. **Back** returns to your previous page without dropping
+the session, message draft, or file-editing work. Unsaved changes prompt you
+to save, discard, or keep editing before leaving.
 
-**General** sets the local server's model and effort defaults for new
-sessions, plus automatic background updates, their model, and runs per
-hour. **Save** writes `~/.ev/settings.json` (`$EV_HOME/settings.json` when
-set). Restart the local server to apply these settings; this does not
-configure servers on other machines.
+**Providers** manages a machine's connections and credentials. **Defaults**
+assigns them to Work, Background, Decisions, Realtime, and Dictation. Select
+the executing machine in either tab. Remote defaults are editable; connections
+and credentials require local access on that machine. Saved changes apply to
+new work without a server restart; existing sessions retain their selections.
+See [Providers and defaults](docs/providers.md) for setup and migration.
+
+**General** keeps notification preferences; it no longer edits model or
+background defaults.
 
 **Shortcuts** customizes the actions below. Use **Search shortcuts** to
 filter by action name, action ID, or current binding.

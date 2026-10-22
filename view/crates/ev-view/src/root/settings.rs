@@ -70,6 +70,10 @@ impl Root {
             }));
             self.settings.view = Some(view);
         }
+        if let (Some(view), Ok(machines)) = (&self.settings.view, &self.machines) {
+            let servers = machines.iter().map(|m| m.server.clone()).collect();
+            view.update(cx, |view, cx| view.set_machines(servers, cx));
+        }
         if self.settings.focus_pending {
             self.settings.focus_pending = false;
             window.activate_window();

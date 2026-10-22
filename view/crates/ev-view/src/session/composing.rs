@@ -711,11 +711,8 @@ impl SessionView {
             return &self.choice.provider;
         }
         let current = &self.transcript.state.session.settings.provider;
-        if current.is_empty() {
-            self.models
-                .providers
-                .first()
-                .map_or("", |p| p.name.as_str())
+        if current.is_empty() && !self.models.providers.is_empty() {
+            "codex"
         } else {
             current
         }
@@ -1111,6 +1108,15 @@ mod tests {
                 crate::subagent::Clients::default(),
                 rx,
                 cx,
+            );
+            view.models.providers = vec![ev_client::Provider {
+                name: "custom".into(),
+                models: vec!["custom-model".into()],
+            }];
+            assert_eq!(
+                view.picked_provider(),
+                "codex",
+                "historical settings must not follow catalog order"
             );
             view.transcript.state.session.settings.provider = "codex".into();
             view.transcript.state.session.settings.model = "shared".into();
