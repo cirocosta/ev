@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -121,8 +122,8 @@ func TestOpenRouterErrors(t *testing.T) {
 	}{
 		{401, `{"error":{"message":"User not found.","code":401}}`, []string{"openrouter HTTP 401: User not found; check the key in openrouter-auth.json", "openrouter-auth.json", "OPENROUTER_API_KEY"}, 1, false},
 		{402, `{"error":{"message":"Insufficient credits","code":402}}`, []string{"HTTP 402: Insufficient credits", "add credits"}, 1, false},
-		{429, `{"error":{"message":"Rate limit exceeded","code":429}}`, []string{"HTTP 429: Rate limit exceeded", "rate limited"}, 3, false},
-		{502, `{"error":{"message":"Provider returned error","code":502,"metadata":{"raw":"upstream"}}}`, []string{"HTTP 502: Provider returned error", "retry later"}, 3, false},
+		{429, `{"error":{"message":"Rate limit exceeded","code":429}}`, []string{"HTTP 429: Rate limit exceeded", "rate limited"}, maxAttempts, false},
+		{502, `{"error":{"message":"Provider returned error","code":502,"metadata":{"raw":"upstream"}}}`, []string{"HTTP 502: Provider returned error", "retry later"}, maxAttempts, false},
 		{400, `{"error":{"message":"nope/nope is not a valid model ID","code":400}}`, []string{"HTTP 400: nope/nope is not a valid model ID"}, 1, false},
 		{400, `{"error":{"message":"This endpoint's maximum context length is 1048576 tokens. However, you requested about 2000000 tokens.","code":400}}`, []string{"maximum context length"}, 1, true},
 	} {
@@ -175,6 +176,38 @@ func TestOpenRouterErrors(t *testing.T) {
 		resp, err := chat.Complete(t.Context(), Request{}, nil)
 		if err != nil || attempts != 3 || resp.Message.Text != "done" {
 			t.Fatalf("err = %v, attempts = %d, text = %q", err, attempts, resp.Message.Text)
+		}
+	})
+	t.Run("mid-stream faults share the one retry budget", func(t *testing.T) {
+		shortRetryBackoff(t)
+		for _, c := range []struct {
+			name     string
+			events   []string
+			single   bool
+			attempts int
+		}{
+			{"exhausts", []string{`{"error":{"code":429,"message":"Rate limit exceeded"}}`}, false, maxAttempts},
+			{"single attempt", []string{`{"error":{"code":503,"message":"overloaded"}}`}, true, 1},
+			{"never after output", []string{
+				chunk(`{"role":"assistant","content":"partial"}`, "null", ""),
+				`{"error":{"code":502,"message":"upstream dropped"}}`,
+			}, false, 1},
+			{"never after a tool call starts", []string{
+				chunk(`{"role":"assistant","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"shell","arguments":""}}]}`, "null", ""),
+				`{"error":{"code":500,"message":"upstream dropped"}}`,
+			}, false, 1},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				attempts := 0
+				chat := openRouterChat(t, func(w http.ResponseWriter, _ *http.Request) {
+					attempts++
+					writeSSE(w, sse(append(slices.Clone(c.events), "[DONE]")...))
+				})
+				_, err := chat.Complete(t.Context(), Request{SingleAttempt: c.single}, nil)
+				if err == nil || attempts != c.attempts {
+					t.Fatalf("err = %v, attempts = %d, want %d", err, attempts, c.attempts)
+				}
+			})
 		}
 	})
 	t.Run("mid-stream error never leaks the key", func(t *testing.T) {

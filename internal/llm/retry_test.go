@@ -112,6 +112,7 @@ func retryProvider(t *testing.T, kind string, transport http.RoundTripper) Provi
 	}
 	c, err := NewChat(
 		ChatConfig{
+			Name:  "test",
 			Model: "test",
 			URL:   "http://fixture.invalid",
 			Key:   func() (string, error) { return "test-key", nil },
