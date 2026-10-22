@@ -548,7 +548,11 @@ impl Root {
                 self.show_machine(machine, cx);
             }
             InboxEvent::OpenMemory { repo, .. } => self.show_memory(repo, cx),
-            InboxEvent::Raised(_) => {}
+            InboxEvent::Raised(key) => {
+                if let Some(n) = self.inbox.read(cx).get(key) {
+                    crate::sound::notify(n, cx);
+                }
+            }
         }
     }
 

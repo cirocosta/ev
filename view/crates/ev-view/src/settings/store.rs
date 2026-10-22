@@ -16,6 +16,8 @@ pub struct Form {
     pub routine_model: String,
     pub budget: String,
     pub off: bool,
+    /// The viewer's notification sounds are off (`"notification_sounds": false`).
+    pub sounds_off: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Snapshot {
@@ -88,7 +90,13 @@ fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
             .map(|n| n.to_string())
             .map_err(|_| "routines.budget must be an integer".to_string())
     })?;
+    let sounds_off = root.get(SOUNDS).map_or(Ok(false), |v| {
+        serde_json::from_str::<bool>(v.get())
+            .map(|on| !on)
+            .map_err(|_| format!("{SOUNDS} must be boolean"))
+    })?;
     let form = Form {
+        sounds_off,
         model: text(&root, "model")?,
         effort: text(&root, "effort")?,
         routine_model: text(&routines, "model")?,
@@ -97,6 +105,7 @@ fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
     };
     Ok(Snapshot { path, bytes, form })
 }
+const SOUNDS: &str = "notification_sounds";
 fn set(map: &mut Object, key: &str, value: &str) {
     if value.trim().is_empty() {
         map.remove(key);
@@ -145,6 +154,7 @@ pub fn validate_changes(original: &Form, form: &Form) -> Result<()> {
         routine_model: changed(&original.routine_model, &form.routine_model),
         budget: changed(&original.budget, &form.budget),
         off: form.off,
+        sounds_off: form.sounds_off,
     })
 }
 pub fn save(snapshot: &Snapshot, form: &Form) -> Result<Snapshot> {
@@ -182,6 +192,12 @@ fn save_with(
         routines.insert(
             "off".into(),
             RawValue::from_string(form.off.to_string()).unwrap(),
+        );
+    }
+    if form.sounds_off != snapshot.form.sounds_off {
+        root.insert(
+            SOUNDS.into(),
+            RawValue::from_string((!form.sounds_off).to_string()).unwrap(),
         );
     }
     if form.routine_model != snapshot.form.routine_model
@@ -256,6 +272,28 @@ mod tests {
         assert_eq!(saved.form.budget, "0");
         form.budget = "-2".into();
         assert!(save(&saved, &form).is_err());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn notification_sounds_default_on_and_save_only_when_changed() {
+        let path = fixture();
+        fs::write(&path, br#"{"model":"m"}"#).unwrap();
+        let snapshot = load(path.clone()).unwrap();
+        assert!(!snapshot.form.sounds_off);
+        let mut form = snapshot.form.clone();
+        form.effort = "low".into();
+        let saved = save(&snapshot, &form).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains(SOUNDS));
+        form.sounds_off = true;
+        let saved = save(&saved, &form).unwrap();
+        assert!(saved.form.sounds_off);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""notification_sounds": false"#)
+        );
+        fs::write(&path, br#"{"notification_sounds":"no"}"#).unwrap();
+        assert!(load(path.clone()).is_err());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
     #[test]
