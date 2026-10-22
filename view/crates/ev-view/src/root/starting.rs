@@ -1167,6 +1167,7 @@ mod tests {
                 cx.emit(crate::directory_session::Submit {
                     machine: "remote".into(),
                     client: remote,
+                    context: None,
                     create: Create {
                         id: "directory-id".into(),
                         cwd: "/remote/work".into(),

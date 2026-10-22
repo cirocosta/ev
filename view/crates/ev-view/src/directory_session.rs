@@ -18,12 +18,14 @@ pub struct Submit {
     pub machine: String,
     pub client: Client,
     pub create: Create,
+    pub context: Option<String>,
 }
 
 pub struct DirectorySession {
     places: Vec<Place>,
     selected: Option<usize>,
     path: Entity<Editor>,
+    context: Option<Entity<Editor>>,
     error: Option<String>,
     /// The path the error was about; another one clears it.
     errant: String,
@@ -84,6 +86,7 @@ impl DirectorySession {
             places,
             selected,
             path,
+            context: None,
             error: None,
             errant: String::new(),
             focus: true,
@@ -117,7 +120,17 @@ impl DirectorySession {
     }
 
     pub fn has_draft(&self, cx: &App) -> bool {
-        !self.path.read(cx).text().is_empty()
+        !self.path.read(cx).text().is_empty() || self.context.is_some()
+    }
+
+    pub(crate) fn seed_context(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.context = Some(cx.new(|cx| {
+            let mut editor = Editor::new("Context for the new session", cx);
+            editor.set_text(text, cx);
+            editor.set_tab_stop(true);
+            editor
+        }));
+        cx.notify();
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -151,6 +164,10 @@ impl DirectorySession {
                     machine: place.machine.clone(),
                     client: place.client.clone(),
                     create,
+                    context: self
+                        .context
+                        .as_ref()
+                        .map(|editor| editor.read(cx).text().to_owned()),
                 };
                 self.cancel(cx);
                 cx.emit(submit);
@@ -165,6 +182,7 @@ impl DirectorySession {
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
         self.path.update(cx, |e, cx| e.set_text("", cx));
+        self.context = None;
         self.error = None;
         cx.notify();
     }
@@ -257,6 +275,10 @@ impl Render for DirectorySession {
             bars,
             "New session",
             body.child(machine)
+                .children(self.context.as_ref().map(|editor| {
+                    routines::field("Starting context", routines::input(editor, 150.))
+                        .child(faint("Review or edit this context. It becomes a draft, not an automatically sent message. Choose a fresh destination below."))
+                }))
                 .child(general)
                 .child(directory.child(actions)),
             cx,
@@ -331,6 +353,39 @@ mod form_tests {
             client: Client::new(ev_client::Endpoint::Socket(endpoint.into()), "test"),
             local: false,
         }
+    }
+
+    #[gpui::test]
+    fn archive_context_is_editable_and_transferred_without_auto_submission(
+        cx: &mut TestAppContext,
+    ) {
+        let form = cx.new(|cx| DirectorySession::new(vec![place("remote", "/s")], cx));
+        let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let captured = requests.clone();
+        form.update(cx, |_, cx| {
+            cx.subscribe(&form, move |_, _, submit: &Submit, _| {
+                captured
+                    .borrow_mut()
+                    .push((submit.create.clone(), submit.context.clone()));
+            })
+            .detach();
+        });
+        form.update(cx, |form, cx| {
+            form.seed_context("Archived summary", cx);
+            assert!(form.has_draft(cx));
+            form.context
+                .as_ref()
+                .unwrap()
+                .update(cx, |editor, cx| editor.set_text("Edited context", cx));
+        });
+        assert!(requests.borrow().is_empty());
+        form.update(cx, DirectorySession::general);
+        let requests = requests.borrow();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].0.general);
+        assert_eq!(requests[0].0.cwd, "");
+        assert_eq!(requests[0].1.as_deref(), Some("Edited context"));
+        form.read_with(cx, |form, cx| assert!(!form.has_draft(cx)));
     }
 
     #[gpui::test]

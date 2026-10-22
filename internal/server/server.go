@@ -425,6 +425,7 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 	name := h.serverName()
 	capabilities := []string{
 		"session-archive",
+		"archive-review",
 		"session-delete",
 		"session-fork",
 		"side-questions",
@@ -766,8 +767,9 @@ func (h *handler) claim(w http.ResponseWriter, r *http.Request) {
 
 // CloseRequest selects archive workspace cleanup. An empty body uses safe cleanup.
 type CloseRequest struct {
-	KeepWorkspace bool `json:"keep_workspace"`
-	Force         bool `json:"force"`
+	Review        *event.ArchiveReview `json:"review,omitempty"`
+	KeepWorkspace bool                 `json:"keep_workspace"`
+	Force         bool                 `json:"force"`
 }
 
 func (h *handler) close(w http.ResponseWriter, r *http.Request) {
@@ -782,18 +784,40 @@ func (h *handler) close(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, CodeInvalid, err)
 		return
 	}
-	err := h.config.Sessions.Archive(
+	if request.Review != nil && request.KeepWorkspace {
+		fail(
+			w,
+			http.StatusBadRequest,
+			CodeInvalid,
+			errors.New("reviewed archives cannot keep the workspace"),
+		)
+		return
+	}
+	err := h.archiveRequest(r, client, request)
+	if errors.Is(err, project.ErrWorkspaceDirty) {
+		fail(w, http.StatusConflict, "workspace_dirty", err)
+		return
+	}
+	done(w, err)
+}
+
+func (h *handler) archiveRequest(r *http.Request, client string, request CloseRequest) error {
+	if request.Review != nil {
+		return h.config.Sessions.ArchiveReviewed(
+			r.Context(),
+			r.PathValue("id"),
+			client,
+			request.Review,
+			request.Force,
+		)
+	}
+	return h.config.Sessions.Archive(
 		r.Context(),
 		r.PathValue("id"),
 		client,
 		request.KeepWorkspace,
 		request.Force,
 	)
-	if errors.Is(err, project.ErrWorkspaceDirty) {
-		fail(w, http.StatusConflict, "workspace_dirty", err)
-		return
-	}
-	done(w, err)
 }
 
 func (h *handler) shutdown(w http.ResponseWriter, _ *http.Request) {

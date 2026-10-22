@@ -84,6 +84,9 @@ func (h *handler) listRoutines(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) view(rc *RoutinesConfig, job routine.Job) RoutineView {
 	v := RoutineView{Job: job, Describe: job.Schedule.Describe()}
+	if !job.Trigger.Scheduled() {
+		v.Describe = "on " + job.Trigger.Kind + " change"
+	}
 	if next, ok := rc.Runs.Next(job); ok {
 		v.Next = &next
 	}

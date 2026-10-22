@@ -69,6 +69,12 @@ impl SessionView {
         true
     }
 
+    pub(crate) fn show_timeline(&mut self, cx: &mut Context<Self>) {
+        if !self.strip.open {
+            self.toggle_timeline(cx);
+        }
+    }
+
     pub(super) fn toggle_timeline(&mut self, cx: &mut Context<Self>) {
         self.strip.open = !self.strip.open;
         self.strip.drop_model();

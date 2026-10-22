@@ -40,7 +40,6 @@ pub enum Act {
     /// Stop the turn of this id.
     Stop(String),
     Archive,
-    KeepWorkspace,
     DiscardWorkspace,
     /// Open the session with its title being edited.
     Rename,
@@ -58,7 +57,6 @@ impl Act {
             Act::Answer(_, i) => format!("answer-{i}"),
             Act::Stop(_) => "stop".into(),
             Act::Archive => "archive".into(),
-            Act::KeepWorkspace => "keep-workspace".into(),
             Act::DiscardWorkspace => "discard-workspace".into(),
             Act::Rename => "rename".into(),
             Act::Read => "read".into(),
@@ -186,6 +184,10 @@ impl Root {
     /// Runs `act` on session `key`. An action that takes control from
     /// another client waits for a second click, as the composer does.
     pub(super) fn act(&mut self, key: Key, act: Act, cx: &mut Context<Self>) {
+        if act == Act::Archive {
+            self.begin_archive_review(&key, cx);
+            return;
+        }
         let (Some(s), Some(client)) = (self.listed(&key).cloned(), self.client(&key.0)) else {
             return;
         };
@@ -248,7 +250,7 @@ impl Root {
 
     /// Open sessions archive with their subagent tree on any machine.
     /// An archived owner's cleanup retry targets only that owner.
-    fn archive_tree(&self, key: &Key) -> Vec<(Key, SessionInfo)> {
+    pub(super) fn archive_tree(&self, key: &Key) -> Vec<(Key, SessionInfo)> {
         let Ok(machines) = &self.machines else {
             return Vec::new();
         };
@@ -306,7 +308,7 @@ impl Root {
                             "failed",
                             "Session action failed",
                             if err.code() == Some("workspace_dirty") {
-                                format!("History archived; workspace kept: {err}. In the session menu choose Keep workspace or Discard workspace. Discard permanently removes uncommitted files and unpushed commits.")
+                                format!("History archived; workspace kept: {err}. In the session menu choose Retry archive cleanup to review the remaining changes. Discard permanently removes uncommitted files and unpushed commits.")
                             } else if act == Act::Archive {
                                 format!("Could not archive the session: {err}. Wait for subagents to finish archiving, resolve any remaining refusal, then choose Retry archive cleanup in the session menu.")
                             } else { format!("Could not {}: {err}", verb(&act)) },
@@ -335,7 +337,7 @@ impl Root {
     }
 
     /// Shows what an action changed until the next listing says so.
-    fn applied(&mut self, key: &Key, act: &Act, cx: &mut Context<Self>) {
+    pub(super) fn applied(&mut self, key: &Key, act: &Act, cx: &mut Context<Self>) {
         if *act == Act::Archive && self.shows_card(key) {
             self.hide_card(cx);
         }
@@ -343,7 +345,7 @@ impl Root {
             return;
         };
         match act {
-            Act::Archive | Act::KeepWorkspace | Act::DiscardWorkspace => s.status = "closed".into(),
+            Act::Archive | Act::DiscardWorkspace => s.status = "closed".into(),
             Act::Approve(_) | Act::Deny(_) => {
                 s.approval = None;
                 s.status = "running".into();
@@ -879,20 +881,6 @@ impl Root {
             };
             items.push(Some((Act::Archive, Icon::Archive, label.into(), "")));
         }
-        if s.status == SESSION_CLOSED && cleanup_pending {
-            items.push(Some((
-                Act::KeepWorkspace,
-                Icon::Archive,
-                "Keep workspace".into(),
-                "",
-            )));
-            items.push(Some((
-                Act::DiscardWorkspace,
-                Icon::Archive,
-                "Discard workspace (permanent)".into(),
-                "",
-            )));
-        }
         // a section with nothing in it leaves no rule behind.
         if matches!(items.last(), Some(None)) {
             items.pop();
@@ -1109,7 +1097,6 @@ fn verb(act: &Act) -> &'static str {
         Act::Answer(..) => "answer the question",
         Act::Stop(_) => "stop the turn",
         Act::Archive => "archive the session",
-        Act::KeepWorkspace => "keep the workspace",
         Act::DiscardWorkspace => "discard the workspace",
         Act::Open | Act::Rename | Act::Read | Act::Unread => "do that",
     }
@@ -1138,7 +1125,6 @@ fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client
         ),
         Act::Stop(turn) => client.interrupt(session, turn),
         Act::Archive => client.close(session),
-        Act::KeepWorkspace => client.archive(session, true, false),
         Act::DiscardWorkspace => client.archive(session, false, true),
         Act::Open | Act::Rename | Act::Read | Act::Unread => Ok(()),
     }
@@ -1177,8 +1163,7 @@ mod tests {
                 .map(|(act, _, _, _)| act)
                 .collect();
             assert!(actions.contains(&Act::Archive));
-            assert!(actions.contains(&Act::KeepWorkspace));
-            assert!(actions.contains(&Act::DiscardWorkspace));
+            assert!(!actions.contains(&Act::DiscardWorkspace));
             root.act(key.clone(), Act::DiscardWorkspace, cx);
             assert!(root.is_armed(&key, &Act::DiscardWorkspace));
             assert!(
@@ -1253,10 +1238,10 @@ mod tests {
                         .flatten()
                         .map(|(act, _, _, _)| act)
                         .collect();
-                    for act in [Act::Archive, Act::KeepWorkspace, Act::DiscardWorkspace] {
+                    for act in [Act::Archive, Act::DiscardWorkspace] {
                         assert_eq!(
                             actions.contains(&act),
-                            !complete,
+                            !complete && act == Act::Archive,
                             "{act:?}: keep={keep_workspace}, complete={complete}"
                         );
                     }

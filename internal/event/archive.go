@@ -13,6 +13,9 @@ type Archive struct {
 }
 
 func (s *State) applyArchive(e Event) error {
+	if s.Review != nil && e.Archive != nil && e.Archive.KeepWorkspace {
+		return errors.New("reviewed archives cannot keep the workspace")
+	}
 	if !s.Closed || e.Archive == nil {
 		return errors.New("archive cleanup requires a closed session")
 	}

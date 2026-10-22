@@ -100,6 +100,7 @@ type Session struct {
 
 // Info summarizes a session for listings.
 type Info struct {
+	Review  *event.ArchiveReview `json:"review,omitzero"`
 	// SourceSeq is derived progress for scheduling, never a client-owned cursor.
 	SourceSeq uint64         `json:"-"`
 	Archive   *event.Archive `json:"archive,omitzero"`
@@ -150,6 +151,8 @@ type Info struct {
 	Question *event.Question  `json:"question,omitzero"`
 	// Routine names the routine of the user that started the session.
 	Routine *event.RoutineRun `json:"routine,omitzero"`
+	// WorkflowPending fences a committed dispatch whose first input is missing.
+	WorkflowPending bool `json:"workflow_pending,omitzero"`
 	// Goal is the session's goal, with "auditing" as its status while
 	// Jev judges its last turn.
 	Goal *event.GoalState `json:"goal,omitzero"`
@@ -268,12 +271,13 @@ func (s *Session) Info() Info {
 		Status:     StatusIdle,
 		Controller: s.controller,
 		// the parent link never changes once the session starts.
-		Parent:  s.state.Session.Parent,
-		Routine: s.state.Session.Routine,
-		Plan:    planProgress(s.state.Plan),
-		Model:   s.state.Session.Settings.Model,
-		Effort:  s.state.Session.Settings.Effort,
-		Ended:   ended(s.state.Ended, s.state.EndTime),
+		Parent:          s.state.Session.Parent,
+		Routine:         routineInfo(s.state.Session.Routine),
+		WorkflowPending: workflowPending(&s.state),
+		Plan:            planProgress(s.state.Plan),
+		Model:           s.state.Session.Settings.Model,
+		Effort:          s.state.Session.Settings.Effort,
+		Ended:           ended(s.state.Ended, s.state.EndTime),
 
 		Watchers: len(s.subs),
 		Goal:     s.goalLocked(),
@@ -292,6 +296,7 @@ func (s *Session) Info() Info {
 	info.Updated = updated(s.events)
 	info.managed(s.state)
 	info.Archive = copyArchive(s.state.Archive)
+	info.Review = s.state.Review.Copy()
 	for _, p := range s.shells.List() {
 		if p.Running {
 			info.Shells++
@@ -817,7 +822,7 @@ func (s *Session) appendWithin(e event.Event, limit int64) error {
 func notable(kind string) bool {
 	switch kind {
 	case event.TypeTurnStart, event.TypeTurnEnd, event.TypeApproval, event.TypeDecision,
-		event.TypeQuestion, event.TypeAnswer, event.TypeClose, event.TypeGoal:
+		event.TypeQuestion, event.TypeAnswer, event.TypeClose, event.TypeGoal, event.TypeArchiveReview:
 		return true
 	}
 	return false
@@ -827,7 +832,7 @@ func durable(kind string) bool {
 	switch kind {
 	case event.TypeObservation:
 		return true
-	case event.TypeArchive,
+	case event.TypeArchiveReview, event.TypeArchive,
 		event.TypeCompact,
 		event.TypePlanning,
 		event.TypeFileEdit,

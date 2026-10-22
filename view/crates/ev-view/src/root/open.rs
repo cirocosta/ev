@@ -34,6 +34,7 @@ pub(super) enum Page {
     Starting(Entity<super::starting::Starting>),
     Projects(Entity<crate::project_manager::ProjectManager>),
     Directory(Entity<crate::directory_session::DirectorySession>),
+    Archive(Entity<crate::archives::Library>),
     /// A project's memory.
     Memory(Entity<crate::memory::ProjectMemory>),
 }
@@ -44,6 +45,7 @@ impl Page {
             Page::Starting(page) => page.clone().into(),
             Page::Projects(page) => page.clone().into(),
             Page::Directory(page) => page.clone().into(),
+            Page::Archive(page) => page.clone().into(),
             Page::Machine(page) => page.clone().into(),
             Page::Memory(page) => page.clone().into(),
         }

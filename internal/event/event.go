@@ -74,6 +74,7 @@ func ValidPermissions(p string) bool {
 // Event is one entry of a session log, or a live frame when Seq is zero.
 // Exactly one payload field is set, matching Type.
 type Event struct {
+	Review     *ArchiveReview `json:"review,omitzero"`
 	DiagramRepair     *DiagramRepair     `json:"diagram_repair,omitzero"`
 	Observation       *Observation       `json:"observation,omitzero"`
 	CompanionExchange *CompanionExchange `json:"companion_exchange,omitzero"`
@@ -175,8 +176,11 @@ type Session struct {
 
 // RoutineRun links a session to the routine that started it.
 type RoutineRun struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID     string          `json:"id"`
+	Name   string          `json:"name"`
+	Source *WorkflowSource `json:"source,omitzero"`
+	// input makes a committed dispatch recoverable before its first submission.
+	Input *Input `json:"input,omitzero"`
 }
 
 // Parent links a child session to the session and tool call that started

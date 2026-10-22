@@ -547,6 +547,7 @@ fn routined(cx: &mut App) -> WindowHandle<Root> {
                         schedule: ev_client::Schedule {
                             cron: "0 9 * * 1-5".into(),
                             every: String::new(),
+                            at: None,
                         },
                         enabled: i % 3 != 0,
                         describe: "every weekday at 9:00".into(),

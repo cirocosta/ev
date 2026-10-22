@@ -359,3 +359,24 @@ func (c *Client) SetPlanning(ctx context.Context, id string, enabled bool) error
 		nil,
 	)
 }
+
+// ArchiveReviewed approves a curated record and safely removes its workspace.
+func (c *Client) ArchiveReviewed(
+	ctx context.Context,
+	id string,
+	review *event.ArchiveReview,
+	force bool,
+) error {
+	info, err := c.Info(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(info.Capabilities, "archive-review") {
+		return errors.New("executing server lacks archive review; upgrade ev on that machine")
+	}
+	request := server.CloseRequest{Review: review, Force: force}
+	if review == nil {
+		return errors.New("archive review is required")
+	}
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/close", request, nil)
+}

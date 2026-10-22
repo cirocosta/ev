@@ -154,8 +154,17 @@ func (a *app) userRoutines(
 	defaults func() (event.Settings, error),
 ) (*routine.Runs, *routine.Scheduler) {
 	runs := &routine.Runs{
-		Jobs:  jobs,
-		Store: results,
+		Jobs:    jobs,
+		Store:   results,
+		Recover: manager.RecoverWorkflows,
+		Active:  manager.WorkflowActive,
+		Seen:    manager.WorkflowSeen,
+		Sources: func(ctx context.Context, job routine.Job) ([]event.WorkflowSource, error) {
+			if job.Trigger.Kind == "archive" {
+				return manager.ArchiveWorkflowSources(job.Trigger.Labels, job.Trigger.LearningOnly)
+			}
+			return (routine.Sources{}).Poll(ctx, job)
+		},
 		Start: func(_ context.Context, job routine.Job) (string, error) {
 			settings, err := defaults()
 			if err != nil {
@@ -177,22 +186,24 @@ func (a *app) userRoutines(
 // userRoutineBudget bounds the runs of all user routines in an hour.
 const userRoutineBudget = 30
 
-// runClient names the client that starts the sessions of routines.
-const runClient = "routine"
-
 // startRun starts a session for a run of job and sends its prompt.
 func startRun(manager *session.Manager, defaults event.Settings, job routine.Job) (string, error) {
 	settings := defaults
 	settings.Model = cmp.Or(job.Model, settings.Model)
 	settings.Effort = cmp.Or(job.Effort, settings.Effort)
-	id := event.NewID()
+	settings.Permissions = event.Ask
+	id := job.RunID
+	if id == "" {
+		id = event.NewID()
+		job.RunID = id
+	}
+	input := routine.WorkflowInput(job)
 	s, err := manager.CreateRun(id, job.Cwd, os.Environ(), settings,
-		&event.RoutineRun{ID: job.ID, Name: job.Name})
+		&event.RoutineRun{ID: job.ID, Name: job.Name, Source: job.Source, Input: &input})
 	if err != nil {
 		return "", err
 	}
-	input := event.Input{ID: event.NewID(), Text: job.Prompt, Mode: event.Queue}
-	return id, s.Submit(runClient, input)
+	return id, s.RecoverWorkflowInput()
 }
 
 // manager returns the session manager of a server and its memory store,

@@ -27,10 +27,14 @@ const JobsName = "jobs"
 // lives on the machine it runs on, so it runs while the machine does,
 // whatever client is open.
 type Job struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Prompt   string   `json:"prompt"`
-	Schedule Schedule `json:"schedule"`
+	ID        string                `json:"id"`
+	Name      string                `json:"name"`
+	Prompt    string                `json:"prompt"`
+	Schedule  Schedule              `json:"schedule"`
+	Trigger   Trigger               `json:"trigger,omitzero"`
+	Activated time.Time             `json:"activated,omitzero"`
+	Source    *event.WorkflowSource `json:"-"`
+	RunID     string                `json:"-"`
 	// Cwd is where its sessions run; Repo names the checkout's origin,
 	// which the server fills.
 	Cwd     string `json:"cwd"`
@@ -61,7 +65,7 @@ func (j Job) Check() error {
 	if info, err := os.Stat(j.Cwd); err != nil || !info.IsDir() || !filepath.IsAbs(j.Cwd) {
 		return fmt.Errorf("%s is not an absolute path of a directory on this machine", j.Cwd)
 	}
-	return j.Schedule.Check()
+	return j.Trigger.Check(j.Schedule)
 }
 
 // Jobs keeps the user's routines in one file.
@@ -97,6 +101,9 @@ func (j *Jobs) List() []Job {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	out := slices.Clone(j.jobs)
+	for i := range out {
+		out[i] = cloneJob(out[i])
+	}
 	slices.SortFunc(out, func(a, b Job) int {
 		return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)),
 			strings.Compare(a.ID, b.ID))
@@ -112,11 +119,13 @@ func (j *Jobs) Get(id string) (Job, bool) {
 	if i < 0 {
 		return Job{}, false
 	}
-	return j.jobs[i], true
+	return cloneJob(j.jobs[i]), true
 }
 
 // Put adds a routine or replaces the one with its id, and saves.
 func (j *Jobs) Put(ctx context.Context, job Job, now time.Time) (Job, error) {
+	job = cloneJob(job)
+	job.Trigger.Labels = normalizedLabels(job.Trigger.Labels)
 	job.Name, job.Prompt = strings.TrimSpace(job.Name), strings.TrimSpace(job.Prompt)
 	job.Schedule.Cron = strings.Join(strings.Fields(job.Schedule.Cron), " ")
 	if err := job.Check(); err != nil {
@@ -129,16 +138,21 @@ func (j *Jobs) Put(ctx context.Context, job Job, now time.Time) (Job, error) {
 	next := slices.Clone(j.jobs)
 	if i < 0 {
 		job.Created = now
+		job.Activated = now
 		next = append(next, job)
 	} else {
 		job.Created = j.jobs[i].Created
+		job.Activated = j.jobs[i].Activated
+		if triggerChanged(j.jobs[i], job) {
+			job.Activated = now
+		}
 		next[i] = job
 	}
 	if err := j.saveLocked(ctx, next); err != nil {
 		return Job{}, err
 	}
 	j.jobs = next
-	return job, nil
+	return cloneJob(job), nil
 }
 
 // ErrNoJob reports an unknown routine.
@@ -181,10 +195,15 @@ type Runs struct {
 	// Start runs a routine as a new session and returns its id.
 	Start func(ctx context.Context, job Job) (string, error)
 	// Now returns the time; nil means time.Now.
-	Now func() time.Time
+	Now     func() time.Time
+	Sources func(context.Context, Job) ([]event.WorkflowSource, error)
+	Recover func(context.Context) error
+	Active  func(string) bool
+	Seen    func(string) bool
 
-	mu  sync.Mutex
-	now map[string]time.Time
+	mu      sync.Mutex
+	now     map[string]time.Time
+	pending map[string]Job
 }
 
 // RunData is what a run of a routine stores: the session it started.
@@ -205,8 +224,12 @@ func (r *Runs) clock() time.Time {
 // RunNow asks for a routine to run at the next look, whatever its
 // schedule.
 func (r *Runs) RunNow(id string) error {
-	if _, ok := r.Jobs.Get(id); !ok {
+	job, ok := r.Jobs.Get(id)
+	if !ok {
 		return ErrNoJob
+	}
+	if !job.Trigger.Scheduled() {
+		return errors.New("event workflows require a real source and cannot run now")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -221,18 +244,22 @@ func (r *Runs) RunNow(id string) error {
 // the next time of their schedule, counted from their last run or
 // their last change, whichever is later. A routine whose slots passed
 // while no server ran runs once, not once per slot.
-func (r *Runs) Targets(context.Context) ([]Target, error) {
+func (r *Runs) Targets(ctx context.Context) ([]Target, error) {
+	failures, err := r.recoverDispatches(ctx)
+	if err != nil {
+		return nil, err
+	}
 	now := r.clock()
 	var targets []Target
 	for _, job := range r.Jobs.List() {
-		if at, ok := r.asked(job.ID); ok {
-			targets = append(targets, Target{ID: job.ID, Marker: "now:" + stamp(at)})
+		if failures[job.ID] != nil || (r.Active != nil && r.Active(job.ID)) {
 			continue
 		}
-		next, ok := r.Next(job)
-		if ok && !now.Before(next) {
-			targets = append(targets, Target{ID: job.ID, Marker: stamp(next)})
+		if !job.Trigger.Scheduled() {
+			targets = append(targets, r.sourceTargets(ctx, job)...)
+			continue
 		}
+		targets = append(targets, r.scheduleTargets(job, now)...)
 	}
 	return targets, nil
 }
@@ -246,12 +273,23 @@ func (r *Runs) asked(id string) (time.Time, bool) {
 
 // Next is when an enabled routine runs next.
 func (r *Runs) Next(job Job) (time.Time, bool) {
-	if !job.Enabled {
+	if !job.Enabled || !job.Trigger.Scheduled() {
 		return time.Time{}, false
 	}
 	base := job.Updated
-	if last, err := r.Store.Get(JobsName, job.ID); err == nil && last != nil &&
-		last.Time.After(base) {
+	last, err := r.Store.Get(JobsName, job.ID)
+	if err != nil {
+		return time.Time{}, false
+	}
+	if last != nil && last.Error != "" && !last.Time.Before(base) {
+		if slot, err := time.Parse(time.RFC3339, last.Marker); err == nil {
+			return slot, true
+		}
+	}
+	if job.Schedule.At != nil {
+		return oneShotNext(job, last)
+	}
+	if last != nil && last.Time.After(base) {
 		base = last.Time
 	}
 	next, err := job.Schedule.Next(base)
@@ -260,18 +298,51 @@ func (r *Runs) Next(job Job) (time.Time, bool) {
 
 // Run starts a session for the routine.
 func (r *Runs) Run(ctx context.Context, target Target, _ *Result) (json.RawMessage, error) {
-	r.mu.Lock()
-	delete(r.now, target.ID)
-	r.mu.Unlock()
 	job, ok := r.Jobs.Get(target.ID)
 	if !ok {
 		return nil, ErrNoJob
 	}
+	r.mu.Lock()
+	if pending, exists := r.pending[target.ID+"/"+target.Marker]; exists {
+		if !job.Enabled || !pending.Activated.Equal(job.Activated) {
+			r.mu.Unlock()
+			return nil, errors.New(
+				"workflow trigger changed before dispatch; waiting for a fresh poll",
+			)
+		}
+		job.Source = pending.Source
+	}
+	r.mu.Unlock()
+	job.RunID = ExecutionID(job.ID, target.Marker)
 	session, err := r.Start(ctx, job)
 	if err != nil {
 		return nil, err
 	}
+	r.mu.Lock()
+	if at, exists := r.now[target.ID]; exists && target.Marker == "now:"+stamp(at) {
+		delete(r.now, target.ID)
+	}
+	delete(r.pending, target.ID+"/"+target.Marker)
+	r.mu.Unlock()
 	return json.Marshal(RunData{Session: session})
 }
 
-func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+
+func oneShotNext(job Job, last *Result) (time.Time, bool) {
+	if last == nil || last.Time.Before(job.Updated) || last.Error != "" {
+		return *job.Schedule.At, true
+	}
+	return time.Time{}, false
+}
+
+func (r *Runs) scheduleTargets(job Job, now time.Time) []Target {
+	if at, ok := r.asked(job.ID); ok {
+		return []Target{{ID: job.ID, Marker: "now:" + stamp(at)}}
+	}
+	next, ok := r.Next(job)
+	if ok && !now.Before(next) {
+		return []Target{{ID: job.ID, Marker: stamp(next)}}
+	}
+	return nil
+}
