@@ -107,6 +107,41 @@ the system build prerequisites listed in the README's
 [Install and run](README.md#install-and-run) section before running any
 viewer build or test targets.
 
+### Rust build disk usage
+
+Development and test builds keep backtrace line numbers but omit full
+variable/type debug information. For an LLDB session that needs it, use
+`CARGO_PROFILE_DEV_DEBUG=2 cargo build --manifest-path view/Cargo.toml`.
+Incremental compilation stays enabled for fast local edits; disposable
+review builds can use `CARGO_INCREMENTAL=0` to avoid incremental caches.
+Release and dist profiles are unchanged. These settings do not remove old
+artifacts; changing debug settings causes a rebuild.
+
+For concurrent agents, keep the default checkout-local target directories
+on both Linux and macOS. Remove targets from retired scratch workspaces
+when no build is using them; source files do not depend on those artifacts.
+
+For sequential work across ev checkouts, optionally reuse compatible build
+artifacts with one absolute target directory:
+
+```sh
+CARGO_TARGET_DIR="$HOME/.cache/ev-cargo-target" make view-check view-test
+```
+
+Use the same directory from each checkout. Cargo fingerprints artifacts
+and rebuilds when inputs change; different paths, toolchains, features,
+and flags can still produce extra artifacts. Builds sharing the directory
+wait on Cargo's build lock, but that lock does not cover subsequent binary
+installation or execution. Do not overlap build/install/test/performance
+workflows across checkouts sharing a target; use separate targets for
+parallel work. `cargo clean` clears shared artifacts for every checkout;
+only clean when none is using them. This is not a size-bounded cache.
+Cargo's registry/download cache is already shared independently of targets.
+
+Some performance and tracing examples below invoke `./target/...` directly;
+when using a shared target, invoke the binary under `$CARGO_TARGET_DIR`
+instead. The Make targets resolve `CARGO_TARGET_DIR` for you.
+
 ## Local macOS bundle
 
 `make install` keeps installing the raw CLI and viewer beside each other.

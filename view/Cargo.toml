@@ -29,6 +29,11 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"
 
+# keep backtrace line numbers without full debug metadata in every checkout.
+# tests inherit this profile; release and dist are unchanged.
+[profile.dev]
+debug = "line-tables-only"
+
 # unoptimized, the image codecs take seconds to scale one screenshot, in
 # debug builds and in tests alike.
 [profile.dev.package]
