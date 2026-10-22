@@ -76,6 +76,24 @@ func TestCodexReplayEstimateDoesNotCountOutputTwice(t *testing.T) {
 	}
 }
 
+func TestCodexEmptyToolOutputRetainsRequiredField(t *testing.T) {
+	body, err := (&Codex{model: "test"}).body(Request{Messages: []Message{
+		{Role: Tool, ToolCallID: "call"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	assertJSON(
+		t,
+		decoded["input"],
+		`[{"type":"function_call_output","call_id":"call","output":""}]`,
+	)
+}
+
 func TestCodexTerminalOutputReplacesStreamedItems(t *testing.T) {
 	response := codexOutput(t, sse(
 		`{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"stale","name":"shell","arguments":"{}"}}`,

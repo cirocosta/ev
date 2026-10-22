@@ -34,6 +34,28 @@ type responseReasoning struct {
 	Summary string `json:"summary"`
 }
 
+// request items carry only their own wire fields, rather than allocating
+// the larger output-decoding union for every message and tool result.
+type responseMessage struct {
+	Type    string         `json:"type"`
+	Role    string         `json:"role"`
+	Phase   string         `json:"phase,omitzero"`
+	Content []responsePart `json:"content"`
+}
+
+type responseCall struct {
+	Type      string `json:"type"`
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type responseCallOutput struct {
+	Type   string `json:"type"`
+	CallID string `json:"call_id"`
+	Output string `json:"output"`
+}
+
 // responseItem is an input or output item of the Responses API.
 type responseItem struct {
 	Type      string         `json:"type"`
@@ -81,7 +103,7 @@ func (c *Codex) structuredBody(request Request) responseRequest {
 	}
 	images := &imageBudget{blob: request.Blob, skip: countImages(request.Messages) - maxImages}
 	for message := range providerMessages(request.Messages) {
-		body.Input = append(body.Input, c.inputItems(message, images)...)
+		body.Input = c.appendInput(body.Input, message, images)
 	}
 	for _, tool := range request.Tools {
 		body.Tools = append(body.Tools, responseTool{
@@ -94,10 +116,9 @@ func (c *Codex) structuredBody(request Request) responseRequest {
 	return body
 }
 
-// inputItems maps one message to replay items, then text and images,
-// then tool calls. replay is sent only to the model that produced it.
-func (c *Codex) inputItems(message Message, images *imageBudget) []any {
-	var items []any
+// appendInput writes directly into the request's input slice. Historical
+// messages need no temporary slice; full replay keeps the provider's order.
+func (c *Codex) appendInput(items []any, message Message, images *imageBudget) []any {
 	if replay := c.replay(message); replay != nil {
 		for _, item := range replay.Items {
 			items = append(items, item)
@@ -107,15 +128,14 @@ func (c *Codex) inputItems(message Message, images *imageBudget) []any {
 		}
 	}
 	if message.Role == Tool {
-		output := message.Text
-		return append(items, responseItem{
+		return append(items, responseCallOutput{
 			Type:   "function_call_output",
 			CallID: message.ToolCallID,
-			Output: &output,
+			Output: message.Text,
 		})
 	}
 	if content := messageContent(message, images); len(content) > 0 {
-		items = append(items, responseItem{
+		items = append(items, responseMessage{
 			Type:    "message",
 			Role:    message.Role,
 			Phase:   message.Phase,
@@ -123,7 +143,7 @@ func (c *Codex) inputItems(message Message, images *imageBudget) []any {
 		})
 	}
 	for _, call := range message.ToolCalls {
-		items = append(items, responseItem{
+		items = append(items, responseCall{
 			Type:      "function_call",
 			CallID:    call.ID,
 			Name:      call.Name,

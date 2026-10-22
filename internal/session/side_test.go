@@ -177,7 +177,8 @@ func TestSideQuestionUsesCompactedContextWithoutInstallingAnother(t *testing.T) 
 		t.Fatal(err)
 	}
 	messages := h.model.request(0).Messages
-	if len(messages) != 3 || !strings.Contains(messages[0].Text, "summary") || messages[1].Text != "latest" {
+	if len(messages) != 3 || !strings.Contains(messages[0].Text, "summary") ||
+		messages[1].Text != "latest" {
 		t.Fatalf("side context = %+v", messages)
 	}
 	if !reflect.DeepEqual(before, s.snapshot()) {
