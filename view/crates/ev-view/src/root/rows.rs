@@ -370,14 +370,13 @@ impl Root {
             Side::New { group, at, auto } => Self::new_row(group, entry(*at), auto.as_ref(), cx),
             Side::Session {
                 at,
-                workspace,
                 kids,
                 unfolded,
                 parent_gone,
             } => match entry(*at) {
                 Some(entry) => {
                     let now = chrono::Utc::now().fixed_offset();
-                    self.session_row(entry, workspace, (*kids, *unfolded), *parent_gone, now, cx)
+                    self.session_row(entry, (*kids, *unfolded), *parent_gone, now, cx)
                 }
                 None => div().into_any_element(),
             },
@@ -466,7 +465,6 @@ impl Root {
     pub(super) fn session_row(
         &self,
         entry: Entry,
-        workspace: &gpui::SharedString,
         fold: (usize, bool),
         parent_gone: bool,
         now: ev_protocol::Time,
@@ -551,16 +549,6 @@ impl Root {
                     .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
                     .child(title),
             )
-            .children((!workspace.is_empty()).then(|| {
-                let selector = format!("workspace/{}/{}/{}", entry.0, s.id, workspace);
-                div()
-                    .debug_selector(move || selector.clone())
-                    .ml_2()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme::faint())
-                    .child(workspace.clone())
-            }))
             .children(voice)
             .child(div().flex_1())
             .children(kids)

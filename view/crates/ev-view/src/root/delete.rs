@@ -1109,7 +1109,6 @@ mod tests {
                     [(0, false), (2, true), (3, false)].map(|(ix, parent_gone)| {
                         root.session_row(
                             ("mac", &sessions[ix]),
-                            &gpui::SharedString::default(),
                             (0, false),
                             parent_gone,
                             super::super::fixture::at(0),
