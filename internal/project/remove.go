@@ -308,3 +308,28 @@ func inspectIndex(ctx context.Context, path string) error {
 	}
 	return nil
 }
+
+// RemovalStarted reports a verified durable removal receipt. Once published,
+// callers must not promise that a workspace will be retained.
+func (p *Provisioner) RemovalStarted(
+	ctx context.Context,
+	w *event.WorkspaceIntent,
+	recipe string,
+) (bool, error) {
+	unlock, err := p.lockRemoval(ctx, w)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	o, err := readOwner(p.removalPath(w) + ".json")
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := matchRemovalOwner(o, w, recipe); err != nil {
+		return false, err
+	}
+	return true, nil
+}

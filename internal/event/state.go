@@ -17,6 +17,7 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
+	Archive *Archive
 	Delete  *DeleteIntent
 	Session Session
 	// Created is the time of the immutable session event.
@@ -66,6 +67,7 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
+	TypeArchive:        (*State).applyArchive,
 	TypeDelete:         (*State).applyDelete,
 	TypeFileEdit:       (*State).applyFileEdit,
 	TypeSession:        (*State).applySession,

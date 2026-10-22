@@ -119,8 +119,8 @@ func TestDeleteRetryAfterRestart(t *testing.T) {
 	if _, err := m.Get(id); !errors.Is(err, ErrClosed) {
 		t.Fatalf("load deletion intent: %v", err)
 	}
-	if err := m.Delete(context.Background(), id, true, false); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("changed choice: %v", err)
+	if err := m.Delete(context.Background(), id, true, false); err != nil {
+		t.Fatalf("legacy choice: %v", err)
 	}
 	if err := m.Delete(context.Background(), id, false, false); err != nil {
 		t.Fatal(err)
@@ -190,11 +190,10 @@ func TestDeleteManagedDirtyRestartAndDiscovery(t *testing.T) {
 			); err != nil {
 				t.Fatal(err)
 			}
-			if err := m.Delete(
+			if err := m.Archive(
 				context.Background(),
 				request.ID,
-				true,
-				false,
+				"", false, false,
 			); !errors.Is(
 				err,
 				project.ErrWorkspaceDirty,
@@ -217,6 +216,9 @@ func TestDeleteManagedDirtyRestartAndDiscovery(t *testing.T) {
 			if journal.state.Delete != nil {
 				t.Fatal("dirty refusal persisted deletion intent")
 			}
+			if journal.state.Archive == nil || journal.state.Archive.Complete {
+				t.Fatal("dirty archive lost pending cleanup intent")
+			}
 			if err := journal.close(); err != nil {
 				t.Fatal(err)
 			}
@@ -228,7 +230,16 @@ func TestDeleteManagedDirtyRestartAndDiscovery(t *testing.T) {
 			if _, err := restarted.Get(request.ID); err != nil {
 				t.Fatalf("load archived history: %v", err)
 			}
-			if err := restarted.Delete(context.Background(), request.ID, !keep, true); err != nil {
+			if err := restarted.Archive(
+				context.Background(),
+				request.ID,
+				"",
+				keep,
+				true,
+			); err != nil {
+				t.Fatal(err)
+			}
+			if err := restarted.Delete(context.Background(), request.ID, true, true); err != nil {
 				t.Fatal(err)
 			}
 			if keep {

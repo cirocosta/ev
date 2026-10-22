@@ -85,6 +85,8 @@ type Session struct {
 	cancelSide context.CancelFunc
 	decision   chan bool
 	answer     chan []event.Reply
+	closeDone  chan struct{}
+	closeErr   error
 	closing    bool
 	broken     error
 	// tracker holds the spans of the first tracked events, for activity.
@@ -98,8 +100,9 @@ type Session struct {
 
 // Info summarizes a session for listings.
 type Info struct {
-	General bool        `json:"general,omitzero"`
-	Fork    *event.Fork `json:"fork,omitzero"`
+	Archive *event.Archive `json:"archive,omitzero"`
+	General bool           `json:"general,omitzero"`
+	Fork    *event.Fork    `json:"fork,omitzero"`
 	// Workspace is the immutable managed intent; Provisioning is folded progress.
 	Discovery    *event.DiscoveryContext `json:"discovery,omitzero"`
 	Workspace    *event.WorkspaceIntent  `json:"workspace,omitzero"`
@@ -284,6 +287,7 @@ func (s *Session) Info() Info {
 	}
 	info.Updated = updated(s.events)
 	info.managed(s.state)
+	info.Archive = copyArchive(s.state.Archive)
 	for _, p := range s.shells.List() {
 		if p.Running {
 			info.Shells++
@@ -675,7 +679,15 @@ func (s *Session) actionLocked(client string) error {
 // A broken session can still be closed, which stops its processes.
 func (s *Session) Close(client string) error {
 	s.mu.Lock()
-	if s.state.Closed || s.closing {
+	if s.closeDone != nil {
+		done := s.closeDone
+		s.mu.Unlock()
+		<-done
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.closeErr
+	}
+	if s.state.Closed {
 		s.mu.Unlock()
 		return nil
 	}
@@ -683,13 +695,17 @@ func (s *Session) Close(client string) error {
 		s.mu.Unlock()
 		return ErrNotController
 	}
+	s.closeDone = make(chan struct{})
+	s.closing = true
 	s.mu.Unlock()
 	stopErr := s.stop()
 	s.stopChildren()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := s.discardLocked("the session was closed")
-	return errors.Join(stopErr, err, s.endLocked(event.Event{Type: event.TypeClose}))
+	s.closeErr = errors.Join(stopErr, err, s.endLocked(event.Event{Type: event.TypeClose}))
+	close(s.closeDone)
+	return s.closeErr
 }
 
 // shutdown stops the session for a server stop. The log stays open for a
@@ -797,7 +813,8 @@ func notable(kind string) bool {
 
 func durable(kind string) bool {
 	switch kind {
-	case event.TypeCompact,
+	case event.TypeArchive,
+		event.TypeCompact,
 		event.TypePlanning,
 		event.TypeFileEdit,
 		event.TypeSession,

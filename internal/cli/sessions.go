@@ -224,12 +224,24 @@ func ago(t time.Time) string {
 
 func (a *app) close(ctx context.Context, args []string) error {
 	var o options
-	rest, err := a.parse("close", args, &o, nil)
+	var keep, discard bool
+	rest, err := a.parse("close", args, &o, func(f *flag.FlagSet) {
+		f.BoolVar(&keep, "keep-workspace", false, "archive without removing the managed workspace")
+		f.BoolVar(
+			&discard,
+			"discard-workspace",
+			false,
+			"confirm discarding local workspace changes",
+		)
+	})
 	if err != nil {
 		return err
 	}
 	if len(rest) != 1 {
 		return errUsage
+	}
+	if keep && discard {
+		return errors.New("--keep-workspace and --discard-workspace are mutually exclusive")
 	}
 	t, info, err := a.locate(ctx, &o, rest[0])
 	if err != nil {
@@ -239,7 +251,15 @@ func (a *app) close(ctx context.Context, args []string) error {
 	if err := t.client.Claim(ctx, info.ID); err != nil {
 		return err
 	}
-	return t.client.Close(ctx, info.ID)
+	err = t.client.Archive(ctx, info.ID, keep, discard)
+	if client.IsCode(err, "workspace_dirty") {
+		return fmt.Errorf(
+			"%w; history is archived: retry ev close --keep-workspace %s to keep files, or --discard-workspace to discard local work",
+			err,
+			info.ID,
+		)
+	}
+	return err
 }
 
 func (a *app) remote(ctx context.Context, args []string) error {

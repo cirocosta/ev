@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"strings"
 	"testing"
 
@@ -75,5 +77,17 @@ func TestHeader(t *testing.T) {
 		if got := header(childID, "xps", info); got != test.want {
 			t.Fatalf("got %q, want %q", got, test.want)
 		}
+	}
+}
+
+func TestCloseRefusesConflictingWorkspaceChoices(t *testing.T) {
+	var stderr bytes.Buffer
+	a := app{io: IO{Err: &stderr}}
+	err := a.close(
+		context.Background(),
+		[]string{"--keep-workspace", "--discard-workspace", parentID},
+	)
+	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("conflicting archive choices: %v", err)
 	}
 }

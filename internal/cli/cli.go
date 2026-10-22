@@ -32,7 +32,8 @@ Usage:
   ev machines                   list the machines of your tailnet
   ev view [open ID]             open ev-view, the native session viewer
   ev view DIR [--resume ID]     new local directory session, or explicit resume
-  ev close [--remote NAME] ID   end a session
+  ev close [--remote NAME] [--keep-workspace|--discard-workspace] ID
+                               archive history and release its managed workspace
   ev serve [--listen ADDR]      run the server in the foreground
   ev stop                       stop the local server
   ev remote add NAME --url URL [--token-stdin] [--default]

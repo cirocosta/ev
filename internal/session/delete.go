@@ -17,14 +17,14 @@ import (
 // waits for done; other sessions never wait on a deletion.
 type deletion struct {
 	done chan struct{}
-	// workspace is the managed workspace the deletion may remove, set
-	// before dependents are checked, so no new session starts inside it.
+	// workspace blocks new dependents while owner cleanup or history
+	// deletion checks existing dependencies.
 	workspace string
 }
 
 // Delete permanently removes an archived session. The journal is removed last.
-// force only acknowledges workspace dirtiness, never retained dependencies.
-func (m *Manager) Delete(ctx context.Context, id string, workspace, force bool) error {
+// Legacy workspace and force arguments are ignored: deletion is history-only.
+func (m *Manager) Delete(ctx context.Context, id string, _, _ bool) error {
 	if !event.ValidID(id) {
 		return ErrNotFound
 	}
@@ -38,7 +38,7 @@ func (m *Manager) Delete(ctx context.Context, id string, workspace, force bool) 
 			return err
 		}
 	}
-	return m.deleteStored(ctx, d, id, workspace, force)
+	return m.deleteStored(d, id)
 }
 
 // retire stops a loaded session for deletion. A deletion its links refuse
@@ -124,6 +124,9 @@ func (m *Manager) endDelete(id string, d *deletion) {
 // busyLocked returns what to wait for before deleting id: its provisioning
 // or recovery, a fork into it or from it, or another deletion of it.
 func (m *Manager) busyLocked(id string) <-chan struct{} {
+	if a := m.archiving[id]; a != nil {
+		return a.done
+	}
 	if a := cmp.Or(m.forking[id], m.forkSources[id]); a != nil {
 		return a.done
 	}
@@ -167,6 +170,9 @@ func (m *Manager) checkDeletingLocked(
 	if discovery != nil && m.deleting[discovery.Owner] != nil {
 		return refused
 	}
+	if m.archiveBlocksLocked(id, cwd, parent, discovery) {
+		return refused
+	}
 	for _, d := range m.deleting {
 		if inside(d.workspace, cwd) {
 			return refused
@@ -183,12 +189,7 @@ func inside(dir, path string) bool {
 	return err == nil && filepath.IsLocal(rel)
 }
 
-func (m *Manager) deleteStored(
-	ctx context.Context,
-	d *deletion,
-	id string,
-	workspace, force bool,
-) error {
+func (m *Manager) deleteStored(d *deletion, id string) error {
 	p, err := m.recoverPending(id)
 	if os.IsNotExist(err) {
 		return nil
@@ -197,13 +198,10 @@ func (m *Manager) deleteStored(
 		return err
 	}
 	defer func() { _ = p.close() }()
-	if err := m.checkDelete(ctx, d, id, p.state, workspace, force); err != nil {
+	if err := m.checkDelete(d, id, p.state); err != nil {
 		return err
 	}
-	if err := p.recordDelete(workspace); err != nil {
-		return err
-	}
-	if err := m.removeWorkspace(ctx, p.state, workspace, force); err != nil {
+	if err := p.recordDelete(); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(m.blobDir(id)); err != nil {
@@ -216,13 +214,7 @@ func (m *Manager) deleteStored(
 }
 
 // checkDelete refuses a deletion before anything irreversible happens.
-func (m *Manager) checkDelete(
-	ctx context.Context,
-	d *deletion,
-	id string,
-	state event.State,
-	workspace, force bool,
-) error {
+func (m *Manager) checkDelete(d *deletion, id string, state event.State) error {
 	if !state.Closed {
 		return invalid{errors.New("archive the session before deleting it")}
 	}
@@ -237,34 +229,15 @@ func (m *Manager) checkDelete(
 	if err := m.checkDeleteDependents(id, state.Session); err != nil {
 		return err
 	}
-	return m.preflightWorkspace(ctx, state, workspace, force)
-}
-
-func (m *Manager) preflightWorkspace(
-	ctx context.Context,
-	state event.State,
-	workspace, force bool,
-) error {
-	if state.Delete != nil || !workspace || state.Session.Workspace == nil {
-		return nil
-	}
-	if m.deps.Projects == nil {
-		return errors.New("managed workspace cleanup is unavailable; retry on its owning server")
-	}
-	return m.deps.Projects.PreflightRemove(
-		ctx,
-		state.Session.Workspace,
-		state.Workspace.RecipeKey,
-		force,
-	)
+	return nil
 }
 
 func (m *Manager) removeWorkspace(
 	ctx context.Context,
 	state event.State,
-	workspace, force bool,
+	force bool,
 ) error {
-	if !workspace || state.Session.Workspace == nil {
+	if state.Session.Workspace == nil {
 		return nil
 	}
 	if m.deps.Projects == nil {
@@ -350,14 +323,11 @@ func (s *Session) retireDeleted() error {
 	return errors.Join(stopErr, s.journal.close())
 }
 
-func (p *pendingJournal) recordDelete(workspace bool) error {
+func (p *pendingJournal) recordDelete() error {
 	if p.state.Delete == nil {
 		return p.append(
-			event.Event{Type: event.TypeDelete, Delete: &event.DeleteIntent{Workspace: workspace}},
+			event.Event{Type: event.TypeDelete, Delete: &event.DeleteIntent{}},
 		)
-	}
-	if workspace != p.state.Delete.Workspace {
-		return invalid{errors.New("retry deletion with the original workspace choice")}
 	}
 	return nil
 }
@@ -376,4 +346,26 @@ func (m *Manager) checkDeleteDependent(other, id string, workspace *event.Worksp
 		}
 	}
 	return nil
+}
+
+func (m *Manager) archiveBlocksLocked(
+	id, cwd string,
+	parent *event.Parent,
+	discovery *event.DiscoveryContext,
+) bool {
+	if m.archiving[id] != nil {
+		return true
+	}
+	if parent != nil && m.archiving[parent.Session] != nil {
+		return true
+	}
+	if discovery != nil && m.archiving[discovery.Owner] != nil {
+		return true
+	}
+	for _, a := range m.archiving {
+		if inside(a.workspace, cwd) {
+			return true
+		}
+	}
+	return false
 }

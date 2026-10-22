@@ -259,7 +259,9 @@ speaks its results (see [docs/voice.md](docs/voice.md)).
 ev sessions                # list sessions
 ev resume                  # reattach to the latest session here
 ev resume 3f2a             # reattach by id prefix
-ev close 3f2a              # end a session and stop its processes
+ev close 3f2a              # archive history; release its managed workspace
+ev close --keep-workspace 3f2a     # archive without removing files
+ev close --discard-workspace 3f2a  # explicitly discard local workspace work
 ev stop                    # stop the local server
 ```
 
@@ -963,16 +965,24 @@ part in them. It follows the system's light or dark appearance; set
   Rename, and Archive (and Stop while a turn runs). When an approval or
   a question waits, answer it in the card. Right-click a session for
   the same actions and Mark as Read or Unread.
+- **Archive sessions**: stops the session and retains its history and
+  attachments. Archive removes the managed workspace ev created for that
+  session, but never your own checkout or a workspace another active session
+  still uses. Repository caches stay. Uncommitted files, ignored files, and
+  unpushed commits (judged by the remote branches the clone knows, without a
+  fetch) require a decision: keep the workspace, or explicitly discard its
+  local work. If local work or active dependents block cleanup, the history
+  stays archived and the files stay intact. Retry cleanup from the archived
+  session's menu after resolving the refusal. If removal already started,
+  retry cleanup to finish it; keeping the workspace is no longer possible.
+  Archived history remains readable after workspace removal and a server
+  restart.
 - **Delete archived sessions**: right-click an archived session and choose
   **Delete...**, or open an archived group and choose **Delete all...** on
-  its row. Archive keeps the history and files; Delete removes the history
-  and attachments for good, with the session's archived subagents (first,
-  on any machine). The confirmation can also remove the managed workspaces
-  ev created for those sessions; repository caches stay. ev never removes
-  your own checkouts, a directory it does not own, or a workspace another
-  session still uses. A workspace with uncommitted files or unpushed
-  commits (judged by the remote branches the clone knows, without a
-  fetch) stops the deletion and asks again before discarding that work.
+  its row. Delete permanently removes history and attachments, with archived
+  subagents first, on any machine. It never removes workspace files, including
+  a workspace you chose to keep when archiving. Active dependents must be
+  archived separately before deletion; deletion does not archive them for you.
   A subagent of a live session cannot be deleted; archive the parent first.
   Every machine involved needs an ev that can delete sessions.
 - **Manage projects**: under **Projects**, opens the server-local catalog

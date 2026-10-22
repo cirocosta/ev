@@ -9,7 +9,7 @@ pub(super) fn send_deletes(plan: &Confirmation) -> Outcome {
     if plan.targets.is_empty() {
         return out;
     }
-    let result = prepare(plan).and_then(|fresh| close_targets(plan, &fresh, &mut out));
+    let result = prepare(plan);
     if let Err(failure) = result {
         out.failures.push(failure);
         return out;
@@ -21,26 +21,16 @@ pub(super) fn send_deletes(plan: &Confirmation) -> Outcome {
 fn failure(target: &Target, reason: impl std::fmt::Display) -> Failure {
     Failure {
         reason: format!("{} / {}: {reason}", target.key.0, target.key.1),
-        dirty: None,
-    }
-}
-
-/// A server's refusal to discard a workspace's work, with what it found
-/// there: the detail after its fixed message, such as "modified,
-/// untracked, or ignored files".
-fn dirty(target: &Target, e: &ev_client::Error) -> Failure {
-    let text = match e {
-        ev_client::Error::Refused { text, .. } => text.as_str(),
-        _ => "",
-    };
-    let detail = text.rsplit_once(": ").map_or(text, |(_, detail)| detail);
-    Failure {
-        reason: format!("its workspace has uncommitted files or unpushed commits ({detail})"),
-        dirty: Some(target.key.clone()),
     }
 }
 
 fn prepare(plan: &Confirmation) -> Result<Vec<Target>, Failure> {
+    if let Some(target) = plan.targets.iter().find(|t| !archived(&t.session)) {
+        return Err(failure(
+            target,
+            "Active history cannot be deleted; archive separately first",
+        ));
+    }
     let mut checked = HashSet::new();
     for target in &plan.targets {
         if !checked.insert(&target.key.0) {
@@ -54,7 +44,7 @@ fn prepare(plan: &Confirmation) -> Result<Vec<Target>, Failure> {
             ));
         }
     }
-    refresh(plan, false)
+    refresh(plan, true)
 }
 
 fn refresh(plan: &Confirmation, closed: bool) -> Result<Vec<Target>, Failure> {
@@ -154,36 +144,6 @@ fn child(child: &Target, parent: &Target) -> bool {
     )
 }
 
-fn close_targets(plan: &Confirmation, fresh: &[Target], out: &mut Outcome) -> Result<(), Failure> {
-    for target in plan.targets.iter().rev() {
-        let open = fresh
-            .iter()
-            .any(|t| t.key == target.key && !archived(&t.session));
-        if !open {
-            continue;
-        }
-        close_target(target).map_err(|e| {
-            failure(
-                target,
-                format!("Could not archive it: {e}. Refresh and try again"),
-            )
-        })?;
-        out.archived.push(target.key.clone());
-    }
-    // the notice counts the sessions archived before a failure.
-    refresh(plan, true).map(|_| ())
-}
-
-fn close_target(target: &Target) -> Result<(), ev_client::Error> {
-    match target.client.close(&target.key.1) {
-        Err(e) if e.code() == Some("not_controller") => {
-            target.client.claim(&target.key.1)?;
-            target.client.close(&target.key.1)
-        }
-        result => result,
-    }
-}
-
 fn delete_targets(plan: &Confirmation, out: &mut Outcome) {
     let mut kept: Vec<&Target> = Vec::new();
     for target in &plan.targets {
@@ -191,21 +151,11 @@ fn delete_targets(plan: &Confirmation, out: &mut Outcome) {
             kept.push(target);
             continue;
         }
-        let workspace = plan.workspace && target.session.workspace.is_some();
-        // only a workspace the server refused, after a second confirmation.
-        let force = workspace && plan.dirty.iter().any(|(key, _)| key == &target.key);
-        match target
-            .client
-            .delete_session(&target.key.1, workspace, force)
-        {
+        match target.client.delete_session(&target.key.1, false, false) {
             Ok(()) => out.removed.push(target.key.clone()),
             Err(e) => {
                 kept.push(target);
-                out.failures.push(if e.code() == Some("workspace_dirty") {
-                    dirty(target, &e)
-                } else {
-                    failure(target, e)
-                });
+                out.failures.push(failure(target, e));
             }
         }
     }
@@ -235,9 +185,7 @@ mod tests {
         Confirmation {
             peers: vec![("a".into(), targets[0].client.clone())],
             targets,
-            workspace: true,
             drafts: false,
-            dirty: Vec::new(),
             running: false,
         }
     }
@@ -258,18 +206,6 @@ mod tests {
         let steps: Vec<_> = steps
             .into_iter()
             .map(|(p, s, b)| (p.to_string(), s, b))
-            .collect();
-        let flags: Vec<_> = plan
-            .targets
-            .iter()
-            .map(|t| {
-                let workspace = plan.workspace && t.session.workspace.is_some();
-                let force = workspace && plan.dirty.iter().any(|(key, _)| key == &t.key);
-                (
-                    format!("POST /v1/sessions/{}/delete", t.key.1),
-                    (workspace, force),
-                )
-            })
             .collect();
         let server = std::thread::spawn(move || {
             let mut steps = steps.into_iter();
@@ -292,9 +228,7 @@ mod tests {
                 );
                 if expected.ends_with("/delete") {
                     let body: Value = serde_json::from_slice(&body).unwrap();
-                    let (workspace, force) =
-                        flags.iter().find(|(path, _)| path == &expected).unwrap().1;
-                    assert_eq!(body, json!({"workspace": workspace, "force": force}));
+                    assert_eq!(body, json!({"workspace": false, "force": false}));
                 }
                 let reply = reply.to_string();
                 write!(
@@ -366,6 +300,32 @@ mod tests {
     }
 
     #[test]
+    fn active_descendants_never_trigger_archive_or_delete_requests() {
+        let p = plan(vec![
+            target("child", Some("root"), "idle"),
+            target("root", None, "closed"),
+        ]);
+        let out = run(p, vec![]);
+        assert_eq!(out.removed, Vec::<(String, String)>::new());
+        assert_eq!(out.failures.len(), 1);
+    }
+
+    #[test]
+    fn managed_history_deletion_always_sends_false_flags() {
+        let mut p = plan(vec![target("root", None, "closed")]);
+        p.targets[0].session.workspace = Some(ev_protocol::WorkspaceIntent::default());
+        let out = run(
+            p.clone(),
+            vec![
+                info(),
+                listing(&p.targets),
+                ("POST /v1/sessions/root/delete", 200, Value::Null),
+            ],
+        );
+        assert_eq!(out.removed.len(), 1);
+    }
+
+    #[test]
     fn resumed_archived_target_requires_new_confirmation() {
         let p = plan(vec![target("root", None, "closed")]);
         let mut fresh = p.targets.clone();
@@ -403,123 +363,8 @@ mod tests {
     }
 
     #[test]
-    fn controller_refusal_on_retry_never_claims_twice() {
-        let p = plan(vec![target("root", None, "idle")]);
-        let refused = json!({"code":"not_controller", "error":"claim first"});
-        let out = run(
-            p.clone(),
-            vec![
-                info(),
-                listing(&p.targets),
-                ("POST /v1/sessions/root/close", 409, refused.clone()),
-                ("POST /v1/sessions/root/claim", 200, Value::Null),
-                ("POST /v1/sessions/root/close", 409, refused),
-            ],
-        );
-        assert_eq!(out.removed, Vec::<super::super::Key>::new());
-        assert_eq!(out.archived, Vec::<super::super::Key>::new());
-        assert_eq!(out.failures.len(), 1);
-    }
-
-    #[test]
-    fn ancestors_close_first_claim_only_on_not_controller_then_children_delete() {
-        let p = plan(vec![
-            target("grandchild", Some("child"), "idle"),
-            target("child", Some("root"), "idle"),
-            target("root", None, "closed"),
-        ]);
-        let mut closed = p.targets.clone();
-        for t in &mut closed {
-            t.session.status = "closed".into();
-        }
-        let out = run(
-            p.clone(),
-            vec![
-                info(),
-                listing(&p.targets),
-                (
-                    "POST /v1/sessions/child/close",
-                    409,
-                    json!({"code":"not_controller", "error":"claim first"}),
-                ),
-                ("POST /v1/sessions/child/claim", 200, Value::Null),
-                ("POST /v1/sessions/child/close", 200, Value::Null),
-                ("POST /v1/sessions/grandchild/close", 200, Value::Null),
-                listing(&closed),
-                ("POST /v1/sessions/grandchild/delete", 200, Value::Null),
-                ("POST /v1/sessions/child/delete", 200, Value::Null),
-                ("POST /v1/sessions/root/delete", 200, Value::Null),
-            ],
-        );
-        assert_eq!(out.removed.len(), 3);
-        assert_eq!(
-            out.archived,
-            vec![p.targets[1].key.clone(), p.targets[0].key.clone()]
-        );
-    }
-
-    #[test]
-    fn close_failure_stops_deletion_and_reports_archived() {
-        let p = plan(vec![
-            target("child", Some("root"), "idle"),
-            target("root", None, "idle"),
-        ]);
-        let out = run(
-            p.clone(),
-            vec![
-                info(),
-                listing(&p.targets),
-                ("POST /v1/sessions/root/close", 200, Value::Null),
-                (
-                    "POST /v1/sessions/child/close",
-                    409,
-                    json!({"code":"busy", "error":"retry later"}),
-                ),
-            ],
-        );
-        assert_eq!(out.removed, Vec::<super::super::Key>::new());
-        assert_eq!(out.archived, vec![p.targets[1].key.clone()]);
-        assert!(
-            out.failures[0]
-                .reason
-                .contains("Could not archive it: retry later")
-        );
-    }
-
-    #[test]
-    fn new_descendant_before_close_prevents_mutation() {
-        let p = plan(vec![target("root", None, "idle")]);
-        let fresh = vec![p.targets[0].clone(), target("new", Some("root"), "idle")];
-        let out = run(p, vec![info(), listing(&fresh)]);
-        assert_eq!(out.archived, Vec::<super::super::Key>::new());
-        assert_eq!(out.removed, Vec::<super::super::Key>::new());
-        assert_eq!(out.failures.len(), 1);
-    }
-
-    #[test]
-    fn new_descendant_after_close_prevents_delete() {
-        let p = plan(vec![target("root", None, "idle")]);
-        let fresh = vec![
-            target("root", None, "closed"),
-            target("new", Some("root"), "idle"),
-        ];
-        let out = run(
-            p.clone(),
-            vec![
-                info(),
-                listing(&p.targets),
-                ("POST /v1/sessions/root/close", 200, Value::Null),
-                listing(&fresh),
-            ],
-        );
-        assert_eq!(out.archived.len(), 1);
-        assert_eq!(out.removed, Vec::<super::super::Key>::new());
-        assert_eq!(out.failures.len(), 1);
-    }
-
-    #[test]
     fn capability_and_offline_peer_prevent_mutation() {
-        let p = plan(vec![target("root", None, "idle")]);
+        let p = plan(vec![target("root", None, "closed")]);
         let out = run(
             p.clone(),
             vec![("GET /v1/info", 200, json!({"api":4,"capabilities":[]}))],
@@ -551,7 +396,6 @@ mod tests {
             vec![
                 info(),
                 listing(&p.targets),
-                listing(&p.targets),
                 (
                     "POST /v1/sessions/child/delete",
                     409,
@@ -562,73 +406,5 @@ mod tests {
         );
         assert_eq!(out.removed, vec![p.targets[2].key.clone()]);
         assert_eq!(out.failures.len(), 1);
-    }
-
-    #[test]
-    fn workspace_opt_out_and_unmanaged_targets_never_force() {
-        for workspace in [false, true] {
-            let mut p = plan(vec![
-                target("managed", None, "closed"),
-                target("plain", None, "closed"),
-            ]);
-            p.workspace = workspace;
-            p.targets[0].session.workspace = Some(ev_protocol::WorkspaceIntent::default());
-            let out = run(
-                p.clone(),
-                vec![
-                    info(),
-                    listing(&p.targets),
-                    listing(&p.targets),
-                    ("POST /v1/sessions/managed/delete", 200, Value::Null),
-                    ("POST /v1/sessions/plain/delete", 200, Value::Null),
-                ],
-            );
-            assert_eq!(out.removed.len(), 2);
-        }
-    }
-
-    #[test]
-    fn dirty_workspaces_are_never_forced_until_refused_and_confirmed() {
-        let mut p = plan(vec![
-            target("child", Some("root"), "closed"),
-            target("root", None, "closed"),
-            target("clean", None, "closed"),
-        ]);
-        for t in &mut p.targets {
-            t.session.workspace = Some(ev_protocol::WorkspaceIntent::default());
-        }
-        let refused = json!({
-            "code": "workspace_dirty",
-            "error": "workspace has work: modified files"
-        });
-        let out = run(
-            p.clone(),
-            vec![
-                info(),
-                listing(&p.targets),
-                listing(&p.targets),
-                ("POST /v1/sessions/child/delete", 409, refused.clone()),
-                ("POST /v1/sessions/clean/delete", 200, Value::Null),
-            ],
-        );
-        assert_eq!(out.removed, vec![p.targets[2].key.clone()]);
-        assert_eq!(out.failures.len(), 1);
-        assert_eq!(out.failures[0].dirty, Some(p.targets[0].key.clone()));
-        assert!(out.failures[0].reason.contains("(modified files)"));
-        // the second confirmation forces the refused workspace alone.
-        p.targets.truncate(2);
-        p.dirty = vec![(p.targets[0].key.clone(), out.failures[0].reason.clone())];
-        let out = run(
-            p.clone(),
-            vec![
-                info(),
-                listing(&p.targets),
-                listing(&p.targets),
-                ("POST /v1/sessions/child/delete", 200, Value::Null),
-                ("POST /v1/sessions/root/delete", 409, refused),
-            ],
-        );
-        assert_eq!(out.removed, vec![p.targets[0].key.clone()]);
-        assert_eq!(out.failures[0].dirty, Some(p.targets[1].key.clone()));
     }
 }

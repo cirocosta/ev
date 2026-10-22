@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -208,9 +209,28 @@ func (c *Client) Claim(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/claim", nil, nil)
 }
 
-// Close ends a session.
+// Close archives a session and safely removes its managed workspace.
 func (c *Client) Close(ctx context.Context, id string) error {
-	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/close", nil, nil)
+	return c.Archive(ctx, id, false, false)
+}
+
+// Archive retains history. keepWorkspace preserves files; force explicitly
+// acknowledges discarding local work, never a changed ownership binding.
+func (c *Client) Archive(ctx context.Context, id string, keepWorkspace, force bool) error {
+	info, err := c.Info(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(info.Capabilities, "session-archive") {
+		return errors.New(
+			"executing server lacks archive workspace cleanup; upgrade ev on that machine",
+		)
+	}
+	request := struct {
+		KeepWorkspace bool `json:"keep_workspace"`
+		Force         bool `json:"force"`
+	}{keepWorkspace, force}
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+id+"/close", request, nil)
 }
 
 // Machines lists the devices of the tailnet and their ev servers, as the

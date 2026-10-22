@@ -123,8 +123,9 @@ Each event has a sequence number, a time, a type, and one payload.
 | `meta` | a person sets or clears the session's title or description |
 | `memory` | a person changed one of the session's facts, or moved one in or out (see Memory) |
 | `file.edit` | a person explicitly saved an existing file, outside an agent turn |
-| `close` | the session ended |
-| `delete` | permanent cleanup began for an archived session, with its workspace-removal choice |
+| `close` | the session ended; history and attachments remain |
+| `archive` | workspace cleanup intent or completion, including an explicit keep decision; discard consent is not persisted |
+| `delete` | permanent history and attachment deletion began for an archived session; workspace files are never removed |
 
 A `compact` carries either a portable `summary` or a provider-native `replay`,
 followed in model context by messages from its `start` boundary. A Codex replay

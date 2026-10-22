@@ -1,0 +1,76 @@
+package client
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestArchiveChoicesAreExplicit(t *testing.T) {
+	for _, choice := range []struct {
+		name        string
+		keep, force bool
+	}{
+		{name: "safe cleanup"},
+		{name: "keep workspace", keep: true},
+		{name: "discard confirmed", force: true},
+	} {
+		t.Run(choice.name, func(t *testing.T) {
+			calls := 0
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/info" {
+					_, _ = w.Write([]byte(`{"capabilities":["session-archive"]}`))
+					return
+				}
+				calls++
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/sessions/session/close" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				var body struct {
+					Keep  bool `json:"keep_workspace"`
+					Force bool `json:"force"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				if body.Keep != choice.keep || body.Force != choice.force {
+					t.Errorf("archive choices = %+v", body)
+				}
+				_, _ = w.Write([]byte("{}\n"))
+			}))
+			defer s.Close()
+			c, err := Remote(s.URL, "", "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Archive(t.Context(), "session", choice.keep, choice.force); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 {
+				t.Fatalf("archive sent %d requests", calls)
+			}
+		})
+	}
+}
+
+func TestArchiveRefusesLegacyServerWithoutPosting(t *testing.T) {
+	posts := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts++
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer s.Close()
+	c, err := Remote(s.URL, "", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Archive(t.Context(), "session", false, true); err == nil {
+		t.Fatal("legacy server silently ignored archive disposition")
+	}
+	if posts != 0 {
+		t.Fatalf("legacy server received %d mutation requests", posts)
+	}
+}
