@@ -4,7 +4,6 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path};
 
 use ev_client::{SESSION_CLOSED, SESSION_RUNNING, SessionInfo};
 
@@ -356,68 +355,6 @@ fn crumb_label(s: &SessionInfo) -> String {
     }
 }
 
-/// Unique workspace labels for sessions within one project group.
-/// Paths stay literal so remote directories never use the viewer's home.
-pub(super) fn workspace_labels(members: &[Entry]) -> HashMap<(String, String), String> {
-    // most groups share one directory and need no labels or copied paths.
-    if let Some((_, first)) = members.first()
-        && members.iter().all(|(_, session)| session.cwd == first.cwd)
-    {
-        return HashMap::new();
-    }
-    let paths: Vec<_> = members
-        .iter()
-        .map(|&(machine, session)| {
-            (
-                (machine.to_string(), session.id.clone()),
-                path_components(&session.cwd).unwrap_or_default(),
-            )
-        })
-        .collect();
-    let unique: HashSet<Vec<String>> = paths.iter().map(|(_, parts)| parts.clone()).collect();
-    let mut suffix_counts = HashMap::new();
-    for parts in &unique {
-        for length in 1..=parts.len() {
-            *suffix_counts.entry(suffix(parts, length)).or_insert(0usize) += 1;
-        }
-    }
-    paths
-        .into_iter()
-        .map(|(key, parts)| {
-            let label = if unique.len() <= 1 {
-                String::new()
-            } else {
-                (1..=parts.len())
-                    .map(|length| suffix(&parts, length))
-                    .find(|candidate| suffix_counts[candidate] == 1)
-                    .unwrap_or_else(|| parts.join("/"))
-            };
-            (key, label)
-        })
-        .collect()
-}
-
-fn path_components(path: &str) -> Option<Vec<String>> {
-    if path.is_empty() {
-        return None;
-    }
-    let parts: Vec<_> = Path::new(path)
-        .components()
-        .filter_map(|component| match component {
-            Component::Prefix(prefix) => Some(prefix.as_os_str().to_string_lossy().into_owned()),
-            Component::RootDir => Some("/".into()),
-            Component::CurDir => None,
-            Component::ParentDir => Some("..".into()),
-            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
-        })
-        .collect();
-    (!parts.is_empty()).then_some(parts)
-}
-
-fn suffix(parts: &[String], length: usize) -> String {
-    parts[parts.len() - length..].join("/")
-}
-
 /// A directory as the sidebar groups it, the same on every machine: the
 /// home directory is `~` on macOS and Linux, and on macOS `/tmp` and
 /// `/var` are links into `/private`, so both spellings name one project.
@@ -692,84 +629,6 @@ mod tests {
         closed.shells = 3;
         assert_eq!(activity(&[running, idle, closed]), "1 running, 2 shells");
         assert_eq!(activity(&[session("d", "/w", "", None)]), "");
-    }
-
-    #[test]
-    fn workspace_labels_are_project_scoped_and_disambiguate_path_suffixes() {
-        let one = session("one", "/first/work", "repo", None);
-        let two = session("two", "/second/work", "repo", None);
-        let same = session("same", "/first/work", "repo", None);
-        let unrelated = session("other", "/third/work", "other-repo", None);
-        let members = [
-            ("mac", &one),
-            ("mac", &two),
-            ("mac", &same),
-            ("mac", &unrelated),
-        ];
-        let labels = workspace_labels(&members[..3]);
-        assert_eq!(
-            labels[&(String::from("mac"), String::from("one"))],
-            "first/work"
-        );
-        assert_eq!(
-            labels[&(String::from("mac"), String::from("two"))],
-            "second/work"
-        );
-        assert_eq!(
-            labels[&(String::from("mac"), String::from("same"))],
-            "first/work"
-        );
-        assert!(
-            workspace_labels(&[members[0], members[2]])
-                .values()
-                .all(String::is_empty)
-        );
-        assert_eq!(
-            workspace_labels(&[members[0], members[1]])
-                [&(String::from("mac"), String::from("one"))],
-            "first/work"
-        );
-        assert!(
-            !workspace_labels(&[members[0], members[1]])
-                .contains_key(&(String::from("mac"), String::from("other")))
-        );
-        assert_eq!(
-            workspace_labels(&[("remote", &one), ("xps", &two)])
-                [&(String::from("remote"), String::from("one"))],
-            "first/work"
-        );
-        assert!(
-            workspace_labels(&[("mac", &unrelated)])
-                .values()
-                .all(String::is_empty)
-        );
-    }
-
-    #[test]
-    fn duplicate_workspace_basenames_use_a_distinguishing_suffix() {
-        let one = session("one", "/first/project", "repo", None);
-        let two = session("two", "/second/project", "repo", None);
-        let labels = workspace_labels(&[("mac", &one), ("mac", &two)]);
-        assert_eq!(
-            labels[&(String::from("mac"), String::from("one"))],
-            "first/project"
-        );
-        assert_eq!(
-            labels[&(String::from("mac"), String::from("two"))],
-            "second/project"
-        );
-    }
-
-    #[test]
-    fn empty_workspace_paths_are_safe() {
-        let empty = session("empty", "", "repo", None);
-        let other = session("other", "/work/project", "repo", None);
-        let labels = workspace_labels(&[("mac", &empty), ("mac", &other)]);
-        assert_eq!(labels[&(String::from("mac"), String::from("empty"))], "");
-        assert_eq!(
-            labels[&(String::from("mac"), String::from("other"))],
-            "project"
-        );
     }
 
     #[test]

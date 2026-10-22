@@ -106,7 +106,7 @@ fn configured_project_without_sessions_renders_and_can_start(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn project_peers_render_workspace_labels(cx: &mut TestAppContext) {
+fn sidebar_session_rows_have_no_workspace_labels(cx: &mut TestAppContext) {
     let repo = "github.com/x/ev";
     let mut first = session(5);
     first.repo = repo.into();
@@ -134,37 +134,21 @@ fn project_peers_render_workspace_labels(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
 
-    root.read_with(cx, |root, _| {
-        let workspaces: Vec<_> = root
-            .side
-            .iter()
-            .filter_map(|row| match &row.side {
-                super::sidebar::Side::Session {
-                    at: (mi, si),
-                    workspace,
-                    ..
-                } => {
-                    let session = &root.machines.as_ref().unwrap()[*mi]
-                        .sessions
-                        .as_ref()
-                        .unwrap()[*si];
-                    Some((session.id.clone(), workspace.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(
-            workspaces.iter().any(|(_, label)| !label.is_empty()),
-            "workspace labels missing: {workspaces:?}"
-        );
-    });
+    for selector in [
+        "mac/00000000000000000000000000000005",
+        "remote/00000000000000000000000000000007",
+    ] {
+        let bounds = cx.debug_bounds(selector).expect("the session row drew");
+        assert!(bounds.size.width > gpui::px(0.));
+        assert!(bounds.size.height > gpui::px(0.));
+    }
     for selector in [
         "workspace/mac/00000000000000000000000000000005/one/checkout",
         "workspace/remote/00000000000000000000000000000007/remote/checkout",
     ] {
         assert!(
-            cx.debug_bounds(selector).is_some(),
-            "workspace label {selector} must reach its sidebar row"
+            cx.debug_bounds(selector).is_none(),
+            "sidebar rows must not show workspace label {selector}"
         );
     }
 }
