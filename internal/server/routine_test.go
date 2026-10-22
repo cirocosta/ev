@@ -120,6 +120,25 @@ func TestMetaWinsOverTheLabel(t *testing.T) {
 	}
 }
 
+func TestRootLabelWinsOverLegacyResult(t *testing.T) {
+	results := routine.NewStore(t.TempDir())
+	id := event.NewID()
+	if err := results.Put(context.Background(), routine.Result{
+		Routine: routine.LabelName, Target: id,
+		Data: json.RawMessage(`{"title":"Stale","summary":"Old summary","state":"working"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{config: Config{Results: results}}
+	infos := []session.Info{{ID: id, Label: &event.Label{
+		Title: "Accepted", Summary: "Root log owns this", State: event.LabelDone,
+	}}}
+	h.labels(infos)
+	if infos[0].Label.Title != "Accepted" || infos[0].Label.Summary != "Root log owns this" {
+		t.Fatalf("legacy routine data replaced accepted root content: %+v", infos[0].Label)
+	}
+}
+
 func listed(t *testing.T, h http.Handler) session.Info {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)

@@ -278,7 +278,17 @@ impl SessionView {
                     self.activity.clear();
                     self.compaction = None;
                 }
+                let observation = e.kind == ev_protocol::TYPE_OBSERVATION;
                 self.transcript.push_owned(e);
+                if observation
+                    && let Some(label) = &self.transcript.state.label
+                    && self
+                        .label
+                        .as_ref()
+                        .is_none_or(|current| current.through <= label.through)
+                {
+                    self.label = Some(label.clone());
+                }
                 if tool_images {
                     self.want_tool_thumbs();
                 }

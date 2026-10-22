@@ -6,11 +6,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
 )
 
@@ -122,65 +120,6 @@ func TestTheBudgetLimitsRunsPerHour(t *testing.T) {
 	}
 }
 
-func TestParseLabel(t *testing.T) {
-	got, err := ParseLabel("Sure:\n```json\n" +
-		`{"title":"Fix flaky race test.","summary":"Found the race.","state":"done","next":""}` +
-		"\n```")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := event.Label{Title: "Fix flaky race test", Summary: "Found the race.", State: "done"}
-	if got != want {
-		t.Fatalf("got %+v", got)
-	}
-	for _, bad := range []string{
-		"no json",
-		`{"title":"x","summary":"y","state":"maybe"}`,
-		`{"title":" ","summary":"y","state":"done"}`,
-	} {
-		if _, err := ParseLabel(bad); err == nil {
-			t.Errorf("%q: no error", bad)
-		}
-	}
-}
-
-func TestDigestKeepsTheFirstPromptAndTheEnd(t *testing.T) {
-	events := []event.Event{
-		{Session: &event.Session{ID: "s", Cwd: "/w/ev"}},
-		{TurnStart: &event.TurnStart{ID: "t1"}},
-		{
-			Message: &event.Message{
-				Message: llm.Message{Role: llm.User, Text: "fix the  tests\nplease"},
-			},
-		},
-	}
-	for range 200 {
-		events = append(events, event.Event{Message: &event.Message{Message: llm.Message{
-			Role: llm.Assistant,
-			Text: strings.Repeat("x", 100),
-			ToolCalls: []llm.ToolCall{
-				{Name: "shell", Arguments: json.RawMessage(`{"command":"go test"}`)},
-			},
-		}}})
-	}
-	events = append(
-		events,
-		event.Event{TurnEnd: &event.TurnEnd{ID: "t1", Status: "failed", Error: "boom"}},
-	)
-	digest := Digest(events)
-	if len(digest) > digestBytes {
-		t.Fatalf("digest of %d bytes", len(digest))
-	}
-	for _, want := range []string{"directory: /w/ev", "person: fix the tests please", "\n...\n", "turn ended: failed (boom)"} {
-		if !strings.Contains(digest, want) {
-			t.Errorf("digest lacks %q", want)
-		}
-	}
-	if strings.Contains(digest, "a turn is running now") {
-		t.Error("an ended turn is said to run")
-	}
-}
-
 // model replies with a fixed text and keeps the last request.
 type model struct {
 	reply   string
@@ -192,58 +131,6 @@ func (m *model) Model() string { return "fake" }
 func (m *model) Complete(_ context.Context, r llm.Request, _ llm.Stream) (llm.Response, error) {
 	m.request = r
 	return llm.Response{Message: llm.Message{Role: llm.Assistant, Text: m.reply}}, nil
-}
-
-func TestLabelReadsALogAndAsksTheModel(t *testing.T) {
-	dir := t.TempDir()
-	id := event.NewID()
-	log := strings.Join([]string{
-		`{"seq":1,"type":"session","session":{"id":"` + id + `","cwd":"/w/ev"}}`,
-		`{"seq":2,"type":"turn.start","turn_start":{"id":"t1"}}`,
-		`{"seq":3,"type":"message","message":{"role":"user","text":"add a disk report"}}`,
-		`{"seq":4,"type":"meta","meta":{"title":"Mine","client":"view"}}`,
-	}, "\n") + "\n"
-	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(log), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	m := &model{
-		reply: `{"title":"Add a disk report","description":" Report disk use. ",` +
-			`"summary":"Started.","state":"working","next":"write it"}`,
-	}
-	l := &Label{
-		Dir:      dir,
-		Provider: func() (llm.Provider, error) { return m, nil },
-		Since:    time.Hour,
-	}
-	targets, err := l.Targets(context.Background())
-	if err != nil || len(targets) != 1 || targets[0].ID != id {
-		t.Fatalf("targets %+v, %v", targets, err)
-	}
-	data, err := l.Run(
-		context.Background(),
-		targets[0],
-		&Result{Data: json.RawMessage(`{"title":"old"}`)},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var label event.Label
-	if err := json.Unmarshal(data, &label); err != nil || label.State != event.LabelWorking ||
-		label.Title != "Add a disk report" || label.Description != "Report disk use." {
-		t.Fatalf("label %s, %v", data, err)
-	}
-	// the routine keeps its own title apart and never writes to the log,
-	// where a person's title lives.
-	if after, err := os.ReadFile(filepath.Join(dir, id+".jsonl")); err != nil ||
-		string(after) != log {
-		t.Fatalf("the log changed: %s, %v", after, err)
-	}
-	prompt := m.request.Messages[0].Text
-	for _, want := range []string{"person: add a disk report", "a turn is running now", `{"title":"old"}`} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("prompt lacks %q:\n%s", want, prompt)
-		}
-	}
 }
 
 // TestStoreRemembers reads a result once, absent results included, and

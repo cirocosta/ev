@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::event::{
@@ -38,6 +38,9 @@ pub struct State {
     pub usage: Usage,
     /// What the last successful `plan` call wrote.
     pub plan: Option<Plan>,
+    /// Accepted companion publications own generated sidebar state.
+    pub label: Option<crate::Label>,
+    pub observation: Option<crate::Observation>,
     /// The session's goal, `None` before one is set.
     pub goal: Option<crate::Goal>,
     pub planning: Option<crate::PlanningState>,
@@ -45,7 +48,9 @@ pub struct State {
     pub last_seq: u64,
 
     queue: Vec<Input>,
-    seen: HashSet<String>,
+    seen: HashMap<String, u64>,
+    observation_sources: Vec<(u64, crate::Time)>,
+    observation_seen: HashMap<String, crate::Observation>,
 }
 
 /// An event that does not fit the log so far.
@@ -91,10 +96,13 @@ impl State {
             crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
             crate::TYPE_FILE_EDIT => self.apply_file_edit(e),
-            TYPE_INPUT => self.apply_input(match input {
-                Some(input) => Some(Cow::Owned(input)),
-                None => e.input.as_ref().map(Cow::Borrowed),
-            }),
+            TYPE_INPUT => self.apply_input(
+                e.seq,
+                match input {
+                    Some(input) => Some(Cow::Owned(input)),
+                    None => e.input.as_ref().map(Cow::Borrowed),
+                },
+            ),
             TYPE_DISCARD => self.apply_discard(e),
             TYPE_TURN_START => self.apply_turn_start(e),
             TYPE_MESSAGE => self.apply_message(e),
@@ -111,6 +119,7 @@ impl State {
             TYPE_SETTINGS => self.apply_settings(e),
             crate::TYPE_PLANNING => self.apply_planning(e),
             crate::TYPE_GOAL => self.apply_goal(e),
+            crate::TYPE_OBSERVATION => self.apply_observation(e),
             TYPE_META => match &e.meta {
                 Some(c) if c.title.is_some() || c.description.is_some() => {
                     self.meta.edit(c, e.time);
@@ -124,6 +133,20 @@ impl State {
         };
         result.map_err(fail)?;
         self.last_seq = e.seq;
+        if matches!(
+            e.kind.as_str(),
+            TYPE_INPUT
+                | TYPE_MESSAGE
+                | TYPE_TURN_START
+                | TYPE_TURN_END
+                | TYPE_QUESTION
+                | TYPE_ANSWER
+                | TYPE_APPROVAL
+                | TYPE_DECISION
+                | TYPE_DISCARD
+        ) {
+            self.observation_sources.push((e.seq, e.time));
+        }
         Ok(())
     }
 
@@ -145,7 +168,25 @@ impl State {
 
     /// Whether the server recorded an input with this id.
     pub fn seen(&self, id: &str) -> bool {
-        self.seen.contains(id)
+        self.seen.contains_key(id)
+    }
+
+    /// The persisted event that first accepted this input id.
+    pub fn input_source(&self, id: &str) -> Option<u64> {
+        self.seen.get(id).copied()
+    }
+
+    /// The newest recorded source event, excluding generated updates and metadata.
+    pub fn source_seq(&self) -> u64 {
+        self.observation_sources.last().map_or(0, |(seq, _)| *seq)
+    }
+
+    fn observation_time(&self, seq: u64) -> Option<&crate::Time> {
+        // accepted source sequences increase even when recovery skips an event.
+        self.observation_sources
+            .binary_search_by_key(&seq, |(seq, _)| *seq)
+            .ok()
+            .map(|index| &self.observation_sources[index].1)
     }
 
     pub fn can_stop(&self) -> bool {
@@ -154,6 +195,100 @@ impl State {
                 .delegations
                 .iter()
                 .any(|d| !d.paused && (!d.terminal() || !d.delivered))
+    }
+
+    fn apply_observation(&mut self, e: &Event) -> Result<(), String> {
+        let observation = e.observation.as_deref().ok_or("missing observation")?;
+        if observation.companion != crate::companion_id(&self.session.id)
+            || self.session.companion.is_some()
+            || self.session.parent.is_some()
+        {
+            return Err("invalid observation owner".into());
+        }
+        if let Some(old) = self.observation_seen.get(&observation.exchange) {
+            return if old == observation {
+                Ok(())
+            } else {
+                Err("exchange identity reused".into())
+            };
+        }
+        self.check_observation(observation)?;
+        let mut label = observation.label.clone();
+        label.timeline = self
+            .label
+            .as_ref()
+            .map(|l| l.timeline.clone())
+            .unwrap_or_default();
+        for milestone in &observation.milestones {
+            if let Some(old) = label.timeline.iter_mut().find(|old| old.id == milestone.id) {
+                *old = milestone.clone();
+            } else {
+                label.timeline.push(milestone.clone());
+            }
+        }
+        label.through = observation.through;
+        self.label = Some(label);
+        self.observation = Some(observation.clone());
+        self.observation_seen
+            .insert(observation.exchange.clone(), observation.clone());
+        Ok(())
+    }
+
+    fn check_observation(&self, observation: &crate::Observation) -> Result<(), String> {
+        if self.session.general || self.closed {
+            return Err("invalid observation owner".into());
+        }
+        let base = self.label.as_ref().map_or(0, |label| label.through);
+        if observation.exchange.is_empty()
+            || observation.base != base
+            || observation.through <= base
+            || observation.through > self.last_seq
+            || self.observation_time(observation.through).is_none()
+        {
+            return Err("observation coverage does not extend accepted cursor".into());
+        }
+        check_observation_label(&observation.label)?;
+        if observation.milestones.len() > 8 {
+            return Err("too many milestone operations".into());
+        }
+        let mut seen = HashSet::new();
+        for milestone in &observation.milestones {
+            self.check_milestone(observation, milestone)?;
+            if !seen.insert(&milestone.id) {
+                return Err("duplicate milestone identity".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn check_milestone(
+        &self,
+        observation: &crate::Observation,
+        milestone: &crate::Milestone,
+    ) -> Result<(), String> {
+        if self.observation_time(milestone.seq) != Some(&milestone.time)
+            || milestone.seq <= observation.base
+            || milestone.seq > observation.through
+        {
+            return Err("milestone needs source evidence in covered batch".into());
+        }
+        if milestone.id.is_empty()
+            || milestone.title.trim().is_empty()
+            || milestone.title.len() > 160
+            || milestone.detail.len() > 1024
+        {
+            return Err("invalid milestone fields".into());
+        }
+        let existing = self
+            .label
+            .as_ref()
+            .is_some_and(|label| label.timeline.iter().any(|old| old.id == milestone.id));
+        let assigned = (0..observation.milestones.len())
+            .any(|i| milestone.id == format!("{}:{i}", observation.exchange));
+        if !existing && !assigned {
+            return Err("new milestone identity must be host assigned".into());
+        }
+        Ok(())
     }
 
     fn apply_delegation(&mut self, e: &Event) -> Result<(), String> {
@@ -310,10 +445,10 @@ impl State {
         Ok(())
     }
 
-    fn apply_input(&mut self, input: Option<Cow<'_, Input>>) -> Result<(), String> {
+    fn apply_input(&mut self, seq: u64, input: Option<Cow<'_, Input>>) -> Result<(), String> {
         let input = input.filter(|i| !i.id.is_empty());
         let input = input.ok_or("missing input")?;
-        if self.seen.contains(&input.id) {
+        if self.seen.contains_key(&input.id) {
             return Err(format!("duplicate input {}", input.id));
         }
         if input.mode != STEER && input.mode != QUEUE {
@@ -330,7 +465,7 @@ impl State {
         if self.title.is_empty() {
             self.title = title(&input.text);
         }
-        self.seen.insert(input.id.clone());
+        self.seen.insert(input.id.clone(), seq);
         self.compaction_paused = None;
         self.queue.push(input.into_owned());
         Ok(())
@@ -541,4 +676,24 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn check_observation_label(label: &crate::Label) -> Result<(), String> {
+    if label.title.trim().is_empty()
+        || label.title.len() > 160
+        || label.description.len() > 1024
+        || label.summary.len() > 4096
+        || label.next.len() > 1024
+        || label.through != 0
+        || !label.timeline.is_empty()
+    {
+        return Err("invalid observation label fields".into());
+    }
+    if !matches!(
+        label.state.as_str(),
+        "working" | "waiting" | "done" | "blocked"
+    ) {
+        return Err("invalid observation label state".into());
+    }
+    Ok(())
 }

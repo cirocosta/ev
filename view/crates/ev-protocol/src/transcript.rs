@@ -34,6 +34,8 @@ pub struct Transcript {
     /// The subagent calls: the server delegates only those, so only
     /// they show delegations.
     spawns: Vec<Spawn>,
+    /// Evidence navigation indexes, derived alongside visible message items.
+    sources: Vec<Option<(usize, usize)>>,
 }
 
 /// Where a subagent call is, by entry and item, the delegation it
@@ -299,6 +301,15 @@ impl Transcript {
             transcript.push(e);
         }
         transcript
+    }
+
+    /// A recorded source's visible item, including an input's delivered message
+    /// and a tool result's original call. Missing evidence is not guessed by time.
+    pub fn source(&self, seq: u64) -> Option<(usize, usize)> {
+        self.sources
+            .get(usize::try_from(seq).ok()?)
+            .copied()
+            .flatten()
     }
 
     /// Adds the next event. Live frames are ignored; an event the fold
@@ -729,6 +740,16 @@ impl Transcript {
         let Some(turn) = open_turn(&mut self.entries) else {
             return;
         };
+        let mut source_item = match m.role.as_str() {
+            ROLE_USER => Some(turn.items.len()),
+            ROLE_ASSISTANT if !m.text.is_empty() || !m.tool_calls.is_empty() => {
+                Some(turn.items.len())
+            }
+            _ => None,
+        };
+        let input_seq = (!m.input.is_empty())
+            .then(|| self.state.input_source(&m.input))
+            .flatten();
         match m.role.as_str() {
             ROLE_USER if m.memory.is_some() || m.text.starts_with(MEMORY_HEADER) => {
                 turn.items.push(Item::Memory {
@@ -743,7 +764,7 @@ impl Transcript {
                 input: m.input,
                 attachments: m.attachments,
             }),
-            ROLE_TOOL => attach_result(turn, time, m),
+            ROLE_TOOL => source_item = attach_result(turn, time, m),
             ROLE_ASSISTANT => {
                 let first =
                     (!m.text.is_empty() || !m.tool_calls.is_empty()).then_some(turn.items.len());
@@ -785,6 +806,17 @@ impl Transcript {
                 }
             }
             _ => {}
+        }
+        if let Some(item) = source_item {
+            // the fold accepts only consecutive sequences, so this dense index
+            // is bounded by the number of events, never by an untrusted cursor.
+            if let Ok(seq) = usize::try_from(seq) {
+                self.sources.resize(seq + 1, None);
+                self.sources[seq] = Some((entry, item));
+            }
+            if let Some(input_seq) = input_seq.and_then(|seq| usize::try_from(seq).ok()) {
+                self.sources[input_seq] = Some((entry, item));
+            }
         }
     }
 
@@ -983,7 +1015,7 @@ fn open_turn(entries: &mut [Entry]) -> Option<&mut Turn> {
     }
 }
 
-fn attach_result(turn: &mut Turn, time: Time, m: Message) {
+fn attach_result(turn: &mut Turn, time: Time, m: Message) -> Option<usize> {
     let result = ToolResult {
         time,
         text: m.text,
@@ -994,15 +1026,16 @@ fn attach_result(turn: &mut Turn, time: Time, m: Message) {
         run: m.run,
         attachments: (!m.attachments.is_empty()).then(|| Box::new(m.attachments)),
     };
-    for item in turn.items.iter_mut().rev() {
+    for (index, item) in turn.items.iter_mut().enumerate().rev() {
         if let Item::Tool(tool) = item
             && tool.call.id == m.tool_call_id
             && tool.result.is_none()
         {
             tool.result = Some(result);
-            return;
+            return Some(index);
         }
     }
+    None
 }
 
 /// The name of the tool that starts subagents.

@@ -249,9 +249,11 @@ func (s *Scheduler) runDue(ctx context.Context, r Routine, target Target) bool {
 	if !s.due(target, previous) {
 		return true
 	}
-	if !s.spend() {
+	// companions charge only new inference, not recovery of a durable reply.
+	if _, companion := r.(*Label); !companion && !s.spend() {
 		return false
 	}
+	// later companions may have paid replies to publish even when inference is capped.
 	_, _ = s.run(ctx, r, target, previous)
 	return true
 }
@@ -320,6 +322,18 @@ func (s *Scheduler) spend() bool {
 	return true
 }
 
+func (s *Scheduler) complete(
+	ctx context.Context,
+	r Routine,
+	target Target,
+	previous *Result,
+) (json.RawMessage, error) {
+	if label, ok := r.(*Label); ok {
+		return label.observe(ctx, target.ID, s.spend)
+	}
+	return r.Run(ctx, target, previous)
+}
+
 func (s *Scheduler) run(
 	ctx context.Context,
 	r Routine,
@@ -332,7 +346,7 @@ func (s *Scheduler) run(
 		Marker:  target.Marker,
 		Time:    s.now(),
 	}
-	data, err := r.Run(ctx, target, previous)
+	data, err := s.complete(ctx, r, target, previous)
 	switch {
 	case ctx.Err() != nil:
 		// cancellation must not replace the last result.

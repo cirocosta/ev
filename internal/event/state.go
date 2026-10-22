@@ -17,9 +17,17 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
-	Archive *Archive
-	Delete  *DeleteIntent
-	Session Session
+	Label              *Label
+	Observation        *Observation
+	CompanionExchanges []CompanionExchange
+	CompanionContext   int
+	CompanionGrounding string
+	observationSources map[uint64]time.Time
+	observationSeen    map[string]string
+	companionSeen      map[string]bool
+	Archive            *Archive
+	Delete             *DeleteIntent
+	Session            Session
 	// Created is the time of the immutable session event.
 	Created     time.Time
 	Workspace   *WorkspaceState
@@ -67,32 +75,35 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
-	TypeArchive:        (*State).applyArchive,
-	TypeDelete:         (*State).applyDelete,
-	TypeFileEdit:       (*State).applyFileEdit,
-	TypeSession:        (*State).applySession,
-	TypeWorkspaceBase:  (*State).applyWorkspaceBase,
-	TypeWorkspaceReady: (*State).applyWorkspaceReady,
-	TypeWorkspaceError: (*State).applyWorkspaceError,
-	TypeDelegation:     (*State).applyDelegation,
-	TypeGoal:           (*State).applyGoal,
-	TypePlanning:       (*State).applyPlanning,
-	TypeInput:          (*State).applyInput,
-	TypeDiscard:        (*State).applyDiscard,
-	TypeTurnStart:      (*State).applyTurnStart,
-	TypeMessage:        (*State).applyMessage,
-	TypeApproval:       (*State).applyApproval,
-	TypeDecision:       (*State).applyDecision,
-	TypeQuestion:       (*State).applyQuestion,
-	TypeAnswer:         (*State).applyAnswer,
-	TypeTurnEnd:        (*State).applyTurnEnd,
-	TypeCompact:        (*State).applyCompact,
-	TypeCompactAttempt: (*State).applyCompactAttempt,
-	TypeClose:          (*State).applyClose,
-	TypeSettings:       (*State).applySettings,
-	TypeMeta:           (*State).applyMeta,
-	TypeMemory:         (*State).applyMemory,
-	TypeVoice:          (*State).applyVoice,
+	TypeObservation:       (*State).applyObservation,
+	TypeCompanionExchange: (*State).applyCompanionExchange,
+	TypeCompanionBoundary: (*State).applyCompanionBoundary,
+	TypeArchive:           (*State).applyArchive,
+	TypeDelete:            (*State).applyDelete,
+	TypeFileEdit:          (*State).applyFileEdit,
+	TypeSession:           (*State).applySession,
+	TypeWorkspaceBase:     (*State).applyWorkspaceBase,
+	TypeWorkspaceReady:    (*State).applyWorkspaceReady,
+	TypeWorkspaceError:    (*State).applyWorkspaceError,
+	TypeDelegation:        (*State).applyDelegation,
+	TypeGoal:              (*State).applyGoal,
+	TypePlanning:          (*State).applyPlanning,
+	TypeInput:             (*State).applyInput,
+	TypeDiscard:           (*State).applyDiscard,
+	TypeTurnStart:         (*State).applyTurnStart,
+	TypeMessage:           (*State).applyMessage,
+	TypeApproval:          (*State).applyApproval,
+	TypeDecision:          (*State).applyDecision,
+	TypeQuestion:          (*State).applyQuestion,
+	TypeAnswer:            (*State).applyAnswer,
+	TypeTurnEnd:           (*State).applyTurnEnd,
+	TypeCompact:           (*State).applyCompact,
+	TypeCompactAttempt:    (*State).applyCompactAttempt,
+	TypeClose:             (*State).applyClose,
+	TypeSettings:          (*State).applySettings,
+	TypeMeta:              (*State).applyMeta,
+	TypeMemory:            (*State).applyMemory,
+	TypeVoice:             (*State).applyVoice,
 }
 
 // Apply folds the next persisted event into the state. Events must arrive
@@ -104,14 +115,8 @@ func (s *State) Apply(e Event) error {
 	if (e.Type == TypeSession) != (s.LastSeq == 0) {
 		return fmt.Errorf("a log starts with exactly one session event, got %s", e.Type)
 	}
-	if s.Workspace != nil && !s.Workspace.Ready &&
-		(e.Type == TypeInput || e.Type == TypeTurnStart) {
-		return errors.New(
-			"workspace provisioning incomplete; retry creation before submitting input",
-		)
-	}
-	if s.Delete != nil {
-		return errors.New("session deletion is in progress")
+	if err := s.checkEventRole(e); err != nil {
+		return err
 	}
 	// a newer server's event type carries nothing this fold knows: the log
 	// still reads, so a new event needs no API bump.
@@ -120,6 +125,7 @@ func (s *State) Apply(e Event) error {
 			return fmt.Errorf("event %d (%s): %w", e.Seq, e.Type, err)
 		}
 	}
+	s.rememberObservationSource(e)
 	s.LastSeq = e.Seq
 	return nil
 }
@@ -254,6 +260,10 @@ func (s *State) applySession(e Event) error {
 	}
 
 	s.Session = *e.Session
+	if e.Session.Companion != nil {
+		relation := *e.Session.Companion
+		s.Session.Companion = &relation
+	}
 	s.Created = e.Time
 	if e.Session.Discovery != nil {
 		discovery := *e.Session.Discovery
@@ -478,7 +488,7 @@ func checkSession(info *Session) error {
 	if info.General && (info.Parent != nil || info.Workspace != nil || info.Discovery != nil) {
 		return errors.New("general session cannot include a parent or managed workspace")
 	}
-	if err := info.Parent.Check(); err != nil {
+	if err := checkSessionRelations(info); err != nil {
 		return err
 	}
 	if info.Discovery != nil && info.Workspace != nil {
@@ -507,4 +517,27 @@ func (s *State) validDelegationMessage(m *Message) bool {
 func DelegationText(d DelegationState) string {
 	machine := cmp.Or(d.Machine, "this machine")
 	return fmt.Sprintf("Subagent %s on %s (%s):\n%s", d.Child, machine, d.Status, d.Text)
+}
+
+func (s *State) checkEventRole(e Event) error {
+	if s.Workspace != nil && !s.Workspace.Ready &&
+		(e.Type == TypeInput || e.Type == TypeTurnStart) {
+		return errors.New(
+			"workspace provisioning incomplete; retry creation before submitting input",
+		)
+	}
+	if s.Session.Companion != nil && !companionEventAllowed(e.Type) {
+		return errors.New("companion sessions cannot execute ordinary work")
+	}
+	if s.Delete != nil {
+		return errors.New("session deletion is in progress")
+	}
+	return nil
+}
+
+func checkSessionRelations(info *Session) error {
+	if err := checkCompanion(info); err != nil {
+		return err
+	}
+	return info.Parent.Check()
 }

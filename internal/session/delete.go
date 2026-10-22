@@ -28,6 +28,11 @@ func (m *Manager) Delete(ctx context.Context, id string, _, _ bool) error {
 	if !event.ValidID(id) {
 		return ErrNotFound
 	}
+	release, err := m.companionGate(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	d, s, err := m.beginDelete(ctx, id)
 	if err != nil {
 		return err
@@ -205,6 +210,9 @@ func (m *Manager) deleteStored(d *deletion, id string) error {
 		return err
 	}
 	if err := os.RemoveAll(m.blobDir(id)); err != nil {
+		return err
+	}
+	if err := m.removeCompanion(id); err != nil {
 		return err
 	}
 	if err := os.Remove(m.path(id)); err != nil {

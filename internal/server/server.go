@@ -531,12 +531,15 @@ func (h *handler) listAll(now time.Time) ([]session.Info, time.Time, error) {
 	return infos, earliest(due, h.audits(infos, now)), nil
 }
 
-// labels fills each session's label from the label routine's results.
+// labels supplies legacy labels only until the root log owns an observation.
 func (h *handler) labels(infos []session.Info) {
 	if h.config.Results == nil {
 		return
 	}
 	for i := range infos {
+		if infos[i].Label != nil {
+			continue
+		}
 		result, err := h.config.Results.Get(routine.LabelName, infos[i].ID)
 		if err != nil || result == nil || len(result.Data) == 0 {
 			continue
