@@ -325,7 +325,9 @@ func readForkBlob(path string) ([]byte, error) {
 // out the provisioning, recovery or deletion of either.
 func (m *Manager) forkWaitLocked(source, target string) <-chan struct{} {
 	for _, a := range m.archiving {
-		return a.done
+		if a.workspace != "" {
+			return a.done
+		}
 	}
 	if a := m.forkSources[source]; a != nil {
 		return a.done

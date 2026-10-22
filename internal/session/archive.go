@@ -14,7 +14,7 @@ func (m *Manager) Archive(ctx context.Context, id, client string, keepWorkspace,
 	if err != nil {
 		return err
 	}
-	a, err := m.beginArchive(ctx, id, s)
+	a, err := m.beginArchive(ctx, id, s, keepWorkspace)
 	if err != nil {
 		return err
 	}
@@ -96,12 +96,20 @@ func (s *Session) recordArchive(keep, complete bool) error {
 	)
 }
 
-// beginArchive excludes provisioning and forks before inspecting dependencies.
-// Disk and process operations run after releasing the manager lock.
-func (m *Manager) beginArchive(ctx context.Context, id string, s *Session) (*deletion, error) {
-	links := s.links()
+// beginArchive serializes this session; only workspace removal needs the
+// global provisioning/fork fence before inspecting active dependencies.
+func (m *Manager) beginArchive(
+	ctx context.Context,
+	id string,
+	s *Session,
+	keep bool,
+) (*deletion, error) {
+	s.mu.Lock()
+	links, archived := s.state.Session, s.state.Archive
+	remove := links.Workspace != nil && !keep && (archived == nil || !archived.Complete)
+	s.mu.Unlock()
 	for {
-		a, wait, err := m.tryArchive(id, s, links)
+		a, wait, err := m.tryArchive(id, s, links, remove)
 		if a != nil || err != nil {
 			return a, err
 		}
@@ -115,30 +123,34 @@ func (m *Manager) tryArchive(
 	id string,
 	s *Session,
 	links event.Session,
+	remove bool,
 ) (*deletion, <-chan struct{}, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return nil, nil, ErrClosed
 	}
-	if wait := m.archiveWaitLocked(id); wait != nil {
+	if wait := m.archiveWaitLocked(id, remove); wait != nil {
 		return nil, wait, nil
 	}
 	if m.sessions[id] != s {
 		return nil, nil, ErrNotFound
 	}
 	a := &deletion{done: make(chan struct{})}
-	if links.Workspace != nil {
+	if remove {
 		a.workspace = links.Workspace.Path
+		m.archiveEpoch++
 	}
-	m.archiveEpoch++
 	m.archiving[id] = a
 	return a, nil, nil
 }
 
-func (m *Manager) archiveWaitLocked(id string) <-chan struct{} {
+func (m *Manager) archiveWaitLocked(id string, remove bool) <-chan struct{} {
 	if wait := m.busyLocked(id); wait != nil {
 		return wait
+	}
+	if !remove {
+		return nil
 	}
 	for _, a := range m.pending {
 		return a.done
@@ -185,7 +197,9 @@ func (m *Manager) archiveInfo(id string, s *Session) (Info, error) {
 func (m *Manager) endArchive(id string, a *deletion) {
 	m.mu.Lock()
 	delete(m.archiving, id)
-	m.archiveEpoch++
+	if a.workspace != "" {
+		m.archiveEpoch++
+	}
 	close(a.done)
 	m.mu.Unlock()
 }
