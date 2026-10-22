@@ -80,7 +80,9 @@ type Request struct {
 	// SingleAttempt disables provider retries for caller-owned retry budgets.
 	SingleAttempt bool
 	// Session identifies the conversation to the provider, for caching.
-	Session      string
+	Session string
+	// CacheKey keeps prefix routing stable across forks; empty uses Session.
+	CacheKey     string
 	Instructions string
 	Messages     []Message
 	Tools        []ToolSpec

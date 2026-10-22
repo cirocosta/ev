@@ -71,6 +71,39 @@ func TestForkPrefixIdle(t *testing.T) {
 	}
 }
 
+func TestNestedForksKeepOriginalCacheRouting(t *testing.T) {
+	source := []Event{
+		{
+			Seq:     1,
+			Type:    TypeSession,
+			Session: &Session{ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Cwd: "/tmp"},
+		},
+		{Seq: 2, Type: TypeTurnStart, TurnStart: &TurnStart{ID: "turn"}},
+		{
+			Seq:     3,
+			Type:    TypeMessage,
+			Message: &Message{Message: llm.Message{Role: llm.User, Text: "hello"}},
+		},
+	}
+	first, err := ForkEvents(source, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := ForkEvents(first, "cccccccccccccccccccccccccccccccc", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, log := range [][]Event{first, second} {
+		if log[0].Session.CacheKey != source[0].Session.ID ||
+			log[0].Session.ID == source[0].Session.ID {
+			t.Fatalf("fork lost routing or reused session identity: %+v", log[0].Session)
+		}
+	}
+	if source[0].Session.CacheKey != "" {
+		t.Fatal("fork changed the source header")
+	}
+}
+
 func TestForkPreservesHiddenMessagesAndCompaction(t *testing.T) {
 	source := []Event{
 		{

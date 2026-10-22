@@ -1,6 +1,7 @@
 package event
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -65,6 +66,7 @@ func forkPrefix(source []Event, seq uint64) ([]Event, error) {
 // stays the source's, so the fork only discovers in it.
 func forkHeader(header Session, target string, seq uint64) *Session {
 	source := header.ID
+	header.CacheKey = cmp.Or(header.CacheKey, source)
 	header.ID = target
 	header.Fork = &Fork{Session: source, Seq: seq}
 	header.Parent = nil

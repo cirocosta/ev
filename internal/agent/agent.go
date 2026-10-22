@@ -58,6 +58,7 @@ type Loop struct {
 	Tools        *tool.Set
 	Instructions string
 	Session      string
+	CacheKey     string
 	// Window is the model's context size in tokens; zero never compacts.
 	Window int
 	// CompactAt overrides the automatic compaction threshold; zero uses
@@ -190,6 +191,7 @@ func (l *Loop) prepare(ctx context.Context) error {
 func (l *Loop) request(h Host) llm.Request {
 	return llm.Request{
 		Session:      l.Session,
+		CacheKey:     l.CacheKey,
 		Instructions: l.Instructions,
 		Messages:     h.Conversation(),
 		Tools:        l.Tools.Specs(),
