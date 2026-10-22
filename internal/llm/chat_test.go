@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -187,7 +186,7 @@ func TestChatRejectsIncompleteOrInvalidCalls(t *testing.T) {
 }
 
 func TestChatRetriesAndErrors(t *testing.T) {
-	for _, status := range []int{401, 429, 502, 503, 504, 400} {
+	for _, status := range []int{401, 429, 500, 501, 502, 503, 504, 400} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			count := 0
 			c := newChat(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -195,23 +194,28 @@ func TestChatRetriesAndErrors(t *testing.T) {
 				if count == 1 {
 					w.Header().Set("Retry-After", "0")
 					w.WriteHeader(status)
-					_, _ = io.WriteString(
+					code := "failed"
+					if status == http.StatusBadRequest {
+						code = "context_length_exceeded"
+					}
+					_, _ = fmt.Fprintf(
 						w,
-						`{"error":{"code":"context_length_exceeded","message":"secret-key rejected"}}`,
+						`{"error":{"code":%q,"message":"secret-key rejected"}}`,
+						code,
 					)
 					return
 				}
 				writeSSE(w, sse(chatStop, "[DONE]"))
 			})
 			got, err := c.Complete(t.Context(), Request{}, nil)
-			retry := status == 429 || status == 502 || status == 503 || status == 504
+			retry := status == 429 || status >= 500
 			if retry {
 				if err != nil || count != 2 || got.Stats.Retries != 1 {
 					t.Fatalf("%+v %v attempts=%d", got, err, count)
 				}
 				return
 			}
-			if err == nil || !errors.Is(err, ErrContextLimit) ||
+			if err == nil || errors.Is(err, ErrContextLimit) != (status == http.StatusBadRequest) ||
 				strings.Contains(err.Error(), "secret-key") ||
 				count != 1 {
 				t.Errorf("err=%v attempts=%d", err, count)

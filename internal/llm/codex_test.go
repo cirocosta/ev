@@ -487,7 +487,7 @@ func TestCodexRetries(t *testing.T) {
 		},
 		{
 			name:  "attempts exhausted",
-			steps: []http.HandlerFunc{badGateway, badGateway, badGateway},
+			steps: []http.HandlerFunc{badGateway, badGateway, badGateway, badGateway, badGateway},
 			err:   "codex HTTP 502: Bad Gateway",
 		},
 	}
