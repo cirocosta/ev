@@ -60,12 +60,9 @@ type ToolCall struct {
 type Replay struct {
 	// Provider scopes replay to its wire format. Empty identifies historical
 	// Codex replay, so old logs remain usable without rewriting events.
-	Provider string `json:"provider,omitzero"`
-	Model    string `json:"model"`
-	// Full replaces the generic assistant text and calls with ordered output.
-	// Older logs contain only supplemental reasoning or checkpoints.
-	Full  bool              `json:"full,omitzero"`
-	Items []json.RawMessage `json:"items"`
+	Provider string            `json:"provider,omitzero"`
+	Model    string            `json:"model"`
+	Items    []json.RawMessage `json:"items"`
 }
 
 // ToolSpec describes a tool to the model. Parameters is a JSON schema.

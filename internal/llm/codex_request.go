@@ -8,6 +8,10 @@ import (
 	"fmt"
 )
 
+// codexOutputReplay replaces generic text and calls. A distinct wire identity
+// makes older servers ignore it and fall back to the generic message safely.
+const codexOutputReplay = "codex-output"
+
 type responseRequest struct {
 	Model             string             `json:"model"`
 	PromptCacheKey    string             `json:"prompt_cache_key,omitzero"`
@@ -123,7 +127,7 @@ func (c *Codex) appendInput(items []any, message Message, images *imageBudget) [
 		for _, item := range replay.Items {
 			items = append(items, item)
 		}
-		if replay.Full && message.Role == Assistant {
+		if replay.Provider == codexOutputReplay && message.Role == Assistant {
 			return items
 		}
 	}
@@ -156,7 +160,7 @@ func (c *Codex) appendInput(items []any, message Message, images *imageBudget) [
 func (c *Codex) replay(message Message) *Replay {
 	replay := message.Replay
 	if replay == nil || replay.Model != c.model ||
-		(replay.Provider != "" && replay.Provider != "codex") {
+		(replay.Provider != "" && replay.Provider != "codex" && replay.Provider != codexOutputReplay) {
 		return nil
 	}
 	return replay

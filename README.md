@@ -66,15 +66,23 @@ In a session, `/provider NAME [MODEL]` switches from the next turn on,
 and `/model` lists the models of the session's provider. ev-view's model
 menu shows the models of the session's provider.
 
+Codex preserves completed output in the private session log and replays it
+only to the same model. It keeps message phases and the order of reasoning,
+text, and calls across restarts and forks. Messages marked as progress do not end a
+turn. Existing reasoning-only logs remain usable; other providers and older
+servers use the recorded text and calls as their fallback.
+
 Codex and AI Model Router sessions run consecutive independent `read_file`,
-`glob_files`, `grep_files`, `skill`, and `machines` calls with at most four
-active at once. A completed read frees a slot for the next read. At most eight
-calls can be outstanding, including completed results waiting behind an earlier
-read, so a slow first call cannot create an unbounded result buffer. Group
+`glob_files`, `grep_files`, `skill`, and `machines` calls, shell listings,
+and shell polls of different process IDs with at most four active at once.
+Polls of the same process stay in order. A completed read frees a slot for
+the next read. At most eight calls can be outstanding, including completed
+results waiting behind an earlier read, so a slow first call cannot create
+an unbounded result buffer. Group
 independent reads in one response to use this concurrency. Results are recorded
 in call order as their preceding calls complete.
-Other tools, including writes, shell commands, browser actions, and MCP calls,
-run in order and separate read groups. Subagents keep their separate
+Other tools, including writes, shell launches and stops, browser actions,
+and MCP calls, run in order and separate read groups. Subagents keep their separate
 [four-call limit](#subagents). These boundaries order tool invocations; they
 do not stop background commands, children, or other sessions from changing
 shared files.
@@ -186,12 +194,14 @@ In a session:
 Commands: `/new`, `/resume [ID]`, `/close`, `/quit`, `/help`.
 `/provider NAME [MODEL]`, `/model NAME`, and `/effort LEVEL` change
 settings from the next turn on.
+
 In the terminal, `/btw QUESTION` asks a side question from recorded context
 while the main task continues. It works with `codex` and `ai-model-router`,
 uses no tools, and leaves the question and answer out of the session log.
 One side question can run per session. It times out after 90 seconds;
-detaching or closing the session cancels it. Its usage is returned separately
-from the main turn's usage.
+detaching or closing the session cancels it. Side questions do not add to
+the main turn's usage totals.
+
 `/plan` focuses the session on an editable plan document; `/plan off`
 returns to normal work (see [Planning](#planning)).
 `/goal OBJECTIVE` keeps the session working toward an objective (see
@@ -215,8 +225,6 @@ then skips calls that have not started so the model can reconsider them
 with the new input. Parallel reads stop admitting new calls when steering
 waits. Completed effects keep their actual results. Tab keeps input queued
 for a later turn.
-Independent shell polls can run together; polls of the same process stay
-in order. Shell launches and stops remain serial.
 
 ## Browser
 

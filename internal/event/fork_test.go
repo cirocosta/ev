@@ -25,9 +25,8 @@ func TestForkPrefixIdle(t *testing.T) {
 					Phase:     "commentary",
 					ToolCalls: []llm.ToolCall{{ID: "call", Name: "shell"}},
 					Replay: &llm.Replay{
-						Provider: "codex",
+						Provider: "codex-output",
 						Model:    "test",
-						Full:     true,
 						Items: []json.RawMessage{
 							json.RawMessage(
 								`{"type":"function_call","call_id":"call","name":"shell","arguments":"{}"}`,
@@ -55,7 +54,8 @@ func TestForkPrefixIdle(t *testing.T) {
 		t.Fatal("source changed")
 	}
 	inherited := state.Messages[0]
-	if inherited.Phase != "commentary" || inherited.Replay == nil || !inherited.Replay.Full {
+	if inherited.Phase != "commentary" || inherited.Replay == nil ||
+		inherited.Replay.Provider != "codex-output" {
 		t.Fatalf("lost Codex output across fork: %+v", inherited)
 	}
 	inherited.Replay.Items[0][0] = ' '

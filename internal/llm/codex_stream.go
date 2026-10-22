@@ -227,7 +227,11 @@ func (s *codexStream) replay(indices []int, full bool) *Replay {
 		}
 	}
 	if len(replay) != 0 {
-		return &Replay{Provider: "codex", Model: s.model, Full: full, Items: replay}
+		provider := "codex"
+		if full {
+			provider = codexOutputReplay
+		}
+		return &Replay{Provider: provider, Model: s.model, Items: replay}
 	}
 	return nil
 }
