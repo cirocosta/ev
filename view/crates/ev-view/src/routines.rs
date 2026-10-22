@@ -1,11 +1,11 @@
-//! Routines: prompts the reader schedules on a machine or a project.
+//! Workflows: triggered sessions on a machine or a project.
 //! The editor writes one in plain parts (a name, a prompt, a schedule
 //! picked from common shapes or written as cron, and where it runs) and
 //! shows, as the reader types, how the server reads the schedule.
 
 use std::time::Duration;
 
-use ev_client::{Client, Preview, Routine, RoutineSpec, Schedule};
+use ev_client::{Client, Preview, Routine, RoutineSpec, Schedule, Trigger};
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
     ParentElement, Render, SharedString, Stateful, Styled, Subscription, Task, Window, deferred,
@@ -27,15 +27,17 @@ pub enum Shape {
     Weekly,
     Interval,
     Cron,
+    Once,
 }
 
-const SHAPES: [(Shape, &str); 6] = [
+const SHAPES: [(Shape, &str); 7] = [
     (Shape::Hourly, "Hourly"),
     (Shape::Daily, "Daily"),
     (Shape::Weekdays, "Weekdays"),
     (Shape::Weekly, "Weekly"),
     (Shape::Interval, "Interval"),
     (Shape::Cron, "Cron"),
+    (Shape::Once, "Once"),
 ];
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -85,6 +87,12 @@ impl Plan {
                 };
                 format!("{m} {h} * * {days}")
             }
+            Shape::Once => {
+                return Schedule {
+                    at: chrono::DateTime::parse_from_rfc3339(text.trim()).ok(),
+                    ..Schedule::default()
+                };
+            }
             Shape::Interval => {
                 return Schedule {
                     every: text.trim().to_string(),
@@ -102,6 +110,15 @@ impl Plan {
     /// The plan of a saved schedule; one the shapes cannot hold stays
     /// cron.
     pub fn of(schedule: &Schedule) -> (Self, String) {
+        if let Some(at) = schedule.at {
+            return (
+                Self {
+                    shape: Shape::Once,
+                    ..Self::default()
+                },
+                at.to_rfc3339(),
+            );
+        }
         if !schedule.every.is_empty() {
             let plan = Self {
                 shape: Shape::Interval,
@@ -209,6 +226,10 @@ pub struct RoutineEditor {
     time: Entity<Editor>,
     text: Entity<Editor>,
     plan: Plan,
+    trigger: Trigger,
+    repository: Entity<Editor>,
+    jql: Entity<Editor>,
+    labels: Entity<Editor>,
     /// Where it may run, and the place chosen; a saved routine stays on
     /// its machine.
     places: Vec<Place>,
@@ -223,6 +244,7 @@ pub struct RoutineEditor {
     busy: Busy,
     error: Option<String>,
     focus: FocusHandle,
+    controls: [FocusHandle; 5],
     _editors: Vec<Subscription>,
 }
 
@@ -233,6 +255,7 @@ enum Busy {
     Saving,
     /// Delete is armed; stays set while the DELETE is in flight.
     Deleting,
+    Removing,
 }
 
 impl EventEmitter<EditorDone> for RoutineEditor {}
@@ -260,6 +283,16 @@ impl RoutineEditor {
         let prompt = cx.new(|cx| Editor::new("What the session should do each time", cx));
         let time = cx.new(|cx| Editor::new("9:00", cx).single_line());
         let text = cx.new(|cx| Editor::new("0 9 * * 1-5", cx).single_line());
+        let trigger = routine.map(|r| r.trigger.clone()).unwrap_or_default();
+        let repository = cx.new(|cx| Editor::new("owner/repository", cx).single_line());
+        let jql = cx.new(|cx| Editor::new("project = TEAM AND status = Open", cx).single_line());
+        let labels = cx.new(|cx| Editor::new("Labels, separated by commas", cx).single_line());
+        repository.update(cx, |e, cx| e.set_text(&trigger.repository, cx));
+        jql.update(cx, |e, cx| e.set_text(&trigger.jql, cx));
+        labels.update(cx, |e, cx| e.set_text(&trigger.labels.join(", "), cx));
+        for field in [&name, &prompt, &time, &text, &repository, &jql, &labels] {
+            field.update(cx, |editor, _| editor.set_tab_stop(true));
+        }
         let (plan, schedule_text) = routine.map_or_else(
             || (Plan::default(), String::new()),
             |r| Plan::of(&r.schedule),
@@ -279,7 +312,10 @@ impl RoutineEditor {
                 editor,
                 move |this: &mut Self, _, e: &EditorEvent, cx| match e {
                     EditorEvent::Send if saves => this.save(cx),
-                    EditorEvent::Interrupt => cx.emit(EditorDone::Closed),
+                    EditorEvent::Queue => this.save(cx),
+                    EditorEvent::Interrupt if this.busy == Busy::Idle => {
+                        cx.emit(EditorDone::Closed);
+                    }
                     _ => {}
                 },
             )
@@ -289,6 +325,9 @@ impl RoutineEditor {
             keys(cx, &prompt, false),
             keys(cx, &time, true),
             keys(cx, &text, true),
+            keys(cx, &repository, true),
+            keys(cx, &jql, true),
+            keys(cx, &labels, true),
             cx.observe(&time, |this, _, cx| this.schedule_edited(cx)),
             cx.observe(&text, |this, _, cx| this.schedule_edited(cx)),
         ];
@@ -300,6 +339,10 @@ impl RoutineEditor {
             time,
             text,
             plan,
+            trigger,
+            repository,
+            jql,
+            labels,
             places,
             place: 0,
             models,
@@ -311,6 +354,7 @@ impl RoutineEditor {
             busy: Busy::Idle,
             error: None,
             focus: cx.focus_handle(),
+            controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             _editors: subscriptions,
         };
         editor.ask_preview(cx);
@@ -323,9 +367,36 @@ impl RoutineEditor {
         cx.notify();
     }
 
-    /// Puts the cursor in the name.
-    pub fn focus_name(&self, window: &mut Window, cx: &App) {
-        self.name.read(cx).focus_handle(cx).focus(window);
+    /// Focuses the dialog so Enter accepts its ready default without a click.
+    pub fn focus_name(&self, window: &mut Window, _: &App) {
+        self.controls[1].focus(window);
+    }
+
+    fn in_flight(&self) -> bool {
+        matches!(self.busy, Busy::Saving | Busy::Removing)
+    }
+
+    fn set_busy(&mut self, busy: Busy, cx: &mut Context<Self>) {
+        self.busy = busy;
+        let enabled = !self.in_flight();
+        for field in [
+            &self.name,
+            &self.prompt,
+            &self.time,
+            &self.text,
+            &self.repository,
+            &self.jql,
+            &self.labels,
+        ] {
+            field.update(cx, |editor, cx| {
+                editor.set_tab_stop(enabled);
+                editor.set_enabled(enabled, cx);
+            });
+        }
+        for control in &mut self.controls {
+            *control = control.clone().tab_stop(enabled);
+        }
+        cx.notify();
     }
 
     fn schedule_edited(&mut self, cx: &mut Context<Self>) {
@@ -347,12 +418,21 @@ impl RoutineEditor {
     }
 
     fn schedule(&self, cx: &App) -> Schedule {
-        self.plan.schedule(self.text.read(cx).text())
+        if self.trigger.is_schedule() {
+            self.plan.schedule(self.text.read(cx).text())
+        } else {
+            Schedule::default()
+        }
     }
 
     /// Asks the server how it reads the schedule, a moment after the
     /// last change.
     fn ask_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.trigger.is_schedule() {
+            self.previewing = None;
+            self.preview = None;
+            return;
+        }
         let Some(place) = self.places.get(self.place) else {
             return;
         };
@@ -381,6 +461,8 @@ impl RoutineEditor {
             // start the cron from what the shape said.
             let cron = self.plan.schedule("").cron;
             self.text.update(cx, |e, cx| e.set_text(&cron, cx));
+        } else if shape == Shape::Once {
+            self.text.update(cx, |e, cx| e.set_text("", cx));
         } else if shape == Shape::Interval {
             self.text.update(cx, |e, cx| e.set_text("6h", cx));
         }
@@ -411,6 +493,7 @@ impl RoutineEditor {
             name: self.name.read(cx).text().trim().to_string(),
             prompt: self.prompt.read(cx).text().trim().to_string(),
             schedule: self.schedule(cx),
+            trigger: self.trigger_spec(cx),
             cwd: place.cwd.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
@@ -430,7 +513,12 @@ impl RoutineEditor {
             cx.notify();
             return;
         };
-        self.busy = Busy::Saving;
+        if let Err(error) = self.validate(&spec, cx) {
+            self.error = Some(error);
+            cx.notify();
+            return;
+        }
+        self.set_busy(Busy::Saving, cx);
         self.error = None;
         cx.notify();
         let client = place.client.clone();
@@ -440,7 +528,7 @@ impl RoutineEditor {
                 .spawn(async move { client.put_routine(&spec) })
                 .await;
             let _ = this.update(cx, |editor, cx| {
-                editor.busy = Busy::Idle;
+                editor.set_busy(Busy::Idle, cx);
                 match saved {
                     Ok(routine) => cx.emit(EditorDone::Saved(place.machine, Box::new(routine))),
                     Err(err) => editor.error = Some(refusal(&err)),
@@ -452,6 +540,9 @@ impl RoutineEditor {
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.busy, Busy::Saving | Busy::Removing) {
+            return;
+        }
         if self.busy != Busy::Deleting {
             self.busy = Busy::Deleting;
             cx.notify();
@@ -460,6 +551,7 @@ impl RoutineEditor {
         let Some(place) = self.places.get(self.place).cloned() else {
             return;
         };
+        self.set_busy(Busy::Removing, cx);
         let id = self.id.clone();
         let client = place.client.clone();
         cx.spawn(async move |this, cx| {
@@ -472,13 +564,56 @@ impl RoutineEditor {
             let _ = this.update(cx, |editor, cx| {
                 match gone {
                     Ok(()) => cx.emit(EditorDone::Deleted(place.machine, id)),
-                    Err(err) => editor.error = Some(refusal(&err)),
+                    Err(err) => {
+                        editor.set_busy(Busy::Idle, cx);
+                        editor.error = Some(refusal(&err));
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
     }
+}
+
+fn validate_trigger(trigger: &Trigger) -> Result<(), String> {
+    match trigger.kind.as_str() {
+        "archive" => validate_archive_labels(&trigger.labels),
+        "github" => validate_repository(&trigger.repository),
+        "jira" if trigger.jql.trim().is_empty() => {
+            Err("Enter a JQL query to select Jira issues.".into())
+        }
+        "" | "schedule" | "jira" => Ok(()),
+        _ => Err(
+            "Choose Schedule, Session archived, GitHub PR changed, or Jira issue changed.".into(),
+        ),
+    }
+}
+
+fn validate_archive_labels(labels: &[String]) -> Result<(), String> {
+    if labels.len() > 12 || labels.iter().any(|label| label.chars().count() > 40) {
+        return Err("Use at most 12 archive labels, each at most 40 characters.".into());
+    }
+    let unique: std::collections::HashSet<_> = labels.iter().collect();
+    if unique.len() != labels.len() {
+        return Err("Remove duplicate archive labels.".into());
+    }
+    Ok(())
+}
+
+fn validate_repository(repository: &str) -> Result<(), String> {
+    let parts: Vec<_> = repository.split('/').collect();
+    if parts.len() != 2 || !parts.iter().all(|part| valid_repository_part(part)) {
+        return Err("Enter a GitHub repository as owner/repo, not a URL.".into());
+    }
+    Ok(())
+}
+
+fn valid_repository_part(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && part
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
 }
 
 /// A refusal in the server's own words, without its status.
@@ -492,13 +627,14 @@ fn refusal(err: &ev_client::Error) -> String {
 impl Render for RoutineEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = if self.editing {
-            "Edit routine"
+            "Edit workflow"
         } else {
-            "New routine"
+            "New workflow"
         };
         let dialog = div()
             .id("routine-editor")
             .occlude()
+            .track_focus(&self.focus)
             .w(px(580.))
             .flex()
             .flex_col()
@@ -509,13 +645,31 @@ impl Render for RoutineEditor {
             .shadow_lg()
             .font_family(theme::SANS)
             .text_color(theme::text())
-            .on_key_down(cx.listener(|_, e: &gpui::KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" {
-                    cx.emit(EditorDone::Closed);
-                }
+            .capture_key_down(cx.listener(Self::key))
+            .capture_action(cx.listener(|this, _: &crate::editor::Send, window, cx| {
+                cx.stop_propagation();
+                if this.in_flight() { return; }
+                if this.prompt.read(cx).focus_handle(cx).is_focused(window) {
+                    this.prompt.update(cx, |editor, cx| editor.newline(&crate::editor::Newline, window, cx));
+                } else if this.default_enter(window, cx) { this.save(cx); }
+            }))
+            .capture_action(cx.listener(|this, _: &crate::editor::Queue, _, cx| {
+                cx.stop_propagation();
+                this.save(cx);
+            }))
+            .capture_action(cx.listener(|this, _: &crate::editor::Interrupt, _, cx| {
+                cx.stop_propagation();
+                if !matches!(this.busy, Busy::Saving | Busy::Removing) { cx.emit(EditorDone::Closed); }
+            }))
+            .capture_action(cx.listener(|_, _: &crate::editor::Complete, window, cx| {
+                window.focus_next();
+                cx.stop_propagation();
             }))
             .child(
                 div()
+                    .id("workflow-fields")
+                    .max_h(px(620.))
+                    .overflow_y_scroll()
                     .px_6()
                     .pt_5()
                     .pb_4()
@@ -534,17 +688,18 @@ impl Render for RoutineEditor {
                                     .child(title),
                             )
                             .child(faint(
-                                "Runs a prompt on a schedule, as a session of its own, \
-                                 on the machine that keeps it.",
+                                "Starts a session on the executing machine. Tool actions require approval.",
                             )),
                     )
                     .child(field("Name", input(&self.name, 32.)))
-                    .child(field("Prompt", input(&self.prompt, 88.)))
-                    .child(field("Schedule", self.schedule_part(cx)))
-                    .child(field("Runs in", self.place_part(cx)))
-                    .child(field("Model", self.model_part(cx))),
+                    .child(field("When", self.trigger_part(cx)))
+                    .child(field("Instructions", input(&self.prompt, 88.)))
+                    .child(field("Runs in", div().flex().flex_col().gap_1().child(self.place_part(cx)).child(faint("Use an existing directory on the executing machine, independent of the source workspace."))))
+                    .child(field("Model", self.model_part(cx)))
+                    .child(field("Enabled", self.enabled_part(cx))),
             )
-            .child(self.footer(cx));
+            .child(self.footer(cx))
+            .when(self.in_flight(), |dialog| dialog.opacity(0.65));
         deferred(
             div()
                 .absolute()
@@ -560,14 +715,287 @@ impl Render for RoutineEditor {
 }
 
 impl RoutineEditor {
+    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_flight() {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                window.prevent_default();
+                cx.stop_propagation();
+                if !matches!(self.busy, Busy::Saving | Busy::Removing) && !event.is_held {
+                    cx.emit(EditorDone::Closed);
+                }
+            }
+            "tab" => {
+                window.prevent_default();
+                cx.stop_propagation();
+                if event.keystroke.modifiers.shift {
+                    window.focus_prev();
+                } else {
+                    window.focus_next();
+                }
+            }
+            "space" | "enter" if self.controls.iter().any(|focus| focus.is_focused(window)) => {
+                window.prevent_default();
+                cx.stop_propagation();
+                if !event.is_held {
+                    self.activate_control(window, cx);
+                }
+            }
+            "enter" if self.default_enter(window, cx) || event.keystroke.modifiers.platform => {
+                self.enter(event, window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn enter(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.prevent_default();
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        if self.prompt.read(cx).focus_handle(cx).is_focused(window)
+            && !event.keystroke.modifiers.platform
+        {
+            self.prompt.update(cx, |editor, cx| {
+                editor.newline(&crate::editor::Newline, window, cx);
+            });
+        } else {
+            self.save(cx);
+        }
+    }
+
+    fn default_enter(&self, window: &Window, cx: &App) -> bool {
+        self.focus.is_focused(window)
+            || self.controls[1].is_focused(window)
+            || [
+                &self.name,
+                &self.prompt,
+                &self.time,
+                &self.text,
+                &self.repository,
+                &self.jql,
+                &self.labels,
+            ]
+            .iter()
+            .any(|editor| editor.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn activate_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_flight() {
+            return;
+        }
+        let focused = self
+            .controls
+            .iter()
+            .position(|focus| focus.is_focused(window));
+        match focused {
+            Some(0) if !matches!(self.busy, Busy::Saving | Busy::Removing) => {
+                cx.emit(EditorDone::Closed);
+            }
+            Some(1) => self.save(cx),
+            Some(2) => self.delete(cx),
+            Some(3) => {
+                self.enabled = !self.enabled;
+                cx.notify();
+            }
+            Some(4) => {
+                self.trigger.learning_only = !self.trigger.learning_only;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn trigger_spec(&self, cx: &App) -> Trigger {
+        match self.trigger.kind.as_str() {
+            "archive" => Trigger {
+                kind: "archive".into(),
+                labels: self
+                    .labels
+                    .read(cx)
+                    .text()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                learning_only: self.trigger.learning_only,
+                ..Trigger::default()
+            },
+            "github" => Trigger {
+                kind: "github".into(),
+                repository: self.repository.read(cx).text().trim().into(),
+                ..Trigger::default()
+            },
+            "jira" => Trigger {
+                kind: "jira".into(),
+                jql: self.jql.read(cx).text().trim().into(),
+                ..Trigger::default()
+            },
+            _ => Trigger {
+                kind: self.trigger.kind.clone(),
+                ..Trigger::default()
+            },
+        }
+    }
+
+    fn validate(&self, spec: &RoutineSpec, cx: &App) -> Result<(), String> {
+        if spec.name.is_empty() {
+            return Err("Enter a workflow name.".into());
+        }
+        if spec.prompt.is_empty() {
+            return Err("Enter instructions for the workflow session.".into());
+        }
+        if spec.cwd.trim().is_empty() {
+            return Err("Choose an existing directory on the executing machine.".into());
+        }
+        validate_trigger(&spec.trigger)?;
+        if spec.trigger.is_schedule() {
+            self.validate_schedule(&spec.schedule, cx)?;
+        }
+        Ok(())
+    }
+
+    fn validate_schedule(&self, schedule: &Schedule, cx: &App) -> Result<(), String> {
+        match self.plan.shape {
+            Shape::Once => match schedule.at {
+                None => Err("Enter an absolute RFC3339 date and time with a zone, such as 2027-01-30T09:00:00+01:00.".into()),
+                Some(at) if at <= chrono::Utc::now() => Err("Choose a one-shot date and time in the future.".into()),
+                Some(_) => Ok(()),
+            },
+            Shape::Hourly => match self.time.read(cx).text().trim().parse::<u32>() {
+                Ok(0..=59) => Ok(()),
+                _ => Err("Enter a minute from 0 to 59.".into()),
+            },
+            Shape::Daily | Shape::Weekdays | Shape::Weekly => self.validate_day_time(cx),
+            Shape::Interval if schedule.every.is_empty() => Err("Enter an interval such as 30m or 6h.".into()),
+            Shape::Cron if schedule.cron.is_empty() => Err("Enter a five-field cron expression.".into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn validate_day_time(&self, cx: &App) -> Result<(), String> {
+        if parse_time(self.time.read(cx).text()).is_none() {
+            return Err("Enter a time from 0:00 to 23:59.".into());
+        }
+        if self.plan.shape == Shape::Weekly && !self.plan.days.iter().any(|day| *day) {
+            return Err("Choose at least one weekday.".into());
+        }
+        Ok(())
+    }
+
+    fn enabled_part(&self, cx: &mut Context<Self>) -> Div {
+        div().child(
+            clickable("routine-enabled")
+                .track_focus(&self.controls[3])
+                .flex()
+                .items_center()
+                .gap_2()
+                .on_click(cx.listener(|editor, _, _, cx| {
+                    if editor.in_flight() {
+                        return;
+                    }
+                    editor.enabled = !editor.enabled;
+                    cx.notify();
+                }))
+                .child(crate::notify::center::switch(self.enabled))
+                .child(faint(if self.enabled { "Enabled" } else { "Disabled" })),
+        )
+    }
+
+    fn trigger_part(&self, cx: &mut Context<Self>) -> Div {
+        let choices = [
+            ("schedule", "Schedule"),
+            ("archive", "Session archived"),
+            ("github", "GitHub PR changed"),
+            ("jira", "Jira issue changed"),
+        ];
+        let mut body =
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().flex().flex_wrap().gap_1p5().children(choices.map(
+                    |(kind, label)| {
+                        let selected = self.trigger.kind == kind
+                            || (kind == "schedule" && self.trigger.kind.is_empty());
+                        Self::choice(
+                            format!("trigger/{kind}"),
+                            label,
+                            selected,
+                            cx,
+                            move |editor, cx| {
+                                editor.trigger.kind = kind.into();
+                                editor.error = None;
+                                editor.ask_preview(cx);
+                                cx.notify();
+                            },
+                        )
+                    },
+                )));
+        body = match self.trigger.kind.as_str() {
+            "archive" => body.child(field("Labels", input(&self.labels, 32.)))
+                .child(faint("Match approved archives by label. Leave blank for all labels."))
+                .child(clickable("workflow-learning-only").track_focus(&self.controls[4]).flex().items_center().gap_2()
+                    .on_click(cx.listener(|editor, _, _, cx| { if editor.in_flight() { return; } editor.trigger.learning_only = !editor.trigger.learning_only; cx.notify(); }))
+                    .child(crate::notify::center::switch(self.trigger.learning_only)).child(faint("Only archives marked Keep for learning"))),
+            "github" => body.child(field("Repository", input(&self.repository, 32.)))
+                .child(faint("Use owner/repo. Run gh auth login on the executing machine."))
+                .child(faint("Polls PR changes; intermediate changes may be coalesced.")),
+            "jira" => body.child(field("JQL", input(&self.jql, 32.)))
+                .child(faint("Set JIRA_HOST, JIRA_EMAIL and JIRA_ACCESS_TOKEN on the executing machine."))
+                .child(faint("Read-only polling of issues matching this query. No issue updates or comments.")),
+            "" | "schedule" => body.child(self.schedule_part(cx)),
+            _ => body.child(faint("Unsupported trigger. Choose a supported trigger before saving.")),
+        };
+        body
+    }
+
+    fn choice(
+        id: String,
+        label: &str,
+        selected: bool,
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut Self, &mut Context<Self>) + Clone + 'static,
+    ) -> Stateful<Div> {
+        let click = change.clone();
+        chip(id, label, selected)
+            .on_click(cx.listener(move |editor, _, _, cx| {
+                if !editor.in_flight() {
+                    click(editor, cx);
+                }
+            }))
+            .on_key_down(
+                cx.listener(move |editor, event: &gpui::KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if !event.is_held && !editor.in_flight() {
+                            change(editor, cx);
+                        }
+                    }
+                }),
+            )
+    }
+
     fn schedule_part(&self, cx: &mut Context<Self>) -> Div {
         let shapes = div()
             .flex()
             .flex_wrap()
             .gap_1p5()
             .children(SHAPES.map(|(shape, label)| {
-                chip(format!("shape/{label}"), label, self.plan.shape == shape)
-                    .on_click(cx.listener(move |editor, _, _, cx| editor.set_shape(shape, cx)))
+                Self::choice(
+                    format!("shape/{label}"),
+                    label,
+                    self.plan.shape == shape,
+                    cx,
+                    move |editor, cx| editor.set_shape(shape, cx),
+                )
             }));
         let detail = match self.plan.shape {
             Shape::Hourly => div()
@@ -589,8 +1017,13 @@ impl RoutineEditor {
                 .items_center()
                 .gap_1p5()
                 .children((0..7).map(|d| {
-                    chip(format!("day/{d}"), DAYS[d], self.plan.days[d])
-                        .on_click(cx.listener(move |editor, _, _, cx| editor.toggle_day(d, cx)))
+                    Self::choice(
+                        format!("day/{d}"),
+                        DAYS[d],
+                        self.plan.days[d],
+                        cx,
+                        move |editor, cx| editor.toggle_day(d, cx),
+                    )
                 }))
                 .child(div().ml_2().child(faint("at")))
                 .child(small_input(&self.time, 72.)),
@@ -601,6 +1034,14 @@ impl RoutineEditor {
                 .child(faint("every"))
                 .child(small_input(&self.text, 96.))
                 .child(faint("such as 30m or 6h")),
+            Shape::Once => div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(input(&self.text, 32.))
+                .child(faint(
+                    "Absolute date and time with zone: 2027-01-30T09:00:00+01:00",
+                )),
             Shape::Cron => div()
                 .flex()
                 .items_center()
@@ -670,13 +1111,17 @@ impl RoutineEditor {
                 } else {
                     p.machine.clone()
                 };
-                chip(format!("place/{i}"), &label, self.place == i).on_click(cx.listener(
-                    move |editor, _, _, cx| {
+                Self::choice(
+                    format!("place/{i}"),
+                    &label,
+                    self.place == i,
+                    cx,
+                    move |editor, cx| {
                         editor.place = i;
                         editor.ask_preview(cx);
                         cx.notify();
                     },
-                ))
+                )
             }))
             .child(
                 div()
@@ -687,7 +1132,11 @@ impl RoutineEditor {
     }
 
     fn model_part(&self, cx: &mut Context<Self>) -> Div {
-        let models = std::iter::once(String::new()).chain(self.models.iter().take(4).cloned());
+        let mut models: Vec<_> = self.models.iter().take(4).cloned().collect();
+        if !self.model.is_empty() && !models.contains(&self.model) {
+            models.push(self.model.clone());
+        }
+        let models = std::iter::once(String::new()).chain(models);
         div()
             .flex()
             .flex_col()
@@ -699,12 +1148,16 @@ impl RoutineEditor {
                     m.clone()
                 };
                 let on = self.model == m;
-                chip(format!("model/{label}"), &label, on).on_click(cx.listener(
-                    move |editor, _, _, cx| {
+                Self::choice(
+                    format!("model/{label}"),
+                    &label,
+                    on,
+                    cx,
+                    move |editor, cx| {
                         editor.model.clone_from(&m);
                         cx.notify();
                     },
-                ))
+                )
             })))
             .child(
                 div()
@@ -713,11 +1166,15 @@ impl RoutineEditor {
                     .gap_1p5()
                     .children(EFFORTS.map(|e| {
                         let label = if e.is_empty() { "Default effort" } else { e };
-                        chip(format!("effort/{label}"), label, self.effort == e).on_click(
-                            cx.listener(move |editor, _, _, cx| {
+                        Self::choice(
+                            format!("effort/{label}"),
+                            label,
+                            self.effort == e,
+                            cx,
+                            move |editor, cx| {
                                 editor.effort = e.to_string();
                                 cx.notify();
-                            }),
+                            },
                         )
                     })),
             )
@@ -742,12 +1199,13 @@ impl RoutineEditor {
             .border_color(theme::border())
             .bg(theme::panel())
             .children(self.editing.then(|| {
-                let label = if self.busy == Busy::Deleting {
-                    "Click again to delete"
-                } else {
-                    "Delete"
+                let label = match self.busy {
+                    Busy::Deleting => "Activate again to delete",
+                    Busy::Removing => "Deleting",
+                    _ => "Delete",
                 };
                 clickable("routine-delete")
+                    .track_focus(&self.controls[2])
                     .h(px(30.))
                     .px_2()
                     .flex()
@@ -770,29 +1228,21 @@ impl RoutineEditor {
             }))
             .child(div().flex_1())
             .child(
-                clickable("routine-enabled")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .mr_2()
-                    .text_size(px(12.5))
-                    .text_color(theme::muted())
-                    .on_click(cx.listener(|editor, _, _, cx| {
-                        editor.enabled = !editor.enabled;
-                        cx.notify();
-                    }))
-                    .child(crate::notify::center::switch(self.enabled))
-                    .child("Enabled"),
-            )
-            .child(
                 crate::notify::button("routine-cancel".into(), "Cancel", false, false)
+                    .track_focus(&self.controls[0])
                     .h(px(30.))
                     .px_3()
                     .text_size(px(13.))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorDone::Closed))),
+                    .tab_index(0)
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        if !matches!(editor.busy, Busy::Saving | Busy::Removing) {
+                            cx.emit(EditorDone::Closed);
+                        }
+                    })),
             )
             .child(
                 clickable("routine-save")
+                    .track_focus(&self.controls[1])
                     .h(px(30.))
                     .px_4()
                     .flex()
@@ -883,6 +1333,7 @@ fn faint(text: &str) -> Div {
 /// A choice among a few, filled when picked.
 pub(crate) fn chip(id: String, label: &str, on: bool) -> Stateful<Div> {
     clickable(gpui::ElementId::Name(id.into()))
+        .tab_index(0)
         .h(px(26.))
         .px_2p5()
         .flex()
@@ -916,6 +1367,199 @@ pub fn last_session(r: &Routine) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trigger_filters_have_precise_validation() {
+        for repository in [
+            "",
+            "owner",
+            "https://github.com/owner/repo",
+            "owner/repo/extra",
+            "../repo",
+            "owner/re po",
+        ] {
+            assert!(
+                validate_trigger(&Trigger {
+                    kind: "github".into(),
+                    repository: repository.into(),
+                    ..Trigger::default()
+                })
+                .is_err(),
+                "{repository}"
+            );
+        }
+        assert!(
+            validate_trigger(&Trigger {
+                kind: "github".into(),
+                repository: "owner/repo.name".into(),
+                ..Trigger::default()
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_trigger(&Trigger {
+                kind: "jira".into(),
+                ..Trigger::default()
+            })
+            .is_err()
+        );
+        assert!(
+            validate_trigger(&Trigger {
+                kind: "slack".into(),
+                ..Trigger::default()
+            })
+            .is_err()
+        );
+        assert!(
+            validate_trigger(&Trigger {
+                kind: "archive".into(),
+                labels: vec!["rust".into(), "rust".into()],
+                ..Trigger::default()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn one_shot_round_trip_requires_explicit_zone() {
+        let plan = Plan {
+            shape: Shape::Once,
+            ..Plan::default()
+        };
+        for invalid in ["", "09:00", "2027-01-30T09:00:00", "2027-02-30T09:00:00Z"] {
+            assert!(plan.schedule(invalid).at.is_none(), "{invalid}");
+        }
+        let schedule = plan.schedule("2027-01-30T09:00:00+01:00");
+        let (restored, text) = Plan::of(&schedule);
+        assert_eq!(restored.shape, Shape::Once);
+        assert_eq!(restored.schedule(&text), schedule);
+        assert!(schedule.cron.is_empty() && schedule.every.is_empty());
+    }
+
+    #[gpui::test]
+    fn workflow_initial_enter_and_command_enter_submit(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| RoutineEditor::new(None, vec![], vec![], cx));
+        cx.update(|window, cx| {
+            cx.bind_keys(crate::editor::bindings());
+            view.read(cx).focus_name(window, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |this, _| assert!(this.error.is_some()));
+        view.update(cx, |this, _| this.error = None);
+        focus_field(&view, 3, cx);
+        cx.simulate_keystrokes("cmd-enter");
+        view.read_with(cx, |this, cx| {
+            assert!(this.error.is_some());
+            assert_eq!(this.prompt.read(cx).text(), "");
+        });
+    }
+
+    #[gpui::test]
+    fn workflow_default_is_save_and_other_controls_do_not_submit(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| RoutineEditor::new(None, vec![], vec![], cx));
+        cx.update(|window, cx| {
+            cx.bind_keys(crate::editor::bindings());
+            let this = view.read(cx);
+            this.focus_name(window, cx);
+            assert!(this.controls[1].is_focused(window));
+            this.controls[3].focus(window);
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |this, _| {
+            assert!(!this.enabled);
+            assert!(this.error.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn workflow_pending_save_freezes_draft_and_models_preserve_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| RoutineEditor::new(None, vec![], vec![], cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        view.update(cx, |this, cx| {
+            this.name
+                .update(cx, |editor, cx| editor.set_text("My draft", cx));
+            this.model = "custom-model".into();
+            this.set_busy(Busy::Saving, cx);
+            this.set_models(vec!["other-model".into()], cx);
+        });
+        focus_field(&view, 0, cx);
+        cx.simulate_keystrokes("x enter");
+        cx.update(|window, cx| view.read(cx).controls[3].focus(window));
+        cx.simulate_keystrokes("space");
+        view.read_with(cx, |this, cx| {
+            assert_eq!(this.name.read(cx).text(), "My draft");
+            assert_eq!(this.model, "custom-model");
+            assert!(this.enabled);
+            assert_eq!(this.busy, Busy::Saving);
+            assert!(this.error.is_none());
+        });
+        view.update(cx, |this, cx| this.set_busy(Busy::Idle, cx));
+        focus_field(&view, 0, cx);
+        cx.simulate_keystrokes("end x");
+        view.read_with(cx, |this, cx| {
+            assert_eq!(this.name.read(cx).text(), "My draftx");
+        });
+    }
+
+    #[gpui::test]
+    fn workflow_switches_never_submit_hidden_trigger_fields(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| RoutineEditor::new(None, vec![], vec![], cx));
+        view.update(cx, |this, cx| {
+            this.repository
+                .update(cx, |e, cx| e.set_text("owner/repo", cx));
+            this.jql
+                .update(cx, |e, cx| e.set_text("project = TEAM", cx));
+            this.labels
+                .update(cx, |e, cx| e.set_text("rust, reviewed", cx));
+            this.trigger.learning_only = true;
+            for kind in ["archive", "github", "jira", "schedule"] {
+                this.trigger.kind = kind.into();
+                let trigger = this.trigger_spec(cx);
+                assert_eq!(!trigger.repository.is_empty(), kind == "github");
+                assert_eq!(!trigger.jql.is_empty(), kind == "jira");
+                assert_eq!(!trigger.labels.is_empty(), kind == "archive");
+                assert_eq!(trigger.learning_only, kind == "archive");
+                if kind != "schedule" {
+                    assert_eq!(this.schedule(cx), Schedule::default());
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn saved_event_filters_round_trip_through_editor(cx: &mut gpui::TestAppContext) {
+        for trigger in [
+            Trigger {
+                kind: "archive".into(),
+                labels: vec!["rust".into(), "reviewed".into()],
+                learning_only: true,
+                ..Trigger::default()
+            },
+            Trigger {
+                kind: "github".into(),
+                repository: "owner/repo".into(),
+                ..Trigger::default()
+            },
+            Trigger {
+                kind: "jira".into(),
+                jql: "project = TEAM".into(),
+                ..Trigger::default()
+            },
+        ] {
+            let routine = Routine {
+                trigger: trigger.clone(),
+                enabled: false,
+                ..Routine::default()
+            };
+            let (view, cx) =
+                cx.add_window_view(|_, cx| RoutineEditor::new(Some(&routine), vec![], vec![], cx));
+            view.read_with(cx, |this, cx| {
+                assert_eq!(this.trigger_spec(cx), trigger);
+                assert_eq!(this.schedule(cx), Schedule::default());
+                assert!(!this.enabled);
+            });
+        }
+    }
 
     fn focus_field(view: &Entity<RoutineEditor>, index: usize, cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
@@ -969,7 +1613,7 @@ mod tests {
         let (view, cx) =
             cx.add_window_view(|_, cx| RoutineEditor::new(None, vec![place], vec![], cx));
         cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
-        for busy in [Busy::Saving, Busy::Deleting] {
+        for busy in [Busy::Saving, Busy::Deleting, Busy::Removing] {
             for index in 0..3 {
                 view.update(cx, |this, cx| {
                     this.set_shape(
@@ -1008,12 +1652,26 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, cx| RoutineEditor::new(None, vec![], vec![], cx));
         cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
         focus_field(&view, 3, cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
         cx.simulate_keystrokes("enter");
-        view.read_with(cx, |this, _| assert!(this.error.is_none()));
-        cx.simulate_keystrokes("shift-enter");
         view.read_with(cx, |this, cx| {
             assert_eq!(this.prompt.read(cx).text(), "\n");
             assert!(this.error.is_none());
+        });
+        cx.simulate_keystrokes("shift-enter");
+        view.read_with(cx, |this, cx| {
+            assert_eq!(this.prompt.read(cx).text(), "\n\n");
+            assert!(this.error.is_none());
+        });
+        cx.simulate_keystrokes("cmd-enter");
+        view.read_with(cx, |this, cx| {
+            assert_eq!(this.prompt.read(cx).text(), "\n\n");
+            assert_eq!(
+                this.error.as_deref(),
+                Some("No machine has a checkout of this project to run it in")
+            );
         });
     }
 

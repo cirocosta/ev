@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+mod archive_review;
+mod archives;
 mod card;
 mod delete;
 mod directory;
@@ -103,6 +105,8 @@ pub struct Root {
     /// The project catalog page, kept while it holds a draft.
     project_manager: Option<Entity<crate::project_manager::ProjectManager>>,
     directory_session: Option<Entity<crate::directory_session::DirectorySession>>,
+    archive_library: Option<Entity<crate::archives::Library>>,
+    archive_review: Option<Entity<crate::archive_review::Review>>,
     session_events: HashMap<Key, Vec<Subscription>>,
     /// Open conversations in the order the reader opened them.
     tabs: Vec<Key>,
@@ -275,6 +279,7 @@ impl Root {
         self.mark_shown(cx);
         self.sync_label(cx);
         self.refresh_machine_page(cx);
+        self.refresh_archive_page(cx);
         self.refresh_directory_places(cx);
         self.open_requested(cx);
         cx.notify();
@@ -365,6 +370,8 @@ impl Root {
             composer_focus: None,
             project_manager: None,
             directory_session: None,
+            archive_library: None,
+            archive_review: None,
             session_events: HashMap::new(),
             tabs: Vec::new(),
             closed_tabs: Vec::new(),
@@ -456,7 +463,13 @@ impl Root {
         if let Some(session) = &self.session {
             session.update(cx, SessionView::cancel_dictation);
         }
-        let why = if self
+        let why = if let Some(review) = &self.archive_review {
+            if review.read(cx).working() {
+                "Wait for the archive request to finish before quitting"
+            } else {
+                "Approve or cancel the archive review before quitting"
+            }
+        } else if self
             .project_manager
             .as_ref()
             .is_some_and(|page| page.read(cx).has_draft())

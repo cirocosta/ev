@@ -941,12 +941,52 @@ budget, or enabled state. `EV_ROUTINES=off` disables Background and Decisions;
 these defaults. External agent CLIs cannot run companions. For a local
 deterministic end-to-end demo, see [the companion verification guide](docs/companion-demo.md).
 
-Your own routines are prompts that run on a schedule, each as a session
-of its own: hourly, daily, on weekdays, weekly, every N minutes (at least
-5), or a cron expression. A routine lives on the machine it runs on, in
-`$EV_STATE/routines.json`, and runs while that machine runs, whatever
-client is open. Create and edit them in ev-view (Routines, then New
-routine).
+### Workflows
+
+Create workflows in ev-view under **Workflows**, then **New workflow**.
+Each workflow has one trigger and starts an ordinary session on its
+executing machine. Choose its instructions, directory, model, and trigger:
+
+- **Schedule**: hourly, daily, weekdays, weekly, an interval of at least
+  five minutes, cron, or a one-shot date and time with an explicit time zone.
+- **Session archived**: a reviewed session whose workspace cleanup has
+  completed. Filter by labels or **Keep for learning**. Workflow-created
+  sessions and their descendants do not trigger archive workflows.
+- **GitHub PR changed**: observed changes to pull requests in `owner/repo`.
+  This covers title, body, head and base branches/commits, draft status,
+  and open, closed, or merged state, not review, comment, or check feeds.
+- **Jira issue changed**: updates to issues that currently match a JQL
+  query. An issue leaving the query is not an event.
+
+GitHub and Jira use read-only polling, not webhook subscriptions. Polling
+can combine several changes between observations. On the executing machine,
+install `gh` and run `gh auth login --hostname github.com` for GitHub.
+For Jira, set `JIRA_HOST`, `JIRA_EMAIL`, and `JIRA_ACCESS_TOKEN` in the ev
+server's environment. `JIRA_HOST` must identify an HTTPS host, without a path
+or embedded credentials. Jira uses the read-only search API; it does not
+update issues or post comments. Credentials stay on the server and are not
+part of the workflow definition.
+
+Workflows observe new matching changes after activation, rather than
+processing the whole archive when enabled. GitHub establishes a baseline
+for older PRs on their first observation; it cannot reconstruct changes
+before that observation. Later observed field changes trigger a run, even
+if GitHub did not advance the PR's update timestamp. A GitHub workflow's
+observation index holds at most 128 pending changes, 1024 PRs, and 1 MiB.
+If a limit is reached, the workflow shows an error and preserves pending
+work so it can drain. Narrowing and reactivating the workflow starts a
+new observation baseline.
+
+Workflow sessions use **ask** permissions: tool actions that need approval
+wait for you in the existing approval UI. Starting a workflow does not
+authorize publishing changes.
+Recent runs appear under the workflow, with source information and any
+polling or startup failure. **Run now** is available for scheduled
+workflows; event workflows require a real matching source.
+
+Definitions stay in `$EV_STATE/routines.json` on the executing machine.
+They run while that server runs, without an open viewer. Background label
+settings above do not disable your workflows.
 
 ## Planning
 
@@ -1072,18 +1112,27 @@ part in them. It follows the system's light or dark appearance; set
   Rename, and Archive (and Stop while a turn runs). When an approval or
   a question waits, answer it in the card. Right-click a session for
   the same actions and Mark as Read or Unread.
-- **Archive sessions**: stops the session and retains its history and
-  attachments. Archive removes the managed workspace ev created for that
-  session, but never your own checkout or a workspace another active session
-  still uses. Repository caches stay. Uncommitted files, ignored files, and
-  unpushed commits (judged by the remote branches the clone knows, without a
-  fetch) require a decision: keep the workspace, or explicitly discard its
-  local work. If local work or active dependents block cleanup, the history
-  stays archived and the files stay intact. Retry cleanup from the archived
-  session's menu after resolving the refusal. If removal already started,
-  retry cleanup to finish it; keeping the workspace is no longer possible.
-  Archived history remains readable after workspace removal and a server
-  restart.
+- **Archive sessions**: review the suggested summary, edit or replace it,
+  add labels, and optionally select **Keep for learning**. Enter accepts
+  the suggested answer without a click. In the multiline summary, Enter
+  adds a line and Cmd-Enter submits. Escape cancels before submission.
+  Archiving stops the session and its subagents and retains their history
+  and attachments. The approved summary stays in the session log; later AI
+  label refreshes do not replace it.
+  Archive removes ev-managed workspaces, never your own checkout or a
+  workspace another active session still uses. Repository caches stay.
+  Uncommitted files, ignored files, and unpushed commits (judged by known
+  remote branches, without a fetch) require a separate permanent-discard
+  confirmation. There is no keep-workspace choice in this viewer flow.
+  If cleanup fails, the approved record remains available with cleanup
+  pending. Retry after resolving the refusal; learning workflows wait for
+  cleanup to complete.
+- **Archive library**: search retained sessions by title, approved summary,
+  labels, repository, or machine. Filter to sessions kept for learning.
+  Open the full record or execution timeline, or choose **Start from
+  context** to review an editable seed and select a fresh destination.
+  The seed remains an unsent draft in the new session. Opening an archive
+  does not require its old workspace.
 - **Delete archived sessions**: right-click an archived session and choose
   **Delete...**, or open an archived group and choose **Delete all...** on
   its row. Delete permanently removes history and attachments, with archived
@@ -1122,8 +1171,9 @@ part in them. It follows the system's light or dark appearance; set
   Catalog or capability failures disable placement and appear in machine cards. A known managed project never falls back to a
   personal cwd when its catalog disappears; refresh the catalog or upgrade
   the executing server.
-- **Routines**: your scheduled prompts, with their next run, Run now,
-  on or off, and Edit. New routine opens the editor.
+- **Workflows**: scheduled and event-driven prompts, with their trigger,
+  recent runs, on or off, and Edit. New workflow opens the editor. See
+  [Workflows](#workflows) for GitHub and Jira setup.
 - **Cluster**: each machine with its own sessions. Click a machine for
   its load, memory, background processes, projects, and facts.
 - **Width**: drag the sidebar's right edge to resize it, from 200 to 480

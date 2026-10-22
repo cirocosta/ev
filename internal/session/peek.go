@@ -73,6 +73,8 @@ func (m *Manager) describe(id string) (Info, error) {
 		Status:    StatusIdle,
 		Meta:      meta(tail.meta),
 		Archive:   copyArchive(tail.archive),
+		Review: tail.review.Copy(),
+		WorkflowPending: tail.workflowPending != "",
 	}
 	// the last event's time, as a loaded session reports: the file's
 	// time moves when nothing happened, and reordered listings.
@@ -105,6 +107,8 @@ type logTail struct {
 	archive     *event.Archive
 	observation bool
 	last        event.Event
+	review *event.ArchiveReview
+	workflowPending string
 }
 
 // recentLines is how many of the last lines readTail keeps, so that a
@@ -123,6 +127,7 @@ func readTail(r io.Reader) (logTail, error) {
 		tail.readSourceSequence(kind, line)
 		tail.readObservationKind(kind)
 		tail.readArchive(kind, line)
+		tail.readWorkflow(kind,line)
 		if !tail.operationalLine(kind, line) {
 			return
 		}
@@ -231,7 +236,7 @@ func (info *Info) header(e event.Event) {
 		info.General = e.Session.General
 		info.Fork = e.Session.Fork
 		info.Parent = e.Session.Parent
-		info.Routine = e.Session.Routine
+		info.Routine = routineInfo(e.Session.Routine)
 		info.Model, info.Effort = e.Session.Settings.Model, e.Session.Settings.Effort
 		if e.Session.Discovery != nil {
 			discovery := *e.Session.Discovery
@@ -243,13 +248,34 @@ func (info *Info) header(e event.Event) {
 	}
 }
 
+// routineInfo excludes the recovery payload without changing the durable header.
+func routineInfo(run *event.RoutineRun) *event.RoutineRun {
+	if run == nil {
+		return nil
+	}
+	result := *run
+	result.Input = nil
+	if run.Source != nil {
+		source := *run.Source
+		source.Labels = append([]string(nil), run.Source.Labels...)
+		result.Source = &source
+	}
+	return &result
+}
+
 func copyArchiveInfo(info Info) Info {
 	info.Label = cloneCompanionLabel(info.Label)
+	info.Routine = routineInfo(info.Routine)
 	info.Archive = copyArchive(info.Archive)
+	info.Review = info.Review.Copy()
 	return info
 }
 
 func (tail *logTail) readArchive(kind string, line []byte) {
+	if kind == event.TypeArchiveReview {
+		tail.readReview(line)
+		return
+	}
 	if kind != event.TypeArchive {
 		return
 	}
@@ -297,4 +323,37 @@ func (tail *logTail) operationalLine(kind string, line []byte) bool {
 		tail.meta.Edit(*e.Meta, e.Time)
 	}
 	return false
+}
+
+func (tail *logTail) readReview(line []byte) {
+	var e event.Event
+	if json.Unmarshal(line, &e) == nil && e.Review != nil && !e.Time.IsZero() &&
+		tail.review == nil {
+		tail.review = e.Review.Copy()
+	}
+}
+
+// readWorkflow keeps only the first input identity, never its payload or history.
+func (tail *logTail) readWorkflow(kind string, line []byte) {
+	switch kind {
+	case event.TypeSession, event.TypeInput, event.TypeClose:
+	default:
+		return
+	}
+	var e event.Event
+	if json.Unmarshal(line, &e) != nil || e.Time.IsZero() {
+		return
+	}
+	switch {
+	case e.Session != nil:
+		if run := e.Session.Routine; run != nil && run.Input != nil {
+			tail.workflowPending = run.Input.ID
+		}
+	case e.Input != nil:
+		if e.Input.ID == tail.workflowPending {
+			tail.workflowPending = ""
+		}
+	case e.Type == event.TypeClose:
+		tail.workflowPending = ""
+	}
 }

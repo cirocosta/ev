@@ -389,6 +389,13 @@ impl Root {
             },
             Side::Routines { open, count } => Self::routines_header(*open, *count, cx),
             Side::NewRoutine => Self::new_routine_row(cx),
+            Side::ArchiveLibrary => section_row("Archive")
+                .debug_selector(|| "archive-library".into())
+                .when(matches!(self.page, Some(Page::Archive(_))), |row| {
+                    row.bg(theme::selected())
+                })
+                .on_click(cx.listener(|root, _, _, cx| root.show_archive(None, cx)))
+                .into_any_element(),
             Side::NewGeneral => dashed_row("new-general".into(), "Start without a project")
                 .on_click(cx.listener(|root, _, _, cx| root.start_general(None, cx)))
                 .into_any_element(),
@@ -473,6 +480,7 @@ impl Root {
         let (machine, s) = entry;
         // a subagent of an archived session is archived with it.
         let gone = archived(s) || parent_gone;
+        let archived_record = archived(s) || s.review.is_some();
         let selected = self
             .selected
             .as_ref()
@@ -532,7 +540,9 @@ impl Root {
             )
             .on_click(cx.listener(move |root, _, _, cx| {
                 root.hide_card(cx);
-                if let Some(client) = client.clone() {
+                if archived_record {
+                    root.show_archive(Some((machine.clone(), id.clone())), cx);
+                } else if let Some(client) = client.clone() {
                     root.navigate_session(machine.clone(), id.clone(), &client, cx);
                     // the reader opened it to work in it: the box takes the keys.
                     root.focus_composer(cx);

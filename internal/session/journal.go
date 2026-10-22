@@ -17,7 +17,9 @@ const (
 	maxLogBytes = 64 << 20
 	// endingHeadroom is the room above maxLogBytes for the events that
 	// close a turn or the session, so that a full log can still end.
-	endingHeadroom = 1 << 20
+	endingHeadroom = (1 << 20) + reviewHeadroom
+	// reviewHeadroom holds the largest JSON-escaped approved record.
+	reviewHeadroom = 256 << 10
 )
 
 var errLogFull = errors.New("the session log reached its size limit; start a new session")

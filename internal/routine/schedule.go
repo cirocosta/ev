@@ -13,8 +13,9 @@ import (
 // fields (minute, hour, day of month, month, day of week) in the
 // server's time zone, or an interval.
 type Schedule struct {
-	Cron  string `json:"cron,omitzero"`
-	Every string `json:"every,omitzero"`
+	At    *time.Time `json:"at,omitzero"`
+	Cron  string     `json:"cron,omitzero"`
+	Every string     `json:"every,omitzero"`
 }
 
 // minEvery bounds how often an interval routine may run.
@@ -51,6 +52,12 @@ var months = []string{
 
 // Check reports whether the schedule is valid.
 func (s Schedule) Check() error {
+	if s.At != nil {
+		if s.At.IsZero() || s.Cron != "" || s.Every != "" {
+			return errors.New("at must be a nonzero timestamp without cron or every")
+		}
+		return nil
+	}
 	_, err := s.parse()
 	return err
 }
@@ -184,6 +191,15 @@ func value(text string, names []string, fromOne bool) (int, error) {
 // Next is the first time after `after` that the schedule runs; for an
 // interval, `after` is the last run, or the routine's creation.
 func (s Schedule) Next(after time.Time) (time.Time, error) {
+	if s.At != nil {
+		if err := s.Check(); err != nil {
+			return time.Time{}, err
+		}
+		if !s.At.After(after) {
+			return time.Time{}, errors.New("one-shot schedule has finished")
+		}
+		return *s.At, nil
+	}
 	p, err := s.parse()
 	if err != nil {
 		return time.Time{}, err
@@ -233,6 +249,9 @@ func (c *cron) day(t time.Time) bool {
 // Describe says when the schedule runs in words, such as "every weekday
 // at 9:00"; a cron it cannot word plainly reads as its expression.
 func (s Schedule) Describe() string {
+	if s.At != nil {
+		return "once at " + s.At.Format(time.RFC3339)
+	}
 	p, err := s.parse()
 	if err != nil {
 		return ""

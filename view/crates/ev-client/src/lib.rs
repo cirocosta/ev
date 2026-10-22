@@ -37,7 +37,9 @@ pub use memory::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
 pub use notify::{
     Action, Notification, NotifySignal, Target, Verdict, VerdictEvidence, VerdictUsage,
 };
-pub use routines::{LastRun, Preview, Routine, RoutineRun, RoutineSpec, Schedule};
+pub use routines::{
+    LastRun, Preview, Routine, RoutineRun, RoutineSpec, Schedule, Trigger, WorkflowSource,
+};
 pub use voice::*;
 
 /// The API versions whose read endpoints this client understands.
@@ -194,6 +196,46 @@ pub struct Archive {
     pub complete: bool,
 }
 
+/// The immutable, approved context retained after workspace cleanup.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveReview {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub draft: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub learning: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<Time>,
+}
+
+impl ArchiveReview {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.summary.trim().is_empty() {
+            return Err("Enter a summary before archiving.");
+        }
+        if self.summary.len() > 16384 || self.draft.len() > 16384 {
+            return Err("Summary and draft must each fit within 16 KiB.");
+        }
+        if self.labels.len() > 12 {
+            return Err("Use at most 12 labels.");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for label in &self.labels {
+            if label.trim().is_empty() || label != label.trim() || label.chars().count() > 40 {
+                return Err("Labels must be trimmed, nonempty, and at most 40 characters.");
+            }
+            if !seen.insert(label) {
+                return Err("Use each label only once.");
+            }
+        }
+        Ok(())
+    }
+}
+
 /// One entry of `GET /v1/sessions`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInfo {
@@ -209,6 +251,8 @@ pub struct SessionInfo {
     /// Absent on legacy archives, whose cleanup can still be retried.
     #[serde(default)]
     pub archive: Option<Archive>,
+    #[serde(default)]
+    pub review: Option<ArchiveReview>,
     pub id: String,
     pub cwd: String,
     #[serde(default)]
@@ -791,6 +835,41 @@ impl Client {
     pub fn close(&self, session: &str) -> Result<(), Error> {
         self.post_bytes(&format!("/v1/sessions/{session}/close"), b"")
             .map(drop)
+    }
+
+    /// Approves retained context before removing a managed workspace.
+    /// Force is one-request consent and must never be persisted by callers.
+    pub fn archive_review(
+        &self,
+        session: &str,
+        review: &ArchiveReview,
+        force: bool,
+    ) -> Result<(), Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            review: &'a ArchiveReview,
+            keep_workspace: bool,
+            force: bool,
+        }
+        review.validate().map_err(|e| Error::Invalid(e.into()))?;
+        if !self
+            .info()?
+            .capabilities
+            .iter()
+            .any(|c| c == "archive-review")
+        {
+            return Err(Error::Invalid(
+                "Upgrade the executing server to approve archive reviews.".into(),
+            ));
+        }
+        self.post(
+            &format!("/v1/sessions/{session}/close"),
+            &Body {
+                review,
+                keep_workspace: false,
+                force,
+            },
+        )
     }
 
     /// Archives history and handles only ev-managed owner workspaces.
@@ -1731,6 +1810,77 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
             serde_json::json!({"keep_workspace": true, "force": false})
+        );
+    }
+
+    #[test]
+    fn reviewed_archive_initial_request_never_keeps_or_forces_workspace() {
+        use std::io::{BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut info, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(info.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with("GET /v1/info "));
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let reply = r#"{"api":7,"capabilities":["archive-review"]}"#;
+            write!(
+                info,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            drop(reader);
+            drop(info);
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+            (head, body)
+        });
+        let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
+        client
+            .archive_review(
+                "session-1",
+                &ArchiveReview {
+                    summary: "Retained context".into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let (head, body) = server.join().unwrap();
+        assert!(head.starts_with("POST /v1/sessions/session-1/close HTTP/1.1\r\n"));
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("x-ev-client: viewer\r\n")
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"review": {"summary": "Retained context", "labels": [], "learning": false}, "keep_workspace": false, "force": false})
         );
     }
 
