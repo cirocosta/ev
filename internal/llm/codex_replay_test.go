@@ -108,6 +108,7 @@ func TestCodexDoneItemsAreFallbackOnlyWhenOutputIsAbsent(t *testing.T) {
 	for _, output := range []string{"", `,"output":[]`, `,"output":null`} {
 		t.Run(output, func(t *testing.T) {
 			response := codexOutput(t, sse(
+				`{"type":"response.output_text.delta","output_index":0,"delta":"stale"}`,
 				`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","phase":"partial_answer","content":[{"type":"output_text","text":"Part."}]}}`,
 				`{"type":"response.completed","response":{"usage":{}`+output+`}}`,
 			))
@@ -120,6 +121,20 @@ func TestCodexDoneItemsAreFallbackOnlyWhenOutputIsAbsent(t *testing.T) {
 				t.Fatalf("retained output despite authoritative empty list: %+v", response.Message)
 			}
 		})
+	}
+}
+
+func TestCodexEmptyCompletedMessageReplacesDeltas(t *testing.T) {
+	for _, terminal := range []string{
+		`{"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[]}]}}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[]}}` + "\n" +
+			`{"type":"response.completed","response":{}}`,
+	} {
+		events := []string{`{"type":"response.output_text.delta","delta":"stale"}`}
+		events = append(events, strings.Split(terminal, "\n")...)
+		if response := codexOutput(t, sse(events...)); response.Message.Text != "" {
+			t.Fatalf("empty completed message retained stale deltas: %+v", response.Message)
+		}
 	}
 }
 

@@ -72,7 +72,7 @@ func sse(events ...string) string {
 	return out.String()
 }
 
-const completed = `{"type":"response.completed","response":{"output":[],` +
+const completed = `{"type":"response.completed","response":{` +
 	`"usage":{"input_tokens":3,"output_tokens":4}}}`
 
 func writeSSE(w http.ResponseWriter, body string) {

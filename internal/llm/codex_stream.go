@@ -164,6 +164,7 @@ func (s *codexStream) recordFinal(raw json.RawMessage) error {
 			return fmt.Errorf("decode codex output: %w", err)
 		}
 		clear(s.items)
+		s.text.Reset()
 	}
 	for index, item := range output {
 		if err := s.recordItem(index, item, "response.completed"); err != nil {
@@ -186,6 +187,7 @@ func (s *codexStream) response() Response {
 func (s *codexStream) message(indices []int) (Message, bool) {
 	message := Message{Role: Assistant, Text: s.text.String()}
 	var final strings.Builder
+	completedMessage := false
 	full := s.complete && len(s.items) > 0
 	for _, index := range indices {
 		item := s.items[index]
@@ -195,14 +197,15 @@ func (s *codexStream) message(indices []int) (Message, bool) {
 		case "message":
 			message.Phase = item.Phase
 			final.WriteString(item.text())
+			completedMessage = completedMessage || item.replay != nil
 		}
 		full = full && item.replay != nil
 	}
-	if final.Len() > 0 {
+	if completedMessage {
 		message.Text = final.String()
 	}
 	// a delta-only stream has no complete message item to replace its text.
-	full = full && (final.Len() > 0 || message.Text == "")
+	full = full && (completedMessage || message.Text == "")
 	return message, full
 }
 
