@@ -40,6 +40,10 @@ func benchmarkCodexHistory(b *testing.B, turns int, full bool) Request {
 	b.Helper()
 	request := Request{Session: "benchmark", Instructions: "work on the project"}
 	for turn := range turns {
+		provider := "codex"
+		if full {
+			provider = codexOutputReplay
+		}
 		calls := []ToolCall{
 			{
 				ID:        fmt.Sprintf("%d-a", turn),
@@ -90,9 +94,8 @@ func benchmarkCodexHistory(b *testing.B, turns int, full bool) Request {
 				Text:      "checking files",
 				ToolCalls: calls,
 				Replay: &Replay{
-					Provider: "codex",
+					Provider: provider,
 					Model:    "benchmark",
-					Full:     full,
 					Items:    replay,
 				},
 			},

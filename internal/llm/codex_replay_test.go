@@ -31,6 +31,11 @@ func TestCodexReplaysCompletedOutputInOrder(t *testing.T) {
 		t,
 		sse(`{"type":"response.completed","response":{"output":`+compact.String()+`}}`),
 	)
+	if provider := response.Message.Replay.Provider; provider == "" || provider == "codex" {
+		t.Fatal(
+			"full output uses a legacy supplemental-replay identity; older readers would duplicate it",
+		)
+	}
 	// replay must survive the event log's JSON boundary, as it does on a fork.
 	data, err := json.Marshal(response.Message)
 	if err != nil {
@@ -114,7 +119,7 @@ func TestCodexDoneItemsAreFallbackOnlyWhenOutputIsAbsent(t *testing.T) {
 			))
 			if output == "" {
 				if response.Message.Phase != "partial_answer" || response.Message.Replay == nil ||
-					!response.Message.Replay.Full {
+					response.Message.Replay.Provider != codexOutputReplay {
 					t.Fatalf("lost done output: %+v", response.Message)
 				}
 			} else if response.Message.Text != "" || response.Message.Replay != nil {

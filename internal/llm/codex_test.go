@@ -259,7 +259,7 @@ func TestCodexStreaming(t *testing.T) {
 		t.Errorf("tool calls = %+v", message.ToolCalls)
 	}
 	if message.Replay == nil || message.Replay.Model != "gpt-test" ||
-		!message.Replay.Full || len(message.Replay.Items) != 3 || string(message.Replay.Items[0]) != reasoning {
+		message.Replay.Provider != codexOutputReplay || len(message.Replay.Items) != 3 || string(message.Replay.Items[0]) != reasoning {
 		t.Errorf("replay = %+v", message.Replay)
 	}
 	want := Usage{InputTokens: 10, OutputTokens: 5, CachedInputTokens: 6, ReasoningTokens: 2}

@@ -34,7 +34,7 @@ func (c *Codex) Compact(ctx context.Context, request Request) (Response, error) 
 func (c *Codex) ReplaySize(message Message) int {
 	replay := c.replay(message)
 	// full generation output is already counted through its text and calls.
-	if replay == nil || replay.Full {
+	if replay == nil || replay.Provider == codexOutputReplay {
 		return 0
 	}
 	size := 0
