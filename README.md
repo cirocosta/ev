@@ -67,11 +67,14 @@ and `/model` lists the models of the session's provider. ev-view's model
 menu shows the models of the session's provider.
 
 Codex and AI Model Router sessions run consecutive independent `read_file`,
-`glob_files`, `grep_files`, `skill`, and `machines` calls in parallel, in
-batches of at most four. Extra reads wait for the next batch. Group independent
-reads in one response to use this concurrency. Results stay in call order.
+`glob_files`, `grep_files`, `skill`, and `machines` calls with at most four
+active at once. A completed read frees a slot for the next read. At most eight
+calls can be outstanding, including completed results waiting behind an earlier
+read, so a slow first call cannot create an unbounded result buffer. Group
+independent reads in one response to use this concurrency. Results are recorded
+in call order as their preceding calls complete.
 Other tools, including writes, shell commands, browser actions, and MCP calls,
-run in order and separate read batches. Subagents keep their separate
+run in order and separate read groups. Subagents keep their separate
 [four-call limit](#subagents). These boundaries order tool invocations; they
 do not stop background commands, children, or other sessions from changing
 shared files.
