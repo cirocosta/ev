@@ -22,3 +22,71 @@ fn inline_ownership_preserves_paragraph_and_literal_fallbacks() {
         assert_eq!(inline(source), expected, "{source:?}");
     }
 }
+
+fn collected_code_spans(source: &str) -> Inline {
+    use pulldown_cmark::{Event, Options, Parser};
+
+    let spans: Vec<_> = Parser::new_ext(source, Options::empty())
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::Code(code) => Some((range, code.into_string())),
+            _ => None,
+        })
+        .collect();
+    let mut text = String::with_capacity(source.len());
+    let mut cursor = 0;
+    let mut styled = Vec::with_capacity(spans.len());
+    for (range, code) in spans {
+        if range.start < cursor {
+            continue;
+        }
+        text.push_str(&source[cursor..range.start]);
+        let start = text.len();
+        text.push_str(&code);
+        styled.push((start..text.len(), super::Span::Code));
+        cursor = range.end;
+    }
+    text.push_str(&source[cursor..]);
+    Inline {
+        text: text.into(),
+        spans: styled,
+        links: Vec::new(),
+    }
+}
+
+#[test]
+fn streamed_code_spans_match_collected_events() {
+    for source in [
+        "",
+        "plain text",
+        "界 `code` and ``a ` tick``",
+        "\\`escaped\\` and `unclosed",
+        "**bold** [label](javascript:alert) <script>text</script> `literal`",
+        "a ` split\n line ` and `  `",
+        "```rust\nlet x = 42;\n```",
+    ] {
+        assert_eq!(
+            super::code_spans(source),
+            collected_code_spans(source),
+            "{source:?}"
+        );
+    }
+    let alphabet = [
+        "a", "界", "e\u{301}", "`", "\\", "\n", " ", "*", "<", ">", "[", "]",
+    ];
+    let mut state = 23usize;
+    for _ in 0..500 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let count = state % 80;
+        let mut source = String::new();
+        for _ in 0..count {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            source.push_str(alphabet[state % alphabet.len()]);
+        }
+        assert_eq!(
+            super::code_spans(&source),
+            collected_code_spans(&source),
+            "{source:?}"
+        );
+    }
+}
