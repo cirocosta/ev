@@ -11,7 +11,7 @@ use std::{
     },
 };
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Origin {
     cursor: usize,
     first_line: usize,
@@ -252,7 +252,7 @@ impl FileEditor {
         }
         self.search.query = query;
         // a failed or empty preview must not keep the preceding query's jump.
-        if let Some(origin) = self.search.origin.clone() {
+        if let Some(origin) = self.search.origin {
             self.restore_search_origin(origin);
         }
         self.search.jump = self

@@ -345,7 +345,7 @@ impl Settings {
         let mut form = snapshot.form.clone();
         form.sounds_off = self.sounds_off;
         form.ssh_workers = self.worker_form(cx);
-        form.ssh_invalid = self.ssh_invalid.clone();
+        form.ssh_invalid.clone_from(&self.ssh_invalid);
         self.set_busy(true, cx);
         let task = cx
             .background_executor()
@@ -606,7 +606,7 @@ mod tests {
                 window.focus(&s.worker_controls[0]);
                 s.activate_worker(window, cx);
                 assert_eq!(s.workers.len(), 1, "pending writes freeze worker removal");
-            })
+            });
         });
         cx.run_until_parked();
         let saved: serde_json::Value =
@@ -623,7 +623,7 @@ mod tests {
                 assert!(!s.allow_close(cx));
                 s.discard_close(window, cx);
                 assert_eq!(s.worker_form(cx)[0].name, "mini");
-            })
+            });
         });
         std::fs::remove_file(path).unwrap();
     }

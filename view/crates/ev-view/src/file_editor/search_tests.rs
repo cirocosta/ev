@@ -373,7 +373,7 @@ fn unmatched_or_empty_preview_restores_origin_before_enter(cx: &mut TestAppConte
                 assert_eq!(e.cursor(), 0);
                 assert_eq!(e.text(), "x ab");
                 assert!(!e.dirty());
-                assert!(e.search.ranges.is_empty());
+                assert_eq!(e.search.ranges, [] as [std::ops::Range<usize>; 0]);
             });
         }
     }
