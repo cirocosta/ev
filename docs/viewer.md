@@ -32,6 +32,10 @@ snapshots show their page title, URL, and accessibility rows. **Raw response**
 and **Copy original** retain access to the exact recorded output. Unsupported
 or malformed snapshots keep their plain-text presentation.
 
+Question calls that have not opened an answer form show the question text
+instead of tool arguments. Expand the row to read its context and options.
+Questions skipped by a new message remain a quiet trace in the conversation.
+
 Cmd-J opens a session needing attention. Answer approvals and questions in the
 session. You may need to take control before sending input or saving a file
 when another client owns control.
