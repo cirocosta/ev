@@ -1,5 +1,6 @@
 //! Versioned machine and project memory. Session facts remain in their journals.
 use flume::{Receiver, Sender as SyncSender, TrySendError};
+mod consolidate;
 mod proposals;
 mod recall;
 mod text;
@@ -144,8 +145,15 @@ pub struct Store {
     pub machine: String,
     pub epoch: String,
     inner: Arc<Mutex<Inner>>,
-    _writer: File,
+    writer: File,
 }
+impl Drop for Store {
+    fn drop(&mut self) {
+        // forked children can retain the open-file lock until exec.
+        let _ = self.writer.unlock();
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     versions: Vec<Version>,
@@ -197,7 +205,7 @@ impl Store {
             machine: machine.into(),
             epoch: random_id(12)?,
             inner: Arc::new(Mutex::new(Inner::default())),
-            _writer: writer,
+            writer,
         };
         let mut paths = vec![store.directory.join("machine.jsonl")];
         let mut projects = std::fs::read_dir(store.directory.join("projects"))?
@@ -211,8 +219,9 @@ impl Store {
         {
             let mut inner = store.lock()?;
             for path in paths {
-                for line in read_lines(&path)? {
-                    if let Ok(mut version) = serde_json::from_slice::<Version>(&line) {
+                for line in read_lines(&path, consolidate::MAX_BATCH_LINE)? {
+                    let versions = store.replay_consolidation(&path, &line);
+                    for mut version in versions {
                         version.seq = 0;
                         if valid_id(&version.fact.id)
                             && !version.fact.level.is_empty()
@@ -223,7 +232,7 @@ impl Store {
                     }
                 }
             }
-            for line in read_lines(&store.directory.join("proposals.jsonl"))? {
+            for line in read_lines(&store.directory.join("proposals.jsonl"), MAX_LINE)? {
                 if let Ok(proposal) = serde_json::from_slice::<Proposal>(&line)
                     && valid_id(&proposal.id)
                 {
@@ -658,7 +667,7 @@ fn reject_similar(facts: &[Fact], text: &str, skip: &str) -> Result<()> {
     }
     Ok(())
 }
-fn read_lines(path: &Path) -> Result<Vec<Vec<u8>>> {
+fn read_lines(path: &Path, limit: usize) -> Result<Vec<Vec<u8>>> {
     let mut file = match fs::open_file(path, true, false) {
         Ok(file) => file,
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -688,7 +697,7 @@ fn read_lines(path: &Path) -> Result<Vec<Vec<u8>>> {
                 oversized = false;
             } else if !oversized {
                 pending.push(*byte);
-                if pending.len() > MAX_LINE {
+                if pending.len() > limit {
                     pending.clear();
                     oversized = true;
                 }
