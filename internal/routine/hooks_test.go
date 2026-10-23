@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
 )
 
 type auditFunc func(context.Context, Evidence) (*event.Verdict, error)
@@ -121,5 +122,36 @@ func TestGoalAuditLegacyTransportAndExportedAdapter(t *testing.T) {
 	v, err = adapter.Audit(context.Background(), Evidence{Objective: "finish"})
 	if err != nil || v.Verdict != event.VerdictNotDone {
 		t.Fatalf("%+v %v", v, err)
+	}
+}
+
+func TestDisabledCompanionDoesNotDelayReenable(t *testing.T) {
+	dir := t.TempDir()
+	oldLog(t, dir, auditedID)
+	g := newGate()
+	close(g.release)
+	s := labelScheduler(t, dir, g)
+	s.Wait = 0
+	s.Retry = 30 * time.Minute
+	enabled := false
+	s.Policy = func() (bool, int) { return enabled, 1 }
+	s.labelRoutine().Provider = func() (llm.Provider, error) {
+		if !enabled {
+			return nil, errors.New("provider role is disabled")
+		}
+		return g, nil
+	}
+	s.Tick(context.Background())
+	previous, err := s.Store.Get(LabelName, auditedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if previous != nil {
+		t.Fatal("disabled companion persisted a result")
+	}
+	enabled = true
+	s.Tick(context.Background())
+	if g.calls.Load() != 1 {
+		t.Fatal("reenabled companion did not run immediately")
 	}
 }
