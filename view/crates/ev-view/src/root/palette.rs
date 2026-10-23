@@ -338,7 +338,11 @@ impl Render for Palette {
             .occlude()
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Close)),
+                cx.listener(|_, _, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.emit(PaletteEvent::Close);
+                }),
             )
             .child(panel.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
