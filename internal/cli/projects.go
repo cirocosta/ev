@@ -87,6 +87,9 @@ func (a *app) projects(ctx context.Context, args []string) error {
 		}
 		return a.writeProject(t, p)
 	}
+	if len(rest) != 0 {
+		return errUsage
+	}
 	return a.listProjects(ctx, t)
 }
 
@@ -320,6 +323,7 @@ func (a *app) projectSessions(
 	t target,
 	o *options,
 	infos []session.Info,
+	selection sessionSelection,
 ) error {
 	p, err := t.client.Project(ctx, o.project)
 	if err != nil {
@@ -338,5 +342,5 @@ func (a *app) projectSessions(
 		rows = append(rows, a.tailnetSessions(ctx, machines)...)
 	}
 	rows = slices.DeleteFunc(rows, func(r row) bool { return r.Repo != p.RepositoryKey })
-	return writeSessions(a.io.Out, rows)
+	return writeSessions(a.io.Out, selection.filter(rows))
 }
