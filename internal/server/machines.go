@@ -75,11 +75,14 @@ func (h *handler) machines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var machines []Machine
- var err error
- if h.config.Tailnet != nil {
-  machines, err = h.discovery.listWithRefresh(r.Context(),r.URL.Query().Get("refresh")=="true")
- }
- if err != nil && len(workers)==0 {
+	var err error
+	if h.config.Tailnet != nil {
+		machines, err = h.discovery.listWithRefresh(
+			r.Context(),
+			r.URL.Query().Get("refresh") == "true",
+		)
+	}
+	if err != nil && len(workers) == 0 {
 		failWith(w, err)
 		return
 	}
@@ -93,7 +96,11 @@ func (h *handler) describeMachines(machines, workers []Machine) []Machine {
 		func(m Machine) bool { return strings.HasPrefix(strings.ToLower(m.Name), "ssh:") },
 	)
 	if len(workers) > 0 && !slices.ContainsFunc(machines, func(m Machine) bool { return m.Self }) {
-		machines = append([]Machine{{Name: "local", Self: true, Online: true}}, machines...)
+		name := h.serverName()
+		if name == "" {
+			name = "local"
+		}
+		machines = append([]Machine{{Name: name, Self: true, Online: true}}, machines...)
 	}
 	machines = append(machines, workers...)
 	for i := range machines {

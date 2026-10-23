@@ -270,3 +270,29 @@ func TestMachinesFailedForcedRefreshKeepsCache(t *testing.T) {
 		t.Fatalf("cached after failure = %+v, %d", machines, code)
 	}
 }
+
+func TestSSHWorkersKeepSelfIdentityThroughTailnetFailure(t *testing.T) {
+	peers := &fakePeers{}
+	d := newFakeDiscovery(peers)
+	learned := new(atomic.Pointer[string])
+	name := "self"
+	learned.Store(&name)
+	h := &handler{trusted: true, discovery: d, config: Config{
+		Name: "configured", learned: learned, Tailnet: peers,
+		Workers: func() []Machine { return []Machine{{Name: "ssh:mini"}} },
+	}}
+	for _, broken := range []bool{false, true, false} {
+		if broken {
+			d.tailnet = failingPeers{peers}
+		} else {
+			d.tailnet = peers
+		}
+		machines, code := machineRequest(t, h, true)
+		if code != http.StatusOK {
+			t.Fatal(code)
+		}
+		if len(machines) < 1 || !machines[0].Self || machines[0].Name != name {
+			t.Fatalf("broken=%v machines=%+v", broken, machines)
+		}
+	}
+}
