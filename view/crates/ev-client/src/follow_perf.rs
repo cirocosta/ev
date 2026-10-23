@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::hint::black_box;
 use std::io::BufReader;
 use std::ops::ControlFlow;
@@ -26,10 +27,12 @@ fn bench_workload_follow_lines() {
     ] {
         let mut text = String::new();
         if large_bytes > 0 {
-            text.push_str(&format!(
+            write!(
+                text,
                 "{{\"id\":\"{}\",\"kind\":\"update\"}}\r\n",
                 "x".repeat(large_bytes)
-            ));
+            )
+            .unwrap();
         }
         for _ in usize::from(large_bytes > 0)..count {
             text.push_str("{\"id\":\"session-1\",\"kind\":\"update\"}\r\n");

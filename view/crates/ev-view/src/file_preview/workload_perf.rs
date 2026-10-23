@@ -2,7 +2,7 @@
 
 use super::{prepare, prepared::Prepared, syntax};
 use crate::bench::{Timer, headless};
-use std::{collections::HashMap, hint::black_box};
+use std::{collections::HashMap, fmt::Write as _, hint::black_box};
 
 fn handoff(mut blocks: Vec<Prepared>) {
     let mut highlights = HashMap::new();
@@ -23,9 +23,14 @@ fn bench_workload_preview_handoff() {
         ),
         (
             "render.handoff_code",
-            (0..60)
-                .map(|i| format!("> ```json\n> {{\"value\": {i}, \"text\": \"界\"}}\n> ```\n\n"))
-                .collect::<String>(),
+            (0..60).fold(String::new(), |mut text, i| {
+                write!(
+                    text,
+                    "> ```json\n> {{\"value\": {i}, \"text\": \"界\"}}\n> ```\n\n"
+                )
+                .unwrap();
+                text
+            }),
         ),
     ] {
         headless::measure(name, source.len(), || {
@@ -47,9 +52,14 @@ fn bench_workload_preview_prepare() {
         ),
         (
             "render.prepare_code",
-            (0..30)
-                .map(|i| format!("```json\n{{\"value\": {i}, \"text\": \"界\"}}\n```\n\n"))
-                .collect::<String>(),
+            (0..30).fold(String::new(), |mut text, i| {
+                write!(
+                    text,
+                    "```json\n{{\"value\": {i}, \"text\": \"界\"}}\n```\n\n"
+                )
+                .unwrap();
+                text
+            }),
         ),
     ] {
         headless::measure(name, source.len(), || {
