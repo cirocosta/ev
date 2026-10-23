@@ -482,6 +482,151 @@ mod tests {
         format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">{body}</svg>"#)
     }
 
+    fn render(source: &str) -> Result<((f32, f32), tiny_skia::Pixmap)> {
+        let prepared = prepare(source)?;
+        let mut pixels = tiny_skia::Pixmap::new(prepared.width, prepared.height)
+            .ok_or("SVG test allocation failed")?;
+        resvg::render(
+            &prepared.tree,
+            tiny_skia::Transform::from_scale(prepared.scale, prepared.scale),
+            &mut pixels.as_mut(),
+        );
+        Ok((prepared.logical, pixels))
+    }
+
+    #[test]
+    fn css_errors_locate_the_problem_and_explain_the_complete_repair() {
+        for (body, rejected, column) in [
+            ("<style>text { fill: red }</style>", "element: style", 3),
+            ("<text class='heading'>Title</text>", "attribute: class", 9),
+            ("<text style='fill:red'>Title</text>", "attribute: style", 9),
+            (
+                "<style>.heading { fill: red }</style><text class='heading' style='font-size:16px'>Title</text>",
+                "element: style",
+                3,
+            ),
+        ] {
+            let source = svg(&format!("\n  {body}\n"));
+            let error = prepare(&source).err().expect("CSS must stay rejected");
+            assert!(error.contains(rejected), "{error}");
+            assert!(
+                error.contains(&format!("line 2, column {column}")),
+                "{error}"
+            );
+            for repair in [
+                "<style>",
+                "class",
+                "style attributes",
+                "presentation attributes",
+                "<g>",
+            ] {
+                assert!(error.contains(repair), "missing {repair}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn attribute_errors_locate_unicode_and_preserve_namespace_context() {
+        let source = svg("\n  <title>caf\u{e9}</title>\n  <rect width='10'\n    onclick='bad'/>");
+        let error = prepare(&source).err().unwrap();
+        assert!(
+            error.contains("attribute: onclick at line 4, column 5"),
+            "{error}"
+        );
+        let source = svg("<rect xmlns:x='urn:other' x:fill='red'/>");
+        let error = prepare(&source).err().unwrap();
+        assert!(error.contains("urn:other"), "{error}");
+        let source = svg("<rect fill='red'/>\n  <x:rect xmlns:x='urn:other'/>");
+        let error = prepare(&source).err().unwrap();
+        assert!(error.contains("urn:other"), "{error}");
+        assert!(error.contains("line 2, column 3"), "{error}");
+    }
+
+    #[test]
+    fn generation_instruction_example_renders_with_bundled_text() {
+        let instructions = include_str!("../../../../internal/session/instructions.go");
+        let source = instructions
+            .split_once("~~~svg\n")
+            .unwrap()
+            .1
+            .split_once("\n~~~")
+            .unwrap()
+            .0;
+        let (_, pixels) = render(source).expect("the exact model-facing example must render");
+        // the dark text is not just a successful background rectangle.
+        assert!(
+            pixels
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] < 64 && p[1] < 64 && p[2] < 64 && p[3] > 0)
+                .count()
+                > 100
+        );
+    }
+
+    #[test]
+    fn grouped_presentation_attributes_replace_css_without_losing_color() {
+        let source = svg(
+            "<g fill='red' font-family='sans-serif' font-size='24'><text x='2' y='30'>Title</text><rect x='80' width='20' height='50' fill='blue'/></g>",
+        );
+        let (_, pixels) = render(&source).unwrap();
+        let colors = pixels.data().as_chunks::<4>().0;
+        assert!(
+            colors
+                .iter()
+                .filter(|p| p[0] > 0 && p[2] == 0 && p[3] > 0)
+                .count()
+                > 100
+        );
+        assert!(colors.iter().any(|p| p == &[0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn xml_escapes_work_in_text_but_do_not_bypass_attribute_policy() {
+        let source = svg(
+            "<g id='files-notes'><text x='2' y='30' font-size='16'>Files &amp; notes &lt;draft&gt;</text></g>",
+        );
+        let (_, pixels) = render(&source).expect("escaped descriptive labels must render");
+        assert!(pixels.data().as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+        for value in [
+            "files&amp;notes",
+            "files&#38;notes",
+            "files&#x26;notes",
+            "files&#92;notes",
+            "files&#64;notes",
+            "files&#59;notes",
+            "files&#47;notes",
+        ] {
+            let source = svg(&format!("<g id='{value}'/>"));
+            let error = prepare(&source)
+                .err()
+                .expect("escaped attributes must stay rejected");
+            assert!(
+                error.contains("Unsupported SVG attribute syntax"),
+                "{value}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn reference_detection_keeps_case_insensitive_rejections() {
+        for value in [
+            "URL(#a)",
+            "uRl(#a)",
+            "url(https://example.com/a)",
+            "curl",
+            "\u{e9}URL",
+        ] {
+            let source = svg(&format!("<rect fill='{value}'/>"));
+            assert!(prepare(&source).is_err(), "{value}");
+        }
+        // only the exact lowercase fragment form is accepted, even when unresolved.
+        assert!(prepare(&svg("<rect fill='url(#a)'/>")).is_ok());
+        assert!(prepare(&svg("<text font-family='\u{e9}'>Hello</text>")).is_ok());
+    }
+
     #[test]
     fn preparation_exposes_viewer_dimensions_without_a_raster() {
         let prepared = prepare(&svg("<text x='2' y='30'>Hello</text>")).unwrap();
