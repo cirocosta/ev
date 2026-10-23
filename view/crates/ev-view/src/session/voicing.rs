@@ -186,16 +186,20 @@ impl SessionView {
             }
             return;
         }
-        let again = super::Confirm::Run(crate::commands::Command::Voice);
+        let again = super::Confirm::Run {
+            command: crate::commands::Command::Voice,
+            value: None,
+            composer: false,
+        };
         match self.takes() {
-            Some(who) if self.confirm != Some(again) => {
+            Some(who) if self.confirm.as_ref() != Some(&again) => {
                 self.confirm = Some(again);
                 self.notice = Some(super::steering::has_control(
                     who,
                     &crate::shortcuts::hints::takeover(
                         "app.voice",
                         "start voice",
-                        "Run /voice again",
+                        "Use Voice again",
                         cx,
                     ),
                 ));

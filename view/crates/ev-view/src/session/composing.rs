@@ -13,10 +13,14 @@ use crate::editor::{Editor, EditorEvent};
 use crate::review;
 /// What a second Enter does while another client has control: take
 /// control and send, or take control and run a command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Confirm {
     Send,
-    Run(Command),
+    Run {
+        command: Command,
+        value: Option<String>,
+        composer: bool,
+    },
 }
 
 /// The commands that match the box, while it holds a command.
@@ -166,7 +170,11 @@ impl SessionView {
             }) = items.get(self.slash.at)
                 && take
             {
-                self.confirm = Some(Confirm::Run(*command));
+                self.confirm = Some(Confirm::Run {
+                    command: *command,
+                    value: None,
+                    composer: true,
+                });
             }
             self.slash_key(EditorEvent::Send, cx);
             return;
@@ -495,8 +503,13 @@ impl SessionView {
         ) || starts_voice;
         let takes = self.takes().filter(|_| needs_control);
         let claim = takes.is_some();
+        let confirmation = Confirm::Run {
+            command,
+            value: value.clone(),
+            composer: draft.is_some(),
+        };
         if let Some(who) = takes
-            && self.confirm != Some(Confirm::Run(command))
+            && self.confirm.as_ref() != Some(&confirmation)
         {
             let again = match &value {
                 Some(value) => format!("{} {value}", command.name()),
@@ -505,7 +518,7 @@ impl SessionView {
             if draft.is_some() {
                 self.set_box(&again, cx);
             }
-            self.confirm = Some(Confirm::Run(command));
+            self.confirm = Some(confirmation);
             let what = match command {
                 Command::Close => "close the session",
                 Command::Goal => "change the goal",
@@ -1234,7 +1247,14 @@ mod tests {
             );
             view.steering.controller = "terminal".into();
             view.command(Command::Plan, None, cx);
-            assert_eq!(view.confirm, Some(Confirm::Run(Command::Plan)));
+            assert_eq!(
+                view.confirm,
+                Some(Confirm::Run {
+                    command: Command::Plan,
+                    value: None,
+                    composer: true,
+                })
+            );
             assert!(view.notice.as_deref().unwrap().contains("Plan mode"));
             assert_eq!(view.editor.read(cx).text(), "/plan");
             assert_eq!(view.sending, []);
