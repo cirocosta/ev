@@ -342,7 +342,14 @@ impl Render for Review {
             *handle = handle.clone().tab_stop(enabled);
         }
         div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(theme::fade(theme::ground(), 0.85))
-            .child(div().id("archive-review").track_focus(&self.focus).capture_key_down(cx.listener(Self::key))
+            .child(div().id("archive-review").debug_selector(|| "archive-review".into()).track_focus(&self.focus).capture_key_down(cx.listener(Self::key))
+                .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    if event.button == gpui::MouseButton::Left {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if !this.working() { cx.emit(ReviewEvent::Cancel); }
+                    }
+                }))
                 .capture_action(cx.listener(|this, _: &crate::editor::Send, window, cx| { this.enter(false, window, cx); cx.stop_propagation(); }))
                 .capture_action(cx.listener(|this, _: &crate::editor::Queue, window, cx| { this.enter(true, window, cx); cx.stop_propagation(); }))
                 .capture_action(cx.listener(|this, _: &crate::editor::Interrupt, _, cx| { if !this.working() { cx.emit(ReviewEvent::Cancel); } cx.stop_propagation(); }))
@@ -406,6 +413,51 @@ fn normalized_labels(existing: &[String], input: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use gpui::{Keystroke, TestAppContext};
+
+    #[gpui::test]
+    fn outside_click_cancels_unless_archiving(cx: &mut TestAppContext) {
+        struct Host(Entity<Review>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        let view = cx.new(|cx| Review::new("Chat", "Draft", None, 1, cx));
+        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
+        let cancellations = std::rc::Rc::new(std::cell::Cell::new(0));
+        let observed = cancellations.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if matches!(event, ReviewEvent::Cancel) {
+                    observed.set(observed.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let inside =
+            cx.debug_bounds("archive-review").unwrap().origin + gpui::point(px(10.), px(10.));
+        cx.simulate_click(inside, gpui::Modifiers::default());
+        assert_eq!(cancellations.get(), 0, "inside clicks keep the review open");
+        let outside = gpui::point(px(1.), px(1.));
+        cx.simulate_click(outside, gpui::Modifiers::default());
+        assert_eq!(cancellations.get(), 1);
+        view.update(cx, |v, cx| {
+            v.dirty = true;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_click(outside, gpui::Modifiers::default());
+        assert_eq!(cancellations.get(), 2, "discard confirmation cancels too");
+        view.update(cx, Review::submit);
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_click(outside, gpui::Modifiers::default());
+        assert_eq!(
+            cancellations.get(),
+            2,
+            "in-flight archive cannot be dismissed"
+        );
+    }
 
     #[gpui::test]
     fn learning_and_labels_remain_editable_until_approval(cx: &mut TestAppContext) {

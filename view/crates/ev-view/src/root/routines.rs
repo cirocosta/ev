@@ -446,6 +446,7 @@ impl Root {
     /// next listing says so.
     fn editor_done(&mut self, done: EditorDone, cx: &mut Context<Self>) {
         self.editing = None;
+        self.restore_workflow_focus(cx);
         if let Ok(machines) = &mut self.machines {
             match done {
                 EditorDone::Saved(machine, routine) => {
@@ -465,6 +466,19 @@ impl Root {
             }
         }
         cx.notify();
+    }
+
+    fn restore_workflow_focus(&mut self, cx: &mut Context<Self>) {
+        if self.page.is_none() && self.session.is_some() {
+            self.focus_composer(cx);
+        } else {
+            let focus = self.focus.clone();
+            cx.defer(move |cx| {
+                if let Some(window) = cx.active_window() {
+                    let _ = window.update(cx, |_, window, _| window.focus(&focus));
+                }
+            });
+        }
     }
 
     /// Turns a routine on or off on its machine, showing it at once.
@@ -579,6 +593,58 @@ fn icon_button(
 #[cfg(test)]
 mod workflow_tests {
     use super::*;
+
+    #[gpui::test]
+    fn closing_workflow_without_a_session_restores_root_focus(cx: &mut gpui::TestAppContext) {
+        assert_workflow_close_restores_root_focus(cx, false);
+    }
+
+    #[gpui::test]
+    fn closing_workflow_over_a_page_restores_root_focus(cx: &mut gpui::TestAppContext) {
+        assert_workflow_close_restores_root_focus(cx, true);
+    }
+
+    fn assert_workflow_close_restores_root_focus(cx: &mut gpui::TestAppContext, page: bool) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let root = Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            window.activate_window();
+            root
+        });
+        if page {
+            root.update(cx, Root::show_projects);
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            root.update(cx, |root, cx| root.open_editor(None, window, cx));
+        });
+        cx.run_until_parked();
+        let editor_focus = cx.update(|window, cx| {
+            assert!(!root.read(cx).focus.is_focused(window));
+            window.focused(cx).expect("workflow editor takes focus")
+        });
+        root.update(cx, |root, cx| {
+            assert!(root.session.is_none());
+            assert_eq!(root.page.is_some(), page);
+            assert!(root.editing.is_some());
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_click(gpui::point(px(1.), px(1.)), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let root = root.read(cx);
+            assert!(root.editing.is_none());
+            assert_eq!(root.page.is_some(), page);
+            assert!(root.focus.is_focused(window));
+            assert!(!editor_focus.is_focused(window));
+        });
+    }
 
     #[test]
     fn source_links_require_valid_https_without_credentials() {

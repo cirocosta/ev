@@ -633,6 +633,8 @@ impl Render for RoutineEditor {
         };
         let dialog = div()
             .id("routine-editor")
+            .debug_selector(|| "routine-editor".into())
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .occlude()
             .track_focus(&self.focus)
             .w(px(580.))
@@ -708,6 +710,17 @@ impl Render for RoutineEditor {
                 .items_center()
                 .justify_center()
                 .bg(backdrop())
+                .occlude()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|editor, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if !matches!(editor.busy, Busy::Saving | Busy::Removing) {
+                            cx.emit(EditorDone::Closed);
+                        }
+                    }),
+                )
                 .child(dialog),
         )
         .with_priority(4)
@@ -1434,6 +1447,42 @@ mod tests {
         assert_eq!(restored.shape, Shape::Once);
         assert_eq!(restored.schedule(&text), schedule);
         assert!(schedule.cron.is_empty() && schedule.every.is_empty());
+    }
+
+    #[gpui::test]
+    fn outside_click_cancels_unless_saving_or_removing(cx: &mut gpui::TestAppContext) {
+        struct Host(Entity<RoutineEditor>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        let view = cx.new(|cx| RoutineEditor::new(None, vec![], vec![], cx));
+        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
+        let closed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let observed = closed.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if matches!(event, EditorDone::Closed) {
+                    observed.set(observed.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let inside =
+            cx.debug_bounds("routine-editor").unwrap().origin + gpui::point(px(10.), px(10.));
+        cx.simulate_click(inside, gpui::Modifiers::default());
+        assert_eq!(closed.get(), 0, "inside clicks keep the editor open");
+        for (busy, expected) in [(Busy::Saving, 0), (Busy::Removing, 0), (Busy::Idle, 1)] {
+            view.update(cx, |view, cx| {
+                view.busy = busy;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.simulate_click(gpui::point(px(1.), px(1.)), gpui::Modifiers::default());
+            assert_eq!(closed.get(), expected);
+        }
     }
 
     #[gpui::test]

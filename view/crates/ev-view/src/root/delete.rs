@@ -372,6 +372,7 @@ impl Root {
             }));
         let dialog = div()
             .id("delete-dialog")
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .occlude()
             .w(px(440.))
             .flex()
@@ -393,6 +394,17 @@ impl Root {
                     .items_center()
                     .justify_center()
                     .bg(backdrop())
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|root, _, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            if root.deletion.as_ref().is_some_and(|plan| !plan.running) {
+                                root.deletion = None;
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .occlude()
                     .child(dialog),
             )

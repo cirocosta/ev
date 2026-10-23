@@ -779,6 +779,8 @@ impl SessionView {
                 }
             })
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
                 close.update(cx, |v, cx| v.close_preview(window, cx));
             })
             .child(picture)
