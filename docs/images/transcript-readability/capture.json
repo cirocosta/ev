@@ -1,0 +1,79 @@
+{
+  "purpose": "Native screenshots of the transcript readability change. All displayed content and tool outcomes are synthetic fixture data, not verification results.",
+  "captured_at": "2026-10-23T10:41:03.976551+00:00",
+  "base_commit": "8901406b2e6ffed99a49dd633bc39243c9f91a4b",
+  "source_commit": "f5c2611408030e7f7ae00d2194febb932e7c02c8",
+  "build": "f5c2611",
+  "build_command": "GOBIN=/tmp/ev-readability/bin CARGO_TARGET_DIR=/tmp/ev-sound.C5Gphh/target make install",
+  "binary": "/tmp/ev-readability/bin/ev-view",
+  "binary_sha256": "8bf650927a07746c4080098c807d61bfa64bb9c0273143d19352f030bba0f7ac",
+  "fixture": "fixture.jsonl",
+  "fixture_sha256": "0120ca4a949dc60e5808ff2d1e4c2724009984f4b33260e7efc02ea127f8af2e",
+  "environment": {
+    "HOME": "/tmp/ev-readability/user",
+    "EV_HOME": "/tmp/ev-readability/home",
+    "EV_STATE": "/tmp/ev-readability/state",
+    "EV_ROUTINES": "off"
+  },
+  "server_command": "/tmp/ev-readability/bin/ev serve --tailscale=false",
+  "viewer_command": "/tmp/ev-readability/bin/ev-view open --local 00000000000000000000000000000720",
+  "capture": "Exact scratch PID activated with AXFrontmost and AXRaise, then captured with screencapture -x -o -l WINDOW_ID. No crops, compositing, or retouching. Images are at 2x display scale.",
+  "captures": [
+    {
+      "file": "light.png",
+      "sha256": "5c5df53337002b16c41210656726bfa8df21fbc225815f96677f0c10a2ea5ef4",
+      "theme": "light",
+      "logical_window_bounds": {
+        "Height": 850,
+        "Width": 1100,
+        "X": 36,
+        "Y": 41
+      },
+      "window_id": 269104,
+      "pid": 97703,
+      "expanded_activity": false
+    },
+    {
+      "file": "dark.png",
+      "sha256": "dfd42f8e72b9f85512d5f75e6bfcf713f8022799b5fc8bce48259ff68300dfb1",
+      "theme": "dark",
+      "logical_window_bounds": {
+        "Height": 850,
+        "Width": 1100,
+        "X": 36,
+        "Y": 41
+      },
+      "window_id": 269119,
+      "pid": 97866,
+      "expanded_activity": false
+    },
+    {
+      "file": "narrow.png",
+      "sha256": "e0a3d1cad128622d8b065730be3d6023f542631d8c72d93b96186ab90664195b",
+      "theme": "light",
+      "logical_window_bounds": {
+        "Height": 850,
+        "Width": 620,
+        "X": 36,
+        "Y": 41
+      },
+      "window_id": 269104,
+      "pid": 97703,
+      "expanded_activity": false
+    },
+    {
+      "file": "expanded.png",
+      "sha256": "211ed2e960e4a26320418cdf8fdfd5b1bad3abf8c9e09d7f31409ea957d4ea08",
+      "theme": "light",
+      "logical_window_bounds": {
+        "Height": 850,
+        "Width": 1100,
+        "X": 36,
+        "Y": 41
+      },
+      "window_id": 269104,
+      "pid": 97703,
+      "expanded_activity": true
+    }
+  ]
+}
