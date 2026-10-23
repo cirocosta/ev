@@ -4,7 +4,7 @@ import "github.com/cirocosta/ev/internal/nativefile"
 
 // Image reads encoded raster bytes from the session workspace without control.
 func (s *Session) Image(path string) ([]byte, error) {
-	if err := s.verifyWorkspace(); err != nil {
+	if err := s.executableWorkspace(); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()

@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cirocosta/ev/internal/agent"
 	"github.com/cirocosta/ev/internal/browser"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/llm"
@@ -100,9 +101,11 @@ type Session struct {
 
 // Info summarizes a session for listings.
 type Info struct {
-	Archive *event.Archive `json:"archive,omitzero"`
-	General bool           `json:"general,omitzero"`
-	Fork    *event.Fork    `json:"fork,omitzero"`
+	Aside        *event.Aside   `json:"aside,omitzero"`
+	AsideClosing bool           `json:"aside_closing,omitzero"`
+	Archive      *event.Archive `json:"archive,omitzero"`
+	General      bool           `json:"general,omitzero"`
+	Fork         *event.Fork    `json:"fork,omitzero"`
 	// Workspace is the immutable managed intent; Provisioning is folded progress.
 	Discovery    *event.DiscoveryContext `json:"discovery,omitzero"`
 	Workspace    *event.WorkspaceIntent  `json:"workspace,omitzero"`
@@ -211,6 +214,7 @@ func newSession(
 	env []string,
 	parent *event.Parent,
 	project string,
+	restricted ...bool,
 ) *Session {
 	shells := shell.New(env)
 	shells.Changed = deps.touch
@@ -222,17 +226,11 @@ func newSession(
 	if deps.Subagents != nil && parent == nil {
 		subagents = &delegator{s: s, transport: deps.Subagents}
 	}
-	tools := tool.New(cwd, shells, subagents)
-	// a child session has no reader to answer questions.
-	if parent == nil {
-		tools = tools.Asking()
+	var tools *tool.Set
+	if len(restricted) == 0 || !restricted[0] {
+		tools, project = s.makeTools(cwd, shells, subagents, parent, project, deps)
 	}
-	if deps.Memory != nil {
-		tools = tools.Remembering(deps.Memory)
-		if project == "" {
-			project = deps.Memory.Project(cwd)
-		}
-	}
+
 	*s = Session{
 		followCtx: s.followCtx, followCancel: s.followCancel, changed: s.changed,
 		deps:    deps,
@@ -254,6 +252,7 @@ func (s *Session) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	info := Info{
+		Aside: s.state.Session.Aside, AsideClosing: s.state.AsideClosing,
 		ID:         s.state.Session.ID,
 		Fork:       s.state.Session.Fork,
 		Cwd:        s.state.Session.Cwd,
@@ -356,12 +355,24 @@ func (s *Session) pendingApprovalLocked() *PendingApproval {
 
 // Claim makes client the controller of the session.
 func (s *Session) Claim(client string) {
+	_ = s.TryClaim(client)
+}
+
+// TryClaim refuses new control claims after accepted aside close intent.
+func (s *Session) TryClaim(client string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.state.AsideClosing {
+		return ErrClosed
+	}
 	s.claimLocked(client)
+	return nil
 }
 
 func (s *Session) claimLocked(client string) {
+	if s.state.AsideClosing {
+		return
+	}
 	s.controller = client
 	s.broadcastLocked(event.Event{
 		Time: time.Now(), Type: event.TypeControl, Control: &event.Control{Client: client},
@@ -451,12 +462,19 @@ func (s *Session) prepare(input event.Input) (event.Input, error) {
 // Configure switches the provider, model, or effort from the next turn
 // on. A change to the current settings records nothing.
 func (s *Session) Configure(client string, change event.Change) error {
+	expected, err := s.checkAsideSettings(client, change)
+	if err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.actionLocked(client); err != nil {
 		return err
 	}
 	current := s.state.Session.Settings
+	if expected != nil && current != *expected {
+		return ErrBusy
+	}
 	if change.Provider == current.Provider {
 		change.Provider = ""
 	}
@@ -590,7 +608,7 @@ func (s *Session) Discard(client, inputID string) error {
 func (s *Session) Interrupt(client, turn string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.actionLocked(client); err != nil {
+	if err := s.interruptActionLocked(client); err != nil {
 		return err
 	}
 	if s.state.Turn == turn {
@@ -663,7 +681,7 @@ func (s *Session) actionLocked(client string) error {
 	switch {
 	case s.broken != nil:
 		return s.broken
-	case s.closing || s.state.Closed:
+	case s.closing || s.state.Closed || s.state.AsideClosing:
 		return ErrClosed
 	case s.controller == "":
 		s.claimLocked(client)
@@ -678,6 +696,12 @@ func (s *Session) actionLocked(client string) error {
 // processes, and records the end.
 // A broken session can still be closed, which stops its processes.
 func (s *Session) Close(client string) error {
+	s.mu.Lock()
+	aside := s.state.Session.Aside != nil
+	s.mu.Unlock()
+	if aside {
+		return s.CloseAside(client)
+	}
 	s.mu.Lock()
 	if s.state.Closed {
 		s.mu.Unlock()
@@ -819,7 +843,7 @@ func notable(kind string) bool {
 
 func durable(kind string) bool {
 	switch kind {
-	case event.TypeArchive,
+	case event.TypeAsideClose, event.TypeArchive,
 		event.TypeCompact,
 		event.TypePlanning,
 		event.TypeFileEdit,
@@ -942,5 +966,78 @@ func (s *Session) validateInputLocked(input *event.Input) error {
 		return errors.New("compaction recovery cannot carry attachments, review or voice input")
 	}
 	input.Text = "Continue from where you stopped."
+	return nil
+}
+
+func (s *Session) checkAsideSettings(client string, change event.Change) (*event.Settings, error) {
+	s.mu.Lock()
+	if s.state.Session.Aside == nil {
+		s.mu.Unlock()
+		return nil, nil
+	}
+	if err := s.actionLocked(client); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	current := s.state.Session.Settings
+	s.mu.Unlock()
+	settings := current
+	if change.Provider != "" {
+		settings.Provider = change.Provider
+	}
+	if change.Model != "" {
+		settings.Model = change.Model
+	}
+	if change.Effort != "" {
+		settings.Effort = change.Effort
+	}
+	if s.deps.Runtime == nil {
+		return nil, errors.New("asides require a native provider")
+	}
+	runtime, err := s.deps.Runtime(settings)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := runtime.(agent.SideQuestioner); !ok {
+		return nil, errors.New("asides require a native provider")
+	}
+	return &current, nil
+}
+
+func (s *Session) makeTools(
+	cwd string,
+	shells *shell.Manager,
+	subagents tool.Subagents,
+	parent *event.Parent,
+	project string,
+	deps *Deps,
+) (*tool.Set, string) {
+	tools := tool.New(cwd, shells, subagents)
+	// a child session has no reader to answer questions.
+	if parent == nil {
+		tools = tools.Asking()
+	}
+	if deps.Memory != nil {
+		tools = tools.Remembering(deps.Memory)
+		if project == "" {
+			project = deps.Memory.Project(cwd)
+		}
+	}
+	return tools, project
+}
+
+func (s *Session) interruptActionLocked(client string) error {
+	if !s.state.AsideClosing {
+		return s.actionLocked(client)
+	}
+	if s.broken != nil {
+		return s.broken
+	}
+	if s.state.Closed {
+		return ErrClosed
+	}
+	if s.controller != "" && s.controller != client {
+		return ErrNotController
+	}
 	return nil
 }

@@ -14,6 +14,9 @@ func (m *Manager) Archive(ctx context.Context, id, client string, keepWorkspace,
 	if err != nil {
 		return err
 	}
+	if s.Info().Aside != nil {
+		return s.CloseAside(client)
+	}
 	a, err := m.beginArchive(ctx, id, s, keepWorkspace)
 	if err != nil {
 		return err

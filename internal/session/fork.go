@@ -350,6 +350,7 @@ func (m *Manager) existingFork(source, target string, seq uint64) (*Session, boo
 		return nil, true, err
 	}
 	if len(existing) == 0 || existing[0].Session == nil || existing[0].Session.Fork == nil ||
+		existing[0].Session.Aside != nil ||
 		*existing[0].Session.Fork != (event.Fork{Session: source, Seq: seq}) {
 		return nil, true, invalid{errors.New("target belongs to a different request")}
 	}
@@ -366,13 +367,10 @@ func (m *Manager) prepareFork(sourceID, targetID string, seq uint64) ([]event.Ev
 	if slices.ContainsFunc(source, func(e event.Event) bool { return e.Type == event.TypeDelete }) {
 		return nil, ErrClosed
 	}
-	if len(source) > 0 && source[0].Session != nil {
-		if info, err := os.Stat(source[0].Session.Cwd); err != nil || !info.IsDir() {
-			return nil, invalid{
-				errors.New("fork workspace is unavailable; retain the archived history instead"),
-			}
-		}
+	if err := checkForkWorkspace(source); err != nil {
+		return nil, err
 	}
+
 	events, err := event.ForkEvents(source, targetID, seq)
 	if err != nil {
 		return nil, invalid{err}
@@ -426,4 +424,22 @@ func sweepForkStages(dir string) {
 	for _, stage := range stages {
 		_ = os.RemoveAll(stage)
 	}
+}
+
+func checkForkWorkspace(source []event.Event) error {
+	if len(source) > 0 && source[0].Session != nil {
+		if source[0].Session.Aside != nil {
+			return invalid{
+				errors.New(
+					"forking an aside requires an explicit executable workspace; create a new normal session",
+				),
+			}
+		}
+		if info, err := os.Stat(source[0].Session.Cwd); err != nil || !info.IsDir() {
+			return invalid{
+				errors.New("fork workspace is unavailable; retain the archived history instead"),
+			}
+		}
+	}
+	return nil
 }

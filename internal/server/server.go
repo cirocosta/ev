@@ -280,6 +280,8 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/project-sessions", h.createProject)
 	mux.HandleFunc("POST /v1/sessions", h.create)
 	mux.HandleFunc("POST /v1/sessions/{id}/fork", h.fork)
+	mux.HandleFunc("POST /v1/sessions/{id}/aside", h.aside)
+	mux.HandleFunc("POST /v1/sessions/{id}/aside-close", h.closeAside)
 	mux.HandleFunc("POST /v1/sessions/{id}/side-question", h.sideQuestion)
 	mux.HandleFunc("GET /v1/sessions", h.list)
 	mux.HandleFunc("GET /v1/sessions/{id}/events", h.events)
@@ -389,6 +391,7 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 		"session-archive",
 		"session-delete",
 		"session-fork",
+		"recorded-asides",
 		"side-questions",
 		"workspace-files",
 		"mcp",
@@ -699,8 +702,7 @@ func (h *handler) answer(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) claim(w http.ResponseWriter, r *http.Request) {
 	if s, client, ok := h.target(w, r, nil); ok {
-		s.Claim(client)
-		reply(w, struct{}{})
+		done(w, s.TryClaim(client))
 	}
 }
 

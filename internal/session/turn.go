@@ -20,7 +20,7 @@ var errRestarted = errors.New("the server restarted during this turn")
 // turn runs on its own goroutine.
 func (s *Session) startTurnLocked() {
 	queue := s.state.Queue()
-	if s.state.Paused != "" || s.closing || s.broken != nil || s.saving ||
+	if s.state.AsideClosing || s.state.Paused != "" || s.closing || s.broken != nil || s.saving ||
 		(len(queue) == 0 && !s.state.DelegationPending()) {
 		return
 	}
@@ -33,17 +33,7 @@ func (s *Session) startTurnLocked() {
 		_ = s.discardLocked("no turn could start: " + err.Error())
 		return
 	}
-	// voice and memory are context, so they come before the input or result.
-	_ = s.voiceContextLocked()
-	if len(queue) > 0 {
-		_ = s.recallLocked(queue[0].Text, false)
-		err = s.deliverLocked(queue[0])
-		if err == nil {
-			_, err = s.deliverDelegationsLocked(true)
-		}
-	} else {
-		_, err = s.deliverDelegationsLocked(false)
-	}
+	err = s.deliverTurnLocked(queue)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	s.turns.Add(1)
@@ -68,6 +58,11 @@ func (s *Session) runTurn(ctx context.Context, id string, err error) {
 	s.cancel = nil
 	// a failed append marks the session broken; nothing more can be recorded.
 	_ = s.endTurnLocked(id, usage, err)
+	if s.state.Session.Aside != nil {
+		_ = s.finishAsideLocked()
+		s.startTurnLocked()
+		return
+	}
 	s.startTurnLocked()
 	s.afterTurnLocked()
 }
@@ -94,6 +89,9 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 	runtime, err := s.deps.Runtime(settings)
 	if err != nil {
 		return usage, err
+	}
+	if info.Aside != nil {
+		return s.runAside(ctx, runtime, info, id)
 	}
 	tools, closeTools := s.turnTools(info)
 	defer closeTools()
@@ -476,4 +474,24 @@ func (t *turn) Compaction(progress event.CompactionProgress) {
 		Time: time.Now(), Type: event.TypeStatus,
 		Status: &event.Status{Activity: "compacting", Compaction: &progress},
 	})
+}
+
+func (s *Session) deliverTurnLocked(queue []event.Input) error {
+	if s.state.Session.Aside != nil {
+		if len(queue) == 0 {
+			return nil
+		}
+		return s.deliverLocked(queue[0])
+	}
+	_ = s.voiceContextLocked()
+	if len(queue) == 0 {
+		_, err := s.deliverDelegationsLocked(false)
+		return err
+	}
+	_ = s.recallLocked(queue[0].Text, false)
+	if err := s.deliverLocked(queue[0]); err != nil {
+		return err
+	}
+	_, err := s.deliverDelegationsLocked(true)
+	return err
 }

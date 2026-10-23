@@ -79,6 +79,9 @@ func (m *Manager) describe(id string) (Info, error) {
 	if err := peekPrefix(file, &info); err != nil {
 		return Info{}, err
 	}
+	if err := m.describeAside(id, &info); err != nil {
+		return Info{}, err
+	}
 	if t := tail.meta.Title; t != nil {
 		info.Title = t.Text
 	}
@@ -222,6 +225,7 @@ func (info *Info) header(e event.Event) {
 		info.Cwd = e.Session.Cwd
 		info.General = e.Session.General
 		info.Fork = e.Session.Fork
+		info.Aside = e.Session.Aside
 		info.Parent = e.Session.Parent
 		info.Routine = e.Session.Routine
 		info.Model, info.Effort = e.Session.Settings.Model, e.Session.Settings.Effort
@@ -248,4 +252,22 @@ func (tail *logTail) readArchive(kind string, line []byte) {
 	if json.Unmarshal(line, &e) == nil && e.Archive != nil && !e.Time.IsZero() {
 		tail.archive = copyArchive(e.Archive)
 	}
+}
+
+func (m *Manager) describeAside(id string, info *Info) error {
+	if info.Aside == nil {
+		return nil
+	}
+	events, err := m.forkCapture(id)
+	if err != nil {
+		return err
+	}
+	var state event.State
+	for _, e := range events {
+		if err := state.Apply(e); err != nil {
+			return err
+		}
+	}
+	info.AsideClosing = state.AsideClosing
+	return nil
 }

@@ -15,6 +15,10 @@ import (
 // It reads the files after it lets go of the session.
 func (s *Session) Changes() []event.FileChange {
 	s.mu.Lock()
+	if s.state.Session.Aside != nil {
+		s.mu.Unlock()
+		return nil
+	}
 	files := touchedFiles(s.events)
 	s.mu.Unlock()
 	changes := make([]event.FileChange, 0, len(files))

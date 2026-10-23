@@ -39,7 +39,7 @@ func (s *Session) FileStatus(path string) (DirectoryStatus, error) {
 }
 
 func (s *Session) browseRoot() (string, error) {
-	if err := s.verifyWorkspace(); err != nil {
+	if err := s.executableWorkspace(); err != nil {
 		return "", err
 	}
 	s.mu.Lock()

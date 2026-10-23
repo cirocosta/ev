@@ -91,6 +91,8 @@ func (s *Session) beginSide(cancel context.CancelFunc) (llm.Request, event.Sessi
 
 func (s *Session) sideAvailableLocked() error {
 	switch {
+	case s.state.Session.Aside != nil:
+		return errors.New("send a normal input to continue this recorded aside")
 	case s.broken != nil:
 		return s.broken
 	case s.closing || s.state.Closed:

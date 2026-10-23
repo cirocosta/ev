@@ -218,6 +218,8 @@ impl Event {
 /// The first event of a log.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Session {
+    #[serde(default)]
+    pub aside: Option<Aside>,
     /// The server allocated this project-free chat's directory.
     #[serde(default)]
     pub general: bool,
@@ -1530,3 +1532,15 @@ pub struct PlanningState {
     pub enabled: bool,
     pub path: String,
 }
+
+/// Immutable tool-free execution policy and creation identity.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Aside {
+    #[serde(default)]
+    pub policy_version: u32,
+    pub policy: String,
+    pub request_hash: String,
+    pub display_cwd: String,
+}
+
+pub const TYPE_ASIDE_CLOSE: &str = "aside.close";

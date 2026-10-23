@@ -21,13 +21,14 @@ type attachment struct {
 	id     string
 	prompt string
 
-	state      event.State
-	view       *term.View
-	replay     []event.Event
-	live       bool
-	controller string
-	activity   string
-	dots       int
+	lastMessage uint64
+	state       event.State
+	view        *term.View
+	replay      []event.Event
+	live        bool
+	controller  string
+	activity    string
+	dots        int
 	// sending holds input posted but not yet in the log, by id.
 	sending map[string]string
 	replies replies
@@ -86,11 +87,10 @@ func (s *attachment) connection(up bool) {
 }
 
 func (s *attachment) onEvent(e event.Event) error {
-	if e.Seq != 0 {
-		if err := s.state.Apply(e); err != nil {
-			return err
-		}
+	if err := s.foldEvent(e); err != nil {
+		return err
 	}
+
 	if !s.live {
 		if e.Type == event.TypeLive {
 			s.goLive(e.Live)
@@ -179,6 +179,9 @@ func header(id, machine string, info event.Session) string {
 			text += " on " + p.Machine
 		}
 		text += " | "
+	}
+	if info.Aside != nil {
+		text += "tool-free aside | "
 	}
 	settings := info.Settings
 	model := settings.Model
@@ -379,4 +382,17 @@ func (s *attachment) interrupt() {
 		turn := s.state.Turn
 		s.async(func() error { return s.ui.target.client.Interrupt(s.ctx, s.id, turn) }, s.report)
 	}
+}
+
+func (s *attachment) foldEvent(e event.Event) error {
+	if e.Seq == 0 {
+		return nil
+	}
+	if err := s.state.Apply(e); err != nil {
+		return err
+	}
+	if e.Type == event.TypeMessage {
+		s.lastMessage = e.Seq
+	}
+	return nil
 }

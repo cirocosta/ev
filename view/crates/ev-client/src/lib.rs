@@ -192,6 +192,12 @@ pub struct Archive {
 /// One entry of `GET /v1/sessions`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionInfo {
+    #[serde(default)]
+    pub fork: Option<ev_protocol::Fork>,
+    #[serde(default)]
+    pub aside: Option<ev_protocol::Aside>,
+    #[serde(default)]
+    pub aside_closing: bool,
     /// A project-free chat with a server-allocated working directory.
     #[serde(default)]
     pub general: bool,
@@ -774,6 +780,31 @@ impl Client {
         self.send(
             &format!("/v1/sessions/{}/fork", escape(source)),
             &Body { id, seq },
+        )
+    }
+
+    /// Creates a journaled, tool-free conversation with a fixed reference boundary.
+    pub fn aside(
+        &self,
+        source: &str,
+        id: &str,
+        seq: u64,
+        input_id: &str,
+        question: &str,
+    ) -> Result<SessionInfo, Error> {
+        self.send(
+            &format!("/v1/sessions/{}/aside", escape(source)),
+            &serde_json::json!({
+                "id":id,"seq":seq,"input":{"id":input_id,"mode":"queue","text":question}
+            }),
+        )
+    }
+
+    /// Accepts durable close-after-turn intent, without cancelling the answer.
+    pub fn close_aside(&self, session: &str) -> Result<SessionInfo, Error> {
+        self.send(
+            &format!("/v1/sessions/{}/aside-close", escape(session)),
+            &serde_json::json!({}),
         )
     }
 

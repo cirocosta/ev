@@ -146,6 +146,7 @@ type Edited struct {
 
 // Session starts a log.
 type Session struct {
+	Aside   *Aside `json:"aside,omitzero"`
 	General bool   `json:"general,omitzero"`
 	Fork    *Fork  `json:"fork,omitzero"`
 	ID      string `json:"id"`

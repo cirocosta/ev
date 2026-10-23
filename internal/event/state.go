@@ -17,9 +17,10 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
-	Archive *Archive
-	Delete  *DeleteIntent
-	Session Session
+	AsideClosing bool
+	Archive      *Archive
+	Delete       *DeleteIntent
+	Session      Session
 	// Created is the time of the immutable session event.
 	Created     time.Time
 	Workspace   *WorkspaceState
@@ -67,6 +68,7 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
+	TypeAsideClose:     (*State).applyAsideClose,
 	TypeArchive:        (*State).applyArchive,
 	TypeDelete:         (*State).applyDelete,
 	TypeFileEdit:       (*State).applyFileEdit,
@@ -110,6 +112,10 @@ func (s *State) Apply(e Event) error {
 			"workspace provisioning incomplete; retry creation before submitting input",
 		)
 	}
+	if err := s.checkAsideEvent(e); err != nil {
+		return err
+	}
+
 	if s.Delete != nil {
 		return errors.New("session deletion is in progress")
 	}
@@ -475,22 +481,17 @@ func checkSession(info *Session) error {
 	if info == nil || info.ID == "" {
 		return fmt.Errorf("missing session")
 	}
+	if err := checkAsideHeader(info); err != nil {
+		return err
+	}
+
 	if info.General && (info.Parent != nil || info.Workspace != nil || info.Discovery != nil) {
 		return errors.New("general session cannot include a parent or managed workspace")
 	}
 	if err := info.Parent.Check(); err != nil {
 		return err
 	}
-	if info.Discovery != nil && info.Workspace != nil {
-		return errors.New("managed intent cannot include inherited discovery")
-	}
-	if info.Discovery != nil {
-		return info.Discovery.check(info.Cwd)
-	}
-	if info.Workspace != nil {
-		return info.Workspace.check(info)
-	}
-	return nil
+	return checkSessionBinding(info)
 }
 
 func (s *State) validDelegationMessage(m *Message) bool {
@@ -507,4 +508,41 @@ func (s *State) validDelegationMessage(m *Message) bool {
 func DelegationText(d DelegationState) string {
 	machine := cmp.Or(d.Machine, "this machine")
 	return fmt.Sprintf("Subagent %s on %s (%s):\n%s", d.Child, machine, d.Status, d.Text)
+}
+
+func (s *State) checkAsideEvent(e Event) error {
+	if s.AsideClosing &&
+		(e.Type == TypeInput || e.Type == TypeSettings || e.Type == TypeGoal || e.Type == TypeTurnStart) {
+		return errors.New("aside is closing")
+	}
+	if s.Session.Aside != nil {
+		switch e.Type {
+		case TypeGoal, TypeDelegation, TypeVoice, TypePlanning:
+			return errors.New("asides cannot run automation or tools")
+		}
+	}
+	return nil
+}
+
+func checkAsideHeader(info *Session) error {
+	if info.Aside != nil &&
+		(info.Cwd != "" || info.Discovery != nil || info.Workspace != nil || info.Parent != nil || info.General || info.Routine != nil || len(info.Skills) != 0 || info.Aside.Policy == "" || info.Aside.RequestHash == "" || info.Fork == nil) {
+		return errors.New(
+			"aside requires fixed policy and provenance without executable workspace or automation",
+		)
+	}
+	return nil
+}
+
+func checkSessionBinding(info *Session) error {
+	if info.Discovery != nil && info.Workspace != nil {
+		return errors.New("managed intent cannot include inherited discovery")
+	}
+	if info.Discovery != nil {
+		return info.Discovery.check(info.Cwd)
+	}
+	if info.Workspace != nil {
+		return info.Workspace.check(info)
+	}
+	return nil
 }
