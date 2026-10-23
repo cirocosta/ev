@@ -100,7 +100,7 @@ impl Diff {
 
 /// The diff the server recorded, numbered as the file's lines.
 pub fn from_facts(facts: &DiffFacts) -> Diff {
-    let mut lines = Vec::new();
+    let mut lines = Vec::with_capacity(facts_len(facts));
     // the line after the last hunk, in the old file.
     let mut next = 1;
     for hunk in &facts.hunks {
