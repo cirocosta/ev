@@ -1834,7 +1834,7 @@ mod tests {
             let reply = r#"{"api":7,"capabilities":["archive-review"]}"#;
             write!(
                 info,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
                 reply.len()
             )
             .unwrap();
