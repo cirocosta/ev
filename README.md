@@ -252,6 +252,22 @@ ev close --discard-workspace 3f2a  # explicitly discard local workspace work
 ev stop                    # stop the local server
 ```
 
+`ev sessions` includes history and child sessions by default. Select current
+work explicitly, without changing the sessions themselves:
+
+```sh
+ev sessions --status running,approval,question --top-level
+ev sessions --remote xps --status idle --top-level
+ev sessions --project app --status running
+```
+
+`--status` accepts `running`, `idle`, `approval`, `question`, `closed`, and
+`provisioning`, separated by commas. Repeating it uses the last value.
+`--top-level` hides subagents independently of status.
+Both combine with remote and project selection; an empty result still shows
+the table header. Session names prefer a manual title, then the automatic
+label, then the original prompt.
+
 `--permissions ask` asks before each command, write, and edit. The
 default, `full-access`, does not ask.
 
@@ -948,6 +964,11 @@ ev sessions                    # children show their parent in PARENT
 ev resume 9c0d11aa2b3c         # watch or steer a child; its id is in the result
 ```
 
+`ev machines` includes the discovered running-server build separately from
+availability. The native machine detail page also shows it and refreshes it
+with health updates; disconnected metadata is marked last-known. This is the
+server's build, not the version of the invoking CLI.
+
 The model can wait on a child's full session ID for up to a minute; the
 wait yields to steering input and does not stop the child. Esc in the
 parent pauses automatic result delivery, not the children. To stop a
@@ -1475,8 +1496,9 @@ its call. Flame graph adds the same time up by what ran.
 - One client controls a session at a time, and the last to take control
   wins. ev-view takes control only when you ask: when another client has
   it, the button reads "Take control and send", or a second Enter
-  confirms. A terminal that loses control says so, and Enter there takes
-  it back.
+  confirms. Control can remain assigned after that client disconnects;
+  "Control retained by …" describes ownership, not a connected observer.
+  A terminal that loses control says so, and Enter there takes it back.
 
 #### Edit a message in the built-in editor
 
@@ -1743,7 +1765,10 @@ such as `unable to find library -lxcb`, `-lxkbcommon`, or `-lxkbcommon-x11`
 mean they are missing. These prerequisites apply to `make view`,
 `make view-run`, and `make view-install`. On Linux, `make install` skips
 the viewer; run `make view-install` to add ev-view. The headless
-`ev-validate` helper needs Rust but none of these GUI prerequisites.
+`ev-validate` helper needs Rust and, with the default native Linux target,
+a C linker (Debian/Ubuntu's `build-essential`), but not the GUI libraries.
+See [headless build prerequisites](CONTRIBUTING.md#ev-view) for Go-only
+installation and resource-limited checks.
 
 ```sh
 make install               # on macOS, build and install ev-view, then ev
@@ -1753,8 +1778,17 @@ ev view ~/src/app          # another existing directory; no Git required
 ev view . --resume 3f2a    # explicitly resume a local session in this directory
 ev view open 3f2a          # start on a session (id prefix)
 ev view sessions           # list sessions of every machine
-ev view dump --live 3f2a   # print a session as text
+ev view dump --live 3f2a   # print a compact session summary as text
+ev view dump --full --live 3f2a  # export complete visible transcript text
+ev view dump --full session.jsonl  # the same export from a session log
 ```
+
+The default dump is compact and truncates long messages. `--full` preserves
+visible message and tool-result text, including newlines. It uses the same
+transcript fold, not raw model replay: private reasoning and recalled memory
+contents are excluded, and attachments are counted rather than exported.
+Visible tool output can contain secrets; this export is not a redactor.
+`ev view dump --help` explains the file and live forms.
 
 `ev view` starts the local server when none runs, then opens ev-view
 detached from the terminal. The local server lists the machines of your

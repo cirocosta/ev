@@ -14,7 +14,12 @@ func TestListingHelpAndUsage(t *testing.T) {
 			}
 			t.Run(command+arg, func(t *testing.T) {
 				var out, stderr strings.Builder
-				code := Run(context.Background(), []string{command, arg}, IO{Out: &out, Err: &stderr, Getenv: func(string) string { return "" }}, "test")
+				code := Run(
+					context.Background(),
+					[]string{command, arg},
+					IO{Out: &out, Err: &stderr, Getenv: func(string) string { return "" }},
+					"test",
+				)
 				want := 2
 				if arg == "-h" {
 					want = 0

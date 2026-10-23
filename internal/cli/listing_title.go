@@ -1,9 +1,10 @@
 package cli
 
 import (
-	"github.com/cirocosta/ev/internal/session"
 	"strings"
 	"unicode"
+
+	"github.com/cirocosta/ev/internal/session"
 )
 
 // displayTitle follows SessionInfo::display_title, including an explicit empty

@@ -28,7 +28,12 @@ func (s sessionSelection) validate() error {
 	}
 	for _, status := range strings.Split(s.statuses, ",") {
 		switch status {
-		case session.StatusIdle, session.StatusRunning, session.StatusApproval, session.StatusQuestion, session.StatusClosed, "provisioning":
+		case session.StatusIdle,
+			session.StatusRunning,
+			session.StatusApproval,
+			session.StatusQuestion,
+			session.StatusClosed,
+			"provisioning":
 		default:
 			return invalidSelection(s.statuses)
 		}
@@ -60,5 +65,11 @@ func (s sessionSelection) includes(status string) bool {
 }
 
 func invalidSelection(value string) error {
-	return &usageError{command: "sessions", message: fmt.Sprintf("invalid --status %q; use idle,running,approval,question,closed,provisioning", value)}
+	return &usageError{
+		command: "sessions",
+		message: fmt.Sprintf(
+			"invalid --status %q; use idle,running,approval,question,closed,provisioning",
+			value,
+		),
+	}
 }
