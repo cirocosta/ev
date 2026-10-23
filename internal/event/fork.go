@@ -101,6 +101,7 @@ func (b *forkBuilder) append(e Event) error {
 func retainForkEvent(e Event, removed map[string]bool) bool {
 	switch e.Type {
 	case TypeAsideClose,
+		TypeBugReport,
 		TypeObservation,
 		TypeCompanionExchange,
 		TypeCompanionBoundary,
