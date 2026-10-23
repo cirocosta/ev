@@ -298,6 +298,7 @@ impl SessionView {
     /// Puts the cursor in the message box, for a session just started.
     pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
         if self.files.visible {
+            self.focus_open_file(window, cx);
             return;
         }
         if self.changing.open {

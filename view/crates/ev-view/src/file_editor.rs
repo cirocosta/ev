@@ -240,6 +240,11 @@ impl FileEditor {
     }
 
     #[cfg(test)]
+    pub(crate) fn cursor_line(&self) -> usize {
+        self.buffer.row(self.cursor()) + 1
+    }
+
+    #[cfg(test)]
     pub fn footer_bounds(&self) -> Bounds<Pixels> {
         self.footer
     }

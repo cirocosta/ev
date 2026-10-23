@@ -229,7 +229,10 @@ impl Root {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .on_click(cx.listener(move |root, _, _, cx| root.select_tab(&select, cx)))
+            .on_click(cx.listener(move |root, _, _, cx| {
+                root.select_tab(&select, cx);
+                root.focus_composer(cx);
+            }))
             .tooltip(move |_, cx| cx.new(|_| TabHint(hint.clone())).into())
             .when(mark != crate::attention::Mark::Quiet, |tab| {
                 tab.child(crate::attention::dot(mark, None))
@@ -397,19 +400,27 @@ impl Root {
                 .or_else(|| position.checked_sub(1).and_then(|i| column.tabs.get(i)))
                 .cloned()
         });
+        let closes_selection = self.selected.as_ref().is_some_and(|selected| {
+            selected == key || self.workbench.owner_of(selected).as_ref() == Some(key)
+        });
         self.tabs.remove(index);
         self.workbench.detach(key);
         self.workbench.remove(key);
         self.tab_used.retain(|used| used != key);
-        if self.selected.as_ref() == Some(key) {
+        if closes_selection {
             self.selected = None;
             self.session = None;
             self.composer_focus = None;
             if let Some(neighbour) = neighbour {
                 self.select_tab(&neighbour, cx);
+            } else if let Some(visible) =
+                self.workbench.columns.iter().find_map(|c| c.active.clone())
+            {
+                self.select_tab(&visible, cx);
             } else {
                 self.select_neighbour(index, cx);
             }
+            self.focus_composer(cx);
         }
         // hidden local work still participates in quit and deletion safeguards.
         self.drop_hidden(None, cx);
