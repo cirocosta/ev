@@ -262,6 +262,12 @@ pub const SMALL: f32 = 13.;
 /// The widest a column of text grows, so lines stay easy to read.
 pub const MEASURE: f32 = 860.;
 
+/// the conversation and its controls share a shorter reading measure.
+pub const READING_MEASURE: f32 = 720.;
+
+/// activity labels sit below prose without shrinking their click targets.
+pub const ACTIVITY_TEXT: f32 = 12.;
+
 /// The bundled fonts, so text looks the same on every machine.
 pub const FONTS: [&[u8]; 6] = [
     include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf"),

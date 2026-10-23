@@ -5,7 +5,7 @@ use std::rc::Rc;
 use ev_protocol::{Entry, Item, Turn};
 use gpui::{
     AnyElement, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Styled,
-    Window, div, list, px,
+    Window, div, list, prelude::FluentBuilder, px,
 };
 
 use super::rows::{
@@ -121,10 +121,21 @@ impl SessionView {
             Row::Setup(_) | Row::SetupDetails(_) | Row::Note(_) | Row::Voice(..) => empty(),
         };
         let top = self.spacing(row, previous);
+        let framed = match row {
+            Row::Item(_, item) | Row::Nested(_, item) => matches!(
+                turn.items.get(item),
+                Some(Item::Tool(tool)) if tools::has_diff(&tool.call, tool.result.as_ref())
+            ),
+            _ => false,
+        };
         if let Row::Nested(..) = row {
-            return pad(nest(body, 2.), top);
+            return pad_activity(nest(body, 2.), top, framed);
         }
-        pad(body, top)
+        if self.activity_row(row) {
+            pad_activity(body, top, framed)
+        } else {
+            pad(body, top)
+        }
     }
 
     /// A file or a case of a test run, hung from a rule under its call's
@@ -160,7 +171,7 @@ impl SessionView {
             part: review::Part::Test(row.file, row.case),
         };
         let body = cards::hang(self.anchored(ix, spot, body, view));
-        pad(if row.nested { nest(body, 2.) } else { body }, 0.)
+        pad_activity(if row.nested { nest(body, 2.) } else { body }, 0., false)
     }
 
     /// A line of a call's diff, in the diff's box under the call.
@@ -192,7 +203,11 @@ impl SessionView {
                 })
             }
         };
-        pad(if row.nested { nest(body, 0.) } else { body }, 0.)
+        pad_activity(
+            if row.nested { nest(body, 0.) } else { body },
+            0.,
+            edge.first || edge.last,
+        )
     }
 
     /// A run of calls that starts at `key`, as one line.
@@ -588,6 +603,7 @@ impl SessionView {
         };
         let hung = border::single(
             div()
+                .debug_selector(|| "child-activity".into())
                 .ml(px(cards::DISCLOSURE_WIDTH + cards::MARK_CENTER))
                 .pl(px(cards::MARK_WIDTH - cards::MARK_CENTER + 4.))
                 .border_l_1()
@@ -596,32 +612,48 @@ impl SessionView {
                 .child(body),
         )
         .into_any_element();
-        pad(hung, 0.)
+        pad_activity(hung, 0., true)
     }
 
-    /// The space above a row: tight between tool calls, looser around
-    /// messages.
-    fn spacing(&self, row: Row, previous: Option<Row>) -> f32 {
-        let entries = &self.transcript.entries;
-        let quiet = |r: Option<Row>| match r {
-            Some(Row::Run(..) | Row::Nested(..) | Row::Child(..) | Row::Test(_) | Row::Diff(_)) => {
-                true
-            }
-            Some(Row::Item(e, i)) => matches!(
-                entries.get(e),
-                Some(Entry::Turn(t)) if matches!(t.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
-            ),
-            _ => false,
-        };
+    /// activity stays on its own rail, including the rows opened beneath it.
+    /// pending decisions stay on the prose edge so they do not recede.
+    pub(super) fn activity_row(&self, row: Row) -> bool {
         match row {
-            Row::Nested(..) => 0.,
-            // a child's steps and a test run's files end with a little
-            // air under their rule.
-            _ if matches!(previous, Some(Row::Child(..) | Row::Test(_) | Row::Diff(_))) => 6.,
-            _ if quiet(Some(row)) && quiet(previous) => 0.,
-            _ if quiet(Some(row)) => 6.,
-            _ => 10.,
+            Row::Run(..)
+            | Row::Nested(..)
+            | Row::Child(..)
+            | Row::Test(_)
+            | Row::Diff(_)
+            | Row::Plan(..) => true,
+            Row::Item(e, i) => match self.transcript.entries.get(e) {
+                Some(Entry::Turn(turn)) => matches!(
+                    turn.items.get(i),
+                    Some(
+                        Item::Tool(_)
+                            | Item::Memory { .. }
+                            | Item::Approval {
+                                decision: Some(_),
+                                ..
+                            }
+                            | Item::Question {
+                                answer: Some(_),
+                                ..
+                            }
+                    )
+                ),
+                _ => false,
+            },
+            _ => false,
         }
+    }
+
+    /// tight within activity, with a pause before returning to the narrative.
+    pub(super) fn spacing(&self, row: Row, previous: Option<Row>) -> f32 {
+        row_spacing(
+            row,
+            self.activity_row(row),
+            previous.is_some_and(|r| self.activity_row(r)),
+        )
     }
 
     fn answer(&self, approval: &ev_protocol::Approval) -> cards::Answer {
@@ -736,9 +768,29 @@ impl SessionView {
     }
 }
 
+/// row grouping, shared by drawing and cached list-height invalidation.
+pub(super) fn row_spacing(row: Row, activity: bool, previous_activity: bool) -> f32 {
+    if matches!(
+        row,
+        Row::Nested(..) | Row::Child(..) | Row::Test(_) | Row::Diff(_)
+    ) {
+        return 0.;
+    }
+    // streaming parts use the same gap as committed Markdown blocks.
+    if matches!(row, Row::Stream(_, part) if part > 0) {
+        return 10.;
+    }
+    match (activity, previous_activity) {
+        (true, true) => 0.,
+        (true, false) => 18.,
+        (false, true) => 24.,
+        (false, false) => 16.,
+    }
+}
+
 /// How wide `pad` makes the reading column in a list `list` wide.
 pub(super) fn column_width(list: Pixels) -> Pixels {
-    (list - px(2. * PAD)).clamp(px(0.), px(theme::MEASURE))
+    (list - px(2. * PAD)).clamp(px(0.), px(theme::READING_MEASURE))
 }
 
 /// Space on each side of the reading column.
@@ -748,19 +800,41 @@ const PAD: f32 = 24.;
 /// the transcript's text size. Blocks center by auto margins, which
 /// taffy lays out cheaper than a flex row.
 fn pad(body: AnyElement, top: f32) -> AnyElement {
+    column(body, top, false, false)
+}
+
+fn pad_activity(body: AnyElement, top: f32, framed: bool) -> AnyElement {
+    column(body, top, true, framed)
+}
+
+fn column(body: AnyElement, top: f32, activity: bool, framed: bool) -> AnyElement {
+    let column = div()
+        .debug_selector(|| "transcript-column".into())
+        .w_full()
+        .max_w(px(theme::READING_MEASURE))
+        .mx_auto()
+        .when(activity, |column| {
+            column
+                .debug_selector(|| "activity-gutter".into())
+                .mt(px(top))
+                .border_l_1()
+                .border_color(theme::border())
+                .pl(px(19.))
+        })
+        // only framed cards need margin containment; plain rows stay cheap blocks.
+        .when(framed, |column| column.flex().flex_col())
+        .when(!activity, |column| column.pt(px(top)))
+        .child(body);
+    let column = if activity {
+        border::single(column).into_any_element()
+    } else {
+        column.into_any_element()
+    };
     div()
         .text_size(px(theme::TEXT))
         .w_full()
         .px(px(PAD))
-        .child(
-            div()
-                .debug_selector(|| "transcript-column".into())
-                .w_full()
-                .max_w(px(theme::MEASURE))
-                .mx_auto()
-                .pt(px(top))
-                .child(body),
-        )
+        .child(column)
         .into_any_element()
 }
 
@@ -1007,6 +1081,15 @@ mod diff_preview_tests {
         let (_, cx) = cx.add_window_view(|_, _| ChildPreview(view.clone()));
         cx.update(|window, cx| window.draw(cx).clear());
         let folded = cx.debug_bounds("child-edit-preview").unwrap().size.height;
+        let gutter = cx
+            .debug_bounds("activity-gutter")
+            .expect("outer activity rail");
+        let child = cx.debug_bounds("child-activity").expect("inner child rail");
+        assert_eq!(
+            child.left() - gutter.left(),
+            px(20. + cards::DISCLOSURE_WIDTH + cards::MARK_CENTER)
+        );
+        assert_eq!(child.right(), gutter.right());
         let header = cx
             .debug_bounds("activity-disclosure")
             .expect("child edit disclosure");
@@ -1359,3 +1442,7 @@ mod skill_row_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "readability_tests.rs"]
+mod readability_tests;

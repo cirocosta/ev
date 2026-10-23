@@ -29,6 +29,9 @@ pub struct Column {
     /// whenever either changes, and the column is laid out whole every
     /// frame while `None`.
     key: Option<(u64, Pixels)>,
+    /// The uncapped container width, used only to defer background work
+    /// while its edge moves, even when the height key stays the same.
+    container_width: Option<Pixels>,
     /// A block drawn even out of view, such as the hovered one, whose
     /// hover handler must see the pointer leave.
     keep: Option<usize>,
@@ -105,6 +108,7 @@ impl Column {
                 selection,
             },
             key,
+            container_width: None,
             keep,
             estimate: None,
             lean: Lean::Head,
@@ -124,6 +128,12 @@ impl Column {
         self.estimate = Some(Box::new(estimate));
         self.lean = lean;
         self.shift = shift;
+        self
+    }
+
+    /// Tracks container motion separately from the width heights depend on.
+    pub fn container_width(mut self, width: Option<Pixels>) -> Self {
+        self.container_width = width;
         self
     }
 
@@ -194,6 +204,7 @@ impl Blocks {
 #[derive(Default)]
 struct Placed {
     key: Option<(u64, Pixels)>,
+    container_width: Option<Pixels>,
     scale: f32,
     /// Each block's height, as layout found it before rounding, so that
     /// a block stood in for by its height leaves the others where they
@@ -555,12 +566,18 @@ impl Element for Column {
         let estimate = self.estimate.as_deref();
         let plan = window.with_element_state(id, |placed: Option<Placed>, _| {
             let mut placed = placed.unwrap_or_default();
+            let moving = placed.container_width != self.container_width;
+            placed.container_width = self.container_width;
             let same = key.is_some()
                 && placed.key == key
                 && placed.scale.to_bits() == scale.to_bits()
                 && placed.heights.len() == count;
             let plan = match (same, key, estimate) {
-                (true, _, _) => Some((placed.near(keep, lean, view), placed.heights.clone(), true)),
+                (true, _, _) => Some((
+                    placed.near(keep, lean, view),
+                    placed.heights.clone(),
+                    !moving,
+                )),
                 (false, Some(key), Some(estimate)) => {
                     placed.guess(key, estimate, count);
                     placed.key = Some(key);
@@ -1025,6 +1042,8 @@ mod tests {
         list: ListState,
         width: Rc<Cell<Option<Pixels>>>,
         guess: bool,
+        capped: bool,
+        built: Rc<Cell<usize>>,
         pending: super::Pending,
         texts: Rc<RefCell<Vec<Option<gpui::Bounds<Pixels>>>>>,
     }
@@ -1037,32 +1056,58 @@ mod tests {
         ) -> impl IntoElement {
             let (width, guessed, texts) = (self.width.clone(), self.guess, self.texts.clone());
             let pending = self.pending.clone();
+            let (capped, built) = (self.capped, self.built.clone());
             let list = gpui::list(self.list.clone(), move |ix, _, _| {
+                built.set(0);
                 *texts.borrow_mut() = vec![None; 80];
-                let key = width.get().map(|w| (1, w));
-                let mut column = Column::new("blocks".into(), key, None, None);
+                let key = width
+                    .get()
+                    .map(|w| (1, if capped { w.min(px(720.)) } else { w }));
+                let mut column =
+                    Column::new("blocks".into(), key, None, None).container_width(width.get());
                 if guessed {
                     let shift = super::Shift {
                         row: ix,
                         pending: pending.clone(),
                     };
-                    column = column.guessed(|_, _| px(40.), super::Lean::Tail, Some(shift));
+                    column = column.guessed(
+                        |_, _| px(40.),
+                        if capped {
+                            super::Lean::Head
+                        } else {
+                            super::Lean::Tail
+                        },
+                        Some(shift),
+                    );
                 }
-                for b in 0..80 {
-                    let text = StyledText::new("word ".repeat(1 + b * 7 % 40));
+                let factory: super::Build = Rc::new({
                     let texts = texts.clone();
-                    column.block(
+                    let built = built.clone();
+                    move |b| {
+                        built.set(built.get() + 1);
+                        let text = StyledText::new("word ".repeat(1 + b * 7 % 40));
+                        let texts = texts.clone();
                         gpui::div()
                             .text_size(px(13.5))
                             .child(text)
                             .on_children_prepainted(move |bounds, _, _| {
                                 texts.borrow_mut()[b] = bounds.first().copied();
                             })
-                            .into_any_element(),
-                        0..0,
-                    );
+                            .into_any_element()
+                    }
+                });
+                for b in 0..80 {
+                    if capped {
+                        column.later(&factory, 0..0);
+                    } else {
+                        column.block(factory(b), 0..0);
+                    }
                 }
-                column.into_any_element()
+                if capped {
+                    gpui::div().w(px(720.)).child(column).into_any_element()
+                } else {
+                    column.into_any_element()
+                }
             })
             .size_full();
             let shift = guessed.then(|| (self.list.clone(), self.pending.clone()));
@@ -1085,6 +1130,8 @@ mod tests {
             list: list.clone(),
             width: Rc::default(),
             guess: guessed,
+            capped: false,
+            built: Rc::default(),
             pending: Rc::default(),
             texts: texts.clone(),
         };
@@ -1232,6 +1279,47 @@ mod tests {
             assert!(frames < 50, "the column settles");
         }
         assert!(frames > 0, "measured once it rests");
+    }
+
+    /// A capped width reuses heights during a drag but leaves unknown
+    /// offscreen blocks alone until the raw container width rests.
+    #[gpui::test]
+    fn capped_resize_defers_far_blocks_until_container_rests(cx: &mut gpui::TestAppContext) {
+        let list = ListState::new(0, ListAlignment::Top, px(200.));
+        let texts: Texts = Rc::default();
+        let built = Rc::new(Cell::new(0));
+        let window = gpui::AnyWindowHandle::from(cx.add_window(|_, _| Guessed {
+            list: list.clone(),
+            width: Rc::default(),
+            guess: true,
+            capped: true,
+            built: built.clone(),
+            pending: Rc::default(),
+            texts: texts.clone(),
+        }));
+        cx.simulate_window_resize(window, gpui::size(px(900.), px(400.)));
+        draw(cx, window);
+        list.reset(1);
+        draw(cx, window);
+        let first = built.get();
+        let expected = in_view(&list, &texts);
+        assert_ne!(expected, [] as [(usize, gpui::Bounds<Pixels>); 0]);
+        for width in [880., 860., 840.] {
+            // resizing draws one frame; another draw would test a stable width.
+            cx.simulate_window_resize(window, gpui::size(px(width), px(400.)));
+            assert!(
+                built.get() <= first,
+                "drag built {} blocks, initial near blocks {first}",
+                built.get()
+            );
+            near(&in_view(&list, &texts), &expected, "capped drag");
+        }
+        draw(cx, window);
+        assert!(built.get() > first, "stable width resumes far measurement");
+        for _ in 0..10 {
+            draw(cx, window);
+            near(&in_view(&list, &texts), &expected, "settling");
+        }
     }
 
     /// A long answer of real blocks, whose code and table cells place

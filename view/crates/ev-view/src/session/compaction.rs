@@ -195,7 +195,7 @@ impl SessionView {
             .flex_col()
             .gap_1p5()
             .min_w_0()
-            .max_w(px(theme::MEASURE))
+            .max_w(px(theme::READING_MEASURE))
             .text_sm()
             .child(
                 div()

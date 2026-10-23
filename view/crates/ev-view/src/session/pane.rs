@@ -606,7 +606,7 @@ mod tests {
     }
 
     fn assert_reading_column(cx: &mut VisualTestContext, room: f32) {
-        let expected = px(crate::theme::MEASURE.min(room - 48.));
+        let expected = px(crate::theme::READING_MEASURE.min(room - 48.));
         let transcript = cx.debug_bounds("transcript-column").unwrap();
         let composer = cx.debug_bounds("session-composer").unwrap();
         for bounds in [transcript, composer] {

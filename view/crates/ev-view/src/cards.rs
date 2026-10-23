@@ -758,7 +758,7 @@ fn call_line(id: ElementId) -> Stateful<Div> {
         .px_1()
         .mx(px(-4.))
         .rounded_md()
-        .text_size(px(theme::SMALL))
+        .text_size(px(theme::ACTIVITY_TEXT))
         .hover(|line| line.bg(theme::hover()))
 }
 
@@ -1022,7 +1022,7 @@ fn skill_tool(
         .flex()
         .items_center()
         .h(px(24.))
-        .text_size(px(theme::SMALL))
+        .text_size(px(theme::ACTIVITY_TEXT))
         .text_color(theme::muted())
         .pl(px(DISCLOSURE_WIDTH))
         .child(mark(status, Icon::Bookmark))
@@ -1162,6 +1162,7 @@ pub fn tests(
 pub fn hang(body: impl IntoElement) -> AnyElement {
     border::single(
         div()
+            .debug_selector(|| "test-content".into())
             .ml(px(DISCLOSURE_WIDTH + MARK_CENTER))
             .pl(px(MARK_WIDTH - MARK_CENTER - 1.))
             .border_l_1()
@@ -1456,7 +1457,6 @@ pub fn run(
         .child(
             div()
                 .flex_none()
-                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme::muted())
                 .debug_selector(|| "activity-title".into())
                 .child(format!("{} tool calls", calls.len())),
@@ -1816,7 +1816,7 @@ pub fn approval(
         .items_center()
         .h(px(24.))
         .px_2()
-        .text_size(px(theme::SMALL))
+        .text_size(px(decision.map_or(theme::SMALL, |_| theme::ACTIVITY_TEXT)))
         .child(div().w(px(DISCLOSURE_WIDTH)).flex_none())
         .child(div().flex_none().text_color(color).child(state))
         .child(

@@ -59,7 +59,7 @@ fn header(
         .flex()
         .items_center()
         .gap_1()
-        .text_size(px(theme::SMALL))
+        .text_size(px(theme::ACTIVITY_TEXT))
         .hover(|header| header.bg(theme::fade(theme::hover(), 0.4)))
         .focusable()
         .tab_index(0)

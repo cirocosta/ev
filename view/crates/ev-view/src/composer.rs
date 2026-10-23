@@ -139,7 +139,7 @@ impl Composer<'_> {
         let column = div()
             .debug_selector(|| "session-composer".into())
             .w_full()
-            .max_w(px(theme::MEASURE))
+            .max_w(px(theme::READING_MEASURE))
             .flex()
             .flex_col();
         if self.closed {

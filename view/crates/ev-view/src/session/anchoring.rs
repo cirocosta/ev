@@ -150,6 +150,7 @@ impl SessionView {
                 Some(selection.clone()),
                 keep,
             )
+            .container_width(self.list_width.get())
             .guessed(
                 move |b, width| markdown::estimate(&estimates[b], width),
                 lean,

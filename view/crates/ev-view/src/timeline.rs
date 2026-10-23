@@ -305,7 +305,7 @@ pub fn render(
     let frame = div()
         .debug_selector(|| "session-timeline-column".into())
         .w_full()
-        .max_w(px(theme::MEASURE))
+        .max_w(px(theme::READING_MEASURE))
         .flex()
         .flex_col()
         .gap_1p5()

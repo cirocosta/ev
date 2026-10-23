@@ -119,7 +119,7 @@ pub fn line(goal: &Goal, running: bool, history: bool, view: &Entity<SessionView
     let mut body = div()
         .debug_selector(|| "session-goal-column".into())
         .w_full()
-        .max_w(px(theme::MEASURE))
+        .max_w(px(theme::READING_MEASURE))
         .px_3()
         .py_2p5()
         .flex()

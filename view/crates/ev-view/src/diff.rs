@@ -405,6 +405,7 @@ pub fn split_shown(total: usize, full: bool) -> (usize, usize) {
 fn frame(edge: Edge, body: impl IntoElement) -> impl IntoElement {
     border::single(
         div()
+            .debug_selector(|| "diff-frame".into())
             .ml(px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH))
             .border_l_1()
             .border_color(theme::border())
