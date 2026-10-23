@@ -47,13 +47,17 @@ Session and input IDs are client-generated strings of 32 lowercase hex digits.
 | `POST /sessions/{id}/discard` | `{"input":"..."}`; remove pending input. |
 | `POST /sessions/{id}/decide` | `{"approval":"...","approved":true}`; resolve a tool approval. |
 | `POST /sessions/{id}/answer` | `{"question":"...","answers":[{"text":"Use Go"}]}`; answer a question. |
-| `POST /sessions/{id}/settings` | Change provider, model, or effort; empty fields keep their values. |
+| `POST /sessions/{id}/settings` | Change provider, model, or effort; see model-selection rules below. |
 | `POST /sessions/{id}/close` | Archive; `{"keep_workspace":true}` retains a managed workspace. |
 
 Claim control before submitting input or changing turn state. A new claim takes
 control from the previous client. Successful actions return `200` with `{}`;
 input acceptance does not mean the turn has finished. Observe its events.
 Retrying an accepted input ID has no effect; use a new ID for new input.
+
+Empty settings fields keep their current values, except that supplying
+`provider` without `model` selects that provider's default model. If it has no
+default, supply `model` or the request fails.
 
 ## Event stream and errors
 
