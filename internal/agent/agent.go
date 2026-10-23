@@ -78,6 +78,8 @@ type Loop struct {
 	// BeforeRequest restores requested context before estimation and after
 	// compaction. It runs on the turn goroutine, outside the host's lock.
 	BeforeRequest func(context.Context) error
+	// CaptureRequest records the actual request after preparation/compaction.
+	CaptureRequest func(llm.Request) error
 }
 
 // Run runs one turn. It returns when the model answers without tool calls
@@ -183,7 +185,7 @@ func (l *Loop) respond(
 	}
 	h.Activity("waiting for " + l.Provider.Model())
 	start := time.Now()
-	response, err := l.Provider.Complete(ctx, l.request(h), h)
+	response, err := l.complete(ctx, h)
 	if errors.Is(err, llm.ErrContextLimit) && ctx.Err() == nil {
 		if err := l.compact(ctx, h, usage, true); err != nil {
 			return llm.Response{}, nil, err
@@ -193,10 +195,20 @@ func (l *Loop) respond(
 		}
 		h.Activity("waiting for " + l.Provider.Model())
 		start = time.Now()
-		response, err = l.Provider.Complete(ctx, l.request(h), h)
+		response, err = l.complete(ctx, h)
 	}
 	usage.Add(response.Usage)
 	return response, event.NewModelCall(start, response), err
+}
+
+func (l *Loop) complete(ctx context.Context, h Host) (llm.Response, error) {
+	request := l.request(h)
+	if l.CaptureRequest != nil {
+		if err := l.CaptureRequest(request); err != nil {
+			return llm.Response{}, err
+		}
+	}
+	return l.Provider.Complete(ctx, request, h)
 }
 
 func (l *Loop) prepare(ctx context.Context) error {

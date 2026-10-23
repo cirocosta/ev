@@ -144,6 +144,8 @@ pub const ROLE_TOOL: &str = "tool";
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Event {
     #[serde(default)]
+    pub mail: Option<Box<crate::SessionMail>>,
+    #[serde(default)]
     pub seq: u64,
     #[serde(deserialize_with = "server_time")]
     pub time: Time,
@@ -516,6 +518,9 @@ pub struct MCPCall {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // independent flags mirror the wire protocol.
 pub struct Message {
+    /// A harness-authored peer delivery, never a human input.
+    #[serde(default)]
+    pub mail: Option<Box<str>>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub delegation: String,
     pub role: String,
@@ -935,6 +940,8 @@ pub struct ToolCall {
 /// A tool call waiting for a decision.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Approval {
+    #[serde(default)]
+    pub required: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub delegation: String,
     pub id: String,

@@ -1,0 +1,204 @@
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+ev-view perf: round 0 of 5 done at 22s
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+ev-view perf: round 1 of 5 done at 45s
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+ev-view perf: round 2 of 5 done at 68s
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+AGX: exceeded compiled variants footprint limit
+Context leak detected, CoreAnalytics returned false
+ev-view perf: round 3 of 5 done at 92s
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+ev-view perf: round 4 of 5 done at 116s
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+Context leak detected, CoreAnalytics returned false
+ev-view perf: round 5 of 5 done at 141s
+case                           p50       p95       p99       max >8/16ms  base p95  change    budget  allocs      KB  change   kinstr  change  E%  result
+window.open                5.222ms  10.490ms  10.490ms  10.490ms     1/0   6.526ms    +61%  20.000ms      69      42   +0.0%    42120  +38.7%   0  INSTR SLOWER (provisional)
+mcp.collapsed              0.271ms   0.279ms   0.309ms   0.309ms     0/0   0.346ms    -19%   8.333ms     920     426   +1.2%     4010   -0.8%   0  ALLOCS
+mcp.expanded               0.369ms   0.548ms   0.584ms   0.584ms     0/0   0.668ms    -18%  16.667ms    1295    1099   +7.1%     5675  -33.8%   0  ALLOCS
+mcp.pending                0.325ms   0.333ms   0.377ms   0.377ms     0/0   0.425ms    -22%   8.333ms    1122     521   +1.0%     4878   -0.8%   0  ok
+model.load                12.254ms  12.776ms  12.776ms  12.776ms     5/0  14.983ms    -15% 150.000ms  211066   38120   +0.0%   164062   +4.5%   0  ok
+session.open               9.734ms  10.341ms  10.341ms  10.341ms     5/0  10.119ms     +2% 150.000ms   16398   19790   +0.2%   116017  +26.4%   0  INSTR
+session.decode            28.910ms  29.537ms  29.537ms  29.537ms     5/5  36.131ms    -18% 150.000ms  272030   81593   +0.0%   508070   +2.5%   0  ok
+session.replayed          10.989ms  11.772ms  11.772ms  11.772ms     5/0  14.123ms    -17% 150.000ms   17894   29240   -8.4%   131337   +5.6%   0  ok
+session.first_frame       16.528ms  18.733ms  18.733ms  18.733ms     5/2  16.561ms    +13%  50.000ms    8151   13532  -23.0%   150879   +7.8%   0  ok
+model.update.live          0.110ms   0.132ms   0.142ms   0.750ms     0/0   0.165ms    -20%   4.000ms      29    1295   +0.0%     2007  +22.7%   0  INSTR
+model.update.open          0.513ms   0.563ms   0.766ms   1.111ms     0/0   1.263ms    -55%   4.000ms      33    4849   -2.9%     9336  -25.8%   0  ok
+model.update.timeline      0.329ms   0.356ms   0.389ms   1.063ms     0/0   0.446ms    -20%   4.000ms    2119    1627   +0.0%     6446   +8.5%   0  ok
+session.status.open        0.478ms   0.498ms   0.533ms   0.598ms     0/0   0.500ms     -0%   8.333ms    1138     831   +0.4%     6496   -1.3%   0  ok (provisional)
+session.status.folded      0.563ms   0.599ms   0.721ms   0.725ms     0/0   0.594ms     +1%   8.333ms    1137     969   +0.4%     7629   -0.9%   0  ok (provisional)
+markdown.stream            0.000ms   0.001ms   0.002ms   0.011ms     0/0   0.001ms     +0%   1.000ms      17      18   +0.0%       24   +4.6%   0  ok
+table.layout               0.056ms   0.059ms   0.059ms   0.059ms     0/0   0.066ms    -11%   2.000ms     609     188   +0.0%     1444   +1.5%   0  ok (provisional)
+table.stream               0.023ms   0.042ms   0.044ms   0.045ms     0/0   0.042ms     +0%   1.000ms     305     140   +0.0%      523   +4.9%   0  ok (provisional)
+markdown.scroll            0.431ms   1.265ms   2.238ms   3.421ms     0/0   1.651ms    -23%   8.333ms    1578    1158   -2.4%     6786   -4.8%   0  ok
+composer.type              0.205ms   0.224ms   0.351ms   1.412ms     0/0   0.412ms    -46%   8.333ms     557     363   +0.4%     3336  -17.6%   0  ok (provisional)
+composer.model_menu        0.533ms   0.561ms   0.695ms   2.583ms     0/0   0.783ms    -28%   8.333ms    2887    1437   -0.1%     9726   -3.9%   0  MAX (provisional)
+dictation.preview          0.226ms   0.262ms   0.555ms   2.203ms     0/0   0.383ms    -32%   8.333ms     659     415   +0.2%     3718   +3.4%   0  ok (provisional)
+transcript.first_frame    17.595ms  19.342ms  19.342ms  19.342ms     5/3  14.653ms    +32%  50.000ms    7867   13369  -23.1%   144188   +5.5%   0  SLOWER (provisional)
+transcript.scroll          0.334ms   0.349ms   0.382ms   0.389ms     0/0   0.554ms    -37%   8.333ms    1108     599  -19.1%     5106  -17.0%   0  ok
+inspector.scroll           0.207ms   0.217ms   0.223ms   0.239ms     0/0   7.226ms    -97%  16.667ms      93     214   -1.1%     3094   -6.6%   0  ok (provisional)
+inspector.milestones       0.716ms   0.743ms   0.810ms   0.822ms     0/0         -     new   8.333ms    3074    1440     new    11400     new   0  ok
+inspector.skills           3.721ms   3.905ms   4.183ms   4.183ms     0/0   5.312ms    -26%   8.333ms    6924    2581  -12.4%    73440   +1.4%   0  ok (provisional)
+transcript.toggle          0.576ms   0.603ms   0.702ms   0.702ms     0/0   0.928ms    -35%   8.333ms    2490    1155   -9.6%     9115  -12.0%   0  ok
+transcript.fork_hover      0.117ms   0.125ms   0.389ms   0.397ms     0/0   0.186ms    -33%   8.333ms      93     180   +0.0%     1746   -8.0%   0  ok (provisional)
+session.stream             0.433ms   0.479ms   0.533ms   1.939ms     0/0   0.698ms    -31%  12.000ms    1376     780   -7.9%     6730   -7.0%   0  ok
+session.compacting         0.136ms   0.141ms   0.244ms   0.244ms     0/0   0.209ms    -33%   4.000ms      93     202   +6.9%     1911  -10.9%   0  ALLOCS
+session.settle             1.383ms   1.484ms   1.484ms   1.484ms     0/0   1.889ms    -21%  50.000ms    7141    3848   -0.9%    19847   -3.3%   0  ok
+session.settle_25k         4.569ms   4.915ms   5.011ms   5.011ms     0/0   6.419ms    -23%  16.667ms    3307    1963   -8.4%   104043  +48.7%   0  INSTR
+session.settle_300k        3.945ms   4.459ms  10.002ms  10.454ms     4/0   5.632ms    -21%  16.667ms    7708    6072   -0.2%    74792   -0.3%   0  ok
+session.open_300k         22.857ms  24.227ms  24.227ms  24.227ms     5/5  25.128ms     -4%  50.000ms   63965   44358   -0.3%   252451   +7.5%   0  ok
+timeline.first_frame       4.410ms   5.204ms   5.204ms   5.204ms     0/0   6.476ms    -20%   8.333ms   73064   18247  +25.9%    74018  +57.0%   0  ok
+timeline.open             11.881ms  12.160ms  12.160ms  12.160ms     5/0  21.860ms    -44%  50.000ms  196225   41383   +0.9%   202276   -5.0%   0  ok
+timeline.live              1.400ms   1.643ms   3.014ms   3.014ms     0/0   2.211ms    -26%   8.333ms    5127    2394  -12.0%    20326  -16.9%   0  ok
+diagram.layout             0.005ms   0.019ms   0.022ms   0.030ms     0/0   0.035ms    -46%   1.000ms     287      22   +0.0%      158   +2.3%   0  ok (provisional)
+diagram.eventmodeling      0.007ms   0.009ms   0.018ms   0.018ms     0/0   0.013ms    -31%   1.000ms     274      27   +0.0%      194   +0.4%   0  ok
+diagram.gantt              0.003ms   0.005ms   0.011ms   0.011ms     0/0   0.006ms    -17%   1.000ms     123      13   +0.0%       90   +1.0%   0  ok
+diagram.swimlane           0.013ms   0.016ms   0.034ms   0.034ms     0/0   0.022ms    -27%   1.000ms     391      45   +0.0%      308   -2.7%   0  ok
+diagram.large_flowchart    8.366ms   8.384ms   8.384ms   8.384ms     2/0  12.956ms    -35%  60.000ms   57767   16648   +0.0%   140989   +3.2%   0  ok (provisional)
+diagram.large_sequence     0.558ms   0.579ms   0.579ms   0.579ms     0/0   0.886ms    -35%  60.000ms   21740    2604   +0.0%    13368   +9.9%   0  ok (provisional)
+diagram.large_state        9.519ms   9.638ms   9.638ms   9.638ms     3/0  11.589ms    -17%  60.000ms   65730   28400   +0.0%   165753   +6.0%   0  ok (provisional)
+diagram.large_er           5.291ms   5.529ms   5.529ms   5.529ms     0/0   7.969ms    -31%  60.000ms   57683   14923   +0.0%    98861   +3.8%   0  ok (provisional)
+diagram.large_class        4.329ms   4.523ms   4.523ms   4.523ms     0/0   5.480ms    -17%  60.000ms   29518   10749   +0.0%    77714   +3.2%   0  ok (provisional)
+diagram.scroll             0.000ms   0.000ms   0.000ms   0.001ms     0/0   0.000ms   -100%   1.000ms       0       0 -100.0%        7   +3.5%   0  ok
+diagram.raster             0.137ms   0.461ms   0.737ms   1.125ms     0/0   0.600ms    -23%   8.333ms     136     460   +0.0%     3040   +8.3%   0  ok
+diagram.raster_large       7.838ms  15.705ms  15.705ms  15.705ms     2/0  19.327ms    -19%  50.000ms    6880   26340   +0.0%   160557   +6.3%   0  ok
+refs.stream                0.001ms   0.002ms   0.003ms   0.009ms     0/0   0.002ms     +0%   1.000ms      17      18   +6.2%       25   +5.4%   0  ok (provisional)
+refs.tips                  0.333ms   0.391ms   0.391ms   0.391ms     0/0   0.531ms    -26%   4.000ms      20       1   +0.0%     3024   -1.9%   0  ok (provisional)
+diff.scroll                0.568ms   0.585ms   0.600ms   0.628ms     0/0   0.818ms    -28%   8.333ms    1420     651   -1.6%     8216   -2.2%   0  ok
+diff.relayout              0.104ms   0.167ms   0.174ms   0.189ms     0/0   0.118ms    +42%   4.000ms      37     982   +2.8%     2226  +39.4%   0  INSTR
+delegation.update          0.168ms   0.179ms   0.195ms   0.198ms     0/0   0.136ms    +32%   4.000ms      68    1701   +1.5%     3488  +44.7%   0  INSTR
+delegation.long            0.081ms   0.090ms   0.102ms   0.103ms     0/0   0.113ms    -20%   4.000ms      20     799   +0.0%     1504  +44.0%   0  INSTR
+comment.toggle             1.120ms   1.171ms   1.282ms   1.660ms     0/0   1.491ms    -21%   8.333ms    2854    2892   -1.4%    19505   +1.8%   0  ok
+session.rename             0.381ms   0.425ms   0.507ms   0.599ms     0/0   1.317ms    -68%   8.333ms    1153     567   +1.2%     5851   +0.9%   0  ALLOCS
+changes.open               0.935ms   2.093ms   2.093ms   2.093ms     0/0   2.845ms    -26%  30.000ms    4282    1503   -2.7%    14459   -6.2%   0  ok
+changes.step               1.083ms   1.213ms   1.683ms   2.217ms     0/0   2.149ms    -44%   8.333ms    4370    1739   -2.9%    16815   -6.9%   0  ok
+images.scroll              0.234ms   0.307ms   0.325ms   0.338ms     0/0   0.400ms    -23%   8.333ms     881     383   -4.3%     3476   -7.9%   0  ok
+images.chip                0.072ms   0.076ms   0.081ms   0.110ms     0/0   0.671ms    -89%   8.333ms      97      97   +6.6%     1095   -4.0%   0  ALLOCS
+images.tool_scroll         0.270ms   0.345ms   0.393ms   0.399ms     0/0   0.569ms    -39%   8.333ms     991     423   +0.7%     3984   -7.3%   0  ok (provisional)
+goal.audit                 0.901ms   1.039ms   2.864ms   2.864ms     0/0   1.366ms    -24%   8.333ms    2864    1578   -5.7%    12393   -7.8%   0  ok
+sidebar.folded             0.548ms   0.566ms   0.638ms   0.638ms     0/0   0.748ms    -24%   6.000ms    2368    1019   -0.0%     8782   -3.5%   0  ok
+sidebar.open               0.509ms   0.523ms   0.587ms   0.587ms     0/0   0.699ms    -25%   4.000ms    2588    1034   -0.6%     8095   -3.4%   0  ok
+sidebar.card               0.616ms   0.664ms   0.986ms   0.986ms     0/0   1.077ms    -38%   4.000ms    2947    1165   -9.0%    10421  -18.9%   0  ok
+sidebar.plan               0.502ms   0.512ms   0.547ms   0.547ms     0/0   0.594ms    -14%   4.000ms    2588    1034   -0.6%     8093   -6.8%   0  ok (provisional)
+sidebar.thousand           0.599ms   0.618ms   0.662ms   0.662ms     0/0   0.829ms    -25%   4.000ms    2702    1677   -0.8%     9474   -2.9%   0  ok
+sidebar.two_thousand       0.779ms   0.807ms   0.920ms   0.920ms     0/0   1.170ms    -31%   6.000ms    2801    2580   -1.0%    12225   -1.8%   0  ok (provisional)
+sidebar.first_frame        9.176ms  10.924ms  10.924ms  10.924ms     5/0   8.961ms    +22%  80.000ms    4752    6845   -0.2%    83391  +23.1%   0  INSTR
+sidebar.scroll             0.514ms   0.550ms   0.653ms   0.653ms     0/0   0.748ms    -26%   4.000ms    2533     994   -0.6%     8289   -3.0%   0  ok
+sidebar.halo               0.120ms   0.125ms   0.129ms   0.129ms     0/0   0.160ms    -22%   3.000ms     137     139   +4.6%     1721   +0.8%   0  ALLOCS
+window.scroll              0.478ms   0.496ms   0.537ms   0.537ms     0/0   0.725ms    -32%   8.333ms    1343     758  -10.5%     7175  -11.0%   0  ok
+window.switch              2.718ms   5.108ms   5.108ms   5.108ms     0/0   6.333ms    -19%  50.000ms    6932    3659   +0.3%    26605   -4.3%   0  ok
+window.tabs                1.940ms   2.033ms   2.174ms   2.174ms     0/0   2.760ms    -26%  50.000ms    6901    4552   +0.5%    28373   -1.1%   0  ok (provisional)
+workbench.two_peers        0.727ms   0.964ms   1.890ms   1.890ms     0/0         -     new  16.667ms    1813    1032     new    10418     new   0  ok
+workbench.three_peers      0.916ms   1.126ms   2.577ms   2.577ms     0/0         -     new  16.667ms    2091    1242     new    12716     new   0  ok
+workbench.focus            1.963ms   2.076ms   2.626ms   2.626ms     0/0         -     new  16.667ms    8401    3790     new    30138     new   0  ok
+workbench.resize           1.828ms   1.968ms   2.241ms   2.241ms     0/0         -     new  16.667ms    8227    3621     new    28106     new   0  ok
+workbench.companion        0.744ms   0.990ms   1.939ms   1.939ms     0/0         -     new  16.667ms    2025    1097     new    10801     new   0  ok
+palette.open               1.968ms   2.636ms   2.636ms   2.636ms     0/0   3.819ms    -31%  16.667ms   24371    5592   +0.5%    35439   +1.9%   0  ok (provisional)
+palette.type               0.558ms   0.927ms   0.944ms   0.975ms     0/0   1.472ms    -37%   8.333ms    1158     959   +1.1%     8601   -4.0%   0  ALLOCS
+window.resize              1.243ms   1.343ms   1.662ms   1.662ms     0/0   2.095ms    -36%   8.333ms    4905    7132  -26.7%    19467  -27.3%   0  ok
+window.resize_answers      0.741ms   0.776ms   0.975ms   0.975ms     0/0   1.089ms    -29%  16.667ms    2930    1618   -0.7%    11830   -6.0%   0  ok
+window.resize_300k         0.977ms   1.048ms   1.343ms   1.343ms     0/0   1.354ms    -23%  16.667ms    2212    3614   -0.5%    15879   -4.0%   0  ok
+window.type                0.334ms   0.348ms   0.460ms   1.465ms     0/0   0.673ms    -48%   8.333ms     738     501   +0.0%     5043  -17.9%   0  ok (provisional)
+window.halo                0.244ms   0.257ms   0.295ms   0.295ms     0/0   0.690ms    -63%   3.000ms     232     270   +4.0%     3471  -21.7%   0  ALLOCS
+sidebar.resize             1.677ms   1.808ms   2.027ms   2.027ms     0/0   4.466ms    -60%   8.333ms    7502    8226  -19.4%    26556  -21.6%   0  ok (provisional)
+sidebar.placing            0.625ms   0.687ms   0.954ms   0.954ms     0/0   0.950ms    -28%   4.000ms    3005    1197   -0.5%    11026   -2.9%   0  ok
+placement.all              0.038ms   0.041ms   0.046ms   0.046ms     0/0   0.093ms    -56%   2.000ms    1137     110   +0.0%      696   +3.4%   0  ok (provisional)
+notify.toast               0.155ms   0.265ms   0.448ms   0.448ms     0/0   0.451ms    -41%   3.000ms     314     198   +1.9%     2547   -7.6%   0  ALLOCS
+notify.question.maximum    0.289ms   0.299ms   0.349ms   0.349ms     0/0   0.454ms    -34%   3.000ms     653     422   +0.5%     4256   -4.0%   0  ok (provisional)
+sidebar.question.context   1.479ms   1.503ms   2.415ms   2.415ms     0/0   2.752ms    -45%   4.000ms    3599    1764   -5.8%    28823   -3.2%   0  ok (provisional)
+notify.center              0.783ms   0.833ms   1.786ms   1.786ms     0/0   1.310ms    -36%   3.000ms    2779    1073  -12.7%    13969  -12.9%   0  ok (provisional)
+notify.arrive              0.268ms   0.445ms   0.511ms   0.511ms     0/0   0.718ms    -38%   3.000ms     907     439   +0.6%     4221   -6.7%   0  ok (provisional)
+notify.report              0.232ms   0.243ms   0.360ms   0.360ms     0/0   0.325ms    -25%   3.000ms     607     320   +1.3%     3396   -4.8%   0  ALLOCS
+sidebar.routines           0.519ms   0.533ms   0.579ms   0.579ms     0/0   0.735ms    -27%   4.000ms    2636    1035   -0.6%     8338   -3.3%   0  ok
+routines.editor            1.193ms   1.237ms   2.130ms   2.130ms     0/0   1.916ms    -35%   6.000ms    4932    1957  +13.4%    20435  +12.7%   0  INSTR ALLOCS
+memory.first_frame        13.260ms  16.792ms  16.792ms  16.792ms     5/1  12.474ms    +35%  20.000ms   20641   16677   +0.0%   138140  +15.4%   0  INSTR SLOWER (provisional)
+memory.update              1.453ms   1.483ms   1.636ms   1.636ms     0/0   2.232ms    -34%   4.000ms    9414    3993   +0.0%    27425   -5.2%   0  ok (provisional)
+memory.page_first_frame    9.270ms  11.704ms  11.704ms  11.704ms     5/0   7.950ms    +47%  20.000ms    6540    6986   -0.0%    83454  +21.5%   0  INSTR SLOWER
+memory.page_hover          0.468ms   0.484ms   0.548ms   0.548ms     0/0   0.648ms    -25%   4.000ms    2167    1026   -0.0%     7454   -5.0%   0  ok
+processes.collapsed        0.122ms   0.137ms   0.142ms   0.142ms     0/0   0.172ms    -20%   4.000ms     473     253   +0.0%     2031   -2.2%   0  ok
+processes.narrow           0.092ms   0.102ms   0.102ms   0.102ms     0/0   0.132ms    -23%   4.000ms     473     209   +0.0%     1640   -3.6%   0  ok
+processes.expanded         0.295ms   0.306ms   0.319ms   0.319ms     0/0   0.388ms    -21%   4.000ms     939     588   +0.0%     4343   -1.6%   0  ok
+processes.narrow_expanded   0.226ms   0.237ms   0.317ms   0.317ms     0/0   0.303ms    -22%   4.000ms     939     506   +0.0%     3566   -2.5%   0  ok
+processes.empty            0.013ms   0.014ms   0.016ms   0.016ms     0/0   0.020ms    -30%   2.000ms      52      35   +0.0%      237   -4.0%   0  ok (provisional)
+processes.narrow_empty     0.013ms   0.014ms   0.015ms   0.015ms     0/0   0.020ms    -30%   2.000ms      52      35   +0.0%      238   -4.0%   0  ok
+voice.level                0.124ms   0.127ms   0.138ms   0.849ms     0/0   0.175ms    -27%   2.000ms      33     163   -5.7%     1742   -7.0%   0  ok (provisional)
+voice.transcript           0.703ms   0.736ms   0.776ms   2.445ms     0/0   1.641ms    -55%   8.333ms    2717    1305  -19.1%    10926  -19.7%   0  ok (provisional)
+editor.type                0.263ms   0.281ms   0.534ms   0.539ms     0/0   0.366ms    -23%   8.333ms     250     385  -64.0%     3465  -15.8%   0  ok
+editor.scroll              0.269ms   0.288ms   0.297ms   0.308ms     0/0   0.377ms    -24%   8.333ms     242     390  -65.1%     3831  -14.9%   0  ok
+editor.visual_block        0.288ms   0.310ms   0.327ms   0.982ms     0/0   0.414ms    -25%   8.333ms     294     419  -60.5%     4144  -14.0%   0  ok
+editor.block_delete        2.305ms   2.746ms   2.746ms   2.746ms     0/0   3.124ms    -12%   8.333ms   21331    7271   -1.1%    52874   +2.1%   0  ok
+editor.block_change        4.234ms   4.551ms   4.551ms   4.551ms     0/0   4.552ms     -0%   8.333ms   41574   17965   -0.1%    92588   +3.0%   0  ok
+editor.block_undo          1.300ms   1.380ms   1.380ms   1.380ms     0/0   1.719ms    -20%   8.333ms     775    1976  -24.2%    29974   +0.0%   0  ok
+editor.block_redo          1.306ms   1.405ms   1.405ms   1.405ms     0/0   1.693ms    -17%   8.333ms     780    1956  -24.1%    28917   +0.1%   0  ok
+editor.long_line_map       2.958ms   2.984ms   2.984ms   2.984ms     0/0   3.977ms    -25%   8.333ms       2       6  -84.6%    92090   -0.0%   0  ok
+editor.syntax_open        65.666ms  69.985ms  69.985ms  69.985ms   20/20         -     new 100.000ms    1874    6224     new    87493     new   0  ok
+editor.syntax_type         2.782ms   2.958ms   3.136ms   3.357ms     0/0         -     new   8.333ms     955     611     new     7256     new   0  ok
+editor.syntax_scroll       0.344ms   0.377ms   0.482ms   0.491ms     0/0         -     new   8.333ms     488     512     new     5278     new   0  ok
+editor.syntax_delimiter   55.320ms  56.641ms  56.641ms  56.641ms   20/10         -     new 100.000ms    1001     570     new    21205     new   0  ok
+editor.highlight_worker_type   2.644ms   2.818ms   3.659ms   3.746ms     0/0         -     new 100.000ms      19      42     new    48987     new   0  ok
+editor.highlight_worker_delimiter  54.671ms  56.391ms  56.391ms  56.391ms   20/10         -     new 100.000ms      18      42     new  1057714     new   0  ok
+editor.highlight_type_frame   0.217ms   0.238ms   0.262ms   0.268ms     0/0         -     new   8.333ms     421     279     new     3048     new   0  ok
+editor.highlight_type_paint   0.228ms   0.247ms   0.264ms   0.268ms     0/0         -     new   8.333ms     534     333     new     3578     new   0  ok
+editor.highlight_scroll_frame   0.275ms   0.291ms   0.304ms   0.335ms     0/0         -     new   8.333ms     452     280     new     4835     new   0  ok
+editor.highlight_scroll_paint   0.160ms   0.168ms   0.177ms   0.179ms     0/0         -     new   8.333ms     267     265     new     2413     new   0  ok
+editor.reference_open     10.128ms  13.224ms  13.224ms  13.224ms    16/0         -     new 100.000ms    1520    5123     new    71215     new   0  ok
+editor.reference_type      0.319ms   0.334ms   0.366ms   0.371ms     0/0         -     new   8.333ms     473     519     new     4216     new   0  ok
+editor.reference_scroll    0.327ms   0.344ms   0.355ms   0.363ms     0/0         -     new   8.333ms     465     511     new     4859     new   0  ok
+editor.reference_delimiter   0.310ms   0.422ms   0.422ms   0.422ms     0/0         -     new   8.333ms     473     477     new     4840     new   0  ok
+preview.markdown_scroll    0.189ms   0.202ms   0.226ms   0.253ms     0/0   0.258ms    -22%   8.333ms     831     383   -2.8%     3128   -3.7%   0  ok (provisional)
+preview.mermaid_scroll     0.133ms   0.146ms   0.151ms   0.267ms     0/0   0.189ms    -23%   8.333ms     602     283   +0.0%     2248   -4.5%   0  ok
+preview.rich_scroll        0.320ms   0.370ms   0.388ms   0.390ms     0/0   0.480ms    -23%   8.333ms    1308     795   +0.0%     5343   -3.5%   0  ok (provisional)
+svg.production.small_prepare   0.811ms   0.837ms   0.901ms   0.901ms     0/0   2.962ms    -72%  50.000ms    1048    2737   -3.6%    17991  -32.5%   0  ok (provisional)
+svg.production.medium_prepare   2.467ms   2.547ms   2.633ms   2.633ms     0/0   8.241ms    -69%  50.000ms    4221    7324   -1.8%    51437  -29.0%   0  ok (provisional)
+svg.production.complex_prepare  24.595ms  24.829ms  24.919ms  24.919ms 100/100  52.908ms    -53% 100.000ms    4157   23078   -9.4%   485812   -3.2%   0  ok (provisional)
+svg.production.translucent_prepare  12.126ms  12.236ms  12.285ms  12.285ms   100/0  16.464ms    -26%  50.000ms     680   12967   -3.7%   239923   +1.3%   0  ok (provisional)
+svg.production.parse_fences   0.005ms   0.005ms   0.020ms   0.020ms     0/0   0.007ms    -29%   2.000ms      15      58  -16.7%      102   -7.0%   0  ok (provisional)
+svg.production.cached_panel   0.030ms   0.031ms   0.036ms   0.036ms     0/0   0.059ms    -47%   8.333ms     179      85   +0.0%      571   -7.6%   0  ok (provisional)
+svg.production.source_toggle   1.576ms   1.617ms   2.538ms   2.538ms     0/0   2.940ms    -45%   8.333ms    1294    1869   -0.2%    32341   +2.4%   0  ok (provisional)
+explorer.scroll            0.592ms   0.614ms   0.678ms   0.688ms     0/0   0.902ms    -32%   8.333ms    2486     844   +0.2%    10491   -0.8%   0  ok
+explorer.flatten           1.656ms   1.672ms   1.677ms   1.677ms     0/0   1.949ms    -14%  16.667ms   81932    5936   +0.0%    45343  +12.7%   0  INSTR
+explorer.badges            0.710ms   0.739ms   0.795ms   0.831ms     0/0   1.069ms    -31%   8.333ms    2874    1059   +0.2%    12184   -1.1%   0  ok
+explorer.file_type         0.375ms   0.414ms   0.635ms   0.655ms     0/0   0.636ms    -35%   8.333ms     788     607  -26.1%     5323  -10.1%   0  ok (provisional)
+baseline: Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally; editor.type, editor.scroll, editor.visual_block, editor.block_delete, editor.block_undo and editor.block_redo re-recorded at load 2.53 after 13/20 px editor type (29% more rows in view; at the old metrics the frame allocates as before); model.update.open re-recorded at load 1.93 after diff line counts are cached across layouts (PR #232; f6b0545 counted every unbuilt diff again on each layout); mcp cases added provisionally (load 2.3); instructions (median per sample on the drawing thread, fewest of 3 runs at loads 2.5-13) recorded for every case at 7a3e897 when the instruction gate came in (counts hardly move with load); explorer.file_type added provisionally (load 20) when file edits stopped redrawing every pane; session.settle added provisionally (load 6-20): the frame in which a streamed answer lands lays it out whole; window.resize_answers added provisionally (load 6-20): an answer in view is laid out whole at each width; explorer.scroll and explorer.badges re-recorded provisionally (load 4-6) after the explorer reuses its flattened rows until the tree changes; transcript.scroll, markdown.scroll, window.scroll, diff.scroll and images.scroll re-recorded quiet (load 2.9) after their wheel step redraws only the transcript's pane, as a real wheel does (the bar, inspector and box were drawn again on every step, ~30% of those frames); session.settle_25k, session.settle_300k, session.open_300k and window.resize_300k added provisionally (load 3-5), and session.settle and window.resize_answers re-recorded provisionally, after answers are laid out over frames at guessed heights; session.settle_300k, window.resize_300k and window.resize_answers re-recorded provisionally (load 1.9), and markdown.scroll's counts, after frames build only the answer blocks they lay out; notify.question.maximum and sidebar.question.context added provisionally (load 36) with question context disclosures; svg.production cases added provisionally (load 23) with static SVG visuals; sidebar counts re-recorded when Projects gained its New directory session row (+32 allocations per sidebar frame); window.switch counts re-recorded (+4% allocations, +3-7% instructions) when a switch also draws the conversation tabs, and transcript.fork_hover added provisionally (load 10), with conversation tabs and forks; counts of the transcript, scroll, resize, stream, settle, session.first_frame and comment.toggle cases re-recorded when each transcript row lost a wrapper div (round 11); counts of session.settle_300k, session.open_300k, window.resize_300k, window.resize_answers and markdown.scroll re-recorded when texts reserved for unbuilt answer blocks stopped allocating a layout each, and again when they share one builder; counts of the sidebar cases with session rows and window.switch re-recorded when a sidebar session row lost its inner flex row; counts of mcp.collapsed, mcp.pending, transcript.scroll, transcript.toggle and window.scroll re-recorded when a folded call card became a block, and with goal.audit and the mcp cases again when call lines lost the wrappers around their mark and disclosure icons; counts of diff.scroll, the changes cases and comment.toggle re-recorded when diff lines took their row id instead of a boxed child id; counts of the settle, scroll, resize, markdown.scroll and mcp.collapsed/pending cases re-recorded when comment anchors without a button stopped taking a layout node; counts of sidebar.folded and the processes cases re-recorded when chevrons lost their wrapper divs, and explorer.scroll and explorer.badges when explorer rows lost their chevron column div; transcript.scroll, transcript.toggle, window.scroll, window.switch, the window.resize cases, markdown.scroll, diff.scroll, images.scroll, session.stream, the session.settle cases, session.open_300k, comment.toggle, the changes and mcp cases, sidebar.thousand, sidebar.scroll, sidebar.folded, sidebar.open, sidebar.card, sidebar.placing, sidebar.routines, explorer.scroll, explorer.badges, the processes cases with rows and goal.audit re-recorded quiet (load 1.5) at the end of round 11; preview.rich_scroll added provisionally (load 2.6) with fitted preview tables and colored code fences.; diagram.scroll, diagram.eventmodeling, diagram.gantt, diagram.swimlane and preview.mermaid_scroll re-recorded, and diagram.raster and diagram.raster_large added, when diagrams stopped drawing GPUI paths (lines and shapes are tiles made on a worker; the raster cases time that worker); composer.model_menu added provisionally with the model menu grouped by provider (46 models); changes.open counts re-recorded after hiding conversation controls in Changes mode gave the diff more height and rendered more lines; sidebar.two_thousand, window.tabs, notify.report and session.compacting added provisionally (load 2.3) to cover the sidebar sort, conversation tabs, window-local notices and the compaction clock, then counts of sidebar.thousand, sidebar.two_thousand and window.tabs re-recorded when the sidebar grouped sessions with FxHash and skipped seen lookups for old turns; images.tool_scroll added provisionally (load 6) with expanded browser screenshot calls; counts of changes.open, changes.step, diff.scroll and comment.toggle re-recorded when diff lines painted inside scene layers (their quads skip GPUI's bounds tree); counts of explorer.scroll, explorer.badges and explorer.file_type re-recorded when the files tree painted in one scene layer; palette.open and palette.type added provisionally (load 6) with the Cmd-K palette over 2000 sessions, then their counts re-recorded when matches narrow as the query grows and keys lowercase in place; counts of model.update.open, session.replayed and transcript.toggle re-recorded after the round-12 audit recovered their regressions since b37a2c1 (tool cache keys hashed with FxHash, plain diff paths checked in one pass, edit totals kept across fold toggles); counts of the sidebar cases, window.tabs, window.switch, routines.editor and palette.open re-recorded when a status dot became one element instead of a slot and a dot div; timing budgets unchanged.; session.status.open and session.status.folded added provisionally on Apple M4 Pro (Mac16,8), macOS 26.7, with live status pane reuse; historical entries unchanged; counts of mcp.collapsed, mcp.expanded, mcp.pending, transcript.scroll, transcript.toggle and window.scroll re-recorded for explicit failed-call summaries and unified edit groups; diff.scroll and comment.toggle counts re-recorded for nested diff gutters with their edit run explicitly open (9,600 diff rows); timing budgets unchanged.; sidebar.plan added provisionally for the focus-first five-step hover card; existing cases and budgets unchanged
+146 cases in 141s
+ev-view perf: FAIL window.open: 42120k instructions per sample, more than 10% over the baseline 30373k
+ev-view perf: FAIL mcp.collapsed: 920 allocations per sample, more than 1% over the baseline 909
+ev-view perf: FAIL mcp.expanded: 1295 allocations per sample, more than 1% over the baseline 1209
+ev-view perf: FAIL session.open: 116017k instructions per sample, more than 10% over the baseline 91767k
+ev-view perf: FAIL model.update.live: 2007k instructions per sample, more than 10% over the baseline 1635k
+ev-view perf: FAIL session.compacting: 93 allocations per sample, more than 1% over the baseline 87
+ev-view perf: FAIL session.settle_25k: 104043k instructions per sample, more than 10% over the baseline 69960k
+ev-view perf: FAIL diff.relayout: 2226k instructions per sample, more than 10% over the baseline 1598k
+ev-view perf: FAIL delegation.update: 3488k instructions per sample, more than 10% over the baseline 2410k
+ev-view perf: FAIL delegation.long: 1504k instructions per sample, more than 10% over the baseline 1044k
+ev-view perf: FAIL session.rename: 1153 allocations per sample, more than 1% over the baseline 1139
+ev-view perf: FAIL images.chip: 97 allocations per sample, more than 1% over the baseline 91
+ev-view perf: FAIL sidebar.first_frame: 83391k instructions per sample, more than 10% over the baseline 67725k
+ev-view perf: FAIL sidebar.halo: 137 allocations per sample, more than 1% over the baseline 131
+ev-view perf: FAIL palette.type: 1158 allocations per sample, more than 1% over the baseline 1145
+ev-view perf: FAIL window.halo: 232 allocations per sample, more than 1% over the baseline 223
+ev-view perf: FAIL notify.toast: 314 allocations per sample, more than 1% over the baseline 308
+ev-view perf: FAIL notify.report: 607 allocations per sample, more than 1% over the baseline 599
+ev-view perf: FAIL routines.editor: 4932 allocations per sample, more than 1% over the baseline 4348
+ev-view perf: FAIL routines.editor: 20435k instructions per sample, more than 10% over the baseline 18133k
+ev-view perf: FAIL memory.first_frame: 138140k instructions per sample, more than 10% over the baseline 119690k
+ev-view perf: FAIL memory.page_first_frame: p95 11.704ms is more than 30% over the baseline 7.950ms
+ev-view perf: FAIL memory.page_first_frame: 83454k instructions per sample, more than 10% over the baseline 68687k
+ev-view perf: FAIL explorer.flatten: 45343k instructions per sample, more than 10% over the baseline 40222k

@@ -261,6 +261,8 @@ func (a *app) manager(
 		ConfigDir: a.paths.ConfigDir,
 		MCPGetenv: a.io.Getenv,
 		Subagents: subagent.New(a.paths.socket()),
+		Sessions:  subagent.New(a.paths.socket()),
+		Machine:   machineName(),
 		Tailnet:   daemon.Available,
 
 		Annotations:    a.paths.annotations(a.io.Getenv),

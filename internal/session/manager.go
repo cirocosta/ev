@@ -26,6 +26,10 @@ import (
 // Deps are what sessions need from their server.
 type Deps struct {
 	Build string
+	// Machine is this server's stable discovery name; Sessions resolves explicit peers.
+	Machine  string
+	Sessions tool.SessionTransport
+	manager  *Manager
 	// Projects owns managed Git resources; nil disables project creation.
 	Projects *project.Provisioner
 	// ProjectSettings is read once for each new managed creation.
@@ -117,6 +121,7 @@ func NewManager(deps Deps) (*Manager, error) {
 		deleting:    make(map[string]*deletion),
 		archiving:   make(map[string]*deletion),
 	}
+	m.deps.manager = m
 	if err := m.recoverClosingAsides(); err != nil {
 		_ = m.Shutdown()
 		return nil, err

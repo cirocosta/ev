@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"image"
 	"image/png"
@@ -68,8 +69,11 @@ func TestAnAttachmentReachesTheModelByRef(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(log) > 4096 {
-		t.Fatalf("the log has %d bytes; it should name the image, not hold it", len(log))
+	// request manifests now retain instruction/tool snapshots too; check the
+	// image invariant directly rather than treating total journal size as it.
+	if bytes.Contains(log, data) ||
+		bytes.Contains(log, []byte(base64.StdEncoding.EncodeToString(data))) {
+		t.Fatal("the log embeds image bytes instead of naming the blob ref")
 	}
 	if err := h.manager.Shutdown(); err != nil {
 		t.Fatal(err)

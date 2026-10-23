@@ -30,7 +30,8 @@ type Turn struct {
 	// Prepare restores requested context, such as the skills a message
 	// names, before each model request. It runs on the turn goroutine,
 	// outside the host's lock.
-	Prepare func(context.Context) error
+	Prepare        func(context.Context) error
+	CaptureRequest func(llm.Request) error
 	// Tools are ev's tools, and Instructions the system prompt that
 	// describes them; a runtime with tools of its own ignores both.
 	Tools        *tool.Set
@@ -51,16 +52,17 @@ type Native struct {
 // Run runs one turn with Loop.
 func (n Native) Run(ctx context.Context, t Turn) (llm.Usage, error) {
 	loop := Loop{
-		Validator:     visual.Client{},
-		Provider:      n.Provider,
-		Tools:         t.Tools,
-		Instructions:  t.Instructions,
-		Session:       t.Session.ID,
-		CacheKey:      t.Session.CacheKey,
-		Window:        n.Window,
-		CompactAt:     n.CompactAt,
-		Blob:          t.Blob,
-		BeforeRequest: t.Prepare,
+		Validator:      visual.Client{},
+		Provider:       n.Provider,
+		Tools:          t.Tools,
+		Instructions:   t.Instructions,
+		Session:        t.Session.ID,
+		CacheKey:       t.Session.CacheKey,
+		Window:         n.Window,
+		CompactAt:      n.CompactAt,
+		Blob:           t.Blob,
+		BeforeRequest:  t.Prepare,
+		CaptureRequest: t.CaptureRequest,
 	}
 	return loop.Run(ctx, t.Host)
 }

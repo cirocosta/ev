@@ -26,15 +26,17 @@ type Call struct {
 	// Browser is the session-owned, initially inactive browser.
 	Browser *browser.Browser
 	// PutBlob stores image bytes in the session blob store; nil when unavailable.
-	PutBlob       func([]byte) (llm.Attachment, error)
-	ChildStarted  func(event.SubagentFacts) error
-	ID            string
-	Session       string
-	Turn          string
-	Dir           string
-	Permissions   string
-	Env           []string
-	Approve       func(ctx context.Context, effect string) (bool, error)
+	PutBlob      func([]byte) (llm.Attachment, error)
+	ChildStarted func(event.SubagentFacts) error
+	ID           string
+	Session      string
+	Turn         string
+	Dir          string
+	Permissions  string
+	Env          []string
+	Approve      func(ctx context.Context, effect string) (bool, error)
+	// Confirm requires a fresh human decision even in full-access.
+	Confirm       func(context.Context, llm.ToolCall, string) (bool, error)
 	ChildActivity func(event.Event)
 	// Ask shows questions of call id to the reader and waits for one reply
 	// per question; nil when no one can answer.

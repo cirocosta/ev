@@ -7,7 +7,9 @@ import (
 
 	"github.com/cirocosta/ev/internal/client"
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/llm"
 	"github.com/cirocosta/ev/internal/server"
+	"github.com/cirocosta/ev/internal/tool"
 )
 
 // relay asks the parent session to answer one approval of the child.
@@ -31,7 +33,8 @@ func (w *waiter) syncRelay() {
 	if w.relay != nil && (waiting == nil || waiting.ID != w.relay.id) {
 		w.stopRelay()
 	}
-	if waiting != nil && w.relay == nil && w.call.Approve != nil {
+	if waiting != nil && w.relay == nil && w.call.Approve != nil &&
+		(!waiting.Required || w.call.Confirm != nil) {
 		w.relay = w.startRelay(*waiting)
 	}
 }
@@ -45,7 +48,7 @@ func (w *waiter) startRelay(approval event.Approval) *relay {
 		w.target.machine, event.Short(w.child), approval.Effect)
 	go func() {
 		defer close(r.done)
-		approved, err := w.call.Approve(ctx, effect)
+		approved, err := w.relayDecision(ctx, approval, effect)
 		if ctx.Err() != nil {
 			return
 		}
@@ -56,6 +59,22 @@ func (w *waiter) startRelay(approval event.Approval) *relay {
 		w.decide(ctx, decision)
 	}()
 	return r
+}
+
+func (w *waiter) relayDecision(
+	ctx context.Context,
+	approval event.Approval,
+	effect string,
+) (bool, error) {
+	if approval.Required {
+		if w.call.Confirm == nil {
+			return false, fmt.Errorf(
+				"mandatory child approval cannot use ordinary full-access approval",
+			)
+		}
+		return w.call.Confirm(ctx, llm.ToolCall{ID: w.call.ID, Name: tool.SubagentTool}, effect)
+	}
+	return w.call.Approve(ctx, effect)
 }
 
 // decide sends the user's answer until it arrives, until the approval no

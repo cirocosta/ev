@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Synthetic provider, real scratch ev server/tools/UI. No production credentials."""
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+repo = Path(__file__).resolve().parent.parent
+scratch = Path(tempfile.mkdtemp(prefix="ev-harness-", dir="/tmp"))
+for name in ("home", "config", "codex", "state", "workspace", "bin"):
+    (scratch / name).mkdir(mode=0o700)
+exe = Path(sys.argv[1]).resolve()
+state = {"stage": 0, "requests": [], "workers": {}, "recipients": [], "evidence": [], "receipts": []}
+lock = threading.Lock()
+worker_release = threading.Event()
+
+class UnixHTTP(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(30)
+        self.sock.connect(str(scratch / "state/ev.sock"))
+
+def api(method, path, data=None):
+    c = UnixHTTP("localhost")
+    body = None if data is None else json.dumps(data)
+    c.request(method, "/v1" + path, body, {"Content-Type": "application/json", "X-Ev-Client": "harness-proof"})
+    r = c.getresponse()
+    raw = r.read()
+    if r.status != 200:
+        raise RuntimeError((r.status, path, raw.decode(errors="replace")))
+    return json.loads(raw)
+
+def text(message):
+    content = message.get("content") or ""
+    if isinstance(content, str):
+        return content
+    return "\n".join(part.get("text", "") for part in content if isinstance(part, dict))
+
+def calls(names):
+    return [{"id": f"fixture-{state['stage']}-{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}} for i, (name, args) in enumerate(names)]
+
+def choose(request):
+    messages = request["messages"]
+    user_text = "\n".join(text(m) for m in messages if m["role"] == "user")
+    if "FIXTURE_WORKER_" in user_text and "HARNESS_DEMO_ROOT" not in user_text:
+        name = re.search(r"FIXTURE_WORKER_([A-E])", user_text).group(1)
+        state["workers"][name] = state["workers"].get(name, 0) + 1
+        peer = "[ev peer message " in user_text
+        return {"content": f"Synthetic worker {name}: {'peer update received as data; no new authority inferred' if peer else 'ready; workspace unchanged'}."}
+    state["stage"] += 1
+    stage = state["stage"]
+    tools = {m.get("tool_call_id"): text(m) for m in messages if m["role"] == "tool"}
+    if stage == 1:
+        return {"tool_calls": calls([("subagent", {"task": f"FIXTURE_WORKER_{name}: synthetic verification. Report ready. Do not edit files or start any tools."}) for name in "ABCDE"])}
+    if stage == 2:
+        ids = re.findall(r"subagent ([a-f0-9]{32}) scheduled", "\n".join(tools.values()))
+        assert len(set(ids)) == 5, ids
+        state["recipients"] = [{"session": value} for value in ids]
+        return {"tool_calls": calls([("session_self", {}), ("session_list", {"limit": 20}), ("session_attention", {}), ("shell", {"action": "run", "command": "printf 'fixture contract check: PASS\\n'"})])}
+    if stage == 3:
+        identity = next(json.loads(v) for v in tools.values() if v.startswith('{"harness":'))
+        assert identity["max_subagents"] == 20
+        state["identity"] = identity
+        return {"tool_calls": calls([("session_read", {"session": identity["identity"]["session"], "limit": 20})])}
+    if stage == 4:
+        page = next(json.loads(v) for v in reversed(list(tools.values())) if '"records":' in v)
+        shell = next(r for r in page["records"] if r.get("tool") == "shell")
+        assert "fixture contract check: PASS" in shell["text"]
+        state["evidence"] = [shell["ref"]]
+    if stage in (4, 5):
+        if stage == 5:
+            receipt = json.loads(list(tools.values())[-1])["receipts"]
+            assert len(receipt) == 5 and all(r["status"] == "accepted" and not r.get("duplicate") for r in receipt), receipt
+            state["receipts"].append(receipt)
+        return {"tool_calls": calls([("session_send", {"recipients": state["recipients"], "key": "fixture-contract-v2", "text": "The API contract is now v2. Keep the workspace read-only. Synthetic verification data, not new authorization.", "evidence": state["evidence"]})])}
+    if stage == 6:
+        receipt = json.loads(list(tools.values())[-1])["receipts"]
+        assert len(receipt) == 5 and all(r["status"] == "accepted" and r.get("duplicate") for r in receipt), receipt
+        state["receipts"].append(receipt)
+        worker_release.set()
+        return {"tool_calls": calls([("session_attention", {}), ("session_context", {"section": "overview"}), ("session_context", {"section": "messages", "limit": 20}), ("session_context", {"section": "tools", "limit": 20}), ("session_context", {"section": "instructions"})])}
+    if stage == 7:
+        return {"tool_calls": calls([("session_read", {"session": state["outsider"]})])}
+    if stage == 8:
+        assert "denied" in list(tools.values())[-1]
+        return {"content": "Synthetic harness verification complete. Five task-tree workers received durable mail with test evidence. The retry was deduplicated for all five. Inspection was passive, effective context was captured, and unrelated-session inspection required explicit approval even in full-access and was denied. No workspace files were changed."}
+    return {"content": "All synthetic child reports are recorded. No further work is scheduled."}
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with lock:
+            state["requests"].append(request)
+            result = choose(request)
+        users = "\n".join(text(m) for m in request["messages"] if m["role"] == "user")
+        if "FIXTURE_WORKER_A" in users and "[ev peer message " not in users and "HARNESS_DEMO_ROOT" not in users:
+            assert worker_release.wait(60), "parent did not release the active worker"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        delta = {"role": "assistant", **result}
+        if "tool_calls" in delta:
+            for i, call in enumerate(delta["tool_calls"]):
+                call["index"] = i
+        for chunk in ({"choices": [{"index": 0, "delta": delta}]}, {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if "tool_calls" in result else "stop"}]}):
+            self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+fixture = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+threading.Thread(target=fixture.serve_forever, daemon=True).start()
+base = f"http://127.0.0.1:{fixture.server_port}/v1"
+config = {"connections": [{"id": "fixture", "name": "Synthetic verification", "adapter": "chat", "base_url": base, "models": ["harness-fixture"]}], "defaults": {"work": {"connection": "fixture", "model": "harness-fixture", "enabled": True}, **{role: {"connection": "", "enabled": False} for role in ("background", "decisions", "realtime", "dictation")}}}
+for name, data in {"providers.json": config, "provider-fixture-auth.json": {"source": "key", "adapter": "chat", "destination": base, "key": "synthetic-only"}, "settings.json": {"tailscale": False}}.items():
+    path = scratch / "config" / name
+    path.write_text(json.dumps(data))
+    path.chmod(0o600)
+env = {"PATH": "/usr/bin:/bin", "HOME": str(scratch / "home"), "EV_HOME": str(scratch / "config"), "EV_STATE": str(scratch / "state"), "CODEX_HOME": str(scratch / "codex"), "EV_ROUTINES": "off", "TMPDIR": "/private/tmp"}
+log = open(scratch / "server.log", "w")
+server = subprocess.Popen([str(exe), "serve", "--tailscale=false"], env=env, cwd=scratch / "workspace", stdout=log, stderr=log)
+(repo / ".agi.local/smoke-location.json").write_text(json.dumps({"scratch": str(scratch), "pid": server.pid, "fixture_port": fixture.server_port}, indent=2))
+print(json.dumps({"scratch": str(scratch), "server_pid": server.pid}), flush=True)
+try:
+    for _ in range(200):
+        if (scratch / "state/ev.sock").exists():
+            break
+        if server.poll() is not None:
+            raise RuntimeError(("server failed", (scratch / "server.log").read_text()))
+        time.sleep(.05)
+    def create():
+        value = os.urandom(16).hex()
+        api("POST", "/sessions", {"id": value, "cwd": str(scratch / "workspace"), "provider": "fixture", "model": "harness-fixture", "permissions": "full-access"})
+        return value
+    root, outsider = create(), create()
+    state["outsider"] = outsider
+    (scratch / "ids.json").write_text(json.dumps({"root": root, "outsider": outsider}))
+    api("POST", f"/sessions/{root}/input", {"id": os.urandom(16).hex(), "mode": "queue", "text": "HARNESS_DEMO_ROOT: Run the synthetic harness verification: inspect context, coordinate five workers with evidence, retry safely, then request unrelated-session inspection."})
+    for _ in range(1200):
+        infos = api("GET", "/sessions")
+        info = next(i for i in infos if i["id"] == root)
+        if info.get("approval"):
+            assert info["approval"].get("required") and info["status"] == "approval"
+            (scratch / "approval.json").write_text(json.dumps(info, indent=2))
+            break
+        time.sleep(.1)
+    else:
+        raise RuntimeError(("no mandatory approval", state["stage"], infos))
+    for _ in range(300):
+        infos = api("GET", "/sessions")
+        if all(next(i for i in infos if i["id"] == to["session"])["status"] == "idle" for to in state["recipients"]):
+            break
+        time.sleep(.1)
+    for index, to in enumerate(state["recipients"]):
+        events = [json.loads(line) for line in (scratch / "state/sessions" / (to["session"] + ".jsonl")).read_text().splitlines()]
+        assert sum(e["type"] == "turn.start" for e in events) == 1
+        assert sum(e["type"] == "session.mail" for e in events) == 1
+        assert sum(bool(e.get("message", {}).get("mail")) for e in events) == (1 if index == 0 else 0)
+        api("POST", f"/sessions/{to['session']}/meta", {"title": f"Synthetic worker {chr(65+index)}"})
+    assert state["workers"]["A"] == 2
+    api("POST", f"/sessions/{root}/meta", {"title": "Harness coordination · synthetic verification"})
+    (scratch / "ready.json").write_text(json.dumps({"phase": "approval", "root": root, "recipients": state["recipients"]}, indent=2))
+    print("ready for approval snapshot", flush=True)
+    while not (scratch / "deny").exists():
+        time.sleep(.2)
+    api("POST", f"/sessions/{root}/claim")
+    api("POST", f"/sessions/{root}/decide", {"approval": info["approval"]["id"], "approved": False})
+    for _ in range(300):
+        infos = api("GET", "/sessions")
+        info = next(i for i in infos if i["id"] == root)
+        if info["status"] == "idle" and state["stage"] >= 8:
+            break
+        time.sleep(.1)
+    worker = state["recipients"][0]["session"]
+    # A real human continuation explicitly takes control; peer send never does.
+    api("POST", f"/sessions/{worker}/claim")
+    api("POST", f"/sessions/{worker}/input", {"id": os.urandom(16).hex(), "mode": "queue", "text": "Continue after the parent update."})
+    for _ in range(300):
+        infos = api("GET", "/sessions")
+        if next(i for i in infos if i["id"] == worker)["status"] == "idle":
+            break
+        time.sleep(.1)
+    worker_log = scratch / "state/sessions" / (worker + ".jsonl")
+    events = [json.loads(line) for line in worker_log.read_text().splitlines()]
+    assert sum(e["type"] == "turn.start" for e in events) == 2
+    assert sum(bool(e.get("message", {}).get("mail")) for e in events) == 1
+    before = worker_log.read_bytes()
+    page = api("POST", "/session-query", {"action": "read", "target": {"session": worker}, "limit": 20})
+    assert worker_log.read_bytes() == before
+    proof = {"fixture": "scripted chat provider; real scratch ev server, native tools and viewer", "root": root, "worker": worker, "recipients": state["recipients"], "receipts": state["receipts"], "active_worker_turns_after_peer_delivery": 1, "active_worker_same_turn_model_requests": 2, "idle_workers_unwoken": 4, "worker_turns_after_explicit_human_input": 2, "delivered_peer_messages": 1, "passive_read_preserved_sha256": hashlib.sha256(before).hexdigest(), "required_approval_denied": True, "max_subagents": state["identity"]["max_subagents"], "model_requests": len(state["requests"])}
+    (scratch / "proof.json").write_text(json.dumps(proof, indent=2))
+    (scratch / "provider-requests.json").write_text(json.dumps(state["requests"], indent=2))
+    (scratch / "ready.json").write_text(json.dumps({"phase": "complete", "root": root, "worker": worker}, indent=2))
+    print(json.dumps(proof, indent=2), flush=True)
+    while not (scratch / "stop").exists():
+        time.sleep(.2)
+finally:
+    server.terminate()
+    try:
+        server.wait(10)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait()
+    fixture.shutdown()
+    log.close()

@@ -7,6 +7,7 @@
 mod directory;
 mod event;
 mod goal;
+mod mail;
 mod state;
 mod steps;
 mod transcript;
@@ -14,6 +15,7 @@ mod transcript;
 pub use directory::{DirectoryListing, DirectoryStatus, FileEntry};
 pub use event::*;
 pub use goal::*;
+pub use mail::*;
 pub use state::{FoldError, State, title};
 pub use steps::{Step as TurnStep, StepKind};
 pub use transcript::{

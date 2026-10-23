@@ -151,6 +151,10 @@ func (d *delegator) follow(state event.DelegationState, c tool.Call) {
 	c.Permissions = state.Permissions
 	c.ID = state.Call
 	c.Approve = d.approver(state, c)
+	c.Confirm = func(ctx context.Context, _ llm.ToolCall, effect string) (bool, error) {
+		return (&turn{s: d.s, delegation: state.Child}).Confirm(ctx,
+			llm.ToolCall{ID: c.ID, Name: tool.SubagentTool}, effect)
+	}
 	c.ChildActivity = d.reportChild
 	starting := &start{started: state.Status != "starting"}
 	c.ChildStarted = func(f event.SubagentFacts) error {

@@ -1,0 +1,123 @@
+{
+  "fixture": "scripted chat provider; real scratch ev server, native tools and viewer",
+  "root": "f5189205f5c97c4efe20a0f66e3bd07a",
+  "worker": "e798d8486e0b188cf50fc48eb74b2a66",
+  "recipients": [
+    {
+      "session": "e798d8486e0b188cf50fc48eb74b2a66"
+    },
+    {
+      "session": "a4541a8669332320d2dfd4e722a01c21"
+    },
+    {
+      "session": "f1ec4f95b2a8e0e999876eb24c504b8e"
+    },
+    {
+      "session": "ce209a585ff89c91e18a4d53d3b0ae9f"
+    },
+    {
+      "session": "3b83607a9c3b9ead94e24025c4e44b67"
+    }
+  ],
+  "receipts": [
+    [
+      {
+        "recipient": {
+          "machine": "lkh9qnpwrpcahf",
+          "session": "e798d8486e0b188cf50fc48eb74b2a66"
+        },
+        "id": "8b291607beea007ccb1fbe9c77c27000",
+        "status": "accepted"
+      },
+      {
+        "recipient": {
+          "machine": "lkh9qnpwrpcahf",
+          "session": "a4541a8669332320d2dfd4e722a01c21"
+        },
+        "id": "9c027df08c8c6f5a23f3a8f34c5c5c3e",
+        "status": "accepted"
+      },
+      {
+        "recipient": {
+          "machine": "lkh9qnpwrpcahf",
+          "session": "f1ec4f95b2a8e0e999876eb24c504b8e"
+        },
+        "id": "4df04b5ed53e7dff2db2384105985c3c",
+        "status": "accepted"
+      },
+      {
+        "recipient": {
+          "machine": "lkh9qnpwrpcahf",
+          "session": "ce209a585ff89c91e18a4d53d3b0ae9f"
+        },
+        "id": "ed1e73cbe9f2d347ac499399ca3c9e3b",
+        "status": "accepted"
+      },
+      {
+        "recipient": {
+          "machine": "lkh9qnpwrpcahf",
+          "session": "3b83607a9c3b9ead94e24025c4e44b67"
+        },
+        "id": "79f9488a611cdb0f5c0c37e7b757a135",
+        "status": "accepted"
+      }
+    ],
+    [
+      {
+        "recipient": {
+          "machine": "lkh9qnpwrpcahf",
+          "session": "e798d8486e0b188cf50fc48eb74b2a66"
+        },
+        "id": "8b291607beea007ccb1fbe9c77c27000",
+        "status": "accepted",
+        "duplicate": true
+      },
+      {
+        "recipient": {
+          "machine": "lkh9qnpwrpcahf",
+          "session": "a4541a8669332320d2dfd4e722a01c21"
+        },
+        "id": "9c027df08c8c6f5a23f3a8f34c5c5c3e",
+        "status": "accepted",
+        "duplicate": true
+      },
+      {
+        "recipient": {
+          "machine": "lkh9qnpwrpcahf",
+          "session": "f1ec4f95b2a8e0e999876eb24c504b8e"
+        },
+        "id": "4df04b5ed53e7dff2db2384105985c3c",
+        "status": "accepted",
+        "duplicate": true
+      },
+      {
+        "recipient": {
+          "machine": "lkh9qnpwrpcahf",
+          "session": "ce209a585ff89c91e18a4d53d3b0ae9f"
+        },
+        "id": "ed1e73cbe9f2d347ac499399ca3c9e3b",
+        "status": "accepted",
+        "duplicate": true
+      },
+      {
+        "recipient": {
+          "machine": "lkh9qnpwrpcahf",
+          "session": "3b83607a9c3b9ead94e24025c4e44b67"
+        },
+        "id": "79f9488a611cdb0f5c0c37e7b757a135",
+        "status": "accepted",
+        "duplicate": true
+      }
+    ]
+  ],
+  "active_worker_turns_after_peer_delivery": 1,
+  "active_worker_same_turn_model_requests": 2,
+  "idle_workers_unwoken": 4,
+  "worker_turns_after_explicit_human_input": 2,
+  "delivered_peer_messages": 1,
+  "passive_read_preserved_sha256": "126062b430c9d8eba764b92532302fc0304ad871a4fbb88298b1b5a962f65c0c",
+  "required_approval_denied": true,
+  "max_subagents": 20,
+  "model_requests": 15,
+  "workspace_entries_after": []
+}

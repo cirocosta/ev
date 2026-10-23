@@ -12,7 +12,7 @@ import (
 const maxTask = 32768
 
 // MaxSubagents is how many consecutive subagent calls run at once.
-const MaxSubagents = 10
+const MaxSubagents = 20
 
 // SubagentRequest is the input of one subagent tool call.
 type SubagentRequest struct {

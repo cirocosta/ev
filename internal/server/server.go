@@ -313,6 +313,7 @@ func routes(config Config, trusted bool) http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/aside-close", h.closeAside)
 	mux.HandleFunc("POST /v1/sessions/{id}/side-question", h.sideQuestion)
 	mux.HandleFunc("GET /v1/sessions", h.list)
+	mux.HandleFunc("POST /v1/session-query", h.sessionQuery)
 	mux.HandleFunc("GET /v1/sessions/{id}/events", h.events)
 	mux.HandleFunc("GET /v1/sessions/{id}/changes", h.changes)
 	mux.HandleFunc("GET /v1/sessions/{id}/image", h.image)
@@ -442,6 +443,7 @@ func (h *handler) info(w http.ResponseWriter, _ *http.Request) {
 		"workspace-files",
 		"mcp",
 		"general-sessions",
+		"session-tools",
 	}
 	if h.config.Sessions.SupportsGoals() {
 		capabilities = append(capabilities, "goals")

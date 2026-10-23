@@ -11,7 +11,7 @@ Ask the model to start a subagent with a self-contained task, for example:
 > Ask both to report findings without editing files.
 
 A child starts without the parent's conversation context. Include the relevant
-paths, constraints, and expected result. At most ten children can be active per
+paths, constraints, and expected result. At most twenty children can be active per
 parent; children cannot create further subagents.
 
 Children can run on the same server or a connected machine. Use `ev machines`

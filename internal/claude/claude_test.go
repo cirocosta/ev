@@ -37,7 +37,10 @@ func TestInstructions(t *testing.T) {
 			t.Errorf("advertises %q", ev)
 		}
 	}
-	if got := instructions(event.Session{Cwd: "/p"}); got != "Working directory: /p" {
-		t.Errorf("plain = %q", got)
+	plain := instructions(event.Session{ID: "session-id", Cwd: "/p"})
+	for _, want := range []string{"Working directory: /p", "inside the ev harness", "session-id", "not available in this runtime"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("missing %q in plain instructions: %s", want, plain)
+		}
 	}
 }

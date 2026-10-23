@@ -230,6 +230,7 @@ fn visible_note(note: &Note, full: bool) -> String {
         return note_line(note);
     }
     match note {
+        Note::Peer(peer) => format!("session message: {}", peer.text),
         Note::Discard { text, reason, .. } => format!("discarded: {text}\nreason: {reason}"),
         Note::Voice { voice, .. } if voice.action == ev_protocol::VOICE_UTTERANCE => {
             format!("voice {}: {}", voice.role, voice.text)
@@ -252,6 +253,7 @@ fn note_line(note: &Note) -> String {
             repair.block,
             one_line(&repair.diagnostic)
         ),
+        Note::Peer(peer) => format!("session message: {}", one_line(&peer.text)),
         Note::Discard { text, reason, .. } => format!("discarded {:?}: {reason}", one_line(text)),
         Note::Compact { .. } => "earlier messages compacted".to_string(),
         Note::FileEdit { edit, .. } => format!(

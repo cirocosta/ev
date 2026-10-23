@@ -266,6 +266,8 @@ pub struct Child {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Note {
+    /// Peer data is visually distinct from a user prompt.
+    Peer(Box<crate::PeerNote>),
     DiagramRepair(Box<crate::DiagramRepair>),
     FileEdit {
         time: Time,
@@ -763,6 +765,7 @@ impl Transcript {
         {
             return;
         }
+        let peer_note = self.state.peer_note(seq, time, &m);
         let parent = &self.state.session.id;
         let voice = &self.voice;
         let entry = self.entries.len().saturating_sub(1);
@@ -780,6 +783,11 @@ impl Transcript {
             .then(|| self.state.input_source(&m.input))
             .flatten();
         match m.role.as_str() {
+            ROLE_USER if peer_note.is_some() => {
+                if let Some(note) = peer_note {
+                    turn.items.push(Item::Note(Note::Peer(note)));
+                }
+            }
             ROLE_USER if m.memory.is_some() || m.text.starts_with(MEMORY_HEADER) => {
                 turn.items.push(Item::Memory {
                     time,

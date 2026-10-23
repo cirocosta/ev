@@ -33,7 +33,10 @@ func (s *Session) startTurnLocked() {
 		_ = s.discardLocked("no turn could start: " + err.Error())
 		return
 	}
-	err = s.deliverTurnLocked(queue)
+	_, err = s.deliverMailLocked()
+	if err == nil {
+		err = s.deliverTurnLocked(queue)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	s.turns.Add(1)
@@ -106,6 +109,7 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		Browser:       &s.browser,
 		Computer:      &s.computer,
 		ChildActivity: s.childReporter(ctx, id),
+		Confirm:       host.Confirm,
 	}
 	if info.Parent == nil {
 		call.Ask = host.Ask
@@ -114,13 +118,14 @@ func (s *Session) loop(ctx context.Context) (usage llm.Usage, err error) {
 		call.SessionFacts, call.Project = s.sessionFacts, s.project
 	}
 	return runtime.Run(tool.WithCall(ctx, call), agent.Turn{
-		Host:         host,
-		Session:      info,
-		Env:          s.env,
-		Blob:         s.blobs.get,
-		Prepare:      host.prepare,
-		Tools:        tools,
-		Instructions: s.deps.instructions(info),
+		Host:           host,
+		Session:        info,
+		Env:            s.env,
+		Blob:           s.blobs.get,
+		Prepare:        host.prepare,
+		CaptureRequest: host.captureContext,
+		Tools:          tools,
+		Instructions:   s.deps.instructions(info),
 	})
 }
 
@@ -310,12 +315,30 @@ func (t *turn) Steer() (bool, error) {
 		delivered = true
 	}
 	children, err := t.s.deliverDelegationsLocked(false)
-	return delivered || children, err
+	if err != nil {
+		return delivered || children, err
+	}
+	mail, err := t.s.deliverMailLocked()
+	return delivered || children || mail, err
 }
 
 // Approve asks for a decision on call in ask mode. Concurrent calls wait
 // one after the other, since only one approval waits at a time.
 func (t *turn) Approve(ctx context.Context, call llm.ToolCall, effect string) (bool, error) {
+	return t.approve(ctx, call, effect, false)
+}
+
+// Confirm keeps cross-session authority separate from ordinary tool permissions.
+func (t *turn) Confirm(ctx context.Context, call llm.ToolCall, effect string) (bool, error) {
+	return t.approve(ctx, call, effect, true)
+}
+
+func (t *turn) approve(
+	ctx context.Context,
+	call llm.ToolCall,
+	effect string,
+	required bool,
+) (bool, error) {
 	select {
 	case t.s.approving <- struct{}{}:
 		defer func() { <-t.s.approving }()
@@ -327,14 +350,19 @@ func (t *turn) Approve(ctx context.Context, call llm.ToolCall, effect string) (b
 		t.s.mu.Unlock()
 		return false, context.Canceled
 	}
-	if t.delegation == "" && t.s.state.Session.Settings.Permissions != event.Ask {
+	if !required && t.delegation == "" && t.s.state.Session.Settings.Permissions != event.Ask {
 		t.s.mu.Unlock()
 		return true, nil
 	}
 	id := event.NewID()
 	decision := make(chan bool, 1)
 	err := t.s.appendLocked(event.Event{Type: event.TypeApproval, Approval: &event.Approval{
-		ID: id, CallID: call.ID, Tool: call.Name, Effect: effect, Delegation: t.delegation,
+		ID:         id,
+		CallID:     call.ID,
+		Tool:       call.Name,
+		Effect:     effect,
+		Delegation: t.delegation,
+		Required:   required,
 	}})
 	if err == nil {
 		t.s.decision = decision

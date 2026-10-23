@@ -74,6 +74,8 @@ func ValidPermissions(p string) bool {
 // Event is one entry of a session log, or a live frame when Seq is zero.
 // Exactly one payload field is set, matching Type.
 type Event struct {
+	Mail              *Mail              `json:"mail,omitzero"`
+	ModelContext      *ModelContext      `json:"model_context,omitzero"`
 	BugReport         *BugReportChange   `json:"bug_report,omitzero"`
 	Review            *ArchiveReview     `json:"review,omitzero"`
 	DiagramRepair     *DiagramRepair     `json:"diagram_repair,omitzero"`
@@ -254,6 +256,7 @@ type MCPCall struct {
 // facts about what the call did. Call and Run time the model call of an
 // assistant message and the run of a tool call; older logs have neither.
 type Message struct {
+	Mail       string `json:"mail,omitzero"`
 	Delegation string `json:"delegation,omitzero"`
 	llm.Message
 	MCPCalls    map[string]MCPCall `json:"mcp_calls,omitzero"`
@@ -567,6 +570,7 @@ const (
 
 // Approval asks for a decision on one tool call.
 type Approval struct {
+	Required   bool   `json:"required,omitzero"`
 	Delegation string `json:"delegation,omitzero"`
 	ID         string `json:"id"`
 	CallID     string `json:"call_id"`

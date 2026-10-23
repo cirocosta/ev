@@ -1035,7 +1035,7 @@ func (s *Session) makeTools(
 	project string,
 	deps *Deps,
 ) (*tool.Set, string) {
-	tools := tool.New(cwd, shells, subagents).Deciding(deps.Decide)
+	tools := tool.New(cwd, shells, subagents).Deciding(deps.Decide).WithSessions(s.sessionTool)
 	if deps.BugReportWake != nil {
 		tools = tools.Reporting(s.reportBug)
 	}

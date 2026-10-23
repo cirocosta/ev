@@ -18,6 +18,8 @@ const titleRunes = 80
 // State is the fold of a session log. Its zero value is ready for the
 // first event.
 type State struct {
+	Inbox              []MailState
+	ModelContext       *ModelContext
 	BugReports         []BugReport
 	AsideClosing       bool
 	Review             *ArchiveReview
@@ -89,6 +91,8 @@ type State struct {
 }
 
 var appliers = map[string]func(*State, Event) error{
+	TypeMail:              (*State).applyMail,
+	TypeModelContext:      (*State).applyModelContext,
 	TypeBugReport:         (*State).applyBugReport,
 	TypeAsideClose:        (*State).applyAsideClose,
 	TypeArchiveReview:     (*State).applyArchiveReview,
@@ -363,17 +367,14 @@ func (s *State) applyMessage(e Event) error {
 		return fmt.Errorf("missing message")
 	case s.Turn == "":
 		return fmt.Errorf("message outside a turn")
+	case m.Mail != "" && !s.validMailMessage(m):
+		return fmt.Errorf("invalid peer message delivery")
 	case m.Delegation != "" && !s.validDelegationMessage(m):
 		return fmt.Errorf("invalid delegation delivery")
 	case m.Input != "" && !s.dequeue(m.Input):
 		return fmt.Errorf("message delivers input %s that is not queued", m.Input)
 	}
-	if m.Delegation != "" {
-		// a fork's copied results name children it does not own.
-		if d := s.Delegation(m.Delegation); d != nil {
-			d.Delivered = true
-		}
-	}
+	s.markDeliveries(m)
 	if m.Role == llm.Assistant {
 		if s.diagramAssistants == nil {
 			s.diagramAssistants = make(map[uint64]int)
@@ -389,6 +390,16 @@ func (s *State) applyMessage(e Event) error {
 	s.rememberCall(m)
 	s.rememberToolFacts(m)
 	return nil
+}
+
+func (s *State) markDeliveries(m *Message) {
+	if mail := s.MailByID(m.Mail); mail != nil {
+		mail.Delivered = true
+	}
+	// a fork's copied results name children it does not own.
+	if d := s.Delegation(m.Delegation); d != nil {
+		d.Delivered = true
+	}
 }
 
 func (s *State) rememberToolFacts(m *Message) {

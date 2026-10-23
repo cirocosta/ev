@@ -18,6 +18,8 @@ const TITLE_CHARS: usize = 80;
 /// without retaining or hashing assistant text.
 #[derive(Debug, Clone, Default)]
 pub struct State {
+    pub inbox: Vec<crate::MailState>,
+    pub(crate) workspace_ready: bool,
     pub aside_closing: bool,
     pub session: Session,
     pub delegations: Vec<crate::DelegationState>,
@@ -121,13 +123,11 @@ impl State {
             return Err(fail("asides cannot run automation or tools".into()));
         }
         let result = match e.kind.as_str() {
-            crate::TYPE_ASIDE_CLOSE => {
-                if self.session.aside.is_none() || self.closed {
-                    Err("close intent requires an open aside".into())
-                } else {
-                    self.aside_closing = true;
-                    Ok(())
-                }
+            crate::TYPE_ASIDE_CLOSE => self.apply_aside_close(),
+            crate::TYPE_MAIL => self.apply_mail(e),
+            crate::TYPE_WORKSPACE_READY => {
+                self.workspace_ready = true;
+                Ok(())
             }
             crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
@@ -417,6 +417,14 @@ impl State {
         Ok(())
     }
 
+    fn apply_aside_close(&mut self) -> Result<(), String> {
+        if self.session.aside.is_none() || self.closed {
+            return Err("close intent requires an open aside".into());
+        }
+        self.aside_closing = true;
+        Ok(())
+    }
+
     fn apply_planning(&mut self, e: &Event) -> Result<(), String> {
         let change = e.planning.as_ref().ok_or("missing planning")?;
         self.planning = Some(crate::PlanningState {
@@ -506,6 +514,7 @@ impl State {
                 "a parent needs a session id of 32 lowercase hex characters and a call id".into(),
             );
         }
+        self.workspace_ready = session.workspace.is_none();
         self.session = (**session).clone();
         self.session.created.get_or_insert(e.time);
         Ok(())
@@ -565,6 +574,7 @@ impl State {
         if self.turn.is_none() {
             return Err("message outside a turn".into());
         }
+        self.validate_mail_delivery(message)?;
         if !message.delegation.is_empty() {
             let child = self
                 .delegations
@@ -587,6 +597,11 @@ impl State {
                 "message delivers input {} that is not queued",
                 message.input
             ));
+        }
+        if let Some(id) = &message.mail
+            && let Some(mail) = self.inbox.iter_mut().find(|m| m.mail.id == id.as_ref())
+        {
+            mail.delivered = true;
         }
         if message.role == ROLE_TOOL
             && !message.failed

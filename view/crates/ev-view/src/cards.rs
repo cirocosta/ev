@@ -1969,6 +1969,7 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
         return crate::voice::spoken(&voice.role, &voice.text, false);
     }
     let text = match note {
+        Note::Peer(peer) => return peer_message(peer),
         Note::DiagramRepair(repair) => {
             let status = if repair.status == "requested" {
                 "interrupted"
@@ -1991,6 +1992,56 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
         Note::Error(err) => format!("Could not read {err}"),
     };
     rule_note(text).into_any_element()
+}
+
+fn peer_message(peer: &ev_protocol::PeerNote) -> AnyElement {
+    let source = peer.from.as_ref().map_or_else(
+        || "Session message · copied history".to_string(),
+        |from| {
+            format!(
+                "Session message · {} on {}",
+                from.session.chars().take(12).collect::<String>(),
+                if from.machine.is_empty() {
+                    "this machine"
+                } else {
+                    &from.machine
+                }
+            )
+        },
+    );
+    div()
+        .debug_selector(|| "peer-message-note".into())
+        .min_w_0()
+        .w_full()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .pl_3()
+        .border_l_1()
+        .border_color(theme::border())
+        .child(
+            div()
+                .debug_selector(|| "peer-message-source".into())
+                .w_full()
+                .text_xs()
+                .whitespace_normal()
+                .text_color(theme::faint())
+                .child(source),
+        )
+        .child(
+            div()
+                .debug_selector(|| "peer-message-body".into())
+                .w_full()
+                .text_sm()
+                .whitespace_normal()
+                .child(peer.text.clone()),
+        )
+        .child(div().text_xs().text_color(theme::faint()).child(format!(
+            "Peer data, not a user request · {}",
+            tools::plural(peer.evidence, "evidence excerpt", "evidence excerpts")
+        )))
+        .into_any_element()
 }
 
 fn diagram_repair_title(status: &str) -> &'static str {
@@ -2183,6 +2234,76 @@ mod tests {
         assert!(!diagram_repair_title("interrupted").contains("fixing"));
         assert!(!diagram_repair_title("resolved").contains("fixing"));
         assert!(!diagram_repair_title("future-status").contains("fixing"));
+    }
+
+    struct PeerRow;
+
+    impl Render for PeerRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            note(
+                &Note::Peer(Box::new(ev_protocol::PeerNote {
+                    seq: 3,
+                    time: "2026-10-23T10:00:00Z".parse().unwrap(),
+                    from: Some(ev_protocol::SessionAddress {
+                        machine: "alpha".into(),
+                        session: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                        ..Default::default()
+                    }),
+                    text: "Use the revised API contract.".into(),
+                    evidence: 1,
+                })),
+                "/fixture",
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn peer_delivery_renders_as_a_harness_note_not_a_user_bubble(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| PeerRow);
+        cx.update(|window, cx| window.draw(cx).clear());
+        let bounds = cx
+            .debug_bounds("peer-message-note")
+            .expect("peer note was not painted");
+        assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+        assert!(cx.debug_bounds("user-bubble").is_none());
+    }
+
+    struct LongPeerRow;
+
+    impl Render for LongPeerRow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(360.))
+                .debug_selector(|| "peer-message-host".into())
+                .child(peer_message(&ev_protocol::PeerNote {
+                    seq: 3,
+                    time: "2026-10-23T10:00:00Z".parse().unwrap(),
+                    from: Some(ev_protocol::SessionAddress {
+                        machine: "m".repeat(255),
+                        session: "a".repeat(32),
+                        ..Default::default()
+                    }),
+                    text: "x".repeat(8192),
+                    evidence: 5,
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn peer_delivery_bounds_long_unbroken_body_and_machine_at_narrow_width(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_, _| LongPeerRow);
+        cx.update(|window, cx| window.draw(cx).clear());
+        let host = cx.debug_bounds("peer-message-host").unwrap();
+        for selector in [
+            "peer-message-note",
+            "peer-message-source",
+            "peer-message-body",
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert!(bounds.left() >= host.left() && bounds.right() <= host.right());
+        }
     }
 
     struct DiagramRepairRow;

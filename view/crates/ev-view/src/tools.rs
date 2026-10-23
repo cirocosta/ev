@@ -411,6 +411,17 @@ fn full_hint(call: &ToolCall, home: bool, cwd: &str) -> String {
         "browser" => browser_hint(call),
         "glob_files" => in_path(argument(call, "pattern"), &path()),
         "grep_files" => in_path(argument(call, "query"), &path()),
+        "session_send" => {
+            let count = call
+                .arguments
+                .get("recipients")
+                .and_then(serde_json::Value::as_array)
+                .map_or(0, Vec::len);
+            format!("{count} recipients")
+        }
+        "session_read" => argument(call, "session").chars().take(12).collect(),
+        "session_context" => argument(call, "section").to_string(),
+        "session_list" => argument(call, "machine").to_string(),
         "subagent" => {
             let machine = argument(call, "machine");
             let task = argument(call, "task");
@@ -965,6 +976,12 @@ pub fn verb(name: &str) -> &str {
         "grep_files" => "Searched",
         "subagent" => "Delegated",
         "machines" => "Listed machines",
+        "session_self" => "Inspected harness",
+        "session_list" => "Listed sessions",
+        "session_read" => "Read session",
+        "session_send" => "Queued peer message",
+        "session_attention" => "Inspected attention",
+        "session_context" => "Inspected context",
         "mcp_search" => "Searched tools",
         "mcp_select_tool" => "Selected",
         other if other.starts_with("mcp__") => "Called",
@@ -977,6 +994,24 @@ mod tests {
     use super::activity_view::activity_tally;
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn session_coordination_summaries_keep_bodies_private_and_do_not_claim_consumption() {
+        let send = call(
+            "session_send",
+            json!({
+                "recipients": [{"session":"a"},{"session":"b"}],
+                "key":"private-key", "text":"PRIVATE MESSAGE BODY", "evidence":[{"digest":"PRIVATE EVIDENCE"}]
+            }),
+        );
+        assert_eq!(hint(&send), "2 recipients");
+        assert_eq!(verb("session_send"), "Queued peer message");
+        assert_eq!(
+            hint(&call("session_context", json!({"section":"tools"}))),
+            "tools"
+        );
+        assert_eq!(verb("session_self"), "Inspected harness");
+    }
 
     fn call(name: &str, arguments: serde_json::Value) -> ToolCall {
         ToolCall {
