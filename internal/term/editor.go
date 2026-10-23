@@ -468,24 +468,42 @@ func (e *Editor) latestRows(budget int) []string {
 	if e.latest == "" || budget <= 0 {
 		return nil
 	}
-	lines := strings.Split(strings.TrimRight(e.latest, "\n"), "\n")
-	rows := make([]string, 0, len(lines))
-	for _, line := range lines {
-		line = strings.ReplaceAll(line, "\t", "    ")
-		if ansi.StringWidth(line) >= e.width {
-			line = ansi.Truncate(line, e.width-1, "…")
-		}
-		rows = append(rows, line)
-	}
-	if len(rows) > budget {
-		prefix := []string{}
+	text := strings.TrimRight(e.latest, "\n")
+	lines := strings.Count(text, "\n") + 1
+	rows := make([]string, 0, min(lines, budget))
+	if lines > budget {
 		if budget >= 3 {
-			prefix = append(prefix, rows[0])
+			first, _, _ := strings.Cut(text, "\n")
+			rows = append(rows, e.latestLine(first))
 		}
-		hidden := len(rows) - budget + 1
-		start := hidden + len(prefix)
-		prefix = append(prefix, fit(fmt.Sprintf("[%d lines omitted]", hidden), e.width))
-		rows = append(prefix, rows[start:]...)
+		hidden := lines - budget + 1
+		rows = append(rows, fit(fmt.Sprintf("[%d lines omitted]", hidden), e.width))
+		if len(rows) == budget {
+			return rows
+		}
+		text = lastLines(text, budget-len(rows))
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		rows = append(rows, e.latestLine(line))
 	}
 	return rows
+}
+
+func (e *Editor) latestLine(line string) string {
+	line = strings.ReplaceAll(line, "\t", "    ")
+	if ansi.StringWidth(line) >= e.width {
+		line = ansi.Truncate(line, e.width-1, "…")
+	}
+	return line
+}
+
+func lastLines(text string, n int) string {
+	end := len(text)
+	for range n {
+		end = strings.LastIndexByte(text[:end], '\n')
+		if end < 0 {
+			return text
+		}
+	}
+	return text[end+1:]
 }
