@@ -70,10 +70,11 @@ func answer(text string) llm.Response {
 // world is this machine, "mac", whose server listens on a socket, and
 // another machine, "xps", whose server can freeze.
 type world struct {
-	socket  string
-	started chan string
-	remote  *httptest.Server
-	frozen  atomic.Bool
+	configure []func(*server.Config)
+	socket    string
+	started   chan string
+	remote    *httptest.Server
+	frozen    atomic.Bool
 	// thaw releases frozen requests at cleanup: a request whose body was
 	// not read never sees its context end.
 	thaw chan struct{}
@@ -86,9 +87,9 @@ type world struct {
 	runner      *Runner
 }
 
-func newWorld(t *testing.T) *world {
+func newWorld(t *testing.T, configure ...func(*server.Config)) *world {
 	t.Helper()
-	w := &world{started: make(chan string, 16), thaw: make(chan struct{})}
+	w := &world{configure: configure, started: make(chan string, 16), thaw: make(chan struct{})}
 	remote := w.handler(t, "xps")
 	w.remote = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if w.frozen.Load() {
@@ -155,13 +156,17 @@ func (w *world) handler(t *testing.T, name string) http.Handler {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = manager.Shutdown() })
-	return server.Handler(server.Config{
+	config := server.Config{
 		Sessions: manager,
 		Defaults: event.Settings{Model: "fake", Permissions: event.FullAccess},
 		Dir:      t.TempDir(),
 		Build:    "test",
 		Name:     name,
-	}, true, "")
+	}
+	for _, configure := range w.configure {
+		configure(&config)
+	}
+	return server.Handler(config, true, "")
 }
 
 func (w *world) machines() []server.Machine {

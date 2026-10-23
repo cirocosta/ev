@@ -30,6 +30,9 @@ var followRetry = time.Second
 
 func delegateFailure(err error) tool.Result { return tool.Result{Failed: true, Text: err.Error()} }
 func (d *delegator) Run(ctx context.Context, c tool.Call, r tool.SubagentRequest) tool.Result {
+	if r.Action == "models" {
+		return d.transport.Observe(ctx, c, r)
+	}
 	if r.Task == "" {
 		return d.existing(ctx, c, r)
 	}
@@ -53,6 +56,9 @@ func (d *delegator) Run(ctx context.Context, c tool.Call, r tool.SubagentRequest
 		Task:        r.Task,
 		Cwd:         r.Cwd,
 		Permissions: c.Permissions,
+		Provider:    r.Provider,
+		Model:       r.Model,
+		Effort:      r.Effort,
 		Status:      "starting",
 	}
 	if err := s.appendLocked(
@@ -151,7 +157,10 @@ func (d *delegator) follow(state event.DelegationState, c tool.Call) {
 		starting.started = true
 		return d.update(state.Child, "running", f.Machine, "")
 	}
-	r := tool.SubagentRequest{Task: state.Task, Machine: state.Machine, Cwd: state.Cwd}
+	r := tool.SubagentRequest{
+		Task: state.Task, Machine: state.Machine, Cwd: state.Cwd,
+		Provider: state.Provider, Model: state.Model, Effort: state.Effort,
+	}
 	retry := followRetry
 	for s.followCtx.Err() == nil {
 		result := d.transport.Observe(s.followCtx, c, r)

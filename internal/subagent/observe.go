@@ -2,10 +2,12 @@ package subagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/cirocosta/ev/internal/event"
+	"github.com/cirocosta/ev/internal/server"
 	"github.com/cirocosta/ev/internal/tool"
 )
 
@@ -19,6 +21,9 @@ func (r *Runner) Observe(
 	call tool.Call,
 	request tool.SubagentRequest,
 ) tool.Result {
+	if request.Action == "models" {
+		return r.models(ctx, call, request)
+	}
 	t, err := r.target(ctx, call, request)
 	if err != nil {
 		return launchFailure(err, call, request)
@@ -31,7 +36,7 @@ func (r *Runner) Observe(
 		task:   event.TaskInputID(child),
 		text:   request.Task,
 	}
-	if err := t.start(ctx, call, request.Task, child); err != nil {
+	if err := t.start(ctx, call, request, child); err != nil {
 		return w.startFailure(err, request)
 	}
 	// the replay verifies ownership too, rather than trusting an
@@ -145,4 +150,29 @@ func (w *waiter) startFailure(err error, request tool.SubagentRequest) tool.Resu
 		result.Facts = w.facts()
 	}
 	return result
+}
+
+// models discovers the execution host's catalog without starting a child.
+func (r *Runner) models(
+	ctx context.Context,
+	call tool.Call,
+	request tool.SubagentRequest,
+) tool.Result {
+	t, err := r.target(ctx, call, request)
+	if err != nil {
+		return tool.Result{Text: err.Error(), Failed: true}
+	}
+	catalog, err := t.client.Models(ctx)
+	if err != nil {
+		return tool.Result{Text: err.Error(), Failed: true}
+	}
+	data, err := json.Marshal(struct {
+		Machine string `json:"machine"`
+		Note    string `json:"note"`
+		server.Models
+	}{Machine: t.machine, Note: "Models are suggestions, not an exhaustive list. Effort support depends on the provider; Chat Completions ignores effort.", Models: catalog})
+	if err != nil {
+		return tool.Result{Text: err.Error(), Failed: true}
+	}
+	return tool.Result{Text: string(data)}
 }

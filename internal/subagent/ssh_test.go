@@ -27,6 +27,10 @@ func TestSSHSubagentTargetKeepsRemoteExecutionBoundary(t *testing.T) {
 			_, _ = w.Write([]byte(`{}`))
 			return
 		}
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode([]session.Info{})
+			return
+		}
 		var request server.CreateRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
@@ -68,7 +72,12 @@ func TestSSHSubagentTargetKeepsRemoteExecutionBoundary(t *testing.T) {
 	if !target.remote {
 		t.Fatal("local Unix transport changed remote execution semantics")
 	}
-	if err := target.start(t.Context(), call, "task", "child"); err != nil {
+	if err := target.start(
+		t.Context(),
+		call,
+		tool.SubagentRequest{Task: "task"},
+		"child",
+	); err != nil {
 		t.Fatal(err)
 	}
 	request := <-created

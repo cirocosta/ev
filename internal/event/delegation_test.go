@@ -1,6 +1,7 @@
 package event
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/cirocosta/ev/internal/llm"
@@ -186,5 +187,65 @@ func TestAcceptedInputResumesPausedDelegations(t *testing.T) {
 				t.Fatal("resumed result not delivered")
 			}
 		})
+	}
+}
+
+func TestDelegationSelectionReplay(t *testing.T) {
+	parent := NewID()
+	child := ChildID(parent, "call")
+	events := []Event{
+		{Type: TypeSession, Session: &Session{ID: parent}},
+		{
+			Type: TypeDelegation,
+			Delegation: &Delegation{
+				Action:      "start",
+				Child:       child,
+				Call:        "call",
+				Task:        "work",
+				Permissions: Ask,
+				Status:      "starting",
+				Provider:    "anthropic",
+				Model:       "claude-sonnet",
+				Effort:      "high",
+			},
+		},
+		{
+			Type: TypeDelegation,
+			Delegation: &Delegation{
+				Action:   "update",
+				Child:    child,
+				Status:   "running",
+				Provider: "other",
+				Model:    "other",
+				Effort:   "low",
+			},
+		},
+		{Type: TypeDelegation, Delegation: &Delegation{Action: "pause"}},
+	}
+	var folded, replayed State
+	for i := range events {
+		events[i].Seq = uint64(i + 1)
+		if err := folded.Apply(events[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded []Event
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range decoded {
+		if err := replayed.Apply(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, state := range []*State{&folded, &replayed} {
+		got := state.Delegation(child)
+		if got.Provider != "anthropic" || got.Model != "claude-sonnet" || got.Effort != "high" {
+			t.Fatalf("selection changed: %+v", got)
+		}
 	}
 }

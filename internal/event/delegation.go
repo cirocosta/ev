@@ -10,6 +10,9 @@ type Delegation struct {
 	Machine     string `json:"machine,omitzero"`
 	Task        string `json:"task,omitzero"`
 	Cwd         string `json:"cwd,omitzero"`
+	Provider    string `json:"provider,omitzero"`
+	Model       string `json:"model,omitzero"`
+	Effort      string `json:"effort,omitzero"`
 	Permissions string `json:"permissions,omitzero"`
 	Status      string `json:"status,omitzero"`
 	Text        string `json:"text,omitzero"`
@@ -18,6 +21,7 @@ type Delegation struct {
 // DelegationState is the durable state of one task, not later child turns.
 type DelegationState struct {
 	Child, Call, Machine, Task, Cwd, Permissions, Status, Text string
+	Provider, Model, Effort                                    string
 	Paused, Delivered                                          bool
 }
 
@@ -104,6 +108,9 @@ func (s *State) startDelegation(d Delegation) error {
 			Task:        d.Task,
 			Cwd:         d.Cwd,
 			Permissions: d.Permissions,
+			Provider:    d.Provider,
+			Model:       d.Model,
+			Effort:      d.Effort,
 			Status:      d.Status,
 		},
 	)

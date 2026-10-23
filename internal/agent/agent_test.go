@@ -298,9 +298,9 @@ func TestSubagentCallsRunConcurrentlyAndRecordInOrder(t *testing.T) {
 	}
 }
 
-func TestFifthSubagentCallFailsAtOnce(t *testing.T) {
+func TestEleventhSubagentCallFailsAtOnce(t *testing.T) {
 	provider := &scripted{answers: []func(llm.Request) (llm.Response, error){
-		calls(slices.Repeat([]string{tool.SubagentTool}, 5)...), text("done"),
+		calls(slices.Repeat([]string{tool.SubagentTool}, 11)...), text("done"),
 	}}
 	var ran sync.Map
 	l := withFakes(provider, fakeSubagents{run: func(_ context.Context, call tool.Call) string {
@@ -311,15 +311,18 @@ func TestFifthSubagentCallFailsAtOnce(t *testing.T) {
 	if _, err := l.Run(t.Context(), h); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"c0:ok", "c1:ok", "c2:ok", "c3:ok", "c4:" + tooManySubagents}
+	want := []string{
+		"c0:ok", "c1:ok", "c2:ok", "c3:ok", "c4:ok", "c5:ok",
+		"c6:ok", "c7:ok", "c8:ok", "c9:ok", "c10:" + tooManySubagents + planReminder,
+	}
 	if got := results(h); !slices.Equal(got, want) {
 		t.Fatalf("results = %q, want %q", got, want)
 	}
-	if fifth := h.records[5]; !fifth.Failed {
-		t.Fatalf("fifth result not failed: %+v", fifth)
+	if eleventh := h.records[11]; !eleventh.Failed {
+		t.Fatalf("eleventh result not failed: %+v", eleventh)
 	}
-	if _, ok := ran.Load("c4"); ok {
-		t.Fatal("the fifth subagent call ran")
+	if _, ok := ran.Load("c10"); ok {
+		t.Fatal("the eleventh subagent call ran")
 	}
 }
 

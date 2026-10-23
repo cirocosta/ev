@@ -12,6 +12,7 @@ import (
 	"github.com/cirocosta/ev/internal/client"
 	"github.com/cirocosta/ev/internal/event"
 	"github.com/cirocosta/ev/internal/server"
+	"github.com/cirocosta/ev/internal/session"
 	"github.com/cirocosta/ev/internal/tool"
 )
 
@@ -95,23 +96,22 @@ func remoteTarget(m server.Machine, self, id, cwd string) (*target, error) {
 // limit. Both are idempotent: a retried call finds the same child, whose
 // server accepts the task once. An observer may detach during startup:
 // the next observation of the same call finishes it.
-func (t *target) start(ctx context.Context, call tool.Call, task, child string) error {
+func (t *target) start(
+	ctx context.Context,
+	call tool.Call,
+	request tool.SubagentRequest,
+	child string,
+) error {
 	ctx, cancel := context.WithTimeout(ctx, silenceLimit)
 	defer cancel()
-	info, err := t.client.Create(ctx, server.CreateRequest{
-		ID:          child,
-		Cwd:         t.cwd,
-		Env:         t.env,
-		Permissions: call.Permissions,
-		Parent:      &event.Parent{Session: call.Session, Machine: t.self, Call: call.ID},
-	})
+	info, err := t.child(ctx, call, request, child)
 	if err != nil {
 		return createFailure(fmt.Errorf("cannot start a subagent on %s: %w", t.machine, err))
 	}
 	if info.Parent == nil || info.Parent.Session != call.Session || info.Parent.Call != call.ID {
 		return launchError{fmt.Errorf("%s is not the subagent for this call", child)}
 	}
-	input := event.Input{ID: event.TaskInputID(child), Text: task, Mode: event.Queue}
+	input := event.Input{ID: event.TaskInputID(child), Text: request.Task, Mode: event.Queue}
 	if err := t.client.Submit(ctx, child, input); err != nil {
 		// the task may have arrived before the connection failed.
 		return fmt.Errorf(
@@ -123,6 +123,41 @@ func (t *target) start(ctx context.Context, call tool.Call, task, child string) 
 		)
 	}
 	return nil
+}
+
+// child recovers an existing session even if the current provider catalog
+// rejects its historical launch settings. start still verifies ownership.
+func (t *target) child(
+	ctx context.Context,
+	call tool.Call,
+	request tool.SubagentRequest,
+	child string,
+) (session.Info, error) {
+	info, err := t.client.Create(ctx, server.CreateRequest{
+		ID:          child,
+		Provider:    request.Provider,
+		Model:       request.Model,
+		Effort:      request.Effort,
+		Cwd:         t.cwd,
+		Env:         t.env,
+		Permissions: call.Permissions,
+		Parent:      &event.Parent{Session: call.Session, Machine: t.self, Call: call.ID},
+	})
+	if !client.IsCode(err, server.CodeInvalid) {
+		return info, err
+	}
+	// only rejected settings need a lookup; ordinary launches and retries
+	// must not list every session on the destination.
+	infos, listErr := t.client.List(ctx)
+	if listErr != nil {
+		return session.Info{}, listErr
+	}
+	for _, existing := range infos {
+		if existing.ID == child {
+			return existing, nil
+		}
+	}
+	return session.Info{}, err
 }
 
 // hint tells the model how to wait again on child.
